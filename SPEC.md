@@ -1,6 +1,6 @@
-# PolyWAN 2.0 — Specification
+# PolyWAN 2.1 — Specification
 
-This document specifies PolyWAN 2.0: what the daemon does, the guarantees it gives and how they are verified. The code is built and tested against it.
+This document specifies PolyWAN 2.1: what the daemon does, the guarantees it gives and how they are verified. The code is built and tested against it.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be interpreted as described in RFC 2119. Every requirement has an identifier (for example `FR-ROUTE-3`) so that tests, reviews and issues can refer to it.
 
@@ -8,49 +8,70 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be interpreted a
 
 PolyWAN was called Fault Tolerant Router until version 2.0. Fault Tolerant Router 1.x is a Ruby daemon, written in 2015–2016, that runs on a Linux router with several internet uplinks. It balances new outgoing connections across the healthy uplinks with kernel multipath routing, keeps every connection on the uplink it started on (connection marks plus policy routing), monitors the uplinks by pinging public hosts, supports priority groups and weights, and sends email on state changes. It is IPv4-only, generates iptables rules that the administrator integrates by hand, shells out to `ip` and `ping`, and requires that the main routing table has no default route.
 
-Version 2.0 is a ground-up rewrite in Rust. It keeps the core idea of 1.x (multipath routing for new connections, connection marks for pinning) and brings it up to date with the Linux networking stack of 2026: nftables, netlink, dual-stack IPv4/IPv6, dynamic (DHCP/RA/PPP) uplinks that coexist with the operating system's own default routes, and modern observability. The routing policy database layout changes materially compared to 1.x; behaviour is defined by the invariants of §4.1, not by compatibility with 1.x.
+Version 2 is a ground-up rewrite in Rust. It keeps the core idea of 1.x (multipath routing for new connections, connection marks for pinning) and brings it up to date with the Linux networking stack of 2026: nftables, netlink, dual-stack IPv4/IPv6, dynamic (DHCP/RA/PPP) uplinks that coexist with the operating system's own default routes, and modern observability. It routes both the traffic that a router forwards from its internal networks and the machine's own traffic, so it also serves a single machine with several internet lines, such as a laptop with Ethernet, Wi-Fi and a phone, or a server with two providers (host mode). The routing policy database layout changes materially compared to 1.x; behaviour is defined by the invariants of §4.1, not by compatibility with earlier releases.
 
 ### 1.1 Who it is for
 
-An administrator running a general-purpose Linux distribution (Debian, Ubuntu, Fedora, Arch, Raspberry Pi OS, a virtual machine, …) as a router or firewall with two or more internet uplinks, who does not want to replace it with a router distribution such as OpenWrt (mwan3), OPNsense/pfSense or VyOS. Typical 2026 setups: fibre plus a 5G or Starlink backup; two fibre lines in an office; a metered line used only when the others fail.
+- An administrator running a general-purpose Linux distribution (Debian, Ubuntu, Fedora, Arch, Raspberry Pi OS, a virtual machine, …) as a router or firewall with two or more internet uplinks, who does not want to replace it with a router distribution such as OpenWrt (mwan3), OPNsense/pfSense or VyOS. Typical setups: fibre plus a 5G or Starlink backup; two fibre lines in an office; a metered line used only when the others fail.
+- The user of a Linux desktop or laptop with several ways to reach the internet (a docking Ethernet, Wi-Fi, a phone's USB tethering), who wants failover that keeps working connections where they are, a choice of line per application, service or user, and coexistence with NetworkManager and a VPN.
+- A server with two or more providers, without internal networks to route: connections arriving on a line are answered through it, and the server's own traffic follows its policies.
 
 ### 1.2 Goals
 
-1. Transparent use of all healthy uplinks for new outgoing connections, with weights and priority groups.
+1. Transparent use of all healthy uplinks for new connections, forwarded and local, with weights and priority groups, and named strategies that rank the lines differently for different traffic (§4.4).
 2. A connection keeps its uplink for its whole life while that uplink remains usable; inbound connections are answered through the uplink they arrived on (precise contract in §4.1).
-3. Fast and reliable failure detection, including "link up but provider disconnected from the internet" and, optionally, "link degraded".
+3. Fast and reliable failure detection, including "link up but provider disconnected from the internet" and, optionally, "link degraded", with lines that nothing currently needs probed less often (§5).
 4. IPv4 and IPv6 treated as first-class and independent: an uplink can be healthy for one family and failed for the other.
-5. Uplinks with static, DHCP, SLAAC/RA or PPP addressing, without per-type configuration.
-6. Zero-friction installation (one static binary, a systemd unit, a managed nftables table) with an alternative for administrators who manage nftables themselves.
-7. Observable and scriptable: status API and CLI, Prometheus metrics, event hooks, email.
-8. Verifiable behaviour: every functional requirement is covered by automated tests that move real packets through network namespaces, in CI.
+5. Uplinks with static, DHCP, SLAAC/RA or PPP addressing, without per-type configuration; interfaces identified by their permanent hardware address where they have one, so that a renamed or re-plugged adapter keeps its role (FR-CFG-12).
+6. Policies for forwarded traffic (by input interface, source, destination, protocol and port) and for the machine's own traffic (by user, systemd unit, application or launcher group, with destination, protocol and port), each sending matching new connections to one line or to a strategy (§4.5).
+7. Coexistence with VPNs: declared WireGuard and Tailscale interfaces (overlays) carry the traffic no policy claims while their tunnel has a default route, with an optional kill switch that keeps that traffic from leaving directly through the lines (§4.3, §7). VPNs managed by NetworkManager, OpenVPN and similar tools keep working while the kill switch is off (§4.3); with it on they are blocked and PolyWAN says why (§7). Two cases need the administrator: a WireGuard profile that installs its routes automatically must be given its own table and mark (PolyWAN prints the exact settings, §4.3), and a VPN that removed a line's default route before PolyWAN first saw it needs a static `gateway` on that line (FR-DISC-3).
+8. On the move: a short hold when a line's carrier drops and returns at once (Wi-Fi roaming, §5.3), and a login window for captive portals (§9).
+9. Fewer router CPU cycles for established forwarded connections through PolyWAN's own software flow offload, where it is eligible and within the routing interval that §4.8 states, and forwarded UDP flows ended on a failed line so that they can resume on another (§4.8).
+10. Zero-friction installation (one static binary, a systemd unit, a managed nftables table) with an alternative for administrators who manage nftables themselves.
+11. Observable and scriptable: status API and CLI, Prometheus metrics, event hooks, email.
+12. Verifiable behaviour: every functional requirement is covered by automated acceptance tests, moving real packets through network namespaces in CI, and at the system level (systemd, virtual machines) where namespaces cannot show it.
 
-### 1.3 Non-goals for 2.0
+### 1.3 Non-goals
 
-- Configuring interfaces, addresses, DHCP/DHCPv6/PPP clients, Router Advertisements or DHCPv6 prefix delegation. These remain the job of the operating system (systemd-networkd, ifupdown, NetworkManager, pppd, …). PolyWAN observes them.
-- Filtering firewall policy. PolyWAN only marks packets and, optionally, performs source NAT. It never drops or accepts traffic on behalf of the administrator.
+- Configuring interfaces, addresses, DHCP/DHCPv6/PPP clients, Router Advertisements, DHCPv6 prefix delegation or VPN tunnels. These remain the job of the operating system and its tools (systemd-networkd, ifupdown, NetworkManager, pppd, wg-quick, Tailscale, …). PolyWAN observes them.
+- Filtering firewall policy. PolyWAN marks packets and, optionally, performs source NAT. It drops or rejects traffic only where a protection the configuration asks for requires it: the opt-in kill switch, and policies whose traffic must not use other lines (§7). It never accepts traffic on behalf of the administrator.
 - Per-packet load balancing, bandwidth measurement or dynamic weight adjustment.
-- IPv6 prefix translation (stateful prefix NAT or NPTv6) and automatic use of delegated prefixes. 2.0 supports IPv6 masquerade, SNAT to a static address, and no NAT (§6).
+- IPv6 prefix translation (stateful prefix NAT or NPTv6) and automatic use of delegated prefixes. PolyWAN supports IPv6 masquerade, SNAT to a static address, and no NAT (§6).
 - IPv6 multihoming without NAT (several provider prefixes advertised to the LAN, with source-address-based routing and prefix deprecation on failure).
-- Policies applied to traffic originated by the router itself (§4.5).
-- Owning nexthop objects (`ip nexthop`) and using nexthop groups; 2.0 installs inline multipath routes (§4.3) and only resolves single nexthop objects found in discovered routes (FR-DISC-3).
-- Supporting hardware or software nftables flow offload of traffic between PolyWAN downlinks and uplinks, including offload of only one direction (§4.8, FR-CT-2).
+- Owning nexthop objects (`ip nexthop`) and using nexthop groups; PolyWAN installs inline multipath routes (§4.3) and only resolves single nexthop objects found in discovered routes (FR-DISC-3).
+- Hardware flow offload, and offload through flowtables other than PolyWAN's own (§4.8, FR-CT-2).
+- Protecting VPNs other than declared overlays with the kill switch; a VPN as a tier of a strategy.
+- Knowing which network a line is attached to (a Wi-Fi name, a hotel network), detecting captive portals, or switching configurations by place or time. A program that edits the configuration file and reloads it, such as a desktop companion, provides these (FR-CFG-7).
+- Changing the configuration through the API: the configuration file is the only source of configuration (FR-CFG-7).
 - Running as a non-root user.
 - High availability between two routers (VRRP and similar), a web user interface, platforms other than Linux, internationalisation (1.x issue #5), routing realms (1.x issue #4).
 
 ## 2. Terminology
 
-- **Uplink**: an interface connected to an internet provider, identified by a stable numeric `id` and a `name` (§11).
-- **Downlink**: an interface connected to an internal network (LAN, DMZ, …) whose traffic is routed through the uplinks.
-- **Family**: IPv4 or IPv6. Most state in PolyWAN is tracked per (uplink, family) pair, called a **path**. A path exists only if the uplink's configuration enables that family.
+In this document **the router** is the machine PolyWAN runs on, in host mode too.
+
+- **Uplink**: an interface connected to an internet provider (an internet line), named by the administrator (`name`) and identified internally by a numeric id that PolyWAN allocates (FR-MARK-4).
+- **Downlink**: an interface connected to an internal network (a LAN, a DMZ, a bridge of containers or virtual machines) whose traffic the router forwards through the uplinks.
+- **Host mode**: a configuration without downlinks; PolyWAN then routes local traffic only (FR-CFG-11).
+- **Forwarded traffic**: traffic the router forwards from a downlink. **Local traffic**: traffic the router originates, including the replies of its services.
+- **Interface identity**: how the configuration names the device of an uplink or downlink: by its permanent hardware address where the device has one, by its name otherwise (FR-CFG-12).
+- **Family**: IPv4 or IPv6. Most state in PolyWAN is tracked per (uplink, family) pair, called a **path**. A path exists only if the uplink's configuration enables that family. An overlay is a path too, with an id of its own (§4.3).
 - **Ready**: a path whose interface exists and is up with carrier, has a usable source address (§5.1) and has a usable next hop (a gateway for every IPv6 path and for non-point-to-point IPv4 paths, or a device-only next hop for an IPv4 point-to-point path), and whose installation has not failed (FR-DISC-7).
 - **Healthy**: a path whose health state (§5.3) is `up`. Only ready paths can be healthy.
-- **Eligible**: a path whose uplink has a `priority` and is not drained (§4.4).
-- **Candidate**: a path that is eligible and ready.
-- **Active set**: for each family, the paths currently used for new outgoing connections (§4.4).
+- **Selection**: what decides, for each family, where new connections go: an ordered list of **tiers**, each a set of uplinks, whose uplinks are the selection's **members**. The **default strategy** is the selection formed by the uplinks' `priority` values (one tier per value, lowest first), their weights and `all_down_policy` (§4.4); a **strategy** is a named selection (`[[strategy]]`); a policy's `uplink = "x"` is the selection with the single tier `["x"]`.
+- **Eligible**: a member path of a selection whose uplink is not drained. **Candidate**: an eligible path that is ready.
+- **Selected members**: for each selection and family, the candidates currently used for new connections: the healthy candidates of the first tier that has any, otherwise what the selection's last resort gives (§4.4). The selected members of the default strategy form the **active set**.
+- **Last resort**: what a strategy does with new connections while no tier has a healthy candidate: hand them to the default stage (`"default"`), reject them (`"block"`), or use the ready candidates of the first tier that has any (`"ready"`) (§4.4).
+- **Policy**: a rule that sends matching new connections of its **scope**, forwarded or local, to a selection (§4.5). A policy is **terminal** when the connections it matches are rejected while its selection is empty (`last_resort = "block"` or `"ready"`, `fallback = "block"`), and **falling through** when they are handed to the default stage instead.
+- **Group**: the sockets created in the control groups of a systemd unit, of an application or of a launcher, marked at creation so that local policies can select them (FR-CFG-15).
+- **Default stage**: the routing of new connections that no policy claims, and of those whose falling-through policy has an empty selection: during a portal-login window the portal's uplink first (§9), then an overlay whose table has a default route, then a VPN default, then the active set (§4.3).
+- **In use** and **standby**: a ready path is in use when, with its health set to `up` and every other input unchanged, some selection, or an active portal-login window (§9), would use it for new connections; otherwise it is standby, and is normally probed at the standby interval (§5.2).
+- **Overlay**: a VPN interface declared with `[[overlay]]` (WireGuard or Tailscale). PolyWAN keeps the VPN's own encrypted traffic, its **transport**, on the uplinks, and routes the default stage's traffic into the tunnel while the overlay's table has a default route (§4.3).
+- **Kill switch**: the optional filter that stops traffic from leaving directly through the uplinks, except the overlays' transports, the traffic of policies that send it to an uplink, and the listed exceptions (§7).
+- **VPN-type interface**: an interface of link kind `tun` (TAP devices included) or `ovpn`, or of link type `ppp`, that is neither an uplink nor an overlay: the devices of OpenVPN, openconnect, vpnc, NetworkManager's VPN plugins and PPP-based VPNs, and also of dial-up or PPPoE lines that are not declared as uplinks. A **VPN default** is a default route of the main table through such an interface that the main table itself would choose, or the split routes that such VPNs install in place of a default (IPv4 `/1`, IPv6 prefixes up to `/7`). It is used at the default stage while the kill switch is off; with the kill switch on it is not used, and the VPN's own traffic is blocked (§4.3, §7).
 - **PolyWAN field**: the 8 contiguous bits of the packet/connection mark reserved to PolyWAN (`fwmark_mask`).
-- **Artifact**: any object installed by PolyWAN: routing rule, route, nftables table, sysctl value, state file.
-- **Main bypass**: the routing of destinations covered by a non-default route in the main table (§4.1, INV-1).
+- **Artifact**: any object installed by PolyWAN: routing rule, route, nftables table, sysctl value, eBPF program link, state file.
+- **Main bypass**: the routing of destinations covered by a route of the main table whose prefix is longer than `/1` (IPv4) or `/7` (IPv6), whatever its device (§4.1, INV-1); shorter routes never bypass PolyWAN.
 
 ## 3. Platform requirements
 
@@ -97,7 +118,7 @@ The documentation MUST describe this behaviour.
 ### 4.2 Marks
 
 - **FR-MARK-1** PolyWAN MUST use only the 8 bits selected by `fwmark_mask` (default `0x00ff0000`, MUST be exactly 8 contiguous bits) of packet and conntrack marks, and MUST preserve all other bits (INV-7).
-- **FR-MARK-2** Each uplink has a stable `id` from 1 to 63, set explicitly in the configuration (§11). The **field value** stored in the PolyWAN field encodes a class (2 high bits) and the uplink id (6 low bits); 0 means "no PolyWAN assignment":
+- **FR-MARK-2** Each uplink has a stable `id` from 1 to 63, allocated by PolyWAN (FR-MARK-4). The **field value** stored in the PolyWAN field encodes a class (2 high bits) and the uplink id (6 low bits); 0 means "no PolyWAN assignment":
 
   | Class | Field value | Meaning | Stored in |
   |---|---|---|---|
@@ -108,7 +129,7 @@ The documentation MUST describe this behaviour.
 
   The maximum number of uplinks is therefore 63.
 - **FR-MARK-3** Field values are placed in the mark by `encode(v) = v << trailing_zeros(fwmark_mask)`. Every routing rule selector and every nftables mark operation MUST use encoded values and the mask (for example, with the default mask, the probe value of uplink 1 is `0x00410000/0x00ff0000`). Writing the PolyWAN field MUST be implemented with constant operations only (`meta mark set meta mark & ~mask | encode(value)`), one rule per value, because combining two variable registers is not available on all supported kernels. Restoration rules (§4.7) MUST exist for all 63 path values, whether configured, retired or never used, so that connections of removed uplinks keep their mark and reach the path guard; assignment rules exist only for configured uplinks.
-- **FR-MARK-4** Uplink identity is the pair (`id`, `name`). The binding is persisted in the state directory (§12.3). Reusing an `id` for a different `name`, or changing the `id` of an existing `name`, MUST be rejected while the old binding is recorded. An uplink removed from the configuration keeps its id reserved until the administrator runs `polywan forget-uplink NAME`, whose documentation explains that connections still carrying the old id must be flushed or allowed to expire first; until then they are rejected by the path guard (FR-ROUTE-3).
+- **FR-MARK-4** Uplink identity is the uplink's `name`; the configuration has no id key. PolyWAN allocates the id of a new name: the lowest free id, taking new uplinks in declaration order, so that a fresh state directory gives the same ids for the same file. The binding (`id`, `name`) is persisted in the state directory (§12.3) before any artifact uses the id, and is never changed by reordering the configuration. A renamed uplink is a new identity, with a new id, while the old name stays recorded. An uplink removed from the configuration keeps its id reserved until the administrator runs `polywan forget uplink NAME`, whose documentation explains that connections still carrying the old id must be flushed or allowed to expire first; until then they are rejected by the path guard (FR-ROUTE-3). `polywan status` and the documentation show each uplink's id, which administrators' own nftables or traffic-control rules need as encoded values (FR-MARK-3).
 
 ### 4.3 Routing tables and rules
 
@@ -303,8 +324,8 @@ Each path is in one of two states: `down` or `up`. Health is independent of sele
   - `snat`: source NAT to the static address given in `source` (MUST be static);
   - `none`: no NAT (routed setups).
 
-  For IPv4 the default is `masquerade`. For IPv6 there is no default: `nat` MUST be set explicitly whenever IPv6 is enabled on an uplink, and the documentation MUST explain the trade-offs (with several providers, `none` only works if every provider routes the LAN prefix, which is rare; masquerade with a ULA LAN prefix gives transparent failover at the cost of end-to-end addressing).
-- **FR-NAT-2** NAT applies only to traffic coming from downlinks and leaving through the uplink. Traffic forwarded between downlinks and router-originated traffic are never translated.
+  These settings exist only in a configuration with downlinks; in host mode `nat` is not set (FR-CFG-11). For IPv4 the default is `masquerade`. For IPv6 there is no default: `nat` MUST be set explicitly whenever IPv6 is enabled on an uplink, and the documentation MUST explain the trade-offs (with several providers, `none` only works if every provider routes the LAN prefix, which is rare; masquerade with a ULA LAN prefix gives transparent failover at the cost of end-to-end addressing).
+- **FR-NAT-2** NAT applies only to traffic coming from downlinks and leaving through the uplink. Traffic forwarded between downlinks and local traffic are never translated.
 - **FR-NAT-3** Port forwarding (DNAT) remains the administrator's responsibility; INV-5 guarantees symmetric replies.
 - **FR-NAT-4** If the administrator also performs source NAT on uplink interfaces, the earliest NAT chain to match decides. The documentation MUST say that `nat = "none"` must then be set, and `check-config` MUST warn when it finds `masquerade` or `snat` statements on uplink interfaces in other tables (best effort).
 
@@ -364,7 +385,7 @@ Each path is in one of two states: `down` or `up`. Health is independent of sele
   The documentation MUST state that the default status socket discloses current and historical operational network information (addresses, gateways, health, drain state, reasons and event messages) to every local process able to connect, and how to restrict it (`api.status_group`) or disable it.
 - **FR-API-2** Both sockets expose `GET /v1/status` (version, uptime, configuration digest, desired and applied generations, overall status `ok`/`degraded` with reasons, per-path state, reason, since, addresses, gateway, last round statistics, active sets, drain flags) and `GET /v1/events?instance=ID&after=SEQ&limit=N&wait=SECONDS`. Events are kept in an in-memory ring bounded by 1000 entries and 4 MiB of serialised event data, evicting the oldest entry when either bound is reached. With `wait`, the request blocks up to 60 s until a newer event exists. The response carries the instance identifier, a `reset` flag when the requested instance differs from the current one or `after` is beyond the latest sequence number, in which case events are returned from the start of the buffer, and a `truncated` flag when requested history has been evicted. A response holds at most 1000 events and 4 MiB, fewer when necessary; clients continue after the last returned sequence number.
   These are public operational representations: they MUST NOT include configuration contents, notification addresses or arguments, credentials, raw configuration-validation excerpts, or the output of hooks or sendmail. Reasons and messages are built from explicitly selected operational fields, never by formatting arbitrary error chains. Historical addresses and operational messages remain visible by design; the configuration digest is an identifier, not a confidentiality mechanism.
-- **FR-API-3** Write endpoints, on the control socket only: `POST /v1/uplinks/{name}/drain` (body `{"force": bool}`, FR-SEL-4), `POST /v1/uplinks/{name}/undrain`, `POST /v1/uplinks/{name}/forget` (FR-MARK-4; refused while the uplink is configured), `POST /v1/reload` (response reports success, validation errors, or partial application with the failed steps), `POST /v1/notify-test` (empty body, FR-MAIL-4; it accepts no command, recipient or configuration override).
+- **FR-API-3** Write endpoints, on the control socket only: `POST /v1/uplinks/{name}/drain` (body `{"force": bool}`, FR-SEL-4), `POST /v1/uplinks/{name}/undrain`, `POST /v1/uplinks/{name}/forget` (FR-MARK-4; refused while the uplink is configured), `POST /v1/reload` (optional body `{"if_digest": "HEX"}`, FR-CFG-9; response reports success with the accepted digest, validation errors, or partial application with the failed steps), `POST /v1/notify-test` (empty body, FR-MAIL-4; it accepts no command, recipient or configuration override).
 - **FR-API-4** The control socket, the status socket and the metrics listener each accept at most 16 concurrent connections, enforced before connection tasks or waiters are created; a connection beyond the limit is closed at once or left in the kernel's listen backlog, never queued in the daemon. Each connection handles one request at a time. Request bodies are limited to 64 KiB as consumed, chunked bodies included; request heads and trailers to 8 KiB each and 64 header fields. Oversized input is rejected and the connection closed.
   Ordinary requests have a 10 s deadline covering the header and body reads, the handling and the response write; idle keep-alive connections are closed after 10 s. An events request may additionally wait up to 60 s for an event; a notification test may additionally use the budget of FR-MAIL-4; neither exception lifts the input or response-write deadlines.
   Request processing has bounded work and bounded response buffering, and diagnostics about clients are rate-limited. Read requests MUST NOT enqueue routing work or hold the routing state while waiting or writing. Saturation of the status socket or the metrics listener MUST NOT consume control-socket capacity or delay the routing deadlines specified elsewhere (INV-8).
@@ -375,15 +396,15 @@ CLI (single binary `polywan`):
 | Command | Purpose |
 |---|---|
 | `run [--config PATH] [--dry-run] [--reset-state]` | Run the daemon in the foreground; `--reset-state` discards drain state and health checkpoints; manifest handling follows IMPL-6. `--dry-run` computes and logs every artifact change without applying it and writes nothing: no kernel or nftables changes, no state files, no control or status socket or metrics listener, no hook or sendmail execution; read-only netlink observation and probes are allowed (replaces 1.x `--demo`). It computes and logs one plan, then exits: it is a one-shot command, not a service mode, and sends no systemd readiness notification. |
-| `check-config [--config PATH] [--offline]` | Validate the configuration; without `--offline`, also the system prerequisites (kernel, nftables, sysctls, systemd-networkd settings, collisions, flowtables). Exit non-zero on error. |
+| `check-config [--config PATH] [--offline] [--json]` | Validate the configuration; without `--offline`, also the system prerequisites (kernel, nftables, sysctls, systemd-networkd settings, collisions, flowtables) and the compatibility with the state directory, changing nothing (FR-CFG-8). `--json` prints the result as FR-CFG-8 defines. Exit non-zero on error. |
 | `generate-config` | Print the commented example configuration that the packages install (DIST-1), embedded in the binary for installations from the static binary; no host discovery. |
 | `export-nft [--config PATH]` | Print the nftables ruleset (§7). |
 | `status [--json] [--socket PATH]` | Show the daemon status, through the status socket by default; `--socket` selects another API socket (the control socket when the status socket is disabled). Does not read the configuration. The human output shows, for every path, its health state and reason, whether it is ready and whether it is in the active set, and for every uplink whether it is drained. Success means the status was retrieved, also while the daemon is degraded. |
 | `events [--follow] [--json] [--socket PATH]` | Show recent events, through the status socket by default; `--follow` long-polls `GET /v1/events` and handles `reset` and `truncated`. `--json` prints one JSON object per line: each event as the API returns it, and a record for each `reset` or `truncated` notice. |
 | `drain NAME [--force] [--socket PATH]` / `undrain NAME [--socket PATH]` | Runtime maintenance of an uplink, through the control socket. |
-| `reload [--socket PATH]` | Reload the configuration through the control socket (equivalent to SIGHUP). |
+| `reload [--socket PATH] [--if-digest HEX] [--json]` | Reload the configuration through the control socket (equivalent to SIGHUP without `--if-digest`); `--if-digest` makes the reload conditional (FR-CFG-9), `--json` prints the result as FR-CFG-8 defines. |
 | `notify-test [--socket PATH]` / `notify-test --offline [--config PATH]` | Test every configured notification channel through the daemon and report each channel's outcome; `--offline` tests locally, as root, holding the instance lock, outside the service's sandbox (FR-MAIL-4). |
-| `forget-uplink NAME [--socket PATH] [--config PATH]` | Release the persisted id binding of a removed uplink (FR-MARK-4). While the daemon runs, it goes through the control socket; offline it requires root, the configuration and the instance lock. A permission or protocol failure never falls back to offline execution. |
+| `forget uplink NAME [--socket PATH] [--config PATH]` | Release the persisted id binding of a removed uplink (FR-MARK-4). While the daemon runs, it goes through the control socket; offline it requires root, the configuration and the instance lock. A permission or protocol failure never falls back to offline execution. |
 | `cleanup [--config PATH]` | Remove every PolyWAN artifact listed in the manifest and the configuration (1.x issue #22). Takes the instance lock, so it is refused while the daemon runs. |
 
 The API commands use `/run/polywan/status.sock` for `status` and `events` and `/run/polywan/api.sock` otherwise; `--socket` selects other paths, so clients need not read the root-owned configuration.
@@ -399,12 +420,16 @@ Commands exit with status 0 on success, 1 on failure and 2 on a usage error; mac
 
 ### 11.1 Format and lifecycle
 
-- **FR-CFG-1** TOML, default path `/etc/polywan/config.toml`. Unknown keys MUST be rejected with a precise message (file, line, key). The file carries no version key: 1.x configurations are YAML (FR-CFG-6), so there is no earlier schema to distinguish. Should a later release need an incompatible schema, it would add an optional `schema_version` key whose absence means this schema.
+- **FR-CFG-1** TOML, default path `/etc/polywan/config.toml`. Unknown keys MUST be rejected with a precise message (file, line, key). The file carries no version key: 1.x configurations are YAML (FR-CFG-6), and a key this schema does not define is rejected like any other unknown key.
 - **FR-CFG-2** Durations use human-readable strings (`"5s"`, `"500ms"`).
 - **FR-CFG-3** On SIGHUP or `reload`, the new configuration is fully validated first; if invalid, the running configuration is kept and a `reload_failed` event is emitted. If valid, it is applied by reconciliation (§12.2), without restarting probes of unchanged paths and without affecting connections of unchanged uplinks.
 - **FR-CFG-4** Structural settings (`fwmark_mask`, `table_base`, `rule_priority_base`, `route_protocol`, `firewall.mode`) cannot change on reload; the documentation describes the disruptive procedure (`cleanup`, then restart). `state_dir` MUST NOT change on reload; such a reload is rejected with `reload_failed`, retaining the running configuration (FR-CFG-3). It is not a structural setting and is not recorded in the manifest. To relocate it, stop the daemon with `on_shutdown = "keep"`, move the complete state directory while preserving its ownership, permissions and contents (IMPL-5), update the configuration and any service sandbox paths (IMPL-10), then restart. No cleanup is required. Connection continuity is subject to the warm-adoption conditions of FR-REC-8; relocation does not provide an unconditional no-outage guarantee.
-- **FR-CFG-5** The configuration file and its parent directories MUST be owned by root and not writable by group or others; otherwise the daemon refuses to start. The same requirements apply to `state_dir`, an absolute path without `..` components (its manifest drives what `cleanup` removes and restores as root; a directory not created yet is checked through the existing directory that will hold it), to `firewall.nft_path` in both firewall modes (external mode still executes this binary for the read-only inspections of FR-FW-2) and, when email is enabled, to `notify.email.sendmail`; executable paths MUST resolve to executable regular files. Ownership validation MUST cover the configured paths and every directory and target traversed through symbolic links, including the parent directories of the targets. These checks apply at startup, on reload, in online `check-config` and in the offline commands that act as root on what the configuration names (`cleanup`, offline `forget-uplink`, offline `notify-test`), before executing a proposed binary, and again before each execution of a configured binary. Failure refuses startup or online `check-config`; a reload is rejected with `reload_failed`, retaining the running configuration (FR-CFG-3). Online `check-config` checks the sendmail path but sends no notification. `check-config --offline` validates syntax and values only, without ownership checks or command execution. A trust failure at submission time is a failed notification and MUST NOT delay routing.
-- **FR-CFG-6** 1.x YAML configurations are not read; a 2.0 configuration is written anew, starting from the example (DIST-1). No migration guide or parameter mapping is provided.
+- **FR-CFG-5** The configuration file and its parent directories MUST be owned by root and not writable by group or others; otherwise the daemon refuses to start. The same requirements apply to `state_dir`, an absolute path without `..` components (its manifest drives what `cleanup` removes and restores as root; a directory not created yet is checked through the existing directory that will hold it), to `firewall.nft_path` in both firewall modes (external mode still executes this binary for the read-only inspections of FR-FW-2) and, when email is enabled, to `notify.email.sendmail`; executable paths MUST resolve to executable regular files. Ownership validation MUST cover the configured paths and every directory and target traversed through symbolic links, including the parent directories of the targets. These checks apply at startup, on reload, in online `check-config`, in the systemd generator (§12, which checks the configuration file and its directories without executing anything and generates nothing when a check fails) and in the offline commands that act as root on what the configuration names (`cleanup`, offline `forget`, offline `notify-test`), before executing a proposed binary, and again before each execution of a configured binary. Failure refuses startup or online `check-config`; a reload is rejected with `reload_failed`, retaining the running configuration (FR-CFG-3). Online `check-config` checks the sendmail path but sends no notification. `check-config --offline` validates syntax and values only, without ownership checks or command execution. A trust failure at submission time is a failed notification and MUST NOT delay routing.
+- **FR-CFG-6** 1.x YAML configurations are not read; a configuration is written anew, starting from the example (DIST-1). No migration guide or parameter mapping is provided.
+- **FR-CFG-7** **One source, one capture.** The configuration file is the only source of configuration: the API has no operation that adds, changes or removes configuration, and the runtime operations of §9 (drain, `forget`, `launch` and `attach`, the UDP flow reset, the portal-login window) change state, never configuration. Startup, `reload` and online `check-config` open the configuration's pathname afresh (never reusing an open descriptor, an inode or bytes read by an earlier load), read its bytes once, and compute the digest of, validate and parse that single capture. The **configuration digest** is the SHA-256 of those bytes; the status reports the digest of the running configuration together with the desired and applied generations (FR-API-2), so that a client can tell that a file is loaded from that it is fully applied (equal digests prove neither). The daemon, `check-config` and the systemd generator find the configuration the same way: the default path, or the `--config` path the daemon's unit passes, through a mechanism both can read (§12). The generator reads the file on disk independently of the daemon: an unrelated `daemon-reload` regenerates from the file as it is, even after PolyWAN rejected it, and a file changed between a reload's capture and the systemd manager reload can make them disagree. The daemon therefore checks, at startup and after every systemd manager reload it triggers, that each registered unit's effective start-up handshake matches the configuration it runs, and reports a mismatch as partial application of the reload (at startup: status `degraded`, naming the units); online `check-config` and `polywan status` report a mismatch left by a manager reload the daemon did not trigger (§12). Protection of service starts requires a valid configuration on disk and an effective handshake.
+- **FR-CFG-8** **Candidate validation.** Online `check-config --config PATH` validates a candidate file as completely as startup and `reload` would: syntax, values, the rules of §11.3, every system check that startup and `reload` make (the eBPF support of FR-CFG-15 included), the candidate's compatibility with the manifest's structural settings and recorded identities (FR-CFG-4, FR-MARK-4), including whether every identity it needs can be allocated (FR-CFG-17), and, while the daemon runs, the reload rules that compare it with the running configuration (FR-CFG-4). It allocates no identity, writes no state and changes neither the kernel nor systemd. For the same bytes and unchanged system and daemon state, a `reload` does not refuse a candidate that `check-config` accepted for a configuration-validation reason that `check-config` did not report; preparation and application (listeners, kernel operations) can still fail, and acceptance at a later time is not promised. With `--json`, `check-config` and `reload` print one JSON object: `result` (`check-config`: `"accepted"` or `"rejected"`; `reload`: `"applied"`, `"partial"`, `"rejected"` or `"unknown"`, the last when the outcome could not be confirmed, FR-API-3), `digest`, the SHA-256 of the bytes captured (it identifies them, and proves neither acceptance nor application; absent when no capture was obtained or its digest did not reach the client, and never inferred from `if_digest`), and `findings`, each with `severity` (`error`, `warning` or `info`), a stable `code` (the identifier of the check, limit or failed step in the documentation where one exists), `message`, and `file`, `line` and `key` where they apply; the failed steps of a partial application are findings with severity `error`. The JSON output is a stable interface, with the compatibility rule of FR-API-5.
+- **FR-CFG-9** **Conditional reload.** `POST /v1/reload` accepts an optional body `{"if_digest": "HEX"}` and then refuses the reload, before any side effect, when the digest of the bytes it captured (FR-CFG-7) differs, so that a program reloads only the file it wrote; the response reports the digest of the bytes it accepted. `polywan reload --if-digest HEX` passes it.
+- **FR-CFG-10** **A schema friendly to editing by programs.** Uplinks, strategies and policies are identified by their unique `name`, downlinks and overlays by their interface identity (FR-CFG-12). The order of `[[policy]]` blocks is their evaluation order and the order of `[[overlay]]` blocks their precedence (§4.3); new uplinks receive ids in the order of their `[[uplink]]` blocks, then new overlays in the order of their `[[overlay]]` blocks, and reordering never changes an allocated id (FR-MARK-4); no other order of blocks is significant (inside a strategy, the order of `tiers` is). There are no include files and no second location. The documentation describes the write protocol for a program that edits the file: an advisory lock shared by cooperating writers, a documented file in `/run/polywan` distinct from the instance lock of IMPL-6, held until the reload's result; edits limited to the keys the program manages, preserving comments and writing policies as `[[policy]]` tables; a candidate in the same directory, created to satisfy FR-CFG-5, flushed to disk and validated with `check-config --config`; a rename over the file only if its digest is still the one read, then a flush of the directory; `reload` with `if_digest`; the result shown as applied, partially applied, rejected or unknown, never followed by a blind rollback over later edits. It states that the protocol does not protect against editors that do not take the lock.
 
 ### 11.2 Schema
 
@@ -413,29 +438,38 @@ Commands exit with status 0 on success, 1 on failure and 2 on a usage error; mac
 | `routing.table_base` | integer | 1000 | 192 consecutive tables within 1–4294967294, excluding 253–255 |
 | `routing.rule_priority_base` | integer | 1000 | ≥ 1, base + 699 < 32766 |
 | `routing.route_protocol` | integer | 249 | 5–255 |
-| `routing.fwmark_mask` | integer | `0x00ff0000` | exactly 8 contiguous bits |
-| `routing.all_down_policy` | `"ready"` / `"keep"` | `"ready"` | |
+| `routing.fwmark_mask` | integer | `0xff000000` | exactly 8 contiguous bits; disjoint from `0x00ff0000` when an overlay is a Tailscale interface (FR-CFG-16) |
+| `routing.all_down_policy` | `"ready"` / `"keep"` | `"ready"` | applies to the default strategy (§4.4) |
 | `routing.discovery_tables` | list of table names or ids | `["main"]` | MUST NOT intersect PolyWAN's range |
-| `routing.manage_sysctls` | bool | true | |
+| `routing.manage_sysctls` | bool | true | §4.6 |
+| `routing.arp_scope` | `"uplinks"` / `"all"` | `"uplinks"` | where the ARP settings of §4.6 are written: on each uplink interface, or through `net.ipv4.conf.all` (every interface); `conf.default` is never changed; with `manage_sysctls = false`, nothing is written and the scope selects the values compared |
+| `routing.multipath_hash` | `"addresses"` / `"layer4"` | `"addresses"` | what spreads new connections over the members of a multipath route: their source and destination addresses, or the addresses with the protocol and ports (§4.6) |
+| `routing.flow_offload` | `"auto"` / `"on"` / `"off"` | `"auto"` | §4.8; `"on"` requires `firewall.mode = "managed"`; no effect in host mode (FR-CFG-11) |
+| `routing.udp_recovery` | bool | true | ends the forwarded UDP flows of a failed path so that they can resume through another (§4.8); no effect in host mode |
+| `routing.overlay_kill_switch` | bool | false | requires at least one `[[overlay]]` (FR-CFG-16, §7) |
 | `routing.reconcile_interval` | duration | `"60s"` | 10 s – 1 h |
 | `routing.on_shutdown` | `"keep"` / `"cleanup"` | `"keep"` | |
 | `firewall.mode` | `"managed"` / `"external"` | `"managed"` | |
 | `firewall.nat_priority` | integer | 100 | −149 – 400 (strictly after the −150 postrouting marking chain) |
 | `firewall.nft_path` | absolute path | `/usr/sbin/nft` | file and parent directories trusted in both modes (FR-CFG-5) |
-| `downlink[].interface` | string | — | at least one downlink; unique; not an uplink |
-| `uplink[].id` | integer | — | 1–63, unique, stable (FR-MARK-4) |
-| `uplink[].name` | string | — | `[a-z0-9_-]{1,32}`, unique |
+| `downlink[]` | table | absent | zero or more; none means host mode (FR-CFG-11) |
+| `downlink[].interface` / `downlink[].permanent_mac` | string | — | exactly one of the two (FR-CFG-12) |
+| `downlink[].offload` | bool | true | false: the interface's traffic is never accelerated (§4.8) |
+| `uplink[]` | table | — | at least one |
+| `uplink[].name` | string | — | `[a-z0-9_-]{1,32}`, unique among uplinks; the uplink's identity (FR-MARK-4) |
 | `uplink[].description` | string | name | |
-| `uplink[].interface` | string | — | unique across uplinks and downlinks |
-| `uplink[].priority` | integer | none | 1–1000; absent means not eligible |
-| `uplink[].weight` | integer | 1 | 1–256 |
-| `uplink[].ipv4` / `uplink[].ipv6` | table | absent | absent means the family is disabled on this uplink; at least one per uplink |
+| `uplink[].interface` / `uplink[].permanent_mac` | string | — | exactly one of the two (FR-CFG-12) |
+| `uplink[].priority` | integer | none | 1–1000; absent: not a member of the default strategy, while strategies and policies may still name the uplink (§4.4) |
+| `uplink[].weight` | integer | 1 | 1–256; the uplink's share of new connections among the selected members of every selection it belongs to (§4.4) |
+| `uplink[].ipv4` / `uplink[].ipv6` | table | absent | absent: the family is disabled on this uplink; present, also empty: enabled, with the defaults below; at least one per uplink |
 | `uplink[].ipvX.source` | `"auto"` / address | `"auto"` | address of the matching family; static if `nat = "snat"` |
-| `uplink[].ipvX.gateway` | `"auto"` / address | `"auto"` | address of the matching family |
+| `uplink[].ipvX.gateway` | `"auto"` / address | `"auto"` | address of the matching family; a static gateway is the remedy when another program removes or replaces the line's default route before PolyWAN starts (FR-DISC-3) |
 | `uplink[].ipvX.gateway_onlink` | bool | false | only with a static `gateway` (FR-DISC-4) |
-| `uplink[].ipvX.nat` | `"masquerade"` / `"snat"` / `"none"` | IPv4: `"masquerade"`; IPv6: required | |
+| `uplink[].ipvX.nat` | `"masquerade"` / `"snat"` / `"none"` | with downlinks: IPv4 `"masquerade"`, IPv6 required | MUST NOT be set in host mode (FR-CFG-11) |
+| `uplink[].offload` | bool | true | false: the interface's traffic is never accelerated (§4.8) |
 | `uplink[].health` | table | — | per-uplink override of any `health` key |
-| `health.interval` | duration | `"5s"` | 1 s – 5 min |
+| `health.interval` | duration | `"5s"` | 1 s – 5 min; the probing interval of paths in use (§5.2) |
+| `health.standby_interval` | duration | `"60s"` | from `interval` to 1 h, compared on each uplink's effective values; the probing interval of standby paths (§5.2); equal to `interval`: standby paths are probed like the others |
 | `health.timeout` | duration | `"1s"` | `timeout × attempts < interval` |
 | `health.attempts` | integer | 2 | 1–5 |
 | `health.required_reachable` | integer | 2 | 1 – number of distinct targets |
@@ -445,14 +479,29 @@ Commands exit with status 0 on success, 1 on failure and 2 on a usage error; mac
 | `health.quality.max_loss` | float | none | 0–1 |
 | `health.quality_window` | integer | 6 | 2–100 rounds |
 | `health.quality_min_samples` | integer | 10 | 1 – targets × `quality_window` |
-| `policy[].name` | string | — | unique |
-| `policy[].family` | `"ipv4"` / `"ipv6"` | — | target uplink must enable it |
-| `policy[].input_interface` | string | any downlink | MUST be a downlink |
-| `policy[].source` / `destination` | prefix | any | family must match |
-| `policy[].protocol` | `"tcp"` / `"udp"` / `"sctp"` / `"icmp"` / `"icmpv6"` | any | `icmp` only with IPv4, `icmpv6` only with IPv6; ports only with tcp/udp/sctp |
-| `policy[].destination_port` | integer or `"A-B"` | any | 1–65535 |
-| `policy[].uplink` | uplink name | — | MUST exist |
-| `policy[].fallback` | `"balance"` / `"block"` | `"balance"` | |
+| `strategy[]` | table | absent | |
+| `strategy[].name` | string | — | `[a-z0-9_-]{1,32}`, unique among strategies |
+| `strategy[].tiers` | list of lists of uplink names | — | at least one tier, no tier empty; configured uplinks, each at most once in the strategy (FR-CFG-14) |
+| `strategy[].last_resort` | `"default"` / `"block"` / `"ready"` | `"default"` | what new connections get while no tier has a healthy candidate (§4.4) |
+| `policy[]` | table | absent | at most 39 with `scope = "local"` (FR-CFG-17) |
+| `policy[].name` | string | — | unique among policies |
+| `policy[].scope` | `"forwarded"` / `"local"` | `"forwarded"` | `"forwarded"`: connections forwarded from downlinks; `"local"`: the router's own connections (§4.5) |
+| `policy[].family` | `"ipv4"` / `"ipv6"` | both, or the family the selectors imply | FR-CFG-13 |
+| `policy[].input_interface` | downlink | any downlink | forwarded only; a configured downlink, written as its `interface` or `permanent_mac` value (addresses compared without regard to case); follows the matched device |
+| `policy[].source` | prefix | any | forwarded only |
+| `policy[].destination` | prefix | any | |
+| `policy[].protocol` | `"tcp"` / `"udp"` / `"sctp"` / `"icmp"` / `"icmpv6"` | any | `icmp` implies IPv4, `icmpv6` IPv6 |
+| `policy[].destination_port` | integer or `"A-B"` | any | 1–65535, A ≤ B; only with `protocol` `"tcp"`, `"udp"` or `"sctp"` |
+| `policy[].user` | user name or numeric uid | — | local only; one of the four local selectors (FR-CFG-15) |
+| `policy[].unit` | systemd unit name | — | local only; a system service or slice (FR-CFG-15) |
+| `policy[].application` | application id | — | local only (FR-CFG-15) |
+| `policy[].launcher` | launcher group name | — | local only; `[a-z0-9_-]{1,32}` (FR-CFG-15) |
+| `policy[].uplink` | uplink name | — | exactly one of `uplink` and `strategy` (FR-CFG-14) |
+| `policy[].strategy` | strategy name | — | a configured strategy |
+| `policy[].fallback` | `"balance"` / `"block"` | `"balance"` | only with `uplink` |
+| `overlay[]` | table | absent | |
+| `overlay[].interface` | string | — | unique; not the interface of an uplink or a downlink (FR-CFG-16) |
+| `overlay[].bootstrap_dns` | bool | false | only with `routing.overlay_kill_switch = true` (FR-CFG-16, §7) |
 | `notify.coalesce` | duration | `"30s"` | |
 | `notify.email` | table | absent | absent disables email; keys `from`, `to`, `sendmail`, `max_per_hour`, `events` |
 | `notify.email.from` | string | required | one ASCII mailbox (FR-MAIL-1) |
@@ -469,25 +518,62 @@ Commands exit with status 0 on success, 1 on failure and 2 on a usage error; mac
 | `metrics.listen` | socket address | absent | |
 | `state_dir` | path | `/var/lib/polywan` | absolute, without `..` components; cannot change on reload (FR-CFG-4); directory requirements in IMPL-5 and FR-CFG-5 |
 
-### 11.3 Example
+### 11.3 Rules across keys
+
+These rules are part of validation (FR-CFG-3, FR-CFG-8). Offline validation applies those that need no system information.
+
+- **FR-CFG-11** **Host mode.** A configuration without `[[downlink]]` is in **host mode**: PolyWAN routes local traffic only and never changes IP forwarding (FR-SYS-1). There is no mode key. In host mode forwarded policies are refused, since they could match nothing, with a message pointing to `scope = "local"`; `nat` MUST NOT be set, and an IPv6 path needs none (FR-NAT-1); `flow_offload` and `udp_recovery` have no effect: the status shows that flow offload is inactive and why, and `check-config` and startup warn when `flow_offload = "on"` is set. Containers and virtual machines on the machine reach the internet through bridges whose traffic is forwarded: such a bridge is declared as a downlink, and the configuration is then not in host mode. A reload that adds the first downlink or removes the last one is validated against the rules of the configuration it produces.
+- **FR-CFG-12** **Interface identity.** Every `[[uplink]]` and `[[downlink]]` names its device with exactly one of `interface` (the interface name) and `permanent_mac` (the device's permanent hardware address: six colon-separated pairs of hexadecimal digits, case-insensitive, all-zero refused); an `[[overlay]]` uses `interface`. `permanent_mac` matches a device whose permanent address as the kernel reports it (`IFLA_PERM_ADDRESS`) is non-zero and equal, never its current address, so that a device keeps its role when it is renamed or plugged into another port; devices without a permanent address (bridges, VLANs, bonds, PPP and tunnel interfaces among them) are named with `interface`. The same interface name or the same permanent address in two blocks, uplinks, downlinks and overlays together, is refused. Wherever PolyWAN needs the device's name (per-interface settings, nftables interface matches, probe sockets), it uses the matched device's current name and follows it across renames; conflicts that only the running system shows, such as two devices with one configured permanent address, are handled by FR-DISC-1.
+- **FR-CFG-13** **Families of a policy.** Without `family`, a policy applies to both managed families (§4.3), except that a `source` or `destination` prefix, or `protocol = "icmp"` (IPv4) or `"icmpv6"` (IPv6), fixes its family; constraints that imply different families, and a `family` that contradicts them, are refused. In a managed family that no member of the policy's selection enables, the selection is empty, and the policy behaves as with any empty selection (§4.5): a falling-through policy hands its connections to the default stage, a terminal one rejects them. A managed family (§4.3) is never silently left out of a policy. With `family` set, at least one member of the selection MUST enable it.
+- **FR-CFG-14** **Selections.** A policy names exactly one of `uplink` and `strategy`, and `fallback` only with `uplink`. `uplink = "x"` is shorthand for a strategy with the single tier `["x"]` whose `last_resort` is `"default"` with `fallback = "balance"` and `"block"` with `fallback = "block"` (§4.5). A strategy's tiers name configured uplinks, each at most once in the strategy; an uplink without `priority` may be named. Names in `tiers` are uplink names only; a name that is no uplink's but is an overlay's interface is refused with a message saying that a VPN cannot be a tier of a strategy. A strategy that no policy names is accepted with a warning from startup and `check-config`: it is allocated no selection number and installs nothing, and a number allocated while a policy named it stays reserved after its last reference goes (FR-CFG-17).
+- **FR-CFG-15** **Local policies.** A policy with `scope = "local"` has exactly one **who** selector, `user`, `unit`, `application` or `launcher`, and optional **what** selectors (`destination`, `protocol`, `destination_port`); `source` and `input_interface` are refused. A who selector in a forwarded policy is refused with a message pointing to `scope = "local"`. The who selectors:
+  - `user`: a user name (a TOML string), resolved to its uid at startup, at each reload and by online `check-config` (an unknown name is refused), or a numeric uid (a TOML integer from 0 to 4294967294), accepted as it is. It selects the sockets that uid creates, at their creation (§4.5).
+  - `unit`: the full name of a system service (`NAME.service`, an instance as `NAME@INSTANCE.service`) or of a slice (`NAME.slice`); templates, globs, other unit types, PolyWAN's own unit, the root slice `-.slice` and a slice that contains PolyWAN's unit (known online; offline validation refuses `-.slice` only) are refused. Aliases are resolved to the unit they name, and groups are keyed and checked by that canonical name (§12). A service is **registered**: the systemd generator adds a start-up handshake to it, so that the sockets of each new start are in the group from the start; a registered service already running is attached in place, which covers its new sockets only (§12). A slice has no handshake: it selects every control group below it from when PolyWAN attaches it, after the slice appears. User units are not selectable with `unit`; `application` and `launcher` cover them.
+  - `application`: an application id, compared exactly with the unescaped application id of the units that user managers create under systemd's naming scheme for desktop applications (`app[-LAUNCHER]-ID-RANDOM.scope`, `app[-LAUNCHER]-ID[@RANDOM].service`, and the D-Bus activated `dbus-…-ID@N.service`). The id is the one the program or its launcher writes, which is not always the name of its desktop file. Attachment is eventual: a scope is attached after it appears, and sockets created before cannot be marked.
+  - `launcher`: a launcher group name; programs started with `polywan launch NAME -- PROGRAM [ARGS]` join it (§9). The program runs only after it is attached; sockets it inherits are not covered, and processes that leave its scope are covered only once they are followed or attached (§12), sockets created before that remaining unmarked.
+
+  For every group: sockets keep the mark of their creation, so existing sockets are never re-marked; DNS resolved through a shared local resolver (systemd-resolved) follows the resolver's policy, not the group's; a single-instance program can hand a launch to an instance already running outside the group (§12).
+
+  Policies with the same `unit`, `application` or `launcher` value share one **group**, keyed `unit:NAME`, `application:ID` or `launcher:NAME`; `user` policies need no group. A `user` and a group cannot be combined in one policy. Two groups whose control groups are the same or nested are refused: by validation where the unit names establish it (nested slices such as `a.slice` and `a-b.slice`), otherwise when the control groups are resolved (§12). When group programs cannot be attached because the kernel or the platform lacks the eBPF support they need (§12.1), startup, `reload` and online `check-config` report it. The configuration is still accepted, with the status `degraded` and an explanation, when every group policy is falling through or names a registered service or a launcher group: the sockets of falling-through group policies are classified as if no group matched (later `user` policies, then the default stage); a terminal policy on a registered service blocks each new start of that service through its handshake, and one on a launcher group makes `polywan launch` refuse to run the program. Terminal policies on an `application` or on a slice, which have no handshake, make startup and `reload` fail with the same explanation. The handshake does not protect a terminal service that was already running: the status names it as running unattached (§12).
+- **FR-CFG-16** **Overlays and the kill switch.** An `[[overlay]]` declares a WireGuard interface (brought up by wg-quick, NetworkManager or another tool) or a Tailscale interface; PolyWAN tells them apart from other tunnels by the WireGuard link kind and by Tailscale's own routing rules (§4.3), derives the transport and table from the running system, and reports, with the exact settings to change, what prevents the derivation (§4.3). A declared interface that does not exist yet is accepted (a VPN usually comes up after PolyWAN); an existing interface that is neither is refused, with a message saying that other VPNs are routed through their VPN default while the kill switch is off and are blocked while it is on (§4.3, §7). A Tailscale overlay requires a `fwmark_mask` disjoint from `0x00ff0000`, where Tailscale keeps its own marks. `overlay_kill_switch = true` requires at least one `[[overlay]]`. `bootstrap_dns = true` requires `overlay_kill_switch = true`; it lets the router's DNS queries leave outside the VPN for a bounded time while that overlay starts, for a VPN server or a Tailscale control server given by name (§7). Configurations whose only overlays are Tailscale interfaces are accepted with the kill switch: Tailscale's official control plane needs no allowance; another control server given by name may need `bootstrap_dns`. Tailscale's start under the kill switch depends on the marks it sets on its own connections, a behaviour of the Tailscale versions tested (§15); the connections it makes without them are blocked, and the readiness Tailscale reports does not mean that traffic through an exit node already flows.
+- **FR-CFG-17** **Capacity.** Uplinks and overlays share the 63 path ids (FR-MARK-2); selections (each strategy a policy names, and each uplink named by a policy's `uplink`, counted once whatever the number of policies naming it) and groups have 31 numbers each (§4.2); at most 39 policies are local (§4.3). Selection and group numbers are allocated like ids: the lowest free number, in the order in which policies first name the selection or the group. An id or number whose key left the configuration, or whose selection or group no policy references any more, stays reserved until `polywan forget` releases it (FR-MARK-4). A configuration beyond a limit is refused; when reserved ids or numbers cause the refusal, the message names their keys and the `polywan forget` command that releases each. Offline validation checks the limits without the reservations.
+
+### 11.4 Examples
+
+These examples show the schema at work; the packaged example (DIST-1) is a minimal configuration. Each `[[uplink]]` block is one internet line; the `[uplink.ipv4]`, `[uplink.ipv6]` and `[uplink.health]` tables that follow it belong to that line.
+
+A router with three internet lines and one LAN:
 
 ```toml
+# PolyWAN on a router with three internet lines and one LAN.
+#
+# Each [[uplink]] block is one internet line. The [uplink.ipv4] and
+# [uplink.ipv6] tables that follow it belong to that line and enable
+# the family on it: a line without [uplink.ipv6] carries no IPv6.
+# Settings shown commented out are defaults or optional overrides.
+
 [routing]
-all_down_policy = "ready"
+# When every line fails its health checks, keep using the best lines
+# that are still up at the link level.
+# all_down_policy = "ready"
+# Accelerate established connections in the kernel where it is safe.
+# flow_offload = "auto"
+# Move forwarded UDP flows (VPNs, calls) off a line that failed.
+# udp_recovery = true
+# New connections between the same two addresses use the same line
+# (as long as the lines in use and their weights do not change).
+# multipath_hash = "addresses"
 
 [[downlink]]
-interface = "lan0"
-
-[[downlink]]
-interface = "dmz0"
+interface = "br-lan"                  # the LAN bridge (bridges have no permanent MAC)
+# offload = false                     # opt out if this interface must not be accelerated
 
 [[uplink]]
-id = 1
 name = "fiber"
 description = "Fiber 1 Gbps (provider A)"
-interface = "wan0"
-priority = 1
-weight = 10
+permanent_mac = "3c:ec:ef:10:20:30"   # the network card, whatever its name
+priority = 1                          # lowest number = preferred group
+weight = 10                           # share of new connections inside the group
 
 [uplink.ipv4]
 nat = "masquerade"
@@ -496,10 +582,9 @@ nat = "masquerade"
 nat = "masquerade"
 
 [[uplink]]
-id = 2
 name = "fwa5g"
 description = "5G FWA (provider B, CGNAT)"
-interface = "wan1"
+permanent_mac = "3c:ec:ef:10:20:31"
 priority = 1
 weight = 3
 
@@ -510,26 +595,33 @@ nat = "masquerade"
 nat = "masquerade"
 
 [[uplink]]
-id = 3
-name = "metered"
+name = "lte"
 description = "Metered LTE, last resort"
-interface = "ppp0"
-priority = 2
+interface = "ppp0"                    # PPP interfaces have no MAC: identified by name
+priority = 2                          # used only when no priority-1 line is healthy
 
 [uplink.ipv4]
 nat = "masquerade"
 
+[uplink.health]                       # health settings for this line only
+standby_interval = "5m"               # metered: check it rarely while it is not needed
+
 [health]
-interval = "5s"
-timeout = "1s"
-attempts = 2
-required_reachable = 2
+interval = "5s"                       # lines in use are checked every 5 s
+standby_interval = "60s"              # lines not needed at the moment, every 60 s
 
-[health.ipv4]
-targets = ["icmp:1.1.1.1", "icmp:8.8.8.8", "icmp:9.9.9.9", "icmp:208.67.222.222"]
+# A strategy ranks lines for the traffic of a policy: tiers are tried
+# in order, the lines inside a tier share the traffic by weight.
+[[strategy]]
+name = "voice"
+tiers = [["fiber"], ["fwa5g"]]        # the fiber, then the 5G; never the metered LTE
+last_resort = "block"                 # when both fail, refuse rather than use the LTE
 
-[health.ipv6]
-targets = ["icmp:2606:4700:4700::1111", "icmp:2001:4860:4860::8888", "icmp:2620:fe::fe"]
+# Policies are checked in order; the first that matches decides.
+[[policy]]
+name = "phones"
+source = "192.168.10.0/24"            # the VoIP phones' network (an IPv4 prefix: IPv4 only)
+strategy = "voice"
 
 [[policy]]
 name = "smtp-via-fiber"
@@ -538,7 +630,14 @@ source = "192.168.1.25/32"
 protocol = "tcp"
 destination_port = 25
 uplink = "fiber"
-fallback = "block"
+fallback = "block"                    # the mail server's PTR record is on the fiber address
+
+# A policy for the router's own traffic: its DNS resolver prefers the fiber.
+[[policy]]
+name = "resolver"
+scope = "local"
+unit = "unbound.service"              # PolyWAN adds a start-up hook to this service
+uplink = "fiber"                      # when the fiber is down, the resolver follows the other lines
 
 [notify.email]
 from = "router@example.com"
@@ -546,18 +645,125 @@ to = ["admin@example.com"]
 # The mail system (for example msmtp) is configured separately; test it
 # through the running daemon with `polywan notify-test`.
 sendmail = "/usr/sbin/sendmail"
+```
 
-[[notify.hook]]
-command = ["/usr/local/bin/polywan-to-ntfy"]
-events = ["path_state_changed", "active_set_changed"]
+A laptop in host mode:
 
-[api]
-# Status and event history are readable by every local user by default.
-# status_group = "monitoring"   # restrict them to an existing group
-# status_socket = ""            # or disable the status socket
+```toml
+# PolyWAN on a laptop. There is no [[downlink]]: PolyWAN routes only
+# this machine's own connections ("host mode"); it neither enables nor
+# disables IP forwarding. Every policy here is a local one.
+#
+# An empty [uplink.ipv4] or [uplink.ipv6] table enables that family on
+# the line with automatic settings (address and gateway as the network
+# gives them).
 
-[metrics]
-listen = "127.0.0.1:9750"
+[[uplink]]
+name = "ethernet"
+description = "USB-C Ethernet adapter (desk)"
+permanent_mac = "00:e0:4c:68:01:02"   # follows the adapter to any USB port
+priority = 1
+
+[uplink.ipv4]
+# gateway = "auto"
+
+[uplink.ipv6]
+# gateway = "auto"
+
+[[uplink]]
+name = "wifi"
+permanent_mac = "a4:c3:f0:11:22:33"
+priority = 2                          # default traffic uses it when the Ethernet is not healthy
+
+[uplink.ipv4]
+
+[uplink.ipv6]
+
+[[uplink]]
+name = "phone"
+description = "Phone, USB tethering (metered)"
+permanent_mac = "5e:08:ed:7d:41:fc"   # the permanent address the kernel reports for the phone; if it
+                                      # changes per session, use interface = "usb0" instead
+# no priority: used only by the strategies and policies that name it
+
+[uplink.ipv4]
+
+[uplink.health]
+standby_interval = "5m"               # check the phone rarely while nothing needs it
+
+[[strategy]]
+name = "calls"
+tiers = [["ethernet", "wifi"], ["phone"]]   # Ethernet and Wi-Fi together, the phone only when both fail
+
+[[strategy]]
+name = "home-lines"
+tiers = [["ethernet"], ["wifi"]]
+last_resort = "block"                 # a backup can wait: never over the phone
+
+[[policy]]
+name = "video-calls"
+scope = "local"                       # the machine's own traffic
+application = "org.chromium.Chromium" # sockets this application's processes open once attached
+                                      # (the companion lists the ids it sees)
+strategy = "calls"
+
+[[policy]]
+name = "backups"
+scope = "local"
+user = "restic"                       # every connection made by this user
+strategy = "home-lines"
+
+[[policy]]
+name = "work"
+scope = "local"
+launcher = "work"                     # programs started with `polywan launch work -- PROGRAM`
+uplink = "ethernet"
+fallback = "block"                    # only over the Ethernet, never another line
+```
+
+A laptop with a WireGuard VPN and the kill switch:
+
+```toml
+[routing]
+# Nothing leaves directly through a line, VPN up or down, except the
+# VPN's own traffic, local-network essentials (DHCP, neighbour
+# discovery) and what a policy explicitly allows.
+overlay_kill_switch = true
+
+[[overlay]]
+interface = "wg0"                     # wg0.conf needs Table = <n> and an FwMark outside PolyWAN's
+                                      # mark bits; PolyWAN prints the exact lines if they are missing
+# bootstrap_dns = true                # only if Endpoint is a name, not an IP address: lets the
+                                      # machine's DNS queries out for up to 2 minutes while wg0 starts
+
+[[uplink]]
+name = "wifi"
+permanent_mac = "a4:c3:f0:11:22:33"
+priority = 1
+
+[uplink.ipv4]
+
+[uplink.ipv6]                         # keep both families: a family left out is blocked by the
+                                      # kill switch on a network that offers it, and
+                                      # check-config reports it
+
+[[uplink]]
+name = "phone"
+permanent_mac = "5e:08:ed:7d:41:fc"
+priority = 2
+
+[uplink.ipv4]
+
+[uplink.ipv6]
+
+# A program allowed to bypass the VPN: the video-call app goes
+# directly over the Wi-Fi (the laptop's DNS resolver is not covered).
+[[policy]]
+name = "calls-direct"
+scope = "local"
+launcher = "direct"                   # `polywan launch direct -- PROGRAM`
+uplink = "wifi"
+fallback = "block"
 ```
 
 ## 12. Architecture and implementation
@@ -610,7 +816,7 @@ Reconciliation rules:
   - the **manifest**: structural settings, owned table and priority ranges, protocol, nftables table name, uplink id/name bindings (including reserved ids of removed uplinks), and the **baseline** of every sysctl PolyWAN has changed, recorded the first time PolyWAN changes it and kept across restarts until cleanup. The manifest is written before the kernel objects it describes are created (write-ahead);
   - the **drain state**;
   - the **health checkpoint**: boot identifier (`/proc/sys/kernel/random/boot_id`), `CLOCK_BOOTTIME` timestamp, configuration digest, and per path its identity (uplink id, family, ifindex, source, gateway), state, state-since, hysteresis counters, plus the active set of each family. It is written at every transition and at least every 30 s. A checkpoint is valid only with the same boot identifier, an age under 10 min and the same structural settings; a path's entry is used only if its uplink id, family, ifindex, source and gateway are unchanged, otherwise that path starts cold.
-- **IMPL-6** At startup PolyWAN takes an exclusive lock on `/run/polywan/lock`. The lock file MUST be a root-owned regular file with mode 0600, created with those permissions from the outset; an existing file is validated before locking, and symbolic links are refused. The file is never unlinked or replaced while the lock is acquired or released. A second instance, `cleanup`, `forget-uplink` and `notify-test --offline` MUST refuse to run while the lock is held. Then, before any mutation: if the manifest exists, its structural settings MUST equal the configuration's, otherwise startup fails with instructions (run `cleanup`, which uses the manifest, then start with the new settings); if the manifest is missing but PolyWAN-tagged objects exist in the configured ranges, they are adopted only if consistent with the configuration, otherwise startup fails; a corrupt or unknown-version manifest or drain state file makes startup fail unless `run --reset-state` is given (a manifest whose sysctl keys are not paths below `/proc/sys/net` is corrupt, and `cleanup` refuses it too). Reset discards drain state and health checkpoints but never the manifest's sysctl baseline unless the manifest itself is unreadable. Other errors reading drain state fail startup. A health checkpoint that cannot be read, decoded or interpreted because of its version is ignored with a warning; all paths then use cold-start initialisation under FR-HEALTH-1, which is an accepted fallback, not equivalent to restoring the checkpoint (a previously unhealthy ready path starts `up`). These validations precede manifest and routing mutations. Untagged objects in the ranges are collisions (FR-ROUTE-6).
+- **IMPL-6** At startup PolyWAN takes an exclusive lock on `/run/polywan/lock`. The lock file MUST be a root-owned regular file with mode 0600, created with those permissions from the outset; an existing file is validated before locking, and symbolic links are refused. The file is never unlinked or replaced while the lock is acquired or released. A second instance, `cleanup`, offline `forget` and `notify-test --offline` MUST refuse to run while the lock is held. Then, before any mutation: if the manifest exists, its structural settings MUST equal the configuration's, otherwise startup fails with instructions (run `cleanup`, which uses the manifest, then start with the new settings); if the manifest is missing but PolyWAN-tagged objects exist in the configured ranges, startup fails with instructions (run `cleanup`, then start): such objects are never adopted, since without the manifest the ids they encode cannot be bound to uplinks (FR-MARK-4), and `cleanup` without a manifest cannot restore the sysctl baseline; a corrupt or unknown-version manifest or drain state file makes startup fail unless `run --reset-state` is given (a manifest whose sysctl keys are not paths below `/proc/sys/net` is corrupt, and `cleanup` refuses it too). Reset discards drain state and health checkpoints but never the manifest's sysctl baseline unless the manifest itself is unreadable. Other errors reading drain state fail startup. A health checkpoint that cannot be read, decoded or interpreted because of its version is ignored with a warning; all paths then use cold-start initialisation under FR-HEALTH-1, which is an accepted fallback, not equivalent to restoring the checkpoint (a previously unhealthy ready path starts `up`). These validations precede manifest and routing mutations. Untagged objects in the ranges are collisions (FR-ROUTE-6).
 - **IMPL-7** On SIGTERM/SIGINT, by default PolyWAN leaves its artifacts in place (`on_shutdown = "keep"`), so that a restart or upgrade causes no outage; `on_shutdown = "cleanup"` removes them (FR-REC-4). `cleanup` uses the union of the manifest and the configuration, so that a changed configuration does not hide old artifacts: it evaluates each layout with its corresponding route protocol, removes their union without removing differently tagged objects, and applies FR-REC-4 to the combined cleanup. The manifest is removed only after all cleanup steps succeed.
 - **IMPL-8** No panics in the daemon path: every fallible operation returns an error handled by the caller (FR-REC-5, FR-REC-7).
 - **IMPL-9** Resource targets on a Raspberry Pi 4 with 4 uplinks, default settings and a release build, measured over 10 min excluding hook processes: under 1% of one CPU core on average, under 30 MB RSS. The measurement MAY use network namespaces and veth pairs; the topology, enabled families and features, measurement method and the Pi's operating conditions are recorded with the result.
@@ -670,7 +876,7 @@ Each scenario runs for IPv4 and for IPv6 unless stated otherwise, always with op
 | AS-16 | Drain A; drain all; undrain; restart while drained | No new connections or policy connections on A; existing ones continue; draining the last candidate needs `force`; drain survives restart | INV-2, INV-5 |
 | AS-17 | Third party deletes PolyWAN rules, routes and the nftables table | Restored within 1 s (rules, routes) or at the next reconciliation (table); repeated deletion leads to `degraded` and later recovery; invariants hold again after restoration | INV-3 |
 | AS-18 | `kill -9` while a long-lived connection runs on healthy B and A is probe-unhealthy; separately, a stop with artifacts kept and the state directory moved before the restart (FR-CFG-4) | Connection on B uninterrupted; A stays out of the active set after restart; no duplicate artifacts; after the move, bindings, checkpoint and sysctl baselines carried over (warm start, `cleanup` restores the settings) | INV-2 |
-| AS-19 | Reload adding, removing and reordering uplinks; reusing an id; separately, enable another family on an existing uplink while its nftables replacement fails | Connections of unchanged uplinks unaffected; id reuse rejected without `forget-uplink`. Newly enabled paths remain absent from the balancing route until their assignments are installed; existing-family connections continue | INV-2 |
+| AS-19 | Reload adding, removing, renaming and reordering uplinks; a fresh state directory started twice with the same file; an uplink re-added under a removed name and under a new name; overlays among the blocks reordered; separately, enable another family on an existing uplink while its nftables replacement fails | Connections of unchanged uplinks unaffected; reordering changes no id; the same file gives the same ids on a fresh state directory; a removed name keeps its id reserved until `forget uplink` and gets it back when re-added, a renamed uplink gets a new id; each id is persisted before any artifact uses it; `status` shows every id. Newly enabled paths remain absent from the balancing route until their assignments are installed; existing-family connections continue | INV-2 |
 | AS-20 | Invalid configuration on reload, including a changed `state_dir` (FR-CFG-4), an untrusted `firewall.nft_path` reached through a symbolic link, in both firewall modes, and an untrusted `notify.email.sendmail` (FR-CFG-5); the removed SMTP keys, malformed email addresses and CR/LF header injection attempts | Running configuration kept; `reload_failed` event without configuration excerpts in public responses; the untrusted binaries are refused by online `check-config` and at startup too, and never run; offline validation rejects invalid values and unknown keys without execution; online `check-config` sends no email | — |
 | AS-21 | Router-originated traffic: unbound, bound to A's address, replies to inbound connections to the router; bound to A's interface (TCP and UDP, Ethernet and point-to-point uplink) with A in and outside the active set and with A's path route withdrawn | Unbound balanced; bound to the address uses A; replies via arrival uplink; bound to the interface never leaves through another interface, behaves as §4.1.1 describes for each family | INV-4, INV-5 |
 | AS-22 | Retransmitted SYNs without answer and one-way UDP flows while the active set changes | Every packet of each flow leaves through the same uplink | INV-2 |
@@ -704,6 +910,14 @@ Each scenario runs for IPv4 and for IPv6 unless stated otherwise, always with op
 | AS-49 | IPv6 uplink whose Router Advertisement default route uses a single nexthop object (systemd-networkd 257 defaults); the object's gateway changes, then the object is deleted; separately, a default route using a nexthop group | Path ready through the resolved gateway; gateway change applied and object deletion makes the path not ready within the FR-DISC-5 bound; the group route is not used and a warning recommends a static gateway | INV-6 |
 | AS-50 | Connection from a host behind an interface PolyWAN does not manage to the router's address on that interface or to a LAN host, whose replies are routed by the balancing route through an uplink; normal outbound connections and probes alongside; then, with another uplink in the active set and a remote network that accepts asymmetric routing with untranslated reply sources, the uplink its replies use loses readiness | Replies of the unassigned connection are not assigned a path; after the loss of readiness they continue through the other active uplink; outbound connections get their path in postrouting; probes never assigned (§4.7) | — |
 | AS-51 | A user outside `api.group`: default, restricted (`api.status_group`, with supplementary membership) and disabled status socket; every method and path on the status socket and the metrics listener; socket path collisions and reloads that change access policies; slow headers, bodies and readers, 16 long polls, reconnection and request floods while carriers change and control commands run; `run --dry-run` with email and hooks configured; an unprivileged attempt to open the instance lock while no instance holds it | Status and events succeed without access to the configuration file; every write endpoint is refused on the status socket and the metrics listener with no side effect; the control socket refuses non-members; a restricted status socket admits members and refuses others; a disabled one is absent; private diagnostic markers never appear in public responses; unsafe collisions and failed reloads keep the running configuration; changed access policies close existing connections; resources stay bounded, the control socket stays responsive and routing deadlines hold; dry-run creates no listener and runs no notifier; the root-owned lock has mode 0600 and cannot be opened by an unprivileged user | INV-8 |
+| AS-52 | Host mode: a configuration without downlinks, with local policies, started with IP forwarding preset to 0 and, separately, to 1 (both families); separately, a forwarded policy, a `nat` setting (`"none"` included), IPv6 without `nat`, `flow_offload = "on"`; a reload adding a bridge downlink with `nat` on the uplinks, then one removing it while `nat` remains; `cleanup` | Forwarding unchanged after start, reloads and `cleanup` in host mode; the forwarded policy and `nat` refused, offline and online, with messages naming the remedy; IPv6 without `nat` accepted; the status shows flow offload inactive with its reason and `flow_offload = "on"` gives a warning; the first reload accepted, the second rejected with the running configuration kept | — |
+| AS-53 | Interface identity: `interface` and `permanent_mac` together and neither; an all-zero, malformed and upper-case address; the same address or name in two blocks, an overlay on an uplink's interface; a downlink named by `permanent_mac` referenced by `input_interface` in another case | Each invalid case refused with file, line and key; the upper-case address accepted and matched; `input_interface` resolves to the downlink. The runtime cases of identity (current address equal to a configured permanent one, renames, no matching device) are scenarios of FR-DISC-1 | — |
+| AS-54 | Policy families, with IPv6 managed through another uplink: a terminal and a falling-through policy without `family` over a selection whose members enable IPv4 only, with IPv4 and IPv6 traffic matching them; an IPv4 prefix with `family = "ipv6"`; an IPv4 source with an IPv6 destination; `protocol = "icmp"` with an IPv6 prefix; an explicit family that no member enables | IPv4 connections use the selection; IPv6 connections of the terminal policy are rejected and those of the falling-through policy take the default stage, none leaving through a non-member uplink otherwise; the contradictory and unsupported cases are refused | INV-3, INV-4 |
+| AS-55 | Selections: an unknown uplink, an uplink twice in a strategy, an empty tier, an overlay's interface in `tiers`, `fallback` with `strategy`, both `uplink` and `strategy`; a strategy no policy names, and one whose last policy is removed by a reload; one uplink named by forwarded and local policies with both `fallback` values; `destination_port` with `protocol = "icmp"` and without `protocol`, a range with A > B; exactly 31 selections, 31 groups, 39 local policies and 63 uplinks and overlays, then 32 selections, 32 groups, 40 local policies, 64 uplinks and overlays; a limit reached through reserved numbers of removed keys | Each invalid case refused with a precise message; the unused strategy accepted with a warning and no number, the unreferenced one keeping its number reserved; the shared uplink counted as one selection; the exact limits accepted; the reservation case names the reserved keys and their `forget` commands, and `check-config --offline` accepts it | — |
+| AS-56 | Local policies: two who selectors and none; a who selector without `scope = "local"`; `source` and `input_interface` with `scope = "local"`; an unknown user name, a numeric uid without an account; a template, a glob, a socket unit, PolyWAN's own unit, `-.slice`, `system.slice` (PolyWAN's unit in its packaged slice) and an alias as `unit`; nested slices; the same `unit` in two policies, once by its alias; separately, a kernel without the needed eBPF support with falling-through group policies followed by a matching `user` policy, then with a terminal policy on a registered service (started, and already running), then with a terminal `application` policy, then with a terminal policy on a slice | Invalid cases refused precisely; the numeric uid accepted; the alias resolved and the two policies sharing one group; without eBPF support `check-config` reports each case as startup would; the first configuration starts `degraded` and its group sockets follow the `user` policy; the terminal service does not start, and the one already running is shown as running unattached; the configurations with the terminal `application` and slice policies fail to start with the explanation | — |
+| AS-57 | Overlays and the kill switch: the kill switch without an overlay; `bootstrap_dns` without the kill switch; a declared interface that does not exist yet; an existing tunnel that is neither WireGuard nor Tailscale (an OpenVPN `tun` device); a Tailscale overlay with a mask overlapping `0x00ff0000`, and one with the default mask; a Tailscale-only configuration with the kill switch, with and without `bootstrap_dns`; `flow_offload = "on"` with `firewall.mode = "external"` | The absent interface, the Tailscale overlay with the default mask and the Tailscale-only configurations accepted; every other case refused with its message (the OpenVPN device's message says that it is routed through its VPN default while the kill switch is off and blocked while it is on) | — |
+| AS-58 | A program editing the file: `check-config --config` on a candidate with new uplinks, strategies and groups, then the state directory, the kernel and systemd compared; a candidate changing `state_dir` while the daemon runs; `--json` output on valid and invalid candidates and on applied, partial, rejected and unknown reloads; `reload --if-digest` with a stale and with the current digest; an unrelated `daemon-reload` after a rejected edit of a registered unit's policy; the file replaced between two reloads; two cooperating writers following the documented protocol | Nothing allocated, written or changed by the check, which reports every configuration-validation refusal the following reload would make for the same bytes, the `state_dir` change included; the JSON fields and results of FR-CFG-8; after the `daemon-reload`, `check-config` and `status` report the handshake mismatch; the stale reload refused with no side effect, the current one accepted with its digest; the status digest equals the SHA-256 of the file loaded; each reload reads the file as it is; no write lost between the writers | — |
+| AS-59 | `health.standby_interval` below `interval`, above 1 h, and equal to `interval`; a per-uplink `interval` above the global `standby_interval` with no per-uplink override; `routing.arp_scope` with `manage_sysctls = false`; unknown values of every enumerated key | Out-of-range and unknown values refused; equal intervals accepted; the per-uplink case refused because the effective values violate the bound; with `manage_sysctls = false` nothing is written and the warnings compare the values of the chosen scope | — |
 
 ### 14.4 Quality gates in CI
 
@@ -737,4 +951,9 @@ Choices whose reasons the requirements above do not state.
 - **IPv6 multipath updates**: `NLM_F_REPLACE`, with the empty-table outcome of a failure after the first insertion documented (FR-ROUTE-2). Make-before-break with metrics 100 and 101 alternating works too (S1), but holds two routes during each update, and its deletion step exposes subsets of the previous set rather than of the target set.
 - **HTTP stack**: `hyper` with its connection APIs and no web framework (IMPL-2); a minimal server and client measured 0.53 MB larger with this stack (x86_64 musl, stripped). Connection, input, output, time and admission limits are enforced separately (FR-API-4).
 - **Read-only API access**: separate control and status sockets with filesystem permissions (FR-API-1), rather than peer-credential authorisation (`SO_PEERCRED`, `SO_PEERGROUPS`), because the policy stays visible in the file system.
-- **Interface compared with 1.x**: 2.0 keeps the purpose and philosophy of 1.x, not its interface: no configuration version key (FR-CFG-1) and no migration guide (FR-CFG-6). Kept as they are: the flat command vocabulary, `[[uplink]]` with stable numeric ids (they encode connection identity), the compact probe target and duration strings, the file locations, the `/v1` API and the separate control and status sockets.
+- **Interface compared with 1.x**: version 2 keeps the purpose and philosophy of 1.x, not its interface: no configuration version key (FR-CFG-1) and no migration guide (FR-CFG-6). Kept as they are: the flat command vocabulary, `[[uplink]]` blocks, the compact probe target and duration strings, the file locations, the `/v1` API and the separate control and status sockets.
+- **Uplink ids allocated by PolyWAN** (FR-MARK-4): an id encodes connection identity in marks, rules and tables and must never be reused by mistake. Allocating and persisting it removes a number the administrator had to choose and keep stable; the cost is that a renamed uplink is a new identity until the old name is forgotten.
+- **Interfaces identified by permanent hardware address** (FR-CFG-12): names change with the USB port, the driver or the naming scheme (observed with USB adapters and phones on laptops), the permanent address does not, and no udev rule is needed. Pinning a name with a udev `.link` file and using `interface` remains possible.
+- **Policies for both families by default** (FR-CFG-13): a policy that applied to one family only would let the same devices' traffic of the other family take any line (a "never the phone" policy leaking over IPv6); with the empty-selection rule one policy is correct for both families.
+- **The file as the only source of configuration** (FR-CFG-7): runtime policies would need a second store with merge and precedence rules, `check-config` would no longer validate what runs, and they would escape the systemd generator, which reads the file only. A program that changes the configuration edits the file and reloads it (FR-CFG-9, FR-CFG-10).
+- **No mode key for host mode** (FR-CFG-11): whether a configuration routes forwarded traffic follows from whether it declares downlinks; a key would be a second way to say the same thing.
