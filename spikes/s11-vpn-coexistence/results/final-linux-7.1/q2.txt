@@ -1,0 +1,195 @@
+######## t2-q2.sh (S11) 2026-10-20T12:49:53Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+# openvpn 2.7.8, openconnect v9.12-3+deb13u2, ocserv 1.3.0, pppd 2.5.2, wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0
+# revision: 3a32be7 2026-10-20T14:09:45+02:00
+# snapshots: /root/spikes/s11/final-cur/q2/snapshots
+
+=== c1-selection
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [metric200] main defaults v4 tun0/200 wana/100 wanb/101, v6 tun0/200 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  PASS [c1-selection metric 200: nothing copied] - -
+  OBS [c1-selection manager] 1792500599.650975 v4 none: main's choice is the uplink wana;1792500599.656029 v6 none: main's choice is the uplink wana;
+  PASS [c1-selection metric 200 router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [c1-selection metric 200 client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [c1-selection metric 200 router v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [c1-selection metric 200 client v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [c1-selection metric 200 -> 50 at runtime, three times: copied within 1 s of the change (ms from before the change)]  40 40 40
+  OBS [c1-selection copy delays (ms)]  40 40 40
+  PASS [c1-selection after the change] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [c1-selection metric 50 -> 300: withdrawn within 1 s] 945
+  PASS [c1-selection after the second change] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [c1-selection the copy equals main's own choice (ip route get without PolyWAN's rules)] tun0
+
+=== c2-tie
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [tie] main defaults v4 tun0/100 tun0/200 wana/100 wanb/101, v6 tun0/200 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  PASS [c2-tie IPv4 tie with wana (metric 100): nothing copied] -
+  OBS [c2-tie manager] 1792500618.669558 v4 tie: wana/100 tun0/100, no copy
+  PASS [c2-tie tie] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [c2-tie multipath default through tun0 and wana: nothing copied] -
+  OBS [c2-tie manager] 1792500620.172854 v4 unsupported: main's default is a multipath route, no copy
+
+=== c4-controls-A
+  PASS [c4-controls-A ether: (A) copies nothing] -
+  PASS [c4-controls-A ether: no capture] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [c4-controls-A ether manager] 1792500628.144063 v4 none: main's choice wanx is not VPN-type (veth): not honoured
+  PASS [c4-controls-A lanrouter: (A) copies nothing] -
+  PASS [c4-controls-A lanrouter: no capture] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [c4-controls-A lanrouter manager] 1792500629.720652 v4 none: main's choice lan is not VPN-type (veth): not honoured
+  PASS [c4-controls-A gre: (A) copies nothing] -
+  PASS [c4-controls-A gre: no capture] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [c4-controls-A gre manager] 1792500631.409448 v4 none: main's choice wanc is not VPN-type (gre): not honoured
+  PASS [c4-controls-A bridge: (A) copies nothing] -
+  PASS [c4-controls-A bridge: no capture] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  OBS [c4-controls-A bridge manager] 1792500633.123091 v4 none: main's choice s11br0 is not VPN-type (bridge): not honoured
+  pppd up after 0.2 s
+  OBS [c4-controls-A ppp line: (A/B) copies] ppp0 ppp0
+  OBS [c4-controls-A ppp line] obs (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+
+=== c4-controls-B
+  OBS [c4-controls-B ether: (B) copies] wanx
+  OBS [c4-controls-B ether: what (B) captures] obs (4 flows): tcp 198.18.100.10 timeout@x marker@-; udp 198.18.100.10 timeout@x; tcp 198.18.100.10 timeout@x marker@-; udp 198.18.100.10 timeout@x
+  OBS [c4-controls-B ether manager] 1792500646.090386 v4 install default via 100.127.0.1 dev wanx (metric 10 in main)
+  OBS [c4-controls-B lanrouter: (B) copies] lan
+  OBS [c4-controls-B lanrouter: what (B) captures] obs (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-
+  OBS [c4-controls-B lanrouter manager] 1792500655.685284 v4 install default via 10.1.0.254 dev lan (metric 10 in main)
+  OBS [c4-controls-B gre: (B) copies] wanc
+  OBS [c4-controls-B gre: what (B) captures] obs (4 flows): tcp 198.18.100.10 ok@- seen 203.0.113.2; udp 198.18.100.10 ok@- seen 203.0.113.2; tcp 198.18.100.10 ok@- seen 203.0.113.2; udp 198.18.100.10 ok@- seen 203.0.113.2
+  OBS [c4-controls-B gre manager] 1792500665.329737 v4 install default dev wanc (metric 10 in main)
+  OBS [c4-controls-B bridge: (B) copies] s11br0
+  OBS [c4-controls-B bridge: what (B) captures] obs (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-
+  OBS [c4-controls-B bridge manager] 1792500666.903075 v4 install default via 10.66.0.254 dev s11br0 onlink (metric 10 in main)
+  pppd up after 0.2 s
+  OBS [c4-controls-B ppp line: (A/B) copies] ppp0 ppp0
+  OBS [c4-controls-B ppp line] obs (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+
+=== c5-overlay
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [both] main defaults v4 tun0/50 wana/100 wanb/101, v6 tun0/50 wana/100 wanb/101; route get (all rules) v4 wg0 v6 wg0
+  PASS [c5-overlay both: the declared overlay wins router v4] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2; tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2
+  PASS [c5-overlay both: the declared overlay wins client v4] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2; tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2
+  PASS [c5-overlay both: the declared overlay wins router v6] ok via=t (4 flows): tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2
+  PASS [c5-overlay both: the declared overlay wins client v6] ok via=t (4 flows): tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2
+  OBS [c5-overlay transports] wg a=64 b=0 v=0 ovpn a=2 b=0 t=0
+  PASS [c5-overlay no nesting: WireGuard's transport on an uplink, not in tun0; OpenVPN's on an uplink, not in wg0] wg a=64 b=0 v=0 ovpn a=2 b=0 t=0
+  PASS [c5-overlay both transports seen on the uplinks] wg a=64 b=0 v=0 ovpn a=2 b=0 t=0
+  PASS [c5-overlay overlay down: the foreign default router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [c5-overlay overlay down: the foreign default client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [c5-overlay overlay down: the foreign default router v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  PASS [c5-overlay overlay down: the foreign default client v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [c5-overlay no host route, overlay up: OpenVPN's transport] a=0 b=0 in wg0=2
+
+=== c6-transport
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  PASS [c6-transport host route present] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  OBS [c6-transport transport] a=16 b=0 v=0
+  OBS [c6-transport host route absent: the transport enters its own tunnel] obs (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-
+  OBS [c6-transport transport without host route] a=0 b=0 v=0; client log: 2 restarts
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  OBS [c6-transport on-link server: flows through the tunnel (served from A's segment)] obs (4 flows): tcp 198.18.100.10 ok@- seen 198.18.1.2; udp 198.18.100.10 ok@- seen 198.18.1.2; tcp 198.18.100.10 ok@- seen 198.18.1.2; udp 198.18.100.10 ok@- seen 198.18.1.2
+  OBS [c6-transport on-link transport] udp 1197 on wana: 1 entries; client up: 1
+
+=== c7-policies
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  PASS [c7-policies forwarded udp policy -> b] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [c7-policies forwarded tcp policy -> b] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [c7-policies local udp policy (s11user) -> b] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [c7-policies unmatched -> the foreign default] ok via=v (8 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  PASS [c7-policies falling-through policy, empty selection -> the foreign default] ok via=v (4 flows): udp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  PASS [c7-policies terminal policy, empty selection -> rejected] fail via=- (2 flows): tcp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 ENETUNREACH@-
+
+=== c9-withdrawal
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  PASS [c9-withdrawal route deleted, three times: the copy withdrawn within 1 s (ms from before the deletion)]  58 58 57
+  OBS [c9-withdrawal withdrawal (ms)]  58 58 57
+  OBS [c9-withdrawal traffic across the deletion, run 1] tunnel's last after t0: 32.8 ms; uplinks' first after t0: 37.8 ms; datagrams: tunnel 384, uplinks 782
+  OBS [c9-withdrawal traffic across the deletion, run 2] tunnel's last after t0: 35.6 ms; uplinks' first after t0: 40.6 ms; datagrams: tunnel 386, uplinks 780
+  OBS [c9-withdrawal traffic across the deletion, run 3] tunnel's last after t0: 34.2 ms; uplinks' first after t0: 39.3 ms; datagrams: tunnel 386, uplinks 782
+  FAIL [c9-withdrawal after the withdrawal router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  FAIL [c9-withdrawal after the withdrawal client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  FAIL [c9-withdrawal after the withdrawal router v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  FAIL [c9-withdrawal after the withdrawal client v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+RTNETLINK answers: File exists
+RTNETLINK answers: File exists
+  OBS [c9-withdrawal OpenVPN stopped (device removed)] copy gone after timeout ms; manager: 1792500774.364931 v4 none: main's choice is the uplink wana;1792500774.369401 v6 none: main's choice is the uplink wana;
+  PASS [c9-withdrawal after the VPN stopped router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [c9-withdrawal after the VPN stopped client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [c9-withdrawal after the VPN stopped router v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [c9-withdrawal after the VPN stopped client v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+
+=== c10-admin-down
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  OBS [c10-admin-down IPv4 copy gone after (ms)] 16; deletions notified: 0 in all, 0 of the copy, 0 in main
+  OBS [c10-admin-down IPv6 copy gone after (ms)] 28; deletions notified: 9 in all, 1 of the copy
+  OBS [c10-admin-down manager (no tick: events only)] 1792500785.333133 v6 install default dev tun0 (metric 50 in main);1792500787.347346 v4 none: main's choice is the uplink wana;1792500787.351948 v6 none: main's choice is the uplink wana;
+  PASS [c10-admin-down during the down state: where the traffic goes router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [c10-admin-down during the down state: where the traffic goes client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [c10-admin-down during the down state: where the traffic goes router v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [c10-admin-down during the down state: where the traffic goes client v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  OBS [c10-admin-down tun0 up again] main v4 wana/100 wanb/101 v6 wana/100 wanb/101; copy v4 - v6 -
+  OBS [c10-admin-down traffic across tun0 going down, run 1] tunnel's last after t0: 2.1 ms; uplinks' first after t0: 7.2 ms; datagrams: tunnel 372, uplinks 794
+  OBS [c10-admin-down traffic across tun0 going down, run 2] tunnel's last after t0: none ms; uplinks' first after t0: 5.0 ms; datagrams: tunnel 372, uplinks 796
+  OBS [c10-admin-down traffic across tun0 going down, run 3] tunnel's last after t0: 3.7 ms; uplinks' first after t0: 8.7 ms; datagrams: tunnel 374, uplinks 794
+
+=== c11-reconnect
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  PASS [c11-reconnect before] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  OBS [c11-reconnect client reconnected after (ms)] 11715; copy tun0; manager: 1792500817.393770 v4 none: main's choice is the uplink wana;1792500817.398178 v6 none: main's choice is the uplink wana;1792500817.933932 v4 install default via 10.8.0.1 dev tun0 (metric 0 in main);
+  PASS [c11-reconnect after the reconnection] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+
+=== c12-transport-uplink
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  PASS [c12-transport-uplink before] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [c12-transport-uplink wana failed, the VPN's host route still through it: flows into the foreign default] fail via=- (2 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-
+  PASS [c12-transport-uplink the copy and the tunnel present before and after the flows (within the window)] copy tun0 tun0 up | copy tun0 tun0 up
+  OBS [c12-transport-uplink BL-25 negative control] the foreign default (tun0) is present while its transport is pinned to the failed line: it carries nothing, so D must not count it
+
+=== c14-router-nat
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  OBS [c14-router-nat LAN client, no NAT on tun0] obs (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-
+  OBS [c14-router-nat server's view] 0 bad-source drops in the server log
+  PASS [c14-router-nat LAN client, the administrator's masquerade on tun0] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+
+=== c14b-router-routed
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  PASS [c14b-router-routed LAN client, no NAT on tun0, the server routes the LAN] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 10.1.0.2; udp 198.18.100.10 ok@v seen 10.1.0.2; tcp 198.18.100.10 ok@v seen 10.1.0.2; udp 198.18.100.10 ok@v seen 10.1.0.2
+  OBS [c14b-router-routed source seen by the target] ['10.1.0.2']
+
+=== c15-killswitch
+  OBS [c15-killswitch VPN under the kill switch] initialised: 0; rejected by the guard: 7
+  PASS [c15-killswitch the foreign default is not installed] - -
+  OBS [c15-killswitch status (manager's message)] (no tunnel default appeared)
+  PASS [c15-killswitch router traffic: nothing in plaintext] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [c15-killswitch LAN traffic: nothing in plaintext] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+
+=== c17-pinned
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  OBS [c17-pinned during the VPN] stream packets at a: tcp:29001 b: - v: -
+  PASS [c17-pinned the established stream survived the VPN's arrival] ok sent 60 received 60 errors {}
+  PASS [c17-pinned new flows] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+
+=== c18-offload
+  OBS [c18-offload before the VPN] offloaded: 1; egress tcp:29002 / -
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  OBS [c18-offload with the VPN (copy tun0)] offloaded: 1; stream at a tcp:29002 b - v -
+  PASS [c18-offload new flows during the VPN (not offloaded: tun0 is not in the flowtable)] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  OBS [c18-offload new flows' entries] offloaded through tun0: 4
+  OBS [c18-offload stream through tun0] offloaded: 1; at v tcp:29003
+  OBS [c18-offload after the VPN's default went] first stream at a tcp:29002 tcp:29003 b -; tun0 stream: offloaded 0, packets of 29003 still after the tunnel: 0, on the uplinks: 1/0
+  OBS [c18-offload the tun0 stream] sent 22 received 21 {'ECONNRESET': 1}
+  PASS [c18-offload the offloaded stream survived] ok 140 140 {}
+
+=== c19-device-bound
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  PASS [c19-device-bound root bound to wana] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [c19-device-bound root bound to wanb, IPv6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [c19-device-bound root bound to tun0] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [c19-device-bound unbound root traffic: the foreign default] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [c19-device-bound terminal policy's user bound to wana (outside its strategy): B' rejects] fail via=- (1 flows): tcp 198.18.100.10 ECONNREFUSED@-
+  PASS [c19-device-bound terminal policy's user bound to wanb (its strategy)] ok via=b (1 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [c19-device-bound B' counter] 1
+  PASS [c19-device-bound bound to wana, main without its default] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [c19-device-bound kill switch on: root bound to wana rejected] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+
+RESULT t2-q2.sh: PASS=69 FAIL=4 INCONCLUSIVE=0 OBS=58

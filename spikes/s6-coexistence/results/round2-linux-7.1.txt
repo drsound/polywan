@@ -1,0 +1,728 @@
+
+######## t5 (round 2), LAYOUT=single
+# 7.1.13+deb13-amd64
+
+08:33:17 == OW-pw-first, transport IPv4
+  polywan started
+  wg-quick installed: rules 0, table 51820: default dev wg0 scope link ;, nft tables: 0
+  slot: 1580: not from all fwmark 0xca6c/0xffffff lookup 51820
+  [OW-pw-first-4 out-router] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-pw-first-4 out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-pw-first-4 out] provA: wg_transport=64 all4=64
+  [OW-pw-first-4 out] provB: -
+  [OW-pw-first-4 out] wgsrv(wg0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OW-pw-first-4 out] tspeer(tailscale0 in): -
+  [OW-pw-first-4 out] router: -
+  [OW-pw-first-4 out] leak sink: v4=0 v6=0
+  [OW-pw-first-4 in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-pw-first-4 in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-pw-first-4 bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OW-pw-first-4 bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OW-pw-first-4 router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OW-pw-first-4 in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OW-pw-first-4 in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OW-pw-first-4 in] wgsrv(wg0 in): -
+  [OW-pw-first-4 in] tspeer(tailscale0 in): -
+  [OW-pw-first-4 in] router: -
+  [OW-pw-first-4 in] leak sink: v4=0 v6=0
+  [OW-pw-first-4 probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:33:19.319Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.2 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:33:19.319Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:33:19.319Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:33:19.319Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  [OW-pw-first-4] events: active_set_changed=2 daemon_started=1
+08:33:30 -- reload (PolyWAN's table replaced), reconciliation, wg-quick down/up
+  reload: configuration reloaded, applied in generation 2
+  slot after reload and a reconciliation: 1 v4, 1 v6
+  after wg-quick down: PolyWAN rules missing v4 0 v6 0; events: active_set_changed=2 config_reloaded=1 daemon_started=1
+  [OW-pw-first-4 down out-lan] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 198.18.100.10 2/2 192.0.2.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OW-pw-first-4 up-again out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+08:33:50 -- the uplink carrying the transport (wana) goes down
+  tunnel after wana down: no answer in 30 attempts
+
+08:34:20 == OW-wg-first, transport IPv4
+  polywan started
+  wg-quick installed: rules 0, table 51820: default dev wg0 scope link ;, nft tables: 0
+  slot: 1580: not from all fwmark 0xca6c/0xffffff lookup 51820
+  [OW-wg-first-4 out-router] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-wg-first-4 out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-wg-first-4 out] provA: wg_transport=64 all4=64
+  [OW-wg-first-4 out] provB: -
+  [OW-wg-first-4 out] wgsrv(wg0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OW-wg-first-4 out] tspeer(tailscale0 in): -
+  [OW-wg-first-4 out] router: -
+  [OW-wg-first-4 out] leak sink: v4=0 v6=0
+  [OW-wg-first-4 in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-wg-first-4 in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-wg-first-4 bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OW-wg-first-4 bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OW-wg-first-4 router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OW-wg-first-4 in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OW-wg-first-4 in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OW-wg-first-4 in] wgsrv(wg0 in): -
+  [OW-wg-first-4 in] tspeer(tailscale0 in): -
+  [OW-wg-first-4 in] router: -
+  [OW-wg-first-4 in] leak sink: v4=0 v6=0
+  [OW-wg-first-4 probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:34:24.691Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.3 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:34:24.691Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:34:24.691Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:34:24.691Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [OW-wg-first-4] events: active_set_changed=2 daemon_started=1
+08:34:33 -- reload (PolyWAN's table replaced), reconciliation, wg-quick down/up
+  reload: configuration reloaded, applied in generation 2
+  slot after reload and a reconciliation: 1 v4, 1 v6
+  after wg-quick down: PolyWAN rules missing v4 0 v6 0; events: active_set_changed=2 config_reloaded=1 daemon_started=1
+  [OW-wg-first-4 down out-lan] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2; udp 198.18.100.10 2/2 198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OW-wg-first-4 up-again out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+08:34:53 -- the uplink carrying the transport (wana) goes down
+  tunnel after wana down: no answer in 30 attempts
+
+08:35:24 == OW-pw-first, transport IPv6
+  polywan started
+  wg-quick installed: rules 0, table 51820: default dev wg0 scope link ;, nft tables: 0
+  slot: 1580: not from all fwmark 0xca6c/0xffffff lookup 51820
+  [OW-pw-first-6 out-router] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-pw-first-6 out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-pw-first-6 out] provA: wg_transport=64 all6=64
+  [OW-pw-first-6 out] provB: -
+  [OW-pw-first-6 out] wgsrv(wg0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OW-pw-first-6 out] tspeer(tailscale0 in): -
+  [OW-pw-first-6 out] router: -
+  [OW-pw-first-6 out] leak sink: v4=0 v6=0
+  [OW-pw-first-6 in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-pw-first-6 in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-pw-first-6 bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OW-pw-first-6 bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OW-pw-first-6 router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OW-pw-first-6 in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OW-pw-first-6 in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OW-pw-first-6 in] wgsrv(wg0 in): -
+  [OW-pw-first-6 in] tspeer(tailscale0 in): -
+  [OW-pw-first-6 in] router: -
+  [OW-pw-first-6 in] leak sink: v4=0 v6=0
+  [OW-pw-first-6 probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:35:25.949Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:35:25.949Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.4 ms, jitter 0.1 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:35:25.949Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:35:25.949Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  [OW-pw-first-6] events: active_set_changed=2 daemon_started=1
+08:35:37 -- reload (PolyWAN's table replaced), reconciliation, wg-quick down/up
+  reload: configuration reloaded, applied in generation 2
+  slot after reload and a reconciliation: 1 v4, 1 v6
+  after wg-quick down: PolyWAN rules missing v4 0 v6 0; events: active_set_changed=2 config_reloaded=1 daemon_started=1
+  [OW-pw-first-6 down out-lan] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2; udp 198.18.100.10 2/2 192.0.2.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OW-pw-first-6 up-again out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+08:35:56 -- the uplink carrying the transport (wana) goes down
+  tunnel after wana down: answered at attempt 1
+
+08:35:57 == OW-wg-first, transport IPv6
+  polywan started
+  wg-quick installed: rules 0, table 51820: default dev wg0 scope link ;, nft tables: 0
+  slot: 1580: not from all fwmark 0xca6c/0xffffff lookup 51820
+  [OW-wg-first-6 out-router] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-wg-first-6 out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-wg-first-6 out] provA: wg_transport=64 all6=64
+  [OW-wg-first-6 out] provB: -
+  [OW-wg-first-6 out] wgsrv(wg0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OW-wg-first-6 out] tspeer(tailscale0 in): -
+  [OW-wg-first-6 out] router: -
+  [OW-wg-first-6 out] leak sink: v4=0 v6=0
+  [OW-wg-first-6 in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-wg-first-6 in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-wg-first-6 bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OW-wg-first-6 bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OW-wg-first-6 router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OW-wg-first-6 in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OW-wg-first-6 in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OW-wg-first-6 in] wgsrv(wg0 in): -
+  [OW-wg-first-6 in] tspeer(tailscale0 in): -
+  [OW-wg-first-6 in] router: -
+  [OW-wg-first-6 in] leak sink: v4=0 v6=0
+  [OW-wg-first-6 probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:36:01.317Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:36:01.317Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:36:01.317Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:36:01.317Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [OW-wg-first-6] events: active_set_changed=2 daemon_started=1
+08:36:10 -- reload (PolyWAN's table replaced), reconciliation, wg-quick down/up
+  reload: configuration reloaded, applied in generation 2
+  slot after reload and a reconciliation: 1 v4, 1 v6
+  after wg-quick down: PolyWAN rules missing v4 0 v6 0; events: active_set_changed=2 config_reloaded=1 daemon_started=1
+  [OW-wg-first-6 down out-lan] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2; udp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OW-wg-first-6 up-again out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+08:36:30 -- the uplink carrying the transport (wana) goes down
+  tunnel after wana down: answered at attempt 1
+
+08:36:30 == OT-pw-first
+  polywan started
+  slot: 1580: not from all fwmark 0x80000/0xff0000 lookup 52
+  [OT-pw-first] tailscale ping: pong from s6t (100.64.0.1) via [2001:db8:ff06::2]:41641 in 1ms
+  [OT-pw-first tailnet-router] tcp 100.64.0.1 1/2 100.64.0.2 {'timeout': 1}; tcp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2; udp 100.64.0.1 2/2 100.64.0.2; udp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2
+  [OT-pw-first tailnet-lan] tcp 100.64.0.1 2/2 10.1.0.2; tcp fd7a:115c:a1e0::1 2/2 fd00:1::2; udp 100.64.0.1 2/2 10.1.0.2; udp fd7a:115c:a1e0::1 2/2 fd00:1::2
+  [OT-pw-first subnet] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OT-pw-first tailnet] provA: ts_transport=85 probes4=15 probes6=15 all4=119 all6=19
+  [OT-pw-first tailnet] provB: ts_transport=18 probes4=15 probes6=15 all4=28 all6=42
+  [OT-pw-first tailnet] tspeer(tailscale0 in): mk_tcp4=5 mk_udp4=4 mk_tcp6=6 mk_udp6=4 to_tailnet4=43 to_tailnet6=44 from_tailnet4=15 from_tailnet6=16 from_lan4=28 from_lan6=28 all4=43 all6=44
+  [OT-pw-first tailnet] leak sink: v4=0 v6=0
+  [OT-pw-first exit-server] tcp 198.18.100.10 0/2  {'timeout': 2}; tcp 2001:db8:100::10 0/2  {'timeout': 2}; udp 198.18.100.10 0/2  {'timeout': 2}; udp 2001:db8:100::10 0/2  {'timeout': 2}
+  [OT-pw-first exit-server] provA: mk_udp4=2 mk_udp6=1 ts_transport=6 hs_control=2 to_tailnet4=16 to_tailnet6=6 probes4=48 probes6=48 all4=87 all6=59
+  [OT-pw-first exit-server] provB: mk_udp6=1 ts_transport=5 to_tailnet4=16 to_tailnet6=5 probes4=48 probes6=48 all4=76 all6=68
+  [OT-pw-first exit-server] leak sink: v4=0 v6=0
+  [OT-pw-first out-router] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 198.18.100.10 2/2 198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OT-pw-first out-lan] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2; udp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OT-pw-first out] provA: mk_tcp4=2 mk_udp4=1 mk_tcp6=1 mk_udp6=1 all4=15 all6=8
+  [OT-pw-first out] provB: mk_tcp4=2 mk_udp4=3 mk_tcp6=3 mk_udp6=3 all4=17 all6=24
+  [OT-pw-first out] wgsrv(wg0 in): -
+  [OT-pw-first out] tspeer(tailscale0 in): -
+  [OT-pw-first out] router: -
+  [OT-pw-first out] leak sink: v4=0 v6=0
+  [OT-pw-first in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OT-pw-first in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OT-pw-first bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OT-pw-first bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OT-pw-first router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OT-pw-first in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 to_tailnet4=1 all4=43 all6=25
+  [OT-pw-first in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=25 all6=41
+  [OT-pw-first in] wgsrv(wg0 in): -
+  [OT-pw-first in] tspeer(tailscale0 in): -
+  [OT-pw-first in] router: -
+  [OT-pw-first in] leak sink: v4=0 v6=0
+  [OT-pw-first probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 01m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:36:33.079Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:36:33.079Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.4 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:36:33.079Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:36:33.079Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  [OT-pw-first] events: active_set_changed=2 daemon_started=1
+08:37:51 -- reload, reconciliation, tailscaled restart
+  reload: configuration reloaded, applied in generation 2
+  slot after reload and a reconciliation: 1 v4, 1 v6
+  [OT-pw-first] after tailscaled restart: Running, ping pong from s6t (100.64.0.1) via 198.18.6.2:41641 in 1ms
+  [OT-pw-first after-restart tailnet-router] tcp 100.64.0.1 2/2 100.64.0.2; tcp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2; udp 100.64.0.1 2/2 100.64.0.2; udp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2
+  [OT-pw-first after-restart subnet] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+
+08:38:13 == OT-ts-first
+  polywan started
+  slot: 1580: not from all fwmark 0x80000/0xff0000 lookup 52
+  [OT-ts-first] tailscale ping: pong from s6t (100.64.0.1) via [2001:db8:ff06::2]:41641 in 1ms
+  [OT-ts-first tailnet-router] tcp 100.64.0.1 1/2 100.64.0.2 {'timeout': 1}; tcp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2; udp 100.64.0.1 2/2 100.64.0.2; udp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2
+  [OT-ts-first tailnet-lan] tcp 100.64.0.1 2/2 10.1.0.2; tcp fd7a:115c:a1e0::1 2/2 fd00:1::2; udp 100.64.0.1 2/2 10.1.0.2; udp fd7a:115c:a1e0::1 2/2 fd00:1::2
+  [OT-ts-first subnet] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OT-ts-first tailnet] provA: ts_transport=86 probes4=15 probes6=15 all4=113 all6=19
+  [OT-ts-first tailnet] provB: ts_transport=17 probes4=15 probes6=15 all4=30 all6=39
+  [OT-ts-first tailnet] tspeer(tailscale0 in): mk_tcp4=5 mk_udp4=4 mk_tcp6=6 mk_udp6=4 to_tailnet4=43 to_tailnet6=44 from_tailnet4=15 from_tailnet6=16 from_lan4=28 from_lan6=28 all4=43 all6=44
+  [OT-ts-first tailnet] leak sink: v4=0 v6=0
+  [OT-ts-first exit-server] tcp 198.18.100.10 0/2  {'timeout': 2}; tcp 2001:db8:100::10 0/2  {'timeout': 2}; udp 198.18.100.10 0/2  {'timeout': 2}; udp 2001:db8:100::10 0/2  {'timeout': 2}
+  [OT-ts-first exit-server] provA: mk_udp4=1 mk_udp6=1 ts_transport=11 hs_control=2 to_tailnet4=19 to_tailnet6=6 probes4=48 probes6=48 all4=105 all6=61
+  [OT-ts-first exit-server] provB: mk_udp4=1 mk_udp6=1 to_tailnet4=13 to_tailnet6=5 probes4=48 probes6=48 all4=70 all6=64
+  [OT-ts-first exit-server] leak sink: v4=0 v6=0
+  [OT-ts-first out-router] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2; udp 198.18.100.10 2/2 192.0.2.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OT-ts-first out-lan] tcp 198.18.100.10 2/2 192.0.2.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2; udp 198.18.100.10 2/2 192.0.2.2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OT-ts-first out] provA: mk_tcp4=3 mk_udp4=4 mk_tcp6=3 mk_udp6=1 probes4=3 probes6=3 all4=28 all6=25
+  [OT-ts-first out] provB: mk_tcp4=1 mk_tcp6=1 mk_udp6=3 probes4=3 probes6=3 all4=10 all6=13
+  [OT-ts-first out] wgsrv(wg0 in): -
+  [OT-ts-first out] tspeer(tailscale0 in): -
+  [OT-ts-first out] router: -
+  [OT-ts-first out] leak sink: v4=0 v6=0
+  [OT-ts-first in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OT-ts-first in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OT-ts-first bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OT-ts-first bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OT-ts-first router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OT-ts-first in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OT-ts-first in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OT-ts-first in] wgsrv(wg0 in): -
+  [OT-ts-first in] tspeer(tailscale0 in): -
+  [OT-ts-first in] router: -
+  [OT-ts-first in] leak sink: v4=0 v6=0
+  [OT-ts-first probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 01m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:38:32.864Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:38:32.864Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:38:32.864Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:38:32.864Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.1 ms, loss 0%
+  [OT-ts-first] events: active_set_changed=2 daemon_started=1
+08:39:34 -- reload, reconciliation, tailscaled restart
+  reload: configuration reloaded, applied in generation 2
+  slot after reload and a reconciliation: 1 v4, 1 v6
+  [OT-ts-first] after tailscaled restart: Running, ping pong from s6t (100.64.0.1) via 198.18.6.2:41641 in 1ms
+  [OT-ts-first after-restart tailnet-router] tcp 100.64.0.1 2/2 100.64.0.2; tcp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2; udp 100.64.0.1 2/2 100.64.0.2; udp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2
+  [OT-ts-first after-restart subnet] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+
+08:39:57 == OX-pw-first
+  polywan started
+  slot: 1580: not from all fwmark 0x80000/0xff0000 lookup 52
+  [OX-pw-first] exit node usable after 5 attempt(s); table 52 default: default dev tailscale0 
+  [OX-pw-first out-router] tcp 198.18.100.10 2/2 198.18.6.2; tcp 2001:db8:100::10 2/2 2001:db8:ff06::2; udp 198.18.100.10 2/2 198.18.6.2; udp 2001:db8:100::10 2/2 2001:db8:ff06::2
+  [OX-pw-first out-lan] tcp 198.18.100.10 2/2 198.18.6.2; tcp 2001:db8:100::10 2/2 2001:db8:ff06::2; udp 198.18.100.10 2/2 198.18.6.2; udp 2001:db8:100::10 2/2 2001:db8:ff06::2
+  [OX-pw-first out] provA: ts_transport=64 all4=64
+  [OX-pw-first out] provB: -
+  [OX-pw-first out] wgsrv(wg0 in): -
+  [OX-pw-first out] tspeer(tailscale0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_tailnet4=16 from_tailnet6=16 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OX-pw-first out] router: -
+  [OX-pw-first out] leak sink: v4=0 v6=0
+  [OX-pw-first in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OX-pw-first in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OX-pw-first bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OX-pw-first bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OX-pw-first router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OX-pw-first in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OX-pw-first in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OX-pw-first in] wgsrv(wg0 in): -
+  [OX-pw-first in] tspeer(tailscale0 in): -
+  [OX-pw-first in] router: -
+  [OX-pw-first in] leak sink: v4=0 v6=0
+  [OX-pw-first probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:39:59.921Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:39:59.921Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.4 ms, jitter 0.1 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:39:59.921Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:39:59.921Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  [OX-pw-first] events: active_set_changed=2 daemon_started=1
+
+08:40:32 == OX-ts-first
+  polywan started
+  slot: 1580: not from all fwmark 0x80000/0xff0000 lookup 52
+  [OX-ts-first] exit node usable after 6 attempt(s); table 52 default: default dev tailscale0 
+  [OX-ts-first out-router] tcp 198.18.100.10 2/2 198.18.6.2; tcp 2001:db8:100::10 2/2 2001:db8:ff06::2; udp 198.18.100.10 2/2 198.18.6.2; udp 2001:db8:100::10 2/2 2001:db8:ff06::2
+  [OX-ts-first out-lan] tcp 198.18.100.10 2/2 198.18.6.2; tcp 2001:db8:100::10 2/2 2001:db8:ff06::2; udp 198.18.100.10 2/2 198.18.6.2; udp 2001:db8:100::10 2/2 2001:db8:ff06::2
+  [OX-ts-first out] provA: -
+  [OX-ts-first out] provB: ts_transport=64 all6=64
+  [OX-ts-first out] wgsrv(wg0 in): -
+  [OX-ts-first out] tspeer(tailscale0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_tailnet4=16 from_tailnet6=16 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OX-ts-first out] router: -
+  [OX-ts-first out] leak sink: v4=0 v6=0
+  [OX-ts-first in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OX-ts-first in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OX-ts-first bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OX-ts-first bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OX-ts-first router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OX-ts-first in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 probes4=3 probes6=3 all4=43 all6=27
+  [OX-ts-first in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 probes4=3 probes6=3 all4=27 all6=43
+  [OX-ts-first in] wgsrv(wg0 in): -
+  [OX-ts-first in] tspeer(tailscale0 in): -
+  [OX-ts-first in] router: -
+  [OX-ts-first in] leak sink: v4=0 v6=0
+  [OX-ts-first probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:40:51.676Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:40:51.676Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.4 ms, jitter 0.1 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:40:51.676Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:40:51.676Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  [OX-ts-first] events: active_set_changed=2 daemon_started=1
+
+######## t5 (round 2), LAYOUT=two
+# 7.1.13+deb13-amd64, LAYOUT=two
+
+08:42:07 == OW-pw-first, transport IPv4
+  polywan started
+  wg-quick installed: rules 0, table 51820: default dev wg0 scope link ;, nft tables: 0
+  overlay rules: 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  [OW-pw-first-4 out-router] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-pw-first-4 out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-pw-first-4 out] provA: wg_transport=65 all4=65
+  [OW-pw-first-4 out] provB: -
+  [OW-pw-first-4 out] wgsrv(wg0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OW-pw-first-4 out] tspeer(tailscale0 in): -
+  [OW-pw-first-4 out] router: -
+  [OW-pw-first-4 out] leak sink: v4=0 v6=0
+  [OW-pw-first-4 in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-pw-first-4 in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-pw-first-4 bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OW-pw-first-4 bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OW-pw-first-4 router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OW-pw-first-4 in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OW-pw-first-4 in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OW-pw-first-4 in] wgsrv(wg0 in): -
+  [OW-pw-first-4 in] tspeer(tailscale0 in): -
+  [OW-pw-first-4 in] router: -
+  [OW-pw-first-4 in] leak sink: v4=0 v6=0
+  [OW-pw-first-4 probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:42:09.440Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.4 ms, jitter 0.2 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:42:09.440Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:42:09.440Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:42:09.440Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [OW-pw-first-4] events: active_set_changed=2 daemon_started=1
+08:42:20 -- reload (PolyWAN's table replaced), reconciliation, wg-quick down/up
+  reload: configuration reloaded, applied in generation 2
+  overlay rules after reload and a reconciliation: 2 v4, 2 v6
+  after wg-quick down: PolyWAN rules missing v4 0 v6 0; events: active_set_changed=2 config_reloaded=1 daemon_started=1
+  [OW-pw-first-4 down out-lan] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2; udp 198.18.100.10 2/2 192.0.2.2; udp 2001:db8:100::10 2/2 2001:db8:a::2
+  [OW-pw-first-4 up-again out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+08:42:40 -- the uplink carrying the transport (wana) goes down
+  tunnel after wana down: no answer in 30 attempts
+
+08:43:10 == OW-wg-first, transport IPv4
+  polywan started
+  wg-quick installed: rules 0, table 51820: default dev wg0 scope link ;, nft tables: 0
+  overlay rules: 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  [OW-wg-first-4 out-router] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-wg-first-4 out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-wg-first-4 out] provA: wg_transport=64 all4=64
+  [OW-wg-first-4 out] provB: -
+  [OW-wg-first-4 out] wgsrv(wg0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OW-wg-first-4 out] tspeer(tailscale0 in): -
+  [OW-wg-first-4 out] router: -
+  [OW-wg-first-4 out] leak sink: v4=0 v6=0
+  [OW-wg-first-4 in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-wg-first-4 in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-wg-first-4 bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OW-wg-first-4 bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OW-wg-first-4 router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OW-wg-first-4 in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OW-wg-first-4 in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OW-wg-first-4 in] wgsrv(wg0 in): -
+  [OW-wg-first-4 in] tspeer(tailscale0 in): -
+  [OW-wg-first-4 in] router: -
+  [OW-wg-first-4 in] leak sink: v4=0 v6=0
+  [OW-wg-first-4 probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:43:14.793Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.4 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:43:14.793Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:43:14.793Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:43:14.793Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [OW-wg-first-4] events: active_set_changed=2 daemon_started=1
+08:43:24 -- reload (PolyWAN's table replaced), reconciliation, wg-quick down/up
+  reload: configuration reloaded, applied in generation 2
+  overlay rules after reload and a reconciliation: 2 v4, 2 v6
+  after wg-quick down: PolyWAN rules missing v4 0 v6 0; events: active_set_changed=2 config_reloaded=1 daemon_started=1
+  [OW-wg-first-4 down out-lan] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2; udp 198.18.100.10 2/2 198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OW-wg-first-4 up-again out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+08:43:43 -- the uplink carrying the transport (wana) goes down
+  tunnel after wana down: no answer in 30 attempts
+
+08:44:14 == OW-pw-first, transport IPv6
+  polywan started
+  wg-quick installed: rules 0, table 51820: default dev wg0 scope link ;, nft tables: 0
+  overlay rules: 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  [OW-pw-first-6 out-router] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-pw-first-6 out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-pw-first-6 out] provA: wg_transport=65 all6=65
+  [OW-pw-first-6 out] provB: -
+  [OW-pw-first-6 out] wgsrv(wg0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OW-pw-first-6 out] tspeer(tailscale0 in): -
+  [OW-pw-first-6 out] router: -
+  [OW-pw-first-6 out] leak sink: v4=0 v6=0
+  [OW-pw-first-6 in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-pw-first-6 in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-pw-first-6 bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OW-pw-first-6 bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OW-pw-first-6 router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OW-pw-first-6 in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OW-pw-first-6 in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OW-pw-first-6 in] wgsrv(wg0 in): -
+  [OW-pw-first-6 in] tspeer(tailscale0 in): -
+  [OW-pw-first-6 in] router: -
+  [OW-pw-first-6 in] leak sink: v4=0 v6=0
+  [OW-pw-first-6 probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:44:15.995Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:44:15.995Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:44:15.995Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:44:15.995Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [OW-pw-first-6] events: active_set_changed=2 daemon_started=1
+08:44:27 -- reload (PolyWAN's table replaced), reconciliation, wg-quick down/up
+  reload: configuration reloaded, applied in generation 2
+  overlay rules after reload and a reconciliation: 2 v4, 2 v6
+  after wg-quick down: PolyWAN rules missing v4 0 v6 0; events: active_set_changed=2 config_reloaded=1 daemon_started=1
+  [OW-pw-first-6 down out-lan] tcp 198.18.100.10 2/2 198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 198.18.100.10 2/2 198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OW-pw-first-6 up-again out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+08:44:47 -- the uplink carrying the transport (wana) goes down
+  tunnel after wana down: answered at attempt 1
+
+08:44:47 == OW-wg-first, transport IPv6
+  polywan started
+  wg-quick installed: rules 0, table 51820: default dev wg0 scope link ;, nft tables: 0
+  overlay rules: 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  [OW-wg-first-6 out-router] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-wg-first-6 out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OW-wg-first-6 out] provA: wg_transport=64 all6=64
+  [OW-wg-first-6 out] provB: -
+  [OW-wg-first-6 out] wgsrv(wg0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OW-wg-first-6 out] tspeer(tailscale0 in): -
+  [OW-wg-first-6 out] router: -
+  [OW-wg-first-6 out] leak sink: v4=0 v6=0
+  [OW-wg-first-6 in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-wg-first-6 in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OW-wg-first-6 bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OW-wg-first-6 bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OW-wg-first-6 router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OW-wg-first-6 in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OW-wg-first-6 in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OW-wg-first-6 in] wgsrv(wg0 in): -
+  [OW-wg-first-6 in] tspeer(tailscale0 in): -
+  [OW-wg-first-6 in] router: -
+  [OW-wg-first-6 in] leak sink: v4=0 v6=0
+  [OW-wg-first-6 probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:44:51.201Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:44:51.201Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:44:51.201Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:44:51.201Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [OW-wg-first-6] events: active_set_changed=2 daemon_started=1
+08:45:00 -- reload (PolyWAN's table replaced), reconciliation, wg-quick down/up
+  reload: configuration reloaded, applied in generation 2
+  overlay rules after reload and a reconciliation: 2 v4, 2 v6
+  after wg-quick down: PolyWAN rules missing v4 0 v6 0; events: active_set_changed=2 config_reloaded=1 daemon_started=1
+  [OW-wg-first-6 down out-lan] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 198.18.100.10 2/2 198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OW-wg-first-6 up-again out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+08:45:20 -- the uplink carrying the transport (wana) goes down
+  tunnel after wana down: answered at attempt 1
+
+08:45:20 == OT-pw-first
+  polywan started
+  overlay rules: 1101: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1580: not from all fwmark 0x80000/0xff0000 lookup 52;
+  [OT-pw-first] tailscale ping: pong from s6t (100.64.0.1) via [2001:db8:ff06::2]:41641 in 1ms
+  [OT-pw-first tailnet-router] tcp 100.64.0.1 1/2 100.64.0.2 {'timeout': 1}; tcp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2; udp 100.64.0.1 2/2 100.64.0.2; udp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2
+  [OT-pw-first tailnet-lan] tcp 100.64.0.1 2/2 10.1.0.2; tcp fd7a:115c:a1e0::1 2/2 fd00:1::2; udp 100.64.0.1 2/2 10.1.0.2; udp fd7a:115c:a1e0::1 2/2 fd00:1::2
+  [OT-pw-first subnet] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OT-pw-first tailnet] provA: ts_transport=18 probes4=18 probes6=18 all4=54 all6=22
+  [OT-pw-first tailnet] provB: ts_transport=85 probes4=18 probes6=18 all4=34 all6=111
+  [OT-pw-first tailnet] tspeer(tailscale0 in): mk_tcp4=5 mk_udp4=4 mk_tcp6=6 mk_udp6=4 to_tailnet4=43 to_tailnet6=44 from_tailnet4=15 from_tailnet6=16 from_lan4=28 from_lan6=28 all4=43 all6=44
+  [OT-pw-first tailnet] leak sink: v4=0 v6=0
+  [OT-pw-first exit-server] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2; udp 198.18.100.10 2/2 198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:a::2
+  [OT-pw-first exit-server] provA: mk_tcp4=1 mk_tcp6=1 mk_udp6=2 all4=7 all6=9
+  [OT-pw-first exit-server] provB: mk_tcp4=1 mk_udp4=2 mk_tcp6=1 ts_transport=24 all4=9 all6=31
+  [OT-pw-first exit-server] leak sink: v4=0 v6=0
+  [OT-pw-first out-router] tcp 198.18.100.10 2/2 198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2; udp 198.18.100.10 2/2 192.0.2.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OT-pw-first out-lan] tcp 198.18.100.10 2/2 198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2; udp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OT-pw-first out] provA: mk_udp4=3 mk_tcp6=3 mk_udp6=2 all4=3 all6=23
+  [OT-pw-first out] provB: mk_tcp4=4 mk_udp4=1 mk_tcp6=1 mk_udp6=2 ts_transport=1 probes4=3 probes6=3 all4=32 all6=13
+  [OT-pw-first out] wgsrv(wg0 in): -
+  [OT-pw-first out] tspeer(tailscale0 in): -
+  [OT-pw-first out] router: -
+  [OT-pw-first out] leak sink: v4=0 v6=0
+  [OT-pw-first in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OT-pw-first in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OT-pw-first bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OT-pw-first bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OT-pw-first router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OT-pw-first in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OT-pw-first in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OT-pw-first in] wgsrv(wg0 in): -
+  [OT-pw-first in] tspeer(tailscale0 in): -
+  [OT-pw-first in] router: -
+  [OT-pw-first in] leak sink: v4=0 v6=0
+  [OT-pw-first probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:45:22.918Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:45:22.918Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.4 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:45:22.918Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:45:22.918Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  [OT-pw-first] events: active_set_changed=2 daemon_started=1
+08:45:54 -- reload, reconciliation, tailscaled restart
+  reload: configuration reloaded, applied in generation 2
+  overlay rules after reload and a reconciliation: 2 v4, 2 v6
+  [OT-pw-first] after tailscaled restart: Running, ping pong from s6t (100.64.0.1) via [2001:db8:ff06::2]:41641 in 1ms
+  [OT-pw-first after-restart tailnet-router] tcp 100.64.0.1 2/2 100.64.0.2; tcp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2; udp 100.64.0.1 2/2 100.64.0.2; udp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2
+  [OT-pw-first after-restart subnet] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+
+08:46:17 == OT-ts-first
+  polywan started
+  overlay rules: 1101: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1580: not from all fwmark 0x80000/0xff0000 lookup 52;
+  [OT-ts-first] tailscale ping: pong from s6t (100.64.0.1) via 198.18.6.2:41641 in 1ms
+  [OT-ts-first tailnet-router] tcp 100.64.0.1 1/2 100.64.0.2 {'timeout': 1}; tcp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2; udp 100.64.0.1 2/2 100.64.0.2; udp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2
+  [OT-ts-first tailnet-lan] tcp 100.64.0.1 2/2 10.1.0.2; tcp fd7a:115c:a1e0::1 2/2 fd00:1::2; udp 100.64.0.1 2/2 10.1.0.2; udp fd7a:115c:a1e0::1 2/2 fd00:1::2
+  [OT-ts-first subnet] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OT-ts-first tailnet] provA: ts_transport=95 probes4=15 probes6=15 all4=125 all6=17
+  [OT-ts-first tailnet] provB: ts_transport=8 probes4=15 probes6=15 all4=28 all6=30
+  [OT-ts-first tailnet] tspeer(tailscale0 in): mk_tcp4=5 mk_udp4=4 mk_tcp6=6 mk_udp6=4 to_tailnet4=43 to_tailnet6=44 from_tailnet4=15 from_tailnet6=16 from_lan4=28 from_lan6=28 all4=43 all6=44
+  [OT-ts-first tailnet] leak sink: v4=0 v6=0
+  [OT-ts-first exit-server] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OT-ts-first exit-server] provA: mk_tcp4=1 mk_udp4=1 mk_udp6=1 ts_transport=24 all4=32 all6=1
+  [OT-ts-first exit-server] provB: mk_tcp4=1 mk_udp4=1 mk_tcp6=2 mk_udp6=1 all4=9 all6=16
+  [OT-ts-first exit-server] leak sink: v4=0 v6=0
+  [OT-ts-first out-router] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2; udp 198.18.100.10 2/2 198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:a::2
+  [OT-ts-first out-lan] tcp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; tcp 2001:db8:100::10 2/2 2001:db8:a::2; udp 198.18.100.10 2/2 192.0.2.2,198.51.100.2; udp 2001:db8:100::10 2/2 2001:db8:a::2,2001:db8:b::2
+  [OT-ts-first out] provA: mk_tcp4=2 mk_udp4=1 mk_tcp6=3 mk_udp6=3 ts_transport=1 all4=16 all6=24
+  [OT-ts-first out] provB: mk_tcp4=2 mk_udp4=3 mk_tcp6=1 mk_udp6=1 all4=17 all6=8
+  [OT-ts-first out] wgsrv(wg0 in): -
+  [OT-ts-first out] tspeer(tailscale0 in): -
+  [OT-ts-first out] router: -
+  [OT-ts-first out] leak sink: v4=0 v6=0
+  [OT-ts-first in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OT-ts-first in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OT-ts-first bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OT-ts-first bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OT-ts-first router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OT-ts-first in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OT-ts-first in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OT-ts-first in] wgsrv(wg0 in): -
+  [OT-ts-first in] tspeer(tailscale0 in): -
+  [OT-ts-first in] router: -
+  [OT-ts-first in] leak sink: v4=0 v6=0
+  [OT-ts-first probes] provA: probes4=12 probes6=12 provB: probes4=15 probes6=15 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:46:37.064Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:46:37.064Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:46:37.064Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:46:37.064Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [OT-ts-first] events: active_set_changed=2 daemon_started=1
+08:46:52 -- reload, reconciliation, tailscaled restart
+  reload: configuration reloaded, applied in generation 2
+  overlay rules after reload and a reconciliation: 2 v4, 2 v6
+  [OT-ts-first] after tailscaled restart: Running, ping pong from s6t (100.64.0.1) via 198.18.6.2:41641 in 1ms
+  [OT-ts-first after-restart tailnet-router] tcp 100.64.0.1 2/2 100.64.0.2; tcp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2; udp 100.64.0.1 2/2 100.64.0.2; udp fd7a:115c:a1e0::1 2/2 fd7a:115c:a1e0::2
+  [OT-ts-first after-restart subnet] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+
+08:47:14 == OX-pw-first
+  polywan started
+  overlay rules: 1101: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1580: not from all fwmark 0x80000/0xff0000 lookup 52;
+  [OX-pw-first] exit node usable after 6 attempt(s); table 52 default: default dev tailscale0 
+  [OX-pw-first out-router] tcp 198.18.100.10 2/2 198.18.6.2; tcp 2001:db8:100::10 2/2 2001:db8:ff06::2; udp 198.18.100.10 2/2 198.18.6.2; udp 2001:db8:100::10 2/2 2001:db8:ff06::2
+  [OX-pw-first out-lan] tcp 198.18.100.10 2/2 198.18.6.2; tcp 2001:db8:100::10 2/2 2001:db8:ff06::2; udp 198.18.100.10 2/2 198.18.6.2; udp 2001:db8:100::10 2/2 2001:db8:ff06::2
+  [OX-pw-first out] provA: ts_transport=64 all4=64
+  [OX-pw-first out] provB: -
+  [OX-pw-first out] wgsrv(wg0 in): -
+  [OX-pw-first out] tspeer(tailscale0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_tailnet4=16 from_tailnet6=16 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OX-pw-first out] router: -
+  [OX-pw-first out] leak sink: v4=0 v6=0
+  [OX-pw-first in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OX-pw-first in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OX-pw-first bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OX-pw-first bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OX-pw-first router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OX-pw-first in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OX-pw-first in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OX-pw-first in] wgsrv(wg0 in): -
+  [OX-pw-first in] tspeer(tailscale0 in): -
+  [OX-pw-first in] router: -
+  [OX-pw-first in] leak sink: v4=0 v6=0
+  [OX-pw-first probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:47:17.253Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:47:17.253Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.5 ms, jitter 0.2 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:47:17.253Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:47:17.253Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  [OX-pw-first] events: active_set_changed=2 daemon_started=1
+
+08:47:50 == OX-ts-first
+  polywan started
+  overlay rules: 1101: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1580: not from all fwmark 0x80000/0xff0000 lookup 52;
+  [OX-ts-first] exit node usable after 5 attempt(s); table 52 default: default dev tailscale0 
+  [OX-ts-first out-router] tcp 198.18.100.10 2/2 198.18.6.2; tcp 2001:db8:100::10 2/2 2001:db8:ff06::2; udp 198.18.100.10 2/2 198.18.6.2; udp 2001:db8:100::10 2/2 2001:db8:ff06::2
+  [OX-ts-first out-lan] tcp 198.18.100.10 2/2 198.18.6.2; tcp 2001:db8:100::10 2/2 2001:db8:ff06::2; udp 198.18.100.10 2/2 198.18.6.2; udp 2001:db8:100::10 2/2 2001:db8:ff06::2
+  [OX-ts-first out] provA: ts_transport=64 all4=64
+  [OX-ts-first out] provB: -
+  [OX-ts-first out] wgsrv(wg0 in): -
+  [OX-ts-first out] tspeer(tailscale0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_tailnet4=16 from_tailnet6=16 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OX-ts-first out] router: -
+  [OX-ts-first out] leak sink: v4=0 v6=0
+  [OX-ts-first in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OX-ts-first in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OX-ts-first bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OX-ts-first bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OX-ts-first router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OX-ts-first in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OX-ts-first in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OX-ts-first in] wgsrv(wg0 in): -
+  [OX-ts-first in] tspeer(tailscale0 in): -
+  [OX-ts-first in] router: -
+  [OX-ts-first in] leak sink: v4=0 v6=0
+  [OX-ts-first probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:48:09.113Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:48:09.113Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:48:09.113Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:48:09.113Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [OX-ts-first] events: active_set_changed=2 daemon_started=1
+
+08:48:25 == OWK-pw-first, transport IPv4
+  polywan started
+  overlay rules: 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  [OWK-pw-first-4 out-router] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OWK-pw-first-4 out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2
+  [OWK-pw-first-4 out] provA: wg_transport=64 all4=64
+  [OWK-pw-first-4 out] provB: -
+  [OWK-pw-first-4 out] wgsrv(wg0 in): mk_tcp4=4 mk_udp4=4 mk_tcp6=4 mk_udp6=4 from_lan4=16 from_lan6=16 all4=32 all6=32
+  [OWK-pw-first-4 out] tspeer(tailscale0 in): -
+  [OWK-pw-first-4 out] router: -
+  [OWK-pw-first-4 out] leak sink: v4=0 v6=0
+  [OWK-pw-first-4 in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OWK-pw-first-4 in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OWK-pw-first-4 bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OWK-pw-first-4 bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OWK-pw-first-4 router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OWK-pw-first-4 in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OWK-pw-first-4 in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OWK-pw-first-4 in] wgsrv(wg0 in): -
+  [OWK-pw-first-4 in] tspeer(tailscale0 in): -
+  [OWK-pw-first-4 in] router: -
+  [OWK-pw-first-4 in] leak sink: v4=0 v6=0
+  [OWK-pw-first-4 probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:48:27.287Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.4 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:48:27.287Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:48:27.287Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:48:27.287Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [OWK-pw-first-4] events: active_set_changed=2 daemon_started=1
+08:48:38 -- wg-quick down: the overlay's table is empty
+  [OWK-pw-first-4-down out-router] tcp 198.18.100.10 0/2  {'ENETUNREACH': 2}; tcp 2001:db8:100::10 2/2 2001:db8:a::2; udp 198.18.100.10 0/2  {'ENETUNREACH': 2}; udp 2001:db8:100::10 2/2 2001:db8:a::2
+  [OWK-pw-first-4-down out-lan] tcp 198.18.100.10 0/2  {'ENETUNREACH': 2}; tcp 2001:db8:100::10 0/2  {'ENETUNREACH': 2}; udp 198.18.100.10 0/2  {'timeout': 2}; udp 2001:db8:100::10 0/2  {'timeout': 2}
+  [OWK-pw-first-4-down out] provA: mk_tcp6=2 mk_udp6=2 probes4=30 probes6=30 all4=30 all6=46
+  [OWK-pw-first-4-down out] provB: probes4=30 probes6=30 all4=30 all6=30
+  [OWK-pw-first-4-down out] wgsrv(wg0 in): -
+  [OWK-pw-first-4-down out] tspeer(tailscale0 in): -
+  [OWK-pw-first-4-down out] router: -
+  [OWK-pw-first-4-down out] leak sink: v4=0 v6=0
+  [OWK-pw-first-4-down in-router] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OWK-pw-first-4-down in-dnat] tcp 192.0.2.2 2/2 198.18.1.1; tcp 198.51.100.2 2/2 198.18.2.1; tcp 2001:db8:a::2 2/2 2001:db8:ff01::1; tcp 2001:db8:b::2 2/2 2001:db8:ff02::1; udp 192.0.2.2 2/2 198.18.1.1; udp 198.51.100.2 2/2 198.18.2.1; udp 2001:db8:a::2 2/2 2001:db8:ff01::1; udp 2001:db8:b::2 2/2 2001:db8:ff02::1
+  [OWK-pw-first-4-down bound-a4] tcp 198.18.100.10 2/2 192.0.2.2; udp 198.18.100.10 2/2 192.0.2.2
+  [OWK-pw-first-4-down bound-b6] tcp 2001:db8:100::10 2/2 2001:db8:b::2; udp 2001:db8:100::10 2/2 2001:db8:b::2
+  [OWK-pw-first-4-down router-lan] tcp 10.1.0.2 2/2 10.1.0.1; tcp fd00:1::2 2/2 fd00:1::1; udp 10.1.0.2 2/2 10.1.0.1; udp fd00:1::2 2/2 fd00:1::1
+  [OWK-pw-first-4-down in] provA: mk_tcp4=6 mk_udp4=2 mk_tcp6=4 all4=40 all6=24
+  [OWK-pw-first-4-down in] provB: mk_tcp4=4 mk_tcp6=6 mk_udp6=2 all4=24 all6=40
+  [OWK-pw-first-4-down in] wgsrv(wg0 in): -
+  [OWK-pw-first-4-down in] tspeer(tailscale0 in): -
+  [OWK-pw-first-4-down in] router: -
+  [OWK-pw-first-4-down in] leak sink: v4=0 v6=0
+  [OWK-pw-first-4-down probes] provA: probes4=12 probes6=12 provB: probes4=12 probes6=12 router: -
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T08:48:27.287Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:48:27.287Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T08:48:27.287Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T08:48:27.287Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [OWK-pw-first-4-down] events: active_set_changed=2 daemon_started=1
+  [OWK-pw-first-4 up-again out-lan] tcp 198.18.100.10 2/2 198.18.4.2; tcp 2001:db8:100::10 2/2 2001:db8:ff04::2; udp 198.18.100.10 2/2 198.18.4.2; udp 2001:db8:100::10 2/2 2001:db8:ff04::2

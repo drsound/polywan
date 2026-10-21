@@ -1,0 +1,80 @@
+######## t9-derive.sh (S6a round 3) 2026-10-10T17:58:42Z
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: fe87877 on spikes-2.1, synced 2026-10-10T17:58:36Z
+# revision:    M spikes/s6-coexistence/derive/src/main.rs
+# revision:    M spikes/s6-coexistence/t8-killswitch.sh
+# revision:    M spikes/s6-coexistence/t9-derive.sh
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   8ab934e21ec64be81fae6a3fb21f124370df22b6133affa4e7fefb4eaf7eb452  lib/peer.py
+# revision:   db66b7fd1442246f2c9b8c9e81bd407065650035385ec27206dc911a77d07459  s6-coexistence/r3lib.sh
+# revision:   6b2396e8f439dcf22e75f077d1c5fb99847341f7597294bd908628d92a207d8d  s6-coexistence/s6lib.sh
+# revision:   745240c68538050feb5761b256dc262d7b9d008fba6351f451d09ec7817c2c95  s6-coexistence/t1-wgquick.sh
+# revision:   3c2b3149a5f1e489577bae4018b7f5b2e875ae5d1d3d11e6f0243bbe00f5a567  s6-coexistence/t10-matrix.sh
+# revision:   be676ce48024cbef87e7f3574db88773c3d46b328f977d70c53bc6a6d0616149  s6-coexistence/t2-tailscale.sh
+# revision:   1e6d39368d6466c80597173048c64b385714deedb1fc5d681fcebcea4a0f1d9d  s6-coexistence/t3-wg-recipes.sh
+# revision:   8be17abea57fc80683fb8c12564a8d4f3b359f15c74e4c14786b58963347006c  s6-coexistence/t4-tailscale-exit.sh
+# revision:   dccc0b0f285c868c4c06fe5243e27d74563a9475349455c55752d6e3c2fbd2ff  s6-coexistence/t5-overlay.sh
+# revision:   001f910fb5df55b78df066224fbbce08b18666b54c3edb8479c94c0cd5ba8fda  s6-coexistence/t6-precedence.sh
+# revision:   8e1c87e52762df6c9f8219bc4d62a323c28d68fcd21ca5dd14ef22858d2c6f36  s6-coexistence/t7-two-overlays.sh
+# revision:   1c23381cdf589aa62c8fe06982ebd1efc1588d9f4f60f52b56910dc19f69dc7f  s6-coexistence/t8-killswitch.sh
+# revision:   9b6e3b3a54486d40dd7c087108c1fe7edc43a70b653a14c76f747d3cfb1c4b73  s6-coexistence/t9-derive.sh
+# revision:   dc6d90c540b434b356d1e866ca2703b14f87d6f405fc405919bd76628f9dac3b  s6-coexistence/s6check.py
+# revision:   94002a924e9ae4a418fe252ba1fcbef0e1455d7ebdee8a76701c08bc83fe5568  s6-coexistence/s6tool.py
+# revision:   3057bedbf385a465edf1d64fdb76f86c9b9945b501acf7648c4b480379afe8ff  s6-coexistence/derive/src/main.rs
+# revision:   a022f7b7bcd91c5c0f88585a7b3c7baeff96cbcd12b1f68c0e2a67ed7b3ee3c6  s6-coexistence/derive/Cargo.toml
+# snapshots: /root/spikes/s6a/out/r3c/snap-t9-6.1.0-53-amd64
+
+17:58:42 == derive
+17:58:44 -- wg-quick
+  OBS [D1 main table] 10.200.0.0/24 proto kernel scope link src 10.200.0.2 ;
+    {"interface": "wg0", "ifindex": 6, "kind": "wireguard", "transport_mark": "0xca6c", "transport_mask": "0xffffff", "table": 51820, "notes": ["tables with routes through the interface: {(51820, \"ipv4\"), (51820, \"ipv6\")}"], "error": null}
+  PASS [D1 Table = 51820, FwMark = 0xca6c (a connected /24 in main too)] ok
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+    {"interface": "wg0", "ifindex": 6, "kind": "wireguard", "transport_mark": "0xca6c", "transport_mask": "0xffffff", "table": 51820, "notes": ["tables with routes through the interface: {(51820, \"ipv4\"), (51820, \"ipv6\")}"], "error": null}
+  PASS [D1b the same, with PolyWAN's overlay rules installed] ok
+    {"interface": "wg0", "ifindex": 6, "kind": "wireguard", "transport_mark": "0xca6c", "transport_mask": "0xffffff", "table": null, "notes": ["tables with routes through the interface: {(51820, \"ipv4\"), (51820, \"ipv6\")}"], "error": "table 51820 also holds routes through other interfaces (ifindex {3})"}
+  PASS [D12 table 51820 also routing through an uplink] ok
+  OBS [D12b table 51820] default dev wg0 scope link ;203.0.113.0/24 nhid 9 ;
+    {"interface": "wg0", "ifindex": 6, "kind": "wireguard", "transport_mark": "0xca6c", "transport_mask": "0xffffff", "table": null, "notes": ["tables with routes through the interface: {(51820, \"ipv4\"), (51820, \"ipv6\")}"], "error": "table 51820 holds a route whose output interface cannot be established (next-hop object?)"}
+  PASS [D12b table 51820 also routing through a next-hop object] ok
+  snapshot derive/wg-quick
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+  OBS [D2 automatic mode rules] 32764: from all lookup main suppress_prefixlength 0;32765: not from all fwmark 0xca6c lookup 51820;
+    {"interface": "wg0", "ifindex": 7, "kind": "wireguard", "transport_mark": "0xca6c", "transport_mask": "0xffffff", "table": null, "notes": ["tables with routes through the interface: {(51820, \"ipv4\"), (51820, \"ipv6\")}"], "error": "wg-quick automatic mode rules present (ipv4 32765: not fwmark 0xca6c lookup 51820; ipv6 32765: not fwmark 0xca6c lookup 51820): set Table = <number> and FwMark in the wg-quick file"}
+  PASS [D2 automatic mode] ok
+    {"interface": "wg0", "ifindex": 8, "kind": "wireguard", "transport_mark": "0xca6c", "transport_mask": "0xffffff", "table": null, "notes": ["tables with routes through the interface: {}"], "error": "no table other than main holds routes through the interface: nothing for an overlay rule to look up (routes in main already work through the main bypass)"}
+  PASS [D3 Table = off] ok
+    {"interface": "wg0", "ifindex": 9, "kind": "wireguard", "transport_mark": null, "transport_mask": null, "table": null, "notes": ["tables with routes through the interface: {(51820, \"ipv4\"), (51820, \"ipv6\")}"], "error": "WireGuard device has no fwmark: set FwMark (wg-quick) or fwmark (wg set), so that its transport can be told apart"}
+  PASS [D4 no FwMark] ok
+    {"interface": "wg0", "ifindex": 10, "kind": "wireguard", "transport_mark": "0x1000ca6c", "transport_mask": "0xffffff", "table": null, "notes": ["tables with routes through the interface: {(51820, \"ipv4\"), (51820, \"ipv6\")}"], "error": "fwmark 0x1000ca6c overlaps PolyWAN's field 0xff000000"}
+  PASS [D5 FwMark inside PolyWAN's field] ok
+17:58:56 -- Tailscale
+    {"interface": "tailscale0", "ifindex": 11, "kind": "tailscale", "transport_mark": "0x80000", "transport_mask": "0xff0000", "table": 52, "notes": ["tables with routes through the interface: {(52, \"ipv4\"), (52, \"ipv6\")}", "bypass rule ipv4 5210: fwmark 0x80000/0xff0000 lookup main"], "error": null}
+  PASS [D6 Tailscale, no exit node] ok
+    {"interface": "tailscale0", "ifindex": 11, "kind": "tailscale", "transport_mark": "0x80000", "transport_mask": "0xff0000", "table": null, "notes": ["tables with routes through the interface: {(52, \"ipv4\"), (52, \"ipv6\")}", "bypass rule ipv4 5210: fwmark 0x80000/0xff0000 lookup main"], "error": "the overlay's mark mask 0xff0000 overlaps PolyWAN's field 0xff0000: move fwmark_mask"}
+  PASS [D7 Tailscale with 2.0's default field 0x00ff0000] ok
+  OBS [derive exit node] usable after 6 attempt(s); table 52 default: default dev tailscale0 
+    {"interface": "tailscale0", "ifindex": 11, "kind": "tailscale", "transport_mark": "0x80000", "transport_mask": "0xff0000", "table": 52, "notes": ["tables with routes through the interface: {(52, \"ipv4\"), (52, \"ipv6\")}", "bypass rule ipv4 5210: fwmark 0x80000/0xff0000 lookup main"], "error": null}
+  PASS [D8 Tailscale using an exit node] ok
+  snapshot derive/tailscale
+17:59:25 -- other interfaces
+    {"interface": "tun9", "ifindex": 12, "kind": "tun", "transport_mark": null, "transport_mask": null, "table": null, "notes": ["tables with routes through the interface: {(77, \"ipv4\")}"], "error": "tun device without a recognised overlay signature (Tailscale's bypass and table rules): its transport cannot be told apart"}
+  PASS [D9 a tun device that is not Tailscale (OpenVPN-like), its rule at 900] ok
+    {"interface": "tun9", "ifindex": 12, "kind": "tun", "transport_mark": null, "transport_mask": null, "table": null, "notes": ["tables with routes through the interface: {(77, \"ipv4\")}"], "error": "tun device without a recognised overlay signature (Tailscale's bypass and table rules): its transport cannot be told apart"}
+  PASS [D9b the same tun, its rule at 7000 (after Tailscale's rules)] ok
+  snapshot derive/other
+    {"interface": "wana", "ifindex": 3, "kind": "some(veth)", "transport_mark": null, "transport_mask": null, "table": null, "notes": ["tables with routes through the interface: {}"], "error": "not a supported overlay (WireGuard or Tailscale)"}
+  PASS [D10 a veth (not an overlay)] ok
+    {"interface": "nosuch0", "ifindex": null, "kind": "unknown", "transport_mark": null, "transport_mask": null, "table": null, "notes": [], "error": "no such interface"}
+  PASS [D11 no such interface] ok
+./s6lib.sh: line 48: 1823430 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+
+RESULT t9-derive.sh: PASS=15 FAIL=0 OBS=4

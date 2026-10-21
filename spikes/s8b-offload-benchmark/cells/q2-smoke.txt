@@ -1,0 +1,4 @@
+# Production-shaped smoke of q2-blocks.sh (not a result): one block of
+# q2-prod.txt's b64-v4 cell, then the same command again to check that the
+# completed block is skipped.
+b64-v4 1 60 5 udp 4 64 41050112 4

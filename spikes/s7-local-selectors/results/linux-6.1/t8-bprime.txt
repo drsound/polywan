@@ -1,0 +1,283 @@
+# revision: 32a1ff2 on spikes-2.1, synced 2026-10-12T20:53:54Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   c91e856cf82c80e61de63438e239d4e063bad8b0ff2a6319aaefc4c0c09e4f1f  s7-local-selectors/a1-hook.sh
+# revision:   3a2a6a16ece8ff4614b9fd129316cc237f58fae8fe4cea1ec3b8365cde5d9804  s7-local-selectors/a2-unit.sh
+# revision:   0efce17a83bd9796062c7477c7251e36f4cef62c36d6b4ded91e04fc9b2c87ee  s7-local-selectors/run.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   2ea91165b76226eacf2380c247b24259c124d08e5de34319e0923099d93a30ce  s7-local-selectors/t1-select.sh
+# revision:   e7e239da9eb10343f0e03af9d7285b41624ab65b929e83e986ebe27b2d556679  s7-local-selectors/t2-continuity.sh
+# revision:   d35751381d1f2bbc56c923490888d048a52f1e8d5688bdce42956e1a49b1835b  s7-local-selectors/t3-binding.sh
+# revision:   fb1303c8c714acf5025f98305985a8c123ccca11499d13941bb83f3f4b344581  s7-local-selectors/t4-fallthrough.sh
+# revision:   788eec4085b5c788d762992ad9c8d5d5eaa91a02404cceac265a2e68090d61c5  s7-local-selectors/t5-regress.sh
+# revision:   5edb4208fe151b36bb7f18a3e6c012a6c2f365ee31285909a646f03ba8dec9aa  s7-local-selectors/t6-lifetime.sh
+# revision:   7f0371f5aaf0226432007ed6a78b176033193085f4db83ee74d157525cd5d1cb  s7-local-selectors/t7-f1.sh
+# revision:   9f0c0bc4639c8f719e42c62c95f005c32025a4c55d4bb054534cff9aa97a244f  s7-local-selectors/t8-bprime.sh
+# revision:   942cc074b3b24f67cf3ebdcb8640fe58194111bd7804519046f9288aacd01a5f  s7-local-selectors/s7obs.py
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   933f9c3f9f2bdbb7883a3bfad37ac72082224f3053a4ee687a0c74c9ad7664bd  s7-local-selectors/s7stale.py
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), ip utility, iproute2-6.1.0, libbpf 1.1.2
+21:01:25 == v4 1 uid policy, terminal, members {b}
+PASS v4 1a selection full: through b: nothing reached the leak sink
+PASS v4 1a selection full: through b: egress b/b:5
+PASS v4 1a selection full: through b: result
+PASS v4 1b empty: TCP rejected: nothing reached the leak sink
+PASS v4 1b empty: TCP rejected: egress none
+PASS v4 1b empty: TCP rejected: result
+OBS  v4 1b TCP (tcp reset): none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "0.0.0.0", "peer": null}
+PASS v4 1c empty: unconnected UDP rejected: nothing reached the leak sink
+PASS v4 1c empty: unconnected UDP rejected: egress none
+PASS v4 1c empty: unconnected UDP rejected: result
+PASS v4 1d empty: connected UDP rejected: nothing reached the leak sink
+PASS v4 1d empty: connected UDP rejected: egress none
+PASS v4 1d empty: connected UDP rejected: result
+PASS v4 1e empty: ping socket, nothing leaves: nothing reached the leak sink
+PASS v4 1e empty: ping socket, nothing leaves: egress none
+PASS v4 1e empty: ping socket, nothing leaves: result
+OBS  v4 1e ping: none {"elapsed": 0.0, "error": "ENETUNREACH", "local": null, "reply": false, "type": "SOCK_DGRAM"}
+PASS v4 1f empty: one unconnected socket, three sendto, each rejected (ENETUNREACH ENETUNREACH ENETUNREACH)
+PASS v4 1f   nothing leaves
+PASS v4 1g empty, TCP verdict icmpx instead of reset: rejected: nothing reached the leak sink
+PASS v4 1g empty, TCP verdict icmpx instead of reset: rejected: egress none
+PASS v4 1g empty, TCP verdict icmpx instead of reset: rejected: result
+OBS  v4 1g TCP (icmpx): none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "0.0.0.0", "peer": null}
+PASS v4 1h control without B': empty: nothing reached the leak sink
+PASS v4 1h control without B': empty: egress none
+PASS v4 1h control without B': empty: result
+OBS  v4 1h without B': none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "0.0.0.0", "peer": null}
+21:01:29 == v4 2 group policy, terminal, members {b}
+PASS v4 2a selection full: through b: nothing reached the leak sink
+PASS v4 2a selection full: through b: egress b/b:5
+PASS v4 2a selection full: through b: result
+PASS v4 2b empty: TCP rejected: nothing reached the leak sink
+PASS v4 2b empty: TCP rejected: egress none
+PASS v4 2b empty: TCP rejected: result
+PASS v4 2c empty: unconnected UDP rejected: nothing reached the leak sink
+PASS v4 2c empty: unconnected UDP rejected: egress none
+PASS v4 2c empty: unconnected UDP rejected: result
+PASS v4 2d empty, foreign low bits on the mark: still rejected: nothing reached the leak sink
+PASS v4 2d empty, foreign low bits on the mark: still rejected: egress none
+PASS v4 2d empty, foreign low bits on the mark: still rejected: result
+21:01:32 == v4 3 earlier falling-through policy overlapping (TCP port 7 -> empty selection 5)
+PASS v4 3a TCP port 7: the falling-through policy, default stage (a), not rejected: nothing reached the leak sink
+PASS v4 3a TCP port 7: the falling-through policy, default stage (a), not rejected: egress a/a:5
+PASS v4 3a TCP port 7: the falling-through policy, default stage (a), not rejected: result
+PASS v4 3b UDP: the terminal policy, rejected: nothing reached the leak sink
+PASS v4 3b UDP: the terminal policy, rejected: egress none
+PASS v4 3b UDP: the terminal policy, rejected: result
+21:01:34 == v4 4 uid policy declared before a group policy; socket of the uid carrying the group value
+PASS v4 4a the uid policy applies (first match): rejected: nothing reached the leak sink
+PASS v4 4a the uid policy applies (first match): rejected: egress none
+PASS v4 4a the uid policy applies (first match): rejected: result
+PASS v4 4b control, gate 'field zero' only: nothing reached the leak sink
+PASS v4 4b control, gate 'field zero' only: egress none
+PASS v4 4b control, gate 'field zero' only: result
+OBS  v4 4b gate zero: none {"error": "ENETUNREACH", "local": null, "peer": null} (F1 reopened if it left)
+21:01:36 == v4 5 group policy declared before a uid policy
+PASS v4 5a the group policy applies: through c, not rejected: nothing reached the leak sink
+PASS v4 5a the group policy applies: through c, not rejected: egress c/c:5
+PASS v4 5a the group policy applies: through c, not rejected: result
+21:01:38 == v4 6 stale group value (no policy for group 7) reaches a uid policy
+PASS v4 6a rejected by the uid policy: nothing reached the leak sink
+PASS v4 6a rejected by the uid policy: egress none
+PASS v4 6a rejected by the uid policy: result
+PASS v4 6b value 0xa0 (group 0, never allocated) reaches the uid policy: rejected: nothing reached the leak sink
+PASS v4 6b value 0xa0 (group 0, never allocated) reaches the uid policy: rejected: egress none
+PASS v4 6b value 0xa0 (group 0, never allocated) reaches the uid policy: rejected: result
+21:01:40 == v4 7 earlier terminal policy allowing c, later terminal policy for b
+PASS v4 7a through c, not rejected by the later policy: nothing reached the leak sink
+PASS v4 7a through c, not rejected by the later policy: egress c/c:5
+PASS v4 7a through c, not rejected by the later policy: result
+21:01:41 == v4 8 main-table route through a non-member uplink
+PASS v4 8a control without B': main bypass through a
+PASS v4 8b with B': rejected (INV-1 amendment for terminal local policies)
+21:01:43 == v4 9 plumbing and probes under a uid-0 terminal policy, members {b}
+PASS v4 9a DHCP client 68->67 to a's on-link server: not rejected, leaves through a (sent)
+PASS v4 9b root's own traffic follows the policy: through b: nothing reached the leak sink
+PASS v4 9b root's own traffic follows the policy: through b: egress b/b:5
+PASS v4 9b root's own traffic follows the policy: through b: result
+PASS v4 9c a probe of a (value 0x41) as root: leaves through a: nothing reached the leak sink
+PASS v4 9c a probe of a (value 0x41) as root: leaves through a: egress a/a:5
+PASS v4 9c a probe of a (value 0x41) as root: leaves through a: result
+PASS v4 9a   matched by the DHCP exception
+PASS v4 9d DHCP discovery by broadcast on a (sent): matched by the non-unicast exception
+PASS v4 9f port-unreachable error about an inbound datagram: matched by the related exception, left through a
+21:01:46 == v4 10 exhausted: member b's path withdrawn, selection empty
+PASS v4 10.1 nothing leaves: nothing reached the leak sink
+PASS v4 10.1 nothing leaves: egress none
+PASS v4 10.1 nothing leaves: result
+PASS v4 10.2 nothing leaves: nothing reached the leak sink
+PASS v4 10.2 nothing leaves: egress none
+PASS v4 10.2 nothing leaves: result
+PASS v4 10.3 nothing leaves: nothing reached the leak sink
+PASS v4 10.3 nothing leaves: egress none
+PASS v4 10.3 nothing leaves: result
+21:01:48 == v4 11 the documented limit: member b ready (path route present), selection empty
+PASS v4 11.1 never through a non-member
+PASS v4 11.2 never through a non-member
+PASS v4 11.3 never through a non-member
+PASS v4 11.4 never through a non-member
+PASS v4 11.5 never through a non-member
+PASS v4 11.6 never through a non-member
+OBS  v4 11 outcomes: none none none none none none 
+21:01:51 == v4 12 interface binding to a non-member
+PASS v4 12a control without B': SO_BINDTODEVICE wana: nothing reached the leak sink
+PASS v4 12a control without B': SO_BINDTODEVICE wana: egress a/a:5
+PASS v4 12a control without B': SO_BINDTODEVICE wana: result
+OBS  v4 12a without B': a/a:5 {"error": null, "local": "192.0.2.2", "peer": "192.0.2.2"}
+PASS v4 12b with B': rejected, nothing leaves: nothing reached the leak sink
+PASS v4 12b with B': rejected, nothing leaves: egress none
+PASS v4 12b with B': rejected, nothing leaves: result
+PASS v4 12c bound to a's address: rejected, nothing leaves: nothing reached the leak sink
+PASS v4 12c bound to a's address: rejected, nothing leaves: egress none
+PASS v4 12c bound to a's address: rejected, nothing leaves: result
+21:01:53 == v4 13 inbound connection to a group listener through a non-member, B' installed
+PASS v4 13a the connection works ({"elapsed": 0.002, "error": null, "local": "198.18.100.249", "peer": "198.18.100.249"})
+PASS v4 13b replies through a with a's source
+Terminated
+21:01:55 == v4 14 a connection of the uid running before the policy is added
+PASS v4 14a continues on a after the policy and B' (pinned, INV-2)
+PASS v4 14b through a
+21:01:59 == v4 15 an overlay with a global address (dummy device, default at B + 580)
+PASS v4 15a group socket bound to the overlay's address: rejected by routing, nothing on the overlay
+PASS v4 15b unbound, five attempts: nothing leaves, nothing on the overlay (none none none none none )
+21:02:02 == v6 1 uid policy, terminal, members {b}
+PASS v6 1a selection full: through b: nothing reached the leak sink
+PASS v6 1a selection full: through b: egress b/b:5
+PASS v6 1a selection full: through b: result
+PASS v6 1b empty: TCP rejected: nothing reached the leak sink
+PASS v6 1b empty: TCP rejected: egress none
+PASS v6 1b empty: TCP rejected: result
+OBS  v6 1b TCP (tcp reset): none {"elapsed": 0.0, "error": "ECONNREFUSED", "local": "2001:db8:a::2", "peer": null}
+PASS v6 1c empty: unconnected UDP rejected: nothing reached the leak sink
+PASS v6 1c empty: unconnected UDP rejected: egress none
+PASS v6 1c empty: unconnected UDP rejected: result
+PASS v6 1d empty: connected UDP rejected: nothing reached the leak sink
+PASS v6 1d empty: connected UDP rejected: egress none
+PASS v6 1d empty: connected UDP rejected: result
+PASS v6 1e empty: ping socket, nothing leaves: nothing reached the leak sink
+PASS v6 1e empty: ping socket, nothing leaves: egress none
+PASS v6 1e empty: ping socket, nothing leaves: result
+OBS  v6 1e ping: none {"elapsed": 1.001, "error": "timeout", "local": "::", "reply": false, "type": "SOCK_DGRAM"}
+PASS v6 1f empty: one unconnected socket, three sendto, each rejected (EPERM EPERM EPERM)
+PASS v6 1f   nothing leaves
+PASS v6 1g empty, TCP verdict icmpx instead of reset: rejected: nothing reached the leak sink
+PASS v6 1g empty, TCP verdict icmpx instead of reset: rejected: egress none
+PASS v6 1g empty, TCP verdict icmpx instead of reset: rejected: result
+OBS  v6 1g TCP (icmpx): none {"elapsed": 1.009, "error": "EACCES", "local": "2001:db8:a::2", "peer": null}
+PASS v6 1h control without B': empty: nothing reached the leak sink
+PASS v6 1h control without B': empty: egress a/a:5
+PASS v6 1h control without B': empty: result
+OBS  v6 1h without B': a/a:5 {"elapsed": 0.001, "error": null, "local": "2001:db8:a::2", "peer": "2001:db8:a::2"}
+21:02:09 == v6 2 group policy, terminal, members {b}
+PASS v6 2a selection full: through b: nothing reached the leak sink
+PASS v6 2a selection full: through b: egress b/b:5
+PASS v6 2a selection full: through b: result
+PASS v6 2b empty: TCP rejected: nothing reached the leak sink
+PASS v6 2b empty: TCP rejected: egress none
+PASS v6 2b empty: TCP rejected: result
+PASS v6 2c empty: unconnected UDP rejected: nothing reached the leak sink
+PASS v6 2c empty: unconnected UDP rejected: egress none
+PASS v6 2c empty: unconnected UDP rejected: result
+PASS v6 2d empty, foreign low bits on the mark: still rejected: nothing reached the leak sink
+PASS v6 2d empty, foreign low bits on the mark: still rejected: egress none
+PASS v6 2d empty, foreign low bits on the mark: still rejected: result
+21:02:12 == v6 3 earlier falling-through policy overlapping (TCP port 7 -> empty selection 5)
+PASS v6 3a TCP port 7: the falling-through policy, default stage (a), not rejected: nothing reached the leak sink
+PASS v6 3a TCP port 7: the falling-through policy, default stage (a), not rejected: egress a/a:5
+PASS v6 3a TCP port 7: the falling-through policy, default stage (a), not rejected: result
+PASS v6 3b UDP: the terminal policy, rejected: nothing reached the leak sink
+PASS v6 3b UDP: the terminal policy, rejected: egress none
+PASS v6 3b UDP: the terminal policy, rejected: result
+21:02:14 == v6 4 uid policy declared before a group policy; socket of the uid carrying the group value
+PASS v6 4a the uid policy applies (first match): rejected: nothing reached the leak sink
+PASS v6 4a the uid policy applies (first match): rejected: egress none
+PASS v6 4a the uid policy applies (first match): rejected: result
+PASS v6 4b control, gate 'field zero' only: nothing reached the leak sink
+PASS v6 4b control, gate 'field zero' only: egress a/a:5
+PASS v6 4b control, gate 'field zero' only: result
+OBS  v6 4b gate zero: a/a:5 {"error": null, "local": "2001:db8:a::2", "peer": "2001:db8:a::2"} (F1 reopened if it left)
+21:02:16 == v6 5 group policy declared before a uid policy
+PASS v6 5a the group policy applies: through c, not rejected: nothing reached the leak sink
+PASS v6 5a the group policy applies: through c, not rejected: egress c/c:5
+PASS v6 5a the group policy applies: through c, not rejected: result
+21:02:17 == v6 6 stale group value (no policy for group 7) reaches a uid policy
+PASS v6 6a rejected by the uid policy: nothing reached the leak sink
+PASS v6 6a rejected by the uid policy: egress none
+PASS v6 6a rejected by the uid policy: result
+PASS v6 6b value 0xa0 (group 0, never allocated) reaches the uid policy: rejected: nothing reached the leak sink
+PASS v6 6b value 0xa0 (group 0, never allocated) reaches the uid policy: rejected: egress none
+PASS v6 6b value 0xa0 (group 0, never allocated) reaches the uid policy: rejected: result
+21:02:19 == v6 7 earlier terminal policy allowing c, later terminal policy for b
+PASS v6 7a through c, not rejected by the later policy: nothing reached the leak sink
+PASS v6 7a through c, not rejected by the later policy: egress c/c:5
+PASS v6 7a through c, not rejected by the later policy: result
+21:02:21 == v6 8 main-table route through a non-member uplink
+PASS v6 8a control without B': main bypass through a
+PASS v6 8b with B': rejected (INV-1 amendment for terminal local policies)
+21:02:23 == v6 9 plumbing and probes under a uid-0 terminal policy, members {b}
+PASS v6 9a DHCP client 546->547 to a's on-link server: not rejected, leaves through a (sent)
+PASS v6 9b root's own traffic follows the policy: through b: nothing reached the leak sink
+PASS v6 9b root's own traffic follows the policy: through b: egress b/b:5
+PASS v6 9b root's own traffic follows the policy: through b: result
+PASS v6 9c a probe of a (value 0x41) as root: leaves through a: nothing reached the leak sink
+PASS v6 9c a probe of a (value 0x41) as root: leaves through a: egress a/a:5
+PASS v6 9c a probe of a (value 0x41) as root: leaves through a: result
+PASS v6 9a   matched by the DHCP exception
+PASS v6 9d neighbour solicitation from a raw socket (sent): matched by the ND exception, left through a
+PASS v6 9e router solicitation and DHCPv6 solicit by multicast: matched by the non-unicast exception
+PASS v6 9f port-unreachable error about an inbound datagram: matched by the related exception, left through a
+21:02:26 == v6 10 exhausted: member b's path withdrawn, selection empty
+PASS v6 10.1 nothing leaves: nothing reached the leak sink
+PASS v6 10.1 nothing leaves: egress none
+PASS v6 10.1 nothing leaves: result
+PASS v6 10.2 nothing leaves: nothing reached the leak sink
+PASS v6 10.2 nothing leaves: egress none
+PASS v6 10.2 nothing leaves: result
+PASS v6 10.3 nothing leaves: nothing reached the leak sink
+PASS v6 10.3 nothing leaves: egress none
+PASS v6 10.3 nothing leaves: result
+21:02:29 == v6 11 the documented limit: member b ready (path route present), selection empty
+PASS v6 11.1 never through a non-member
+PASS v6 11.2 never through a non-member
+PASS v6 11.3 never through a non-member
+PASS v6 11.4 never through a non-member
+PASS v6 11.5 never through a non-member
+PASS v6 11.6 never through a non-member
+OBS  v6 11 outcomes: none none none none none none 
+PASS v6 11b retry selects b's address (b a member, ready, out of the empty selection): leaves through b, the documented limit: nothing reached the leak sink
+PASS v6 11b retry selects b's address (b a member, ready, out of the empty selection): leaves through b, the documented limit: egress b/b:5
+PASS v6 11b retry selects b's address (b a member, ready, out of the empty selection): leaves through b, the documented limit: result
+PASS v6 11c strategy tiers {b} {c}, retry selects c's address: leaves through c (a lower tier's member, the limit): nothing reached the leak sink
+PASS v6 11c strategy tiers {b} {c}, retry selects c's address: leaves through c (a lower tier's member, the limit): egress c/c:5
+PASS v6 11c strategy tiers {b} {c}, retry selects c's address: leaves through c (a lower tier's member, the limit): result
+PASS v6 11d retry selects a's address (not a member): rejected: nothing reached the leak sink
+PASS v6 11d retry selects a's address (not a member): rejected: egress none
+PASS v6 11d retry selects a's address (not a member): rejected: result
+21:02:33 == v6 12 interface binding to a non-member
+PASS v6 12a control without B': SO_BINDTODEVICE wana: nothing reached the leak sink
+PASS v6 12a control without B': SO_BINDTODEVICE wana: egress a/a:5
+PASS v6 12a control without B': SO_BINDTODEVICE wana: result
+OBS  v6 12a without B': a/a:5 {"error": null, "local": "2001:db8:a::2", "peer": "2001:db8:a::2"}
+PASS v6 12b with B': rejected, nothing leaves: nothing reached the leak sink
+PASS v6 12b with B': rejected, nothing leaves: egress none
+PASS v6 12b with B': rejected, nothing leaves: result
+PASS v6 12c bound to a's address: rejected, nothing leaves: nothing reached the leak sink
+PASS v6 12c bound to a's address: rejected, nothing leaves: egress none
+PASS v6 12c bound to a's address: rejected, nothing leaves: result
+21:02:36 == v6 13 inbound connection to a group listener through a non-member, B' installed
+PASS v6 13a the connection works ({"elapsed": 0.001, "error": null, "local": "2001:db8:100::f9", "peer": "2001:db8:100::f9"})
+PASS v6 13b replies through a with a's source
+Terminated
+21:02:38 == v6 14 a connection of the uid running before the policy is added
+PASS v6 14a continues on a after the policy and B' (pinned, INV-2)
+PASS v6 14b through a
+21:02:42 == v6 15 an overlay with a global address (dummy device, default at B + 580)
+PASS v6 15a group socket bound to the overlay's address: rejected by routing, nothing on the overlay
+PASS v6 15b unbound, five attempts: nothing leaves, nothing on the overlay (none none none none none )
+OBS  leak sink flows: none
+PASS whole run: nothing reached the leak sink (v4 v6)
+
+t8-bprime.sh: 213 passed, 0 failed (kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

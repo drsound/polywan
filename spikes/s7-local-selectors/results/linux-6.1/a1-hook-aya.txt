@@ -1,0 +1,46 @@
+# revision: f5355a9 on spikes-2.1 + working tree, synced 2026-10-12T18:17:39Z
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   c91e856cf82c80e61de63438e239d4e063bad8b0ff2a6319aaefc4c0c09e4f1f  s7-local-selectors/a1-hook.sh
+# revision:   3a2a6a16ece8ff4614b9fd129316cc237f58fae8fe4cea1ec3b8365cde5d9804  s7-local-selectors/a2-unit.sh
+# revision:   0efce17a83bd9796062c7477c7251e36f4cef62c36d6b4ded91e04fc9b2c87ee  s7-local-selectors/run.sh
+# revision:   5ef7c2d17671855532bc8ad7b80cf0a71d5f0b179f215caab8f6240e29cfe1d2  s7-local-selectors/s7lib.sh
+# revision:   2ea91165b76226eacf2380c247b24259c124d08e5de34319e0923099d93a30ce  s7-local-selectors/t1-select.sh
+# revision:   25a4cf42b621a4e2e59f08182429bcdf6c4b43d0dba82335a9b20d16329ed555  s7-local-selectors/t2-continuity.sh
+# revision:   d35751381d1f2bbc56c923490888d048a52f1e8d5688bdce42956e1a49b1835b  s7-local-selectors/t3-binding.sh
+# revision:   fb1303c8c714acf5025f98305985a8c123ccca11499d13941bb83f3f4b344581  s7-local-selectors/t4-fallthrough.sh
+# revision:   788eec4085b5c788d762992ad9c8d5d5eaa91a02404cceac265a2e68090d61c5  s7-local-selectors/t5-regress.sh
+# revision:   e942861a3c7941a5e32dfd60662734682b722e185f15d687cb5d5bb0d929728b  s7-local-selectors/t6-lifetime.sh
+# revision:   e5f5b9afdbaf566a04334fffc95512f0c6b61b24d40a759d8d2a384c85277e6e  s7-local-selectors/t7-f1.sh
+# revision:   624b6e39b810cd3d915ca8e8976b56671be24247f66f239aed66f0cb19b2f6c0  s7-local-selectors/t8-bprime.sh
+# revision:   942cc074b3b24f67cf3ebdcb8640fe58194111bd7804519046f9288aacd01a5f  s7-local-selectors/s7obs.py
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   933f9c3f9f2bdbb7883a3bfad37ac72082224f3053a4ee687a0c74c9ad7664bd  s7-local-selectors/s7stale.py
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), ip utility, iproute2-6.1.0, libbpf 1.1.2
+loaded id=3526 tag=7f6604540627ba84
+attached to /sys/fs/cgroup/s7a.slice/s7a-hook (bpf_link)
+link pinned at /sys/fs/bpf/s7a-hook
+exiting
+PASS attached
+PASS v4 TCP from the cgroup: connected
+PASS v4 TCP from the cgroup: first SYN and the flow on b with b's source
+PASS v4 unconnected UDP from the cgroup: reply
+PASS v4 unconnected UDP: first datagram on b with b's source
+PASS v4 TCP outside the cgroup: balancing (a)
+PASS v4 double-forked grandchild: on b
+PASS v6 TCP from the cgroup: connected
+PASS v6 TCP from the cgroup: first SYN and the flow on b with b's source
+PASS v6 unconnected UDP from the cgroup: reply
+PASS v6 unconnected UDP: first datagram on b with b's source
+PASS v6 TCP outside the cgroup: balancing (a)
+PASS v6 double-forked grandchild: on b
+Failed to find cgroup2 mount
+Failed to find cgroup2 mount
+PASS ss -tuneap in the namespace shows the field
+PASS socket created before the attachment: unmarked
+PASS socket created before the attachment: balancing (a)
+OBS  SO_MARK 0x1 set by the program after creation: a/a:5 {"elapsed": 0.001, "error": null, "local": "192.0.2.2", "peer": "192.0.2.2"}
+
+a1-hook.sh: 16 passed, 0 failed (kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

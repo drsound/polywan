@@ -1,0 +1,66 @@
+# revision: b624a5c on spikes-2.1, synced 2026-10-18T08:59:06Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   0b08051aeff6444463c4ce812a21e8578f356275766decfd3c53221d7e0d5784  s8-flow-offload/s8lib.sh
+# revision:   ffa6be384197fdd1e3d1e8460ab87b7fc88979fb09be46563d467a2a28c7029a  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   13d4a478aa4a93d6f99eea8bda589c9e360e77d3d4188ad3602831b7f7becd9f  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   12396721e879ffb8226c32b80da37c9685221fe16aa7390a9d04ddd8723566f1  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# revision:   9a056105c682ef9dfdecbdca82dea404927bc535d3f0487feb655222e9b716f9  s8b-offload-benchmark/g0-concurrent.sh
+# revision:   e5067806a6b830501d4d6416399317a62bbed1ade8477f5368cc0fdb83df1981  s8b-offload-benchmark/g0-run.sh
+# revision:   8021805bc1362f3bb133840cddb1bcb8ec532216a694cbc78c5413aac26e533f  s8b-offload-benchmark/q1-blocks.sh
+# revision:   1bf91a83f6b11a86097c57b0463eeaa922b898629c46bc4ce4b94efa2afb5ddd  s8b-offload-benchmark/q1-confirm.sh
+# revision:   08505a66b8c2f1b399c222cedeceab803f6858acee3a8bb1daabd20b114d8c34  s8b-offload-benchmark/q1-dry.sh
+# revision:   ade6b2153c111a258b8e9d29bbccd3b4961cea115cc77d6a5ebfeb1210c232c7  s8b-offload-benchmark/q1-idlecheck.sh
+# revision:   8b85facf050053954352c1826583272a4e7d15ef8cb7a2be2cdd24e50762cd1e  s8b-offload-benchmark/q1-ipi.sh
+# revision:   c14c09f7754dd01bb1a14ea54d0b7200117fce8cbebf74699e747021383c6921  s8b-offload-benchmark/q1-latdiag.sh
+# revision:   cca077855140b465b31e8622c85ccef9b69992a5c4f5259b1403b515e674fc18  s8b-offload-benchmark/q1-mixdry.sh
+# revision:   95091b21d14e5ff000fd16f4488bceb8b3a1955d887bc611d884b4fc784d0a2b  s8b-offload-benchmark/q1-night.sh
+# revision:   38a73513d0174050bb857286afd36e306602ffbe6e985412bb2fc493fd77ff53  s8b-offload-benchmark/q1-pathtest.sh
+# revision:   cc7c61458a659444a92320ef77c49a18da2149b09ee89289e2d3f9320ef40b03  s8b-offload-benchmark/q1-sweep.sh
+# revision:   38e5b15225891c6021bf06d794b3aed2403e51d2e0f8551d3ccf38df34ec2b83  s8b-offload-benchmark/q1-twrepro.sh
+# revision:   7ac2c3745698c548931061a691570cdb56f77e62c56f3c050b0bd0115e01b203  s8b-offload-benchmark/q1-udpprof.sh
+# revision:   32de09eb191efad7382e110a1772448ecc07d8adf0dd64a2f1f5e7c85bcb033f  s8b-offload-benchmark/q1-warm.sh
+# revision:   98ee5f81fd276494da9585101309ae826063c868029e6e2a62e93ebbb9f19b01  s8b-offload-benchmark/q4-blocks.sh
+# revision:   96e0f69e61200a8cdf575541c8343719413c08e149751e88c185035071095072  s8b-offload-benchmark/q5-interval.sh
+# revision:   580fab74e48eba1bd4c7ce4664aa52649d247550020b35d8b9d3218f72e94947  s8b-offload-benchmark/q67.sh
+# revision:   496a9e9b8d0e94d849e48373f6d9eaeb941cc900fa8f9153d566a72c9b3ac297  s8b-offload-benchmark/s8blib.sh
+# kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4), ip utility, iproute2-6.15.0, libbpf 1.5.0
+# tune r/lan rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wana rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wanb rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/ulc rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wanx rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune c/lan rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune a/cust rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune a/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune b/cust rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune b/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune C/ulc rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune C/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pa rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pb rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pc rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# cpufreq performance performance performance performance cur_khz=1500000 arm=1500345728
+# iperf3 iperf 3.18 (cJSON 1.7.15)
+# client tcp_max_tw_buckets=65536
+# client ip_local_port_range=1024 65535
+# q5 key b624a5c_on_spikes-2.1|validate|delay=0|runs=300; timesyncd inactive
+# retirement transaction sha256 833f8f026a72462f
+# background: offloaded entries 1005 (expected >= 1004)
+# clock offset stable after 10 s (last change -0.5 us in 10 s)
+11:51:40 v4-d0: 300 valid observations
+12:45:51 v6-d0: 300 valid observations
+# background at the end: offloaded entries 1004; iperf3 last interval: [SUM] 6388.00-6389.00 sec  76.0 MBytes   638 Mbits/sec    0             
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

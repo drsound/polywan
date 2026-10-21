@@ -1,0 +1,39 @@
+######## t4-q4.sh (S6c, round 4) 2026-10-20T10:51:00Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: REVISION file missing
+# snapshots: /root/spikes/s11/out/snap-q4-7.1.13+deb13-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+# q4: tailscale 1.104.1, headscale headscale version v0.29.4
+
+10:51:00 == hs-nowin
+  polywan started
+  OBS [hs-nowin tailscale up (hostname control URL)] exit 1 after 35.1 s: timeout waiting for Tailscale service to enter a Running state; check health with "tailscale status"
+  OBS [hs-nowin unmarked router packets on the uplinks] 198.18.100.53/udp/53
+t4-q4.sh: line 174: /run/s11t/window.log: No such file or directory
+  OBS [hs-nowin window] ; filter counters ex_probe=864 ex_tr_0x00ff0000=182 ex_nd=16 rej_output=12
+  PASS [hs-nowin without the window: the cold start fails (S6c's K6)] fails
+
+10:51:45 == hs-win
+  polywan started
+  OBS [hs-win tailscale up (hostname control URL)] exit 0 after 10.9 s: 
+  OBS [hs-win unmarked router packets on the uplinks] 198.18.100.53/udp/53
+  OBS [hs-win window] 1792493514.806506462 open state=NeedsLogin;; filter counters ex_probe=288 ex_tr_0x00ff0000=142 ex_nd=8 rej_output=4 ex_window=68
+  PASS [hs-win with the window: the cold start succeeds] 0
+  PASS [hs-win with the window: only DNS left the uplinks unmarked] 198.18.100.53/udp/53
+  PASS [hs-win the window closed at Running] 1792493525.905160477 close running state=Running
+
+10:52:07 == off-cold
+Error: any valid prefix is expected rather than "172.31.211.4.5/30".
+Error: any valid prefix is expected rather than "172.31.211.4.6/30".
+Error: any valid address is expected rather than "172.31.211.4.5".
+Error: syntax error, unexpected masquerade
+expected any of: ., ==, !=, <, >, >=, <=, <<, >>, &, ^, !, @, vmap, map, reset, destroy, <number>, <string>, <quoted string>, <string with a trailing asterisk>, ether, vlan, arp, ip, ecn, icmp, igmp, ip6, icmpv6, ah, esp, comp, udp, udplite, tcp, dccp, gre, sctp, label, original, reply, last, snat, dnat, redirect, exists, missing, '{', '(', '|', '$'
+add rule ip s11_egress s11nat oifname eth0 ip saddr 172.31.211.4.4/30 masquerade
+                                                                      ^^^^^^^^^^
+Error: syntax error, unexpected counter
+expected any of: ., ==, !=, <, >, >=, <=, <<, >>, &, ^, !, @, vmap, map, reset, destroy, <number>, <string>, <quoted string>, <string with a trailing asterisk>, ether, vlan, arp, ip, ecn, icmp, igmp, ip6, icmpv6, ah, esp, comp, udp, udplite, tcp, dccp, gre, sctp, label, original, reply, last, snat, dnat, redirect, exists, missing, '{', '(', '|', '$'
+add rule ip s11_egress s11check oifname eth0 ip saddr 172.31.211.4.4/30 counter name unmasq
+                                                                        ^^^^^^^
+
+RESULT t4-q4.sh: PASS=4 FAIL=0 OBS=6

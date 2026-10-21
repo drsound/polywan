@@ -1,0 +1,51 @@
+# revision: f5355a9 on spikes-2.1 + working tree, synced 2026-10-12T18:17:39Z
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   c91e856cf82c80e61de63438e239d4e063bad8b0ff2a6319aaefc4c0c09e4f1f  s7-local-selectors/a1-hook.sh
+# revision:   3a2a6a16ece8ff4614b9fd129316cc237f58fae8fe4cea1ec3b8365cde5d9804  s7-local-selectors/a2-unit.sh
+# revision:   0efce17a83bd9796062c7477c7251e36f4cef62c36d6b4ded91e04fc9b2c87ee  s7-local-selectors/run.sh
+# revision:   5ef7c2d17671855532bc8ad7b80cf0a71d5f0b179f215caab8f6240e29cfe1d2  s7-local-selectors/s7lib.sh
+# revision:   2ea91165b76226eacf2380c247b24259c124d08e5de34319e0923099d93a30ce  s7-local-selectors/t1-select.sh
+# revision:   25a4cf42b621a4e2e59f08182429bcdf6c4b43d0dba82335a9b20d16329ed555  s7-local-selectors/t2-continuity.sh
+# revision:   d35751381d1f2bbc56c923490888d048a52f1e8d5688bdce42956e1a49b1835b  s7-local-selectors/t3-binding.sh
+# revision:   fb1303c8c714acf5025f98305985a8c123ccca11499d13941bb83f3f4b344581  s7-local-selectors/t4-fallthrough.sh
+# revision:   788eec4085b5c788d762992ad9c8d5d5eaa91a02404cceac265a2e68090d61c5  s7-local-selectors/t5-regress.sh
+# revision:   e942861a3c7941a5e32dfd60662734682b722e185f15d687cb5d5bb0d929728b  s7-local-selectors/t6-lifetime.sh
+# revision:   e5f5b9afdbaf566a04334fffc95512f0c6b61b24d40a759d8d2a384c85277e6e  s7-local-selectors/t7-f1.sh
+# revision:   624b6e39b810cd3d915ca8e8976b56671be24247f66f239aed66f0cb19b2f6c0  s7-local-selectors/t8-bprime.sh
+# revision:   942cc074b3b24f67cf3ebdcb8640fe58194111bd7804519046f9288aacd01a5f  s7-local-selectors/s7obs.py
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   933f9c3f9f2bdbb7883a3bfad37ac72082224f3053a4ee687a0c74c9ad7664bd  s7-local-selectors/s7stale.py
+# kernel 7.1.13+deb13-amd64, systemd 257
+== q3a: sandbox, minimal additions
+PASS 2.0 sandbox: the loader runs and the load fails
+OBS  2.0 sandbox: Started s7a-t0.service - [systemd-run] /usr/local/lib/s7a/s7a-loader attach asm /sys/fs/cgroup/s7a.slice/s7a-app 0xff000000 0x85000000 --hold 3. s7a-t0.service: Main process exited, code=killed, status=31/SYS s7a-t0.service: Failed with result 'signal'. 
+OBS  +CAP_BPF only: Started s7a-t1.service - [systemd-run] /usr/local/lib/s7a/s7a-loader attach asm /sys/fs/cgroup/s7a.slice/s7a-app 0xff000000 0x85000000 --hold 3. s7a-t1.service: Main process exited, code=killed, status=31/SYS s7a-t1.service: Failed with result 'signal'. 
+OBS  +bpf syscall only (no CAP_BPF): Started s7a-t1b.service - [systemd-run] /usr/local/lib/s7a/s7a-loader attach asm /sys/fs/cgroup/s7a.slice/s7a-app 0xff000000 0x85000000 --hold 3. Error: LoadError { io_error: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }, verifier_log:  } s7a-t1b.service: Main process exited, code=exited, status=1/FAILURE s7a-t1b.service: Failed with result 'exit-code'. 
+PASS +CAP_BPF +bpf syscall: attached
+PASS +CAP_BPF +bpf syscall: socket in the cgroup marked
+PASS unpinned link: detached when the unit exits
+OBS  t2 journal: loaded id=2032 tag=6a1289be9c30fec1 attached to /sys/fs/cgroup/s7a.slice/s7a-app (bpf_link) exiting s7a-t2.service: Deactivated successfully. 
+OBS  pin under ProtectSystem=strict (no extra): link pinned, attached 1; attached to /sys/fs/cgroup/s7a.slice/s7a-app (bpf_link) link pinned at /sys/fs/bpf/s7a/link exiting s7a-t3.service: Deactivated successfully. 
+OBS  pin under ProtectSystem=strict -p ProtectKernelTunables=yes: link absent, attached 0; attached to /sys/fs/cgroup/s7a.slice/s7a-app (bpf_link) Error: SyscallError(SyscallError { call: "BPF_OBJ_PIN", io_error: Os { code: 30, kind: ReadOnlyFilesystem, message: "Read-only file system" } }) s7a-t3.service: Main process exited, code=exited, status=1/FAILURE s7a-t3.service: Failed with result 'exit-code'. 
+OBS  pin under ProtectSystem=strict -p ProtectKernelTunables=yes -p ReadWritePaths=/sys/fs/bpf/s7a: link pinned, attached 1; attached to /sys/fs/cgroup/s7a.slice/s7a-app (bpf_link) link pinned at /sys/fs/bpf/s7a/link exiting s7a-t3.service: Deactivated successfully. 
+OBS  pin under ProtectSystem=strict -p ProtectControlGroups=yes: link pinned, attached 1; attached to /sys/fs/cgroup/s7a.slice/s7a-app (bpf_link) link pinned at /sys/fs/bpf/s7a/link exiting s7a-t3.service: Deactivated successfully. 
+== q3b: lifecycle
+PASS pinned link survives the loader's exit
+PASS pinned link still marks
+PASS restart adoption: no second attachment
+PASS a blind second attach duplicates the program
+PASS duplicated programs: same mark (idempotent write)
+PASS unpin detaches
+PASS unpinned attachment while the loader runs
+PASS SIGKILL of the loader detaches its unpinned link
+PASS cleanup: nothing attached
+== q3c: next to other cgroup programs
+PASS foreign bit written first (child) is kept by our program (parent)
+OBS  effective programs of the child: 2
+OBS  parent value 0x85000000, child value 0x86000000: socket mark 0x85000000 (the parent's program runs last)
+OBS  programs on the unit's cgroup:  1 cgroup_inet_egress; 1 cgroup_inet_ingress; 1 cgroup_inet_sock_create;
+PASS in a unit with IPAddressDeny: marked, denied address blocked, other allowed
+
+a2-unit.sh: 15 passed, 0 failed (kernel 7.1.13+deb13-amd64)

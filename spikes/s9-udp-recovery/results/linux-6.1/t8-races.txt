@@ -1,0 +1,26 @@
+# revision: 8fba5587ab5b0d858d4d1f04db38bab8fe40ff803a05fefe22c1e0ed1c8ad690  ./run.sh
+# revision: 5f6f67c30dcac20ffb567ebcb8f2672bb6453eb93c9e87cb16b7221e3e7fd292  ./s9lib.sh
+# revision: 9afb4141d5fbf2a29da549c3b0dca33f933db434f0ff097a2268c684b0b20f77  ./t1-labels.sh
+# revision: bbd8b99764569d2156d7a0dc42573ae78b783602f54121f9b04d17671eebaad3  ./t2-stuck.sh
+# revision: 85ccd4011b6f7df97423662f7de4e20aa2297f0174710616052a79ff6b4b76dc  ./t3-recovery.sh
+# revision: 90b2a3915a85fefe8cb6196e90ee438a84003fbfac1db48a8032cdb1c3237f3a  ./t4-transport.sh
+# revision: c282a71105f5871a0f8c5e4828a2fc2459d45788a5c85efed8b3038d527876d8  ./t5-provenance.sh
+# revision: 1e401772130cfbb182c879ee412d71cf1fa28d3788f0dadb84c47d261b73280d  ./t6-controls.sh
+# revision: 0024ae2164f11908c8e92f6d2e0a58cb6675f13d96ee53232f675c975527be56  ./t7-reset.sh
+# revision: 44dae64f6b54a715d8088cc32c1f76646a0c9c70f1760cebdcd011f4cb626c7a  ./t8-races.sh
+# revision: 305216c8a99dd8cae541c39dfd4934fe683ca14cf39a7ff8a61e70f1b1020fdd  ./t9-voip.sh
+# revision: 4c531cd01bf29cab2f7a32a70b59fa782cd3d0faa79d431eb97cdbd7805caf0a  ./s9trace.py
+# revision: b51a6feb867f96cbf93d6946b0160920bfbed1c127862a3cdc7db2bd7ed04447  ./s9udp.py
+# revision: 4a959f7979dbf321a0f7bbbe171da51895f57ab8d00e6c8d31d542763d38ea42  s9ct/src/main.rs
+# revision: bccb168ffa52a094df3dc6ec9f335f34e114ee8b25ab98e51c3ca46475677b9a  s9ct/Cargo.toml
+# s9ct: 24833ec1ef581a37
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), ip utility, iproute2-6.1.0, libbpf 1.1.2
+== stale id: deliberately wrong ids
+PASS every wrong-id deletion refused with ENOENT (6 records)
+PASS   the entries untouched
+== stale id: natural recreation of the same tuple
+PASS natural recreation: every round recreated, and the saved record never deleted the recreated entry, except by id reuse
+OBS  natural recreation over 20 rounds: recreated entry with a new id kept (ENOENT) 20, same id reused (deleted) 0
+
+t8-races.sh: 3 passed, 0 failed (kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

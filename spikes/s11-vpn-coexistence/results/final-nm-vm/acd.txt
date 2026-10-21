@@ -1,0 +1,17 @@
+== modes default, per-uplink, default-reconnect-same
+eth0 bc:24:11:51:12:01 eth1 bc:24:11:51:12:02; NetworkManager 1.52.1; dad-timeout up-b: -1
+default #1: eth1 address 10.211.1.132/24; NM conflict messages 0; ACD probes seen 8; ARP replies from eth0's MAC 0; gw default via eth1: 1
+default #2: eth1 address 10.211.1.132/24; NM conflict messages 0; ACD probes seen 8; ARP replies from eth0's MAC 0; gw default via eth1: 1
+default #3: eth1 address 10.211.1.132/24; NM conflict messages 0; ACD probes seen 8; ARP replies from eth0's MAC 0; gw default via eth1: 1
+per-uplink #1: eth1 address 10.211.1.132/24; NM conflict messages 0; ACD probes seen 8; ARP replies from eth0's MAC 0; gw default via eth1: 1
+per-uplink #2: eth1 address 10.211.1.132/24; NM conflict messages 0; ACD probes seen 8; ARP replies from eth0's MAC 0; gw default via eth1: 1
+per-uplink #3: eth1 address 10.211.1.132/24; NM conflict messages 0; ACD probes seen 8; ARP replies from eth0's MAC 0; gw default via eth1: 1
+default-reconnect-same #1: eth1 address 10.211.1.132/24; NM conflict messages 0; ACD probes seen 6; ARP replies from eth0's MAC 0; gw default via eth1: 1
+default-reconnect-same #2: eth1 address 10.211.1.132/24; NM conflict messages 0; ACD probes seen 6; ARP replies from eth0's MAC 0; gw default via eth1: 1
+default-reconnect-same #3: eth1 address 10.211.1.132/24; NM conflict messages 0; ACD probes seen 6; ARP replies from eth0's MAC 0; gw default via eth1: 1
+== genuine duplicate: provider A takes 10.211.1.132
+eth0 bc:24:11:51:12:01 eth1 bc:24:11:51:12:02; NetworkManager 1.52.1; dad-timeout up-b: -1
+dup #1: eth1 address none; NM conflict messages 0; ACD probes seen 0; ARP replies from eth0's MAC 0; gw default via eth1: 0
+dup #2: eth1 address none; NM conflict messages 0; ACD probes seen 0; ARP replies from eth0's MAC 0; gw default via eth1: 0
+dup #3: eth1 address none; NM conflict messages 0; ACD probes seen 0; ARP replies from eth0's MAC 0; gw default via eth1: 0
+eth1             UP             10.211.1.132/24 

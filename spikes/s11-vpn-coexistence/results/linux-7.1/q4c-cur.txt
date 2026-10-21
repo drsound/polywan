@@ -1,0 +1,22 @@
+######## t4-q4.sh (S6c, round 4) 2026-10-20T10:53:43Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: REVISION file missing
+# snapshots: /root/spikes/s11/out/snap-q4-7.1.13+deb13-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+# q4: tailscale 1.104.1, headscale headscale version v0.29.4
+
+10:53:43 == off-restart
+  polywan started
+  OBS [off-restart cold start under the filter, no allowance] exit 0 after 1.1 s: 
+  PASS [off-restart official control plane without allowance: Running] Running
+  OBS [off-restart unmarked router packets on the uplinks] 1.0.0.1/udp/53 192.200.0.104/tcp/443 206.189.16.32/tcp/443
+  OBS [off-restart filter counters] ex_probe=24 ex_tr_0x00ff0000=270 rej_output=7
+  OBS [off-restart tailscaled's DNS and control] 2026/10/20 10:53:46 magicsock: adding connection to derp-4 for home-keep-alive 2026/10/20 10:53:46 magicsock: 1 active derp conns: derp-4=cr0s,wr0s 2026/10/20 10:53:46 derphttp.Client.Connect: connecting to derp-4 (fra) 2026/10/20 10:53:46 control: NetInfo: NetInfo{varies=true ipv6=false ipv6os=true udp=true icmpv4=false derp=#4 portmap= link="" firewallmode="nft-forced"} 2026/10/20 10:53:46 magicsock: derp-4 connected; connGen=1 
+  OBS [off-restart restart with state under the filter] Running after 0.1 s
+  OBS [off-restart exit node set] after 3 attempt(s); prefs: "ExitNodeID": "nF774aHrFM11CNTRL"
+  OBS [off-restart exit-node payload] 2/2 connections through the exit node; route get 1.1.1.1: 1.1.1.1 dev tailscale0 table 52 src 100.113.159.72 uid 0 
+  PASS [off-restart payload through the exit node] ok
+  OBS [off-restart unmarked router packets on the uplinks (after the payload)] 1.0.0.1/udp/53 185.40.234.113/tcp/443 192.200.0.101/tcp/443 192.200.0.104/tcp/443 198.18.100.53/udp/53 206.189.16.32/tcp/443
+
+RESULT t4-q4.sh: PASS=2 FAIL=0 OBS=8

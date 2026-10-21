@@ -1,0 +1,12 @@
+# flows: U0 udp sport 41001 (silent after admission), U udp sport 41002, T tcp sport 41003, S tcp sport 27884
+1792321250.708 before the retirement (offloaded after 15 s; U0 silent 2 s): offload=1 offload=1 offload=1 offload=1
+1792321250.988 retired
+U0 (UDP receive-only, client silent): offloaded again never in 150 s after the retirement; offloaded in 0 of 150 polls; flag changes at [] s
+U (UDP, client every 9 s): offloaded again between 13.20 and 14.42 s after the retirement; offloaded in 139 of 150 polls; flag changes at ['14.42'] s
+T (TCP, client every 45 s, server every 20 ms): offloaded again between 0 and 1.02 s after the retirement; offloaded in 150 of 150 polls; flag changes at [] s
+S (TCP, one exchange every 45 s): offloaded again between 25.37 and 26.59 s after the retirement; offloaded in 96 of 150 polls; flag changes at ['26.59', '58.27', '71.66', '103.33', '116.73', '148.40', '161.79'] s
+# packets out, before/after the retirement, port 41001: lan 1071/9026 wana 0/0 wanb 94/0
+# packets out, before/after the retirement, port 41002: lan 1071/9025 wana 3/20 wanb 0/0
+# packets out, before/after the retirement, port 41003: lan 1065/9031 wana 0/0 wanb 1066/9035
+# packets out, before/after the retirement, port 27884: lan 32/5 wana 62/10 wanb 0/0
+# captures: 0 packets dropped by kernel 0 packets dropped by kernel 0 packets dropped by kernel 

@@ -1,0 +1,23 @@
+# Q1 production, reported cells (no A0/A3 groups): (a) and (b) at 50% of
+# A1's saturation, 5 blocks; (c) short connections alone, 200:2048, 100
+# and 300 connections/s, warm-up 125 s, 5 blocks. 60 s everywhere.
+a1up-50-v4 5 60 5 tcp 4 1 666582906
+a1R-50-v4 5 60 5 tcp 4 1 728890863 R
+a4up-50-v4 5 60 5 tcp 4 4 635506429
+a4R-50-v4 5 60 5 tcp 4 4 694764528 R
+a16up-50-v4 5 60 5 tcp 4 16 629173348
+a16R-50-v4 5 60 5 tcp 4 16 634756940 R
+b64-50-v4 5 60 5 udp 4 64 35664128
+b512-50-v4 5 60 5 udp 4 512 284299263
+a1up-50-v6 5 60 5 tcp 6 1 641042005
+a1R-50-v6 5 60 5 tcp 6 1 737745992 R
+a4up-50-v6 5 60 5 tcp 6 4 616766009
+a4R-50-v6 5 60 5 tcp 6 4 697684927 R
+a16up-50-v6 5 60 5 tcp 6 16 604867238
+a16R-50-v6 5 60 5 tcp 6 16 637389902 R
+b64-50-v6 5 60 5 udp 6 64 35401983
+b512-50-v6 5 60 5 udp 6 512 283947008
+c100-v4 5 60 125 conn 4 100 200:2048
+c300-v4 5 60 125 conn 4 300 200:2048
+c100-v6 5 60 125 conn 6 100 200:2048
+c300-v6 5 60 125 conn 6 300 200:2048

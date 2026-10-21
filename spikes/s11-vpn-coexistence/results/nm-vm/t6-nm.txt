@@ -1,0 +1,399 @@
+######## t6-nm.sh (S11, NetworkManager VM) 2026-10-20T10:46:49Z
+# VM: 6.12.113+deb13-cloud-amd64 1.52.1 network-manager-openconnect 1.2.10-3+b1 network-manager-openvpn 1.12.3-1~deb13u1 openconnect 9.12-3+deb13u2 openvpn 2.6.14-1+deb13u3 systemd 257.13-1~deb13u1 wireguard-tools 1.0.20210914-3 
+# fixture host: kernel 7.1.13+deb13-amd64; revision: development (uncommitted)
+s11lan:dummy
+s11ovpn:vpn
+s11ovpn-nd:vpn
+s11oc added
+
+=== nm-ovpn/none--
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/95)
+  main up: default dev tun0 scope link metric 50 ;default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default dev tun0 metric 50 ;default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-ovpn/none-- device] vpn0 tun type
+  PASS [nm-ovpn/none-- v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [nm-ovpn/none-- v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [nm-ovpn/none-- transport (ovpn, during the flows)] a=33 b=0 v=0
+  PASS [nm-ovpn/none-- transport on an uplink, never in a tunnel] a=33 b=0 v=0
+  OBS [nm-ovpn/none-- DNS] resolvectl: s11.test: 198.18.100.10                                     -- link: tun0; queries seen at: v (v = through the tunnel); per-link: Global:;Link 2 (eth0):;Link 3 (eth1):;Link 9 (s11lan):;Link 33 (vpn0):;Link 41 (tun0): 198.18.100.53;
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  fixture egress: unmasq=0 tolan=1 refused=1 out=10834
+
+=== nm-ovpn/20-pwfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  polywan started (0 s)
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/97)
+  main up: default dev tun0 scope link metric 50 ;default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default dev tun0 metric 50 ;default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-ovpn/20-pwfirst device] vpn0 tun type
+  OBS [nm-ovpn/20-pwfirst polywan] active ipv4: a, b;active ipv6: a, b; ipv4: up (startup) since 2026-10-20T10:47:05.163Z, ready, active, source 10.211.1.10 via 10.211.1.1, rtt 12.2 ms, jitter 0.3 ms, loss 0%; ipv6: up (startup) since 2026-10-20T10:47:05.163Z, ready, active, source 2001:db8:211:1:be24:11ff:fe51:1201 via fe80::be24:11ff:fe51:1101, rtt 0.4 ms, jitter 0.1 ms, loss 0%; ipv4: up (startup) since 2026-10-20T10:47:05.163Z, ready, active, source 10.211.2.10 via 10.211.2.1, rtt 12.2 ms, jitter 0.4 ms, loss 0%; ipv6: up (st
+  OBS [nm-ovpn/20-pwfirst v4] obs via=a|b (4 flows): tcp 198.18.100.10 ok@b seen 10.211.2.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@b seen 10.211.2.10
+  OBS [nm-ovpn/20-pwfirst v6] obs via=a|b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  OBS [nm-ovpn/20-pwfirst transport (ovpn, during the flows)] a=0 b=1 v=0
+  PASS [nm-ovpn/20-pwfirst transport on an uplink, never in a tunnel] a=0 b=1 v=0
+  OBS [nm-ovpn/20-pwfirst DNS] resolvectl: s11.test: 198.18.100.10                                     -- link: tun0; queries seen at: v (v = through the tunnel); per-link: Global:;Link 2 (eth0):;Link 3 (eth1):;Link 9 (s11lan):;Link 33 (vpn0):;Link 42 (tun0): 198.18.100.53;
+  PASS [nm-ovpn/20-pwfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-ovpn/20-pwfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-ovpn/20-pwfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  fixture egress: unmasq=0 tolan=1 refused=1 out=10912
+
+=== nm-ovpn/20-vpnfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/99)
+  polywan started (0 s)
+  main up: default dev tun0 scope link metric 50 ;default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default dev tun0 metric 50 ;default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-ovpn/20-vpnfirst device] vpn0 tun type
+  OBS [nm-ovpn/20-vpnfirst polywan] active ipv4: a, b;active ipv6: a, b; ipv4: up (startup) since 2026-10-20T10:47:20.219Z, ready, active, source 10.211.1.10 via 10.211.1.1, rtt 12.0 ms, jitter 0.4 ms, loss 0%; ipv6: up (startup) since 2026-10-20T10:47:20.219Z, ready, active, source 2001:db8:211:1:be24:11ff:fe51:1201 via fe80::be24:11ff:fe51:1101, rtt 0.4 ms, jitter 0.2 ms, loss 0%; ipv4: up (startup) since 2026-10-20T10:47:20.219Z, ready, active, source 10.211.2.10 via 10.211.2.1, rtt 12.0 ms, jitter 0.4 ms, loss 0%; ipv6: up (st
+  OBS [nm-ovpn/20-vpnfirst v4] obs via=a|b (4 flows): tcp 198.18.100.10 ok@b seen 10.211.2.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@b seen 10.211.2.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  OBS [nm-ovpn/20-vpnfirst v6] obs via=a|b (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  OBS [nm-ovpn/20-vpnfirst transport (ovpn, during the flows)] a=1 b=0 v=0
+  PASS [nm-ovpn/20-vpnfirst transport on an uplink, never in a tunnel] a=1 b=0 v=0
+  OBS [nm-ovpn/20-vpnfirst DNS] resolvectl: s11.test: 2001:db8:100::10                                  -- link: tun0; queries seen at: v (v = through the tunnel); per-link: Global:;Link 2 (eth0):;Link 3 (eth1):;Link 9 (s11lan):;Link 33 (vpn0):;Link 43 (tun0): 198.18.100.53;
+  PASS [nm-ovpn/20-vpnfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-ovpn/20-vpnfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-ovpn/20-vpnfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  fixture egress: unmasq=0 tolan=1 refused=1 out=10984
+
+=== nm-ovpn/H-pwfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/101)
+  main up: default dev tun0 scope link metric 50 ;default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default dev tun0 metric 50 ;default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-ovpn/H-pwfirst device] vpn0 tun type
+  OBS [nm-ovpn/H-pwfirst route manager] 1792493256.302757 v4 none: main's choice is the uplink eth0;1792493256.306899 v6 none: main's choice is the uplink eth0;1792493256.999413 v4 install default dev tun0 (metric 50 in main);1792493257.011672 v6 install default dev tun0 (metric 50 in main);
+  PASS [nm-ovpn/H-pwfirst v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [nm-ovpn/H-pwfirst v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [nm-ovpn/H-pwfirst transport (ovpn, during the flows)] a=33 b=0 v=0
+  PASS [nm-ovpn/H-pwfirst transport on an uplink, never in a tunnel] a=33 b=0 v=0
+  OBS [nm-ovpn/H-pwfirst DNS] resolvectl: s11.test: 2001:db8:100::10                                  -- link: tun0; queries seen at: v (v = through the tunnel); per-link: Global:;Link 2 (eth0):;Link 3 (eth1):;Link 9 (s11lan):;Link 33 (vpn0):;Link 44 (tun0): 198.18.100.53;
+  PASS [nm-ovpn/H-pwfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-ovpn/H-pwfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-ovpn/H-pwfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  PASS [nm-ovpn/H-pwfirst foreign table empty after the VPN stopped] 0 0 
+  fixture egress: unmasq=0 tolan=1 refused=1 out=10984
+
+=== nm-ovpn/H-vpnfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/103)
+  main up: default dev tun0 scope link metric 50 ;default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default dev tun0 metric 50 ;default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-ovpn/H-vpnfirst device] vpn0 tun type
+  OBS [nm-ovpn/H-vpnfirst route manager] 1792493273.084896 v4 install default dev tun0 (metric 50 in main);1792493273.091217 v6 install default dev tun0 (metric 50 in main);
+  PASS [nm-ovpn/H-vpnfirst v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [nm-ovpn/H-vpnfirst v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [nm-ovpn/H-vpnfirst transport (ovpn, during the flows)] a=32 b=0 v=0
+  PASS [nm-ovpn/H-vpnfirst transport on an uplink, never in a tunnel] a=32 b=0 v=0
+  OBS [nm-ovpn/H-vpnfirst DNS] resolvectl: s11.test: 2001:db8:100::10                                  -- link: tun0; queries seen at: v (v = through the tunnel); per-link: Global:;Link 2 (eth0):;Link 3 (eth1):;Link 9 (s11lan):;Link 33 (vpn0):;Link 45 (tun0): 198.18.100.53;
+  PASS [nm-ovpn/H-vpnfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-ovpn/H-vpnfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-ovpn/H-vpnfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  PASS [nm-ovpn/H-vpnfirst foreign table empty after the VPN stopped] 0 0 
+  fixture egress: unmasq=0 tolan=1 refused=1 out=10984
+
+=== nm-ovpn/B-pwfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/105)
+  main up: default dev tun0 scope link metric 50 ;default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default dev tun0 metric 50 ;default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-ovpn/B-pwfirst device] vpn0 tun type
+  OBS [nm-ovpn/B-pwfirst route manager] 1792493289.434905 v4 none: main's choice is the uplink eth0;1792493289.439029 v6 none: main's choice is the uplink eth0;1792493290.145385 v4 install default dev tun0 (metric 50 in main);1792493290.151893 v6 install default dev tun0 (metric 50 in main);
+  PASS [nm-ovpn/B-pwfirst v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [nm-ovpn/B-pwfirst v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [nm-ovpn/B-pwfirst transport (ovpn, during the flows)] a=33 b=0 v=0
+  PASS [nm-ovpn/B-pwfirst transport on an uplink, never in a tunnel] a=33 b=0 v=0
+  OBS [nm-ovpn/B-pwfirst DNS] resolvectl: s11.test: 2001:db8:100::10                                  -- link: tun0; queries seen at: v (v = through the tunnel); per-link: Global:;Link 2 (eth0):;Link 3 (eth1):;Link 9 (s11lan):;Link 33 (vpn0):;Link 46 (tun0): 198.18.100.53;
+  PASS [nm-ovpn/B-pwfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-ovpn/B-pwfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-ovpn/B-pwfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  PASS [nm-ovpn/B-pwfirst foreign table empty after the VPN stopped] 0 0 
+  fixture egress: unmasq=0 tolan=1 refused=1 out=10984
+
+=== nm-ovpn/H-pwfirst-ks
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Error: Timeout expired (30 seconds)
+  OBS [nm-ovpn/H-pwfirst-ks VPN under the kill switch] not activated: Error: Timeout expired (30 seconds); rejected 5
+  main up: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-ovpn/H-pwfirst-ks device] vpn0 tun type
+  OBS [nm-ovpn/H-pwfirst-ks route manager] 1792493306.171514 v4 none: main's choice is the uplink eth0;1792493306.175659 v6 none: main's choice is the uplink eth0;
+  PASS [nm-ovpn/H-pwfirst-ks v4] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [nm-ovpn/H-pwfirst-ks v6] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  OBS [nm-ovpn/H-pwfirst-ks transport (ovpn, during the flows)] a=0 b=0 v=0
+  OBS [nm-ovpn/H-pwfirst-ks DNS] resolvectl: s11.test: resolve call failed: All attempts to contact name servers or networks failed; queries seen at: - (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;
+  PASS [nm-ovpn/H-pwfirst-ks inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-ovpn/H-pwfirst-ks bound to a] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [nm-ovpn/H-pwfirst-ks bound to b6] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  OBS [nm-ovpn/H-pwfirst-ks kill switch] rejected 165
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  PASS [nm-ovpn/H-pwfirst-ks foreign table empty after the VPN stopped] 0 0 
+  fixture egress: unmasq=0 tolan=1 refused=1 out=10984
+
+=== nm-ovpn-nd/none--
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/108)
+  main up: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-ovpn-nd/none-- device] vpn0 tun type
+  PASS [nm-ovpn-nd/none-- v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-ovpn-nd/none-- v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201
+  OBS [nm-ovpn-nd/none-- transport (ovpn, during the flows)] a=1 b=0 v=0
+  PASS [nm-ovpn-nd/none-- transport on an uplink, never in a tunnel] a=1 b=0 v=0
+  OBS [nm-ovpn-nd/none-- DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;Link 47 (tun0):;
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  fixture egress: unmasq=0 tolan=1 refused=1 out=10988
+
+=== nm-ovpn-nd/20-pwfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  polywan started (0 s)
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/110)
+  main up: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-ovpn-nd/20-pwfirst device] vpn0 tun type
+  OBS [nm-ovpn-nd/20-pwfirst polywan] active ipv4: a, b;active ipv6: a, b; ipv4: up (startup) since 2026-10-20T10:49:23.485Z, ready, active, source 10.211.1.10 via 10.211.1.1, rtt 12.5 ms, jitter 0.4 ms, loss 0%; ipv6: up (startup) since 2026-10-20T10:49:23.485Z, ready, active, source 2001:db8:211:1:be24:11ff:fe51:1201 via fe80::be24:11ff:fe51:1101, rtt 0.2 ms, jitter 0.1 ms, loss 38%; ipv4: up (startup) since 2026-10-20T10:49:23.485Z, ready, active, source 10.211.2.10 via 10.211.2.1, rtt 12.2 ms, jitter 0.2 ms, loss 38%; ipv6: up (
+  PASS [nm-ovpn-nd/20-pwfirst v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 10.211.2.10; udp 198.18.100.10 ok@b seen 10.211.2.10; tcp 198.18.100.10 ok@b seen 10.211.2.10; udp 198.18.100.10 ok@b seen 10.211.2.10
+  PASS [nm-ovpn-nd/20-pwfirst v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  OBS [nm-ovpn-nd/20-pwfirst transport (ovpn, during the flows)] a=0 b=1 v=0
+  PASS [nm-ovpn-nd/20-pwfirst transport on an uplink, never in a tunnel] a=0 b=1 v=0
+  OBS [nm-ovpn-nd/20-pwfirst DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;Link 48 (tun0):;
+  PASS [nm-ovpn-nd/20-pwfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-ovpn-nd/20-pwfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-ovpn-nd/20-pwfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11070
+
+=== nm-ovpn-nd/H-pwfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/112)
+  main up: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-ovpn-nd/H-pwfirst device] vpn0 tun type
+  OBS [nm-ovpn-nd/H-pwfirst route manager] 1792493379.748492 v4 none: main's choice is the uplink eth0;1792493379.752667 v6 none: main's choice is the uplink eth0;
+  PASS [nm-ovpn-nd/H-pwfirst v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-ovpn-nd/H-pwfirst v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201
+  OBS [nm-ovpn-nd/H-pwfirst transport (ovpn, during the flows)] a=0 b=0 v=0
+  FAIL [nm-ovpn-nd/H-pwfirst transport on an uplink, never in a tunnel] got 'a=0 b=0 v=0', expected /(a=[1-9][0-9]* b=[0-9]+|a=[0-9]+ b=[1-9][0-9]*) v=0/
+  OBS [nm-ovpn-nd/H-pwfirst DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;Link 49 (tun0):;
+  PASS [nm-ovpn-nd/H-pwfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-ovpn-nd/H-pwfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-ovpn-nd/H-pwfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  PASS [nm-ovpn-nd/H-pwfirst foreign table empty after the VPN stopped] 0 0 
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11074
+
+=== nm-oc/none--
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/114)
+  main up: default dev vpn0 scope link metric 50 ;default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default dev vpn0 metric 50 ;default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-oc/none-- device] vpn0 tun type
+  PASS [nm-oc/none-- v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [nm-oc/none-- v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [nm-oc/none-- transport (oc, during the flows)] a=32 b=0 v=0
+  PASS [nm-oc/none-- transport on an uplink, never in a tunnel] a=32 b=0 v=0
+  OBS [nm-oc/none-- DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11190
+
+=== nm-oc/20-pwfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  polywan started (0 s)
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/116)
+  main up: default dev vpn0 scope link metric 50 ;default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default dev vpn0 metric 50 ;default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-oc/20-pwfirst device] vpn0 tun type
+  OBS [nm-oc/20-pwfirst polywan] active ipv4: a, b;active ipv6: a, b; ipv4: up (startup) since 2026-10-20T10:50:06.716Z, ready, active, source 10.211.1.10 via 10.211.1.1, rtt 12.2 ms, jitter 0.3 ms, loss 38%; ipv6: up (startup) since 2026-10-20T10:50:06.716Z, ready, active, source 2001:db8:211:1:be24:11ff:fe51:1201 via fe80::be24:11ff:fe51:1101, rtt 0.4 ms, jitter 0.1 ms, loss 0%; ipv4: up (startup) since 2026-10-20T10:50:06.716Z, ready, active, source 10.211.2.10 via 10.211.2.1, rtt 12.1 ms, jitter 0.3 ms, loss 38%; ipv6: up (
+  OBS [nm-oc/20-pwfirst v4] obs via=a|b (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  OBS [nm-oc/20-pwfirst v6] obs via=a|b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  OBS [nm-oc/20-pwfirst transport (oc, during the flows)] a=0 b=0 v=0
+  FAIL [nm-oc/20-pwfirst transport on an uplink, never in a tunnel] got 'a=0 b=0 v=0', expected /(a=[1-9][0-9]* b=[0-9]+|a=[0-9]+ b=[1-9][0-9]*) v=0/
+  OBS [nm-oc/20-pwfirst DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;
+  PASS [nm-oc/20-pwfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-oc/20-pwfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-oc/20-pwfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11272
+
+=== nm-oc/20-vpnfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/118)
+  polywan started (0 s)
+  main up: default dev vpn0 scope link metric 50 ;default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default dev vpn0 metric 50 ;default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-oc/20-vpnfirst device] vpn0 tun type
+  OBS [nm-oc/20-vpnfirst polywan] active ipv4: a, b;active ipv6: a, b; ipv4: up (startup) since 2026-10-20T10:50:22.024Z, ready, active, source 10.211.1.10 via 10.211.1.1, rtt 12.7 ms, jitter 0.2 ms, loss 43%; ipv6: up (startup) since 2026-10-20T10:50:22.024Z, ready, active, source 2001:db8:211:1:be24:11ff:fe51:1201 via fe80::be24:11ff:fe51:1101, rtt 0.4 ms, jitter 0.1 ms, loss 43%; ipv4: up (startup) since 2026-10-20T10:50:22.024Z, ready, active, source 10.211.2.10 via 10.211.2.1, rtt 12.7 ms, jitter 0.5 ms, loss 43%; ipv6: up 
+  OBS [nm-oc/20-vpnfirst v4] obs via=a|b (4 flows): tcp 198.18.100.10 ok@b seen 10.211.2.10; udp 198.18.100.10 ok@b seen 10.211.2.10; tcp 198.18.100.10 ok@b seen 10.211.2.10; udp 198.18.100.10 ok@b seen 10.211.2.10
+  OBS [nm-oc/20-vpnfirst v6] obs via=a|b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201
+  OBS [nm-oc/20-vpnfirst transport (oc, during the flows)] a=0 b=0 v=0
+  FAIL [nm-oc/20-vpnfirst transport on an uplink, never in a tunnel] got 'a=0 b=0 v=0', expected /(a=[1-9][0-9]* b=[0-9]+|a=[0-9]+ b=[1-9][0-9]*) v=0/
+  OBS [nm-oc/20-vpnfirst DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;
+  PASS [nm-oc/20-vpnfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-oc/20-vpnfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-oc/20-vpnfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11350
+
+=== nm-oc/H-pwfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/120)
+  main up: default dev vpn0 scope link metric 50 ;default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default dev vpn0 metric 50 ;default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-oc/H-pwfirst device] vpn0 tun type
+  OBS [nm-oc/H-pwfirst route manager] 1792493438.031333 v4 none: main's choice is the uplink eth0;1792493438.035478 v6 none: main's choice is the uplink eth0;1792493438.866122 v4 install default dev vpn0 (metric 50 in main);1792493438.873517 v6 install default dev vpn0 (metric 50 in main);
+  PASS [nm-oc/H-pwfirst v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [nm-oc/H-pwfirst v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [nm-oc/H-pwfirst transport (oc, during the flows)] a=32 b=0 v=0
+  PASS [nm-oc/H-pwfirst transport on an uplink, never in a tunnel] a=32 b=0 v=0
+  OBS [nm-oc/H-pwfirst DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;
+  PASS [nm-oc/H-pwfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-oc/H-pwfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-oc/H-pwfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  PASS [nm-oc/H-pwfirst foreign table empty after the VPN stopped] 0 0 
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11357
+
+=== nm-oc/H-vpnfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/122)
+  main up: default dev vpn0 scope link metric 50 ;default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default dev vpn0 metric 50 ;default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-oc/H-vpnfirst device] vpn0 tun type
+  OBS [nm-oc/H-vpnfirst route manager] 1792493455.229831 v4 install default dev vpn0 (metric 50 in main);1792493455.236120 v6 install default dev vpn0 (metric 50 in main);
+  PASS [nm-oc/H-vpnfirst v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [nm-oc/H-vpnfirst v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [nm-oc/H-vpnfirst transport (oc, during the flows)] a=32 b=0 v=0
+  PASS [nm-oc/H-vpnfirst transport on an uplink, never in a tunnel] a=32 b=0 v=0
+  OBS [nm-oc/H-vpnfirst DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;
+  PASS [nm-oc/H-vpnfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-oc/H-vpnfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-oc/H-vpnfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  PASS [nm-oc/H-vpnfirst foreign table empty after the VPN stopped] 0 0 
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11363
+wireguard.fwmark:0x0 wireguard.ip4-auto-default-route:-1 wireguard.ip6-auto-default-route:-1 ipv4.route-table:0 ipv6.route-table:0 wireguard.peer-routes:yes 
+
+=== nm-wg-auto/none--
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/125)
+  main up: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 31190:	from all lookup main suppress_prefixlength 0;31191:	not from all fwmark 0xcb9b lookup 52123;
+  OBS [nm-wg-auto/none-- device] vpn0 tun type
+  PASS [nm-wg-auto/none-- v4] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2; tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2
+  PASS [nm-wg-auto/none-- v6] ok via=t (4 flows): tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2
+  OBS [nm-wg-auto/none-- transport (wg, during the flows)] a=33 b=0 v=0
+  PASS [nm-wg-auto/none-- transport on an uplink, never in a tunnel] a=33 b=0 v=0
+  OBS [nm-wg-auto/none-- DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;Link 50 (wg0):;
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11368
+wireguard.fwmark:0x0 wireguard.ip4-auto-default-route:-1 wireguard.ip6-auto-default-route:-1 ipv4.route-table:0 ipv6.route-table:0 wireguard.peer-routes:yes 
+
+=== nm-wg-auto/20-pwfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  polywan started (0 s)
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/127)
+  main up: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 31124:	from all lookup main suppress_prefixlength 0;31125:	not from all fwmark 0xcaa1 lookup 51873;
+  OBS [nm-wg-auto/20-pwfirst device] vpn0 tun type
+  OBS [nm-wg-auto/20-pwfirst polywan] active ipv4: a, b;active ipv6: a, b; ipv4: up (startup) since 2026-10-20T10:51:23.185Z, ready, active, source 10.211.1.10 via 10.211.1.1, rtt 12.2 ms, jitter 0.5 ms, loss 38%; ipv6: up (startup) since 2026-10-20T10:51:23.185Z, ready, active, source 2001:db8:211:1:be24:11ff:fe51:1201 via fe80::be24:11ff:fe51:1101, rtt 0.4 ms, jitter 0.1 ms, loss 0%; ipv4: up (startup) since 2026-10-20T10:51:23.185Z, ready, active, source 10.211.2.10 via 10.211.2.1, rtt 12.3 ms, jitter 0.5 ms, loss 38%; ipv6: up (
+  OBS [nm-wg-auto/20-pwfirst v4] obs via=a|b|t (4 flows): tcp 198.18.100.10 ok@b seen 10.211.2.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@b seen 10.211.2.10; udp 198.18.100.10 ok@b seen 10.211.2.10
+  OBS [nm-wg-auto/20-pwfirst v6] obs via=a|b|t (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201
+  OBS [nm-wg-auto/20-pwfirst transport (wg, during the flows)] a=2 b=0 v=0
+  PASS [nm-wg-auto/20-pwfirst transport on an uplink, never in a tunnel] a=2 b=0 v=0
+  OBS [nm-wg-auto/20-pwfirst DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;Link 51 (wg0):;
+  PASS [nm-wg-auto/20-pwfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-wg-auto/20-pwfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-wg-auto/20-pwfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11452
+wireguard.fwmark:0x0 wireguard.ip4-auto-default-route:-1 wireguard.ip6-auto-default-route:-1 ipv4.route-table:0 ipv6.route-table:0 wireguard.peer-routes:yes 
+
+=== nm-wg-auto/20-vpnfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/129)
+  polywan started (0 s)
+  main up: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 31252:	from all lookup main suppress_prefixlength 0;31253:	not from all fwmark 0xcb76 lookup 52086;
+  OBS [nm-wg-auto/20-vpnfirst device] vpn0 tun type
+  OBS [nm-wg-auto/20-vpnfirst polywan] active ipv4: a, b;active ipv6: a, b; ipv4: up (startup) since 2026-10-20T10:51:39.318Z, ready, active, source 10.211.1.10 via 10.211.1.1, rtt 12.8 ms, jitter 0.3 ms, loss 43%; ipv6: up (startup) since 2026-10-20T10:51:39.318Z, ready, active, source 2001:db8:211:1:be24:11ff:fe51:1201 via fe80::be24:11ff:fe51:1101, rtt 0.4 ms, jitter 0.1 ms, loss 43%; ipv4: up (startup) since 2026-10-20T10:51:39.318Z, ready, active, source 10.211.2.10 via 10.211.2.1, rtt 12.9 ms, jitter 0.3 ms, loss 43%; ipv6: up 
+  OBS [nm-wg-auto/20-vpnfirst v4] obs via=a|b|t (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@b seen 10.211.2.10; udp 198.18.100.10 ok@b seen 10.211.2.10
+  OBS [nm-wg-auto/20-vpnfirst v6] obs via=a|b|t (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; tcp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201; udp 2001:db8:100::10 ok@a seen 2001:db8:211:1:be24:11ff:fe51:1201
+  OBS [nm-wg-auto/20-vpnfirst transport (wg, during the flows)] a=2 b=0 v=0
+  PASS [nm-wg-auto/20-vpnfirst transport on an uplink, never in a tunnel] a=2 b=0 v=0
+  OBS [nm-wg-auto/20-vpnfirst DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;Link 52 (wg0):;
+  PASS [nm-wg-auto/20-vpnfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-wg-auto/20-vpnfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-wg-auto/20-vpnfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11534
+  remedy printed: nmcli connection modify s11wg wireguard.fwmark 0xca6c wireguard.ip4-auto-default-route no wireguard.ip6-auto-default-route no ipv4.route-table 51820 ipv6.route-table 51820
+wireguard.fwmark:0xca6c wireguard.ip4-auto-default-route:0 wireguard.ip6-auto-default-route:0 ipv4.route-table:51820 ipv6.route-table:51820 wireguard.peer-routes:yes 
+
+=== nm-wg-explicit/H-pwfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/131)
+  main up: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-wg-explicit/H-pwfirst device] vpn0 tun type
+  OBS [nm-wg-explicit/H-pwfirst route manager] 1792493517.145507 v4 none: main's choice is the uplink eth0;1792493517.149768 v6 none: main's choice is the uplink eth0;
+  PASS [nm-wg-explicit/H-pwfirst v4] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2; tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2
+  PASS [nm-wg-explicit/H-pwfirst v6] ok via=t (4 flows): tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2
+  OBS [nm-wg-explicit/H-pwfirst transport (wg, during the flows)] a=0 b=33 v=0
+  PASS [nm-wg-explicit/H-pwfirst transport on an uplink, never in a tunnel] a=0 b=33 v=0
+  OBS [nm-wg-explicit/H-pwfirst DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;Link 53 (wg0):;
+  PASS [nm-wg-explicit/H-pwfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-wg-explicit/H-pwfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-wg-explicit/H-pwfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  PASS [nm-wg-explicit/H-pwfirst foreign table empty after the VPN stopped] 0 0 
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11541
+  remedy printed: nmcli connection modify s11wg wireguard.fwmark 0xca6c wireguard.ip4-auto-default-route no wireguard.ip6-auto-default-route no ipv4.route-table 51820 ipv6.route-table 51820
+wireguard.fwmark:0xca6c wireguard.ip4-auto-default-route:0 wireguard.ip6-auto-default-route:0 ipv4.route-table:51820 ipv6.route-table:51820 wireguard.peer-routes:yes 
+
+=== nm-wg-explicit/H-vpnfirst
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/133)
+  main up: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-wg-explicit/H-vpnfirst device] vpn0 tun type
+  OBS [nm-wg-explicit/H-vpnfirst route manager] 1792493536.199158 v4 none: main's choice is the uplink eth0;1792493536.204149 v6 none: main's choice is the uplink eth0;
+  PASS [nm-wg-explicit/H-vpnfirst v4] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2; tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2
+  PASS [nm-wg-explicit/H-vpnfirst v6] ok via=t (4 flows): tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2
+  OBS [nm-wg-explicit/H-vpnfirst transport (wg, during the flows)] a=33 b=0 v=0
+  PASS [nm-wg-explicit/H-vpnfirst transport on an uplink, never in a tunnel] a=33 b=0 v=0
+  OBS [nm-wg-explicit/H-vpnfirst DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: a b (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;Link 54 (wg0):;
+  PASS [nm-wg-explicit/H-vpnfirst inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-wg-explicit/H-vpnfirst bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10; tcp 198.18.100.10 ok@a seen 10.211.1.10; udp 198.18.100.10 ok@a seen 10.211.1.10
+  PASS [nm-wg-explicit/H-vpnfirst bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; tcp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202; udp 2001:db8:100::10 ok@b seen 2001:db8:211:2:be24:11ff:fe51:1202
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  PASS [nm-wg-explicit/H-vpnfirst foreign table empty after the VPN stopped] 0 0 
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11545
+  remedy printed: nmcli connection modify s11wg wireguard.fwmark 0xca6c wireguard.ip4-auto-default-route no wireguard.ip6-auto-default-route no ipv4.route-table 51820 ipv6.route-table 51820
+wireguard.fwmark:0xca6c wireguard.ip4-auto-default-route:0 wireguard.ip6-auto-default-route:0 ipv4.route-table:51820 ipv6.route-table:51820 wireguard.peer-routes:yes 
+
+=== nm-wg-explicit/H-pwfirst-ks
+  main before: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  vpn up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/135)
+  main up: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  foreign rules (not PolyWAN's): 
+  OBS [nm-wg-explicit/H-pwfirst-ks device] vpn0 tun type
+  OBS [nm-wg-explicit/H-pwfirst-ks route manager] 1792493553.907264 v4 none: main's choice is the uplink eth0;1792493553.911379 v6 none: main's choice is the uplink eth0;
+  PASS [nm-wg-explicit/H-pwfirst-ks v4] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2; tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2
+  PASS [nm-wg-explicit/H-pwfirst-ks v6] ok via=t (4 flows): tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2
+  OBS [nm-wg-explicit/H-pwfirst-ks transport (wg, during the flows)] a=0 b=33 v=0
+  PASS [nm-wg-explicit/H-pwfirst-ks transport on an uplink, never in a tunnel] a=0 b=33 v=0
+  OBS [nm-wg-explicit/H-pwfirst-ks DNS] resolvectl: s11.test: Name 's11.test' not found; queries seen at: - (v = through the tunnel); per-link: Global:;Link 2 (eth0): 8.8.8.8;Link 3 (eth1): 8.8.8.8;Link 9 (s11lan):;Link 33 (vpn0):;Link 55 (wg0):;
+  PASS [nm-wg-explicit/H-pwfirst-ks inbound to both uplink addresses] ok via=arrival (16 flows): tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.1.10 ok@a seen 198.18.1.1; udp 10.211.1.10 ok@a seen 198.18.1.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 10.211.2.10 ok@b seen 198.18.2.1; udp 10.211.2.10 ok@b seen 198.18.2.1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; udp 2001:db8:211:1:be24:11ff:fe51:1201 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1; udp 2001:db8:211:2:be24:11ff:fe51:1202 ok@b seen 2001:db8:ff02::1
+  PASS [nm-wg-explicit/H-pwfirst-ks bound to a] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [nm-wg-explicit/H-pwfirst-ks bound to b6] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  OBS [nm-wg-explicit/H-pwfirst-ks kill switch] rejected 13
+  main down: default via 10.211.1.1 dev eth0 src 10.211.1.10 metric 100 ;default via 10.211.2.1 dev eth1 src 10.211.2.10 metric 101 ; | default via fe80::be24:11ff:fe51:1101 dev eth0 metric 100 ;default via fe80::be24:11ff:fe51:1102 dev eth1 metric 101 ;
+  PASS [nm-wg-explicit/H-pwfirst-ks foreign table empty after the VPN stopped] 0 0 
+  fixture egress: unmasq=0 tolan=1 refused=1 out=11559
+
+RESULT t6-nm.sh: PASS=108 FAIL=3 INCONCLUSIVE=0 OBS=95

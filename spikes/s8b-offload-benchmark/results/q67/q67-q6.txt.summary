@@ -1,0 +1,2 @@
+memory v4 (approximate, host-wide): empty set -32 KiB Slab; 60000 elements 9656 KiB Slab (165 B/element), 9584 KiB SUnreclaim (164 B/element); after deletion 108 KiB (+5 s), -16 KiB (+20 s) above the start
+memory v6 (approximate, host-wide): empty set 0 KiB Slab; 60000 elements 9648 KiB Slab (165 B/element), 9568 KiB SUnreclaim (163 B/element); after deletion 144 KiB (+5 s), 148 KiB (+20 s) above the start

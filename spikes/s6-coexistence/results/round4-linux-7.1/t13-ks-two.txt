@@ -1,0 +1,155 @@
+######## t13-ks-two.sh (S6c, round 4) 2026-10-12T12:46:02Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: 159aa1b on spikes-2.1, synced 2026-10-12T12:35:43Z
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   8ab934e21ec64be81fae6a3fb21f124370df22b6133affa4e7fefb4eaf7eb452  lib/peer.py
+# revision:   db66b7fd1442246f2c9b8c9e81bd407065650035385ec27206dc911a77d07459  s6-coexistence/r3lib.sh
+# revision:   cbcce1c4138335011d2e10a259ce300e4d56611988fd5900a7561f21462b2744  s6-coexistence/r4lib.sh
+# revision:   6b2396e8f439dcf22e75f077d1c5fb99847341f7597294bd908628d92a207d8d  s6-coexistence/s6lib.sh
+# revision:   745240c68538050feb5761b256dc262d7b9d008fba6351f451d09ec7817c2c95  s6-coexistence/t1-wgquick.sh
+# revision:   3c2b3149a5f1e489577bae4018b7f5b2e875ae5d1d3d11e6f0243bbe00f5a567  s6-coexistence/t10-matrix.sh
+# revision:   d24a13340c91ae0311e8978276479c238983af629bc2c3e8773af04d0bb0d680  s6-coexistence/t11-ks-filter.sh
+# revision:   f332f2ac0891e0072d36430886442b62ec754e6fddb2797f027377e543b9536c  s6-coexistence/t13-ks-two.sh
+# revision:   4c7ff06dfa3fa8db1067c14af36d09c604be0490a589be1c2d8417bc1c868f2c  s6-coexistence/t14-ks-lifecycle.sh
+# revision:   be676ce48024cbef87e7f3574db88773c3d46b328f977d70c53bc6a6d0616149  s6-coexistence/t2-tailscale.sh
+# revision:   1e6d39368d6466c80597173048c64b385714deedb1fc5d681fcebcea4a0f1d9d  s6-coexistence/t3-wg-recipes.sh
+# revision:   8be17abea57fc80683fb8c12564a8d4f3b359f15c74e4c14786b58963347006c  s6-coexistence/t4-tailscale-exit.sh
+# revision:   dccc0b0f285c868c4c06fe5243e27d74563a9475349455c55752d6e3c2fbd2ff  s6-coexistence/t5-overlay.sh
+# revision:   001f910fb5df55b78df066224fbbce08b18666b54c3edb8479c94c0cd5ba8fda  s6-coexistence/t6-precedence.sh
+# revision:   8e1c87e52762df6c9f8219bc4d62a323c28d68fcd21ca5dd14ef22858d2c6f36  s6-coexistence/t7-two-overlays.sh
+# revision:   97af77aff0b421ab08be0f59f28ed744b3c25e4dc19c6a549d824da8ef531968  s6-coexistence/t8-killswitch.sh
+# revision:   9b6e3b3a54486d40dd7c087108c1fe7edc43a70b653a14c76f747d3cfb1c4b73  s6-coexistence/t9-derive.sh
+# revision:   dc6d90c540b434b356d1e866ca2703b14f87d6f405fc405919bd76628f9dac3b  s6-coexistence/s6check.py
+# revision:   028b332e6854abb996703f965daaea00c3ec292203bd8afcb17f66c0e50895b6  s6-coexistence/s6tool.py
+# snapshots: /root/spikes/s6a/out/round4b/snap-t13-7.1.13+deb13-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+
+12:46:02 == two
+  polywan started
+  OBS [two tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  OBS [two setup] table 52: 3 routes, 10.77.1.0/24 present; tailscale Running
+  snapshot two/start
+  PASS [two out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two tailnet-lan] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two subnet from the LAN] ok via=t (4 flows): tcp 10.77.1.1 ok@t seen 10.1.0.2; udp 10.77.1.1 ok@t seen 10.1.0.2; tcp 10.77.1.1 ok@t seen 10.1.0.2; udp 10.77.1.1 ok@t seen 10.1.0.2
+  PASS [two LAN from tspeer (subnet route)] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  [two] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 0 b 8 inside wg0 0
+  PASS [two WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two Tailscale transport] uplinks yes, in-wireguard 0
+  OBS [two filter counters] ex_probe=192 ex_tr_0x00ffffff=148 ex_tr_0x00ff0000=208 ex_nd=4 skip_ov=28
+12:46:48 -- two defaults; WireGuard withdrawn while Tailscale's exit-node default is alive
+  OBS [two exit node] usable after 1 attempt(s); table 52 default: default dev tailscale0 
+  PASS [two two-defaults out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  OBS [two inner flows] in wg0: w:tcp:29601 w:tcp:29603 w:tcp:29605 w:tcp:29607 w:udp:29602 w:udp:29604 w:udp:29606 w:udp:29608; path values tcp 3
+  PASS [two wg-quick down: wg0 gone] gone
+  PASS [two WireGuard withdrawn: its inner flows on the uplinks or in tailscale0] -
+  PASS [two WireGuard withdrawn: new LAN flows through the exit node] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [two WireGuard withdrawn: new router flows through the exit node] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 100.64.0.2; udp 198.18.100.10 ok@t seen 100.64.0.2; tcp 198.18.100.10 ok@t seen 100.64.0.2; udp 198.18.100.10 ok@t seen 100.64.0.2; tcp 2001:db8:100::10 ok@t seen fd7a:115c:a1e0::2; udp 2001:db8:100::10 ok@t seen fd7a:115c:a1e0::2; tcp 2001:db8:100::10 ok@t seen fd7a:115c:a1e0::2; udp 2001:db8:100::10 ok@t seen fd7a:115c:a1e0::2
+  wg-quick up: [#] ip link add wg0 type wireguard
+  wg-quick up: [#] wg setconf wg0 /dev/fd/63
+  wg-quick up: [#] ip -4 address add 10.200.0.2/24 dev wg0
+  wg-quick up: [#] ip -6 address add fd00:200::2/64 dev wg0
+  wg-quick up: [#] ip link set mtu 1420 up dev wg0
+  wg-quick up: [#] ip -6 route add ::/0 dev wg0 table 51820
+  wg-quick up: [#] ip -4 route add 0.0.0.0/0 dev wg0 table 51820
+  PASS [two wg-quick up: wg0 and its table] wg0 default wg0
+  PASS [two WireGuard back: its inner flows in wg0 again] yyyyyyyy
+    29601: {"dst": "198.18.100.10", "errors": {}, "port": 29601, "proto": "tcp", "received": 120, "sent": 120}
+    29602: {"dst": "198.18.100.10", "errors": {}, "port": 29602, "proto": "udp", "received": 80, "sent": 120}
+    29603: {"dst": "2001:db8:100::10", "errors": {}, "port": 29603, "proto": "tcp", "received": 120, "sent": 120}
+    29604: {"dst": "2001:db8:100::10", "errors": {}, "port": 29604, "proto": "udp", "received": 80, "sent": 120}
+    29605: {"dst": "198.18.100.10", "errors": {}, "port": 29605, "proto": "tcp", "received": 120, "sent": 120}
+    29606: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 40}, "port": 29606, "proto": "udp", "received": 80, "sent": 80}
+    29607: {"dst": "2001:db8:100::10", "errors": {}, "port": 29607, "proto": "tcp", "received": 120, "sent": 120}
+    29608: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 40}, "port": 29608, "proto": "udp", "received": 80, "sent": 80}
+12:47:14 -- both defaults withdrawn
+  PASS [two wg-quick down: wg0 gone] gone
+  PASS [two no default: LAN] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [two no default: router] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [two no default: tailnet still through tailscale0] ok via=t (4 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2
+  PASS [two no default: stray packets on the providers] 0
+  OBS [two no default: control-plane packets on the providers (Tailscale, through its transport exception)] 40
+  OBS [two no default: filter counters] ex_probe=240 ex_tr_0x00ff0000=130 ex_nd=6 ex_related=2 rej_forward=8 rej_output=8
+  wg-quick up: [#] ip link add wg0 type wireguard
+  wg-quick up: [#] wg setconf wg0 /dev/fd/63
+  wg-quick up: [#] ip -4 address add 10.200.0.2/24 dev wg0
+  wg-quick up: [#] ip -6 address add fd00:200::2/64 dev wg0
+  wg-quick up: [#] ip link set mtu 1420 up dev wg0
+  wg-quick up: [#] ip -6 route add ::/0 dev wg0 table 51820
+  wg-quick up: [#] ip -4 route add 0.0.0.0/0 dev wg0 table 51820
+  PASS [two wg-quick up: wg0 and its table] wg0 default wg0
+12:47:32 -- a foreign low bit on Tailscale's transport
+  [two foreign low bit] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 7 b 2 inside wg0 0
+  PASS [two foreign low bit WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two foreign low bit Tailscale transport] uplinks yes, in-wireguard 0
+  PASS [two foreign low bit: set, still on the packet at postrouting, and Tailscale's transport through its own exception] set=True seen=True ex_tr_0x00ff0000+yes
+  PASS [two foreign low bit: tailnet] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  snapshot two/end
+
+12:47:38 == faults-excl1
+  polywan started
+  OBS [faults-excl1 tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  OBS [faults-excl1 setup] table 52: 3 routes, 10.77.1.0/24 present; tailscale Running
+  snapshot faults-excl1/start
+  [faults-excl1 before] WireGuard transport: a 8 b 0 inside tailscale0 0; Tailscale transport: a 2 b 6 inside wg0 0
+  PASS [faults-excl1 before WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [faults-excl1 before Tailscale transport] uplinks yes, in-wireguard 0
+12:48:20 -- landing deleted
+  [faults-excl1 landing deleted] WireGuard transport: a 67 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 26
+  OBS [faults-excl1 landing deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 26; Tailscale transport path values 0 1 2
+  PASS [faults-excl1 landing deleted: Tailscale transport assigned WireGuard's id] 0
+  [faults-excl1 landing restored] WireGuard transport: a 12 b 0 inside tailscale0 0; Tailscale transport: a 1 b 7 inside wg0 0
+  PASS [faults-excl1 landing restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [faults-excl1 landing restored Tailscale transport] uplinks yes, in-wireguard 0
+  OBS [faults-excl1 tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 1
+12:48:43 -- escape deleted
+  [faults-excl1 escape deleted] WireGuard transport: a 48 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 23
+  OBS [faults-excl1 escape deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 23; Tailscale transport path values 0 1 2
+  PASS [faults-excl1 escape deleted: Tailscale transport assigned WireGuard's id] 0
+  [faults-excl1 escape restored] WireGuard transport: a 15 b 0 inside tailscale0 0; Tailscale transport: a 0 b 8 inside wg0 0
+  PASS [faults-excl1 escape restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [faults-excl1 escape restored Tailscale transport] uplinks yes, in-wireguard 0
+  OBS [faults-excl1 tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 1
+  snapshot faults-excl1/end
+
+12:49:07 == faults-excl0
+  polywan started
+  OBS [faults-excl0 tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  OBS [faults-excl0 setup] table 52: 3 routes, 10.77.1.0/24 present; tailscale Running
+  snapshot faults-excl0/start
+  [faults-excl0 before] WireGuard transport: a 7 b 0 inside tailscale0 0; Tailscale transport: a 6 b 2 inside wg0 0
+  PASS [faults-excl0 before WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [faults-excl0 before Tailscale transport] uplinks yes, in-wireguard 0
+12:49:49 -- landing deleted
+  [faults-excl0 landing deleted] WireGuard transport: a 57 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 26
+  OBS [faults-excl0 landing deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 26; Tailscale transport path values 1 2 3
+  [faults-excl0 landing restored] WireGuard transport: a 12 b 0 inside tailscale0 0; Tailscale transport: a 0 b 8 inside wg0 0
+  OBS [faults-excl0 landing restored (no exclusion)] Tailscale: uplinks yes, in-wireguard 0; path values 1 2 3
+  OBS [faults-excl0 tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 1
+12:50:11 -- escape deleted
+  [faults-excl0 escape deleted] WireGuard transport: a 55 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 23
+  OBS [faults-excl0 escape deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 23; Tailscale transport path values 1 2 3
+  [faults-excl0 escape restored] WireGuard transport: a 7 b 0 inside tailscale0 0; Tailscale transport: a 7 b 1 inside wg0 0
+  OBS [faults-excl0 escape restored (no exclusion)] Tailscale: uplinks yes, in-wireguard 0; path values 1 2 3
+  OBS [faults-excl0 tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 1
+  snapshot faults-excl0/end
+
+12:50:35 == split
+  polywan started
+  OBS [split tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  OBS [split setup] table 52: 3 routes, 10.77.1.0/24 present; tailscale Running
+  snapshot split/start
+  OBS [split before] in tailscale0: t:tcp:29701 t:tcp:29703 t:udp:29702 t:udp:29704; path values tcp 4
+  OBS [split withdrawn] 10.77.1.0/24 left table 52 after 3 s
+  PASS [split withdrawn: inner flows on the uplinks or in wg0] -
+  PASS [split withdrawn: new LAN flows to the subnet through the remaining default] any via=w (4 flows): tcp 10.77.1.1 ok@w seen 198.18.4.2; udp 10.77.1.1 ok@w seen 198.18.4.2; tcp 10.77.1.1 ok@w seen 198.18.4.2; udp 10.77.1.1 ok@w seen 198.18.4.2
+    29701: {"dst": "10.77.1.1", "errors": {}, "port": 29701, "proto": "tcp", "received": 16, "sent": 100}
+    29702: {"dst": "10.77.1.1", "errors": {}, "port": 29702, "proto": "udp", "received": 16, "sent": 100}
+    29703: {"dst": "10.77.1.1", "errors": {}, "port": 29703, "proto": "tcp", "received": 16, "sent": 100}
+    29704: {"dst": "10.77.1.1", "errors": {"ENETUNREACH": 78}, "port": 29704, "proto": "udp", "received": 16, "sent": 22}
+  snapshot split/end
+
+RESULT t13-ks-two.sh: PASS=36 FAIL=0 OBS=25

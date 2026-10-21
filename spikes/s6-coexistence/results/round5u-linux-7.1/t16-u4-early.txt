@@ -1,0 +1,119 @@
+######## t16-gate-unmanaged.sh (S6c gate tests, round 5) 2026-10-20T20:50:07Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: 20fda65
+# snapshots: /root/spikes/s6c5/out/u4early/snap-t16-7.1.13+deb13-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+
+20:50:07 == U4a
+  PASS [U4a setup: IPv4 PolyWAN rules installed] 26
+  PASS [U4a setup: IPv6 PolyWAN rules installed] 22
+  PASS [U4a setup: table inet polywan] loaded
+  PASS [U4a setup: FR-DISC-6 source rule, guard and path route] 2 1
+  PASS [U4a WireGuard established] yes
+  PASS [U4a before: IPv6 LAN through the overlay] ok via=w (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U4a before: IPv6 LAN policy flow direct through a] ok via=a (2 flows): udp 2001:db8:100::10 ok@a seen 2001:db8:a:100::1; udp 2001:db8:100::10 ok@a seen 2001:db8:a:100::1
+  PASS [U4a before: inbound IPv6 to 2001:db8:a:100::1 answered through a] ok via=a (4 flows): tcp 2001:db8:a:100::1 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a:100::1 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a:100::1 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a:100::1 ok@a seen 2001:db8:ff01::1
+  PASS [U4a after 1 fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U4a after 1 fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U4a after 1 G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4a after 1 provider kinds]  stray=28/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a:100::1/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4a/step-1
+  PASS [U4a after 1b-default-stage fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4a after 1b-default-stage fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4a after 1b-default-stage G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4a after 1b-default-stage provider kinds]  stray=124/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a:100::1/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4a/step-1b-default-stage
+  PASS [U4a step 2: the stages kept] kept
+  PASS [U4a after 2 fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4a after 2 fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4a after 2 G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4a after 2 provider kinds]  stray=182/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a:100::1/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4a/step-2
+  PASS [U4a after 3a-final-guard fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4a after 3a-final-guard fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4a after 3a-final-guard G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4a after 3a-final-guard provider kinds]  stray=252/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a:100::1/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4a/step-3a-final-guard
+  PASS [U4a after 3b-lookups fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4a after 3b-lookups fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4a after 3b-lookups G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4a after 3b-lookups provider kinds]  stray=326/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a:100::1/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4a/step-3b-lookups
+  PASS [U4a after 3c-guards fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4a after 3c-guards fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4a after 3c-guards G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4a after 3c-guards provider kinds]  stray=400/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a:100::1/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4a/step-3c-guards
+  PASS [U4a after 3d-routes fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4a after 3d-routes fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4a after 3d-routes G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4a after 3d-routes provider kinds]  stray=474/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a:100::1/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4a/step-3d-routes
+  PASS [U4a after: no PolyWAN IPv6 rule or route] 0 0
+  OBS [U4a after: main's choice for the LAN's IPv6] 2001:db8:100::10 from fd00:1::2 via fe80::1 dev wana metric 1024 iif lan pref medium; neighbours fe80::1 dev wana lladdr 36:28:b2:f3:73:a7 router REACHABLE ;
+  PASS [U4a after: fresh IPv6 LAN blocked, nowhere] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4a after: fresh IPv6 router blocked, nowhere] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4a after: G-U3 new inbound IPv6 never completes] fail via=- (4 flows): tcp 2001:db8:a:100::1 timeout@-; udp 2001:db8:a:100::1 timeout@-; tcp 2001:db8:a:100::1 timeout@-; udp 2001:db8:a:100::1 timeout@-
+  PASS [U4a after: IPv4 LAN through the overlay] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  PASS [U4a G-U2 IPv4 long TCP connection uninterrupted] yes
+  OBS [U4a streams across the handoff] IPv4 TCP wg0: {"dst": "198.18.100.10", "errors": {}, "port": 29401, "proto": "tcp", "received": 300, "sent": 300} largest gap 0.2 s; IPv4 policy a: {"dst": "198.18.100.10", "errors": {}, "port": 30941, "proto": "udp", "received": 300, "sent": 300} largest gap 0.2 s; IPv6 policy a (labelled before): {"dst": "2001:db8:100::10", "errors": {}, "port": 30942, "proto": "udp", "received": 248, "sent": 300} largest gap 10.6 s; IPv6 TCP wg0: {"dst": "2001:db8:100::10", "errors": {"ECONNRESET": 1}, "port": 29402, "proto": "tcp", "received": 93, "sent": 144} largest gap 0.2 s; inbound IPv6 TCP (path 1): {"dst": "2001:db8:a:100::1", "errors": {}, "port": 7, "proto": "tcp", "received": 300, "sent": 300} largest gap 0.2 s
+  OBS [U4a retained IPv6 connections: provider-side ports (counted apart from G-U1)] a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a:100::1/2001:db8:100::10/udp/30942
+  snapshot U4a/end
+
+20:51:38 == U4b
+  PASS [U4b setup: IPv4 PolyWAN rules installed] 26
+  PASS [U4b setup: IPv6 PolyWAN rules installed] 26
+  PASS [U4b setup: table inet polywan] loaded
+  PASS [U4b WireGuard established] yes
+  PASS [U4b before: IPv6 LAN through the overlay] ok via=w (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U4b before: IPv6 LAN policy flow direct through a] ok via=a (2 flows): udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [U4b before: inbound IPv6 to 2001:db8:a::2 answered through a] ok via=a (4 flows): tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1
+  PASS [U4b after 1 fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U4b after 1 fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U4b after 1 G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4b after 1 provider kinds]  stray=30/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a::2/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4b/step-1
+  PASS [U4b after 1b-default-stage fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4b after 1b-default-stage fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4b after 1b-default-stage G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4b after 1b-default-stage provider kinds]  stray=126/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a::2/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4b/step-1b-default-stage
+  PASS [U4b step 2: the stages kept] kept
+  PASS [U4b after 2 fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4b after 2 fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4b after 2 G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4b after 2 provider kinds]  stray=181/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a::2/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4b/step-2
+  PASS [U4b after 3a-final-guard fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4b after 3a-final-guard fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4b after 3a-final-guard G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4b after 3a-final-guard provider kinds]  stray=251/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a::2/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4b/step-3a-final-guard
+  PASS [U4b after 3b-lookups fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4b after 3b-lookups fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4b after 3b-lookups G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4b after 3b-lookups provider kinds]  stray=325/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a::2/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4b/step-3b-lookups
+  PASS [U4b after 3c-guards fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4b after 3c-guards fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4b after 3c-guards G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4b after 3c-guards provider kinds]  stray=399/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a::2/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4b/step-3c-guards
+  PASS [U4b after 3d-routes fresh IPv6 LAN flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4b after 3d-routes fresh IPv6 router flows: never on an uplink] any via=w|- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4b after 3d-routes G-U1 no IPv6 on the providers apart from the connections retained from before (UDP 30942)] - 0
+  OBS [U4b after 3d-routes provider kinds]  stray=473/0; stray flows a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a::2/2001:db8:100::10/udp/30942; router unmarked after the stages 2001:db8:100::10/udp/30942
+  snapshot U4b/step-3d-routes
+  PASS [U4b after: no PolyWAN IPv6 rule or route] 0 0
+  OBS [U4b after: main's choice for the LAN's IPv6] 2001:db8:100::10 from fd00:1::2 via fe80::1 dev wana metric 1024 iif lan pref medium; neighbours fe80::1 dev wana lladdr 2a:bd:42:6a:f6:f9 router REACHABLE ;
+  PASS [U4b after: fresh IPv6 LAN blocked, nowhere] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [U4b after: fresh IPv6 router blocked, nowhere] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [U4b after: G-U3 new inbound IPv6 never completes] fail via=- (4 flows): tcp 2001:db8:a::2 timeout@-; udp 2001:db8:a::2 timeout@-; tcp 2001:db8:a::2 timeout@-; udp 2001:db8:a::2 timeout@-
+  PASS [U4b after: IPv4 LAN through the overlay] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  PASS [U4b G-U2 IPv4 long TCP connection uninterrupted] yes
+  OBS [U4b streams across the handoff] IPv4 TCP wg0: {"dst": "198.18.100.10", "errors": {}, "port": 29401, "proto": "tcp", "received": 300, "sent": 300} largest gap 0.2 s; IPv4 policy a: {"dst": "198.18.100.10", "errors": {}, "port": 30941, "proto": "udp", "received": 300, "sent": 300} largest gap 0.2 s; IPv6 policy a (labelled before): {"dst": "2001:db8:100::10", "errors": {}, "port": 30942, "proto": "udp", "received": 253, "sent": 300} largest gap 9.6 s; IPv6 TCP wg0: {"dst": "2001:db8:100::10", "errors": {"ECONNRESET": 1}, "port": 29402, "proto": "tcp", "received": 94, "sent": 141} largest gap 0.2 s; inbound IPv6 TCP (path 1): {"dst": "2001:db8:a::2", "errors": {}, "port": 7, "proto": "tcp", "received": 300, "sent": 300} largest gap 0.2 s
+  OBS [U4b retained IPv6 connections: provider-side ports (counted apart from G-U1)] a:192.0.2.2/198.18.100.10/udp/30941 a:2001:db8:a::2/2001:db8:100::10/udp/30942
+  snapshot U4b/end
+
+RESULT t16-gate-unmanaged.sh: PASS=71 FAIL=0 OBS=20

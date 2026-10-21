@@ -1,0 +1,180 @@
+# revision: 06ba4df on spikes-2.1, synced 2026-10-15T15:01:20Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   8fc31e3e50ecfdbf9f5d091979e94a44f4b274f4cb9ef4deb44cb87679299d47  s8-flow-offload/s8lib.sh
+# revision:   ffa6be384197fdd1e3d1e8460ab87b7fc88979fb09be46563d467a2a28c7029a  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   13d4a478aa4a93d6f99eea8bda589c9e360e77d3d4188ad3602831b7f7becd9f  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# revision:   9a056105c682ef9dfdecbdca82dea404927bc535d3f0487feb655222e9b716f9  s8b-offload-benchmark/g0-concurrent.sh
+# revision:   e5067806a6b830501d4d6416399317a62bbed1ade8477f5368cc0fdb83df1981  s8b-offload-benchmark/g0-run.sh
+# kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4), ip utility, iproute2-6.15.0, libbpf 1.5.0
+17:01:22 ######## variant veth
+17:01:29 == veth, flowtable devices { lan, wana, wanb, wanc }
+OBS  v4 veth [l3] mac-lan: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8140 id=2764870049} rx {ea:ff:09:df:42:24=24 tagged=0 pppoe=0 pppip=0} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=14116 id=2764870049 unreach=0} rx {ea:ff:09:df:42:24=33 tagged=0 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+PASS v4 veth [l3] steady: offloaded, path 1
+PASS v4 veth [l3] steady: fast-path packets in both directions (o=44 r=22)
+PASS v4 veth [l3] steady: offloaded packets leave with the field empty
+OBS  v4 veth [l3] LAN direction behaves as NEIGH
+OBS  v4 veth [l3] mac-up: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8140 id=3997855419} rx {ea:ff:09:df:42:24=24 tagged=0 pppoe=0 pppip=0} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=13950 id=3997855419 unreach=0} rx {ea:ff:09:df:42:24=34 tagged=0 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+OBS  v4 veth [l3] uplink direction behaves as NEIGH
+OBS  v4 veth [l3] withdraw: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8306 id=853758252} rx {ea:ff:09:df:42:24=25 tagged=0 pppoe=0 pppip=0} after {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=9032 id=853758252 unreach=2} rx {none tagged=0 pppoe=0 pppip=0} client {echo=0 error=25 gap=1.77 first_error=0.54}
+PASS v4 veth [l3] transmit modes as the source predicts (LAN uplink)
+PASS v4 veth [l3] path route withdrawn: nothing of the flow leaves through an uplink
+PASS v4 veth [l3] path route withdrawn: the flow stops
+OBS  v6 veth [l3] mac-lan: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=3738740734} rx {ea:ff:09:df:42:24=25 tagged=0 pppoe=0 pppip=0} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=19220 id=3738740734 unreach=0} rx {ea:ff:09:df:42:24=34 tagged=0 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+PASS v6 veth [l3] steady: offloaded, path 1
+PASS v6 veth [l3] steady: fast-path packets in both directions (o=44 r=22)
+PASS v6 veth [l3] steady: offloaded packets leave with the field empty
+OBS  v6 veth [l3] LAN direction behaves as NEIGH
+OBS  v6 veth [l3] mac-up: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=4293049061} rx {ea:ff:09:df:42:24=24 tagged=0 pppoe=0 pppip=0} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=18994 id=4293049061 unreach=0} rx {ea:ff:09:df:42:24=34 tagged=0 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+OBS  v6 veth [l3] uplink direction behaves as NEIGH
+OBS  v6 veth [l3] withdraw: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=3303876392} rx {ea:ff:09:df:42:24=24 tagged=0 pppoe=0 pppip=0} after {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=12378 id=3303876392 unreach=9} rx {none tagged=0 pppoe=0 pppip=0} client {echo=0 error=25 gap=1.77 first_error=0.54}
+PASS v6 veth [l3] transmit modes as the source predicts (LAN uplink)
+PASS v6 veth [l3] path route withdrawn: nothing of the flow leaves through an uplink
+PASS v6 veth [l3] path route withdrawn: the flow stops
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+17:02:03 ######## variant bridge
+17:02:11 == bridge, flowtable devices { br-lan, wana, wanb, wanc }
+OBS  v4 bridge [l3] mac-lan: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8140 id=1724125857} rx {c2:38:9a:53:02:1c=23 tagged=0 pppoe=0 pppip=0} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=13950 id=1724125857 unreach=0} rx {c2:38:9a:53:02:1c=34 tagged=0 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+PASS v4 bridge [l3] steady: offloaded, path 1
+PASS v4 bridge [l3] steady: fast-path packets in both directions (o=44 r=22)
+PASS v4 bridge [l3] steady: offloaded packets leave with the field empty
+OBS  v4 bridge [l3] source MACs at the client: c2:38:9a:53:02:1c=23 tagged=0 pppoe=0 pppip=0 (bridge 02:5e:00:00:02:01, port c2:38:9a:53:02:1c)
+OBS  v4 bridge [l3] LAN direction behaves as NEIGH
+OBS  v4 bridge [l3] mac-up: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=7974 id=591100316} rx {c2:38:9a:53:02:1c=24 tagged=0 pppoe=0 pppip=0} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=13784 id=591100316 unreach=0} rx {c2:38:9a:53:02:1c=34 tagged=0 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+OBS  v4 bridge [l3] uplink direction behaves as NEIGH
+OBS  v4 bridge [l3] withdraw: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8140 id=965102532} rx {c2:38:9a:53:02:1c=24 tagged=0 pppoe=0 pppip=0} after {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=8866 id=965102532 unreach=2} rx {none tagged=0 pppoe=0 pppip=0} client {echo=0 error=26 gap=1.82 first_error=0.54}
+PASS v4 bridge [l3] transmit modes as the source predicts (LAN uplink)
+PASS v4 bridge [l3] path route withdrawn: nothing of the flow leaves through an uplink
+PASS v4 bridge [l3] path route withdrawn: the flow stops
+OBS  v4 bridge [l3] move: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8140 id=3980626460} rx {c2:38:9a:53:02:1c=24 tagged=0 pppoe=0 pppip=0} after {o:wana=4/0 r:lan=7/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=9286 id=3980626460 unreach=0} rx {c2:38:9a:53:02:1c=9 tagged=0 pppoe=0 pppip=0} client {echo=0 error=26 gap=1.82 first_error=0.54}
+OBS  v4 bridge [l3] band steering, no re-creation: client {echo=0 error=26 gap=1.82 first_error=0.54}, frames still sent to the old port {c2:38:9a:53:02:1c=9 tagged=0 pppoe=0 pppip=0}
+Terminated
+OBS  v4 bridge [l3] move-r: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8140 id=611123965} rx {c2:38:9a:53:02:1c=24 tagged=0 pppoe=0 pppip=0} after {o:wana=59/3 r:br_lan=0/1 r:lan2=30/1 slow_o=3 slow_r=1 offload=1 field=0x1 bytes=14116 id=611123965 unreach=0} rx {none tagged=0 pppoe=0 pppip=0} client {echo=36 error=0 gap=0.05 first_error=-} watcher: re-created 47 ms after the resume, exit 0
+PASS v4 bridge [l3] band steering with the FDB watcher's re-creation: the re-creation succeeded, the flow continues on the new port
+OBS  v6 bridge [l3] mac-lan: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=4065586259} rx {c2:38:9a:53:02:1c=24 tagged=0 pppoe=0 pppip=0} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=19220 id=4065586259 unreach=0} rx {c2:38:9a:53:02:1c=35 tagged=0 pppoe=0 pppip=0} client {echo=36 error=0 gap=0.05 first_error=-}
+PASS v6 bridge [l3] steady: offloaded, path 1
+PASS v6 bridge [l3] steady: fast-path packets in both directions (o=44 r=22)
+PASS v6 bridge [l3] steady: offloaded packets leave with the field empty
+OBS  v6 bridge [l3] source MACs at the client: c2:38:9a:53:02:1c=24 tagged=0 pppoe=0 pppip=0 (bridge 02:5e:00:00:02:01, port c2:38:9a:53:02:1c)
+OBS  v6 bridge [l3] LAN direction behaves as NEIGH
+OBS  v6 bridge [l3] mac-up: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=3983933842} rx {c2:38:9a:53:02:1c=24 tagged=0 pppoe=0 pppip=0} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=19220 id=3983933842 unreach=0} rx {c2:38:9a:53:02:1c=35 tagged=0 pppoe=0 pppip=0} client {echo=36 error=0 gap=0.05 first_error=-}
+OBS  v6 bridge [l3] uplink direction behaves as NEIGH
+OBS  v6 bridge [l3] withdraw: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=3133054036} rx {c2:38:9a:53:02:1c=24 tagged=0 pppoe=0 pppip=0} after {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=12455 id=3133054036 unreach=9} rx {none tagged=0 pppoe=0 pppip=0} client {echo=0 error=26 gap=1.83 first_error=0.54}
+PASS v6 bridge [l3] transmit modes as the source predicts (LAN uplink)
+PASS v6 bridge [l3] path route withdrawn: nothing of the flow leaves through an uplink
+PASS v6 bridge [l3] path route withdrawn: the flow stops
+OBS  v6 bridge [l3] move: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=2347774462} rx {c2:38:9a:53:02:1c=24 tagged=0 pppoe=0 pppip=0} after {o:wana=4/0 r:lan=7/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=12630 id=2347774462 unreach=0} rx {c2:38:9a:53:02:1c=9 tagged=0 pppoe=0 pppip=0} client {echo=0 error=26 gap=1.83 first_error=0.54}
+OBS  v6 bridge [l3] band steering, no re-creation: client {echo=0 error=26 gap=1.83 first_error=0.54}, frames still sent to the old port {c2:38:9a:53:02:1c=9 tagged=0 pppoe=0 pppip=0}
+Terminated
+OBS  v6 bridge [l3] move-r: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=1511102503} rx {c2:38:9a:53:02:1c=24 tagged=0 pppoe=0 pppip=0} after {o:wana=60/2 r:br_lan=0/1 r:lan2=30/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=19220 id=1511102503 unreach=0} rx {none tagged=0 pppoe=0 pppip=0} client {echo=36 error=0 gap=0.05 first_error=-} watcher: re-created 36 ms after the resume, exit 0
+PASS v6 bridge [l3] band steering with the FDB watcher's re-creation: the re-creation succeeded, the flow continues on the new port
+17:03:11 == bridge, flowtable devices { br-lan, lan, lan2, wana, wanb, wanc }
+OBS  v4 bridge [port] mac-lan: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=7974 id=4120997829} rx {02:5e:00:00:02:01=23 tagged=0 pppoe=0 pppip=0} after {o:wana=4/0 r:lan=7/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=9120 id=4120997829 unreach=0} rx {02:5e:00:00:02:01=9 tagged=0 pppoe=0 pppip=0} client {echo=0 error=26 gap=1.82 first_error=0.55}
+PASS v4 bridge [port] steady: offloaded, path 1
+PASS v4 bridge [port] steady: fast-path packets in both directions (o=44 r=22)
+PASS v4 bridge [port] steady: offloaded packets leave with the field empty
+OBS  v4 bridge [port] source MACs at the client: 02:5e:00:00:02:01=23 tagged=0 pppoe=0 pppip=0 (bridge 02:5e:00:00:02:01, port c2:38:9a:53:02:1c)
+OBS  v4 bridge [port] LAN direction behaves as DIRECT
+OBS  v4 bridge [port] mac-up: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8140 id=4171197119} rx {02:5e:00:00:02:01=24 tagged=0 pppoe=0 pppip=0} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=14116 id=4171197119 unreach=0} rx {02:5e:00:00:02:01=35 tagged=0 pppoe=0 pppip=0} client {echo=36 error=0 gap=0.05 first_error=-}
+OBS  v4 bridge [port] uplink direction behaves as NEIGH
+OBS  v4 bridge [port] withdraw: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8140 id=3669656015} rx {02:5e:00:00:02:01=24 tagged=0 pppoe=0 pppip=0} after {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=8866 id=3669656015 unreach=2} rx {none tagged=0 pppoe=0 pppip=0} client {echo=0 error=26 gap=1.83 first_error=0.54}
+PASS v4 bridge [port] transmit modes as the source predicts (LAN uplink)
+PASS v4 bridge [port] path route withdrawn: nothing of the flow leaves through an uplink
+PASS v4 bridge [port] path route withdrawn: the flow stops
+Terminated
+OBS  v4 bridge [port] mac-lan-r: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=7974 id=2834710628} rx {02:5e:00:00:02:01=23 tagged=0 pppoe=0 pppip=0} after {o:wana=60/2 r:br_lan=0/1 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=14116 id=2834710628 unreach=0} rx {02:5e:00:00:02:01=34 tagged=0 pppoe=0 pppip=0} client {echo=36 error=0 gap=0.05 first_error=-} watcher: re-created -18 ms after the resume, exit 0
+PASS v4 bridge [port] DIRECT LAN direction, the client's MAC changed with the neighbour watcher's re-creation: the re-creation succeeded, the flow continues
+OBS  v4 bridge [port] move: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8140 id=2220342238} rx {02:5e:00:00:02:01=24 tagged=0 pppoe=0 pppip=0} after {o:wana=0/4 r:lan=7/0 slow_o=4 slow_r=0 offload=1 field=0x1 bytes=9286 id=2220342238 unreach=0} rx {02:5e:00:00:02:01=9 tagged=0 pppoe=0 pppip=0} client {echo=0 error=26 gap=1.81 first_error=0.54}
+OBS  v4 bridge [port] band steering, no re-creation: client {echo=0 error=26 gap=1.81 first_error=0.54}, frames still sent to the old port {02:5e:00:00:02:01=9 tagged=0 pppoe=0 pppip=0}
+Terminated
+OBS  v4 bridge [port] move-r: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8140 id=3081082107} rx {02:5e:00:00:02:01=24 tagged=0 pppoe=0 pppip=0} after {o:wana=59/3 r:br_lan=0/1 r:lan2=30/1 slow_o=3 slow_r=1 offload=1 field=0x1 bytes=14116 id=3081082107 unreach=0} rx {none tagged=0 pppoe=0 pppip=0} client {echo=36 error=0 gap=0.05 first_error=-} watcher: re-created 51 ms after the resume, exit 0
+PASS v4 bridge [port] band steering with the FDB watcher's re-creation: the re-creation succeeded, the flow continues on the new port
+OBS  v6 bridge [port] mac-lan: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=10858 id=1485497614} rx {02:5e:00:00:02:01=24 tagged=0 pppoe=0 pppip=0} after {o:wana=4/0 r:lan=7/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=12630 id=1485497614 unreach=0} rx {02:5e:00:00:02:01=9 tagged=0 pppoe=0 pppip=0} client {echo=0 error=26 gap=1.83 first_error=0.54}
+PASS v6 bridge [port] steady: offloaded, path 1
+PASS v6 bridge [port] steady: fast-path packets in both directions (o=44 r=22)
+PASS v6 bridge [port] steady: offloaded packets leave with the field empty
+OBS  v6 bridge [port] source MACs at the client: 02:5e:00:00:02:01=24 tagged=0 pppoe=0 pppip=0 (bridge 02:5e:00:00:02:01, port c2:38:9a:53:02:1c)
+OBS  v6 bridge [port] LAN direction behaves as DIRECT
+OBS  v6 bridge [port] mac-up: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=684086192} rx {02:5e:00:00:02:01=24 tagged=0 pppoe=0 pppip=0} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=19220 id=684086192 unreach=0} rx {02:5e:00:00:02:01=35 tagged=0 pppoe=0 pppip=0} client {echo=36 error=0 gap=0.05 first_error=-}
+OBS  v6 bridge [port] uplink direction behaves as NEIGH
+OBS  v6 bridge [port] withdraw: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=2281251299} rx {02:5e:00:00:02:01=24 tagged=0 pppoe=0 pppip=0} after {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=12455 id=2281251299 unreach=9} rx {none tagged=0 pppoe=0 pppip=0} client {echo=0 error=26 gap=1.83 first_error=0.54}
+PASS v6 bridge [port] transmit modes as the source predicts (LAN uplink)
+PASS v6 bridge [port] path route withdrawn: nothing of the flow leaves through an uplink
+PASS v6 bridge [port] path route withdrawn: the flow stops
+Terminated
+OBS  v6 bridge [port] mac-lan-r: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=365789756} rx {02:5e:00:00:02:01=24 tagged=0 pppoe=0 pppip=0} after {o:wana=60/2 r:br_lan=0/1 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=19220 id=365789756 unreach=0} rx {02:5e:00:00:02:01=35 tagged=0 pppoe=0 pppip=0} client {echo=36 error=0 gap=0.05 first_error=-} watcher: re-created -10 ms after the resume, exit 0
+PASS v6 bridge [port] DIRECT LAN direction, the client's MAC changed with the neighbour watcher's re-creation: the re-creation succeeded, the flow continues
+OBS  v6 bridge [port] move: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=3229549631} rx {02:5e:00:00:02:01=24 tagged=0 pppoe=0 pppip=0} after {o:wana=0/4 r:lan=7/0 slow_o=4 slow_r=0 offload=1 field=0x1 bytes=12630 id=3229549631 unreach=0} rx {02:5e:00:00:02:01=9 tagged=0 pppoe=0 pppip=0} client {echo=0 error=26 gap=1.81 first_error=0.54}
+OBS  v6 bridge [port] band steering, no re-creation: client {echo=0 error=26 gap=1.81 first_error=0.54}, frames still sent to the old port {02:5e:00:00:02:01=9 tagged=0 pppoe=0 pppip=0}
+Terminated
+OBS  v6 bridge [port] move-r: steady {o:wana=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11084 id=1092403071} rx {02:5e:00:00:02:01=24 tagged=0 pppoe=0 pppip=0} after {o:wana=60/2 r:br_lan=0/1 r:lan2=30/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=19220 id=1092403071 unreach=0} rx {none tagged=0 pppoe=0 pppip=0} client {echo=36 error=0 gap=0.05 first_error=-} watcher: re-created 40 ms after the resume, exit 0
+PASS v6 bridge [port] band steering with the FDB watcher's re-creation: the re-creation succeeded, the flow continues on the new port
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+17:04:23 ######## variant vlan
+17:04:31 == vlan, flowtable devices { lan, wana, wanb.100, wanc }
+OBS  v4 vlan [l3] mac-lan: steady {o:wanb=44/0 o:wanb_100=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=8143 id=492902101} rx {none tagged=48 pppoe=0 pppip=0} after {o:wanb=62/0 o:wanb_100=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=13953 id=492902101 unreach=0} rx {none tagged=68 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+PASS v4 vlan [l3] steady: offloaded, path 2
+PASS v4 vlan [l3] steady: fast-path packets in both directions (o=44 r=22)
+PASS v4 vlan [l3] steady: offloaded packets leave with the field empty
+PASS v4 vlan [l3] the provider receives no untagged frame of the flow on its lower device
+OBS  v4 vlan [l3] LAN direction behaves as NEIGH
+OBS  v4 vlan [l3] mac-up: steady {o:wanb=44/0 o:wanb_100=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=8143 id=1554436685} rx {none tagged=48 pppoe=0 pppip=0} after {o:wanb=62/0 o:wanb_100=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=13953 id=1554436685 unreach=0} rx {none tagged=69 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+OBS  v4 vlan [l3] uplink direction behaves as NEIGH
+OBS  v4 vlan [l3] withdraw: steady {o:wanb=44/0 o:wanb_100=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=8143 id=1047880090} rx {none tagged=46 pppoe=0 pppip=0} after {slow_o=0 slow_r=0 offload=0 field=0x2 bytes=9035 id=1047880090 unreach=2} rx {none tagged=0 pppoe=0 pppip=0} client {echo=0 error=25 gap=1.78 first_error=0.54}
+PASS v4 vlan [l3] transmit modes as the source predicts (LAN uplink)
+PASS v4 vlan [l3] path route withdrawn: nothing of the flow leaves through an uplink
+PASS v4 vlan [l3] path route withdrawn: the flow stops
+OBS  v6 vlan [l3] mac-lan: steady {o:wanb=44/0 o:wanb_100=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=11084 id=1614252782} rx {none tagged=48 pppoe=0 pppip=0} after {o:wanb=62/0 o:wanb_100=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=18994 id=1614252782 unreach=0} rx {none tagged=68 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+PASS v6 vlan [l3] steady: offloaded, path 2
+PASS v6 vlan [l3] steady: fast-path packets in both directions (o=44 r=22)
+PASS v6 vlan [l3] steady: offloaded packets leave with the field empty
+PASS v6 vlan [l3] the provider receives no untagged frame of the flow on its lower device
+OBS  v6 vlan [l3] LAN direction behaves as NEIGH
+OBS  v6 vlan [l3] mac-up: steady {o:wanb=44/0 o:wanb_100=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=11084 id=2513990464} rx {none tagged=48 pppoe=0 pppip=0} after {o:wanb=62/0 o:wanb_100=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=19220 id=2513990464 unreach=0} rx {none tagged=69 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+OBS  v6 vlan [l3] uplink direction behaves as NEIGH
+OBS  v6 vlan [l3] withdraw: steady {o:wanb=44/0 o:wanb_100=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=11084 id=287564294} rx {none tagged=46 pppoe=0 pppip=0} after {slow_o=0 slow_r=0 offload=0 field=0x2 bytes=12604 id=287564294 unreach=9} rx {none tagged=0 pppoe=0 pppip=0} client {echo=0 error=25 gap=1.78 first_error=0.54}
+PASS v6 vlan [l3] transmit modes as the source predicts (LAN uplink)
+PASS v6 vlan [l3] path route withdrawn: nothing of the flow leaves through an uplink
+PASS v6 vlan [l3] path route withdrawn: the flow stops
+17:05:06 == vlan, flowtable devices { lan, wana, wanb.100, wanb, wanc }
+OBS  v4 vlan [lower] mac-lan: steady {o:wanb=46/0 o:wanb_100=46/0 r:lan=23/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=8309 id=3964787135} rx {none tagged=48 pppoe=0 pppip=0} after {o:wanb=62/0 o:wanb_100=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=14119 id=3964787135 unreach=0} rx {none tagged=69 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+PASS v4 vlan [lower] steady: offloaded, path 2
+PASS v4 vlan [lower] steady: fast-path packets in both directions (o=46 r=23)
+PASS v4 vlan [lower] steady: offloaded packets leave with the field empty
+PASS v4 vlan [lower] the provider receives no untagged frame of the flow on its lower device
+OBS  v4 vlan [lower] LAN direction behaves as NEIGH
+OBS  v4 vlan [lower] mac-up: steady {o:wanb=44/0 o:wanb_100=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=8309 id=2183905844} rx {none tagged=48 pppoe=0 pppip=0} after {o:wanb=62/0 o:wanb_100=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=14119 id=2183905844 unreach=0} rx {none tagged=69 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+OBS  v4 vlan [lower] uplink direction behaves as NEIGH
+OBS  v4 vlan [lower] withdraw: steady {o:wanb=44/0 o:wanb_100=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=8143 id=3231425188} rx {none tagged=48 pppoe=0 pppip=0} after {slow_o=0 slow_r=0 offload=0 field=0x2 bytes=9035 id=3231425188 unreach=2} rx {none tagged=0 pppoe=0 pppip=0} client {echo=0 error=25 gap=1.78 first_error=0.54}
+PASS v4 vlan [lower] transmit modes as the source predicts (LAN uplink)
+PASS v4 vlan [lower] path route withdrawn: nothing of the flow leaves through an uplink
+PASS v4 vlan [lower] path route withdrawn: the flow stops
+OBS  v6 vlan [lower] mac-lan: steady {o:wanb=44/0 o:wanb_100=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=11084 id=4208250492} rx {none tagged=48 pppoe=0 pppip=0} after {o:wanb=62/0 o:wanb_100=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=18994 id=4208250492 unreach=0} rx {none tagged=68 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+PASS v6 vlan [lower] steady: offloaded, path 2
+PASS v6 vlan [lower] steady: fast-path packets in both directions (o=44 r=22)
+PASS v6 vlan [lower] steady: offloaded packets leave with the field empty
+PASS v6 vlan [lower] the provider receives no untagged frame of the flow on its lower device
+OBS  v6 vlan [lower] LAN direction behaves as NEIGH
+OBS  v6 vlan [lower] mac-up: steady {o:wanb=44/0 o:wanb_100=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=11084 id=1801225706} rx {none tagged=48 pppoe=0 pppip=0} after {o:wanb=62/0 o:wanb_100=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=18994 id=1801225706 unreach=0} rx {none tagged=69 pppoe=0 pppip=0} client {echo=35 error=0 gap=0.05 first_error=-}
+OBS  v6 vlan [lower] uplink direction behaves as NEIGH
+OBS  v6 vlan [lower] withdraw: steady {o:wanb=44/0 o:wanb_100=44/0 r:lan=22/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=11084 id=697211834} rx {none tagged=48 pppoe=0 pppip=0} after {slow_o=0 slow_r=0 offload=0 field=0x2 bytes=12378 id=697211834 unreach=9} rx {none tagged=0 pppoe=0 pppip=0} client {echo=0 error=25 gap=1.78 first_error=0.54}
+PASS v6 vlan [lower] transmit modes as the source predicts (LAN uplink)
+PASS v6 vlan [lower] path route withdrawn: nothing of the flow leaves through an uplink
+PASS v6 vlan [lower] path route withdrawn: the flow stops
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+
+t1-modes.sh: 70 passed, 0 failed (kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4))
+OBS  leak sink, packets received over the whole run (v4 v6): 

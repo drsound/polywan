@@ -1,0 +1,106 @@
+# revision: 06ba4df on spikes-2.1, synced 2026-10-15T15:01:20Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   8fc31e3e50ecfdbf9f5d091979e94a44f4b274f4cb9ef4deb44cb87679299d47  s8-flow-offload/s8lib.sh
+# revision:   ffa6be384197fdd1e3d1e8460ab87b7fc88979fb09be46563d467a2a28c7029a  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   13d4a478aa4a93d6f99eea8bda589c9e360e77d3d4188ad3602831b7f7becd9f  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# revision:   9a056105c682ef9dfdecbdca82dea404927bc535d3f0487feb655222e9b716f9  s8b-offload-benchmark/g0-concurrent.sh
+# revision:   e5067806a6b830501d4d6416399317a62bbed1ade8477f5368cc0fdb83df1981  s8b-offload-benchmark/g0-run.sh
+# kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4), ip utility, iproute2-6.15.0, libbpf 1.5.0
+/root/spikes/s8/spikes/s8b-offload-benchmark/g0-concurrent.sh: line 19: /sys/kernel/tracing/events/s8b/enable: No such file or directory
+17:58:39 == v4 concurrent insertion, 10 rounds, control 3 rounds
+PASS v4 control-1: all 8 connections offloaded before the retirement
+OBS  v4 control-1: successful admissions after the commit 8, connections offloaded 3 s later 8 of 8
+PASS v4 control-1 (control, sets kept): the connections are admitted again
+PASS v4 control-2: all 8 connections offloaded before the retirement
+OBS  v4 control-2: successful admissions after the commit 8, connections offloaded 3 s later 8 of 8
+PASS v4 control-2 (control, sets kept): the connections are admitted again
+PASS v4 control-3: all 8 connections offloaded before the retirement
+OBS  v4 control-3: successful admissions after the commit 8, connections offloaded 3 s later 8 of 8
+PASS v4 control-3 (control, sets kept): the connections are admitted again
+PASS v4 round-1: all 8 connections offloaded before the retirement
+OBS  v4 round-1: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v4 round-1: no admission after the commit, nothing offloaded
+PASS v4 round-2: all 8 connections offloaded before the retirement
+OBS  v4 round-2: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v4 round-2: no admission after the commit, nothing offloaded
+PASS v4 round-3: all 8 connections offloaded before the retirement
+OBS  v4 round-3: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v4 round-3: no admission after the commit, nothing offloaded
+PASS v4 round-4: all 8 connections offloaded before the retirement
+OBS  v4 round-4: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v4 round-4: no admission after the commit, nothing offloaded
+PASS v4 round-5: all 8 connections offloaded before the retirement
+OBS  v4 round-5: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v4 round-5: no admission after the commit, nothing offloaded
+PASS v4 round-6: all 8 connections offloaded before the retirement
+OBS  v4 round-6: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v4 round-6: no admission after the commit, nothing offloaded
+PASS v4 round-7: all 8 connections offloaded before the retirement
+OBS  v4 round-7: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v4 round-7: no admission after the commit, nothing offloaded
+PASS v4 round-8: all 8 connections offloaded before the retirement
+OBS  v4 round-8: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v4 round-8: no admission after the commit, nothing offloaded
+PASS v4 round-9: all 8 connections offloaded before the retirement
+OBS  v4 round-9: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v4 round-9: no admission after the commit, nothing offloaded
+PASS v4 round-10: all 8 connections offloaded before the retirement
+OBS  v4 round-10: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v4 round-10: no admission after the commit, nothing offloaded
+18:02:12 == v6 concurrent insertion, 10 rounds, control 3 rounds
+PASS v6 control-1: all 8 connections offloaded before the retirement
+OBS  v6 control-1: successful admissions after the commit 8, connections offloaded 3 s later 8 of 8
+PASS v6 control-1 (control, sets kept): the connections are admitted again
+PASS v6 control-2: all 8 connections offloaded before the retirement
+OBS  v6 control-2: successful admissions after the commit 8, connections offloaded 3 s later 8 of 8
+PASS v6 control-2 (control, sets kept): the connections are admitted again
+PASS v6 control-3: all 8 connections offloaded before the retirement
+OBS  v6 control-3: successful admissions after the commit 8, connections offloaded 3 s later 8 of 8
+PASS v6 control-3 (control, sets kept): the connections are admitted again
+PASS v6 round-1: all 8 connections offloaded before the retirement
+OBS  v6 round-1: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v6 round-1: no admission after the commit, nothing offloaded
+PASS v6 round-2: all 8 connections offloaded before the retirement
+OBS  v6 round-2: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v6 round-2: no admission after the commit, nothing offloaded
+PASS v6 round-3: all 8 connections offloaded before the retirement
+OBS  v6 round-3: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v6 round-3: no admission after the commit, nothing offloaded
+PASS v6 round-4: all 8 connections offloaded before the retirement
+OBS  v6 round-4: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v6 round-4: no admission after the commit, nothing offloaded
+PASS v6 round-5: all 8 connections offloaded before the retirement
+OBS  v6 round-5: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v6 round-5: no admission after the commit, nothing offloaded
+PASS v6 round-6: all 8 connections offloaded before the retirement
+OBS  v6 round-6: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v6 round-6: no admission after the commit, nothing offloaded
+PASS v6 round-7: all 8 connections offloaded before the retirement
+OBS  v6 round-7: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v6 round-7: no admission after the commit, nothing offloaded
+PASS v6 round-8: all 8 connections offloaded before the retirement
+OBS  v6 round-8: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v6 round-8: no admission after the commit, nothing offloaded
+PASS v6 round-9: all 8 connections offloaded before the retirement
+OBS  v6 round-9: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v6 round-9: no admission after the commit, nothing offloaded
+PASS v6 round-10: all 8 connections offloaded before the retirement
+OBS  v6 round-10: successful admissions after the commit 0, connections offloaded 3 s later 0 of 8
+PASS v6 round-10: no admission after the commit, nothing offloaded
+
+g0-concurrent.sh: 52 passed, 0 failed (kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

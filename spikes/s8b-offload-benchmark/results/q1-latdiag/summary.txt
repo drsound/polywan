@@ -1,0 +1,4 @@
+run1 A1 {"scheduled":30000,"completed":30000,"failed":0,"exchanges":120000,"elapsed_s":100.033,"lat_ms":{"mean":79.534,"p50":0.744,"p99":602.910,"max":1356.409}}
+run2 A1 {"scheduled":30000,"completed":30000,"failed":0,"exchanges":120000,"elapsed_s":100.032,"lat_ms":{"mean":105.750,"p50":0.759,"p99":801.370,"max":1348.191}}
+run3 A0 {"scheduled":30000,"completed":30000,"failed":0,"exchanges":120000,"elapsed_s":100.032,"lat_ms":{"mean":106.622,"p50":0.694,"p99":1011.011,"max":1457.879}}
+run4 A0 {"scheduled":30000,"completed":30000,"failed":0,"exchanges":120000,"elapsed_s":100.033,"lat_ms":{"mean":112.566,"p50":0.698,"p99":857.074,"max":1432.019}}

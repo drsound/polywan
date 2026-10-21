@@ -1,0 +1,163 @@
+######## t10-matrix.sh (S6a round 3) 2026-10-10T17:46:07Z
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: fa252bb on spikes-2.1, synced 2026-10-10T17:06:44Z
+# revision:    M spikes/lib/peer.py
+# revision:    M spikes/s6-coexistence/derive/src/main.rs
+# revision:    M spikes/s6-coexistence/r3lib.sh
+# revision:    M spikes/s6-coexistence/s6check.py
+# revision:    M spikes/s6-coexistence/s6lib.sh
+# revision:    M spikes/s6-coexistence/t10-matrix.sh
+# revision:    M spikes/s6-coexistence/t6-precedence.sh
+# revision:    M spikes/s6-coexistence/t7-two-overlays.sh
+# revision:    M spikes/s6-coexistence/t8-killswitch.sh
+# revision:    M spikes/s6-coexistence/t9-derive.sh
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   8ab934e21ec64be81fae6a3fb21f124370df22b6133affa4e7fefb4eaf7eb452  lib/peer.py
+# revision:   db66b7fd1442246f2c9b8c9e81bd407065650035385ec27206dc911a77d07459  s6-coexistence/r3lib.sh
+# revision:   6b2396e8f439dcf22e75f077d1c5fb99847341f7597294bd908628d92a207d8d  s6-coexistence/s6lib.sh
+# revision:   745240c68538050feb5761b256dc262d7b9d008fba6351f451d09ec7817c2c95  s6-coexistence/t1-wgquick.sh
+# revision:   3c2b3149a5f1e489577bae4018b7f5b2e875ae5d1d3d11e6f0243bbe00f5a567  s6-coexistence/t10-matrix.sh
+# revision:   be676ce48024cbef87e7f3574db88773c3d46b328f977d70c53bc6a6d0616149  s6-coexistence/t2-tailscale.sh
+# revision:   1e6d39368d6466c80597173048c64b385714deedb1fc5d681fcebcea4a0f1d9d  s6-coexistence/t3-wg-recipes.sh
+# revision:   8be17abea57fc80683fb8c12564a8d4f3b359f15c74e4c14786b58963347006c  s6-coexistence/t4-tailscale-exit.sh
+# revision:   dccc0b0f285c868c4c06fe5243e27d74563a9475349455c55752d6e3c2fbd2ff  s6-coexistence/t5-overlay.sh
+# revision:   001f910fb5df55b78df066224fbbce08b18666b54c3edb8479c94c0cd5ba8fda  s6-coexistence/t6-precedence.sh
+# revision:   8e1c87e52762df6c9f8219bc4d62a323c28d68fcd21ca5dd14ef22858d2c6f36  s6-coexistence/t7-two-overlays.sh
+# revision:   1ed7007d3d89409b66dec3ffdd98efb7fcc0f590dfde92c55ecc98953a6c2bab  s6-coexistence/t8-killswitch.sh
+# revision:   aabce4bd1a9cfb7e7fa53b0ce5fa4f80b60fd0c0ad6fd5b8e2288a9af8031aa3  s6-coexistence/t9-derive.sh
+# revision:   dc6d90c540b434b356d1e866ca2703b14f87d6f405fc405919bd76628f9dac3b  s6-coexistence/s6check.py
+# revision:   94002a924e9ae4a418fe252ba1fcbef0e1455d7ebdee8a76701c08bc83fe5568  s6-coexistence/s6tool.py
+# revision:   ca1df404df881ad65f87f22ebe53744e9baf55c8c2703b3de43d7a0665f3d021  s6-coexistence/derive/src/main.rs
+# revision:   a022f7b7bcd91c5c0f88585a7b3c7baeff96cbcd12b1f68c0e2a67ed7b3ee3c6  s6-coexistence/derive/Cargo.toml
+# snapshots: /root/spikes/s6a/out/r3b/snap-t10-6.1.0-53-amd64
+
+17:46:07 == rp-ow
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  rp_filter wg0=1 (all=0), src_valid_mark=0
+  PASS [rp-ow rp=1 svm=0 out-router] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  PASS [rp-ow rp=1 svm=0 out-lan] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  rp_filter wg0=1 (all=0), src_valid_mark=1
+  PASS [rp-ow rp=1 svm=1 out-router] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  PASS [rp-ow rp=1 svm=1 out-lan] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  rp_filter wg0=2 (all=0), src_valid_mark=0
+  PASS [rp-ow rp=2 svm=0 out-router] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  PASS [rp-ow rp=2 svm=0 out-lan] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  rp_filter wg0=2 (all=0), src_valid_mark=1
+  PASS [rp-ow rp=2 svm=1 out-router] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  PASS [rp-ow rp=2 svm=1 out-lan] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  OBS [rp-ow rp_filter drops] 0
+  snapshot rp-ow/end
+  rp_filter wg0=0 (all=0), src_valid_mark=0
+
+17:46:17 == rp-ot
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1580: not from all fwmark 0x80000/0xff0000 lookup 52;
+  OBS [rp-ot tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  rp_filter tailscale0=1 (all=0), src_valid_mark=0
+  PASS [rp-ot rp=1 svm=0 tailnet-router] ok via=t (4 flows): tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2
+  PASS [rp-ot rp=1 svm=0 tailnet-lan] ok via=t (4 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2
+  PASS [rp-ot rp=1 svm=0 subnet] ok via=- (4 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1
+  PASS [rp-ot rp=1 svm=0 exit-server] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  rp_filter tailscale0=1 (all=0), src_valid_mark=1
+  PASS [rp-ot rp=1 svm=1 tailnet-router] ok via=t (4 flows): tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2
+  PASS [rp-ot rp=1 svm=1 tailnet-lan] ok via=t (4 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2
+  PASS [rp-ot rp=1 svm=1 subnet] ok via=- (4 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1
+  PASS [rp-ot rp=1 svm=1 exit-server] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  rp_filter tailscale0=2 (all=0), src_valid_mark=0
+  PASS [rp-ot rp=2 svm=0 tailnet-router] ok via=t (4 flows): tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2
+  PASS [rp-ot rp=2 svm=0 tailnet-lan] ok via=t (4 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2
+  PASS [rp-ot rp=2 svm=0 subnet] ok via=- (4 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1
+  PASS [rp-ot rp=2 svm=0 exit-server] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  rp_filter tailscale0=2 (all=0), src_valid_mark=1
+  PASS [rp-ot rp=2 svm=1 tailnet-router] ok via=t (4 flows): tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2
+  PASS [rp-ot rp=2 svm=1 tailnet-lan] ok via=t (4 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2
+  PASS [rp-ot rp=2 svm=1 subnet] ok via=- (4 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1
+  PASS [rp-ot rp=2 svm=1 exit-server] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [rp-ot rp_filter drops] 0
+  snapshot rp-ot/end
+  rp_filter tailscale0=0 (all=0), src_valid_mark=0
+
+17:47:00 == rp-ox
+./s6lib.sh: line 34: 1816988 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1580: not from all fwmark 0x80000/0xff0000 lookup 52;
+  OBS [rp-ox exit node] usable after 5 attempt(s); table 52 default: default dev tailscale0 
+  rp_filter tailscale0=1 (all=0), src_valid_mark=0
+  PASS [rp-ox rp=1 svm=0 out-router] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 100.64.0.2; udp 198.18.100.10 ok@t seen 100.64.0.2; tcp 198.18.100.10 ok@t seen 100.64.0.2; udp 198.18.100.10 ok@t seen 100.64.0.2
+  PASS [rp-ox rp=1 svm=0 out-lan] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2
+  rp_filter tailscale0=1 (all=0), src_valid_mark=1
+  PASS [rp-ox rp=1 svm=1 out-router] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 100.64.0.2; udp 198.18.100.10 ok@t seen 100.64.0.2; tcp 198.18.100.10 ok@t seen 100.64.0.2; udp 198.18.100.10 ok@t seen 100.64.0.2
+  PASS [rp-ox rp=1 svm=1 out-lan] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2
+  rp_filter tailscale0=2 (all=0), src_valid_mark=0
+  PASS [rp-ox rp=2 svm=0 out-router] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 100.64.0.2; udp 198.18.100.10 ok@t seen 100.64.0.2; tcp 198.18.100.10 ok@t seen 100.64.0.2; udp 198.18.100.10 ok@t seen 100.64.0.2
+  PASS [rp-ox rp=2 svm=0 out-lan] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2
+  rp_filter tailscale0=2 (all=0), src_valid_mark=1
+  PASS [rp-ox rp=2 svm=1 out-router] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 100.64.0.2; udp 198.18.100.10 ok@t seen 100.64.0.2; tcp 198.18.100.10 ok@t seen 100.64.0.2; udp 198.18.100.10 ok@t seen 100.64.0.2
+  PASS [rp-ox rp=2 svm=1 out-lan] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2
+  OBS [rp-ox rp_filter drops] 0
+  snapshot rp-ox/end
+  rp_filter tailscale0=0 (all=0), src_valid_mark=0
+
+17:47:37 == drain
+./s6lib.sh: line 34: 1818484 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  wg_transport: wana 0, wanb 3
+  OBS [drain transport] on wanb
+  drain: uplink b drained, applied in generation 2
+  active set 'a' after 0 s
+  OBS [drain b drained: new LAN flows] obs (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  OBS [drain b drained: new router flows] obs (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  OBS [drain b drained: transport now on]   wg_transport: wana 0, wanb 3 wanb 
+  drain --force: uplink a drained, applied in generation 3
+  OBS [drain empty active set]   | active ipv4: none;  | active ipv6: none;
+  OBS [drain empty active set: new LAN flows] obs (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  OBS [drain empty active set: new router flows] obs (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  OBS [drain empty active set: inbound] obs (8 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1
+  OBS [drain empty active set: transport on]   wg_transport: wana 0, wanb 3 wanb 
+  snapshot drain/empty-active-set
+
+17:47:58 == split
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [split table 51820] 1.1.1.1 dev wg0 scope link ;198.18.4.0/24 dev wg0 scope link ;198.18.100.0/25 dev wg0 scope link ;
+  PASS [split inside the split prefixes] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [split router inside the split prefixes] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [split outside] ok via=uplink (8 flows): tcp 198.18.100.200 ok@a seen 192.0.2.2; udp 198.18.100.200 ok@a seen 192.0.2.2; tcp 198.18.100.200 ok@a seen 192.0.2.2; udp 198.18.100.200 ok@b seen 198.51.100.2; tcp 2001:db8:100:0:8000::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100:0:8000::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100:0:8000::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100:0:8000::10 ok@a seen 2001:db8:a::2
+  [split] wg: handshake 6s ago rx 5436 tx 7140
+  [split] ping through the tunnel: v4 0 received v6 0 received
+  PASS [split (1.1.1.1 covered by the tunnel) probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  OBS [split inbound from inside the split prefix] obs (8 flows): tcp 192.0.2.2 timeout@-; udp 192.0.2.2 timeout@-; tcp 192.0.2.2 timeout@-; udp 192.0.2.2 timeout@-; tcp 198.51.100.2 timeout@-; udp 198.51.100.2 timeout@-; tcp 198.51.100.2 timeout@-; udp 198.51.100.2 timeout@-
+  PASS [split inbound from outside it] ok via=arrival (8 flows): tcp 192.0.2.2 ok@a seen 198.18.100.200; udp 192.0.2.2 ok@a seen 198.18.100.200; tcp 192.0.2.2 ok@a seen 198.18.100.200; udp 192.0.2.2 ok@a seen 198.18.100.200; tcp 198.51.100.2 ok@b seen 198.18.100.200; udp 198.51.100.2 ok@b seen 198.18.100.200; tcp 198.51.100.2 ok@b seen 198.18.100.200; udp 198.51.100.2 ok@b seen 198.18.100.200
+  OBS [split inbound from inside the split prefix, IPv6] obs (8 flows): tcp 2001:db8:a::2 timeout@-; udp 2001:db8:a::2 timeout@-; tcp 2001:db8:a::2 timeout@-; udp 2001:db8:a::2 timeout@-; tcp 2001:db8:b::2 timeout@-; udp 2001:db8:b::2 timeout@-; tcp 2001:db8:b::2 timeout@-; udp 2001:db8:b::2 timeout@-
+  PASS [split inbound from outside it, IPv6] ok via=arrival (8 flows): tcp 2001:db8:a::2 ok@a seen 2001:db8:100:0:8000::20; udp 2001:db8:a::2 ok@a seen 2001:db8:100:0:8000::20; tcp 2001:db8:a::2 ok@a seen 2001:db8:100:0:8000::20; udp 2001:db8:a::2 ok@a seen 2001:db8:100:0:8000::20; tcp 2001:db8:b::2 ok@b seen 2001:db8:100:0:8000::20; udp 2001:db8:b::2 ok@b seen 2001:db8:100:0:8000::20; tcp 2001:db8:b::2 ok@b seen 2001:db8:100:0:8000::20; udp 2001:db8:b::2 ok@b seen 2001:db8:100:0:8000::20
+  OBS [split port forward from inside the split prefix] obs (8 flows): tcp 192.0.2.2 timeout@-; udp 192.0.2.2 timeout@-; tcp 192.0.2.2 timeout@-; udp 192.0.2.2 timeout@-; tcp 198.51.100.2 timeout@-; udp 198.51.100.2 timeout@-; tcp 198.51.100.2 timeout@-; udp 198.51.100.2 timeout@-
+  snapshot split/split
+
+17:49:04 == overlap
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1580: not from all fwmark 0x80000/0xff0000 lookup 52;
+  OBS [overlap tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  OBS [overlap table 52] 10.77.1.0/24 dev tailscale0 ;
+  PASS [overlap subnet route, no overlap] ok via=t (4 flows): tcp 10.77.1.1 ok@t seen 10.1.0.2; udp 10.77.1.1 ok@t seen 10.1.0.2; tcp 10.77.1.1 ok@t seen 10.1.0.2; udp 10.77.1.1 ok@t seen 10.1.0.2
+  OBS [overlap main /16 over the overlay /24] obs (4 flows): tcp 10.77.1.1 ok@a seen 192.0.2.2; udp 10.77.1.1 ok@a seen 192.0.2.2; tcp 10.77.1.1 ok@a seen 192.0.2.2; udp 10.77.1.1 ok@a seen 192.0.2.2
+  OBS [overlap exit node] usable after 1 attempt(s); table 52 default: default dev tailscale0 
+  OBS [overlap throw routes in table 52] throw 10.1.0.0/24 ;throw 127.0.0.0/8 ;throw 192.0.2.0/24 ;throw 198.51.100.0/24 ;throw 203.0.113.0/24 ; v6 throw 2001:db8:a::/64 dev lo metric 1024 pref medium;throw 2001:db8:b::/64 dev lo metric 1024 pref medium;throw 2001:db8:dead::/64 dev lo metric 1024 pref medium;throw fd00:1::/64 dev lo metric 1024 pref medium;throw fe80::/64 dev lo metric 1024 pref medium;
+  PASS [overlap LAN access: router to the LAN] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  OBS [overlap LAN access: router to its uplink's subnet] obs (8 flows): tcp 192.0.2.1 ECONNREFUSED@a marker@-; udp 192.0.2.1 timeout@a; tcp 192.0.2.1 ECONNREFUSED@a marker@-; udp 192.0.2.1 timeout@a; tcp 198.51.100.1 ECONNREFUSED@b marker@-; udp 198.51.100.1 timeout@b; tcp 198.51.100.1 ECONNREFUSED@b marker@-; udp 198.51.100.1 timeout@b
+  PASS [overlap LAN access: Internet from the LAN] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [overlap LAN access in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [overlap LAN access in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [overlap LAN access bound-a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [overlap LAN access bound-a6] ok via=a (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [overlap LAN access bound-b] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [overlap LAN access bound-b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [overlap LAN access router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [overlap LAN access probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  snapshot overlap/overlap
+./s6lib.sh: line 48: 1821341 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+
+RESULT t10-matrix.sh: PASS=49 FAIL=0 OBS=24

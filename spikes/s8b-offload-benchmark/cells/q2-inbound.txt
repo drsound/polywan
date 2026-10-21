@@ -1,0 +1,12 @@
+# Q2's reverse UDP check as inbound, port-forwarded UDP (production
+# review, round 5): the uplink host's internet namespace sends to the router's a
+# address, port 8201, forwarded to the client's iperf3 server, so the data
+# travel the download hardware path (built-in NIC RX, USB adapter TX) in
+# the connection's original direction and are admitted in A2. The -R cells
+# (r64-v4, r512-v4) could not be: iperf3 -R sends the data in the reply
+# direction, which never admits. Loads: the A1 -R reverse sweep's (128.4 and
+# 104.0 kpps, 512 B from the FALLBACK), reused as fixed comparison loads
+# after q2-inconfirm.sh's three A1 confirmations and A2 admission smoke;
+# not 80% of a demonstrated inbound saturation. 60 s, warm-up 5 s, 4 streams.
+in64-v4 3 60 5 udp 4 64 65742848 4 IN
+in512-v4 3 60 5 udp 4 512 426042982 4 IN

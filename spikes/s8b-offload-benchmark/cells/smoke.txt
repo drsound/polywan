@@ -1,0 +1,3 @@
+# Functional test of q1-blocks.sh's validation and resume (not a result).
+s-d 1 10 10 mix 4 4 28774400 100 200:2048 R
+s-a 1 10 5 tcp 4 1 200000000

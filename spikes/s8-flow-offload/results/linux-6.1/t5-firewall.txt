@@ -1,0 +1,219 @@
+# revision: a0e2ff3 on spikes-2.1, synced 2026-10-13T15:06:40Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   ddcfbdd082b72b5b2ec99a78442ea8769e5044321f8449fc41164a48330b4908  s8-flow-offload/s8lib.sh
+# revision:   3bb673bc2c4707114cebf0934dc04bc37417d4d125c31b4173c50631756d3987  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   f4f59454a1888dd5c2355ebd91d427c9635b310fa2225821cf4b551171276b45  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), ip utility, iproute2-6.1.0, libbpf 1.1.2
+15:26:00 == v4 firewall
+OBS  v4 F1: {offload=0 field=0x0 bytes=0 id=} {{"error": "timeout", "ev": "connect_error", "t": 1791905162.952}}
+PASS v4 F1 connection-level drop: never established, never admitted
+OBS  v4 F2 (S) none: {offload=0 field=0x1 bytes=571 id=3812479377} {echo=0 error=40} {{"ev": "connected", "local": "10.1.0.2", "peer": "192.0.2.2", "t": 1791905163.331}}
+PASS v4 F2 control without a flowtable: the per-packet drop applies, no answer
+OBS  v4 F2 (S) last: {offload=1 field=0x1 bytes=6812 id=3408880461} {echo=60 error=0} {{"ev": "connected", "local": "10.1.0.2", "peer": "192.0.2.2", "t": 1791905166.892}}
+PASS v4 F2 per-packet drop, (S) last: admitted by the connection's other packets, the drop bypassed (the boundary)
+OBS  v4 F2 (S) first: {offload=1 field=0x1 bytes=6812 id=456743385} {echo=60 error=0} {{"ev": "connected", "local": "10.1.0.2", "peer": "192.0.2.2", "t": 1791905170.418}}
+PASS v4 F2 per-packet drop, (S) first: admitted by the connection's other packets, the drop bypassed (the boundary)
+OBS  v4 F3 drop added: {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=10796 id=2084021} {echo=32 error=0}
+PASS v4 F3 drop added while offloaded: bypassed (the flow keeps answering)
+OBS  v4 F3 flowtable re-created: {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=11356 id=2084021} {echo=0 error=22}
+PASS v4 F3 after the re-creation: dropped, nothing leaves through a
+OBS  v4 F4: {offload=1 field=0x1 bytes=6812 id=2637061625} {echo=60 error=0}
+PASS v4 F4 per-packet postrouting drop: admitted in forward, the drop bypassed (the boundary)
+15:26:23 == v4 kill switch
+OBS  v4 K1 plain: {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=10796 id=3330317686} {echo=32 error=0}
+PASS v4 K1 switch enabled without retirement: the offloaded flow keeps leaving through a (why retirement is required)
+PASS v4 K1 plain: nothing reached the leak sink
+OBS  v4 K1 retire: {r:lan=0/1 slow_o=0 slow_r=0 offload=0 field=0x1 bytes=5707 id=120652446} {echo=0 error=32}
+PASS v4 K1 switch enabled with the flowtable re-created: nothing leaves through a, rejected
+PASS v4 K1 retire: nothing reached the leak sink
+OBS  v4 K2: {o:lan=62/0 r:wanb=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=9303 id=998384150} {echo=32 error=0}
+PASS v4 K2 inbound connection under the switch: admitted, path 2, replies through b on the fast path
+OBS  v4 K3: {o:wanb=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=9471 id=4089983875} {echo=31 error=0} {l66 l10 fm}
+PASS v4 K3 authorised flow: label 66, foreign label 10 and foreign mark bits seen before admission
+PASS v4 K3 authorised flow (label 66): admitted, path 2, leaves through b only, answered
+OBS  v4 K3 after re-creation: {o:wanb=60/2 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x2 bytes=15281 id=4089983875} {echo=32 error=0} {l66 l10 fm}
+PASS v4 K3 after a re-creation: the slow-path packets still carry label 66, label 10 and the foreign bits; re-admitted, still answered
+OBS  v4 K5 switch disabled: {o:wanb=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=20925 id=4089983875} {echo=32 error=0}
+PASS v4 K5 switch disabled: the admitted flow continues through b
+OBS  v4 K4: {r:lan=1/0 slow_o=0 slow_r=0 offload=0 field=0x0 bytes=0 id=} {{"error": "ECONNREFUSED", "ev": "connect_error", "t": 1791905203.985}}
+PASS v4 K4 new unauthorised flow: nothing leaves through an uplink, connection refused
+OBS  v4 K7 flowtable: policy removed under the switch: {o:wanb=60/2 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x2 bytes=10799 id=3466088304} {echo=32 error=0}
+OBS  v4 K7 none: policy removed under the switch: {o:wanb=0/62 r:lan=0/31 slow_o=62 slow_r=31 offload=0 field=0x2 bytes=10799 id=3822534436} {echo=32 error=0}
+PASS v4 K7 policy removed under the switch: the same outcome with and without a flowtable (answered a=0 b=1)
+15:26:54 == v4 round 2: servers transmitting on their own
+OBS  v4 K6 udp r1: before {offload=1 field=0x1 bytes=3300 id=2490691266} client silent {r:lan=81/3 slow_o=0 slow_r=3 offload=1 field=0x1 bytes=6240 id=2490691266} heard again {o:wana=31/0 r:lan=162/3 slow_o=0 slow_r=3 offload=1 field=0x1 bytes=9630 id=2490691266} {echo=81 error=0}
+PASS v4 K6 udp, round 1's predicate: the server's packets re-admit the connection and the client's packets leave through a (finding 1 reproduced)
+PASS v4 K6 udp r1: offloaded before the switch
+PASS v4 K6 udp r1: nothing reached the leak sink
+OBS  v4 K6 udp dir: before {offload=1 field=0x1 bytes=3300 id=1061594766} client silent {r:lan=6/77 slow_o=0 slow_r=78 offload=0 field=0x1 bytes=6240 id=1061594766} heard again {r:lan=6/159 slow_o=0 slow_r=159 offload=0 field=0x1 bytes=9630 id=1061594766} {echo=81 error=7}
+PASS v4 K6 udp, admission dir: not re-admitted, nothing of the client leaves through an uplink
+PASS v4 K6 udp dir: offloaded before the switch
+PASS v4 K6 udp dir: nothing reached the leak sink
+OBS  v4 K6 udp sets: before {offload=1 field=0x1 bytes=3300 id=2249994528} client silent {r:lan=7/77 slow_o=0 slow_r=78 offload=0 field=0x1 bytes=6270 id=2249994528} heard again {r:lan=7/158 slow_o=0 slow_r=158 offload=0 field=0x1 bytes=9660 id=2249994528} {echo=80 error=6}
+PASS v4 K6 udp, admission sets: not re-admitted, nothing of the client leaves through an uplink
+PASS v4 K6 udp sets: offloaded before the switch
+PASS v4 K6 udp sets: nothing reached the leak sink
+OBS  v4 K6 udp final: before {offload=1 field=0x1 bytes=3300 id=2547736303} client silent {r:lan=6/77 slow_o=0 slow_r=77 offload=0 field=0x1 bytes=6240 id=2547736303} heard again {r:lan=6/157 slow_o=0 slow_r=158 offload=0 field=0x1 bytes=9600 id=2547736303} {echo=81 error=6}
+PASS v4 K6 udp, admission final: not re-admitted, nothing of the client leaves through an uplink
+PASS v4 K6 udp final: offloaded before the switch
+PASS v4 K6 udp final: nothing reached the leak sink
+OBS  v4 K6 tcp r1: before {offload=1 field=0x1 bytes=7152 id=2704894206} client silent {r:lan=2/1 slow_o=0 slow_r=1 offload=1 field=0x1 bytes=7508 id=2704894206} heard again {o:wana=70/0 r:lan=57/1 slow_o=0 slow_r=1 offload=1 field=0x1 bytes=14846 id=2704894206} {echo=167 error=0}
+PASS v4 K6 tcp, round 1's predicate: the server's packets re-admit the connection and the client's packets leave through a (finding 1 reproduced)
+PASS v4 K6 tcp r1: offloaded before the switch
+PASS v4 K6 tcp r1: nothing reached the leak sink
+OBS  v4 K6 tcp dir: before {offload=1 field=0x1 bytes=7360 id=2043948052} client silent {r:lan=0/3 slow_o=0 slow_r=3 offload=0 field=0x1 bytes=7716 id=2043948052} heard again {r:lan=0/4 slow_o=0 slow_r=3 offload=0 field=0x1 bytes=7848 id=2043948052} {echo=0 error=34}
+PASS v4 K6 tcp, admission dir: not re-admitted, nothing of the client leaves through an uplink
+PASS v4 K6 tcp dir: offloaded before the switch
+PASS v4 K6 tcp dir: nothing reached the leak sink
+OBS  v4 K6 tcp sets: before {offload=1 field=0x1 bytes=7360 id=4182150848} client silent {r:lan=0/3 slow_o=0 slow_r=3 offload=0 field=0x1 bytes=7716 id=4182150848} heard again {r:lan=0/4 slow_o=0 slow_r=3 offload=0 field=0x1 bytes=7848 id=4182150848} {echo=0 error=34}
+PASS v4 K6 tcp, admission sets: not re-admitted, nothing of the client leaves through an uplink
+PASS v4 K6 tcp sets: offloaded before the switch
+PASS v4 K6 tcp sets: nothing reached the leak sink
+OBS  v4 K6 tcp final: before {offload=1 field=0x1 bytes=7256 id=2648416794} client silent {r:lan=0/3 slow_o=0 slow_r=3 offload=0 field=0x1 bytes=7604 id=2648416794} heard again {r:lan=0/4 slow_o=0 slow_r=3 offload=0 field=0x1 bytes=7852 id=2648416794} {echo=0 error=33}
+PASS v4 K6 tcp, admission final: not re-admitted, nothing of the client leaves through an uplink
+PASS v4 K6 tcp final: offloaded before the switch
+PASS v4 K6 tcp final: nothing reached the leak sink
+OBS  v4 F5/F6 forward r1: before {offload=1 field=0x1 bytes=3330 id=2022869341} after {o:wana=31/0 r:lan=129/3 slow_o=0 slow_r=3 offload=1 field=0x1 bytes=8910 id=2022869341} {echo=152 error=0}
+PASS v4 forward drop of the original direction, admission r1: re-admitted, the client's packets bypass the drop
+OBS  v4 F5/F6 forward dir: before {offload=1 field=0x1 bytes=3300 id=3566775597} after {r:lan=5/127 slow_o=0 slow_r=128 offload=0 field=0x1 bytes=8880 id=3566775597} {echo=152 error=0}
+PASS v4 forward drop of the original direction, admission dir: never re-admitted, nothing leaves through a
+OBS  v4 F5/F6 forward sets: before {offload=1 field=0x1 bytes=3300 id=505635944} after {r:lan=5/128 slow_o=0 slow_r=128 offload=0 field=0x1 bytes=8880 id=505635944} {echo=151 error=0}
+PASS v4 forward drop of the original direction, admission sets: never re-admitted, nothing leaves through a
+OBS  v4 F5/F6 forward final: before {offload=1 field=0x1 bytes=3330 id=225651220} after {r:lan=4/127 slow_o=0 slow_r=128 offload=0 field=0x1 bytes=8850 id=225651220} {echo=150 error=0}
+PASS v4 forward drop of the original direction, admission final: never re-admitted, nothing leaves through a
+OBS  v4 F5/F6 postrouting r1: before {offload=1 field=0x1 bytes=3300 id=3590556108} after {o:wana=31/0 r:lan=130/3 slow_o=0 slow_r=3 offload=1 field=0x1 bytes=8880 id=3590556108} {echo=152 error=0}
+PASS v4 postrouting drop of the original direction, admission r1: re-admitted, the client's packets bypass the drop
+OBS  v4 F5/F6 postrouting dir: before {offload=1 field=0x1 bytes=3300 id=4067706864} after {o:wana=30/0 r:lan=81/54 slow_o=1 slow_r=54 offload=1 field=0x1 bytes=8940 id=4067706864} {echo=154 error=0}
+PASS v4 postrouting drop of the original direction, admission dir: re-admitted, the client's packets bypass the drop
+OBS  v4 F5/F6 postrouting sets: before {offload=1 field=0x1 bytes=3300 id=3785968352} after {r:lan=6/128 slow_o=31 slow_r=128 offload=0 field=0x1 bytes=8940 id=3785968352} {echo=153 error=0}
+PASS v4 postrouting drop of the original direction, admission sets: never re-admitted, nothing leaves through a
+OBS  v4 F5/F6 postrouting final: before {offload=1 field=0x1 bytes=3300 id=506796044} after {r:lan=5/127 slow_o=31 slow_r=128 offload=0 field=0x1 bytes=8850 id=506796044} {echo=152 error=0}
+PASS v4 postrouting drop of the original direction, admission final: never re-admitted, nothing leaves through a
+OBS  v4 F7 postrouting drop of established originals from the start, none: {r:lan=0/105 slow_o=41 slow_r=102 offload=0 field=0x1 bytes=4680 id=2759489249}
+OBS  v4 F7 postrouting drop of established originals from the start, r2: {o:wana=42/0 r:lan=104/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=4650 id=3126647413}
+OBS  v4 F7 postrouting drop of established originals from the start, final: {r:lan=0/104 slow_o=41 slow_r=102 offload=0 field=0x1 bytes=4680 id=3926576937}
+PASS v4 F7 without a flowtable: only the first datagram leaves through a
+PASS v4 F7 round 2's evidence: admitted, the established datagrams bypass the drop (reproduced)
+PASS v4 F7 final evidence: never admitted, the same egress as without a flowtable (offload=0 a=0)
+OBS  v4 F8 two flows to 198.18.100.30 port 9, B's established originals dropped in postrouting, none: A {o:wana=0/42 r:lan=0/102 slow_o=41 slow_r=102 offload=0 field=0x1 bytes=7950 id=1199474760} B {r:lan=0/106 slow_o=42 slow_r=105 offload=0 field=0x1 bytes=4740 id=3927120833}
+OBS  v4 F8 two flows to 198.18.100.31 port 9, B's established originals dropped in postrouting, addr: A {o:wana=42/0 r:lan=103/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=7980 id=1929410953} B {o:wana=43/0 r:lan=107/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=4770 id=4220983935}
+OBS  v4 F8 two flows to 198.18.100.32 port 9, B's established originals dropped in postrouting, final: A {o:wana=42/0 r:lan=103/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=7980 id=449670839} B {r:lan=0/107 slow_o=42 slow_r=105 offload=0 field=0x1 bytes=4770 id=569300934}
+PASS v4 F8 without a flowtable: B's first datagram only
+PASS v4 F8 evidence without ports: B borrows A's, admitted, its datagrams bypass the drop (reproduced)
+PASS v4 F8 final evidence: A admitted, B never, B's egress as without a flowtable
+15:28:51 == v6 firewall
+OBS  v6 F1: {offload=0 field=0x0 bytes=0 id=} {{"error": "timeout", "ev": "connect_error", "t": 1791905334.111}}
+PASS v6 F1 connection-level drop: never established, never admitted
+OBS  v6 F2 (S) none: {offload=0 field=0x1 bytes=775 id=2762181452} {echo=0 error=40} {{"ev": "connected", "local": "fd00:1::2", "peer": "2001:db8:a::2", "t": 1791905334.537}}
+PASS v6 F2 control without a flowtable: the per-packet drop applies, no answer
+OBS  v6 F2 (S) last: {offload=1 field=0x1 bytes=9502 id=957478102} {echo=60 error=0} {{"ev": "connected", "local": "fd00:1::2", "peer": "2001:db8:a::2", "t": 1791905338.122}}
+PASS v6 F2 per-packet drop, (S) last: admitted by the connection's other packets, the drop bypassed (the boundary)
+OBS  v6 F2 (S) first: {offload=1 field=0x1 bytes=9276 id=4034858194} {echo=60 error=0} {{"ev": "connected", "local": "fd00:1::2", "peer": "2001:db8:a::2", "t": 1791905341.709}}
+PASS v6 F2 per-packet drop, (S) first: admitted by the connection's other packets, the drop bypassed (the boundary)
+OBS  v6 F3 drop added: {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=14700 id=2720695379} {echo=32 error=0}
+PASS v6 F3 drop added while offloaded: bypassed (the flow keeps answering)
+OBS  v6 F3 flowtable re-created: {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=15460 id=2720695379} {echo=0 error=22}
+PASS v6 F3 after the re-creation: dropped, nothing leaves through a
+OBS  v6 F4: {offload=1 field=0x1 bytes=9276 id=4201246347} {echo=60 error=0}
+PASS v6 F4 per-packet postrouting drop: admitted in forward, the drop bypassed (the boundary)
+15:29:14 == v6 kill switch
+OBS  v6 K1 plain: {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=14700 id=2557762789} {echo=32 error=0}
+PASS v6 K1 switch enabled without retirement: the offloaded flow keeps leaving through a (why retirement is required)
+PASS v6 K1 plain: nothing reached the leak sink
+OBS  v6 K1 retire: {r:lan=0/1 slow_o=0 slow_r=0 offload=0 field=0x1 bytes=7771 id=3762650579} {echo=0 error=32}
+PASS v6 K1 switch enabled with the flowtable re-created: nothing leaves through a, rejected
+PASS v6 K1 retire: nothing reached the leak sink
+OBS  v6 K2: {o:lan=64/0 r:wanb=32/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=12895 id=314391200} {echo=31 error=0}
+PASS v6 K2 inbound connection under the switch: admitted, path 2, replies through b on the fast path
+OBS  v6 K3: {o:wanb=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=12892 id=1136890073} {echo=32 error=0} {l66 l10 fm}
+PASS v6 K3 authorised flow: label 66, foreign label 10 and foreign mark bits seen before admission
+PASS v6 K3 authorised flow (label 66): admitted, path 2, leaves through b only, answered
+OBS  v6 K3 after re-creation: {o:wanb=60/2 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x2 bytes=20802 id=1136890073} {echo=32 error=0} {l66 l10 fm}
+PASS v6 K3 after a re-creation: the slow-path packets still carry label 66, label 10 and the foreign bits; re-admitted, still answered
+OBS  v6 K5 switch disabled: {o:wanb=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=28486 id=1136890073} {echo=32 error=0}
+PASS v6 K5 switch disabled: the admitted flow continues through b
+OBS  v6 K4: {r:lan=1/0 slow_o=0 slow_r=0 offload=0 field=0x0 bytes=0 id=} {{"error": "ECONNREFUSED", "ev": "connect_error", "t": 1791905375.373}}
+PASS v6 K4 new unauthorised flow: nothing leaves through an uplink, connection refused
+OBS  v6 K7 flowtable: policy removed under the switch: {o:wanb=60/2 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x2 bytes=14700 id=210829368} {echo=32 error=0}
+OBS  v6 K7 none: policy removed under the switch: {o:wanb=0/62 r:lan=0/31 slow_o=62 slow_r=31 offload=0 field=0x2 bytes=14700 id=3629106617} {echo=32 error=0}
+PASS v6 K7 policy removed under the switch: the same outcome with and without a flowtable (answered a=0 b=1)
+15:29:46 == v6 round 2: servers transmitting on their own
+OBS  v6 K6 udp r1: before {offload=1 field=0x1 bytes=5500 id=180515885} client silent {r:lan=80/3 slow_o=0 slow_r=3 offload=1 field=0x1 bytes=10350 id=180515885} heard again {o:wana=30/0 r:lan=160/3 slow_o=0 slow_r=3 offload=1 field=0x1 bytes=15950 id=180515885} {echo=80 error=0}
+PASS v6 K6 udp, round 1's predicate: the server's packets re-admit the connection and the client's packets leave through a (finding 1 reproduced)
+PASS v6 K6 udp r1: offloaded before the switch
+PASS v6 K6 udp r1: nothing reached the leak sink
+OBS  v6 K6 udp dir: before {offload=1 field=0x1 bytes=5550 id=1412437706} client silent {r:lan=6/78 slow_o=0 slow_r=78 offload=0 field=0x1 bytes=10450 id=1412437706} heard again {r:lan=6/159 slow_o=0 slow_r=160 offload=0 field=0x1 bytes=16150 id=1412437706} {echo=82 error=12}
+PASS v6 K6 udp, admission dir: not re-admitted, nothing of the client leaves through an uplink
+PASS v6 K6 udp dir: offloaded before the switch
+PASS v6 K6 udp dir: nothing reached the leak sink
+OBS  v6 K6 udp sets: before {offload=1 field=0x1 bytes=5500 id=1738861210} client silent {r:lan=7/77 slow_o=0 slow_r=77 offload=0 field=0x1 bytes=10400 id=1738861210} heard again {r:lan=7/158 slow_o=0 slow_r=158 offload=0 field=0x1 bytes=16050 id=1738861210} {echo=81 error=12}
+PASS v6 K6 udp, admission sets: not re-admitted, nothing of the client leaves through an uplink
+PASS v6 K6 udp sets: offloaded before the switch
+PASS v6 K6 udp sets: nothing reached the leak sink
+OBS  v6 K6 udp final: before {offload=1 field=0x1 bytes=5500 id=13094072} client silent {r:lan=8/77 slow_o=0 slow_r=77 offload=0 field=0x1 bytes=10450 id=13094072} heard again {r:lan=8/158 slow_o=0 slow_r=159 offload=0 field=0x1 bytes=16100 id=13094072} {echo=81 error=12}
+PASS v6 K6 udp, admission final: not re-admitted, nothing of the client leaves through an uplink
+PASS v6 K6 udp final: offloaded before the switch
+PASS v6 K6 udp final: nothing reached the leak sink
+OBS  v6 K6 tcp r1: before {offload=1 field=0x1 bytes=9668 id=4031045064} client silent {r:lan=2/1 slow_o=0 slow_r=1 offload=1 field=0x1 bytes=10124 id=4031045064} heard again {o:wana=72/0 r:lan=58/1 slow_o=0 slow_r=1 offload=1 field=0x1 bytes=19962 id=4031045064} {echo=167 error=0}
+PASS v6 K6 tcp, round 1's predicate: the server's packets re-admit the connection and the client's packets leave through a (finding 1 reproduced)
+PASS v6 K6 tcp r1: offloaded before the switch
+PASS v6 K6 tcp r1: nothing reached the leak sink
+OBS  v6 K6 tcp dir: before {offload=1 field=0x1 bytes=10100 id=3972929940} client silent {r:lan=0/3 slow_o=0 slow_r=3 offload=0 field=0x1 bytes=10556 id=3972929940} heard again {r:lan=0/4 slow_o=0 slow_r=3 offload=0 field=0x1 bytes=10868 id=3972929940} {echo=0 error=33}
+PASS v6 K6 tcp, admission dir: not re-admitted, nothing of the client leaves through an uplink
+PASS v6 K6 tcp dir: offloaded before the switch
+PASS v6 K6 tcp dir: nothing reached the leak sink
+OBS  v6 K6 tcp sets: before {offload=1 field=0x1 bytes=9956 id=2425043126} client silent {r:lan=0/3 slow_o=0 slow_r=3 offload=0 field=0x1 bytes=10412 id=2425043126} heard again {r:lan=0/4 slow_o=0 slow_r=4 offload=0 field=0x1 bytes=10722 id=2425043126} {echo=0 error=34}
+PASS v6 K6 tcp, admission sets: not re-admitted, nothing of the client leaves through an uplink
+PASS v6 K6 tcp sets: offloaded before the switch
+PASS v6 K6 tcp sets: nothing reached the leak sink
+OBS  v6 K6 tcp final: before {offload=1 field=0x1 bytes=9812 id=1749136855} client silent {r:lan=0/3 slow_o=0 slow_r=3 offload=0 field=0x1 bytes=10268 id=1749136855} heard again {r:lan=0/4 slow_o=0 slow_r=3 offload=0 field=0x1 bytes=10420 id=1749136855} {echo=0 error=34}
+PASS v6 K6 tcp, admission final: not re-admitted, nothing of the client leaves through an uplink
+PASS v6 K6 tcp final: offloaded before the switch
+PASS v6 K6 tcp final: nothing reached the leak sink
+OBS  v6 F5/F6 forward r1: before {offload=1 field=0x1 bytes=5500 id=2788167270} after {o:wana=31/0 r:lan=130/3 slow_o=0 slow_r=3 offload=1 field=0x1 bytes=14850 id=2788167270} {echo=153 error=0}
+PASS v6 forward drop of the original direction, admission r1: re-admitted, the client's packets bypass the drop
+OBS  v6 F5/F6 forward dir: before {offload=1 field=0x1 bytes=5500 id=3398187604} after {r:lan=7/128 slow_o=0 slow_r=129 offload=0 field=0x1 bytes=14900 id=3398187604} {echo=155 error=0}
+PASS v6 forward drop of the original direction, admission dir: never re-admitted, nothing leaves through a
+OBS  v6 F5/F6 forward sets: before {offload=1 field=0x1 bytes=5500 id=1390530593} after {r:lan=6/128 slow_o=0 slow_r=129 offload=0 field=0x1 bytes=14850 id=1390530593} {echo=153 error=0}
+PASS v6 forward drop of the original direction, admission sets: never re-admitted, nothing leaves through a
+OBS  v6 F5/F6 forward final: before {offload=1 field=0x1 bytes=5500 id=218958286} after {r:lan=5/127 slow_o=0 slow_r=128 offload=0 field=0x1 bytes=14800 id=218958286} {echo=152 error=0}
+PASS v6 forward drop of the original direction, admission final: never re-admitted, nothing leaves through a
+OBS  v6 F5/F6 postrouting r1: before {offload=1 field=0x1 bytes=5500 id=2061503436} after {o:wana=31/0 r:lan=130/3 slow_o=0 slow_r=3 offload=1 field=0x1 bytes=14800 id=2061503436} {echo=151 error=0}
+PASS v6 postrouting drop of the original direction, admission r1: re-admitted, the client's packets bypass the drop
+OBS  v6 F5/F6 postrouting dir: before {offload=1 field=0x1 bytes=5500 id=607709433} after {o:wana=30/0 r:lan=80/52 slow_o=1 slow_r=52 offload=1 field=0x1 bytes=14800 id=607709433} {echo=152 error=0}
+PASS v6 postrouting drop of the original direction, admission dir: re-admitted, the client's packets bypass the drop
+OBS  v6 F5/F6 postrouting sets: before {offload=1 field=0x1 bytes=5500 id=460778870} after {r:lan=5/127 slow_o=31 slow_r=127 offload=0 field=0x1 bytes=14750 id=460778870} {echo=151 error=0}
+PASS v6 postrouting drop of the original direction, admission sets: never re-admitted, nothing leaves through a
+OBS  v6 F5/F6 postrouting final: before {offload=1 field=0x1 bytes=5500 id=713221373} after {r:lan=5/127 slow_o=31 slow_r=128 offload=0 field=0x1 bytes=14800 id=713221373} {echo=152 error=0}
+PASS v6 postrouting drop of the original direction, admission final: never re-admitted, nothing leaves through a
+OBS  v6 F7 postrouting drop of established originals from the start, none: {r:lan=0/104 slow_o=41 slow_r=101 offload=0 field=0x1 bytes=7700 id=3128979386}
+OBS  v6 F7 postrouting drop of established originals from the start, r2: {o:wana=41/0 r:lan=103/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=7600 id=1389758171}
+OBS  v6 F7 postrouting drop of established originals from the start, final: {r:lan=0/102 slow_o=41 slow_r=101 offload=0 field=0x1 bytes=7650 id=1350381540}
+PASS v6 F7 without a flowtable: only the first datagram leaves through a
+PASS v6 F7 round 2's evidence: admitted, the established datagrams bypass the drop (reproduced)
+PASS v6 F7 final evidence: never admitted, the same egress as without a flowtable (offload=0 a=0)
+OBS  v6 F8 two flows to 2001:db8:100::3d port 9, B's established originals dropped in postrouting, none: A {o:wana=0/42 r:lan=0/104 slow_o=42 slow_r=102 offload=0 field=0x1 bytes=13350 id=1557274114} B {r:lan=0/108 slow_o=43 slow_r=106 offload=0 field=0x1 bytes=7950 id=841429071}
+OBS  v6 F8 two flows to 2001:db8:100::3e port 9, B's established originals dropped in postrouting, addr: A {o:wana=42/0 r:lan=102/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=13250 id=4033983498} B {o:wana=43/0 r:lan=106/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=7900 id=2776760073}
+OBS  v6 F8 two flows to 2001:db8:100::3f port 9, B's established originals dropped in postrouting, final: A {o:wana=42/0 r:lan=103/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=13250 id=898692124} B {r:lan=0/106 slow_o=42 slow_r=105 offload=0 field=0x1 bytes=7900 id=1051847159}
+PASS v6 F8 without a flowtable: B's first datagram only
+PASS v6 F8 evidence without ports: B borrows A's, admitted, its datagrams bypass the drop (reproduced)
+PASS v6 F8 final evidence: A admitted, B never, B's egress as without a flowtable
+OBS  leak sink flows: none
+PASS whole run: nothing reached the leak sink (v4 v6)
+
+t5-firewall.sh: 113 passed, 0 failed (kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

@@ -1,0 +1,768 @@
+run1-A1 t=0 r ct 
+run1-A1 t=0 r ctcount 0 tw_c=0 tw_i=0 synrecv_i=0
+run1-A1 t=0 softnet drop=254004 squeeze=0
+run1-A1 t=10 c TcpExtTW 3002
+run1-A1 t=10 r ct 
+run1-A1 t=10 r ctcount 3036 tw_c=3041 tw_i=0 synrecv_i=0
+run1-A1 t=10 softnet drop=254004 squeeze=0
+run1-A1 t=20 c TcpExtTW 6080
+run1-A1 t=20 r ct 
+run1-A1 t=20 r ctcount 6117 tw_c=6123 tw_i=0 synrecv_i=0
+run1-A1 t=20 softnet drop=254004 squeeze=0
+run1-A1 t=30 c TcpExtTW 9164
+run1-A1 t=30 r ct 
+run1-A1 t=30 r ctcount 9201 tw_c=9208 tw_i=0 synrecv_i=0
+run1-A1 t=30 softnet drop=254004 squeeze=0
+run1-A1 t=40 c TcpExtTW 12258
+run1-A1 t=40 r ct 
+run1-A1 t=40 r ctcount 12294 tw_c=12301 tw_i=0 synrecv_i=0
+run1-A1 t=40 softnet drop=254004 squeeze=0
+run1-A1 t=50 c TcpExtTW 14954
+run1-A1 t=50 i TcpRetransSegs 38
+run1-A1 t=50 i TcpExtTCPLossProbes 38
+run1-A1 t=50 i TcpExtTCPDSACKRecv 38
+run1-A1 t=50 i TcpExtTCPDSACKRecvSegs 38
+run1-A1 t=50 r ct 
+run1-A1 t=50 r ctcount 15530 tw_c=15650 tw_i=0 synrecv_i=0
+run1-A1 t=50 softnet drop=254004 squeeze=0
+run1-A1 t=60 c TcpRetransSegs 1
+run1-A1 t=60 c TcpExtTW 19446
+run1-A1 t=60 c TcpExtTCPLossProbes 1
+run1-A1 t=60 c TcpExtTCPDSACKRecv 1
+run1-A1 t=60 c TcpExtTCPDSACKRecvSegs 1
+run1-A1 t=60 i TcpRetransSegs 219
+run1-A1 t=60 i TcpExtListenOverflows 2
+run1-A1 t=60 i TcpExtListenDrops 2
+run1-A1 t=60 i TcpExtTCPLossProbes 219
+run1-A1 t=60 i TcpExtTCPDSACKRecv 219
+run1-A1 t=60 i TcpExtTCPDSACKRecvSegs 219
+run1-A1 t=60 r ct 
+run1-A1 t=60 r ctcount 17834 tw_c=17946 tw_i=0 synrecv_i=2
+run1-A1 t=60 softnet drop=254004 squeeze=0
+run1-A1 t=70 c TcpRetransSegs 50
+run1-A1 t=70 c TcpExtTW 23701
+run1-A1 t=70 c TcpExtTCPTimeouts 45
+run1-A1 t=70 c TcpExtTCPLossProbes 5
+run1-A1 t=70 c TcpExtTCPDSACKRecv 1
+run1-A1 t=70 c TcpExtTCPSynRetrans 41
+run1-A1 t=70 c TcpExtTCPDSACKRecvSegs 1
+run1-A1 t=70 i TcpRetransSegs 369
+run1-A1 t=70 i TcpExtListenOverflows 58
+run1-A1 t=70 i TcpExtListenDrops 58
+run1-A1 t=70 i TcpExtTCPLossProbes 369
+run1-A1 t=70 i TcpExtTCPDSACKRecv 369
+run1-A1 t=70 i TcpExtTCPOFOQueue 1
+run1-A1 t=70 i TcpExtTCPDSACKRecvSegs 369
+run1-A1 t=70 r ct 
+run1-A1 t=70 r ctcount 18613 tw_c=18085 tw_i=0 synrecv_i=0
+run1-A1 t=70 softnet drop=254004 squeeze=0
+run1-A1 t=80 c TcpRetransSegs 50
+run1-A1 t=80 c TcpExtTW 26813
+run1-A1 t=80 c TcpExtTCPTimeouts 45
+run1-A1 t=80 c TcpExtTCPLossProbes 5
+run1-A1 t=80 c TcpExtTCPDSACKRecv 1
+run1-A1 t=80 c TcpExtTCPSynRetrans 41
+run1-A1 t=80 c TcpExtTCPDSACKRecvSegs 1
+run1-A1 t=80 i TcpRetransSegs 369
+run1-A1 t=80 i TcpExtListenOverflows 58
+run1-A1 t=80 i TcpExtListenDrops 58
+run1-A1 t=80 i TcpExtTCPLossProbes 369
+run1-A1 t=80 i TcpExtTCPDSACKRecv 369
+run1-A1 t=80 i TcpExtTCPOFOQueue 1
+run1-A1 t=80 i TcpExtTCPDSACKRecvSegs 369
+run1-A1 t=80 r ct 
+run1-A1 t=80 r ctcount 18615 tw_c=18116 tw_i=0 synrecv_i=0
+run1-A1 t=80 softnet drop=254004 squeeze=0
+run1-A1 t=90 c TcpRetransSegs 50
+run1-A1 t=90 c TcpExtTW 29922
+run1-A1 t=90 c TcpExtTCPTimeouts 45
+run1-A1 t=90 c TcpExtTCPLossProbes 5
+run1-A1 t=90 c TcpExtTCPDSACKRecv 1
+run1-A1 t=90 c TcpExtTCPSynRetrans 41
+run1-A1 t=90 c TcpExtTCPDSACKRecvSegs 1
+run1-A1 t=90 i TcpRetransSegs 369
+run1-A1 t=90 i TcpExtListenOverflows 58
+run1-A1 t=90 i TcpExtListenDrops 58
+run1-A1 t=90 i TcpExtTCPLossProbes 369
+run1-A1 t=90 i TcpExtTCPDSACKRecv 369
+run1-A1 t=90 i TcpExtTCPOFOQueue 1
+run1-A1 t=90 i TcpExtTCPDSACKRecvSegs 369
+run1-A1 t=90 r ct 
+run1-A1 t=90 r ctcount 18615 tw_c=18158 tw_i=0 synrecv_i=0
+run1-A1 t=90 softnet drop=254004 squeeze=0
+run1-A1 t=100 c TcpRetransSegs 50
+run1-A1 t=100 c TcpExtTW 30000
+run1-A1 t=100 c TcpExtTCPTimeouts 45
+run1-A1 t=100 c TcpExtTCPLossProbes 5
+run1-A1 t=100 c TcpExtTCPDSACKRecv 1
+run1-A1 t=100 c TcpExtTCPSynRetrans 41
+run1-A1 t=100 c TcpExtTCPDSACKRecvSegs 1
+run1-A1 t=100 i TcpRetransSegs 369
+run1-A1 t=100 i TcpExtListenOverflows 58
+run1-A1 t=100 i TcpExtListenDrops 58
+run1-A1 t=100 i TcpExtTCPLossProbes 369
+run1-A1 t=100 i TcpExtTCPDSACKRecv 369
+run1-A1 t=100 i TcpExtTCPOFOQueue 1
+run1-A1 t=100 i TcpExtTCPDSACKRecvSegs 369
+run1-A1 t=100 r ct 
+run1-A1 t=100 r ctcount 18615 tw_c=15456 tw_i=0 synrecv_i=0
+run1-A1 t=100 softnet drop=254004 squeeze=0
+run1-A1 end c TcpRetransSegs 50
+run1-A1 end c TcpExtTW 30000
+run1-A1 end c TcpExtTCPTimeouts 45
+run1-A1 end c TcpExtTCPLossProbes 5
+run1-A1 end c TcpExtTCPDSACKRecv 1
+run1-A1 end c TcpExtTCPSynRetrans 41
+run1-A1 end c TcpExtTCPDSACKRecvSegs 1
+run1-A1 end i TcpRetransSegs 369
+run1-A1 end i TcpExtListenOverflows 58
+run1-A1 end i TcpExtListenDrops 58
+run1-A1 end i TcpExtTCPLossProbes 369
+run1-A1 end i TcpExtTCPDSACKRecv 369
+run1-A1 end i TcpExtTCPOFOQueue 1
+run1-A1 end i TcpExtTCPDSACKRecvSegs 369
+run1-A1 end r ct 
+run1-A1 end r ctcount 18615 tw_c=15456 tw_i=0 synrecv_i=0
+run1-A1 end softnet drop=254004 squeeze=0
+run2-A1 t=0 c TcpRetransSegs 50
+run2-A1 t=0 c TcpExtTW 30000
+run2-A1 t=0 c TcpExtTCPTimeouts 45
+run2-A1 t=0 c TcpExtTCPLossProbes 5
+run2-A1 t=0 c TcpExtTCPDSACKRecv 1
+run2-A1 t=0 c TcpExtTCPSynRetrans 41
+run2-A1 t=0 c TcpExtTCPDSACKRecvSegs 1
+run2-A1 t=0 i TcpRetransSegs 369
+run2-A1 t=0 i TcpExtListenOverflows 58
+run2-A1 t=0 i TcpExtListenDrops 58
+run2-A1 t=0 i TcpExtTCPLossProbes 369
+run2-A1 t=0 i TcpExtTCPDSACKRecv 369
+run2-A1 t=0 i TcpExtTCPOFOQueue 1
+run2-A1 t=0 i TcpExtTCPDSACKRecvSegs 369
+run2-A1 t=0 r ct 
+run2-A1 t=0 r ctcount 0 tw_c=14607 tw_i=0 synrecv_i=0
+run2-A1 t=0 softnet drop=254004 squeeze=0
+run2-A1 t=10 c TcpRetransSegs 50
+run2-A1 t=10 c TcpExtTW 33002
+run2-A1 t=10 c TcpExtTCPTimeouts 45
+run2-A1 t=10 c TcpExtTCPLossProbes 5
+run2-A1 t=10 c TcpExtTCPDSACKRecv 1
+run2-A1 t=10 c TcpExtTCPSynRetrans 41
+run2-A1 t=10 c TcpExtTCPDSACKRecvSegs 1
+run2-A1 t=10 i TcpRetransSegs 369
+run2-A1 t=10 i TcpExtListenOverflows 58
+run2-A1 t=10 i TcpExtListenDrops 58
+run2-A1 t=10 i TcpExtTCPLossProbes 369
+run2-A1 t=10 i TcpExtTCPDSACKRecv 369
+run2-A1 t=10 i TcpExtTCPOFOQueue 1
+run2-A1 t=10 i TcpExtTCPDSACKRecvSegs 369
+run2-A1 t=10 r ct 
+run2-A1 t=10 r ctcount 3036 tw_c=14910 tw_i=0 synrecv_i=0
+run2-A1 t=10 softnet drop=254004 squeeze=0
+run2-A1 t=20 c TcpRetransSegs 50
+run2-A1 t=20 c TcpExtTW 36110
+run2-A1 t=20 c TcpExtTCPTimeouts 45
+run2-A1 t=20 c TcpExtTCPLossProbes 5
+run2-A1 t=20 c TcpExtTCPDSACKRecv 1
+run2-A1 t=20 c TcpExtTCPSynRetrans 41
+run2-A1 t=20 c TcpExtTCPDSACKRecvSegs 1
+run2-A1 t=20 i TcpRetransSegs 369
+run2-A1 t=20 i TcpExtListenOverflows 58
+run2-A1 t=20 i TcpExtListenDrops 58
+run2-A1 t=20 i TcpExtTCPLossProbes 369
+run2-A1 t=20 i TcpExtTCPDSACKRecv 369
+run2-A1 t=20 i TcpExtTCPOFOQueue 1
+run2-A1 t=20 i TcpExtTCPDSACKRecvSegs 369
+run2-A1 t=20 r ct 
+run2-A1 t=20 r ctcount 6146 tw_c=13903 tw_i=0 synrecv_i=0
+run2-A1 t=20 softnet drop=254004 squeeze=0
+run2-A1 t=30 c TcpRetransSegs 50
+run2-A1 t=30 c TcpExtTW 39214
+run2-A1 t=30 c TcpExtTCPTimeouts 45
+run2-A1 t=30 c TcpExtTCPLossProbes 5
+run2-A1 t=30 c TcpExtTCPDSACKRecv 1
+run2-A1 t=30 c TcpExtTCPSynRetrans 41
+run2-A1 t=30 c TcpExtTCPDSACKRecvSegs 1
+run2-A1 t=30 i TcpRetransSegs 369
+run2-A1 t=30 i TcpExtListenOverflows 58
+run2-A1 t=30 i TcpExtListenDrops 58
+run2-A1 t=30 i TcpExtTCPLossProbes 369
+run2-A1 t=30 i TcpExtTCPDSACKRecv 369
+run2-A1 t=30 i TcpExtTCPOFOQueue 1
+run2-A1 t=30 i TcpExtTCPDSACKRecvSegs 369
+run2-A1 t=30 r ct 
+run2-A1 t=30 r ctcount 9250 tw_c=13939 tw_i=0 synrecv_i=0
+run2-A1 t=30 softnet drop=254004 squeeze=0
+run2-A1 t=40 c TcpRetransSegs 50
+run2-A1 t=40 c TcpExtTW 42314
+run2-A1 t=40 c TcpExtTCPTimeouts 45
+run2-A1 t=40 c TcpExtTCPLossProbes 5
+run2-A1 t=40 c TcpExtTCPDSACKRecv 1
+run2-A1 t=40 c TcpExtTCPSynRetrans 41
+run2-A1 t=40 c TcpExtTCPDSACKRecvSegs 1
+run2-A1 t=40 i TcpRetransSegs 369
+run2-A1 t=40 i TcpExtListenOverflows 58
+run2-A1 t=40 i TcpExtListenDrops 58
+run2-A1 t=40 i TcpExtTCPLossProbes 369
+run2-A1 t=40 i TcpExtTCPDSACKRecv 369
+run2-A1 t=40 i TcpExtTCPOFOQueue 1
+run2-A1 t=40 i TcpExtTCPDSACKRecvSegs 369
+run2-A1 t=40 r ct 
+run2-A1 t=40 r ctcount 12348 tw_c=13961 tw_i=0 synrecv_i=0
+run2-A1 t=40 softnet drop=254004 squeeze=0
+run2-A1 t=50 c TcpRetransSegs 50
+run2-A1 t=50 c TcpExtTW 44920
+run2-A1 t=50 c TcpExtTCPTimeouts 45
+run2-A1 t=50 c TcpExtTCPLossProbes 5
+run2-A1 t=50 c TcpExtTCPDSACKRecv 1
+run2-A1 t=50 c TcpExtTCPSynRetrans 41
+run2-A1 t=50 c TcpExtTCPDSACKRecvSegs 1
+run2-A1 t=50 i TcpRetransSegs 419
+run2-A1 t=50 i TcpExtListenOverflows 58
+run2-A1 t=50 i TcpExtListenDrops 58
+run2-A1 t=50 i TcpExtTCPLossProbes 419
+run2-A1 t=50 i TcpExtTCPDSACKRecv 419
+run2-A1 t=50 i TcpExtTCPOFOQueue 1
+run2-A1 t=50 i TcpExtTCPDSACKRecvSegs 419
+run2-A1 t=50 r ct 
+run2-A1 t=50 r ctcount 15609 tw_c=15766 tw_i=0 synrecv_i=0
+run2-A1 t=50 softnet drop=254004 squeeze=0
+run2-A1 t=60 c TcpRetransSegs 319
+run2-A1 t=60 c TcpExtTW 49979
+run2-A1 t=60 c TcpExtTCPFastRetrans 10
+run2-A1 t=60 c TcpExtTCPTimeouts 243
+run2-A1 t=60 c TcpExtTCPLossProbes 66
+run2-A1 t=60 c TcpExtTCPDSACKRecv 3
+run2-A1 t=60 c TcpExtTCPSynRetrans 190
+run2-A1 t=60 c TcpExtTCPDSACKRecvSegs 3
+run2-A1 t=60 i TcpRetransSegs 775
+run2-A1 t=60 i TcpExtListenOverflows 426
+run2-A1 t=60 i TcpExtListenDrops 426
+run2-A1 t=60 i TcpExtTCPLossProbes 775
+run2-A1 t=60 i TcpExtTCPDSACKRecv 775
+run2-A1 t=60 i TcpExtTCPOFOQueue 38
+run2-A1 t=60 i TcpExtTCPDSACKRecvSegs 775
+run2-A1 t=60 r ct 
+run2-A1 t=60 r ctcount 17855 tw_c=17799 tw_i=0 synrecv_i=0
+run2-A1 t=60 softnet drop=254004 squeeze=0
+run2-A1 t=70 c TcpRetransSegs 362
+run2-A1 t=70 c TcpExtTW 54729
+run2-A1 t=70 c TcpExtTCPFastRetrans 11
+run2-A1 t=70 c TcpExtTCPTimeouts 279
+run2-A1 t=70 c TcpExtTCPLossProbes 72
+run2-A1 t=70 c TcpExtTCPDSACKRecv 7
+run2-A1 t=70 c TcpExtTCPSynRetrans 225
+run2-A1 t=70 c TcpExtTCPDSACKRecvSegs 7
+run2-A1 t=70 i TcpRetransSegs 982
+run2-A1 t=70 i TcpExtListenOverflows 459
+run2-A1 t=70 i TcpExtListenDrops 459
+run2-A1 t=70 i TcpExtTCPLossProbes 982
+run2-A1 t=70 i TcpExtTCPDSACKRecv 982
+run2-A1 t=70 i TcpExtTCPOFOQueue 39
+run2-A1 t=70 i TcpExtTCPDSACKRecvSegs 982
+run2-A1 t=70 r ct 
+run2-A1 t=70 r ctcount 18563 tw_c=18093 tw_i=0 synrecv_i=0
+run2-A1 t=70 softnet drop=254004 squeeze=0
+run2-A1 t=80 c TcpRetransSegs 362
+run2-A1 t=80 c TcpExtTW 57850
+run2-A1 t=80 c TcpExtTCPFastRetrans 11
+run2-A1 t=80 c TcpExtTCPTimeouts 279
+run2-A1 t=80 c TcpExtTCPLossProbes 72
+run2-A1 t=80 c TcpExtTCPDSACKRecv 7
+run2-A1 t=80 c TcpExtTCPSynRetrans 225
+run2-A1 t=80 c TcpExtTCPDSACKRecvSegs 7
+run2-A1 t=80 i TcpRetransSegs 983
+run2-A1 t=80 i TcpExtListenOverflows 459
+run2-A1 t=80 i TcpExtListenDrops 459
+run2-A1 t=80 i TcpExtTCPLossProbes 983
+run2-A1 t=80 i TcpExtTCPDSACKRecv 983
+run2-A1 t=80 i TcpExtTCPOFOQueue 39
+run2-A1 t=80 i TcpExtTCPDSACKRecvSegs 983
+run2-A1 t=80 r ct 
+run2-A1 t=80 r ctcount 18611 tw_c=18157 tw_i=0 synrecv_i=0
+run2-A1 t=80 softnet drop=254004 squeeze=0
+run2-A1 t=90 c TcpRetransSegs 362
+run2-A1 t=90 c TcpExtTW 60000
+run2-A1 t=90 c TcpExtTCPFastRetrans 11
+run2-A1 t=90 c TcpExtTCPTimeouts 279
+run2-A1 t=90 c TcpExtTCPLossProbes 72
+run2-A1 t=90 c TcpExtTCPDSACKRecv 7
+run2-A1 t=90 c TcpExtTCPSynRetrans 225
+run2-A1 t=90 c TcpExtTCPDSACKRecvSegs 7
+run2-A1 t=90 i TcpRetransSegs 983
+run2-A1 t=90 i TcpExtListenOverflows 459
+run2-A1 t=90 i TcpExtListenDrops 459
+run2-A1 t=90 i TcpExtTCPLossProbes 983
+run2-A1 t=90 i TcpExtTCPDSACKRecv 983
+run2-A1 t=90 i TcpExtTCPOFOQueue 39
+run2-A1 t=90 i TcpExtTCPDSACKRecvSegs 983
+run2-A1 t=90 r ct 
+run2-A1 t=90 r ctcount 18614 tw_c=17166 tw_i=0 synrecv_i=0
+run2-A1 t=90 softnet drop=254004 squeeze=0
+run2-A1 t=100 c TcpRetransSegs 362
+run2-A1 t=100 c TcpExtTW 60000
+run2-A1 t=100 c TcpExtTCPFastRetrans 11
+run2-A1 t=100 c TcpExtTCPTimeouts 279
+run2-A1 t=100 c TcpExtTCPLossProbes 72
+run2-A1 t=100 c TcpExtTCPDSACKRecv 7
+run2-A1 t=100 c TcpExtTCPSynRetrans 225
+run2-A1 t=100 c TcpExtTCPDSACKRecvSegs 7
+run2-A1 t=100 i TcpRetransSegs 983
+run2-A1 t=100 i TcpExtListenOverflows 459
+run2-A1 t=100 i TcpExtListenDrops 459
+run2-A1 t=100 i TcpExtTCPLossProbes 983
+run2-A1 t=100 i TcpExtTCPDSACKRecv 983
+run2-A1 t=100 i TcpExtTCPOFOQueue 39
+run2-A1 t=100 i TcpExtTCPDSACKRecvSegs 983
+run2-A1 t=100 r ct 
+run2-A1 t=100 r ctcount 18614 tw_c=14840 tw_i=0 synrecv_i=0
+run2-A1 t=100 softnet drop=254004 squeeze=0
+run2-A1 end c TcpRetransSegs 362
+run2-A1 end c TcpExtTW 60000
+run2-A1 end c TcpExtTCPFastRetrans 11
+run2-A1 end c TcpExtTCPTimeouts 279
+run2-A1 end c TcpExtTCPLossProbes 72
+run2-A1 end c TcpExtTCPDSACKRecv 7
+run2-A1 end c TcpExtTCPSynRetrans 225
+run2-A1 end c TcpExtTCPDSACKRecvSegs 7
+run2-A1 end i TcpRetransSegs 983
+run2-A1 end i TcpExtListenOverflows 459
+run2-A1 end i TcpExtListenDrops 459
+run2-A1 end i TcpExtTCPLossProbes 983
+run2-A1 end i TcpExtTCPDSACKRecv 983
+run2-A1 end i TcpExtTCPOFOQueue 39
+run2-A1 end i TcpExtTCPDSACKRecvSegs 983
+run2-A1 end r ct 
+run2-A1 end r ctcount 18614 tw_c=14840 tw_i=0 synrecv_i=0
+run2-A1 end softnet drop=254004 squeeze=0
+run3-A0 t=0 c TcpRetransSegs 362
+run3-A0 t=0 c TcpExtTW 60000
+run3-A0 t=0 c TcpExtTCPFastRetrans 11
+run3-A0 t=0 c TcpExtTCPTimeouts 279
+run3-A0 t=0 c TcpExtTCPLossProbes 72
+run3-A0 t=0 c TcpExtTCPDSACKRecv 7
+run3-A0 t=0 c TcpExtTCPSynRetrans 225
+run3-A0 t=0 c TcpExtTCPDSACKRecvSegs 7
+run3-A0 t=0 i TcpRetransSegs 983
+run3-A0 t=0 i TcpExtListenOverflows 459
+run3-A0 t=0 i TcpExtListenDrops 459
+run3-A0 t=0 i TcpExtTCPLossProbes 983
+run3-A0 t=0 i TcpExtTCPDSACKRecv 983
+run3-A0 t=0 i TcpExtTCPOFOQueue 39
+run3-A0 t=0 i TcpExtTCPDSACKRecvSegs 983
+run3-A0 t=0 r ct 
+run3-A0 t=0 r ctcount 0 tw_c=14065 tw_i=0 synrecv_i=0
+run3-A0 t=0 softnet drop=254004 squeeze=0
+run3-A0 t=10 c TcpRetransSegs 362
+run3-A0 t=10 c TcpExtTW 63000
+run3-A0 t=10 c TcpExtTCPFastRetrans 11
+run3-A0 t=10 c TcpExtTCPTimeouts 279
+run3-A0 t=10 c TcpExtTCPLossProbes 72
+run3-A0 t=10 c TcpExtTCPDSACKRecv 7
+run3-A0 t=10 c TcpExtTCPSynRetrans 225
+run3-A0 t=10 c TcpExtTCPDSACKRecvSegs 7
+run3-A0 t=10 i TcpRetransSegs 983
+run3-A0 t=10 i TcpExtListenOverflows 459
+run3-A0 t=10 i TcpExtListenDrops 459
+run3-A0 t=10 i TcpExtTCPLossProbes 983
+run3-A0 t=10 i TcpExtTCPDSACKRecv 983
+run3-A0 t=10 i TcpExtTCPOFOQueue 39
+run3-A0 t=10 i TcpExtTCPDSACKRecvSegs 983
+run3-A0 t=10 r ct 
+run3-A0 t=10 r ctcount 3038 tw_c=13803 tw_i=0 synrecv_i=0
+run3-A0 t=10 softnet drop=254004 squeeze=0
+run3-A0 t=20 c TcpRetransSegs 362
+run3-A0 t=20 c TcpExtTW 66103
+run3-A0 t=20 c TcpExtTCPFastRetrans 11
+run3-A0 t=20 c TcpExtTCPTimeouts 279
+run3-A0 t=20 c TcpExtTCPLossProbes 72
+run3-A0 t=20 c TcpExtTCPDSACKRecv 7
+run3-A0 t=20 c TcpExtTCPSynRetrans 225
+run3-A0 t=20 c TcpExtTCPDSACKRecvSegs 7
+run3-A0 t=20 i TcpRetransSegs 983
+run3-A0 t=20 i TcpExtListenOverflows 459
+run3-A0 t=20 i TcpExtListenDrops 459
+run3-A0 t=20 i TcpExtTCPLossProbes 983
+run3-A0 t=20 i TcpExtTCPDSACKRecv 983
+run3-A0 t=20 i TcpExtTCPOFOQueue 39
+run3-A0 t=20 i TcpExtTCPDSACKRecvSegs 983
+run3-A0 t=20 r ct 
+run3-A0 t=20 r ctcount 6139 tw_c=12873 tw_i=0 synrecv_i=0
+run3-A0 t=20 softnet drop=254004 squeeze=0
+run3-A0 t=30 c TcpRetransSegs 362
+run3-A0 t=30 c TcpExtTW 69201
+run3-A0 t=30 c TcpExtTCPFastRetrans 11
+run3-A0 t=30 c TcpExtTCPTimeouts 279
+run3-A0 t=30 c TcpExtTCPLossProbes 72
+run3-A0 t=30 c TcpExtTCPDSACKRecv 7
+run3-A0 t=30 c TcpExtTCPSynRetrans 225
+run3-A0 t=30 c TcpExtTCPDSACKRecvSegs 7
+run3-A0 t=30 i TcpRetransSegs 983
+run3-A0 t=30 i TcpExtListenOverflows 459
+run3-A0 t=30 i TcpExtListenDrops 459
+run3-A0 t=30 i TcpExtTCPLossProbes 983
+run3-A0 t=30 i TcpExtTCPDSACKRecv 983
+run3-A0 t=30 i TcpExtTCPOFOQueue 39
+run3-A0 t=30 i TcpExtTCPDSACKRecvSegs 983
+run3-A0 t=30 r ct 
+run3-A0 t=30 r ctcount 9239 tw_c=12898 tw_i=0 synrecv_i=0
+run3-A0 t=30 softnet drop=254004 squeeze=0
+run3-A0 t=40 c TcpRetransSegs 362
+run3-A0 t=40 c TcpExtTW 72304
+run3-A0 t=40 c TcpExtTCPFastRetrans 11
+run3-A0 t=40 c TcpExtTCPTimeouts 279
+run3-A0 t=40 c TcpExtTCPLossProbes 72
+run3-A0 t=40 c TcpExtTCPDSACKRecv 7
+run3-A0 t=40 c TcpExtTCPSynRetrans 225
+run3-A0 t=40 c TcpExtTCPDSACKRecvSegs 7
+run3-A0 t=40 i TcpRetransSegs 983
+run3-A0 t=40 i TcpExtListenOverflows 459
+run3-A0 t=40 i TcpExtListenDrops 459
+run3-A0 t=40 i TcpExtTCPLossProbes 983
+run3-A0 t=40 i TcpExtTCPDSACKRecv 983
+run3-A0 t=40 i TcpExtTCPOFOQueue 39
+run3-A0 t=40 i TcpExtTCPDSACKRecvSegs 983
+run3-A0 t=40 r ct 
+run3-A0 t=40 r ctcount 12340 tw_c=12923 tw_i=0 synrecv_i=0
+run3-A0 t=40 softnet drop=254004 squeeze=0
+run3-A0 t=50 c TcpRetransSegs 362
+run3-A0 t=50 c TcpExtTW 74902
+run3-A0 t=50 c TcpExtTCPFastRetrans 11
+run3-A0 t=50 c TcpExtTCPTimeouts 279
+run3-A0 t=50 c TcpExtTCPLossProbes 72
+run3-A0 t=50 c TcpExtTCPDSACKRecv 7
+run3-A0 t=50 c TcpExtTCPSynRetrans 225
+run3-A0 t=50 c TcpExtTCPDSACKRecvSegs 7
+run3-A0 t=50 i TcpRetransSegs 1061
+run3-A0 t=50 i TcpExtListenOverflows 459
+run3-A0 t=50 i TcpExtListenDrops 459
+run3-A0 t=50 i TcpExtTCPLossProbes 1061
+run3-A0 t=50 i TcpExtTCPDSACKRecv 1061
+run3-A0 t=50 i TcpExtTCPOFOQueue 39
+run3-A0 t=50 i TcpExtTCPDSACKRecvSegs 1061
+run3-A0 t=50 r ct 
+run3-A0 t=50 r ctcount 15620 tw_c=15783 tw_i=0 synrecv_i=0
+run3-A0 t=50 softnet drop=254004 squeeze=0
+run3-A0 t=60 c TcpRetransSegs 497
+run3-A0 t=60 c TcpExtTW 79822
+run3-A0 t=60 c TcpExtTCPFastRetrans 12
+run3-A0 t=60 c TcpExtTCPTimeouts 401
+run3-A0 t=60 c TcpExtTCPLossProbes 84
+run3-A0 t=60 c TcpExtTCPDSACKRecv 7
+run3-A0 t=60 c TcpExtTCPSynRetrans 336
+run3-A0 t=60 c TcpExtTCPDSACKRecvSegs 7
+run3-A0 t=60 i TcpRetransSegs 1389
+run3-A0 t=60 i TcpExtListenOverflows 616
+run3-A0 t=60 i TcpExtListenDrops 616
+run3-A0 t=60 i TcpExtTCPLossProbes 1389
+run3-A0 t=60 i TcpExtTCPDSACKRecv 1389
+run3-A0 t=60 i TcpExtTCPOFOQueue 42
+run3-A0 t=60 i TcpExtTCPDSACKRecvSegs 1389
+run3-A0 t=60 r ct 
+run3-A0 t=60 r ctcount 17757 tw_c=17578 tw_i=0 synrecv_i=2
+run3-A0 t=60 softnet drop=254004 squeeze=0
+run3-A0 t=70 c TcpRetransSegs 629
+run3-A0 t=70 c TcpExtTW 84446
+run3-A0 t=70 c TcpExtTCPFastRetrans 13
+run3-A0 t=70 c TcpExtTCPTimeouts 522
+run3-A0 t=70 c TcpExtTCPLossProbes 94
+run3-A0 t=70 c TcpExtTCPDSACKRecv 7
+run3-A0 t=70 c TcpExtTCPSynRetrans 448
+run3-A0 t=70 c TcpExtTCPDSACKRecvSegs 7
+run3-A0 t=70 i TcpRetransSegs 1590
+run3-A0 t=70 i TcpExtListenOverflows 765
+run3-A0 t=70 i TcpExtListenDrops 765
+run3-A0 t=70 i TcpExtTCPLossProbes 1590
+run3-A0 t=70 i TcpExtTCPDSACKRecv 1590
+run3-A0 t=70 i TcpExtTCPOFOQueue 47
+run3-A0 t=70 i TcpExtTCPDSACKRecvSegs 1590
+run3-A0 t=70 r ct 
+run3-A0 t=70 r ctcount 18598 tw_c=18082 tw_i=0 synrecv_i=0
+run3-A0 t=70 softnet drop=254004 squeeze=0
+run3-A0 t=80 c TcpRetransSegs 629
+run3-A0 t=80 c TcpExtTW 87580
+run3-A0 t=80 c TcpExtTCPFastRetrans 13
+run3-A0 t=80 c TcpExtTCPTimeouts 522
+run3-A0 t=80 c TcpExtTCPLossProbes 94
+run3-A0 t=80 c TcpExtTCPDSACKRecv 7
+run3-A0 t=80 c TcpExtTCPSynRetrans 448
+run3-A0 t=80 c TcpExtTCPDSACKRecvSegs 7
+run3-A0 t=80 i TcpRetransSegs 1591
+run3-A0 t=80 i TcpExtListenOverflows 765
+run3-A0 t=80 i TcpExtListenDrops 765
+run3-A0 t=80 i TcpExtTCPLossProbes 1591
+run3-A0 t=80 i TcpExtTCPDSACKRecv 1591
+run3-A0 t=80 i TcpExtTCPOFOQueue 47
+run3-A0 t=80 i TcpExtTCPDSACKRecvSegs 1591
+run3-A0 t=80 r ct 
+run3-A0 t=80 r ctcount 18614 tw_c=18117 tw_i=0 synrecv_i=0
+run3-A0 t=80 softnet drop=254004 squeeze=0
+run3-A0 t=90 c TcpRetransSegs 629
+run3-A0 t=90 c TcpExtTW 90000
+run3-A0 t=90 c TcpExtTCPFastRetrans 13
+run3-A0 t=90 c TcpExtTCPTimeouts 522
+run3-A0 t=90 c TcpExtTCPLossProbes 94
+run3-A0 t=90 c TcpExtTCPDSACKRecv 7
+run3-A0 t=90 c TcpExtTCPSynRetrans 448
+run3-A0 t=90 c TcpExtTCPDSACKRecvSegs 7
+run3-A0 t=90 i TcpRetransSegs 1591
+run3-A0 t=90 i TcpExtListenOverflows 765
+run3-A0 t=90 i TcpExtListenDrops 765
+run3-A0 t=90 i TcpExtTCPLossProbes 1591
+run3-A0 t=90 i TcpExtTCPDSACKRecv 1591
+run3-A0 t=90 i TcpExtTCPOFOQueue 47
+run3-A0 t=90 i TcpExtTCPDSACKRecvSegs 1591
+run3-A0 t=90 r ct 
+run3-A0 t=90 r ctcount 18615 tw_c=17417 tw_i=0 synrecv_i=0
+run3-A0 t=90 softnet drop=254004 squeeze=0
+run3-A0 t=100 c TcpRetransSegs 629
+run3-A0 t=100 c TcpExtTW 90000
+run3-A0 t=100 c TcpExtTCPFastRetrans 13
+run3-A0 t=100 c TcpExtTCPTimeouts 522
+run3-A0 t=100 c TcpExtTCPLossProbes 94
+run3-A0 t=100 c TcpExtTCPDSACKRecv 7
+run3-A0 t=100 c TcpExtTCPSynRetrans 448
+run3-A0 t=100 c TcpExtTCPDSACKRecvSegs 7
+run3-A0 t=100 i TcpRetransSegs 1591
+run3-A0 t=100 i TcpExtListenOverflows 765
+run3-A0 t=100 i TcpExtListenDrops 765
+run3-A0 t=100 i TcpExtTCPLossProbes 1591
+run3-A0 t=100 i TcpExtTCPDSACKRecv 1591
+run3-A0 t=100 i TcpExtTCPOFOQueue 47
+run3-A0 t=100 i TcpExtTCPDSACKRecvSegs 1591
+run3-A0 t=100 r ct 
+run3-A0 t=100 r ctcount 18615 tw_c=15025 tw_i=0 synrecv_i=0
+run3-A0 t=100 softnet drop=254004 squeeze=0
+run3-A0 end c TcpRetransSegs 629
+run3-A0 end c TcpExtTW 90000
+run3-A0 end c TcpExtTCPFastRetrans 13
+run3-A0 end c TcpExtTCPTimeouts 522
+run3-A0 end c TcpExtTCPLossProbes 94
+run3-A0 end c TcpExtTCPDSACKRecv 7
+run3-A0 end c TcpExtTCPSynRetrans 448
+run3-A0 end c TcpExtTCPDSACKRecvSegs 7
+run3-A0 end i TcpRetransSegs 1591
+run3-A0 end i TcpExtListenOverflows 765
+run3-A0 end i TcpExtListenDrops 765
+run3-A0 end i TcpExtTCPLossProbes 1591
+run3-A0 end i TcpExtTCPDSACKRecv 1591
+run3-A0 end i TcpExtTCPOFOQueue 47
+run3-A0 end i TcpExtTCPDSACKRecvSegs 1591
+run3-A0 end r ct 
+run3-A0 end r ctcount 18615 tw_c=15025 tw_i=0 synrecv_i=0
+run3-A0 end softnet drop=254004 squeeze=0
+run4-A0 t=0 c TcpRetransSegs 629
+run4-A0 t=0 c TcpExtTW 90000
+run4-A0 t=0 c TcpExtTCPFastRetrans 13
+run4-A0 t=0 c TcpExtTCPTimeouts 522
+run4-A0 t=0 c TcpExtTCPLossProbes 94
+run4-A0 t=0 c TcpExtTCPDSACKRecv 7
+run4-A0 t=0 c TcpExtTCPSynRetrans 448
+run4-A0 t=0 c TcpExtTCPDSACKRecvSegs 7
+run4-A0 t=0 i TcpRetransSegs 1591
+run4-A0 t=0 i TcpExtListenOverflows 765
+run4-A0 t=0 i TcpExtListenDrops 765
+run4-A0 t=0 i TcpExtTCPLossProbes 1591
+run4-A0 t=0 i TcpExtTCPDSACKRecv 1591
+run4-A0 t=0 i TcpExtTCPOFOQueue 47
+run4-A0 t=0 i TcpExtTCPDSACKRecvSegs 1591
+run4-A0 t=0 r ct 
+run4-A0 t=0 r ctcount 0 tw_c=14270 tw_i=0 synrecv_i=0
+run4-A0 t=0 softnet drop=254004 squeeze=0
+run4-A0 t=10 c TcpRetransSegs 629
+run4-A0 t=10 c TcpExtTW 93002
+run4-A0 t=10 c TcpExtTCPFastRetrans 13
+run4-A0 t=10 c TcpExtTCPTimeouts 522
+run4-A0 t=10 c TcpExtTCPLossProbes 94
+run4-A0 t=10 c TcpExtTCPDSACKRecv 7
+run4-A0 t=10 c TcpExtTCPSynRetrans 448
+run4-A0 t=10 c TcpExtTCPDSACKRecvSegs 7
+run4-A0 t=10 i TcpRetransSegs 1591
+run4-A0 t=10 i TcpExtListenOverflows 765
+run4-A0 t=10 i TcpExtListenDrops 765
+run4-A0 t=10 i TcpExtTCPLossProbes 1591
+run4-A0 t=10 i TcpExtTCPDSACKRecv 1591
+run4-A0 t=10 i TcpExtTCPOFOQueue 47
+run4-A0 t=10 i TcpExtTCPDSACKRecvSegs 1591
+run4-A0 t=10 r ct 
+run4-A0 t=10 r ctcount 3038 tw_c=14246 tw_i=0 synrecv_i=0
+run4-A0 t=10 softnet drop=254004 squeeze=0
+run4-A0 t=20 c TcpRetransSegs 629
+run4-A0 t=20 c TcpExtTW 96103
+run4-A0 t=20 c TcpExtTCPFastRetrans 13
+run4-A0 t=20 c TcpExtTCPTimeouts 522
+run4-A0 t=20 c TcpExtTCPLossProbes 94
+run4-A0 t=20 c TcpExtTCPDSACKRecv 7
+run4-A0 t=20 c TcpExtTCPSynRetrans 448
+run4-A0 t=20 c TcpExtTCPDSACKRecvSegs 7
+run4-A0 t=20 i TcpRetransSegs 1591
+run4-A0 t=20 i TcpExtListenOverflows 765
+run4-A0 t=20 i TcpExtListenDrops 765
+run4-A0 t=20 i TcpExtTCPLossProbes 1591
+run4-A0 t=20 i TcpExtTCPDSACKRecv 1591
+run4-A0 t=20 i TcpExtTCPOFOQueue 47
+run4-A0 t=20 i TcpExtTCPDSACKRecvSegs 1591
+run4-A0 t=20 r ct 
+run4-A0 t=20 r ctcount 6137 tw_c=13145 tw_i=0 synrecv_i=0
+run4-A0 t=20 softnet drop=254004 squeeze=0
+run4-A0 t=30 c TcpRetransSegs 629
+run4-A0 t=30 c TcpExtTW 99202
+run4-A0 t=30 c TcpExtTCPFastRetrans 13
+run4-A0 t=30 c TcpExtTCPTimeouts 522
+run4-A0 t=30 c TcpExtTCPLossProbes 94
+run4-A0 t=30 c TcpExtTCPDSACKRecv 7
+run4-A0 t=30 c TcpExtTCPSynRetrans 448
+run4-A0 t=30 c TcpExtTCPDSACKRecvSegs 7
+run4-A0 t=30 i TcpRetransSegs 1591
+run4-A0 t=30 i TcpExtListenOverflows 765
+run4-A0 t=30 i TcpExtListenDrops 765
+run4-A0 t=30 i TcpExtTCPLossProbes 1591
+run4-A0 t=30 i TcpExtTCPDSACKRecv 1591
+run4-A0 t=30 i TcpExtTCPOFOQueue 47
+run4-A0 t=30 i TcpExtTCPDSACKRecvSegs 1591
+run4-A0 t=30 r ct 
+run4-A0 t=30 r ctcount 9238 tw_c=13142 tw_i=0 synrecv_i=0
+run4-A0 t=30 softnet drop=254004 squeeze=0
+run4-A0 t=40 c TcpRetransSegs 629
+run4-A0 t=40 c TcpExtTW 102300
+run4-A0 t=40 c TcpExtTCPFastRetrans 13
+run4-A0 t=40 c TcpExtTCPTimeouts 522
+run4-A0 t=40 c TcpExtTCPLossProbes 94
+run4-A0 t=40 c TcpExtTCPDSACKRecv 7
+run4-A0 t=40 c TcpExtTCPSynRetrans 448
+run4-A0 t=40 c TcpExtTCPDSACKRecvSegs 7
+run4-A0 t=40 i TcpRetransSegs 1591
+run4-A0 t=40 i TcpExtListenOverflows 765
+run4-A0 t=40 i TcpExtListenDrops 765
+run4-A0 t=40 i TcpExtTCPLossProbes 1591
+run4-A0 t=40 i TcpExtTCPDSACKRecv 1591
+run4-A0 t=40 i TcpExtTCPOFOQueue 47
+run4-A0 t=40 i TcpExtTCPDSACKRecvSegs 1591
+run4-A0 t=40 r ct 
+run4-A0 t=40 r ctcount 12336 tw_c=13170 tw_i=0 synrecv_i=0
+run4-A0 t=40 softnet drop=254004 squeeze=0
+run4-A0 t=50 c TcpRetransSegs 629
+run4-A0 t=50 c TcpExtTW 104909
+run4-A0 t=50 c TcpExtTCPFastRetrans 13
+run4-A0 t=50 c TcpExtTCPTimeouts 522
+run4-A0 t=50 c TcpExtTCPLossProbes 94
+run4-A0 t=50 c TcpExtTCPDSACKRecv 7
+run4-A0 t=50 c TcpExtTCPSynRetrans 448
+run4-A0 t=50 c TcpExtTCPDSACKRecvSegs 7
+run4-A0 t=50 i TcpRetransSegs 1693
+run4-A0 t=50 i TcpExtListenOverflows 765
+run4-A0 t=50 i TcpExtListenDrops 765
+run4-A0 t=50 i TcpExtTCPLossProbes 1693
+run4-A0 t=50 i TcpExtTCPDSACKRecv 1693
+run4-A0 t=50 i TcpExtTCPOFOQueue 47
+run4-A0 t=50 i TcpExtTCPDSACKRecvSegs 1693
+run4-A0 t=50 r ct 
+run4-A0 t=50 r ctcount 15650 tw_c=15873 tw_i=0 synrecv_i=0
+run4-A0 t=50 softnet drop=254004 squeeze=0
+run4-A0 t=60 c TcpRetransSegs 740
+run4-A0 t=60 c TcpExtTW 110163
+run4-A0 t=60 c TcpExtTCPFastRetrans 16
+run4-A0 t=60 c TcpExtTCPTimeouts 621
+run4-A0 t=60 c TcpExtTCPLossProbes 103
+run4-A0 t=60 c TcpExtTCPDSACKRecv 8
+run4-A0 t=60 c TcpExtTCPSynRetrans 542
+run4-A0 t=60 c TcpExtTCPDSACKRecvSegs 8
+run4-A0 t=60 i TcpRetransSegs 2140
+run4-A0 t=60 i TcpExtListenOverflows 888
+run4-A0 t=60 i TcpExtListenDrops 888
+run4-A0 t=60 i TcpExtTCPLossProbes 2140
+run4-A0 t=60 i TcpExtTCPDSACKRecv 2140
+run4-A0 t=60 i TcpExtTCPOFOQueue 52
+run4-A0 t=60 i TcpExtTCPDSACKRecvSegs 2140
+run4-A0 t=60 r ct 
+run4-A0 t=60 r ctcount 17552 tw_c=17556 tw_i=0 synrecv_i=0
+run4-A0 t=60 softnet drop=254004 squeeze=0
+run4-A0 t=70 c TcpRetransSegs 761
+run4-A0 t=70 c TcpExtTW 114515
+run4-A0 t=70 c TcpExtTCPFastRetrans 16
+run4-A0 t=70 c TcpExtTCPTimeouts 642
+run4-A0 t=70 c TcpExtTCPLossProbes 103
+run4-A0 t=70 c TcpExtTCPDSACKRecv 8
+run4-A0 t=70 c TcpExtTCPSynRetrans 563
+run4-A0 t=70 c TcpExtTCPDSACKRecvSegs 8
+run4-A0 t=70 i TcpRetransSegs 2419
+run4-A0 t=70 i TcpExtListenOverflows 913
+run4-A0 t=70 i TcpExtListenDrops 913
+run4-A0 t=70 i TcpExtTCPLossProbes 2419
+run4-A0 t=70 i TcpExtTCPDSACKRecv 2419
+run4-A0 t=70 i TcpExtTCPOFOQueue 52
+run4-A0 t=70 i TcpExtTCPDSACKRecvSegs 2419
+run4-A0 t=70 r ct 
+run4-A0 t=70 r ctcount 18538 tw_c=18103 tw_i=0 synrecv_i=0
+run4-A0 t=70 softnet drop=254004 squeeze=0
+run4-A0 t=80 c TcpRetransSegs 761
+run4-A0 t=80 c TcpExtTW 117645
+run4-A0 t=80 c TcpExtTCPFastRetrans 16
+run4-A0 t=80 c TcpExtTCPTimeouts 642
+run4-A0 t=80 c TcpExtTCPLossProbes 103
+run4-A0 t=80 c TcpExtTCPDSACKRecv 8
+run4-A0 t=80 c TcpExtTCPSynRetrans 563
+run4-A0 t=80 c TcpExtTCPDSACKRecvSegs 8
+run4-A0 t=80 i TcpRetransSegs 2423
+run4-A0 t=80 i TcpExtListenOverflows 913
+run4-A0 t=80 i TcpExtListenDrops 913
+run4-A0 t=80 i TcpExtTCPLossProbes 2423
+run4-A0 t=80 i TcpExtTCPDSACKRecv 2423
+run4-A0 t=80 i TcpExtTCPOFOQueue 52
+run4-A0 t=80 i TcpExtTCPDSACKRecvSegs 2423
+run4-A0 t=80 r ct 
+run4-A0 t=80 r ctcount 18613 tw_c=18136 tw_i=0 synrecv_i=0
+run4-A0 t=80 softnet drop=254004 squeeze=0
+run4-A0 t=90 c TcpRetransSegs 761
+run4-A0 t=90 c TcpExtTW 120000
+run4-A0 t=90 c TcpExtTCPFastRetrans 16
+run4-A0 t=90 c TcpExtTCPTimeouts 642
+run4-A0 t=90 c TcpExtTCPLossProbes 103
+run4-A0 t=90 c TcpExtTCPDSACKRecv 8
+run4-A0 t=90 c TcpExtTCPSynRetrans 563
+run4-A0 t=90 c TcpExtTCPDSACKRecvSegs 8
+run4-A0 t=90 i TcpRetransSegs 2423
+run4-A0 t=90 i TcpExtListenOverflows 913
+run4-A0 t=90 i TcpExtListenDrops 913
+run4-A0 t=90 i TcpExtTCPLossProbes 2423
+run4-A0 t=90 i TcpExtTCPDSACKRecv 2423
+run4-A0 t=90 i TcpExtTCPOFOQueue 52
+run4-A0 t=90 i TcpExtTCPDSACKRecvSegs 2423
+run4-A0 t=90 r ct 
+run4-A0 t=90 r ctcount 18615 tw_c=17378 tw_i=0 synrecv_i=0
+run4-A0 t=90 softnet drop=254004 squeeze=0
+run4-A0 t=100 c TcpRetransSegs 761
+run4-A0 t=100 c TcpExtTW 120000
+run4-A0 t=100 c TcpExtTCPFastRetrans 16
+run4-A0 t=100 c TcpExtTCPTimeouts 642
+run4-A0 t=100 c TcpExtTCPLossProbes 103
+run4-A0 t=100 c TcpExtTCPDSACKRecv 8
+run4-A0 t=100 c TcpExtTCPSynRetrans 563
+run4-A0 t=100 c TcpExtTCPDSACKRecvSegs 8
+run4-A0 t=100 i TcpRetransSegs 2423
+run4-A0 t=100 i TcpExtListenOverflows 913
+run4-A0 t=100 i TcpExtListenDrops 913
+run4-A0 t=100 i TcpExtTCPLossProbes 2423
+run4-A0 t=100 i TcpExtTCPDSACKRecv 2423
+run4-A0 t=100 i TcpExtTCPOFOQueue 52
+run4-A0 t=100 i TcpExtTCPDSACKRecvSegs 2423
+run4-A0 t=100 r ct 
+run4-A0 t=100 r ctcount 18615 tw_c=15018 tw_i=0 synrecv_i=0
+run4-A0 t=100 softnet drop=254004 squeeze=0
+run4-A0 end c TcpRetransSegs 761
+run4-A0 end c TcpExtTW 120000
+run4-A0 end c TcpExtTCPFastRetrans 16
+run4-A0 end c TcpExtTCPTimeouts 642
+run4-A0 end c TcpExtTCPLossProbes 103
+run4-A0 end c TcpExtTCPDSACKRecv 8
+run4-A0 end c TcpExtTCPSynRetrans 563
+run4-A0 end c TcpExtTCPDSACKRecvSegs 8
+run4-A0 end i TcpRetransSegs 2423
+run4-A0 end i TcpExtListenOverflows 913
+run4-A0 end i TcpExtListenDrops 913
+run4-A0 end i TcpExtTCPLossProbes 2423
+run4-A0 end i TcpExtTCPDSACKRecv 2423
+run4-A0 end i TcpExtTCPOFOQueue 52
+run4-A0 end i TcpExtTCPDSACKRecvSegs 2423
+run4-A0 end r ct 
+run4-A0 end r ctcount 18615 tw_c=15018 tw_i=0 synrecv_i=0
+run4-A0 end softnet drop=254004 squeeze=0

@@ -1,0 +1,4 @@
+tcpdump: listening on wanb, link-type EN10MB (Ethernet), snapshot length 262144 bytes
+10195 packets captured
+30526 packets received by filter
+0 packets dropped by kernel

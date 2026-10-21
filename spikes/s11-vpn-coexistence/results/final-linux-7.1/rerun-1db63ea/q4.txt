@@ -1,0 +1,49 @@
+######## t4-q4.sh (S6c, round 4) 2026-10-20T13:45:05Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: REVISION file missing
+# snapshots: /root/spikes/s11/out/snap-q4-7.1.13+deb13-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+# S11 revision: 1db63ea 2026-10-20T15:44:25+02:00
+# q4: tailscale 1.104.1, headscale headscale version v0.29.4
+
+13:45:05 == hs-win
+  polywan started
+  OBS [hs-win tailscale up (hostname control URL)] exit 0 after 10.8 s: 
+  OBS [hs-win unmarked attempts (before the filter)] 198.18.100.53/udp/53
+  OBS [hs-win unmarked packets that left the uplinks (after the filter)] 198.18.100.53/udp/53
+  OBS [hs-win window] 1792503915.659940083 open state=NeedsLogin;; filter counters ex_probe=264 ex_tr_0x00ff0000=142 ex_nd=8 rej_output=4 ex_window=68
+  OBS [hs-win backend states] 0.0s NeedsLogin; 7.9s Starting; 
+  PASS [hs-win with the window: the cold start succeeds] 0
+  PASS [hs-win with the window: only DNS left the uplinks unmarked] 198.18.100.53/udp/53
+  PASS [hs-win the window closed at Running] 1792503926.653521457 close running state=Running
+  OBS [hs-win tailnet peer after Running] first connection at attempt 6 (ok); 100.64.0.1 s6t s6 linux active; direct 198.18.6.2:41641, tx 2020 rx 956 ; ping: pong from s6t (100.64.0.1) via 198.18.6.2:41641 in 0s
+  PASS [hs-win payload to the tailnet peer (100.64.0.1)] ok
+
+13:45:38 == hs-bound
+  polywan started
+  OBS [hs-bound window opened] 1792503941.742597694 open state=NeedsLogin; elements 2
+  PASS [hs-bound the window opened (precondition of the cell)] 2
+  PASS [hs-bound a DNS query while the window is open (positive control)] ok
+  OBS [hs-bound 60 s later] elements 2
+  PASS [hs-bound 125 s after the opening, the watcher dead: the kernel closed the window] 0
+  PASS [hs-bound a DNS query after the expiry is blocked] blocked
+  OBS [hs-bound backend states] 1792503941.731228411 NeedsLogin;
+  PASS [hs-bound re-arm limit: a restarted watcher does not reopen within 600 s of the persisted opening] 0
+
+13:47:50 == off-restart
+  polywan started
+  OBS [off-restart cold start under the filter, no allowance] exit 0 after 1.1 s: 
+  PASS [off-restart official control plane without allowance: Running] Running
+  OBS [off-restart unmarked attempts (before the filter)] 1.0.0.1/udp/53 134.122.94.167/tcp/443 192.200.0.116/tcp/443
+  OBS [off-restart filter counters] ex_probe=24 ex_tr_0x00ff0000=360 rej_output=6
+  OBS [off-restart tailscaled's DNS and control] 2026/10/20 13:47:54 magicsock: adding connection to derp-4 for home-keep-alive 2026/10/20 13:47:54 magicsock: 1 active derp conns: derp-4=cr0s,wr0s 2026/10/20 13:47:54 control: NetInfo: NetInfo{varies=true ipv6=false ipv6os=true udp=true icmpv4=false derp=#4 portmap= link="" firewallmode="nft-forced"} 2026/10/20 13:47:54 derphttp.Client.Connect: connecting to derp-4 (fra) 2026/10/20 13:47:54 magicsock: derp-4 connected; connGen=1 
+  OBS [off-restart exit-node payload before the restart] reply: HTTP/1.1 301 Moved Permanently; the request seen on the exit node's egress: 2; route get 1.1.1.1: 1.1.1.1 dev tailscale0 table 52 src 100.95.102.114 uid 0 
+  OBS [off-restart restart with state under the filter] Running after 0.1 s
+  OBS [off-restart exit node answering after the restart] 0.5 s (30 ping attempts): no matching peer
+  OBS [off-restart exit-node payload] reply: TimeoutError: timed out; the request seen on the exit node's egress: 0; route get 1.1.1.1: 1.1.1.1 dev tailscale0 table 52 src 100.95.102.114 uid 0 
+  FAIL [off-restart payload through the exit node] got 'fail', expected 'ok'
+  OBS [off-restart unmarked attempts (before the filter)] 1.0.0.1/udp/53 134.122.94.167/tcp/443 185.40.234.113/tcp/443 192.200.0.116/tcp/443
+  PASS [off-restart unmarked packets that left the uplinks (after the filter)] -
+
+RESULT t4-q4.sh: PASS=11 FAIL=1 OBS=18

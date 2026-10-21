@@ -1,0 +1,22 @@
+# tune r/lan rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wana rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wanb rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/ulc rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wanx rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune c/lan rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune a/cust rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune a/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune b/cust rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune b/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune C/ulc rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune C/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pa rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pb rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pc rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# cpufreq performance performance performance performance cur_khz=1500000 arm=1500345728
+# iperf3 iperf 3.18 (cJSON 1.7.15)
+# client tcp_max_tw_buckets=65536
+# client ip_local_port_range=1024	65535
+run1 A1 {"scheduled":30000,"completed":30000,"failed":0,"exchanges":120000,"elapsed_s":100.033,"lat_ms":{"mean":0.785,"p50":0.729,"p99":1.935,"max":11.021}}
+run2 A1 {"scheduled":30000,"completed":30000,"failed":0,"exchanges":120000,"elapsed_s":100.033,"lat_ms":{"mean":0.792,"p50":0.730,"p99":2.055,"max":11.168}}
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

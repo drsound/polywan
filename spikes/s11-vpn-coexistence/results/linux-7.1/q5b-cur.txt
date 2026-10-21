@@ -1,0 +1,33 @@
+######## t5-q5.sh (S11 q5) 2026-10-20T10:45:13Z
+# kernel 7.1.13+deb13-amd64, arping from iputils 20240905, revision: development (uncommitted)
+
+=== controls
+  PASS [no hardening: ARP flux (every interface answers for u1's address)] u1 u2 u3
+  PASS [conf.all pair: only u1 answers] u1
+
+=== per uplink only (u1, u2; u3 is not an uplink)
+  PASS [per uplink: u2 does not answer for u1's address; u3 (not an uplink) still does] u1 u3
+  PASS [per uplink: for u3's address, both uplinks stay silent] u3
+  OBS [scope] the pair per uplink leaves non-uplink interfaces as they are: u3 still answers for the uplinks' addresses (flux through a non-uplink on the same LAN)
+
+=== ACD: a new uplink u4 probes for its address while the host already has it (NetworkManager re-acquiring a lease)
+  PASS [ACD probe from u4 for .14, uplinks paired, u3 not: who answers] u3
+  PASS [ACD probe with every interface on the LAN paired: nobody answers] none
+  OBS [u4 without an IPv4 address, not paired, answers for u1's address] no
+
+=== recreation: u2 deleted and re-created (per-interface values are lost)
+  PASS [re-created u2 before re-application: flux back] u1 u2 u3
+  OBS [u2 after recreation] arp_ignore=0 arp_announce=0 (default.* = 0)
+  PASS [re-applied at appearance: fixed again] u1 u3
+  OBS [delayed application (0.5 s) under continuous requests] u2 replies during the window: 0
+
+=== a VIP on lo
+  PASS [VIP on lo: answered only by the non-uplink u3 (uplinks paired)] u3
+  PASS [VIP on lo with u3 paired too: nobody answers (what arp_ignore = 1 breaks)] none
+
+=== pre-existing conf.all and restoration
+  OBS [effective value is the maximum of all and the interface] all.arp_ignore=2, u1=1: u1 answers only for addresses of its subnet on it (arp_ignore 2)
+  PASS [per-interface restoration leaves conf.all untouched] all=2 u1=0
+  OBS [before restoration] all=2 u1=1
+
+RESULT t5-q5.sh: PASS=11 FAIL=0 OBS=6

@@ -67,7 +67,12 @@ def serve(args):
                 reply = [(level, IP_PKTINFO, struct.pack("i4s4s", 0, reply[0][2][8:12], b"\0" * 4))]
             elif reply:
                 reply = [(level, IPV6_PKTINFO, reply[0][2][:16] + struct.pack("i", 0))]
-            sock.sendmsg([(peer[0] + "\n").encode()], reply, 0, peer)
+            try:
+                sock.sendmsg([(peer[0] + "\n").encode()], reply, 0, peer)
+            except OSError:
+                # A reply this host cannot route (for example to an untranslated
+                # private source) must not end the server.
+                pass
 
     t = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
     t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -96,7 +101,7 @@ def make_socket(dst, kind, args, sport):
     s = socket.socket(family_of(dst), kind)
     s.settimeout(args.timeout)
     if args.mark:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, int(args.mark, 0))
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, struct.pack("I", int(args.mark, 0)))  # u32: values above INT_MAX
     if args.device:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, args.device.encode())
     if args.unicast_if:

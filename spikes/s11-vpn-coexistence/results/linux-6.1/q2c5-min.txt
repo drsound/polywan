@@ -1,0 +1,24 @@
+######## t2-q2.sh (S11) 2026-10-20T10:43:53Z
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), ip utility, iproute2-6.1.0, libbpf 1.1.2
+# openvpn 2.6.14, openconnect v9.01-3, ocserv 1.1.6, pppd 2.4.9, wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0
+# revision: development (uncommitted)
+# snapshots: /root/spikes/s11/out/q2c5-min/snapshots
+
+=== c5-overlay
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [both] main defaults v4 tun0/50 wana/100 wanb/101, v6 tun0/50 wana/100 wanb/101; route get (all rules) v4 wg0 v6 wg0
+  PASS [c5-overlay both: the declared overlay wins router v4] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2; tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2
+  PASS [c5-overlay both: the declared overlay wins client v4] ok via=t (4 flows): tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2; tcp 198.18.100.10 ok@t seen 198.18.4.2; udp 198.18.100.10 ok@t seen 198.18.4.2
+  PASS [c5-overlay both: the declared overlay wins router v6] ok via=t (4 flows): tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2
+  PASS [c5-overlay both: the declared overlay wins client v6] ok via=t (4 flows): tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@t seen 2001:db8:ff04::2
+  OBS [c5-overlay transports] wg a=0 b=64 v=0 ovpn a=2 b=0 t=0
+  PASS [c5-overlay no nesting: WireGuard's transport on an uplink, not in tun0; OpenVPN's on an uplink, not in wg0] wg a=0 b=64 v=0 ovpn a=2 b=0 t=0
+  PASS [c5-overlay both transports seen on the uplinks] wg a=0 b=64 v=0 ovpn a=2 b=0 t=0
+  PASS [c5-overlay overlay down: the foreign default router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [c5-overlay overlay down: the foreign default client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [c5-overlay overlay down: the foreign default router v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  PASS [c5-overlay overlay down: the foreign default client v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [c5-overlay no host route, overlay up: OpenVPN's transport] a=0 b=0 in wg0=2
+
+RESULT t2-q2.sh: PASS=10 FAIL=0 INCONCLUSIVE=0 OBS=2

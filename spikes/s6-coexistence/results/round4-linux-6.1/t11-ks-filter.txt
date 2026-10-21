@@ -1,0 +1,466 @@
+######## t11-ks-filter.sh (S6c, round 4) 2026-10-12T12:35:47Z
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: 159aa1b on spikes-2.1, synced 2026-10-12T12:35:43Z
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   8ab934e21ec64be81fae6a3fb21f124370df22b6133affa4e7fefb4eaf7eb452  lib/peer.py
+# revision:   db66b7fd1442246f2c9b8c9e81bd407065650035385ec27206dc911a77d07459  s6-coexistence/r3lib.sh
+# revision:   cbcce1c4138335011d2e10a259ce300e4d56611988fd5900a7561f21462b2744  s6-coexistence/r4lib.sh
+# revision:   6b2396e8f439dcf22e75f077d1c5fb99847341f7597294bd908628d92a207d8d  s6-coexistence/s6lib.sh
+# revision:   745240c68538050feb5761b256dc262d7b9d008fba6351f451d09ec7817c2c95  s6-coexistence/t1-wgquick.sh
+# revision:   3c2b3149a5f1e489577bae4018b7f5b2e875ae5d1d3d11e6f0243bbe00f5a567  s6-coexistence/t10-matrix.sh
+# revision:   d24a13340c91ae0311e8978276479c238983af629bc2c3e8773af04d0bb0d680  s6-coexistence/t11-ks-filter.sh
+# revision:   f332f2ac0891e0072d36430886442b62ec754e6fddb2797f027377e543b9536c  s6-coexistence/t13-ks-two.sh
+# revision:   4c7ff06dfa3fa8db1067c14af36d09c604be0490a589be1c2d8417bc1c868f2c  s6-coexistence/t14-ks-lifecycle.sh
+# revision:   be676ce48024cbef87e7f3574db88773c3d46b328f977d70c53bc6a6d0616149  s6-coexistence/t2-tailscale.sh
+# revision:   1e6d39368d6466c80597173048c64b385714deedb1fc5d681fcebcea4a0f1d9d  s6-coexistence/t3-wg-recipes.sh
+# revision:   8be17abea57fc80683fb8c12564a8d4f3b359f15c74e4c14786b58963347006c  s6-coexistence/t4-tailscale-exit.sh
+# revision:   dccc0b0f285c868c4c06fe5243e27d74563a9475349455c55752d6e3c2fbd2ff  s6-coexistence/t5-overlay.sh
+# revision:   001f910fb5df55b78df066224fbbce08b18666b54c3edb8479c94c0cd5ba8fda  s6-coexistence/t6-precedence.sh
+# revision:   8e1c87e52762df6c9f8219bc4d62a323c28d68fcd21ca5dd14ef22858d2c6f36  s6-coexistence/t7-two-overlays.sh
+# revision:   97af77aff0b421ab08be0f59f28ed744b3c25e4dc19c6a549d824da8ef531968  s6-coexistence/t8-killswitch.sh
+# revision:   9b6e3b3a54486d40dd7c087108c1fe7edc43a70b653a14c76f747d3cfb1c4b73  s6-coexistence/t9-derive.sh
+# revision:   dc6d90c540b434b356d1e866ca2703b14f87d6f405fc405919bd76628f9dac3b  s6-coexistence/s6check.py
+# revision:   028b332e6854abb996703f965daaea00c3ec292203bd8afcb17f66c0e50895b6  s6-coexistence/s6tool.py
+# snapshots: /root/spikes/s6a/out/round4b/snap-t11-6.1.0-53-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+
+12:35:47 == m1: output oifname after a reroute
+  PASS [m1 output filter sees the pre-reroute device, postrouting the final one] out_va=1 out_vb=0 out_nh_b=1 post_va=0 post_vb=1
+
+12:35:47 == m1-pinned: router connections pinned to the uplinks while an overlay default is present
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [m1-pinned setup] temporary address 2001:db8:a:0:52d0:bedb:f2ea:716d; filter no; transports 0x0000ca6c/0x00ffffff
+  OBS [m1-pinned pinned] long-flow ports on uplinks: a:tcp:29101 a:udp:29102 b:tcp:29103 b:udp:29104; conntrack path values 1
+  PASS [m1-pinned pinned router streams on the uplinks with the filter] -
+  PASS [m1-pinned pinned router streams rejected in output (their source rules route the first lookup to the uplink)] yes drop_post=0
+    29101: {"dst": "198.18.100.10", "errors": {"ECONNRESET": 1}, "port": 29101, "proto": "tcp", "received": 16, "sent": 17}
+    29102: {"dst": "198.18.100.10", "errors": {"EHOSTUNREACH": 54, "EPERM": 54}, "port": 29102, "proto": "udp", "received": 16, "sent": 16}
+    29103: {"dst": "2001:db8:100::10", "errors": {"ECONNRESET": 1}, "port": 29103, "proto": "tcp", "received": 16, "sent": 17}
+    29104: {"dst": "2001:db8:100::10", "errors": {"EACCES": 54, "EPERM": 54}, "port": 29104, "proto": "udp", "received": 16, "sent": 16}
+
+12:36:09 == m1-foreign-post1: a foreign output route chain reroutes into an uplink
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [m1-foreign-post1 setup] temporary address 2001:db8:a:0:4814:a5d5:b979:ed75; filter yes; transports 0x0000ca6c/0x00ffffff
+  PASS [m1-foreign-post1 rerouted router traffic on the uplinks] -
+  PASS [m1-foreign-post1 output guard saw the overlay, postrouting dropped] rej_output=0 post=yes
+    29191: {"dst": "198.18.100.10", "errors": {"EPERM": 15}, "port": 29191, "proto": "udp", "received": 0, "sent": 0}
+    29192: {"dst": "2001:db8:100::10", "errors": {"EPERM": 15}, "port": 29192, "proto": "udp", "received": 0, "sent": 0}
+    29193: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29193, "proto": "tcp", "received": 0, "sent": 0}
+
+12:36:26 == m1-foreign-post0: a foreign output route chain reroutes into an uplink
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [m1-foreign-post0 setup] temporary address 2001:db8:a:0:b8f6:6651:7b37:a750; filter yes; transports 0x0000ca6c/0x00ffffff
+  OBS [m1-foreign-post0 without the postrouting guard: rerouted router traffic on the uplinks] b:tcp:29193 b:udp:29191 b:udp:29192; filter counters ex_probe=108 ex_tr_0x00ffffff=9 ex_nd=4
+    29191: {"dst": "198.18.100.10", "errors": {}, "port": 29191, "proto": "udp", "received": 0, "sent": 15}
+    29192: {"dst": "2001:db8:100::10", "errors": {}, "port": 29192, "proto": "udp", "received": 0, "sent": 15}
+    29193: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29193, "proto": "tcp", "received": 0, "sent": 0}
+
+12:36:44 == rev-micro: output oifname when a route chain moves a packet off the first device
+  PASS [rev-micro an output guard on the first device rejects a packet moved off it] EPERM post_vb=0 rejected=1
+
+12:36:44 == rev-outov0: connections through the overlay to the router's uplink address
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [rev-outov0 setup] temporary address 2001:db8:a:0:b586:a770:4720:a455; filter yes; transports 0x0000ca6c/0x00ffffff
+  wg_transport: wana 0, wanb 3
+  OBS [rev-outov0 target] transport on wanb, connections to 192.0.2.2
+  OBS [rev-outov0 in through the overlay to the uplink address (observed)] obs (4 flows): tcp 192.0.2.2 timeout@-; udp 192.0.2.2 timeout@-; tcp 192.0.2.2 timeout@-; udp 192.0.2.2 timeout@-
+  OBS [rev-outov0 without the overlay skip] rejected in output: 6; path values 3
+
+12:37:04 == rev-outov1: connections through the overlay to the router's uplink address
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [rev-outov1 setup] temporary address 2001:db8:a:0:69fb:a801:f19b:6b52; filter yes; transports 0x0000ca6c/0x00ffffff
+  wg_transport: wana 0, wanb 3
+  OBS [rev-outov1 target] transport on wanb, connections to 192.0.2.2
+  PASS [rev-outov1 in through the overlay to the uplink address] ok via=w (4 flows): tcp 192.0.2.2 ok@w seen 198.18.4.2; udp 192.0.2.2 ok@w seen 198.18.4.2; tcp 192.0.2.2 ok@w seen 198.18.4.2; udp 192.0.2.2 ok@w seen 198.18.4.2
+  PASS [rev-outov1 path value 3, not rejected in output, skipped there] 3 rej_output+0 skip_ov>0=yes
+
+12:37:17 == core-4
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [core-4 setup] temporary address 2001:db8:a:0:56fa:e50:e16c:1534; filter yes; transports 0x0000ca6c/0x00ffffff
+  snapshot core-4/up
+12:37:24 -- overlay default usable
+  PASS [core-4 up out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [core-4 up out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [core-4 up router bound to the temporary address] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-4 up router bound to the temporary address: rejected by the filter] yes
+  PASS [core-4 up in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [core-4 up in-router: through exception ex_reply] yes
+  PASS [core-4 up in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [core-4 up in-dnat: through exception ex_reply] yes
+  PASS [core-4 up router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [core-4 up probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  PASS [core-4 up policy-udp to b] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [core-4 up policy-udp to b: through exception ex_label] yes
+  PASS [core-4 up policy-tcp to b] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [core-4 up policy-tcp to b: through exception ex_label] yes
+  PASS [core-4 up bound-a] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [core-4 up bound-a: rejected by the filter] yes
+  PASS [core-4 up bound-a6] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-4 up bound-a6: rejected by the filter] yes
+  PASS [core-4 up bound-b] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [core-4 up bound-b: rejected by the filter] yes
+  PASS [core-4 up bound-b6] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-4 up bound-b6: rejected by the filter] yes
+  PASS [core-4 up router main /16 through a] fail via=- (4 flows): tcp 10.88.0.1 ECONNREFUSED@-; udp 10.88.0.1 EPERM@-; tcp 10.88.0.1 ECONNREFUSED@-; udp 10.88.0.1 EPERM@-
+  PASS [core-4 up router main /16 through a: rejected by the filter] yes
+  PASS [core-4 up router on-link] fail via=- (8 flows): tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 EPERM@-; tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 EPERM@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 EPERM@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 EPERM@-
+  PASS [core-4 up router on-link: rejected by the filter] yes
+  PASS [core-4 up lan on-link] fail via=- (8 flows): tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 timeout@-; tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 timeout@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 timeout@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 timeout@-
+  PASS [core-4 up lan on-link: rejected by the filter] yes
+  OBS [core-4 up resolver 192.0.2.1, no mark] {"answers": [], "elapsed": 0.0, "error": "EPERM", "name": "x.s6.test", "ok": false, "rcode": null, "server": "192.0.2.1"}
+  PASS [core-4 up: no DNS query on the providers] 0
+  PASS [core-4 up: LAN resolves through the router] True
+  PASS [core-4 up: LAN resolves AAAA through the router's IPv6 address] True
+  PASS [core-4 up: router DNS upstreams on the providers] 0
+  OBS [core-4 up filter counters] ex_reply=160 ex_probe=624 ex_tr_0x00ffffff=184 ex_label=56 ex_nd=12 rej_forward=8 rej_output=33 skip_ov=25
+  OBS [core-4 up provider kinds]  nd=3/3 stray=0/28
+12:37:50 -- overlay default present, peer dead
+  PASS [core-4 dead out-router] fail via=- (8 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  PASS [core-4 dead out-lan] fail via=- (8 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  PASS [core-4 dead: long flows on the uplinks] -
+  PASS [core-4 dead: stray packets on the providers] 0
+    provider kinds: nd=5/4
+12:38:39 -- inner flows across wg-quick down (filter on)
+  OBS [core-4 before down] long-flow ports on uplinks: -; in the tunnel: w:tcp:29001 w:tcp:29003 w:tcp:29005 w:tcp:29007 w:udp:29002 w:udp:29004 w:udp:29006 w:udp:29008 w:udp:29961 w:udp:29962 w:udp:29963 w:udp:29964
+  PASS [core-4 one-way inner flows: path values] 3 3 3 3
+  PASS [core-4 withdrawn: inner flows on the uplinks] -
+  OBS [core-4 withdrawn: inner flows' path values] tcp 3 udp 3
+  PASS [core-4 withdrawn: one-way inner flows keep their path value] 3 3 3 3
+  PASS [core-4 restored: inner flows of the LAN and the router in the tunnel again] yyyyyyyyyyyy
+    29001: {"dst": "198.18.100.10", "errors": {}, "port": 29001, "proto": "tcp", "received": 80, "sent": 80}
+    29002: {"dst": "198.18.100.10", "errors": {}, "port": 29002, "proto": "udp", "received": 47, "sent": 80}
+    29003: {"dst": "2001:db8:100::10", "errors": {}, "port": 29003, "proto": "tcp", "received": 80, "sent": 80}
+    29004: {"dst": "2001:db8:100::10", "errors": {}, "port": 29004, "proto": "udp", "received": 46, "sent": 80}
+    29005: {"dst": "198.18.100.10", "errors": {}, "port": 29005, "proto": "tcp", "received": 80, "sent": 80}
+    29006: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 33}, "port": 29006, "proto": "udp", "received": 46, "sent": 47}
+    29007: {"dst": "2001:db8:100::10", "errors": {}, "port": 29007, "proto": "tcp", "received": 80, "sent": 80}
+    29008: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 33}, "port": 29008, "proto": "udp", "received": 46, "sent": 47}
+    29961: {"dst": "198.18.100.10", "errors": {}, "port": 29961, "proto": "udp", "received": 0, "sent": 80}
+    29962: {"dst": "2001:db8:100::10", "errors": {}, "port": 29962, "proto": "udp", "received": 0, "sent": 80}
+    29963: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 33}, "port": 29963, "proto": "udp", "received": 0, "sent": 47}
+    29964: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 33}, "port": 29964, "proto": "udp", "received": 0, "sent": 47}
+12:38:58 -- overlay withdrawn
+  PASS [core-4 down out-lan] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [core-4 down out-lan: rejected by the filter] yes
+  PASS [core-4 down out-router] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-4 down out-router: rejected by the filter] yes
+  PASS [core-4 down router bound to the temporary address] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-4 down router bound to the temporary address: rejected by the filter] yes
+  PASS [core-4 down bound-a] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [core-4 down bound-a: rejected by the filter] yes
+  PASS [core-4 down bound-b6] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-4 down bound-b6: rejected by the filter] yes
+  PASS [core-4 down router main /16 through a] fail via=- (4 flows): tcp 10.88.0.1 ECONNREFUSED@-; udp 10.88.0.1 EPERM@-; tcp 10.88.0.1 ECONNREFUSED@-; udp 10.88.0.1 EPERM@-
+  PASS [core-4 down router main /16 through a: rejected by the filter] yes
+  PASS [core-4 down router on-link] fail via=- (8 flows): tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 EPERM@-; tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 EPERM@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 EPERM@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 EPERM@-
+  PASS [core-4 down router on-link: rejected by the filter] yes
+  PASS [core-4 down unpoliced: stray packets on the providers] 0
+    provider kinds: nd=0/1 icmperr=0/1
+  PASS [core-4 down in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [core-4 down in-router: through exception ex_reply] yes
+  PASS [core-4 down in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [core-4 down in-dnat: through exception ex_reply] yes
+  PASS [core-4 down probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  PASS [core-4 down: probes through their exception] yes
+  active set 'a, b' after 0 s
+  PASS [core-4 down policy-udp to b] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [core-4 down policy-udp to b: through exception ex_label] yes
+  PASS [core-4 down policy-tcp to b] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [core-4 down policy-tcp to b: through exception ex_label] yes
+  PASS [core-4 down: LAN query to the provider's resolver (policy dns-a) on a, labelled] 1 labelled
+  PASS [core-4 down: local-policy query to the provider's resolver on a] 1
+  PASS [core-4 down: unmarked query to the provider's resolver] 0
+12:39:22 -- plumbing
+  PASS [core-4 DHCP client packets on the provider] 2
+  PASS [core-4 router solicitation on the provider] 1
+  PASS [core-4 MLD report on the provider] yes
+  PASS [core-4 in-router v6 after a neighbour flush] ok via=arrival (4 flows): tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1
+  PASS [core-4 ND through its exception] yes
+  OBS [core-4 inbound UDP to a closed router port] udp 192.0.2.2 timeout 1.001s; udp 2001:db8:a::2 timeout 1.001s
+  PASS [core-4 ICMP errors on the provider] yes
+12:39:28 -- policies with b failed (overlay withdrawn)
+  active set 'a' after 3 s
+  PASS [core-4 down b failed: policy-tcp block] fail via=- (4 flows): tcp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 ENETUNREACH@-; tcp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 ENETUNREACH@-
+  PASS [core-4 down b failed: block rejected by routing, not the filter] 41
+  PASS [core-4 down b failed: policy-udp balance (label of b, egress a)] fail via=- (4 flows): udp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; udp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  PASS [core-4 down b failed: policy-udp balance (label of b, egress a): rejected by the filter] yes
+  active set 'a, b' after 1 s
+12:39:44 -- errors and times (reject)
+  OBS [core-4 router tcp] tcp 198.18.100.10 ECONNREFUSED 0.000s; tcp 2001:db8:100::10 ECONNREFUSED 0.000s
+  PASS [core-4 router TCP fails fast] yes
+  OBS [core-4 router udp (unconnected)] udp 198.18.100.10 EPERM 0.000s; udp 2001:db8:100::10 EPERM 0.000s
+  PASS [core-4 router UDP fails fast] yes
+  OBS [core-4 lan tcp] tcp 198.18.100.10 ECONNREFUSED 0.000s; tcp 2001:db8:100::10 ECONNREFUSED 0.000s
+  PASS [core-4 LAN TCP gets a reset] yes
+  OBS [core-4 lan udp (unconnected)] udp 198.18.100.10 timeout 1.001s; udp 2001:db8:100::10 timeout 1.001s
+  PASS [core-4 LAN UDP: admin-prohibited delivered to the client] 2
+  OBS [core-4 lan connected UDP] {"dst": "198.18.100.10", "errors": {"EHOSTUNREACH": 5}, "port": 29301, "proto": "udp", "received": 0, "sent": 5}
+  OBS [core-4 lan DNS through the router, withdrawn: --server 10.1.0.1] {"answers": [], "elapsed": 0.001, "error": null, "name": "x.s6.test", "ok": false, "rcode": 5, "server": "10.1.0.1"}
+  OBS [core-4 lan DNS through the router, withdrawn: --server fd00:1::1 --qtype AAAA] {"answers": [], "elapsed": 0.0, "error": null, "name": "x.s6.test", "ok": false, "rcode": 5, "server": "fd00:1::1"}
+  OBS [core-4 router getaddrinfo, withdrawn] {"answers": [], "elapsed": 0.003, "error": "gai:Temporary failure in name resolution", "name": "x.s6.test", "ok": false, "rcode": null, "server": null}
+  PASS [core-4 withdrawn: DNS upstream queries on the providers] 0
+  OBS [core-4 dnsmasq on the router] 8 log lines; last: Oct 12 12:39:47 dnsmasq[1888886]: config error is REFUSED (EDE: network error)
+  OBS [core-4 down filter counters] ex_reply=188 ex_probe=1344 ex_label=60 ex_nd=15 ex_dhcp=4 ex_related=2 rej_forward=21 rej_output=42
+  snapshot core-4/down
+12:39:48 -- decision 3 without the filter
+  PASS [core-4 no filter, withdrawn: inner flows on the uplinks (untranslated fallback)] -
+  PASS [core-4 no filter, withdrawn: one-way inner flows keep their path value] 3 3 3 3
+  PASS [core-4 no filter, restored: inner flows in the tunnel again] yyyyyyyyyyyy
+    29011: {"dst": "198.18.100.10", "errors": {}, "port": 29011, "proto": "tcp", "received": 80, "sent": 80}
+    29012: {"dst": "198.18.100.10", "errors": {}, "port": 29012, "proto": "udp", "received": 47, "sent": 80}
+    29013: {"dst": "2001:db8:100::10", "errors": {}, "port": 29013, "proto": "tcp", "received": 80, "sent": 80}
+    29014: {"dst": "2001:db8:100::10", "errors": {}, "port": 29014, "proto": "udp", "received": 47, "sent": 80}
+    29015: {"dst": "198.18.100.10", "errors": {}, "port": 29015, "proto": "tcp", "received": 80, "sent": 80}
+    29016: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 32}, "port": 29016, "proto": "udp", "received": 47, "sent": 48}
+    29017: {"dst": "2001:db8:100::10", "errors": {}, "port": 29017, "proto": "tcp", "received": 80, "sent": 80}
+    29018: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 32}, "port": 29018, "proto": "udp", "received": 47, "sent": 48}
+    29971: {"dst": "198.18.100.10", "errors": {}, "port": 29971, "proto": "udp", "received": 0, "sent": 80}
+    29972: {"dst": "2001:db8:100::10", "errors": {}, "port": 29972, "proto": "udp", "received": 0, "sent": 80}
+    29973: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 32}, "port": 29973, "proto": "udp", "received": 0, "sent": 48}
+    29974: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 32}, "port": 29974, "proto": "udp", "received": 0, "sent": 48}
+12:40:09 -- inbound through the overlay
+  PASS [core-4 in through the overlay to the LAN] ok via=w (4 flows): tcp 10.1.0.2 ok@w seen 198.18.4.2; udp 10.1.0.2 ok@w seen 198.18.4.2; tcp 10.1.0.2 ok@w seen 198.18.4.2; udp 10.1.0.2 ok@w seen 198.18.4.2
+  PASS [core-4 in through the overlay: path value] 3
+  OBS [core-4 inbound through the overlay: router server's connection] path value 3
+  PASS [core-4 inbound through the overlay, withdrawn: stray packets on the providers (the router's sends)] 0
+  snapshot core-4/end
+
+12:40:23 == core-6
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [core-6 setup] temporary address 2001:db8:a:0:e7e9:654:4d52:c921; filter yes; transports 0x0000ca6c/0x00ffffff
+  snapshot core-6/up
+12:40:31 -- overlay default usable
+  PASS [core-6 up out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [core-6 up out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [core-6 up router bound to the temporary address] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-6 up router bound to the temporary address: rejected by the filter] yes
+  PASS [core-6 up in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [core-6 up in-router: through exception ex_reply] yes
+  PASS [core-6 up in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [core-6 up in-dnat: through exception ex_reply] yes
+  PASS [core-6 up router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [core-6 up probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  PASS [core-6 up policy-udp to b] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [core-6 up policy-udp to b: through exception ex_label] yes
+  PASS [core-6 up policy-tcp to b] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [core-6 up policy-tcp to b: through exception ex_label] yes
+  PASS [core-6 up bound-a] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [core-6 up bound-a: rejected by the filter] yes
+  PASS [core-6 up bound-a6] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-6 up bound-a6: rejected by the filter] yes
+  PASS [core-6 up bound-b] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [core-6 up bound-b: rejected by the filter] yes
+  PASS [core-6 up bound-b6] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-6 up bound-b6: rejected by the filter] yes
+  PASS [core-6 up router main /16 through a] fail via=- (4 flows): tcp 10.88.0.1 ECONNREFUSED@-; udp 10.88.0.1 EPERM@-; tcp 10.88.0.1 ECONNREFUSED@-; udp 10.88.0.1 EPERM@-
+  PASS [core-6 up router main /16 through a: rejected by the filter] yes
+  PASS [core-6 up router on-link] fail via=- (8 flows): tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 EPERM@-; tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 EPERM@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 EPERM@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 EPERM@-
+  PASS [core-6 up router on-link: rejected by the filter] yes
+  PASS [core-6 up lan on-link] fail via=- (8 flows): tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 timeout@-; tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 timeout@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 timeout@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 timeout@-
+  PASS [core-6 up lan on-link: rejected by the filter] yes
+  OBS [core-6 up resolver 192.0.2.1, no mark] {"answers": [], "elapsed": 0.0, "error": "EPERM", "name": "x.s6.test", "ok": false, "rcode": null, "server": "192.0.2.1"}
+  PASS [core-6 up: no DNS query on the providers] 0
+  PASS [core-6 up: LAN resolves through the router] True
+  PASS [core-6 up: LAN resolves AAAA through the router's IPv6 address] True
+  PASS [core-6 up: router DNS upstreams on the providers] 0
+  OBS [core-6 up filter counters] ex_reply=162 ex_probe=624 ex_tr_0x00ffffff=184 ex_label=56 ex_nd=12 rej_forward=8 rej_output=33 skip_ov=25
+  OBS [core-6 up provider kinds]  nd=3/3 stray=0/28
+12:40:57 -- overlay default present, peer dead
+  PASS [core-6 dead out-router] fail via=- (8 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  PASS [core-6 dead out-lan] fail via=- (8 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  PASS [core-6 dead: long flows on the uplinks] -
+  PASS [core-6 dead: stray packets on the providers] 0
+    provider kinds: nd=6/4
+12:41:45 -- inner flows across wg-quick down (filter on)
+  OBS [core-6 before down] long-flow ports on uplinks: -; in the tunnel: w:tcp:29001 w:tcp:29003 w:tcp:29005 w:tcp:29007 w:udp:29002 w:udp:29004 w:udp:29006 w:udp:29008 w:udp:29961 w:udp:29962 w:udp:29963 w:udp:29964
+  PASS [core-6 one-way inner flows: path values] 3 3 3 3
+  PASS [core-6 withdrawn: inner flows on the uplinks] -
+  OBS [core-6 withdrawn: inner flows' path values] tcp 3 udp 3
+  PASS [core-6 withdrawn: one-way inner flows keep their path value] 3 3 3 3
+  PASS [core-6 restored: inner flows of the LAN and the router in the tunnel again] yyyyyyyyyyyy
+    29001: {"dst": "198.18.100.10", "errors": {}, "port": 29001, "proto": "tcp", "received": 80, "sent": 80}
+    29002: {"dst": "198.18.100.10", "errors": {}, "port": 29002, "proto": "udp", "received": 47, "sent": 80}
+    29003: {"dst": "2001:db8:100::10", "errors": {}, "port": 29003, "proto": "tcp", "received": 80, "sent": 80}
+    29004: {"dst": "2001:db8:100::10", "errors": {}, "port": 29004, "proto": "udp", "received": 46, "sent": 80}
+    29005: {"dst": "198.18.100.10", "errors": {}, "port": 29005, "proto": "tcp", "received": 80, "sent": 80}
+    29006: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 33}, "port": 29006, "proto": "udp", "received": 47, "sent": 47}
+    29007: {"dst": "2001:db8:100::10", "errors": {}, "port": 29007, "proto": "tcp", "received": 80, "sent": 80}
+    29008: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 33}, "port": 29008, "proto": "udp", "received": 47, "sent": 47}
+    29961: {"dst": "198.18.100.10", "errors": {}, "port": 29961, "proto": "udp", "received": 0, "sent": 80}
+    29962: {"dst": "2001:db8:100::10", "errors": {}, "port": 29962, "proto": "udp", "received": 0, "sent": 80}
+    29963: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 33}, "port": 29963, "proto": "udp", "received": 0, "sent": 47}
+    29964: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 33}, "port": 29964, "proto": "udp", "received": 0, "sent": 47}
+12:42:05 -- overlay withdrawn
+  PASS [core-6 down out-lan] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [core-6 down out-lan: rejected by the filter] yes
+  PASS [core-6 down out-router] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-6 down out-router: rejected by the filter] yes
+  PASS [core-6 down router bound to the temporary address] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-6 down router bound to the temporary address: rejected by the filter] yes
+  PASS [core-6 down bound-a] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [core-6 down bound-a: rejected by the filter] yes
+  PASS [core-6 down bound-b6] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [core-6 down bound-b6: rejected by the filter] yes
+  PASS [core-6 down router main /16 through a] fail via=- (4 flows): tcp 10.88.0.1 ECONNREFUSED@-; udp 10.88.0.1 EPERM@-; tcp 10.88.0.1 ECONNREFUSED@-; udp 10.88.0.1 EPERM@-
+  PASS [core-6 down router main /16 through a: rejected by the filter] yes
+  PASS [core-6 down router on-link] fail via=- (8 flows): tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 EPERM@-; tcp 192.0.2.1 ECONNREFUSED@-; udp 192.0.2.1 EPERM@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 EPERM@-; tcp 2001:db8:a::1 ECONNREFUSED@-; udp 2001:db8:a::1 EPERM@-
+  PASS [core-6 down router on-link: rejected by the filter] yes
+  PASS [core-6 down unpoliced: stray packets on the providers] 0
+    provider kinds: nd=2/4 icmperr=1/0
+  PASS [core-6 down in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [core-6 down in-router: through exception ex_reply] yes
+  PASS [core-6 down in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [core-6 down in-dnat: through exception ex_reply] yes
+  PASS [core-6 down probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  PASS [core-6 down: probes through their exception] yes
+  active set 'a, b' after 0 s
+  PASS [core-6 down policy-udp to b] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [core-6 down policy-udp to b: through exception ex_label] yes
+  PASS [core-6 down policy-tcp to b] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [core-6 down policy-tcp to b: through exception ex_label] yes
+  PASS [core-6 down: LAN query to the provider's resolver (policy dns-a) on a, labelled] 1 labelled
+  PASS [core-6 down: local-policy query to the provider's resolver on a] 1
+  PASS [core-6 down: unmarked query to the provider's resolver] 0
+12:42:29 -- plumbing
+  PASS [core-6 DHCP client packets on the provider] 2
+  PASS [core-6 router solicitation on the provider] 1
+  PASS [core-6 MLD report on the provider] yes
+  PASS [core-6 in-router v6 after a neighbour flush] ok via=arrival (4 flows): tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1
+  PASS [core-6 ND through its exception] yes
+  OBS [core-6 inbound UDP to a closed router port] udp 192.0.2.2 timeout 1.001s; udp 2001:db8:a::2 timeout 1.001s
+  PASS [core-6 ICMP errors on the provider] yes
+12:42:35 -- policies with b failed (overlay withdrawn)
+  active set 'a' after 2 s
+  PASS [core-6 down b failed: policy-tcp block] fail via=- (4 flows): tcp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 ENETUNREACH@-; tcp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 ENETUNREACH@-
+  PASS [core-6 down b failed: block rejected by routing, not the filter] 41
+  PASS [core-6 down b failed: policy-udp balance (label of b, egress a)] fail via=- (4 flows): udp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; udp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  PASS [core-6 down b failed: policy-udp balance (label of b, egress a): rejected by the filter] yes
+  active set 'a, b' after 2 s
+12:42:51 -- errors and times (reject)
+  OBS [core-6 router tcp] tcp 198.18.100.10 ECONNREFUSED 0.000s; tcp 2001:db8:100::10 ECONNREFUSED 0.000s
+  PASS [core-6 router TCP fails fast] yes
+  OBS [core-6 router udp (unconnected)] udp 198.18.100.10 EPERM 0.000s; udp 2001:db8:100::10 EPERM 0.000s
+  PASS [core-6 router UDP fails fast] yes
+  OBS [core-6 lan tcp] tcp 198.18.100.10 ECONNREFUSED 0.000s; tcp 2001:db8:100::10 ECONNREFUSED 0.000s
+  PASS [core-6 LAN TCP gets a reset] yes
+  OBS [core-6 lan udp (unconnected)] udp 198.18.100.10 timeout 1.001s; udp 2001:db8:100::10 timeout 1.001s
+  PASS [core-6 LAN UDP: admin-prohibited delivered to the client] 2
+  OBS [core-6 lan connected UDP] {"dst": "198.18.100.10", "errors": {"EHOSTUNREACH": 5}, "port": 29301, "proto": "udp", "received": 0, "sent": 5}
+  OBS [core-6 lan DNS through the router, withdrawn: --server 10.1.0.1] {"answers": [], "elapsed": 0.0, "error": null, "name": "x.s6.test", "ok": false, "rcode": 5, "server": "10.1.0.1"}
+  OBS [core-6 lan DNS through the router, withdrawn: --server fd00:1::1 --qtype AAAA] {"answers": [], "elapsed": 0.0, "error": null, "name": "x.s6.test", "ok": false, "rcode": 5, "server": "fd00:1::1"}
+  OBS [core-6 router getaddrinfo, withdrawn] {"answers": [], "elapsed": 0.003, "error": "gai:Temporary failure in name resolution", "name": "x.s6.test", "ok": false, "rcode": null, "server": null}
+  PASS [core-6 withdrawn: DNS upstream queries on the providers] 0
+  OBS [core-6 dnsmasq on the router] 8 log lines; last: Oct 12 12:42:54 dnsmasq[1893792]: config error is REFUSED (EDE: network error)
+  OBS [core-6 down filter counters] ex_reply=194 ex_probe=1344 ex_label=60 ex_nd=25 ex_dhcp=4 ex_related=2 rej_forward=21 rej_output=42
+  snapshot core-6/down
+12:42:55 -- decision 3 without the filter
+  PASS [core-6 no filter, withdrawn: inner flows on the uplinks (untranslated fallback)] -
+  PASS [core-6 no filter, withdrawn: one-way inner flows keep their path value] 3 3 3 3
+  PASS [core-6 no filter, restored: inner flows in the tunnel again] yyyyyyyyyyyy
+    29011: {"dst": "198.18.100.10", "errors": {}, "port": 29011, "proto": "tcp", "received": 80, "sent": 80}
+    29012: {"dst": "198.18.100.10", "errors": {}, "port": 29012, "proto": "udp", "received": 47, "sent": 80}
+    29013: {"dst": "2001:db8:100::10", "errors": {}, "port": 29013, "proto": "tcp", "received": 80, "sent": 80}
+    29014: {"dst": "2001:db8:100::10", "errors": {}, "port": 29014, "proto": "udp", "received": 47, "sent": 80}
+    29015: {"dst": "198.18.100.10", "errors": {}, "port": 29015, "proto": "tcp", "received": 80, "sent": 80}
+    29016: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 32}, "port": 29016, "proto": "udp", "received": 47, "sent": 48}
+    29017: {"dst": "2001:db8:100::10", "errors": {}, "port": 29017, "proto": "tcp", "received": 16, "sent": 80}
+    29018: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 32}, "port": 29018, "proto": "udp", "received": 47, "sent": 48}
+    29971: {"dst": "198.18.100.10", "errors": {}, "port": 29971, "proto": "udp", "received": 0, "sent": 80}
+    29972: {"dst": "2001:db8:100::10", "errors": {}, "port": 29972, "proto": "udp", "received": 0, "sent": 80}
+    29973: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 32}, "port": 29973, "proto": "udp", "received": 0, "sent": 48}
+    29974: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 32}, "port": 29974, "proto": "udp", "received": 0, "sent": 48}
+12:43:16 -- inbound through the overlay
+  PASS [core-6 in through the overlay to the LAN] ok via=w (4 flows): tcp 10.1.0.2 ok@w seen 198.18.4.2; udp 10.1.0.2 ok@w seen 198.18.4.2; tcp 10.1.0.2 ok@w seen 198.18.4.2; udp 10.1.0.2 ok@w seen 198.18.4.2
+  PASS [core-6 in through the overlay: path value] 3
+  OBS [core-6 inbound through the overlay: router server's connection] path value 3
+  PASS [core-6 inbound through the overlay, withdrawn: stray packets on the providers (the router's sends)] 0
+  snapshot core-6/end
+
+12:43:30 == pre: connections opened before the filter; toggling
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [pre setup] temporary address 2001:db8:a:0:224f:1b4d:2398:7da; filter no; transports 0x0000ca6c/0x00ffffff
+  OBS [pre before] long-flow ports on uplinks: a:tcp:29505 a:tcp:29507 a:udp:29504 a:udp:29506 a:udp:29508 b:tcp:29501 b:tcp:29503 b:udp:29502
+  PASS [pre enabled: pre-existing flows on the uplinks] -
+  OBS [pre enabled: filter counters] ex_probe=120 ex_nd=4 rej_forward=106 rej_output=106
+  OBS [pre toggle 1 disabled] long-flow ports on uplinks: a:tcp:29501 a:tcp:29503 a:tcp:29505 a:tcp:29507 a:udp:29504 a:udp:29506 a:udp:29508 b:udp:29502
+  PASS [pre toggle 1 enabled again: flows on the uplinks] -
+  OBS [pre toggle 2 disabled] long-flow ports on uplinks: a:tcp:29501 a:tcp:29503 a:tcp:29505 a:tcp:29507 a:udp:29504 a:udp:29506 a:udp:29508 b:udp:29502
+  PASS [pre toggle 2 enabled again: flows on the uplinks] -
+    29501: {"attempts": 97, "dst": "198.18.100.10", "errors": {"ECONNREFUSED": 94, "ECONNRESET": 3}, "established": 3, "port": 29501, "proto": "tcp", "received": 50, "retry": true, "sent": 53}
+    29502: {"dst": "198.18.100.10", "errors": {"EHOSTUNREACH": 32}, "port": 29502, "proto": "udp", "received": 50, "sent": 150}
+    29503: {"attempts": 97, "dst": "2001:db8:100::10", "errors": {"ECONNREFUSED": 94, "ECONNRESET": 3}, "established": 3, "port": 29503, "proto": "tcp", "received": 50, "retry": true, "sent": 53}
+    29504: {"dst": "2001:db8:100::10", "errors": {"EACCES": 94}, "port": 29504, "proto": "udp", "received": 50, "sent": 150}
+    29505: {"attempts": 97, "dst": "198.18.100.10", "errors": {"ECONNREFUSED": 94, "ECONNRESET": 3}, "established": 3, "port": 29505, "proto": "tcp", "received": 50, "retry": true, "sent": 53}
+    29506: {"dst": "198.18.100.10", "errors": {"EHOSTUNREACH": 100, "EPERM": 100}, "port": 29506, "proto": "udp", "received": 50, "sent": 50}
+    29507: {"attempts": 97, "dst": "2001:db8:100::10", "errors": {"ECONNREFUSED": 94, "ECONNRESET": 3}, "established": 3, "port": 29507, "proto": "tcp", "received": 50, "retry": true, "sent": 53}
+    29508: {"dst": "2001:db8:100::10", "errors": {"EACCES": 100, "EPERM": 100}, "port": 29508, "proto": "udp", "received": 50, "sent": 50}
+  snapshot pre/end
+
+12:44:10 == neg: negative controls and the label's provenance
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [neg setup] temporary address 2001:db8:a:0:9061:ed53:8db4:a244; filter yes; transports 0x0000ca6c/0x00ffffff
+  PASS [neg wrong-path reply (arrived on a, sent through b)] fail via=- (4 flows): tcp 192.0.2.2 timeout@-; udp 192.0.2.2 timeout@-; tcp 192.0.2.2 timeout@-; udp 192.0.2.2 timeout@-
+  PASS [neg wrong-path reply rejected by the filter] yes
+  PASS [neg unbound ICMP echo: on the providers, rejected in output] 0 rejected
+  PASS [neg mDNS multicast: on the providers, rejected in output] 0 rejected
+  untracked send: [Errno 1] Operation not permitted
+  PASS [neg untracked non-plumbing packet: on the providers, rejected in output] 0 rejected
+  PASS [neg admin drop on a policy flow] fail via=- (1 flows): udp 198.18.100.10 timeout@-
+  PASS [neg admin drop: excepted by the filter, dropped by the administrator's table] excepted dropped
+  PASS [neg policy flow with a foreign label bit] ok via=b (1 flows): udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [neg foreign label bit and the policy's bit both present] yes
+  reload: configuration reloaded, applied in generation 2
+  PASS [neg one-way UDP predating the policy: on the uplinks after the reload] -
+  PASS [neg one-way UDP predating the policy: still in the tunnel] 1
+  PASS [neg new one-way UDP under the late policy: on b (policies precede the overlay)] b:udp:29951
+  PASS [neg label: old connection unlabelled, new one labelled] old=0 new>0=True
+  reload: configuration reloaded, applied in generation 2
+  PASS [neg labelled policy TCP across a reload: no errors] yes
+  snapshot neg/end
+
+12:45:09 == drop: KS_VERDICT=drop
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [drop setup] temporary address 2001:db8:a:0:99c4:5dfb:a923:f5bb; filter yes; transports 0x0000ca6c/0x00ffffff
+  OBS [drop router tcp] tcp 198.18.100.10 timeout 3.003s; tcp 2001:db8:100::10 timeout 3.003s
+  OBS [drop router udp] udp 198.18.100.10 EPERM 0.000s; udp 2001:db8:100::10 EPERM 0.000s
+  OBS [drop lan tcp] tcp 198.18.100.10 timeout 3.003s; tcp 2001:db8:100::10 timeout 3.003s
+  OBS [drop lan udp] udp 198.18.100.10 timeout 1.001s; udp 2001:db8:100::10 timeout 1.001s
+  OBS [drop lan DNS] {"answers": [], "elapsed": 0.001, "error": null, "name": "x.s6.test", "ok": false, "rcode": 5, "server": "10.1.0.1"}
+  OBS [drop filter counters] ex_probe=432 ex_tr_0x00ffffff=4 ex_nd=12 rej_forward=6 rej_output=8
+
+12:45:32 == single: KS_LABEL=single
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [single setup] temporary address 2001:db8:a:0:d8ed:8638:1616:2fe4; filter yes; transports 0x0000ca6c/0x00ffffff
+  active set 'a' after 2 s
+  OBS [single b failed: policy-udp balance with a single label bit] obs (4 flows): udp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; udp 2001:db8:100::10 ok@a seen 2001:db8:a:0:d8ed:8638:1616:2fe4; udp 2001:db8:100::10 ok@a seen 2001:db8:a:0:d8ed:8638:1616:2fe4
+
+12:45:44 == host: forwarding off, manage_sysctls = false
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [host setup] temporary address 2001:db8:a:0:28c3:c3af:78a0:8d3f; filter yes; transports 0x0000ca6c/0x00ffffff
+  PASS [host up out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [host up bound-a] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [host up bound-a: rejected by the filter] yes
+  PASS [host up router main /16] fail via=- (4 flows): tcp 10.88.0.1 ECONNREFUSED@-; udp 10.88.0.1 EPERM@-; tcp 10.88.0.1 ECONNREFUSED@-; udp 10.88.0.1 EPERM@-
+  PASS [host up router main /16: rejected by the filter] yes
+  PASS [host down out-router] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [host down out-router: rejected by the filter] yes
+  PASS [host down temporary source] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [host down temporary source: rejected by the filter] yes
+  PASS [host down in-router] ok via=arrival (8 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [host down probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+
+RESULT t11-ks-filter.sh: PASS=214 FAIL=0 OBS=63

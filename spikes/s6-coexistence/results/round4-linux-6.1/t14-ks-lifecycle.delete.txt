@@ -1,0 +1,68 @@
+######## t14-ks-lifecycle.sh (S6c, round 4) 2026-10-12T13:16:37Z
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: 843683e on spikes-2.1, synced 2026-10-12T13:08:31Z
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   8ab934e21ec64be81fae6a3fb21f124370df22b6133affa4e7fefb4eaf7eb452  lib/peer.py
+# revision:   db66b7fd1442246f2c9b8c9e81bd407065650035385ec27206dc911a77d07459  s6-coexistence/r3lib.sh
+# revision:   cbcce1c4138335011d2e10a259ce300e4d56611988fd5900a7561f21462b2744  s6-coexistence/r4lib.sh
+# revision:   6b2396e8f439dcf22e75f077d1c5fb99847341f7597294bd908628d92a207d8d  s6-coexistence/s6lib.sh
+# revision:   745240c68538050feb5761b256dc262d7b9d008fba6351f451d09ec7817c2c95  s6-coexistence/t1-wgquick.sh
+# revision:   3c2b3149a5f1e489577bae4018b7f5b2e875ae5d1d3d11e6f0243bbe00f5a567  s6-coexistence/t10-matrix.sh
+# revision:   3875e24e40bb7e7d751f8e24437d49b76b2d81f5d5349904abf9541b96292a57  s6-coexistence/t11-ks-filter.sh
+# revision:   f332f2ac0891e0072d36430886442b62ec754e6fddb2797f027377e543b9536c  s6-coexistence/t13-ks-two.sh
+# revision:   779adceb7ed5b7b3666cece3d908eefe366d1c064bb7a8f919bc3475eb158279  s6-coexistence/t14-ks-lifecycle.sh
+# revision:   be676ce48024cbef87e7f3574db88773c3d46b328f977d70c53bc6a6d0616149  s6-coexistence/t2-tailscale.sh
+# revision:   1e6d39368d6466c80597173048c64b385714deedb1fc5d681fcebcea4a0f1d9d  s6-coexistence/t3-wg-recipes.sh
+# revision:   8be17abea57fc80683fb8c12564a8d4f3b359f15c74e4c14786b58963347006c  s6-coexistence/t4-tailscale-exit.sh
+# revision:   dccc0b0f285c868c4c06fe5243e27d74563a9475349455c55752d6e3c2fbd2ff  s6-coexistence/t5-overlay.sh
+# revision:   001f910fb5df55b78df066224fbbce08b18666b54c3edb8479c94c0cd5ba8fda  s6-coexistence/t6-precedence.sh
+# revision:   8e1c87e52762df6c9f8219bc4d62a323c28d68fcd21ca5dd14ef22858d2c6f36  s6-coexistence/t7-two-overlays.sh
+# revision:   97af77aff0b421ab08be0f59f28ed744b3c25e4dc19c6a549d824da8ef531968  s6-coexistence/t8-killswitch.sh
+# revision:   9b6e3b3a54486d40dd7c087108c1fe7edc43a70b653a14c76f747d3cfb1c4b73  s6-coexistence/t9-derive.sh
+# revision:   dc6d90c540b434b356d1e866ca2703b14f87d6f405fc405919bd76628f9dac3b  s6-coexistence/s6check.py
+# revision:   52ddeeed7e4ed946dd5d4f80f50e13507284d1e24fe9136d96ac4c83bf738a72  s6-coexistence/s6tool.py
+# snapshots: /root/spikes/s6a/out/round4c/snap-t14-6.1.0-53-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+
+13:16:37 == delete-event
+  polywan started
+13:16:44 -- rule 1580 deleted, overlay up, dense flows
+  OBS [delete-event rule 1580 deleted: TCP to the flow ports on the providers (tcpdump)] a: ; b: ;
+  OBS [delete-event rule 1580 IPv4 deleted] repaired after 0.015 s (from the timestamp before both deletions)
+  PASS [delete-event rule 1580 IPv4: repaired within 1 s, same content] yes not from all fwmark 0xca6c/0xffffff lookup 51820
+  OBS [delete-event rule 1580 IPv6 deleted] repaired after 0.030 s (from the timestamp before both deletions)
+  PASS [delete-event rule 1580 IPv6: repaired within 1 s, same content] yes not from all fwmark 0xca6c/0xffffff lookup 51820
+  PASS [delete-event rule 1580 deleted: flows on the uplinks] -
+13:16:58 -- rule 1203 deleted, overlay up, dense flows
+  OBS [delete-event rule 1203 deleted: TCP to the flow ports on the providers (tcpdump)] a: ; b: ;
+  OBS [delete-event rule 1203 IPv4 deleted] repaired after 0.020 s (from the timestamp before both deletions)
+  PASS [delete-event rule 1203 IPv4: repaired within 1 s, same content] yes from all fwmark 0x3000000/0xff000000 lookup 51820
+  OBS [delete-event rule 1203 IPv6 deleted] repaired after 0.035 s (from the timestamp before both deletions)
+  PASS [delete-event rule 1203 IPv6: repaired within 1 s, same content] yes from all fwmark 0x3000000/0xff000000 lookup 51820
+  PASS [delete-event rule 1203 deleted: flows on the uplinks] -
+    29861: {"attempts": 1, "dst": "198.18.100.10", "errors": {}, "established": 1, "port": 29861, "proto": "tcp", "received": 483, "retry": true, "sent": 483}
+    29862: {"dst": "198.18.100.10", "errors": {}, "port": 29862, "proto": "udp", "received": 495, "sent": 496}
+    29863: {"attempts": 1, "dst": "2001:db8:100::10", "errors": {}, "established": 1, "port": 29863, "proto": "tcp", "received": 482, "retry": true, "sent": 482}
+    29864: {"dst": "2001:db8:100::10", "errors": {}, "port": 29864, "proto": "udp", "received": 496, "sent": 497}
+    29865: {"attempts": 1, "dst": "198.18.100.10", "errors": {}, "established": 1, "port": 29865, "proto": "tcp", "received": 492, "retry": true, "sent": 492}
+    29866: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 1}, "port": 29866, "proto": "udp", "received": 496, "sent": 496}
+    29867: {"attempts": 1, "dst": "2001:db8:100::10", "errors": {}, "established": 1, "port": 29867, "proto": "tcp", "received": 492, "retry": true, "sent": 492}
+    29868: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 1}, "port": 29868, "proto": "udp", "received": 496, "sent": 496}
+    29961: {"dst": "198.18.100.10", "errors": {}, "port": 29961, "proto": "udp", "received": 0, "sent": 497}
+    29962: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 1}, "port": 29962, "proto": "udp", "received": 0, "sent": 495}
+13:17:12 -- the filter table deleted, overlay withdrawn, dense flows (one packet every 20 ms per flow)
+  OBS [delete-event filter deleted (1)] repaired after 0.101 s; long-flow ports on uplinks a:tcp:29841 a:tcp:29843 a:tcp:29845 a:udp:29844 a:udp:29846 a:udp:29991 b:tcp:29847 b:udp:29842 b:udp:29848 b:udp:29992; stray packets 66
+  PASS [delete-event filter deleted (1): repaired within 1 s] yes
+  OBS [delete-event filter deleted (1): TCP connections of the flows established through the uplinks in the window] 6
+  OBS [delete-event filter deleted (2)] repaired after 0.119 s; long-flow ports on uplinks a:tcp:29841 a:tcp:29843 a:tcp:29845 a:udp:29991 b:tcp:29847 b:udp:29842 b:udp:29844 b:udp:29846 b:udp:29848 b:udp:29992; stray packets 70
+  PASS [delete-event filter deleted (2): repaired within 1 s] yes
+  OBS [delete-event filter deleted (2): TCP connections of the flows established through the uplinks in the window] 10
+  OBS [delete-event filter deleted (3)] repaired after 0.105 s; long-flow ports on uplinks a:tcp:29843 a:tcp:29845 a:udp:29842 a:udp:29844 a:udp:29848 a:udp:29991 b:tcp:29841 b:tcp:29843 b:tcp:29847 b:udp:29846 b:udp:29992; stray packets 65
+  PASS [delete-event filter deleted (3): repaired within 1 s] yes
+  OBS [delete-event filter deleted (3): TCP connections of the flows established through the uplinks in the window] 16
+  PASS [delete-event after the repair: LAN] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  snapshot delete-event/end
+
+RESULT t14-ks-lifecycle.sh: PASS=10 FAIL=0 OBS=12

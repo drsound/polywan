@@ -1,0 +1,392 @@
+# revision: 06ba4df on spikes-2.1, synced 2026-10-15T15:01:20Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   8fc31e3e50ecfdbf9f5d091979e94a44f4b274f4cb9ef4deb44cb87679299d47  s8-flow-offload/s8lib.sh
+# revision:   ffa6be384197fdd1e3d1e8460ab87b7fc88979fb09be46563d467a2a28c7029a  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   13d4a478aa4a93d6f99eea8bda589c9e360e77d3d4188ad3602831b7f7becd9f  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# revision:   9a056105c682ef9dfdecbdca82dea404927bc535d3f0487feb655222e9b716f9  s8b-offload-benchmark/g0-concurrent.sh
+# revision:   e5067806a6b830501d4d6416399317a62bbed1ade8477f5368cc0fdb83df1981  s8b-offload-benchmark/g0-run.sh
+# kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4), ip utility, iproute2-6.15.0, libbpf 1.5.0
+17:34:49 == v4 reference without a flowtable: host route
+OBS  v4 reference, before {offload=0 field=0x1 bytes=5650 id=1137736886} after {o:wanb=0/1 r:lan=0/1 slow_o=2 slow_r=1 offload=0 field=0x0 bytes=0 id=}
+PASS v4 reference: after the main route nothing leaves through a, the flow follows the main route [a=0 b=1]
+17:34:54 == v4 covering main route: host
+PASS v4 host: offloaded on a before the change
+OBS  v4 host route added: o:wanb=0/1 r:lan=0/1 slow_o=2 slow_r=1 offload=0 field=0x0 bytes=0 id=
+PASS v4 host route added: nothing of the flow leaves through a (INV-1) [a=0 wanb=1]
+OBS  v4 host route removed: slow_o=0 slow_r=0 offload=0 field=0x0 bytes=0 id=
+PASS v4 host route removed: nothing through wanb (the connection ended at the change, as without a flowtable)
+17:35:02 == v4 covering main route: split
+PASS v4 split: offloaded on a before the change
+OBS  v4 split route added: o:wanb=0/1 r:lan=0/1 slow_o=2 slow_r=1 offload=0 field=0x0 bytes=0 id=
+PASS v4 split route added: nothing of the flow leaves through a (INV-1) [a=0 wanb=1]
+OBS  v4 split route removed: slow_o=0 slow_r=0 offload=0 field=0x0 bytes=0 id=
+PASS v4 split route removed: nothing through wanb (the connection ended at the change, as without a flowtable)
+17:35:09 == v4 covering main route: ovl
+PASS v4 ovl: offloaded on a before the change
+OBS  v4 ovl route added: o:ovl=3/0 slow_o=4 slow_r=0 offload=0 field=0x0 bytes=171 id=4236891995
+PASS v4 ovl route added: nothing of the flow leaves through a (INV-1) [a=0 ovl=3]
+OBS  v4 ovl route removed: o:wana=0/1 slow_o=1 slow_r=0 offload=0 field=0x1 bytes=285 id=4236891995
+PASS v4 ovl route removed: nothing through ovl (the connection ended at the change, as without a flowtable)
+17:35:17 == v4 covering main route: ovltab
+PASS v4 ovltab: offloaded on a before the change
+OBS  v4 ovltab route added: o:ovl=3/0 slow_o=4 slow_r=0 offload=0 field=0x0 bytes=171 id=1867017101
+PASS v4 ovltab route added: nothing of the flow leaves through a (INV-1) [a=0 ovl=3]
+OBS  v4 ovltab route removed: o:wana=0/1 slow_o=1 slow_r=0 offload=0 field=0x1 bytes=285 id=1867017101
+PASS v4 ovltab route removed: nothing through ovl (the connection ended at the change, as without a flowtable)
+17:35:24 == v4 host route present, flow still offloaded on a, tool: rule
+OBS  v4 tool rule: nothing to retire, the flow already left a (o:wanb=0/1 r:lan=0/1 slow_o=2 slow_r=1)
+17:35:29 == v4 host route present, flow still offloaded on a, tool: ftnew
+OBS  v4 tool ftnew: nothing to retire, the flow already left a (o:wanb=0/1 r:lan=0/1 slow_o=2 slow_r=1)
+17:35:33 == v4 host route present, flow still offloaded on a, tool: dev
+OBS  v4 tool dev: nothing to retire, the flow already left a (o:wanb=0/1 r:lan=0/1 slow_o=2 slow_r=1)
+17:35:37 == v4 host route present, flow still offloaded on a, tool: ctdel
+OBS  v4 tool ctdel: nothing to retire, the flow already left a (o:wanb=0/1 r:lan=0/1 slow_o=2 slow_r=1)
+17:35:42 == v4 tool rule with no route change: the entry survives and is re-admitted
+OBS  v4 keep rule: before {offload=1 field=0x1 bytes=5816 id=2522369440} after {o:wana=61/1 r:lan=31/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=11294 id=2522369440} client {echo=30 error=0 gap=0.05 first_error=-}
+PASS v4 tool rule, no route change: same entry (id=2522369440), path 1, offloaded again
+PASS v4 tool rule, no route change: through a only, the flow continues (slow-path packets: 1/0)
+17:35:47 == v4 tool ftnew with no route change: the entry survives and is re-admitted
+OBS  v4 keep ftnew: before {offload=1 field=0x1 bytes=5650 id=2109563880} after {o:wana=60/2 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=11128 id=2109563880} client {echo=30 error=0 gap=0.05 first_error=-}
+PASS v4 tool ftnew, no route change: same entry (id=2109563880), path 1, offloaded again
+PASS v4 tool ftnew, no route change: through a only, the flow continues (slow-path packets: 2/1)
+17:35:52 == v4 tool dev with no route change: the entry survives and is re-admitted
+OBS  v4 keep dev: before {offload=1 field=0x1 bytes=5816 id=3600278881} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=6148 id=3600278881} client {echo=30 error=0 gap=0.05 first_error=-}
+PASS v4 tool dev, no route change: same entry (id=3600278881), path 1, offloaded again
+PASS v4 tool dev, no route change: through a only, the flow continues (slow-path packets: 0/0)
+OBS  v4 interval nat none #1: pre=1449 stale=0 last_stale=- seq_last=- first_b=-2.5 seq_first_b=1462 insert=16.4 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=187 id=346689594} after {offload=1 field=0x2 bytes=193 id=2306224897}
+PASS v4 interval nat none #1: captures decoded, traffic through a before, none after the insertion returned
+OBS  v4 interval nat none #2: pre=1451 stale=0 last_stale=- seq_last=- first_b=-2.7 seq_first_b=1463 insert=15.5 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=187 id=4260684822} after {offload=1 field=0x2 bytes=193 id=1094009122}
+PASS v4 interval nat none #2: captures decoded, traffic through a before, none after the insertion returned
+OBS  v4 interval nat none #3: pre=1450 stale=0 last_stale=- seq_last=- first_b=-2.4 seq_first_b=1463 insert=15.8 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=187 id=3203101786} after {offload=1 field=0x2 bytes=193 id=85433502}
+PASS v4 interval nat none #3: captures decoded, traffic through a before, none after the insertion returned
+OBS  v4 interval nat none #4: pre=1449 stale=0 last_stale=- seq_last=- first_b=-1.9 seq_first_b=1462 insert=15.5 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=187 id=3523896186} after {offload=1 field=0x2 bytes=193 id=1471158371}
+PASS v4 interval nat none #4: captures decoded, traffic through a before, none after the insertion returned
+OBS  v4 interval nat none #5: pre=1450 stale=0 last_stale=- seq_last=- first_b=-2.3 seq_first_b=1463 insert=15.9 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=187 id=2978586847} after {offload=1 field=0x2 bytes=193 id=1750212245}
+PASS v4 interval nat none #5: captures decoded, traffic through a before, none after the insertion returned
+OBS  v4 interval nat none #6: pre=1450 stale=0 last_stale=- seq_last=- first_b=-2.3 seq_first_b=1463 insert=15.7 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=187 id=3844087545} after {offload=1 field=0x2 bytes=193 id=522446735}
+PASS v4 interval nat none #6: captures decoded, traffic through a before, none after the insertion returned
+OBS  v4 interval nat none #7: pre=1450 stale=0 last_stale=- seq_last=- first_b=-2.3 seq_first_b=1463 insert=15.7 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=187 id=1813567753} after {offload=1 field=0x2 bytes=193 id=1506863242}
+PASS v4 interval nat none #7: captures decoded, traffic through a before, none after the insertion returned
+OBS  v4 interval nat none #8: pre=1451 stale=0 last_stale=- seq_last=- first_b=-2.4 seq_first_b=1464 insert=15.9 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=187 id=491621906} after {offload=1 field=0x2 bytes=193 id=4103804497}
+PASS v4 interval nat none #8: captures decoded, traffic through a before, none after the insertion returned
+OBS  v4 interval nat none #9: pre=1452 stale=0 last_stale=- seq_last=- first_b=-2.6 seq_first_b=1464 insert=15.7 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=187 id=4100374788} after {offload=1 field=0x2 bytes=193 id=68156352}
+PASS v4 interval nat none #9: captures decoded, traffic through a before, none after the insertion returned
+OBS  v4 interval nat none #10: pre=1494 stale=0 last_stale=- seq_last=- first_b=-2.9 seq_first_b=1507 insert=16.5 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=187 id=2355948272} after {offload=1 field=0x2 bytes=193 id=1409489504}
+PASS v4 interval nat none #10: captures decoded, traffic through a before, none after the insertion returned
+OBS  v4 interval nat none summary: runs=10 stale packets min/median/max 0/0/0, last stale ms 0/0/0, tool done ms -/-/-, first through b ms -2.9/-2.4/-1.9
+Terminated
+OBS  v4 interval nat ftnew #1: pre=1753 stale=0 last_stale=- seq_last=- first_b=-2.2 seq_first_b=1766 insert=16.1 notify=-1.4 tool_done=53.5 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=187 id=1868102655} after {offload=1 field=0x2 bytes=171325 id=1702206811}
+PASS v4 interval nat ftnew #1: captures decoded, traffic through a before, none after the insertion returned
+Terminated
+OBS  v4 interval nat ftnew #2: pre=1755 stale=0 last_stale=- seq_last=- first_b=-2.4 seq_first_b=1768 insert=16.1 notify=-1.2 tool_done=67.0 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=129150 id=1200564008} after {offload=1 field=0x2 bytes=174096 id=3686727762}
+PASS v4 interval nat ftnew #2: captures decoded, traffic through a before, none after the insertion returned
+Terminated
+OBS  v4 interval nat ftnew #3: pre=1754 stale=0 last_stale=- seq_last=- first_b=-3.3 seq_first_b=1767 insert=16.6 notify=-1.6 tool_done=53.8 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=129075 id=1323596211} after {offload=1 field=0x2 bytes=174174 id=1460220193}
+PASS v4 interval nat ftnew #3: captures decoded, traffic through a before, none after the insertion returned
+Terminated
+OBS  v4 interval nat ftnew #4: pre=1756 stale=0 last_stale=- seq_last=- first_b=-3.9 seq_first_b=1769 insert=17.7 notify=-2.5 tool_done=73.0 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=129075 id=2067631581} after {offload=1 field=0x2 bytes=174018 id=2825676383}
+PASS v4 interval nat ftnew #4: captures decoded, traffic through a before, none after the insertion returned
+Terminated
+OBS  v4 interval nat ftnew #5: pre=1756 stale=0 last_stale=- seq_last=- first_b=-2.5 seq_first_b=1769 insert=16.5 notify=-1.3 tool_done=64.7 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=129150 id=2142898628} after {offload=1 field=0x2 bytes=174018 id=2685457484}
+PASS v4 interval nat ftnew #5: captures decoded, traffic through a before, none after the insertion returned
+Terminated
+OBS  v4 interval nat ftnew #6: pre=1756 stale=0 last_stale=- seq_last=- first_b=-3.1 seq_first_b=1769 insert=16.7 notify=-1.6 tool_done=55.3 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=129225 id=2245997461} after {offload=1 field=0x2 bytes=174018 id=2805467304}
+PASS v4 interval nat ftnew #6: captures decoded, traffic through a before, none after the insertion returned
+Terminated
+OBS  v4 interval nat ftnew #7: pre=1755 stale=0 last_stale=- seq_last=- first_b=-4.0 seq_first_b=1768 insert=17.7 notify=-2.4 tool_done=65.5 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=129000 id=2656913093} after {offload=1 field=0x2 bytes=174096 id=3496849854}
+PASS v4 interval nat ftnew #7: captures decoded, traffic through a before, none after the insertion returned
+Terminated
+OBS  v4 interval nat ftnew #8: pre=1755 stale=0 last_stale=- seq_last=- first_b=-2.6 seq_first_b=1768 insert=16.4 notify=-1.2 tool_done=59.4 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=128925 id=3439295744} after {offload=1 field=0x2 bytes=174096 id=2171975528}
+PASS v4 interval nat ftnew #8: captures decoded, traffic through a before, none after the insertion returned
+Terminated
+OBS  v4 interval nat ftnew #9: pre=1727 stale=0 last_stale=- seq_last=- first_b=-2.2 seq_first_b=1741 insert=16.7 notify=-1.4 tool_done=58.2 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=127087 id=4293575015} after {offload=1 field=0x2 bytes=176202 id=367305654}
+PASS v4 interval nat ftnew #9: captures decoded, traffic through a before, none after the insertion returned
+Terminated
+OBS  v4 interval nat ftnew #10: pre=1756 stale=0 last_stale=- seq_last=- first_b=-2.6 seq_first_b=1769 insert=16.7 notify=-1.5 tool_done=59.1 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=128925 id=3458543413} after {offload=1 field=0x2 bytes=174018 id=1249998517}
+PASS v4 interval nat ftnew #10: captures decoded, traffic through a before, none after the insertion returned
+OBS  v4 interval nat ftnew summary: runs=10 stale packets min/median/max 0/0/0, last stale ms 0/0/0, tool done ms 53.5/59.25/73.0, first through b ms -4.0/-2.6/-2.2
+17:37:52 == v6 reference without a flowtable: host route
+OBS  v6 reference, before {offload=0 field=0x1 bytes=7920 id=743652732} after {o:wanb=0/1 r:lan=0/1 slow_o=2 slow_r=1 offload=0 field=0x0 bytes=0 id=}
+PASS v6 reference: after the main route nothing leaves through a, the flow follows the main route [a=0 b=1]
+17:37:58 == v6 covering main route: host
+PASS v6 host: offloaded on a before the change
+OBS  v6 host route added: o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=18768 id=3436090208
+FAIL v6 host route added: nothing of the flow leaves through a (INV-1) [a=62 wanb=0]
+     expected /^0 [1-9]/
+     got      62 0
+OBS  v6 host route removed: o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=26452 id=3436090208
+PASS v6 host route removed: the flow (still alive) leaves through a, nothing through wanb
+17:38:05 == v6 covering main route: split
+PASS v6 split: offloaded on a before the change
+OBS  v6 split route added: o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=18542 id=3855936113
+FAIL v6 split route added: nothing of the flow leaves through a (INV-1) [a=62 wanb=0]
+     expected /^0 [1-9]/
+     got      62 0
+OBS  v6 split route removed: o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=26226 id=3855936113
+PASS v6 split route removed: the flow (still alive) leaves through a, nothing through wanb
+17:38:13 == v6 covering main route: ovl
+PASS v6 ovl: offloaded on a before the change
+OBS  v6 ovl route added: o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=18316 id=295840961
+FAIL v6 ovl route added: nothing of the flow leaves through a (INV-1) [a=62 ovl=0]
+     expected /^0 [1-9]/
+     got      62 0
+OBS  v6 ovl route removed: o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=26226 id=295840961
+PASS v6 ovl route removed: the flow (still alive) leaves through a, nothing through ovl
+17:38:20 == v6 covering main route: ovltab
+PASS v6 ovltab: offloaded on a before the change
+OBS  v6 ovltab route added: o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=18768 id=225452158
+FAIL v6 ovltab route added: nothing of the flow leaves through a (INV-1) [a=62 ovl=0]
+     expected /^0 [1-9]/
+     got      62 0
+OBS  v6 ovltab route removed: o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=26452 id=225452158
+PASS v6 ovltab route removed: the flow (still alive) leaves through a, nothing through ovl
+17:38:27 == v6 host route present, flow still offloaded on a, tool: rule
+OBS  v6 tool rule: o:wanb=0/1 r:lan=0/1 slow_o=2 slow_r=1 offload=0 field=0x0 bytes=0 id= client {echo=0 error=29 gap=1.50 first_error=0.06}
+PASS v6 tool rule: as without a flowtable, nothing leaves through a, the main route is followed [a=0 b=1]
+17:38:34 == v6 host route present, flow still offloaded on a, tool: ftnew
+OBS  v6 tool ftnew: o:wanb=0/1 r:lan=0/1 slow_o=2 slow_r=1 offload=0 field=0x0 bytes=0 id= client {echo=0 error=29 gap=1.50 first_error=0.06}
+PASS v6 tool ftnew: as without a flowtable, nothing leaves through a, the main route is followed [a=0 b=1]
+17:38:41 == v6 host route present, flow still offloaded on a, tool: dev
+OBS  v6 tool dev: o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=15378 id=4230373425 client {echo=30 error=0 gap=0.05 first_error=-}
+FAIL v6 tool dev: as without a flowtable, nothing leaves through a, the main route is followed [a=62 b=0]
+     expected /^0 [1-9]/
+     got      62 0
+17:38:48 == v6 host route present, flow still offloaded on a, tool: ctdel
+OBS  v6 tool ctdel: o:wanb=0/1 r:lan=0/1 slow_o=1 slow_r=1 offload=0 field=0x0 bytes=0 id= client {echo=0 error=30 gap=1.51 first_error=0.00} conntrack -D: exit=0 conntrack v1.4.8 (conntrack-tools): 1 flow entries have been deleted.
+PASS v6 conntrack -D on the offloaded entry: accepted, one entry deleted
+PASS v6 tool ctdel: as without a flowtable, nothing leaves through a, the main route is followed [a=0 b=1]
+17:38:55 == v6 tool rule with no route change: the entry survives and is re-admitted
+OBS  v6 keep rule: before {offload=1 field=0x1 bytes=390 id=1808305433} after {o:wana=61/1 r:lan=31/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=467 id=1808305433} client {echo=30 error=0 gap=0.05 first_error=-}
+PASS v6 tool rule, no route change: same entry (id=1808305433), path 1, offloaded again
+PASS v6 tool rule, no route change: through a only, the flow continues (slow-path packets: 1/0)
+17:38:59 == v6 tool ftnew with no route change: the entry survives and is re-admitted
+OBS  v6 keep ftnew: before {offload=1 field=0x1 bytes=390 id=2856493208} after {o:wana=60/2 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=7622 id=2856493208} client {echo=30 error=0 gap=0.05 first_error=-}
+PASS v6 tool ftnew, no route change: same entry (id=2856493208), path 1, offloaded again
+PASS v6 tool ftnew, no route change: through a only, the flow continues (slow-path packets: 2/1)
+17:39:04 == v6 tool dev with no route change: the entry survives and is re-admitted
+OBS  v6 keep dev: before {offload=1 field=0x1 bytes=7920 id=2368514450} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8146 id=2368514450} client {echo=30 error=0 gap=0.05 first_error=-}
+PASS v6 tool dev, no route change: same entry (id=2368514450), path 1, offloaded again
+PASS v6 tool dev, no route change: through a only, the flow continues (slow-path packets: 0/0)
+OBS  v6 interval nat none #1: pre=1397 stale=2587 last_stale=2586.0 seq_last=3999 first_b=- seq_first_b=- insert=16.2 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=295 id=2026413430} after {offload=1 field=0x1 bytes=295 id=2026413430}
+OBS  v6 interval nat none #2: pre=1452 stale=2531 last_stale=2530.4 seq_last=3999 first_b=- seq_first_b=- insert=16.5 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=295 id=3901601806} after {offload=1 field=0x1 bytes=295 id=3901601806}
+OBS  v6 interval nat none summary: runs=2 stale packets min/median/max 2531/2559/2587, last stale ms 2530.4/2558.2/2586.0, tool done ms -/-/-, first through b ms -/-/-
+Terminated
+OBS  v6 interval nat rule #1: pre=1754 stale=11 last_stale=10.2 seq_last=1781 first_b=12.3 seq_first_b=1783 insert=16.9 notify=-1.5 tool_done=21.4 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=295 id=4252961927} after {offload=1 field=0x2 bytes=352 id=3555890954}
+PASS v6 interval nat rule #1: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat rule #2: pre=1756 stale=11 last_stale=10.1 seq_last=1782 first_b=12.4 seq_first_b=1784 insert=16.7 notify=-1.3 tool_done=22.1 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=295 id=2154688137} after {offload=1 field=0x2 bytes=352 id=469909543}
+PASS v6 interval nat rule #2: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat rule #3: pre=1756 stale=11 last_stale=10.2 seq_last=1783 first_b=12.4 seq_first_b=1785 insert=16.9 notify=-1.4 tool_done=22.1 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=295 id=1685225304} after {offload=1 field=0x2 bytes=352 id=1071037474}
+PASS v6 interval nat rule #3: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat rule #4: pre=1757 stale=11 last_stale=10.5 seq_last=1784 first_b=12.7 seq_first_b=1786 insert=17.2 notify=-1.7 tool_done=22.1 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=295 id=533606082} after {offload=1 field=0x2 bytes=352 id=58769769}
+PASS v6 interval nat rule #4: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat rule #5: pre=1756 stale=11 last_stale=10.2 seq_last=1783 first_b=12.3 seq_first_b=1785 insert=16.9 notify=-1.4 tool_done=21.6 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=295 id=1356709422} after {offload=1 field=0x2 bytes=352 id=770557175}
+PASS v6 interval nat rule #5: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat rule #6: pre=1757 stale=11 last_stale=10.4 seq_last=1784 first_b=12.6 seq_first_b=1786 insert=17.4 notify=-1.7 tool_done=22.2 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=295 id=457393864} after {offload=1 field=0x2 bytes=352 id=2273401273}
+PASS v6 interval nat rule #6: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat rule #7: pre=1756 stale=11 last_stale=10.1 seq_last=1784 first_b=12.3 seq_first_b=1786 insert=18.2 notify=-1.8 tool_done=21.7 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=295 id=2204234373} after {offload=1 field=0x2 bytes=352 id=1445715967}
+PASS v6 interval nat rule #7: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat rule #8: pre=1757 stale=11 last_stale=10.4 seq_last=1784 first_b=12.6 seq_first_b=1786 insert=17.3 notify=-1.7 tool_done=22.0 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=295 id=3462466923} after {offload=1 field=0x2 bytes=352 id=2863369174}
+PASS v6 interval nat rule #8: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat rule #9: pre=1757 stale=12 last_stale=11.2 seq_last=1785 first_b=13.3 seq_first_b=1787 insert=17.1 notify=-1.3 tool_done=22.4 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=295 id=3990747244} after {offload=1 field=0x2 bytes=352 id=4250041553}
+PASS v6 interval nat rule #9: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat rule #10: pre=1757 stale=11 last_stale=10.4 seq_last=1784 first_b=12.6 seq_first_b=1786 insert=17.3 notify=-1.6 tool_done=22.0 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=295 id=2902216899} after {offload=1 field=0x2 bytes=352 id=441820874}
+PASS v6 interval nat rule #10: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+OBS  v6 interval nat rule summary: runs=10 stale packets min/median/max 11/11/12, last stale ms 10.1/10.3/11.2, tool done ms 21.4/22.05/22.4, first through b ms 12.3/12.5/13.3
+Terminated
+OBS  v6 interval nat ftnew #1: pre=1756 stale=38 last_stale=37.9 seq_last=1810 first_b=40.0 seq_first_b=1812 insert=16.9 notify=-1.4 tool_done=56.8 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=295 id=2190098457} after {offload=1 field=0x2 bytes=260372 id=3970502173}
+PASS v6 interval nat ftnew #1: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat ftnew #2: pre=1756 stale=39 last_stale=38.3 seq_last=1812 first_b=40.3 seq_first_b=1814 insert=17.7 notify=-1.9 tool_done=58.3 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204799 id=1435081855} after {offload=1 field=0x2 bytes=260134 id=2435493872}
+PASS v6 interval nat ftnew #2: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat ftnew #3: pre=1756 stale=39 last_stale=38.3 seq_last=1811 first_b=40.4 seq_first_b=1813 insert=17.2 notify=-1.3 tool_done=67.5 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204918 id=4254699393} after {offload=1 field=0x2 bytes=260253 id=871584565}
+PASS v6 interval nat ftnew #3: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat ftnew #4: pre=1757 stale=39 last_stale=38.0 seq_last=1812 first_b=40.1 seq_first_b=1814 insert=17.9 notify=-1.9 tool_done=72.6 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204918 id=1455480269} after {offload=1 field=0x2 bytes=260134 id=3518297212}
+PASS v6 interval nat ftnew #4: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat ftnew #5: pre=1765 stale=48 last_stale=47.0 seq_last=1832 first_b=49.1 seq_first_b=1834 insert=20.1 notify=-3.3 tool_done=63.9 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=205037 id=2580395999} after {offload=1 field=0x2 bytes=257754 id=2659162924}
+PASS v6 interval nat ftnew #5: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat ftnew #6: pre=1756 stale=41 last_stale=39.9 seq_last=1813 first_b=42.0 seq_first_b=1815 insert=17.5 notify=-1.5 tool_done=55.1 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204799 id=474125860} after {offload=1 field=0x2 bytes=260015 id=743515935}
+PASS v6 interval nat ftnew #6: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat ftnew #7: pre=1757 stale=39 last_stale=38.7 seq_last=1813 first_b=40.7 seq_first_b=1815 insert=17.5 notify=-1.7 tool_done=58.6 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204680 id=1331313174} after {offload=1 field=0x2 bytes=260015 id=3832580179}
+PASS v6 interval nat ftnew #7: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat ftnew #8: pre=1757 stale=39 last_stale=38.0 seq_last=1812 first_b=40.1 seq_first_b=1814 insert=17.6 notify=-1.6 tool_done=62.6 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204918 id=3035757728} after {offload=1 field=0x2 bytes=260134 id=1870434356}
+PASS v6 interval nat ftnew #8: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat ftnew #9: pre=1756 stale=39 last_stale=38.4 seq_last=1812 first_b=40.5 seq_first_b=1814 insert=17.6 notify=-1.7 tool_done=61.1 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204918 id=235999323} after {offload=1 field=0x2 bytes=260134 id=3960814474}
+PASS v6 interval nat ftnew #9: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+Terminated
+OBS  v6 interval nat ftnew #10: pre=1757 stale=39 last_stale=38.2 seq_last=1812 first_b=40.4 seq_first_b=1814 insert=17.4 notify=-1.5 tool_done=57.5 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=205037 id=1237716638} after {offload=1 field=0x2 bytes=260134 id=1207897244}
+PASS v6 interval nat ftnew #10: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+OBS  v6 interval nat ftnew summary: runs=10 stale packets min/median/max 38/39/48, last stale ms 37.9/38.3/47.0, tool done ms 55.1/59.85/72.6, first through b ms 40.0/40.4/49.1
+OBS  v6 interval nonat none #1: pre=1453 stale=2530 last_stale=2529.9 seq_last=3999 first_b=- seq_first_b=- insert=16.8 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=168504 id=3030949274} after {offload=1 field=0x1 bytes=476000 id=3030949274}
+OBS  v6 interval nonat none #2: pre=1452 stale=2531 last_stale=2530.3 seq_last=3999 first_b=- seq_first_b=- insert=17.2 notify=- tool_done=- late=no tool_rc=- decode=ok; entry before {offload=1 field=0x1 bytes=168742 id=1688617560} after {offload=1 field=0x1 bytes=476000 id=1688617560}
+OBS  v6 interval nonat none summary: runs=2 stale packets min/median/max 2530/2530.5/2531, last stale ms 2529.9/2530.1/2530.3, tool done ms -/-/-, first through b ms -/-/-
+Terminated
+OBS  v6 interval nonat rule #1: pre=1756 stale=12 last_stale=11.1 seq_last=1784 first_b=12.2 seq_first_b=1785 insert=17.0 notify=-1.4 tool_done=22.8 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204680 id=4034411690} after {offload=0 field=0x1 bytes=476000 id=4034411690}
+PASS v6 interval nonat rule #1: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat rule #1: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat rule #2: pre=1756 stale=11 last_stale=10.8 seq_last=1784 first_b=11.9 seq_first_b=1785 insert=17.7 notify=-1.5 tool_done=22.2 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=205037 id=2597779318} after {offload=0 field=0x1 bytes=476000 id=2597779318}
+PASS v6 interval nonat rule #2: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat rule #2: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat rule #3: pre=1756 stale=11 last_stale=10.7 seq_last=1784 first_b=11.8 seq_first_b=1785 insert=17.6 notify=-1.5 tool_done=21.9 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204680 id=1335082010} after {offload=0 field=0x1 bytes=476000 id=1335082010}
+PASS v6 interval nonat rule #3: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat rule #3: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat rule #4: pre=1757 stale=10 last_stale=9.8 seq_last=1784 first_b=10.9 seq_first_b=1785 insert=17.9 notify=-1.7 tool_done=21.8 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204799 id=401620871} after {offload=0 field=0x1 bytes=476000 id=401620871}
+PASS v6 interval nonat rule #4: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat rule #4: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat rule #5: pre=1757 stale=11 last_stale=10.1 seq_last=1785 first_b=11.2 seq_first_b=1786 insert=18.0 notify=-2.0 tool_done=21.8 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204918 id=394135029} after {offload=0 field=0x1 bytes=476000 id=394135029}
+PASS v6 interval nonat rule #5: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat rule #5: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat rule #6: pre=1757 stale=11 last_stale=10.8 seq_last=1785 first_b=11.8 seq_first_b=1786 insert=17.7 notify=-1.7 tool_done=22.4 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204680 id=2133230693} after {offload=0 field=0x1 bytes=476000 id=2133230693}
+PASS v6 interval nonat rule #6: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat rule #6: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat rule #7: pre=1757 stale=11 last_stale=10.8 seq_last=1785 first_b=11.9 seq_first_b=1786 insert=17.8 notify=-1.7 tool_done=22.2 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=205037 id=1734110009} after {offload=0 field=0x1 bytes=476000 id=1734110009}
+PASS v6 interval nonat rule #7: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat rule #7: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat rule #8: pre=1757 stale=11 last_stale=10.1 seq_last=1784 first_b=11.2 seq_first_b=1785 insert=17.6 notify=-1.5 tool_done=21.9 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204918 id=2476564110} after {offload=0 field=0x1 bytes=476000 id=2476564110}
+PASS v6 interval nonat rule #8: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat rule #8: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat rule #9: pre=1757 stale=11 last_stale=10.1 seq_last=1785 first_b=11.1 seq_first_b=1786 insert=18.3 notify=-2.2 tool_done=21.7 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204918 id=3270825179} after {offload=0 field=0x1 bytes=476000 id=3270825179}
+PASS v6 interval nonat rule #9: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat rule #9: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat rule #10: pre=1757 stale=11 last_stale=10.6 seq_last=1785 first_b=11.6 seq_first_b=1786 insert=17.8 notify=-1.7 tool_done=22.3 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=205037 id=3961579228} after {offload=0 field=0x1 bytes=476000 id=3961579228}
+PASS v6 interval nonat rule #10: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat rule #10: without NAT the connection survives the change and continues through b
+OBS  v6 interval nonat rule summary: runs=10 stale packets min/median/max 10/11/12, last stale ms 9.8/10.65/11.1, tool done ms 21.7/22.05/22.8, first through b ms 10.9/11.7/12.2
+Terminated
+OBS  v6 interval nonat ftnew #1: pre=1756 stale=39 last_stale=38.9 seq_last=1812 first_b=40.0 seq_first_b=1813 insert=17.5 notify=-1.3 tool_done=55.3 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204918 id=1293739113} after {offload=0 field=0x1 bytes=476000 id=1293739113}
+PASS v6 interval nonat ftnew #1: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat ftnew #1: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat ftnew #2: pre=1757 stale=39 last_stale=38.2 seq_last=1813 first_b=39.4 seq_first_b=1814 insert=17.9 notify=-1.7 tool_done=61.5 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=205037 id=1734163748} after {offload=0 field=0x1 bytes=476000 id=1734163748}
+PASS v6 interval nonat ftnew #2: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat ftnew #2: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat ftnew #3: pre=1757 stale=39 last_stale=38.0 seq_last=1812 first_b=39.1 seq_first_b=1813 insert=17.9 notify=-1.8 tool_done=62.5 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204799 id=910623824} after {offload=0 field=0x1 bytes=476000 id=910623824}
+PASS v6 interval nonat ftnew #3: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat ftnew #3: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat ftnew #4: pre=1763 stale=50 last_stale=49.0 seq_last=1832 first_b=50.2 seq_first_b=1833 insert=20.8 notify=-1.9 tool_done=70.2 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=205037 id=2786217201} after {offload=0 field=0x1 bytes=476000 id=2786217201}
+PASS v6 interval nonat ftnew #4: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat ftnew #4: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat ftnew #5: pre=1757 stale=40 last_stale=39.0 seq_last=1814 first_b=40.1 seq_first_b=1815 insert=18.4 notify=-1.9 tool_done=57.7 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=205037 id=3070791335} after {offload=0 field=0x1 bytes=476000 id=3070791335}
+PASS v6 interval nonat ftnew #5: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat ftnew #5: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat ftnew #6: pre=1758 stale=39 last_stale=38.7 seq_last=1814 first_b=39.9 seq_first_b=1815 insert=18.2 notify=-1.8 tool_done=70.3 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=205156 id=3839221805} after {offload=0 field=0x1 bytes=476000 id=3839221805}
+PASS v6 interval nonat ftnew #6: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat ftnew #6: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat ftnew #7: pre=1758 stale=40 last_stale=39.0 seq_last=1814 first_b=40.3 seq_first_b=1815 insert=17.9 notify=-1.6 tool_done=69.4 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204918 id=64534799} after {offload=0 field=0x1 bytes=476000 id=64534799}
+PASS v6 interval nonat ftnew #7: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat ftnew #7: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat ftnew #8: pre=1758 stale=40 last_stale=39.0 seq_last=1814 first_b=40.1 seq_first_b=1815 insert=17.8 notify=-1.5 tool_done=67.3 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=205037 id=970646198} after {offload=0 field=0x1 bytes=476000 id=970646198}
+PASS v6 interval nonat ftnew #8: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat ftnew #8: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat ftnew #9: pre=1757 stale=39 last_stale=38.0 seq_last=1813 first_b=39.1 seq_first_b=1814 insert=18.4 notify=-2.2 tool_done=64.8 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=205037 id=4128428551} after {offload=0 field=0x1 bytes=476000 id=4128428551}
+PASS v6 interval nonat ftnew #9: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat ftnew #9: without NAT the connection survives the change and continues through b
+Terminated
+OBS  v6 interval nonat ftnew #10: pre=1758 stale=39 last_stale=38.0 seq_last=1814 first_b=39.1 seq_first_b=1815 insert=18.4 notify=-2.3 tool_done=57.1 late=no tool_rc=0 decode=ok; entry before {offload=1 field=0x1 bytes=204799 id=1979827285} after {offload=0 field=0x1 bytes=476000 id=1979827285}
+PASS v6 interval nonat ftnew #10: captures decoded, traffic through a before, the tool completed successfully, no stale packet later than 2 ms after it
+PASS v6 interval nonat ftnew #10: without NAT the connection survives the change and continues through b
+OBS  v6 interval nonat ftnew summary: runs=10 stale packets min/median/max 39/39/50, last stale ms 38.0/38.8/49.0, tool done ms 55.3/63.65/70.3, first through b ms 39.1/39.95/50.2
+OBS  v4 reply-first admission, any direction=1: before {offload=1 field=0x1 bytes=3420 id=1335932060} client silent {offload=1 field=0x1 bytes=4620 id=1335932060} heard again {o:wana=31/0 r:lan=80/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8250 id=1335932060}
+PASS v4 reply-first admission, any direction admits: the original direction pinned back to a past the main route
+OBS  v4 reply-first admission, any direction=0: before {offload=1 field=0x1 bytes=3390 id=345945299} client silent {offload=0 field=0x1 bytes=4590 id=345945299} heard again {o:wanb=27/3 r:lan=67/9 slow_o=4 slow_r=8 offload=1 field=0x2 bytes=3300 id=345945299}
+PASS v4 reply-first admission, original direction only: nothing through a, the main route followed
+OBS  v6 reply-first admission, any direction=1: before {offload=1 field=0x1 bytes=5700 id=3129344057} client silent {offload=1 field=0x1 bytes=7700 id=3129344057} heard again {o:wanb=31/0 r:lan=0/79 slow_o=0 slow_r=79 offload=1 field=0x1 bytes=13850 id=3129344057}
+OBS  v6 reply-first admission, any direction admits: through a 0, through b 31 (IPv6's lookup with a source address does not require the output interface)
+OBS  v6 reply-first admission, any direction=0: before {offload=1 field=0x1 bytes=5650 id=2445676937} client silent {offload=0 field=0x1 bytes=7650 id=2445676937} heard again {o:wanb=27/3 r:lan=68/9 slow_o=4 slow_r=7 offload=1 field=0x2 bytes=5650 id=2445676937}
+PASS v6 reply-first admission, original direction only: nothing through a, the main route followed
+OBS  v4 inbound, main route to the remote via b, none: before {offload=0 field=0x1 bytes=5817 id=13544657} after {o:lan=0/62 r:wanb=0/31 slow_o=64 slow_r=32 offload=0 field=0x1 bytes=11461 id=13544657} {echo=34 error=0}
+OBS  v4 inbound, main route to the remote via b, r2: before {offload=1 field=0x1 bytes=5817 id=3564223660} after {o:lan=60/2 r:wana=30/0 r:wanb=0/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=11295 id=3564223660} {echo=33 error=0}
+OBS  v4 inbound, main route to the remote via b, final: before {offload=1 field=0x1 bytes=5651 id=239312371} after {o:lan=0/62 r:wanb=0/31 slow_o=64 slow_r=32 offload=0 field=0x1 bytes=11461 id=239312371} {echo=34 error=0}
+OBS  v4 inbound, main route to the remote via b, final-none: before {offload=1 field=0x1 bytes=5817 id=3170604555} after {o:lan=61/1 r:wana=31/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=11461 id=3170604555} {echo=34 error=0}
+OBS  v4 inbound, main route to the remote via b, final evidence, before the late retirement: {o:lan=61/1 r:wana=31/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=11461 id=2340584028}
+OBS  v4 inbound, main route to the remote via b, final-late: before {offload=1 field=0x1 bytes=5817 id=2340584028} after {o:lan=0/62 r:wanb=0/31 slow_o=62 slow_r=31 offload=0 field=0x1 bytes=18433 id=2340584028} {echo=33 error=0}
+PASS v4 inbound, main route to the remote via b, no flowtable: the replies follow b (INV-1)
+PASS v4 inbound, main route to the remote via b, round 2's evidence: re-admitted, the replies put back on a (reproduced)
+PASS v4 inbound, main route to the remote via b, final evidence: the replies follow b only, as without a flowtable
+PASS v4 inbound, main route to the remote via b, final evidence without a retirement: the replies stay on a (IPv4: re-admitted from the old evidence after the cache flush; the routing interval covers every accelerated connection)
+PASS v4 inbound, main route to the remote via b, final evidence, retirement 1.5 s late: on a before it
+PASS v4 inbound, main route to the remote via b, final evidence, retirement 1.5 s late: after it, the replies follow b only
+OBS  v6 inbound, main route to the remote via b, none: before {offload=0 field=0x1 bytes=7923 id=2039318320} after {o:lan=0/62 r:wanb=0/31 slow_o=62 slow_r=31 offload=0 field=0x1 bytes=15607 id=2039318320} {echo=33 error=0}
+OBS  v6 inbound, main route to the remote via b, r2: before {offload=1 field=0x1 bytes=7923 id=1907299102} after {o:lan=0/62 r:wanb=30/1 slow_o=64 slow_r=1 offload=1 field=0x1 bytes=15607 id=1907299102} {echo=34 error=0}
+OBS  v6 inbound, main route to the remote via b, final: before {offload=1 field=0x1 bytes=7923 id=1027809099} after {o:lan=0/62 r:wanb=0/31 slow_o=64 slow_r=32 offload=0 field=0x1 bytes=15607 id=1027809099} {echo=34 error=0}
+OBS  v6 inbound, main route to the remote via b, final-none: before {offload=1 field=0x1 bytes=7923 id=431826089} after {o:lan=62/0 r:wana=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=15607 id=431826089} {echo=34 error=0}
+OBS  v6 inbound, main route to the remote via b, final evidence, before the late retirement: {o:lan=62/0 r:wana=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=15607 id=176497713}
+OBS  v6 inbound, main route to the remote via b, final-late: before {offload=1 field=0x1 bytes=7923 id=176497713} after {o:lan=0/64 r:wanb=0/32 slow_o=62 slow_r=31 offload=0 field=0x1 bytes=25099 id=176497713} {echo=33 error=0}
+PASS v6 inbound, main route to the remote via b, no flowtable: the replies follow b (INV-1)
+OBS  v6 inbound, main route to the remote via b, round 2's evidence: replies a=0 b=31 (IPv6's lookup with a source address does not require the output interface)
+PASS v6 inbound, main route to the remote via b, final evidence: the replies follow b only, as without a flowtable
+PASS v6 inbound, main route to the remote via b, final evidence without a retirement: the replies stay on a (IPv4: re-admitted from the old evidence after the cache flush; the routing interval covers every accelerated connection)
+PASS v6 inbound, main route to the remote via b, final evidence, retirement 1.5 s late: on a before it
+PASS v6 inbound, main route to the remote via b, final evidence, retirement 1.5 s late: after it, the replies follow b only
+OBS  v4 tos-selected next hop for the replies, none: frames to the other next hop 0, {offload=0 field=0x1 bytes=10796 id=3616073633} {echo=32 error=0}
+OBS  v4 tos-selected next hop for the replies, ft: frames to the other next hop 10, {offload=1 field=0x1 bytes=1164 id=10607742} {echo=0 error=32}
+PASS v4 tos-selected next hop, no flowtable: the replies reach the client
+PASS v4 tos-selected next hop, flowtable: the accelerated replies go to the next hop the reverse lookup selects (same interface, the evidence matches; reproduced)
+OBS  v6 tos-selected next hop for the replies, none: frames to the other next hop 0, {offload=0 field=0x1 bytes=14700 id=2915439538} {echo=31 error=0}
+OBS  v6 tos-selected next hop for the replies, ft: frames to the other next hop 10, {offload=1 field=0x1 bytes=1568 id=998678698} {echo=0 error=31}
+PASS v6 tos-selected next hop, no flowtable: the replies reach the client
+PASS v6 tos-selected next hop, flowtable: the accelerated replies go to the next hop the reverse lookup selects (same interface, the evidence matches; reproduced)
+OBS  v4 iiflo-selected next hop for the replies, none: frames to the other next hop 0, {offload=0 field=0x1 bytes=10630 id=3649566180} {echo=31 error=0}
+OBS  v4 iiflo-selected next hop for the replies, ft: frames to the other next hop 10, {offload=1 field=0x1 bytes=1164 id=3744577763} {echo=0 error=32}
+PASS v4 iiflo-selected next hop, no flowtable: the replies reach the client
+PASS v4 iiflo-selected next hop, flowtable: the accelerated replies go to the next hop the reverse lookup selects (same interface, the evidence matches; reproduced)
+OBS  v6 iiflo-selected next hop for the replies, none: frames to the other next hop 0, {offload=0 field=0x1 bytes=14700 id=4271255901} {echo=31 error=0}
+OBS  v6 iiflo-selected next hop for the replies, ft: frames to the other next hop 10, {offload=1 field=0x1 bytes=1568 id=2778579962} {echo=0 error=31}
+PASS v6 iiflo-selected next hop, no flowtable: the replies reach the client
+PASS v6 iiflo-selected next hop, flowtable: the accelerated replies go to the next hop the reverse lookup selects (same interface, the evidence matches; reproduced)
+OBS  v6 reply ingress, replies first through b then through a (forward drop there), none: before {offload=0 field=0x1 bytes=3552 id=2916517006} after {o:wana=0/3 slow_o=3 slow_r=0 offload=0 field=0x1 bytes=4107 id=2916517006} {echo=0 error=3}
+OBS  v6 reply ingress, replies first through b then through a (forward drop there), nopart: before {offload=1 field=0x1 bytes=3663 id=1785442465} after {o:wana=31/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=8103 id=1785442465} {echo=33 error=0}
+OBS  v6 reply ingress, replies first through b then through a (forward drop there), final: before {offload=0 field=0x1 bytes=3663 id=637054857} after {o:wana=0/3 slow_o=3 slow_r=0 offload=0 field=0x1 bytes=4218 id=637054857} {echo=0 error=3}
+PASS v6 reply ingress, no flowtable: the replies through a are dropped
+PASS v6 reply ingress, evidence not partitioned by input interface: admitted, the replies through a bypass the forward drop (reproduced)
+PASS v6 reply ingress, final evidence: not admitted, the replies through a are dropped
+OBS  leak sink flows: none
+PASS whole run: nothing reached the leak sink (v4 v6)
+
+t3-inv1.sh: 144 passed, 5 failed (kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

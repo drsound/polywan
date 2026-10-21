@@ -1,0 +1,107 @@
+# revision: 06ba4df on spikes-2.1, synced 2026-10-15T15:01:20Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   8fc31e3e50ecfdbf9f5d091979e94a44f4b274f4cb9ef4deb44cb87679299d47  s8-flow-offload/s8lib.sh
+# revision:   ffa6be384197fdd1e3d1e8460ab87b7fc88979fb09be46563d467a2a28c7029a  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   13d4a478aa4a93d6f99eea8bda589c9e360e77d3d4188ad3602831b7f7becd9f  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# revision:   9a056105c682ef9dfdecbdca82dea404927bc535d3f0487feb655222e9b716f9  s8b-offload-benchmark/g0-concurrent.sh
+# revision:   e5067806a6b830501d4d6416399317a62bbed1ade8477f5368cc0fdb83df1981  s8b-offload-benchmark/g0-run.sh
+# kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4), ip utility, iproute2-6.15.0, libbpf 1.5.0
+17:46:59 == v4 {a,b} -> {b}, continuous traffic
+OBS  v4 {a,b} -> {b}, continuous traffic S1: out {o:wana=68/0 r:lan=34/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=12456 id=1382907486} {echo=35 error=0 gap=0.05 first_error=-}; in {o:lan=74/0 r:wana=37/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=12125 id=3019995032} {echo=38 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v4 {a,b} -> {b}, continuous traffic S1: nothing of either flow leaves through b, c or the OS default
+PASS v4 {a,b} -> {b}, continuous traffic S1: nothing reached the leak sink
+PASS v4 {a,b} -> {b}, continuous traffic S1: both flows continue through a
+PASS v4 {a,b} -> {b}, continuous traffic S1: both entries keep path 1 and are offloaded
+OBS  v4 {a,b} -> {b}, continuous traffic S2: out {o:wana=84/2 r:lan=42/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=21752 id=1382907486} {echo=37 error=0 gap=0.05 first_error=-}; in {o:lan=92/2 r:wana=46/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=21421 id=3019995032} {echo=39 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v4 {a,b} -> {b}, continuous traffic S2: nothing of either flow leaves through b, c or the OS default
+PASS v4 {a,b} -> {b}, continuous traffic S2: nothing reached the leak sink
+PASS v4 {a,b} -> {b}, continuous traffic S2: both flows continue through a
+PASS v4 {a,b} -> {b}, continuous traffic S2: both entries keep path 1 and are offloaded
+OBS  v4 {a,b} -> {b}, continuous traffic S3: out {o:wana=28/2 r:lan=15/0 slow_o=2 slow_r=0 offload=0 field=0x1 bytes=27847 id=1382907486} {echo=0 error=33 gap=1.81 first_error=0.20}; in {o:lan=28/2 r:wana=15/0 slow_o=2 slow_r=0 offload=0 field=0x1 bytes=27184 id=3019995032} {echo=0 error=34 gap=1.90 first_error=0.20}; unreachables 2
+PASS v4 {a,b} -> {b}, continuous traffic S3: nothing of either flow leaves through b, c or the OS default
+PASS v4 {a,b} -> {b}, continuous traffic S3: nothing reached the leak sink
+OBS  v4 {a,b} -> {b}, continuous traffic S3: packets of either flow through a in the capture: 75, after the path rule's deletion returned: 0
+PASS v4 {a,b} -> {b}, continuous traffic S3: nothing of either flow leaves through a after the deletion of a's path rule returned
+PASS v4 {a,b} -> {b}, continuous traffic S3: neither flow gets an answer
+OBS  v4 {a,b} -> {b}, continuous traffic S4: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=27904 id=1382907486} {echo=0 error=37 gap=1.84 first_error=0.02}; in {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=27241 id=3019995032} {echo=0 error=38 gap=1.93 first_error=0.02}; unreachables 1
+PASS v4 {a,b} -> {b}, continuous traffic S4: nothing of either flow leaves through b, c or the OS default
+PASS v4 {a,b} -> {b}, continuous traffic S4: nothing reached the leak sink
+PASS v4 {a,b} -> {b}, continuous traffic S4: nothing of either flow leaves through a either
+PASS v4 {a,b} -> {b}, continuous traffic S4: neither flow gets an answer
+17:47:16 == v4 empty active set, continuous traffic
+OBS  v4 empty active set, continuous traffic: active set emptied before S2
+OBS  v4 empty active set, continuous traffic S2: out {o:wana=86/2 r:lan=43/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=13950 id=2190761006} {echo=36 error=0 gap=0.05 first_error=-}; in {o:lan=92/2 r:wana=46/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=13619 id=2951343503} {echo=38 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v4 empty active set, continuous traffic S2: nothing of either flow leaves through b, c or the OS default
+PASS v4 empty active set, continuous traffic S2: nothing reached the leak sink
+PASS v4 empty active set, continuous traffic S2: both flows continue through a
+PASS v4 empty active set, continuous traffic S2: both entries keep path 1 and are offloaded
+OBS  v4 empty active set, continuous traffic S3: out {o:wana=30/2 r:lan=16/0 slow_o=2 slow_r=0 offload=0 field=0x1 bytes=20377 id=2190761006} {echo=0 error=33 gap=1.81 first_error=0.20}; in {o:lan=30/2 r:wana=16/0 slow_o=2 slow_r=0 offload=0 field=0x1 bytes=19548 id=2951343503} {echo=0 error=34 gap=1.90 first_error=0.20}; unreachables 2
+PASS v4 empty active set, continuous traffic S3: nothing of either flow leaves through b, c or the OS default
+PASS v4 empty active set, continuous traffic S3: nothing reached the leak sink
+OBS  v4 empty active set, continuous traffic S3: packets of either flow through a in the capture: 78, after the path rule's deletion returned: 0
+PASS v4 empty active set, continuous traffic S3: nothing of either flow leaves through a after the deletion of a's path rule returned
+PASS v4 empty active set, continuous traffic S3: neither flow gets an answer
+OBS  v4 empty active set, continuous traffic S4: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=20434 id=2190761006} {echo=0 error=38 gap=1.87 first_error=0.01}; in {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=19605 id=2951343503} {echo=0 error=39 gap=1.96 first_error=0.01}; unreachables 1
+PASS v4 empty active set, continuous traffic S4: nothing of either flow leaves through b, c or the OS default
+PASS v4 empty active set, continuous traffic S4: nothing reached the leak sink
+PASS v4 empty active set, continuous traffic S4: nothing of either flow leaves through a either
+PASS v4 empty active set, continuous traffic S4: neither flow gets an answer
+17:47:32 == v6 {a,b} -> {b}, continuous traffic
+OBS  v6 {a,b} -> {b}, continuous traffic S1: out {o:wana=68/0 r:lan=34/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=16960 id=576648209} {echo=36 error=0 gap=0.05 first_error=-}; in {o:lan=74/0 r:wana=37/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=16511 id=2900116747} {echo=38 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v6 {a,b} -> {b}, continuous traffic S1: nothing of either flow leaves through b, c or the OS default
+PASS v6 {a,b} -> {b}, continuous traffic S1: nothing reached the leak sink
+PASS v6 {a,b} -> {b}, continuous traffic S1: both flows continue through a
+PASS v6 {a,b} -> {b}, continuous traffic S1: both entries keep path 1 and are offloaded
+OBS  v6 {a,b} -> {b}, continuous traffic S2: out {o:wana=84/2 r:lan=42/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=29616 id=576648209} {echo=36 error=0 gap=0.05 first_error=-}; in {o:lan=92/2 r:wana=46/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=28941 id=2900116747} {echo=38 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v6 {a,b} -> {b}, continuous traffic S2: nothing of either flow leaves through b, c or the OS default
+PASS v6 {a,b} -> {b}, continuous traffic S2: nothing reached the leak sink
+PASS v6 {a,b} -> {b}, continuous traffic S2: both flows continue through a
+PASS v6 {a,b} -> {b}, continuous traffic S2: both entries keep path 1 and are offloaded
+OBS  v6 {a,b} -> {b}, continuous traffic S3: out {o:wana=30/2 r:lan=16/0 slow_o=2 slow_r=0 offload=0 field=0x1 bytes=38522 id=576648209} {echo=0 error=32 gap=1.81 first_error=0.21}; in {o:lan=30/7 r:wana=16/0 slow_o=7 slow_r=0 offload=0 field=0x1 bytes=38193 id=2900116747} {echo=0 error=34 gap=1.90 first_error=0.21}; unreachables 28
+PASS v6 {a,b} -> {b}, continuous traffic S3: nothing of either flow leaves through b, c or the OS default
+PASS v6 {a,b} -> {b}, continuous traffic S3: nothing reached the leak sink
+OBS  v6 {a,b} -> {b}, continuous traffic S3: packets of either flow through a in the capture: 78, after the path rule's deletion returned: 0
+PASS v6 {a,b} -> {b}, continuous traffic S3: nothing of either flow leaves through a after the deletion of a's path rule returned
+PASS v6 {a,b} -> {b}, continuous traffic S3: neither flow gets an answer
+OBS  v6 {a,b} -> {b}, continuous traffic S4: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=39292 id=576648209} {echo=0 error=38 gap=1.87 first_error=0.00}; in {o:lan=0/1 slow_o=1 slow_r=0 offload=0 field=0x1 bytes=39355 id=2900116747} {echo=0 error=39 gap=1.95 first_error=0.00}; unreachables 16
+PASS v6 {a,b} -> {b}, continuous traffic S4: nothing of either flow leaves through b, c or the OS default
+PASS v6 {a,b} -> {b}, continuous traffic S4: nothing reached the leak sink
+PASS v6 {a,b} -> {b}, continuous traffic S4: nothing of either flow leaves through a either
+PASS v6 {a,b} -> {b}, continuous traffic S4: neither flow gets an answer
+17:47:50 == v6 empty active set, continuous traffic
+OBS  v6 empty active set, continuous traffic: active set emptied before S2
+OBS  v6 empty active set, continuous traffic S2: out {o:wana=86/2 r:lan=43/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=19220 id=3845499557} {echo=36 error=0 gap=0.05 first_error=-}; in {o:lan=92/2 r:wana=46/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=18545 id=982693454} {echo=38 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v6 empty active set, continuous traffic S2: nothing of either flow leaves through b, c or the OS default
+PASS v6 empty active set, continuous traffic S2: nothing reached the leak sink
+PASS v6 empty active set, continuous traffic S2: both flows continue through a
+PASS v6 empty active set, continuous traffic S2: both entries keep path 1 and are offloaded
+OBS  v6 empty active set, continuous traffic S3: out {o:wana=30/2 r:lan=16/0 slow_o=2 slow_r=0 offload=0 field=0x1 bytes=28126 id=3845499557} {echo=0 error=32 gap=1.81 first_error=0.21}; in {o:lan=30/7 r:wana=16/0 slow_o=7 slow_r=0 offload=0 field=0x1 bytes=27797 id=982693454} {echo=0 error=34 gap=1.90 first_error=0.21}; unreachables 28
+PASS v6 empty active set, continuous traffic S3: nothing of either flow leaves through b, c or the OS default
+PASS v6 empty active set, continuous traffic S3: nothing reached the leak sink
+OBS  v6 empty active set, continuous traffic S3: packets of either flow through a in the capture: 78, after the path rule's deletion returned: 0
+PASS v6 empty active set, continuous traffic S3: nothing of either flow leaves through a after the deletion of a's path rule returned
+PASS v6 empty active set, continuous traffic S3: neither flow gets an answer
+OBS  v6 empty active set, continuous traffic S4: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=29127 id=3845499557} {echo=0 error=37 gap=1.86 first_error=0.02}; in {o:lan=0/1 slow_o=1 slow_r=0 offload=0 field=0x1 bytes=28959 id=982693454} {echo=0 error=39 gap=1.95 first_error=0.02}; unreachables 21
+PASS v6 empty active set, continuous traffic S4: nothing of either flow leaves through b, c or the OS default
+PASS v6 empty active set, continuous traffic S4: nothing reached the leak sink
+PASS v6 empty active set, continuous traffic S4: nothing of either flow leaves through a either
+PASS v6 empty active set, continuous traffic S4: neither flow gets an answer
+OBS  leak sink flows: none
+PASS whole run: nothing reached the leak sink (v4 v6)
+
+t4-retire.sh: 57 passed, 0 failed (kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

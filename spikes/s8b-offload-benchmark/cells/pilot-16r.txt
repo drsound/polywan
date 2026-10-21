@@ -1,0 +1,4 @@
+# Duration check for 16 reverse streams (pilot review, finding 7):
+# 4 blocks of 20 s and 60 s interleaved, v4, 80% load.
+p-a16R-20 4 20 5 tcp 4 16 1015611104 R
+p-a16R-60 4 60 5 tcp 4 16 1015611104 R

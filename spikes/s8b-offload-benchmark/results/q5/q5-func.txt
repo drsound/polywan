@@ -1,0 +1,27 @@
+OBS F1-foreign-nft: EV:nftgen SUBMIT:1874555 OWN:nftgen DONE:1874555
+OBS F1-cleanup: EV:nftgen SUBMIT:1874563 OWN:nftgen DONE:1874563
+OBS F2-quiet: 
+OBS F3-during-1: EV:route4 SUBMIT:1874609 OWN:nftgen EV:route4 DONE:1874609 SUBMIT:1874621 OWN:nftgen DONE:1874621
+OBS F3-cleanup-1: EV:route4 SUBMIT:1874629 EV:route4 OWN:nftgen DONE:1874629 SUBMIT:1874634 OWN:nftgen DONE:1874634
+OBS F3-during-2: EV:route4 SUBMIT:1874640 OWN:nftgen EV:route4 DONE:1874640 SUBMIT:1874645 OWN:nftgen DONE:1874645
+OBS F3-cleanup-2: EV:route4 SUBMIT:1874652 EV:route4 OWN:nftgen DONE:1874652 SUBMIT:1874657 OWN:nftgen DONE:1874657
+OBS F3-during-3: EV:route4 SUBMIT:1874663 OWN:nftgen EV:route4 DONE:1874663 SUBMIT:1874668 OWN:nftgen DONE:1874668
+OBS F3-cleanup-3: EV:route4 SUBMIT:1874675 EV:route4 OWN:nftgen DONE:1874675 SUBMIT:1874680 OWN:nftgen DONE:1874680
+OBS F4-neigh-add: 
+OBS F4-neigh-state: 
+OBS F4-neigh-lladdr: EV:neigh SUBMIT:1874695 OWN:nftgen DONE:1874695
+OBS F4-cleanup: 
+PASS F1 a foreign nftables transaction retires once
+PASS F1 the retirement completes and its own generation notification is recognised by PID
+PASS F2 no retirement without a foreign event in 5 s (own transactions do not loop)
+OBS F3-during-1: second insertion during the first retirement: True; retirements 2
+PASS F3 #1 the event during the retirement gets exactly one follow-up, started after the first completed, completed
+OBS F3-during-2: second insertion during the first retirement: True; retirements 2
+PASS F3 #2 the event during the retirement gets exactly one follow-up, started after the first completed, completed
+OBS F3-during-3: second insertion during the first retirement: True; retirements 2
+PASS F3 #3 the event during the retirement gets exactly one follow-up, started after the first completed, completed
+PASS F3 an event demonstrably during a retirement in at least one trial (3 of 3)
+PASS F4 a new neighbour entry does not retire
+PASS F4 a neighbour state change with the same address does not retire
+PASS F4 a new link-layer address retires once
+functional checks: 0 FAIL

@@ -1,0 +1,55 @@
+######## t14-ks-lifecycle.sh (S6c, round 4) 2026-10-12T13:23:31Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: dba4711 on spikes-2.1, synced 2026-10-12T13:23:27Z
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   8ab934e21ec64be81fae6a3fb21f124370df22b6133affa4e7fefb4eaf7eb452  lib/peer.py
+# revision:   db66b7fd1442246f2c9b8c9e81bd407065650035385ec27206dc911a77d07459  s6-coexistence/r3lib.sh
+# revision:   cbcce1c4138335011d2e10a259ce300e4d56611988fd5900a7561f21462b2744  s6-coexistence/r4lib.sh
+# revision:   628aa99617434e6f98f5ef291e154fe45c42e0a0a513d5417cc3793183333e00  s6-coexistence/s6lib.sh
+# revision:   745240c68538050feb5761b256dc262d7b9d008fba6351f451d09ec7817c2c95  s6-coexistence/t1-wgquick.sh
+# revision:   3c2b3149a5f1e489577bae4018b7f5b2e875ae5d1d3d11e6f0243bbe00f5a567  s6-coexistence/t10-matrix.sh
+# revision:   3875e24e40bb7e7d751f8e24437d49b76b2d81f5d5349904abf9541b96292a57  s6-coexistence/t11-ks-filter.sh
+# revision:   f332f2ac0891e0072d36430886442b62ec754e6fddb2797f027377e543b9536c  s6-coexistence/t13-ks-two.sh
+# revision:   796f89e161645fd73b9eea7fb5067665c7106006c8071baf1e4800ba38ab7032  s6-coexistence/t14-ks-lifecycle.sh
+# revision:   be676ce48024cbef87e7f3574db88773c3d46b328f977d70c53bc6a6d0616149  s6-coexistence/t2-tailscale.sh
+# revision:   1e6d39368d6466c80597173048c64b385714deedb1fc5d681fcebcea4a0f1d9d  s6-coexistence/t3-wg-recipes.sh
+# revision:   8be17abea57fc80683fb8c12564a8d4f3b359f15c74e4c14786b58963347006c  s6-coexistence/t4-tailscale-exit.sh
+# revision:   dccc0b0f285c868c4c06fe5243e27d74563a9475349455c55752d6e3c2fbd2ff  s6-coexistence/t5-overlay.sh
+# revision:   001f910fb5df55b78df066224fbbce08b18666b54c3edb8479c94c0cd5ba8fda  s6-coexistence/t6-precedence.sh
+# revision:   8e1c87e52762df6c9f8219bc4d62a323c28d68fcd21ca5dd14ef22858d2c6f36  s6-coexistence/t7-two-overlays.sh
+# revision:   97af77aff0b421ab08be0f59f28ed744b3c25e4dc19c6a549d824da8ef531968  s6-coexistence/t8-killswitch.sh
+# revision:   9b6e3b3a54486d40dd7c087108c1fe7edc43a70b653a14c76f747d3cfb1c4b73  s6-coexistence/t9-derive.sh
+# revision:   dc6d90c540b434b356d1e866ca2703b14f87d6f405fc405919bd76628f9dac3b  s6-coexistence/s6check.py
+# revision:   52ddeeed7e4ed946dd5d4f80f50e13507284d1e24fe9136d96ac4c83bf738a72  s6-coexistence/s6tool.py
+# snapshots: /root/spikes/s6a/out/round4d/snap-t14-7.1.13+deb13-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+
+13:23:31 == ts-restart-hostname
+  polywan started
+  OBS [ts-restart-hostname tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  OBS [ts-restart-hostname exit node] usable after 1 attempt(s); table 52 default: default dev tailscale0 
+  PASS [ts-restart-hostname exit node: LAN] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  OBS [ts-restart-hostname tailscaled restarted] BackendState NoState after 32.8 s
+  FAIL [ts-restart-hostname LAN through the exit node after the restart] got 'no', expected 'yes'
+  OBS [ts-restart-hostname control URL] http://hs.s6.test:8080; state kept across the restart
+  OBS [ts-restart-hostname after the restart] first LAN flow at attempt none (64.8 s); control packets on the providers 3; filter counters ex_probe=1584 ex_tr_0x00ff0000=356 ex_nd=28 rej_forward=60 rej_output=28
+  snapshot ts-restart-hostname/end
+
+13:25:08 == unmanaged
+  polywan: no balancing route after 10 s
+  OBS [unmanaged PolyWAN IPv6 rules] 0
+  PASS [unmanaged IPv4 LAN] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  OBS [unmanaged IPv6 router, unmanaged family (observed)] obs (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  OBS [unmanaged IPv6 LAN, unmanaged family (observed)] obs (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  OBS [unmanaged IPv6 filter counters] ex_probe=72 ex_tr_0x00ffffff=42 rej_forward=4 rej_output=4
+  PASS [unmanaged unmanaged IPv6 plumbing: RS and DHCPv6 on the provider] 1 1
+  OBS [unmanaged unmanaged IPv6: inbound to the router after a neighbour flush (observed)] obs (4 flows): tcp 2001:db8:a::2 timeout@-; udp 2001:db8:a::2 timeout@-; tcp 2001:db8:a::2 timeout@-; udp 2001:db8:a::2 timeout@-
+  OBS [unmanaged unmanaged IPv6 inbound: filter counters] ex_probe=192 ex_tr_0x00ffffff=62 ex_nd=7 ex_dhcp=2 rej_forward=4 rej_output=10
+  OBS [unmanaged routes for wanx] oif: 198.18.100.10 dev wanx src 203.0.113.2 uid 0 ; from: 198.18.100.10 from 203.0.113.2 dev wg0 table 51820 uid 0 
+  wanx dev sent
+  wanx addr sent
+  OBS [unmanaged undeclared egress wanx] leak sink v4=0 v6=0; router postrouting on wanx: packets 1
+
+RESULT t14-ks-lifecycle.sh: PASS=3 FAIL=1 OBS=13

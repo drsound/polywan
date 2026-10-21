@@ -1,0 +1,7 @@
+#!/bin/sh
+# vpnc-script for openconnect inside a test namespace: the routes exactly as
+# vpnc-script installs them, but no DNS change (the namespace's resolv.conf
+# is a bind mount, and resolvectl would reach the host's resolver), so the
+# DNS variables are cleared before the script runs.
+unset INTERNAL_IP4_DNS INTERNAL_IP6_DNS CISCO_DEF_DOMAIN CISCO_SPLIT_DNS
+exec /usr/share/vpnc-scripts/vpnc-script "$@"

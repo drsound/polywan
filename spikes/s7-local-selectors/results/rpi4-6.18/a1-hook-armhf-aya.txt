@@ -1,0 +1,48 @@
+# revision: f5355a9 on spikes-2.1 + working tree, synced 2026-10-12T18:32:18Z
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   c91e856cf82c80e61de63438e239d4e063bad8b0ff2a6319aaefc4c0c09e4f1f  s7-local-selectors/a1-hook.sh
+# revision:   3a2a6a16ece8ff4614b9fd129316cc237f58fae8fe4cea1ec3b8365cde5d9804  s7-local-selectors/a2-unit.sh
+# revision:   0efce17a83bd9796062c7477c7251e36f4cef62c36d6b4ded91e04fc9b2c87ee  s7-local-selectors/run.sh
+# revision:   ece33a4954e11d949af5d03417a6e7eb2c2a0137a5fe1cfd521ad88e402817d7  s7-local-selectors/s7lib.sh
+# revision:   2ea91165b76226eacf2380c247b24259c124d08e5de34319e0923099d93a30ce  s7-local-selectors/t1-select.sh
+# revision:   4e7b1ba58712c60e035d607c389cd432de30c07bc9ff2e6457d47c22d079a522  s7-local-selectors/t2-continuity.sh
+# revision:   d35751381d1f2bbc56c923490888d048a52f1e8d5688bdce42956e1a49b1835b  s7-local-selectors/t3-binding.sh
+# revision:   fb1303c8c714acf5025f98305985a8c123ccca11499d13941bb83f3f4b344581  s7-local-selectors/t4-fallthrough.sh
+# revision:   788eec4085b5c788d762992ad9c8d5d5eaa91a02404cceac265a2e68090d61c5  s7-local-selectors/t5-regress.sh
+# revision:   5edb4208fe151b36bb7f18a3e6c012a6c2f365ee31285909a646f03ba8dec9aa  s7-local-selectors/t6-lifetime.sh
+# revision:   df237e59782314a410727986bbf79df6039b015bd45a07a1cab9610c7a6927e2  s7-local-selectors/t7-f1.sh
+# revision:   ce9f5d61d517fd885246d2a65d82ee83963fbb29b9a66144ee26a3299a9b4025  s7-local-selectors/t8-bprime.sh
+# revision:   942cc074b3b24f67cf3ebdcb8640fe58194111bd7804519046f9288aacd01a5f  s7-local-selectors/s7obs.py
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   933f9c3f9f2bdbb7883a3bfad37ac72082224f3053a4ee687a0c74c9ad7664bd  s7-local-selectors/s7stale.py
+# kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4), ip utility, iproute2-6.15.0, libbpf 1.5.0
+loaded id=213 tag=7e878c4f581dbcac
+attached to /sys/fs/cgroup/s7a.slice/s7a-hook (bpf_link)
+Error: InvalidLink
+libbpf: kernel BTF is missing at '/sys/kernel/btf/vmlinux', was CONFIG_DEBUG_INFO_BTF enabled?
+libbpf: failed to find '.BTF' ELF section in /lib/modules/6.18.50+rpt-rpi-v8/build/vmlinux
+libbpf: failed to find valid kernel BTF
+PASS attached
+PASS v4 TCP from the cgroup: connected
+PASS v4 TCP from the cgroup: first SYN and the flow on b with b's source
+PASS v4 unconnected UDP from the cgroup: reply
+PASS v4 unconnected UDP: first datagram on b with b's source
+PASS v4 TCP outside the cgroup: balancing (a)
+PASS v4 double-forked grandchild: on b
+PASS v6 TCP from the cgroup: connected
+PASS v6 TCP from the cgroup: first SYN and the flow on b with b's source
+PASS v6 unconnected UDP from the cgroup: reply
+PASS v6 unconnected UDP: first datagram on b with b's source
+PASS v6 TCP outside the cgroup: balancing (a)
+PASS v6 double-forked grandchild: on b
+Failed to find cgroup2 mount
+Failed to find cgroup2 mount
+PASS ss -tuneap in the namespace shows the field
+PASS socket created before the attachment: unmarked
+PASS socket created before the attachment: balancing (a)
+OBS  SO_MARK 0x1 set by the program after creation: a/a:5 {"elapsed": 0.001, "error": null, "local": "192.0.2.2", "peer": "192.0.2.2"}
+
+a1-hook.sh: 16 passed, 0 failed (kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

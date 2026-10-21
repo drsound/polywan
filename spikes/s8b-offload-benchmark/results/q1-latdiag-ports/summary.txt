@@ -1,0 +1,2 @@
+run1 A1 {"scheduled":30000,"completed":30000,"failed":0,"exchanges":120000,"elapsed_s":100.033,"lat_ms":{"mean":0.785,"p50":0.729,"p99":1.935,"max":11.021}}
+run2 A1 {"scheduled":30000,"completed":30000,"failed":0,"exchanges":120000,"elapsed_s":100.033,"lat_ms":{"mean":0.792,"p50":0.730,"p99":2.055,"max":11.168}}

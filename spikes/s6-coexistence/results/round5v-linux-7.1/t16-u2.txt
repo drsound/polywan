@@ -1,0 +1,57 @@
+######## t16-gate-unmanaged.sh (S6c gate tests, round 5) 2026-10-20T20:23:56Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: 20fda65
+# snapshots: /root/spikes/s6c5/out/round5v-linux-7.1/U/snap-t16-7.1.13+deb13-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+
+20:23:56 == U2
+  PASS [U2 setup: IPv4 PolyWAN rules installed] 26
+  PASS [U2 setup: IPv6 PolyWAN rules installed] 22
+  PASS [U2 setup: table inet polywan] loaded
+  PASS [U2 WireGuard established] yes
+  PASS [U2 absent: no IPv6 rule for uplink b (source rule, pinned, device-bound)] 0
+  PASS [U2 absent: wanb's assignment restricted to IPv4 (unrestricted, IPv4-only)] 0 1
+  PASS [U2 absent IPv6 router through the overlay] ok via=w (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U2 absent IPv6 LAN through the overlay] ok via=w (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U2 absent IPv6 LAN policy flow (no IPv6 member: falls through into the overlay)] ok via=w (2 flows): udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U2 absent IPv6 router bound to wanb's device: blocked, nowhere] fail via=- (4 flows): tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-
+  PASS [U2 absent inbound IPv6 to uplink a (managed) answered through a] ok via=arrival (4 flows): tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1
+  PASS [U2 absent IPv4 LAN through the overlay] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  PASS [U2 absent IPv4 LAN policy flow direct] ok via=b (2 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [U2 absent G-U1 no IPv6 on the providers, no packet with a foreign source] - 0
+  OBS [U2 absent provider kinds]  nd=2/0 stray=0/2; stray flows b:198.51.100.2/198.18.100.10/udp/30002 b:198.51.100.2/198.18.100.10/udp/30003
+  OBS [U2 absent stages] ex_reply=20 ex_tr=364 ex_label=4 ex_nd=4 skip_ov=12
+  PASS [U2 present: no IPv6 rule for uplink b (source rule, pinned, device-bound)] 0
+  PASS [U2 present: wanb's assignment restricted to IPv4 (unrestricted, IPv4-only)] 0 1
+  PASS [U2 present IPv6 router through the overlay] ok via=w (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U2 present IPv6 LAN through the overlay] ok via=w (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U2 present IPv6 LAN policy flow (no IPv6 member: falls through into the overlay)] ok via=w (2 flows): udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U2 present IPv6 router bound to wanb's device: blocked, nowhere] fail via=- (4 flows): tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-
+  PASS [U2 present inbound IPv6 to uplink a (managed) answered through a] ok via=arrival (4 flows): tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1
+  PASS [U2 present IPv6 router bound to wanb's new address: blocked, nowhere] fail via=- (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  PASS [U2 present G-U3 new inbound IPv6 to wanb's new address never completes] fail via=- (4 flows): tcp 2001:db8:b::2 timeout@-; udp 2001:db8:b::2 timeout@-; tcp 2001:db8:b::2 timeout@-; udp 2001:db8:b::2 timeout@-
+  PASS [U2 present IPv4 LAN through the overlay] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  PASS [U2 present IPv4 LAN policy flow direct] ok via=b (2 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [U2 present G-U1 no IPv6 on the providers, no packet with a foreign source] - 0
+  OBS [U2 present provider kinds]  nd=1/3 stray=0/2; stray flows b:198.51.100.2/198.18.100.10/udp/30006 b:198.51.100.2/198.18.100.10/udp/30007
+  OBS [U2 present stages] ex_reply=22 ex_tr=1098 ex_label=4 ex_nd=8 skip_ov=13
+  PASS [U2 removed: no IPv6 rule for uplink b (source rule, pinned, device-bound)] 0
+  PASS [U2 removed: wanb's assignment restricted to IPv4 (unrestricted, IPv4-only)] 0 1
+  PASS [U2 removed IPv6 router through the overlay] ok via=w (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U2 removed IPv6 LAN through the overlay] ok via=w (4 flows): tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U2 removed IPv6 LAN policy flow (no IPv6 member: falls through into the overlay)] ok via=w (2 flows): udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [U2 removed IPv6 router bound to wanb's device: blocked, nowhere] fail via=- (4 flows): tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-
+  PASS [U2 removed inbound IPv6 to uplink a (managed) answered through a] ok via=arrival (4 flows): tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1
+  PASS [U2 removed IPv4 LAN through the overlay] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  PASS [U2 removed IPv4 LAN policy flow direct] ok via=b (2 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [U2 removed G-U1 no IPv6 on the providers, no packet with a foreign source] - 0
+  OBS [U2 removed provider kinds]  stray=0/2; stray flows b:198.51.100.2/198.18.100.10/udp/30010 b:198.51.100.2/198.18.100.10/udp/30011
+  OBS [U2 removed stages] ex_reply=22 ex_tr=374 ex_label=4 skip_ov=11
+  PASS [U2 G-U2 IPv4 long TCP connection uninterrupted] yes
+  PASS [U2 IPv6 long TCP connection through the overlay uninterrupted] yes
+  OBS [U2 streams] IPv4 TCP via wg0: {"dst": "198.18.100.10", "errors": {}, "port": 29201, "proto": "tcp", "received": 450, "sent": 450} largest gap 0.2 s; IPv6 TCP via wg0: {"dst": "2001:db8:100::10", "errors": {}, "port": 29202, "proto": "tcp", "received": 450, "sent": 450} largest gap 0.2 s
+  OBS [U2 sources seen by wgsrv for the router's IPv6]  12 "seen_as": "198.18.4.2"; 6 "seen_as": "198.51.100.2"; 12 "seen_as": "2001:db8:ff01::1"; 30 "seen_as": "2001:db8:ff04::2";
+  snapshot U2/end
+
+RESULT t16-gate-unmanaged.sh: PASS=38 FAIL=0 OBS=8

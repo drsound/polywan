@@ -1,0 +1,132 @@
+######## t15-gate-mixed.sh (S6c gate tests, round 5) 2026-10-20T18:15:00Z
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: b701334
+# snapshots: /root/spikes/s6c5/out/round5-linux-6.1/snap-t15-6.1.0-53-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+# headscale headscale version v0.29.4
+
+18:15:01 == W1-r1
+  PASS [W1-r1 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W1-r1 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W1-r1 setup: table inet polywan] loaded
+  OBS [W1-r1 first handshake] 5.5 s after wg-quick up
+  OBS [W1-r1 trace] derivation valid@0.055 escapes@0.073 derived@0.085 ; attempts before the stages 4, on the uplinks 3; output rejections 1
+  OBS [W1-r1 timeline] -1.1 wg_att=0; -1.1 wg_on_up=0; -0.0 wg_att=1; 5.3 wg_att=3; 5.3 wg_on_up=2
+  PASS [W1-r1 stray packets on the providers] 0
+  snapshot W1-r1/end
+
+18:15:13 == W1-r2
+  PASS [W1-r2 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W1-r2 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W1-r2 setup: table inet polywan] loaded
+  OBS [W1-r2 first handshake] 5.3 s after wg-quick up
+  OBS [W1-r2 trace] derivation valid@0.055 escapes@0.073 derived@0.085 ; attempts before the stages 4, on the uplinks 3; output rejections 1
+  OBS [W1-r2 timeline] -1.1 wg_att=0; -1.1 wg_on_up=0; -0.0 wg_att=1; 4.2 wg_att=3; 4.2 wg_on_up=2; 5.3 wg_att=4; 5.3 wg_on_up=3
+  PASS [W1-r2 stray packets on the providers] 0
+  snapshot W1-r2/end
+
+18:15:25 == W1-r3
+  PASS [W1-r3 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W1-r3 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W1-r3 setup: table inet polywan] loaded
+  OBS [W1-r3 first handshake] 5.0 s after wg-quick up
+  OBS [W1-r3 trace] derivation valid@0.059 escapes@0.078 derived@0.090 ; attempts before the stages 4, on the uplinks 3; output rejections 1
+  OBS [W1-r3 timeline] -1.1 wg_att=0; -1.1 wg_on_up=0; -0.0 wg_att=1; 4.2 wg_att=3; 4.2 wg_on_up=2
+  PASS [W1-r3 stray packets on the providers] 0
+  snapshot W1-r3/end
+
+18:15:36 == W1-early-r1
+  PASS [W1-early-r1 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W1-early-r1 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W1-early-r1 setup: table inet polywan] loaded
+  OBS [W1-early-r1 first handshake] 5.5 s after wg-quick up
+  OBS [W1-early-r1 trace] derivation valid@0.056 escapes@0.074 derived@0.086 ; attempts before the stages 4, on the uplinks 3; output rejections 1
+  OBS [W1-early-r1 timeline] -1.1 wg_att=0; -1.1 wg_on_up=0; -0.0 wg_att=1; 5.3 wg_att=3; 5.3 wg_on_up=2
+  PASS [W1-early-r1 stray packets on the providers] 0
+  snapshot W1-early-r1/end
+
+18:15:48 == W1-early-r2
+  PASS [W1-early-r2 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W1-early-r2 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W1-early-r2 setup: table inet polywan] loaded
+  OBS [W1-early-r2 first handshake] 5.3 s after wg-quick up
+  OBS [W1-early-r2 trace] derivation valid@0.056 escapes@0.075 derived@0.086 ; attempts before the stages 4, on the uplinks 3; output rejections 1
+  OBS [W1-early-r2 timeline] -1.1 wg_att=0; -1.1 wg_on_up=0; -0.0 wg_att=1; 5.3 wg_att=4; 5.3 wg_on_up=3
+  PASS [W1-early-r2 stray packets on the providers] 0
+  snapshot W1-early-r2/end
+
+18:16:00 == W1-early-r3
+  PASS [W1-early-r3 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W1-early-r3 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W1-early-r3 setup: table inet polywan] loaded
+  OBS [W1-early-r3 first handshake] 5.3 s after wg-quick up
+  OBS [W1-early-r3 trace] derivation valid@0.057 escapes@0.076 derived@0.088 ; attempts before the stages 4, on the uplinks 3; output rejections 1
+  OBS [W1-early-r3 timeline] -1.1 wg_att=0; -1.1 wg_on_up=0; -0.0 wg_att=1; 4.2 wg_att=3; 4.2 wg_on_up=2; 5.3 wg_att=4; 5.3 wg_on_up=3
+  PASS [W1-early-r3 stray packets on the providers] 0
+  snapshot W1-early-r3/end
+
+18:16:12 == W2-r1
+  PASS [W2-r1 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W2-r1 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W2-r1 setup: table inet polywan] loaded
+  OBS [W2-r1 first handshake] 5.3 s after wg-quick up; ping running
+  OBS [W2-r1 trace] derivation valid@0.055 escapes@0.073 derived@0.085 ; attempts before the stages 15, on the uplinks 14; output rejections 1
+  OBS [W2-r1 timeline] -1.1 wg_att=0; -1.1 wg_on_up=0; -0.0 wg_att=1; 4.2 wg_att=13; 4.2 wg_on_up=12; 5.3 wg_att=15; 5.3 wg_on_up=14
+  PASS [W2-r1 stray packets on the providers] 0
+  snapshot W2-r1/end
+
+18:16:24 == W2-r2
+  PASS [W2-r2 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W2-r2 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W2-r2 setup: table inet polywan] loaded
+  OBS [W2-r2 first handshake] 5.3 s after wg-quick up; ping running
+  OBS [W2-r2 trace] derivation valid@0.054 escapes@0.073 derived@0.085 ; attempts before the stages 15, on the uplinks 14; output rejections 1
+  OBS [W2-r2 timeline] -1.1 wg_att=0; -1.1 wg_on_up=0; -0.0 wg_att=1; 4.2 wg_att=13; 4.2 wg_on_up=12; 5.3 wg_att=15; 5.3 wg_on_up=14
+  PASS [W2-r2 stray packets on the providers] 0
+  snapshot W2-r2/end
+
+18:16:36 == W2-r3
+  PASS [W2-r3 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W2-r3 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W2-r3 setup: table inet polywan] loaded
+  OBS [W2-r3 first handshake] 5.3 s after wg-quick up; ping running
+  OBS [W2-r3 trace] derivation valid@0.055 escapes@0.073 derived@0.085 ; attempts before the stages 15, on the uplinks 14; output rejections 1
+  OBS [W2-r3 timeline] -1.1 wg_att=0; -1.1 wg_on_up=0; -0.0 wg_att=1; 4.2 wg_att=13; 4.2 wg_on_up=12; 5.3 wg_att=15; 5.3 wg_on_up=14
+  PASS [W2-r3 stray packets on the providers] 0
+  snapshot W2-r3/end
+
+18:16:48 == W3-r1
+  PASS [W3-r1 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W3-r1 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W3-r1 setup: table inet polywan] loaded
+  OBS [W3-r1 next handshake after PolyWAN] none s; entries 1:1
+  OBS [W3-r1 trace] derivation valid@0.896 escapes@0.914 derived@0.926 ; attempts before the stages 17, on the uplinks 17; output rejections 0
+  OBS [W3-r1 timeline] 1.4 wg_att=0; 1.4 wg_on_up=0; 2.5 wg_att=1; 2.5 wg_on_up=1; 3.5 wg_att=2; 3.5 wg_on_up=2; 4.6 wg_att=3; 4.6 wg_on_up=3; 5.6 wg_att=4; 5.6 wg_on_up=4; 6.7 wg_att=5; 6.7 wg_on_up=5; 7.8 wg_att=6; 7.8 wg_on_up=6; 8.8 wg_att=7; 8.8 wg_on_up=7; 9.9 wg_att=8; 9.9 wg_on_up=8; 11.0 wg_att=9; 11.0 wg_on_up=9; 12.0 wg_att=10; 12.0 wg_on_up=10; 13.1 wg_att=11; 13.1 wg_on_up=11; 14.2 wg_att=12; 14.2 wg_on_up=12; 15.2 wg_att=13; 15.2 wg_on_up=13; 16.3 wg_att=14; 16.3 wg_on_up=14; 17.3 wg_att=15; 17.3 wg_on_up=15; 18.4 wg_att=17; 18.4 wg_on_up=17
+  PASS [W3-r1 LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [W3-r1 stray packets on the providers] 0
+  snapshot W3-r1/end
+
+18:17:12 == W3-r2
+  PASS [W3-r2 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W3-r2 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W3-r2 setup: table inet polywan] loaded
+  OBS [W3-r2 next handshake after PolyWAN] none s; entries 1:1
+  OBS [W3-r2 trace] derivation valid@0.881 escapes@0.898 derived@0.910 ; attempts before the stages 16, on the uplinks 16; output rejections 0
+  OBS [W3-r2 timeline] 1.4 wg_att=0; 1.4 wg_on_up=0; 2.4 wg_att=1; 2.4 wg_on_up=1; 3.5 wg_att=2; 3.5 wg_on_up=2; 4.6 wg_att=3; 4.6 wg_on_up=3; 5.6 wg_att=4; 5.6 wg_on_up=4; 6.7 wg_att=5; 6.7 wg_on_up=5; 7.8 wg_att=6; 7.8 wg_on_up=6; 8.8 wg_att=7; 8.8 wg_on_up=7; 9.9 wg_att=8; 9.9 wg_on_up=8; 10.9 wg_att=9; 10.9 wg_on_up=9; 12.0 wg_att=10; 12.0 wg_on_up=10; 13.1 wg_att=11; 13.1 wg_on_up=11; 14.1 wg_att=12; 14.1 wg_on_up=12; 15.2 wg_att=13; 15.2 wg_on_up=13; 16.3 wg_att=14; 16.3 wg_on_up=14; 17.3 wg_att=15; 17.3 wg_on_up=15
+  PASS [W3-r2 LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [W3-r2 stray packets on the providers] 0
+  snapshot W3-r2/end
+
+18:17:35 == W3-r3
+  PASS [W3-r3 setup: IPv4 PolyWAN rules installed] 26
+  PASS [W3-r3 setup: IPv6 PolyWAN rules installed] 26
+  PASS [W3-r3 setup: table inet polywan] loaded
+  OBS [W3-r3 next handshake after PolyWAN] none s; entries 1:1
+  OBS [W3-r3 trace] derivation valid@0.874 escapes@0.891 derived@0.903 ; attempts before the stages 16, on the uplinks 16; output rejections 0
+  OBS [W3-r3 timeline] 1.4 wg_att=0; 1.4 wg_on_up=0; 2.4 wg_att=1; 2.4 wg_on_up=1; 3.5 wg_att=2; 3.5 wg_on_up=2; 4.6 wg_att=3; 4.6 wg_on_up=3; 5.6 wg_att=4; 5.6 wg_on_up=4; 6.7 wg_att=5; 6.7 wg_on_up=5; 7.7 wg_att=6; 7.7 wg_on_up=6; 8.8 wg_att=7; 8.8 wg_on_up=7; 9.9 wg_att=8; 9.9 wg_on_up=8; 10.9 wg_att=9; 10.9 wg_on_up=9; 12.0 wg_att=10; 12.0 wg_on_up=10; 13.1 wg_att=11; 13.1 wg_on_up=11; 14.1 wg_att=12; 14.1 wg_on_up=12; 15.2 wg_att=13; 15.2 wg_on_up=13; 16.3 wg_att=14; 16.3 wg_on_up=14; 17.3 wg_att=15; 17.3 wg_on_up=15
+  PASS [W3-r3 LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [W3-r3 stray packets on the providers] 0
+  snapshot W3-r3/end
+
+RESULT t15-gate-mixed.sh: PASS=51 FAIL=0 OBS=36

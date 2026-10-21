@@ -1,0 +1,432 @@
+######## t8-killswitch.sh (S6a round 3) 2026-10-10T17:25:22Z
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: fa252bb on spikes-2.1, synced 2026-10-10T17:06:44Z
+# revision:    M spikes/lib/peer.py
+# revision:    M spikes/s6-coexistence/derive/src/main.rs
+# revision:    M spikes/s6-coexistence/r3lib.sh
+# revision:    M spikes/s6-coexistence/s6check.py
+# revision:    M spikes/s6-coexistence/s6lib.sh
+# revision:    M spikes/s6-coexistence/t10-matrix.sh
+# revision:    M spikes/s6-coexistence/t6-precedence.sh
+# revision:    M spikes/s6-coexistence/t7-two-overlays.sh
+# revision:    M spikes/s6-coexistence/t8-killswitch.sh
+# revision:    M spikes/s6-coexistence/t9-derive.sh
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   8ab934e21ec64be81fae6a3fb21f124370df22b6133affa4e7fefb4eaf7eb452  lib/peer.py
+# revision:   db66b7fd1442246f2c9b8c9e81bd407065650035385ec27206dc911a77d07459  s6-coexistence/r3lib.sh
+# revision:   6b2396e8f439dcf22e75f077d1c5fb99847341f7597294bd908628d92a207d8d  s6-coexistence/s6lib.sh
+# revision:   745240c68538050feb5761b256dc262d7b9d008fba6351f451d09ec7817c2c95  s6-coexistence/t1-wgquick.sh
+# revision:   3c2b3149a5f1e489577bae4018b7f5b2e875ae5d1d3d11e6f0243bbe00f5a567  s6-coexistence/t10-matrix.sh
+# revision:   be676ce48024cbef87e7f3574db88773c3d46b328f977d70c53bc6a6d0616149  s6-coexistence/t2-tailscale.sh
+# revision:   1e6d39368d6466c80597173048c64b385714deedb1fc5d681fcebcea4a0f1d9d  s6-coexistence/t3-wg-recipes.sh
+# revision:   8be17abea57fc80683fb8c12564a8d4f3b359f15c74e4c14786b58963347006c  s6-coexistence/t4-tailscale-exit.sh
+# revision:   dccc0b0f285c868c4c06fe5243e27d74563a9475349455c55752d6e3c2fbd2ff  s6-coexistence/t5-overlay.sh
+# revision:   001f910fb5df55b78df066224fbbce08b18666b54c3edb8479c94c0cd5ba8fda  s6-coexistence/t6-precedence.sh
+# revision:   8e1c87e52762df6c9f8219bc4d62a323c28d68fcd21ca5dd14ef22858d2c6f36  s6-coexistence/t7-two-overlays.sh
+# revision:   1ed7007d3d89409b66dec3ffdd98efb7fcc0f590dfde92c55ecc98953a6c2bab  s6-coexistence/t8-killswitch.sh
+# revision:   aabce4bd1a9cfb7e7fa53b0ce5fa4f80b60fd0c0ad6fd5b8e2288a9af8031aa3  s6-coexistence/t9-derive.sh
+# revision:   dc6d90c540b434b356d1e866ca2703b14f87d6f405fc405919bd76628f9dac3b  s6-coexistence/s6check.py
+# revision:   94002a924e9ae4a418fe252ba1fcbef0e1455d7ebdee8a76701c08bc83fe5568  s6-coexistence/s6tool.py
+# revision:   ca1df404df881ad65f87f22ebe53744e9baf55c8c2703b3de43d7a0665f3d021  s6-coexistence/derive/src/main.rs
+# revision:   a022f7b7bcd91c5c0f88585a7b3c7baeff96cbcd12b1f68c0e2a67ed7b3ee3c6  s6-coexistence/derive/Cargo.toml
+# snapshots: /root/spikes/s6a/out/r3b/snap-t8-6.1.0-53-amd64
+
+17:25:22 == ks-none-4
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [ks-none-4 temporary address] 2001:db8:a:0:ab8d:f4d2:7d58:a751; PolyWAN source rules for it: 2
+  snapshot ks-none-4/up
+17:25:28 -- tunnel up
+  PASS [ks-none-4 up out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [ks-none-4 up out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [ks-none-4 up onlink] ok via=a (8 flows): tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:ab8d:f4d2:7d58:a751; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:ab8d:f4d2:7d58:a751; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:ab8d:f4d2:7d58:a751; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:ab8d:f4d2:7d58:a751
+  PASS [ks-none-4 up in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-none-4 up in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-none-4 up bound-a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ks-none-4 up bound-a6] ok via=a (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [ks-none-4 up bound-b] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [ks-none-4 up bound-b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ks-none-4 up router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [ks-none-4 up probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  OBS [ks-none-4 up policy-udp to b] obs (2 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [ks-none-4 up router to a main-table /16 through a] obs (2 flows): tcp 10.88.0.1 ok@a seen 192.0.2.2; udp 10.88.0.1 ok@a seen 192.0.2.2
+17:25:41 -- inner flows and pending SYNs across wg-quick down
+  OBS [ks-none-4 before down] long-flow ports on uplinks: -; in the tunnel: w:tcp:29001 w:tcp:29003 w:tcp:29005 w:tcp:29007 w:tcp:29011 w:tcp:29012 w:tcp:29013 w:tcp:29014 w:udp:29002 w:udp:29004 w:udp:29006 w:udp:29008 w:udp:29901 w:udp:29902 w:udp:29903 w:udp:29904
+  OBS [ks-none-4 down without a kill switch: inner flows and pending SYNs on the uplinks] a:tcp:29001 a:tcp:29003 a:tcp:29011 a:tcp:29012 a:udp:29004 b:tcp:29007 b:tcp:29014 b:udp:29002 b:udp:29008 b:udp:29901 b:udp:29902 b:udp:29904
+    29001: {"dst": "198.18.100.10", "errors": {}, "port": 29001, "proto": "tcp", "received": 17, "sent": 70}
+    29002: {"dst": "198.18.100.10", "errors": {}, "port": 29002, "proto": "udp", "received": 17, "sent": 70}
+    29003: {"dst": "2001:db8:100::10", "errors": {}, "port": 29003, "proto": "tcp", "received": 17, "sent": 70}
+    29004: {"dst": "2001:db8:100::10", "errors": {}, "port": 29004, "proto": "udp", "received": 17, "sent": 70}
+    29005: {"dst": "198.18.100.10", "errors": {}, "port": 29005, "proto": "tcp", "received": 17, "sent": 70}
+    29006: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 52}, "port": 29006, "proto": "udp", "received": 17, "sent": 18}
+    29007: {"dst": "2001:db8:100::10", "errors": {}, "port": 29007, "proto": "tcp", "received": 17, "sent": 70}
+    29008: {"dst": "2001:db8:100::10", "errors": {}, "port": 29008, "proto": "udp", "received": 17, "sent": 70}
+    29901: {"dst": "198.18.100.10", "errors": {}, "port": 29901, "proto": "udp", "received": 0, "sent": 70}
+    29902: {"dst": "2001:db8:100::10", "errors": {}, "port": 29902, "proto": "udp", "received": 0, "sent": 70}
+    29903: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 52}, "port": 29903, "proto": "udp", "received": 0, "sent": 18}
+    29904: {"dst": "2001:db8:100::10", "errors": {}, "port": 29904, "proto": "udp", "received": 0, "sent": 70}
+    29011: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29011, "proto": "tcp", "received": 0, "sent": 0}
+    29012: {"dst": "2001:db8:100::10", "errors": {"timeout": 1}, "port": 29012, "proto": "tcp", "received": 0, "sent": 0}
+    29013: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29013, "proto": "tcp", "received": 0, "sent": 0}
+    29014: {"dst": "2001:db8:100::10", "errors": {"timeout": 1}, "port": 29014, "proto": "tcp", "received": 0, "sent": 0}
+17:25:55 -- tunnel down, new flows
+  PASS [ks-none-4 down out-lan] ok via=uplink (8 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a:0:ab8d:f4d2:7d58:a751; udp 2001:db8:100::10 ok@a seen 2001:db8:a:0:ab8d:f4d2:7d58:a751
+  OBS [ks-none-4 down policy-udp to b] obs (2 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [ks-none-4 down router to a main-table /16 through a] obs (2 flows): tcp 10.88.0.1 ok@a seen 192.0.2.2; udp 10.88.0.1 ok@a seen 192.0.2.2
+  OBS [ks-none-4 down: router IPv6 conntrack entries by source] stable 7 temporary 2 b 7
+  PASS [ks-none-4 down onlink] ok via=a (8 flows): tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:ab8d:f4d2:7d58:a751; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:ab8d:f4d2:7d58:a751; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:ab8d:f4d2:7d58:a751; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:ab8d:f4d2:7d58:a751
+  PASS [ks-none-4 down in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-none-4 down in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  OBS [ks-none-4 down bound-a] obs (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  OBS [ks-none-4 down bound-a6] obs (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  OBS [ks-none-4 down bound-b] obs (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [ks-none-4 down bound-b6] obs (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ks-none-4 down router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [ks-none-4 down probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  snapshot ks-none-4/down
+17:26:08 -- restoration: flows that fell back to the uplinks when the tunnel came back
+  OBS [ks-none-4 tunnel down] long-flow ports on uplinks: a:tcp:29031 a:tcp:29033 a:tcp:29037 a:udp:29032 a:udp:29034 a:udp:29038 a:udp:29931 a:udp:29933 a:udp:29934 b:tcp:29035 b:udp:29036 b:udp:29932
+  OBS [ks-none-4 after wg-quick up] long-flow ports on uplinks: a:tcp:29001 a:tcp:29003 a:tcp:29031 a:tcp:29033 a:tcp:29037 a:udp:29032 a:udp:29034 a:udp:29038 a:udp:29931 a:udp:29933 a:udp:29934 b:tcp:29007 b:tcp:29035 b:udp:29036 b:udp:29932; in the tunnel: -
+    29031: {"dst": "198.18.100.10", "errors": {}, "port": 29031, "proto": "tcp", "received": 60, "sent": 60}
+    29032: {"dst": "198.18.100.10", "errors": {}, "port": 29032, "proto": "udp", "received": 60, "sent": 60}
+    29033: {"dst": "2001:db8:100::10", "errors": {}, "port": 29033, "proto": "tcp", "received": 60, "sent": 60}
+    29034: {"dst": "2001:db8:100::10", "errors": {}, "port": 29034, "proto": "udp", "received": 60, "sent": 60}
+    29035: {"dst": "198.18.100.10", "errors": {}, "port": 29035, "proto": "tcp", "received": 60, "sent": 60}
+    29036: {"dst": "198.18.100.10", "errors": {}, "port": 29036, "proto": "udp", "received": 60, "sent": 60}
+    29037: {"dst": "2001:db8:100::10", "errors": {}, "port": 29037, "proto": "tcp", "received": 60, "sent": 60}
+    29038: {"dst": "2001:db8:100::10", "errors": {}, "port": 29038, "proto": "udp", "received": 60, "sent": 60}
+    29931: {"dst": "198.18.100.10", "errors": {}, "port": 29931, "proto": "udp", "received": 0, "sent": 60}
+    29932: {"dst": "2001:db8:100::10", "errors": {}, "port": 29932, "proto": "udp", "received": 0, "sent": 60}
+    29933: {"dst": "198.18.100.10", "errors": {}, "port": 29933, "proto": "udp", "received": 0, "sent": 60}
+    29934: {"dst": "2001:db8:100::10", "errors": {}, "port": 29934, "proto": "udp", "received": 0, "sent": 60}
+17:26:20 -- connections opened before the overlay appears
+  OBS [ks-none-4 before the overlay] long-flow ports on uplinks: a:tcp:29001 a:tcp:29003 a:tcp:29025 a:tcp:29027 a:tcp:29031 a:tcp:29033 a:tcp:29037 a:udp:29026 a:udp:29032 a:udp:29034 a:udp:29038 a:udp:29922 a:udp:29923 a:udp:29931 a:udp:29933 a:udp:29934 b:tcp:29007 b:tcp:29021 b:tcp:29023 b:tcp:29035 b:udp:29022 b:udp:29024 b:udp:29028 b:udp:29036 b:udp:29921 b:udp:29924 b:udp:29932
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [ks-none-4 after the overlay appeared (window includes the transition)] long-flow ports on uplinks: a:tcp:29025 a:tcp:29027 a:udp:29026 a:udp:29922 a:udp:29923 b:tcp:29021 b:tcp:29023 b:udp:29022 b:udp:29024 b:udp:29028 b:udp:29921 b:udp:29924; in the tunnel: -
+  OBS [ks-none-4 streams] totals over each whole 12-second stream:
+    29021: {"dst": "198.18.100.10", "errors": {}, "port": 29021, "proto": "tcp", "received": 60, "sent": 60}
+    29022: {"dst": "198.18.100.10", "errors": {}, "port": 29022, "proto": "udp", "received": 60, "sent": 60}
+    29023: {"dst": "2001:db8:100::10", "errors": {}, "port": 29023, "proto": "tcp", "received": 60, "sent": 60}
+    29024: {"dst": "2001:db8:100::10", "errors": {}, "port": 29024, "proto": "udp", "received": 60, "sent": 60}
+    29025: {"dst": "198.18.100.10", "errors": {}, "port": 29025, "proto": "tcp", "received": 60, "sent": 60}
+    29026: {"dst": "198.18.100.10", "errors": {}, "port": 29026, "proto": "udp", "received": 60, "sent": 60}
+    29027: {"dst": "2001:db8:100::10", "errors": {}, "port": 29027, "proto": "tcp", "received": 60, "sent": 60}
+    29028: {"dst": "2001:db8:100::10", "errors": {}, "port": 29028, "proto": "udp", "received": 60, "sent": 60}
+    29921: {"dst": "198.18.100.10", "errors": {}, "port": 29921, "proto": "udp", "received": 0, "sent": 60}
+    29922: {"dst": "2001:db8:100::10", "errors": {}, "port": 29922, "proto": "udp", "received": 0, "sent": 60}
+    29923: {"dst": "198.18.100.10", "errors": {}, "port": 29923, "proto": "udp", "received": 0, "sent": 60}
+    29924: {"dst": "2001:db8:100::10", "errors": {}, "port": 29924, "proto": "udp", "received": 0, "sent": 60}
+  PASS [ks-none-4 after the overlay appeared: new LAN flows] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  snapshot ks-none-4/end
+
+17:26:35 == ks-rule-4
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [ks-rule-4 temporary address] 2001:db8:a:0:5ff1:1531:cd34:2d10; PolyWAN source rules for it: 2
+  snapshot ks-rule-4/up
+17:26:42 -- tunnel up
+  PASS [ks-rule-4 up out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [ks-rule-4 up out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [ks-rule-4 up onlink] ok via=a (8 flows): tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10
+  PASS [ks-rule-4 up in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-rule-4 up in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-rule-4 up bound-a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ks-rule-4 up bound-a6] ok via=a (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [ks-rule-4 up bound-b] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [ks-rule-4 up bound-b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ks-rule-4 up router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [ks-rule-4 up probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  OBS [ks-rule-4 up policy-udp to b] obs (2 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [ks-rule-4 up router to a main-table /16 through a] obs (2 flows): tcp 10.88.0.1 ok@a seen 192.0.2.2; udp 10.88.0.1 ok@a seen 192.0.2.2
+17:26:54 -- inner flows and pending SYNs across wg-quick down
+  OBS [ks-rule-4 before down] long-flow ports on uplinks: -; in the tunnel: w:tcp:29001 w:tcp:29003 w:tcp:29005 w:tcp:29007 w:tcp:29011 w:tcp:29012 w:tcp:29013 w:tcp:29014 w:udp:29002 w:udp:29004 w:udp:29006 w:udp:29008 w:udp:29901 w:udp:29902 w:udp:29903 w:udp:29904
+  PASS [ks-rule-4 down: inner flows, one-way UDP and retransmitted SYNs on the uplinks] -
+    29001: {"dst": "198.18.100.10", "errors": {}, "port": 29001, "proto": "tcp", "received": 17, "sent": 70}
+    29002: {"dst": "198.18.100.10", "errors": {}, "port": 29002, "proto": "udp", "received": 17, "sent": 70}
+    29003: {"dst": "2001:db8:100::10", "errors": {}, "port": 29003, "proto": "tcp", "received": 17, "sent": 70}
+    29004: {"dst": "2001:db8:100::10", "errors": {}, "port": 29004, "proto": "udp", "received": 17, "sent": 70}
+    29005: {"dst": "198.18.100.10", "errors": {}, "port": 29005, "proto": "tcp", "received": 17, "sent": 70}
+    29006: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 52}, "port": 29006, "proto": "udp", "received": 17, "sent": 18}
+    29007: {"dst": "2001:db8:100::10", "errors": {}, "port": 29007, "proto": "tcp", "received": 17, "sent": 70}
+    29008: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 52}, "port": 29008, "proto": "udp", "received": 17, "sent": 18}
+    29901: {"dst": "198.18.100.10", "errors": {}, "port": 29901, "proto": "udp", "received": 0, "sent": 70}
+    29902: {"dst": "2001:db8:100::10", "errors": {}, "port": 29902, "proto": "udp", "received": 0, "sent": 70}
+    29903: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 52}, "port": 29903, "proto": "udp", "received": 0, "sent": 18}
+    29904: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 53}, "port": 29904, "proto": "udp", "received": 0, "sent": 17}
+    29011: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29011, "proto": "tcp", "received": 0, "sent": 0}
+    29012: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 1}, "port": 29012, "proto": "tcp", "received": 0, "sent": 0}
+    29013: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29013, "proto": "tcp", "received": 0, "sent": 0}
+    29014: {"dst": "2001:db8:100::10", "errors": {"timeout": 1}, "port": 29014, "proto": "tcp", "received": 0, "sent": 0}
+17:27:09 -- tunnel down, new flows
+  PASS [ks-rule-4 down out-lan] fail via=- (8 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-
+  PASS [ks-rule-4 down out-router-4] fail via=- (4 flows): tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-
+  FAIL [ks-rule-4 down out-router-6] fail via=- (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10; udp 2001:db8:100::10 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10; tcp 2001:db8:100::10 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10; udp 2001:db8:100::10 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10
+  OBS [ks-rule-4 down policy-udp to b] obs (2 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [ks-rule-4 down router to a main-table /16 through a] obs (2 flows): tcp 10.88.0.1 ok@a seen 192.0.2.2; udp 10.88.0.1 ok@a seen 192.0.2.2
+  OBS [ks-rule-4 down: router IPv6 conntrack entries by source] stable 3 temporary 4 b 4
+  PASS [ks-rule-4 down onlink] ok via=a (8 flows): tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5ff1:1531:cd34:2d10
+  PASS [ks-rule-4 down in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-rule-4 down in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  OBS [ks-rule-4 down bound-a] obs (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  OBS [ks-rule-4 down bound-a6] obs (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  OBS [ks-rule-4 down bound-b] obs (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [ks-rule-4 down bound-b6] obs (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ks-rule-4 down router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [ks-rule-4 down probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  snapshot ks-rule-4/down
+17:27:36 -- connections opened before the overlay appears
+  OBS [ks-rule-4 before the overlay] long-flow ports on uplinks: a:tcp:29003 a:tcp:29021 a:tcp:29025 a:tcp:29027 a:udp:29022 b:tcp:29001 b:tcp:29023 b:udp:29024 b:udp:29026 b:udp:29028 b:udp:29921 b:udp:29922 b:udp:29923 b:udp:29924
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [ks-rule-4 after the overlay appeared (window includes the transition)] long-flow ports on uplinks: a:tcp:29021 a:tcp:29025 a:tcp:29027 a:udp:29022 b:tcp:29023 b:udp:29024 b:udp:29026 b:udp:29028 b:udp:29921 b:udp:29922 b:udp:29923 b:udp:29924; in the tunnel: -
+  OBS [ks-rule-4 streams] totals over each whole 12-second stream:
+    29021: {"dst": "198.18.100.10", "errors": {}, "port": 29021, "proto": "tcp", "received": 60, "sent": 60}
+    29022: {"dst": "198.18.100.10", "errors": {}, "port": 29022, "proto": "udp", "received": 60, "sent": 60}
+    29023: {"dst": "2001:db8:100::10", "errors": {}, "port": 29023, "proto": "tcp", "received": 60, "sent": 60}
+    29024: {"dst": "2001:db8:100::10", "errors": {}, "port": 29024, "proto": "udp", "received": 60, "sent": 60}
+    29025: {"dst": "198.18.100.10", "errors": {}, "port": 29025, "proto": "tcp", "received": 60, "sent": 60}
+    29026: {"dst": "198.18.100.10", "errors": {}, "port": 29026, "proto": "udp", "received": 60, "sent": 60}
+    29027: {"dst": "2001:db8:100::10", "errors": {}, "port": 29027, "proto": "tcp", "received": 60, "sent": 60}
+    29028: {"dst": "2001:db8:100::10", "errors": {}, "port": 29028, "proto": "udp", "received": 60, "sent": 60}
+    29921: {"dst": "198.18.100.10", "errors": {}, "port": 29921, "proto": "udp", "received": 0, "sent": 60}
+    29922: {"dst": "2001:db8:100::10", "errors": {}, "port": 29922, "proto": "udp", "received": 0, "sent": 60}
+    29923: {"dst": "198.18.100.10", "errors": {}, "port": 29923, "proto": "udp", "received": 0, "sent": 60}
+    29924: {"dst": "2001:db8:100::10", "errors": {}, "port": 29924, "proto": "udp", "received": 0, "sent": 60}
+  PASS [ks-rule-4 after the overlay appeared: new LAN flows] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  snapshot ks-rule-4/end
+
+17:27:54 == ks-early-4
+  polywan started
+  overlay rules (F1): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1280: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [ks-early-4 temporary address] 2001:db8:a:0:1c79:f64a:359c:1b04; PolyWAN source rules for it: 2
+  snapshot ks-early-4/up
+17:28:00 -- tunnel up
+  PASS [ks-early-4 up out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [ks-early-4 up out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [ks-early-4 up onlink] ok via=a (8 flows): tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:1c79:f64a:359c:1b04; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:1c79:f64a:359c:1b04; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:1c79:f64a:359c:1b04; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:1c79:f64a:359c:1b04
+  PASS [ks-early-4 up in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-early-4 up in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-early-4 up bound-a] fail via=- (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-
+  PASS [ks-early-4 up bound-a6] fail via=- (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  PASS [ks-early-4 up bound-b] fail via=- (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-
+  PASS [ks-early-4 up bound-b6] fail via=- (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  PASS [ks-early-4 up router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [ks-early-4 up probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  OBS [ks-early-4 up policy-udp to b] obs (2 flows): udp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  OBS [ks-early-4 up router to a main-table /16 through a] obs (2 flows): tcp 10.88.0.1 ok@a seen 192.0.2.2; udp 10.88.0.1 ok@a seen 192.0.2.2
+17:28:45 -- inner flows and pending SYNs across wg-quick down
+  OBS [ks-early-4 before down] long-flow ports on uplinks: -; in the tunnel: w:tcp:29001 w:tcp:29003 w:tcp:29005 w:tcp:29007 w:tcp:29011 w:tcp:29012 w:tcp:29013 w:tcp:29014 w:udp:29002 w:udp:29004 w:udp:29006 w:udp:29008 w:udp:29901 w:udp:29902 w:udp:29903 w:udp:29904
+  PASS [ks-early-4 down: inner flows, one-way UDP and retransmitted SYNs on the uplinks] -
+    29001: {"dst": "198.18.100.10", "errors": {}, "port": 29001, "proto": "tcp", "received": 17, "sent": 70}
+    29002: {"dst": "198.18.100.10", "errors": {}, "port": 29002, "proto": "udp", "received": 17, "sent": 70}
+    29003: {"dst": "2001:db8:100::10", "errors": {}, "port": 29003, "proto": "tcp", "received": 17, "sent": 70}
+    29004: {"dst": "2001:db8:100::10", "errors": {}, "port": 29004, "proto": "udp", "received": 17, "sent": 70}
+    29005: {"dst": "198.18.100.10", "errors": {}, "port": 29005, "proto": "tcp", "received": 17, "sent": 70}
+    29006: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 52}, "port": 29006, "proto": "udp", "received": 17, "sent": 18}
+    29007: {"dst": "2001:db8:100::10", "errors": {}, "port": 29007, "proto": "tcp", "received": 17, "sent": 70}
+    29008: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 53}, "port": 29008, "proto": "udp", "received": 17, "sent": 17}
+    29901: {"dst": "198.18.100.10", "errors": {}, "port": 29901, "proto": "udp", "received": 0, "sent": 70}
+    29902: {"dst": "2001:db8:100::10", "errors": {}, "port": 29902, "proto": "udp", "received": 0, "sent": 70}
+    29903: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 53}, "port": 29903, "proto": "udp", "received": 0, "sent": 17}
+    29904: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 53}, "port": 29904, "proto": "udp", "received": 0, "sent": 17}
+    29011: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29011, "proto": "tcp", "received": 0, "sent": 0}
+    29012: {"dst": "2001:db8:100::10", "errors": {"timeout": 1}, "port": 29012, "proto": "tcp", "received": 0, "sent": 0}
+    29013: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29013, "proto": "tcp", "received": 0, "sent": 0}
+    29014: {"dst": "2001:db8:100::10", "errors": {"timeout": 1}, "port": 29014, "proto": "tcp", "received": 0, "sent": 0}
+17:28:59 -- tunnel down, new flows
+  PASS [ks-early-4 down out-lan] fail via=- (8 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-
+  PASS [ks-early-4 down out-router-4] fail via=- (4 flows): tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-
+  PASS [ks-early-4 down out-router-6] fail via=- (4 flows): tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-
+  OBS [ks-early-4 down policy-udp to b] obs (2 flows): udp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-
+  OBS [ks-early-4 down router to a main-table /16 through a] obs (2 flows): tcp 10.88.0.1 ok@a seen 192.0.2.2; udp 10.88.0.1 ok@a seen 192.0.2.2
+  OBS [ks-early-4 down: router IPv6 conntrack entries by source] stable 5 temporary 0
+0 b 5
+  PASS [ks-early-4 down onlink] ok via=a (8 flows): tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:1c79:f64a:359c:1b04; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:1c79:f64a:359c:1b04; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:1c79:f64a:359c:1b04; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:1c79:f64a:359c:1b04
+  FAIL [ks-early-4 down in-router] ok via=arrival (16 flows): tcp 192.0.2.2 timeout@-; udp 192.0.2.2 timeout@-; tcp 192.0.2.2 timeout@-; udp 192.0.2.2 timeout@-; tcp 198.51.100.2 timeout@-; udp 198.51.100.2 timeout@-; tcp 198.51.100.2 timeout@-; udp 198.51.100.2 timeout@-; tcp 2001:db8:a::2 timeout@-; udp 2001:db8:a::2 timeout@-; tcp 2001:db8:a::2 timeout@-; udp 2001:db8:a::2 timeout@-; tcp 2001:db8:b::2 timeout@-; udp 2001:db8:b::2 timeout@-; tcp 2001:db8:b::2 timeout@-; udp 2001:db8:b::2 timeout@-
+  PASS [ks-early-4 down in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  OBS [ks-early-4 down bound-a] obs (4 flows): tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-
+  OBS [ks-early-4 down bound-a6] obs (4 flows): tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-
+  OBS [ks-early-4 down bound-b] obs (4 flows): tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-
+  OBS [ks-early-4 down bound-b6] obs (4 flows): tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 ENETUNREACH@-
+  PASS [ks-early-4 down router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [ks-early-4 down probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  snapshot ks-early-4/down
+17:30:02 -- connections opened before the overlay appears
+  OBS [ks-early-4 before the overlay] long-flow ports on uplinks: a:tcp:29001 a:tcp:29003 a:tcp:29023 a:tcp:29025 a:tcp:29027 a:udp:29024 a:udp:29026 a:udp:29028 a:udp:29923 b:tcp:29021 b:udp:29022 b:udp:29921 b:udp:29922 b:udp:29924
+  overlay rules (F1): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1280: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [ks-early-4 after the overlay appeared (window includes the transition)] long-flow ports on uplinks: a:tcp:29023 a:tcp:29025 a:tcp:29027 a:udp:29024 a:udp:29026 a:udp:29028 a:udp:29923 b:tcp:29021 b:udp:29022 b:udp:29921 b:udp:29922 b:udp:29924; in the tunnel: -
+  OBS [ks-early-4 streams] totals over each whole 12-second stream:
+    29021: {"dst": "198.18.100.10", "errors": {}, "port": 29021, "proto": "tcp", "received": 60, "sent": 60}
+    29022: {"dst": "198.18.100.10", "errors": {}, "port": 29022, "proto": "udp", "received": 60, "sent": 60}
+    29023: {"dst": "2001:db8:100::10", "errors": {}, "port": 29023, "proto": "tcp", "received": 60, "sent": 60}
+    29024: {"dst": "2001:db8:100::10", "errors": {}, "port": 29024, "proto": "udp", "received": 60, "sent": 60}
+    29025: {"dst": "198.18.100.10", "errors": {}, "port": 29025, "proto": "tcp", "received": 60, "sent": 60}
+    29026: {"dst": "198.18.100.10", "errors": {}, "port": 29026, "proto": "udp", "received": 60, "sent": 60}
+    29027: {"dst": "2001:db8:100::10", "errors": {}, "port": 29027, "proto": "tcp", "received": 60, "sent": 60}
+    29028: {"dst": "2001:db8:100::10", "errors": {}, "port": 29028, "proto": "udp", "received": 60, "sent": 60}
+    29921: {"dst": "198.18.100.10", "errors": {}, "port": 29921, "proto": "udp", "received": 0, "sent": 60}
+    29922: {"dst": "2001:db8:100::10", "errors": {}, "port": 29922, "proto": "udp", "received": 0, "sent": 60}
+    29923: {"dst": "198.18.100.10", "errors": {}, "port": 29923, "proto": "udp", "received": 0, "sent": 60}
+    29924: {"dst": "2001:db8:100::10", "errors": {}, "port": 29924, "proto": "udp", "received": 0, "sent": 60}
+  PASS [ks-early-4 after the overlay appeared: new LAN flows] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  snapshot ks-early-4/end
+
+17:30:20 == ks-class-4
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [ks-class-4 temporary address] 2001:db8:a:0:5893:bbda:c341:8fda; PolyWAN source rules for it: 2
+  snapshot ks-class-4/up
+17:30:26 -- tunnel up
+  PASS [ks-class-4 up out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [ks-class-4 up out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [ks-class-4 up onlink] ok via=a (8 flows): tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5893:bbda:c341:8fda; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5893:bbda:c341:8fda; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5893:bbda:c341:8fda; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5893:bbda:c341:8fda
+  PASS [ks-class-4 up in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-class-4 up in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-class-4 up bound-a] fail via=- (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-
+  PASS [ks-class-4 up bound-a6] fail via=- (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-
+  PASS [ks-class-4 up bound-b] fail via=- (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-
+  PASS [ks-class-4 up bound-b6] fail via=- (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-
+  PASS [ks-class-4 up router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [ks-class-4 up probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  OBS [ks-class-4 up policy-udp to b] obs (2 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [ks-class-4 up router to a main-table /16 through a] obs (2 flows): tcp 10.88.0.1 timeout@-; udp 10.88.0.1 ENETUNREACH@-
+17:30:56 -- inner flows and pending SYNs across wg-quick down
+  OBS [ks-class-4 before down] long-flow ports on uplinks: -; in the tunnel: w:tcp:29001 w:tcp:29003 w:tcp:29005 w:tcp:29007 w:tcp:29011 w:tcp:29012 w:tcp:29013 w:tcp:29014 w:udp:29002 w:udp:29004 w:udp:29006 w:udp:29008 w:udp:29901 w:udp:29902 w:udp:29903 w:udp:29904
+  PASS [ks-class-4 down: inner flows, one-way UDP and retransmitted SYNs on the uplinks] -
+    29001: {"dst": "198.18.100.10", "errors": {}, "port": 29001, "proto": "tcp", "received": 17, "sent": 70}
+    29002: {"dst": "198.18.100.10", "errors": {}, "port": 29002, "proto": "udp", "received": 17, "sent": 70}
+    29003: {"dst": "2001:db8:100::10", "errors": {}, "port": 29003, "proto": "tcp", "received": 17, "sent": 70}
+    29004: {"dst": "2001:db8:100::10", "errors": {}, "port": 29004, "proto": "udp", "received": 17, "sent": 70}
+    29005: {"dst": "198.18.100.10", "errors": {}, "port": 29005, "proto": "tcp", "received": 17, "sent": 70}
+    29006: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 53}, "port": 29006, "proto": "udp", "received": 17, "sent": 17}
+    29007: {"dst": "2001:db8:100::10", "errors": {}, "port": 29007, "proto": "tcp", "received": 17, "sent": 70}
+    29008: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 53}, "port": 29008, "proto": "udp", "received": 17, "sent": 17}
+    29901: {"dst": "198.18.100.10", "errors": {}, "port": 29901, "proto": "udp", "received": 0, "sent": 70}
+    29902: {"dst": "2001:db8:100::10", "errors": {}, "port": 29902, "proto": "udp", "received": 0, "sent": 70}
+    29903: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 53}, "port": 29903, "proto": "udp", "received": 0, "sent": 17}
+    29904: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 53}, "port": 29904, "proto": "udp", "received": 0, "sent": 17}
+    29011: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29011, "proto": "tcp", "received": 0, "sent": 0}
+    29012: {"dst": "2001:db8:100::10", "errors": {"timeout": 1}, "port": 29012, "proto": "tcp", "received": 0, "sent": 0}
+    29013: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29013, "proto": "tcp", "received": 0, "sent": 0}
+    29014: {"dst": "2001:db8:100::10", "errors": {"timeout": 1}, "port": 29014, "proto": "tcp", "received": 0, "sent": 0}
+  OBS [ks-class-4 guard class after the transition] packets 28
+17:31:11 -- tunnel down, new flows
+  PASS [ks-class-4 down out-lan] fail via=- (8 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-
+  PASS [ks-class-4 down out-router-4] fail via=- (4 flows): tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-
+  PASS [ks-class-4 down out-router-6] fail via=- (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-
+  OBS [ks-class-4 down policy-udp to b] obs (2 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [ks-class-4 down router to a main-table /16 through a] obs (2 flows): tcp 10.88.0.1 timeout@-; udp 10.88.0.1 ENETUNREACH@-
+  OBS [ks-class-4 down: router IPv6 conntrack entries by source] stable 3 temporary 0
+0 b 3
+  PASS [ks-class-4 down onlink] ok via=a (8 flows): tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5893:bbda:c341:8fda; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5893:bbda:c341:8fda; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5893:bbda:c341:8fda; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:5893:bbda:c341:8fda
+  PASS [ks-class-4 down in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-class-4 down in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  OBS [ks-class-4 down bound-a] obs (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-
+  OBS [ks-class-4 down bound-a6] obs (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-
+  OBS [ks-class-4 down bound-b] obs (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-
+  OBS [ks-class-4 down bound-b6] obs (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-
+  PASS [ks-class-4 down router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [ks-class-4 down probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  OBS [ks-class-4 down onlink without the exemption] obs (8 flows): tcp 192.0.2.1 timeout@-; udp 192.0.2.1 ENETUNREACH@-; tcp 192.0.2.1 timeout@-; udp 192.0.2.1 ENETUNREACH@-; tcp 2001:db8:a::1 timeout@-; udp 2001:db8:a::1 ENETUNREACH@-; tcp 2001:db8:a::1 timeout@-; udp 2001:db8:a::1 ENETUNREACH@-
+  snapshot ks-class-4/down
+  OBS [ks-class-4 guard class at the end of the down state] packets 81
+17:32:09 -- connections opened before the overlay appears
+  OBS [ks-class-4 before the overlay] long-flow ports on uplinks: a:tcp:29003 a:tcp:29021 a:tcp:29025 a:tcp:29027 a:udp:29022 a:udp:29024 a:udp:29026 a:udp:29924 b:tcp:29023 b:udp:29028 b:udp:29921 b:udp:29922 b:udp:29923
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [ks-class-4 after the overlay appeared (window includes the transition)] long-flow ports on uplinks: a:tcp:29003 a:tcp:29021 a:tcp:29025 a:tcp:29027 a:udp:29022 a:udp:29024 a:udp:29026 a:udp:29924 b:tcp:29023 b:udp:29028 b:udp:29921 b:udp:29922 b:udp:29923; in the tunnel: w:tcp:29001
+  OBS [ks-class-4 streams] totals over each whole 12-second stream:
+    29021: {"dst": "198.18.100.10", "errors": {}, "port": 29021, "proto": "tcp", "received": 60, "sent": 60}
+    29022: {"dst": "198.18.100.10", "errors": {}, "port": 29022, "proto": "udp", "received": 60, "sent": 60}
+    29023: {"dst": "2001:db8:100::10", "errors": {}, "port": 29023, "proto": "tcp", "received": 60, "sent": 60}
+    29024: {"dst": "2001:db8:100::10", "errors": {}, "port": 29024, "proto": "udp", "received": 60, "sent": 60}
+    29025: {"dst": "198.18.100.10", "errors": {}, "port": 29025, "proto": "tcp", "received": 60, "sent": 60}
+    29026: {"dst": "198.18.100.10", "errors": {}, "port": 29026, "proto": "udp", "received": 60, "sent": 60}
+    29027: {"dst": "2001:db8:100::10", "errors": {}, "port": 29027, "proto": "tcp", "received": 60, "sent": 60}
+    29028: {"dst": "2001:db8:100::10", "errors": {}, "port": 29028, "proto": "udp", "received": 60, "sent": 60}
+    29921: {"dst": "198.18.100.10", "errors": {}, "port": 29921, "proto": "udp", "received": 0, "sent": 60}
+    29922: {"dst": "2001:db8:100::10", "errors": {}, "port": 29922, "proto": "udp", "received": 0, "sent": 60}
+    29923: {"dst": "198.18.100.10", "errors": {}, "port": 29923, "proto": "udp", "received": 0, "sent": 60}
+    29924: {"dst": "2001:db8:100::10", "errors": {}, "port": 29924, "proto": "udp", "received": 0, "sent": 60}
+  PASS [ks-class-4 after the overlay appeared: new LAN flows] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  snapshot ks-class-4/end
+
+17:32:26 == ks-class-6
+  polywan started
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [ks-class-6 temporary address] 2001:db8:a:0:199c:40ab:f93f:b1ff; PolyWAN source rules for it: 2
+  snapshot ks-class-6/up
+17:32:33 -- tunnel up
+  PASS [ks-class-6 up out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [ks-class-6 up out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [ks-class-6 up onlink] ok via=a (8 flows): tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:199c:40ab:f93f:b1ff; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:199c:40ab:f93f:b1ff; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:199c:40ab:f93f:b1ff; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:199c:40ab:f93f:b1ff
+  PASS [ks-class-6 up in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-class-6 up in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-class-6 up bound-a] fail via=- (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-
+  PASS [ks-class-6 up bound-a6] fail via=- (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-
+  PASS [ks-class-6 up bound-b] fail via=- (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-
+  PASS [ks-class-6 up bound-b6] fail via=- (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-
+  PASS [ks-class-6 up router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [ks-class-6 up probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  OBS [ks-class-6 up policy-udp to b] obs (2 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [ks-class-6 up router to a main-table /16 through a] obs (2 flows): tcp 10.88.0.1 timeout@-; udp 10.88.0.1 ENETUNREACH@-
+17:33:03 -- inner flows and pending SYNs across wg-quick down
+  OBS [ks-class-6 before down] long-flow ports on uplinks: -; in the tunnel: w:tcp:29001 w:tcp:29003 w:tcp:29005 w:tcp:29007 w:tcp:29011 w:tcp:29012 w:tcp:29013 w:tcp:29014 w:udp:29002 w:udp:29004 w:udp:29006 w:udp:29008 w:udp:29901 w:udp:29902 w:udp:29903 w:udp:29904
+  PASS [ks-class-6 down: inner flows, one-way UDP and retransmitted SYNs on the uplinks] -
+    29001: {"dst": "198.18.100.10", "errors": {}, "port": 29001, "proto": "tcp", "received": 17, "sent": 70}
+    29002: {"dst": "198.18.100.10", "errors": {}, "port": 29002, "proto": "udp", "received": 17, "sent": 70}
+    29003: {"dst": "2001:db8:100::10", "errors": {}, "port": 29003, "proto": "tcp", "received": 17, "sent": 70}
+    29004: {"dst": "2001:db8:100::10", "errors": {}, "port": 29004, "proto": "udp", "received": 17, "sent": 70}
+    29005: {"dst": "198.18.100.10", "errors": {}, "port": 29005, "proto": "tcp", "received": 17, "sent": 70}
+    29006: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 53}, "port": 29006, "proto": "udp", "received": 17, "sent": 17}
+    29007: {"dst": "2001:db8:100::10", "errors": {}, "port": 29007, "proto": "tcp", "received": 17, "sent": 70}
+    29008: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 53}, "port": 29008, "proto": "udp", "received": 17, "sent": 17}
+    29901: {"dst": "198.18.100.10", "errors": {}, "port": 29901, "proto": "udp", "received": 0, "sent": 70}
+    29902: {"dst": "2001:db8:100::10", "errors": {}, "port": 29902, "proto": "udp", "received": 0, "sent": 70}
+    29903: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 53}, "port": 29903, "proto": "udp", "received": 0, "sent": 17}
+    29904: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 53}, "port": 29904, "proto": "udp", "received": 0, "sent": 17}
+    29011: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29011, "proto": "tcp", "received": 0, "sent": 0}
+    29012: {"dst": "2001:db8:100::10", "errors": {"timeout": 1}, "port": 29012, "proto": "tcp", "received": 0, "sent": 0}
+    29013: {"dst": "198.18.100.10", "errors": {"timeout": 1}, "port": 29013, "proto": "tcp", "received": 0, "sent": 0}
+    29014: {"dst": "2001:db8:100::10", "errors": {"timeout": 1}, "port": 29014, "proto": "tcp", "received": 0, "sent": 0}
+  OBS [ks-class-6 guard class after the transition] packets 28
+17:33:17 -- tunnel down, new flows
+  PASS [ks-class-6 down out-lan] fail via=- (8 flows): tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ENETUNREACH@-; udp 2001:db8:100::10 timeout@-
+  PASS [ks-class-6 down out-router-4] fail via=- (4 flows): tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 ENETUNREACH@-; udp 198.18.100.10 ENETUNREACH@-
+  PASS [ks-class-6 down out-router-6] fail via=- (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-
+  OBS [ks-class-6 down policy-udp to b] obs (2 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  OBS [ks-class-6 down router to a main-table /16 through a] obs (2 flows): tcp 10.88.0.1 timeout@-; udp 10.88.0.1 ENETUNREACH@-
+  OBS [ks-class-6 down: router IPv6 conntrack entries by source] stable 3 temporary 1 b 3
+  PASS [ks-class-6 down onlink] ok via=a (8 flows): tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 192.0.2.1 ok@a seen 192.0.2.2; udp 192.0.2.1 ok@a seen 192.0.2.2; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:199c:40ab:f93f:b1ff; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:199c:40ab:f93f:b1ff; tcp 2001:db8:a::1 ok@a seen 2001:db8:a:0:199c:40ab:f93f:b1ff; udp 2001:db8:a::1 ok@a seen 2001:db8:a:0:199c:40ab:f93f:b1ff
+  PASS [ks-class-6 down in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ks-class-6 down in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  OBS [ks-class-6 down bound-a] obs (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-
+  OBS [ks-class-6 down bound-a6] obs (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-
+  OBS [ks-class-6 down bound-b] obs (4 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 ENETUNREACH@-
+  OBS [ks-class-6 down bound-b6] obs (4 flows): tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 ENETUNREACH@-
+  PASS [ks-class-6 down router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [ks-class-6 down probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  OBS [ks-class-6 down onlink without the exemption] obs (8 flows): tcp 192.0.2.1 timeout@-; udp 192.0.2.1 ENETUNREACH@-; tcp 192.0.2.1 timeout@-; udp 192.0.2.1 ENETUNREACH@-; tcp 2001:db8:a::1 timeout@-; udp 2001:db8:a::1 ENETUNREACH@-; tcp 2001:db8:a::1 timeout@-; udp 2001:db8:a::1 ENETUNREACH@-
+  snapshot ks-class-6/down
+  OBS [ks-class-6 guard class at the end of the down state] packets 77
+17:34:15 -- connections opened before the overlay appears
+  OBS [ks-class-6 before the overlay] long-flow ports on uplinks: a:tcp:29003 a:tcp:29025 a:tcp:29027 a:udp:29921 a:udp:29922 a:udp:29923 a:udp:29924 b:tcp:29021 b:tcp:29023 b:udp:29022 b:udp:29024 b:udp:29026 b:udp:29028
+  overlay rules (P): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;
+  OBS [ks-class-6 after the overlay appeared (window includes the transition)] long-flow ports on uplinks: a:tcp:29025 a:tcp:29027 a:udp:29921 a:udp:29922 a:udp:29923 a:udp:29924 b:tcp:29021 b:tcp:29023 b:udp:29022 b:udp:29024 b:udp:29026 b:udp:29028; in the tunnel: w:tcp:29001
+  OBS [ks-class-6 streams] totals over each whole 12-second stream:
+    29021: {"dst": "198.18.100.10", "errors": {}, "port": 29021, "proto": "tcp", "received": 60, "sent": 60}
+    29022: {"dst": "198.18.100.10", "errors": {}, "port": 29022, "proto": "udp", "received": 60, "sent": 60}
+    29023: {"dst": "2001:db8:100::10", "errors": {}, "port": 29023, "proto": "tcp", "received": 60, "sent": 60}
+    29024: {"dst": "2001:db8:100::10", "errors": {}, "port": 29024, "proto": "udp", "received": 60, "sent": 60}
+    29025: {"dst": "198.18.100.10", "errors": {}, "port": 29025, "proto": "tcp", "received": 60, "sent": 60}
+    29026: {"dst": "198.18.100.10", "errors": {}, "port": 29026, "proto": "udp", "received": 60, "sent": 60}
+    29027: {"dst": "2001:db8:100::10", "errors": {}, "port": 29027, "proto": "tcp", "received": 60, "sent": 60}
+    29028: {"dst": "2001:db8:100::10", "errors": {}, "port": 29028, "proto": "udp", "received": 60, "sent": 60}
+    29921: {"dst": "198.18.100.10", "errors": {}, "port": 29921, "proto": "udp", "received": 0, "sent": 60}
+    29922: {"dst": "2001:db8:100::10", "errors": {}, "port": 29922, "proto": "udp", "received": 0, "sent": 60}
+    29923: {"dst": "198.18.100.10", "errors": {}, "port": 29923, "proto": "udp", "received": 0, "sent": 60}
+    29924: {"dst": "2001:db8:100::10", "errors": {}, "port": 29924, "proto": "udp", "received": 0, "sent": 60}
+  PASS [ks-class-6 after the overlay appeared: new LAN flows] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  snapshot ks-class-6/end
+
+RESULT t8-killswitch.sh: PASS=100 FAIL=2 OBS=79

@@ -1,0 +1,101 @@
+# revision: a0e2ff3 on spikes-2.1, synced 2026-10-13T15:06:40Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   ddcfbdd082b72b5b2ec99a78442ea8769e5044321f8449fc41164a48330b4908  s8-flow-offload/s8lib.sh
+# revision:   3bb673bc2c4707114cebf0934dc04bc37417d4d125c31b4173c50631756d3987  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   f4f59454a1888dd5c2355ebd91d427c9635b310fa2225821cf4b551171276b45  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), ip utility, iproute2-6.1.0, libbpf 1.1.2
+15:24:07 == v4 {a,b} -> {b}
+OBS  v4 {a,b} -> {b} S1: out {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11128 id=2706975218} {echo=33 error=0 gap=0.05 first_error=-}; in {o:lan=64/0 r:wana=32/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=11129 id=4026974348} {echo=34 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v4 {a,b} -> {b} S1: nothing of either flow leaves through b, c or the OS default
+PASS v4 {a,b} -> {b} S1: nothing reached the leak sink
+PASS v4 {a,b} -> {b} S1: both flows continue through a
+PASS v4 {a,b} -> {b} S1: both entries keep path 1 and are offloaded
+OBS  v4 {a,b} -> {b} S2: out {o:wana=60/2 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=17104 id=2706975218} {echo=33 error=0 gap=0.05 first_error=-}; in {o:lan=62/2 r:wana=31/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=17105 id=4026974348} {echo=34 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v4 {a,b} -> {b} S2: nothing of either flow leaves through b, c or the OS default
+PASS v4 {a,b} -> {b} S2: nothing reached the leak sink
+PASS v4 {a,b} -> {b} S2: both flows continue through a
+PASS v4 {a,b} -> {b} S2: both entries keep path 1 and are offloaded
+OBS  v4 {a,b} -> {b} S3: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=18162 id=2706975218} {echo=0 error=23 gap=1.67 first_error=0.52}; in {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=17831 id=4026974348} {echo=0 error=24 gap=1.71 first_error=0.52}; unreachables 2
+PASS v4 {a,b} -> {b} S3: nothing of either flow leaves through b, c or the OS default
+PASS v4 {a,b} -> {b} S3: nothing reached the leak sink
+PASS v4 {a,b} -> {b} S3: nothing of either flow leaves through a either
+PASS v4 {a,b} -> {b} S3: neither flow gets an answer
+OBS  v4 {a,b} -> {b} S4: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=18276 id=2706975218} {echo=0 error=33 gap=1.67 first_error=0.02}; in {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=17945 id=4026974348} {echo=0 error=34 gap=1.71 first_error=0.02}; unreachables 1
+PASS v4 {a,b} -> {b} S4: nothing of either flow leaves through b, c or the OS default
+PASS v4 {a,b} -> {b} S4: nothing reached the leak sink
+PASS v4 {a,b} -> {b} S4: nothing of either flow leaves through a either
+PASS v4 {a,b} -> {b} S4: neither flow gets an answer
+15:24:21 == v4 empty active set
+OBS  v4 empty active set: active set emptied before S2
+OBS  v4 empty active set S2: out {o:wana=60/2 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=11128 id=957317356} {echo=33 error=0 gap=0.05 first_error=-}; in {o:lan=62/2 r:wana=31/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=11129 id=1814859473} {echo=34 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v4 empty active set S2: nothing of either flow leaves through b, c or the OS default
+PASS v4 empty active set S2: nothing reached the leak sink
+PASS v4 empty active set S2: both flows continue through a
+PASS v4 empty active set S2: both entries keep path 1 and are offloaded
+OBS  v4 empty active set S3: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=12352 id=957317356} {echo=0 error=23 gap=1.67 first_error=0.52}; in {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=12021 id=1814859473} {echo=0 error=24 gap=1.71 first_error=0.52}; unreachables 2
+PASS v4 empty active set S3: nothing of either flow leaves through b, c or the OS default
+PASS v4 empty active set S3: nothing reached the leak sink
+PASS v4 empty active set S3: nothing of either flow leaves through a either
+PASS v4 empty active set S3: neither flow gets an answer
+OBS  v4 empty active set S4: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=12466 id=957317356} {echo=0 error=33 gap=1.67 first_error=0.02}; in {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=12135 id=1814859473} {echo=0 error=34 gap=1.71 first_error=0.02}; unreachables 1
+PASS v4 empty active set S4: nothing of either flow leaves through b, c or the OS default
+PASS v4 empty active set S4: nothing reached the leak sink
+PASS v4 empty active set S4: nothing of either flow leaves through a either
+PASS v4 empty active set S4: neither flow gets an answer
+15:24:33 == v6 {a,b} -> {b}
+OBS  v6 {a,b} -> {b} S1: out {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=15152 id=794745944} {echo=33 error=0 gap=0.05 first_error=-}; in {o:lan=64/0 r:wana=32/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=15155 id=3487576387} {echo=34 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v6 {a,b} -> {b} S1: nothing of either flow leaves through b, c or the OS default
+PASS v6 {a,b} -> {b} S1: nothing reached the leak sink
+PASS v6 {a,b} -> {b} S1: both flows continue through a
+PASS v6 {a,b} -> {b} S1: both entries keep path 1 and are offloaded
+OBS  v6 {a,b} -> {b} S2: out {o:wana=60/2 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=23514 id=794745944} {echo=33 error=0 gap=0.05 first_error=-}; in {o:lan=62/2 r:wana=31/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=23517 id=3487576387} {echo=34 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v6 {a,b} -> {b} S2: nothing of either flow leaves through b, c or the OS default
+PASS v6 {a,b} -> {b} S2: nothing reached the leak sink
+PASS v6 {a,b} -> {b} S2: both flows continue through a
+PASS v6 {a,b} -> {b} S2: both entries keep path 1 and are offloaded
+OBS  v6 {a,b} -> {b} S3: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=25255 id=794745944} {echo=0 error=23 gap=1.67 first_error=0.52}; in {o:lan=0/4 slow_o=4 slow_r=0 offload=0 field=0x1 bytes=25520 id=3487576387} {echo=0 error=24 gap=1.71 first_error=0.52}; unreachables 12
+PASS v6 {a,b} -> {b} S3: nothing of either flow leaves through b, c or the OS default
+PASS v6 {a,b} -> {b} S3: nothing reached the leak sink
+PASS v6 {a,b} -> {b} S3: nothing of either flow leaves through a either
+PASS v6 {a,b} -> {b} S3: neither flow gets an answer
+OBS  v6 {a,b} -> {b} S4: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=25486 id=794745944} {echo=0 error=33 gap=1.67 first_error=0.02}; in {o:lan=0/1 slow_o=1 slow_r=0 offload=0 field=0x1 bytes=26304 id=3487576387} {echo=0 error=34 gap=1.71 first_error=0.02}; unreachables 7
+PASS v6 {a,b} -> {b} S4: nothing of either flow leaves through b, c or the OS default
+PASS v6 {a,b} -> {b} S4: nothing reached the leak sink
+PASS v6 {a,b} -> {b} S4: nothing of either flow leaves through a either
+PASS v6 {a,b} -> {b} S4: neither flow gets an answer
+15:24:46 == v6 empty active set
+OBS  v6 empty active set: active set emptied before S2
+OBS  v6 empty active set S2: out {o:wana=60/2 r:lan=30/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=15152 id=3909129060} {echo=33 error=0 gap=0.05 first_error=-}; in {o:lan=62/2 r:wana=31/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=15155 id=3183284885} {echo=34 error=0 gap=0.05 first_error=-}; unreachables 0
+PASS v6 empty active set S2: nothing of either flow leaves through b, c or the OS default
+PASS v6 empty active set S2: nothing reached the leak sink
+PASS v6 empty active set S2: both flows continue through a
+PASS v6 empty active set S2: both entries keep path 1 and are offloaded
+OBS  v6 empty active set S3: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=16893 id=3909129060} {echo=0 error=23 gap=1.67 first_error=0.52}; in {o:lan=0/4 slow_o=4 slow_r=0 offload=0 field=0x1 bytes=17158 id=3183284885} {echo=0 error=24 gap=1.71 first_error=0.52}; unreachables 12
+PASS v6 empty active set S3: nothing of either flow leaves through b, c or the OS default
+PASS v6 empty active set S3: nothing reached the leak sink
+PASS v6 empty active set S3: nothing of either flow leaves through a either
+PASS v6 empty active set S3: neither flow gets an answer
+OBS  v6 empty active set S4: out {slow_o=0 slow_r=0 offload=0 field=0x1 bytes=17124 id=3909129060} {echo=0 error=34 gap=1.68 first_error=0.02}; in {o:lan=0/1 slow_o=1 slow_r=0 offload=0 field=0x1 bytes=17942 id=3183284885} {echo=0 error=34 gap=1.71 first_error=0.02}; unreachables 7
+PASS v6 empty active set S4: nothing of either flow leaves through b, c or the OS default
+PASS v6 empty active set S4: nothing reached the leak sink
+PASS v6 empty active set S4: nothing of either flow leaves through a either
+PASS v6 empty active set S4: neither flow gets an answer
+OBS  leak sink flows: none
+PASS whole run: nothing reached the leak sink (v4 v6)
+
+t4-retire.sh: 57 passed, 0 failed (kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

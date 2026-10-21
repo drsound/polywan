@@ -1,0 +1,139 @@
+# revision: a0e2ff3 on spikes-2.1, synced 2026-10-13T15:06:40Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   ddcfbdd082b72b5b2ec99a78442ea8769e5044321f8449fc41164a48330b4908  s8-flow-offload/s8lib.sh
+# revision:   3bb673bc2c4707114cebf0934dc04bc37417d4d125c31b4173c50631756d3987  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   f4f59454a1888dd5c2355ebd91d427c9635b310fa2225821cf4b551171276b45  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+15:34:45 == v4 q6 benign transitions
+OBS  v4 active: tcp {o:wana=65/1 r:lan=33/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=12290 id=2830019354} {echo=34 error=0}; udp {o:wana=33/1 r:lan=34/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=4757 id=3579624133} {echo=36 error=0}; in {o:lan=71/1 r:wanb=36/0 slow_o=1 slow_r=0 offload=1 field=0x2 bytes=11959 id=3350175888} {echo=36 error=0}
+PASS v4 active: egress unchanged (out through a only, inbound replies through b only)
+PASS v4 active: all three flows keep answering
+PASS v4 active: same entries, paths kept, offloaded
+PASS v4 active: nothing reached the leak sink
+OBS  v4 health: tcp {o:wana=66/0 r:lan=33/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=19096 id=2830019354} {echo=35 error=0}; udp {o:wana=35/0 r:lan=35/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=7571 id=3579624133} {echo=35 error=0}; in {o:lan=72/0 r:wanb=36/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=18931 id=3350175888} {echo=36 error=0}
+PASS v4 health: egress unchanged (out through a only, inbound replies through b only)
+PASS v4 health: all three flows keep answering
+PASS v4 health: same entries, paths kept, offloaded
+PASS v4 health: nothing reached the leak sink
+OBS  v4 health2: tcp {o:wana=63/1 r:lan=32/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=25902 id=2830019354} {echo=35 error=0}; udp {o:wana=32/1 r:lan=33/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=10251 id=3579624133} {echo=36 error=0}; in {o:lan=67/1 r:wanb=34/0 slow_o=1 slow_r=0 offload=1 field=0x2 bytes=25571 id=3350175888} {echo=36 error=0}
+PASS v4 health2: egress unchanged (out through a only, inbound replies through b only)
+PASS v4 health2: all three flows keep answering
+PASS v4 health2: same entries, paths kept, offloaded
+PASS v4 health2: nothing reached the leak sink
+OBS  v4 pol-on: tcp {o:wana=76/2 r:lan=38/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=33704 id=2830019354} {echo=35 error=0}; udp {o:wana=38/2 r:lan=39/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=13400 id=3579624133} {echo=35 error=0}; in {o:lan=80/2 r:wanb=40/1 slow_o=2 slow_r=1 offload=1 field=0x2 bytes=33373 id=3350175888} {echo=36 error=0}
+PASS v4 pol-on: egress unchanged (out through a only, inbound replies through b only)
+PASS v4 pol-on: all three flows keep answering
+PASS v4 pol-on: same entries, paths kept, offloaded
+PASS v4 pol-on: nothing reached the leak sink
+OBS  v4 pol-off: tcp {o:wana=76/2 r:lan=38/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=41340 id=2830019354} {echo=35 error=0}; udp {o:wana=37/2 r:lan=38/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=16482 id=3579624133} {echo=35 error=0}; in {o:lan=79/3 r:wanb=40/1 slow_o=3 slow_r=1 offload=1 field=0x2 bytes=41175 id=3350175888} {echo=36 error=0}
+PASS v4 pol-off: egress unchanged (out through a only, inbound replies through b only)
+PASS v4 pol-off: all three flows keep answering
+PASS v4 pol-off: same entries, paths kept, offloaded
+PASS v4 pol-off: nothing reached the leak sink
+OBS  v4 sel: tcp {o:wana=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=48146 id=2830019354} {echo=35 error=0}; udp {o:wana=33/0 r:lan=33/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=19229 id=3579624133} {echo=35 error=0}; in {o:lan=70/0 r:wanb=35/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=47981 id=3350175888} {echo=36 error=0}
+PASS v4 sel: egress unchanged (out through a only, inbound replies through b only)
+PASS v4 sel: all three flows keep answering
+PASS v4 sel: same entries, paths kept, offloaded
+PASS v4 sel: nothing reached the leak sink
+OBS  v4 sel2: tcp {o:wana=63/1 r:lan=32/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=54952 id=2830019354} {echo=34 error=0}; udp {o:wana=32/1 r:lan=33/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=21976 id=3579624133} {echo=35 error=0}; in {o:lan=67/1 r:wanb=34/0 slow_o=1 slow_r=0 offload=1 field=0x2 bytes=54621 id=3350175888} {echo=36 error=0}
+PASS v4 sel2: egress unchanged (out through a only, inbound replies through b only)
+PASS v4 sel2: all three flows keep answering
+PASS v4 sel2: same entries, paths kept, offloaded
+PASS v4 sel2: nothing reached the leak sink
+OBS  v4 rules: tcp {o:wana=63/1 r:lan=32/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=61758 id=2830019354} {echo=34 error=0}; udp {o:wana=33/1 r:lan=34/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=24723 id=3579624133} {echo=36 error=0}; in {o:lan=71/1 r:wanb=36/0 slow_o=1 slow_r=0 offload=1 field=0x2 bytes=61593 id=3350175888} {echo=37 error=0}
+PASS v4 rules: egress unchanged (out through a only, inbound replies through b only)
+PASS v4 rules: all three flows keep answering
+PASS v4 rules: same entries, paths kept, offloaded
+PASS v4 rules: nothing reached the leak sink
+15:35:06 == v4 q7 path transitions of a
+OBS  v4 gateway replaced: {o:wana=59/2 r:lan=31/0 slow_o=2 slow_r=0 offload=1 field=0x1 bytes=10962 id=2816392301} {echo=32 error=0}
+PASS v4 gateway replaced: through a only, answers continue, path 1 offloaded
+OBS  v4 address added: {o:wana=62/2 r:lan=32/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=16772 id=2816392301} {echo=31 error=0}
+PASS v4 address added, old kept: through a only, answers continue
+OBS  v4 preferred source moved: {o:wana=61/1 r:lan=31/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=22416 id=2816392301} {echo=32 error=0}
+PASS v4 preferred source moved, old address kept: the connection keeps its binding (192.0.2.2), through a only, answers continue
+OBS  v4 path withdrawn: {slow_o=0 slow_r=0} {echo=0 error=3}
+PASS v4 path withdrawn: nothing leaves through any uplink
+PASS v4 path withdrawn: nothing reached the leak sink
+OBS  v4 path re-created: {o:wana=20/1 r:lan=21/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=3801 id=395313298} {echo=22 error=1}
+PASS v4 path re-created: the flow recovers through a, path 1, offloaded again
+OBS  v4 a's address removed (flowtable): packets with the old source after the removal, and the last one's delay in ms: 0 0.0; entry now: offload=0 field=0x0 bytes=0 id=; last answer: {"error": "timeout", "ev": "error", "local": "10.1.0.2", "t": 1791905723.996}
+PASS v4 a's address removed (flowtable): no packet with the old source leaves a afterwards
+OBS  v4 a's address removed (none): packets with the old source after the removal, and the last one's delay in ms: 0 0.0; entry now: offload=0 field=0x0 bytes=0 id=; last answer: {"error": "timeout", "ev": "error", "local": "10.1.0.2", "t": 1791905728.883}
+PASS v4 a's address removed (none): no packet with the old source leaves a afterwards
+15:35:29 == v6 q6 benign transitions
+OBS  v6 active: tcp {o:wana=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=16508 id=943025603} {echo=35 error=0}; udp {o:wana=34/0 r:lan=34/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=7881 id=2253962704} {echo=35 error=0}; in {o:lan=70/0 r:wanb=35/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=16285 id=3131698888} {echo=36 error=0}
+PASS v6 active: egress unchanged (out through a only, inbound replies through b only)
+PASS v6 active: all three flows keep answering
+PASS v6 active: same entries, paths kept, offloaded
+PASS v6 active: nothing reached the leak sink
+OBS  v6 health: tcp {o:wana=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=25774 id=943025603} {echo=35 error=0}; udp {o:wana=34/0 r:lan=34/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=12432 id=2253962704} {echo=35 error=0}; in {o:lan=70/0 r:wanb=35/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=25551 id=3131698888} {echo=36 error=0}
+PASS v6 health: egress unchanged (out through a only, inbound replies through b only)
+PASS v6 health: all three flows keep answering
+PASS v6 health: same entries, paths kept, offloaded
+PASS v6 health: nothing reached the leak sink
+OBS  v6 health2: tcp {o:wana=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=35040 id=943025603} {echo=35 error=0}; udp {o:wana=33/0 r:lan=33/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=16872 id=2253962704} {echo=35 error=0}; in {o:lan=70/0 r:wanb=35/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=34817 id=3131698888} {echo=37 error=0}
+PASS v6 health2: egress unchanged (out through a only, inbound replies through b only)
+PASS v6 health2: all three flows keep answering
+PASS v6 health2: same entries, paths kept, offloaded
+PASS v6 health2: nothing reached the leak sink
+OBS  v6 pol-on: tcp {o:wana=76/2 r:lan=38/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=45662 id=943025603} {echo=35 error=0}; udp {o:wana=38/2 r:lan=39/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=22200 id=2253962704} {echo=35 error=0}; in {o:lan=79/3 r:wanb=40/1 slow_o=3 slow_r=1 offload=1 field=0x2 bytes=45439 id=3131698888} {echo=36 error=0}
+PASS v6 pol-on: egress unchanged (out through a only, inbound replies through b only)
+PASS v6 pol-on: all three flows keep answering
+PASS v6 pol-on: same entries, paths kept, offloaded
+PASS v6 pol-on: nothing reached the leak sink
+OBS  v6 pol-off: tcp {o:wana=78/2 r:lan=39/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=56510 id=943025603} {echo=35 error=0}; udp {o:wana=39/2 r:lan=40/1 slow_o=2 slow_r=1 offload=1 field=0x1 bytes=27528 id=2253962704} {echo=35 error=0}; in {o:lan=81/3 r:wanb=41/1 slow_o=3 slow_r=1 offload=1 field=0x2 bytes=56287 id=3131698888} {echo=36 error=0}
+PASS v6 pol-off: egress unchanged (out through a only, inbound replies through b only)
+PASS v6 pol-off: all three flows keep answering
+PASS v6 pol-off: same entries, paths kept, offloaded
+PASS v6 pol-off: nothing reached the leak sink
+OBS  v6 sel: tcp {o:wana=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=66002 id=943025603} {echo=34 error=0}; udp {o:wana=34/0 r:lan=34/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=32079 id=2253962704} {echo=36 error=0}; in {o:lan=72/0 r:wanb=36/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=65779 id=3131698888} {echo=37 error=0}
+PASS v6 sel: egress unchanged (out through a only, inbound replies through b only)
+PASS v6 sel: all three flows keep answering
+PASS v6 sel: same entries, paths kept, offloaded
+PASS v6 sel: nothing reached the leak sink
+OBS  v6 sel2: tcp {o:wana=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=75042 id=943025603} {echo=35 error=0}; udp {o:wana=33/0 r:lan=33/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=36630 id=2253962704} {echo=36 error=0}; in {o:lan=68/0 r:wanb=34/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=74819 id=3131698888} {echo=36 error=0}
+PASS v6 sel2: egress unchanged (out through a only, inbound replies through b only)
+PASS v6 sel2: all three flows keep answering
+PASS v6 sel2: same entries, paths kept, offloaded
+PASS v6 sel2: nothing reached the leak sink
+OBS  v6 rules: tcp {o:wana=63/1 r:lan=32/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=84308 id=943025603} {echo=35 error=0}; udp {o:wana=33/1 r:lan=34/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=41181 id=2253962704} {echo=36 error=0}; in {o:lan=69/1 r:wanb=35/0 slow_o=1 slow_r=0 offload=1 field=0x2 bytes=84085 id=3131698888} {echo=36 error=0}
+PASS v6 rules: egress unchanged (out through a only, inbound replies through b only)
+PASS v6 rules: all three flows keep answering
+PASS v6 rules: same entries, paths kept, offloaded
+PASS v6 rules: nothing reached the leak sink
+15:35:50 == v6 q7 path transitions of a
+OBS  v6 gateway replaced: {o:wana=61/2 r:lan=32/0 slow_o=2 slow_r=0 offload=1 field=0x1 bytes=15152 id=4074773174} {echo=32 error=0}
+PASS v6 gateway replaced: through a only, answers continue, path 1 offloaded
+OBS  v6 address added: {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=22836 id=4074773174} {echo=32 error=0}
+PASS v6 address added, old kept: through a only, answers continue
+OBS  v6 preferred source moved: {o:wana=61/1 r:lan=31/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=30520 id=4074773174} {echo=32 error=0}
+PASS v6 preferred source moved, old address kept: the connection keeps its binding (2001:db8:a::2), through a only, answers continue
+OBS  v6 path withdrawn: {slow_o=0 slow_r=0} {echo=0 error=2}
+PASS v6 path withdrawn: nothing leaves through any uplink
+PASS v6 path withdrawn: nothing reached the leak sink
+OBS  v6 path re-created: {o:wana=20/1 r:lan=21/0 slow_o=1 slow_r=0 offload=1 field=0x1 bytes=6301 id=3035518502} {echo=22 error=1}
+PASS v6 path re-created: the flow recovers through a, path 1, offloaded again
+OBS  v6 a's address removed (flowtable): packets with the old source after the removal, and the last one's delay in ms: 0 0.0; entry now: offload=1 field=0x1 bytes=136308 id=679320970; last answer: {"ev": "echo", "local": "fd00:1::2", "peer": "2001:db8:b::2", "reply_from": "2001:db8:100::c", "t": 1791905768.211}
+PASS v6 a's address removed (flowtable): no packet with the old source leaves a afterwards
+OBS  v6 a's address removed (none): packets with the old source after the removal, and the last one's delay in ms: 0 0.0; entry now: offload=0 field=0x1 bytes=135025 id=1677957940; last answer: {"ev": "echo", "local": "fd00:1::2", "peer": "2001:db8:b::2", "reply_from": "2001:db8:100::d", "t": 1791905773.186}
+PASS v6 a's address removed (none): no packet with the old source leaves a afterwards
+OBS  leak sink flows: none
+PASS whole run: nothing reached the leak sink (v4 v6)
+
+t6-transitions.sh: 81 passed, 0 failed (kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

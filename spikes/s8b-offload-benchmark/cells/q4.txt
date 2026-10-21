@@ -1,0 +1,4 @@
+# Q4 (criterion 3, scope agreed in review 2026-10-18): five blocks at one
+# retirement per second (deciding), one exploratory block at 10 per second.
+r1 5 1 decide
+r10 1 10 explore

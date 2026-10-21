@@ -1,0 +1,1254 @@
+######## t1
+# 7.1.13+deb13-amd64, nft nftables v1.1.7 (Commodore Bullmoose #8), wireguard-tools v1.0.20210914
+
+06:53:29 == W0, tunnel transport IPv4
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+  [W0] rules4: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W0] rules6: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W0] polywan rules: v4 0 v6 0, first 
+  [W0] hooks at -150 (ip family, in run order): prerouting: ip wg-quick-wg0 premangle; postrouting: ip wg-quick-wg0 postmangle; 
+  [W0] nft tables: table inet s6obs table ip6 wg-quick-wg0 table ip wg-quick-wg0 
+  [W0] socket marks: 
+  [W0] wg: handshake 2s ago rx 92 tx 244
+  [W0] ping through the tunnel: v4 2 received v6 2 received
+  [W0] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [W0] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [W0] provA: wg_transport=128 all4=128
+  [W0] provB: -
+  [W0] wgsrv(wg0 in): mk_tcp4=8 mk_udp4=8 mk_tcp6=8 mk_udp6=8 from_lan4=32 from_lan6=32 all4=64 all6=64
+  [W0] tspeer(tailscale0 in): -
+  [W0] router: -
+  [W0] leak sink: v4=0 v6=0
+
+06:53:34 == WP, PolyWAN alone with the UDP policies
+  polywan started
+  [WP] client UDP flows (policy: via b = 198.51.100.2 / 2001:db8:b::2): {'udp 198.18.100.10': {'198.51.100.2': 8}, 'udp 2001:db8:100::10': {'2001:db8:b::2': 8}}
+
+06:53:39 == W1, tunnel transport IPv4
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+  polywan started
+  [W1] rules4: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W1] rules6: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W1] polywan rules: v4 23 v6 23, first 1001
+  [W1] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip wg-quick-wg0 premangle; output: inet polywan output; postrouting: inet polywan postrouting; postrouting: ip wg-quick-wg0 postmangle; 
+  [W1] nft tables: table inet s6obs table ip6 wg-quick-wg0 table ip wg-quick-wg0 table inet polywan 
+  [W1] socket marks: 
+  [W1] wg: handshake never rx 0 tx 148
+  [W1] ping through the tunnel: v4 2 received v6 2 received
+  [W1] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 3, "2001:db8:b::2": 1}}}
+  [W1] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 3, "2001:db8:b::2": 1}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 3, "2001:db8:b::2": 1}}}
+  [W1] provA: mk_tcp4=4 mk_udp4=6 mk_tcp6=5 mk_udp6=6 all4=34 all6=41
+  [W1] provB: mk_tcp4=4 mk_udp4=2 mk_tcp6=3 mk_udp6=2 all4=30 all6=23
+  [W1] wgsrv(wg0 in): -
+  [W1] tspeer(tailscale0 in): -
+  [W1] router: -
+  [W1] leak sink: v4=0 v6=0
+  [W1] client UDP flows (policy: via b = 198.51.100.2 / 2001:db8:b::2): {'udp 198.18.100.10': {'192.0.2.2': 4, '198.51.100.2': 4}, 'udp 2001:db8:100::10': {'2001:db8:a::2': 4, '2001:db8:b::2': 4}}
+  | polywan 2.0.0, up 0h 00m, status ok
+  | generation: desired 1, applied 1
+  | active ipv4: a, b
+  | active ipv6: a, b
+  | uplink a (id 1, wana)
+  |   ipv4: up (startup) since 2026-10-08T06:53:43.408Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.6 ms, jitter 0.1 ms, loss 23%
+  |   ipv6: up (startup) since 2026-10-08T06:53:43.408Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.1 ms, loss 23%
+  | uplink b (id 2, wanb)
+  |   ipv4: up (startup) since 2026-10-08T06:53:43.408Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 23%
+  |   ipv6: up (startup) since 2026-10-08T06:53:43.408Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 23%
+06:53:47 -- W1 reload with one more policy (PolyWAN's table replaced)
+  reload: configuration reloaded, applied in generation 2
+  [W1-reload] rules4: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W1-reload] rules6: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W1-reload] polywan rules: v4 23 v6 23, first 1001
+  [W1-reload] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip wg-quick-wg0 premangle; output: inet polywan output; postrouting: inet polywan postrouting; postrouting: ip wg-quick-wg0 postmangle; 
+  [W1-reload] nft tables: table inet s6obs table ip6 wg-quick-wg0 table ip wg-quick-wg0 table inet polywan 
+  [W1-reload] socket marks: 
+  [W1-reload] client UDP flows (policy: via b = 198.51.100.2 / 2001:db8:b::2): {'udp 198.18.100.10': {'192.0.2.2': 2, '198.51.100.2': 6}, 'udp 2001:db8:100::10': {'2001:db8:a::2': 6, '2001:db8:b::2': 2}}
+
+06:53:48 == W2, tunnel transport IPv4
+  polywan started
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+  [W2] rules4: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W2] rules6: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W2] polywan rules: v4 23 v6 23, first 1001
+  [W2] hooks at -150 (ip family, in run order): prerouting: ip wg-quick-wg0 premangle; prerouting: inet polywan prerouting; output: inet polywan output; postrouting: ip wg-quick-wg0 postmangle; postrouting: inet polywan postrouting; 
+  [W2] nft tables: table inet s6obs table inet polywan table ip6 wg-quick-wg0 table ip wg-quick-wg0 
+  [W2] socket marks: 
+  [W2] wg: handshake 6s ago rx 92 tx 57940
+  [W2] ping through the tunnel: v4 0 received v6 0 received
+  [W2] from router: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [W2] from client: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [W2] provA: probes4=96 probes6=96 all4=96 all6=96
+  [W2] provB: probes4=99 probes6=99 all4=99 all6=99
+  [W2] wgsrv(wg0 in): -
+  [W2] tspeer(tailscale0 in): -
+  [W2] router: wg_loop=372069
+  [W2] leak sink: v4=0 v6=0
+  | polywan 2.0.0, up 0h 00m, status ok
+  | generation: desired 1, applied 1
+  | active ipv4: a, b
+  | active ipv6: a, b
+  | uplink a (id 1, wana)
+  |   ipv4: up (startup) since 2026-10-08T06:53:50.705Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T06:53:50.705Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  | uplink b (id 2, wanb)
+  |   ipv4: up (startup) since 2026-10-08T06:53:50.705Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T06:53:50.705Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+06:54:39 -- W3 PolyWAN restarted (its shutdown cleanup leaves wg-quick's rules)
+  [W3-stopped] rules4: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W3-stopped] rules6: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W3-stopped] polywan rules: v4 0 v6 0, first 
+  [W3-stopped] hooks at -150 (ip family, in run order): prerouting: ip wg-quick-wg0 premangle; postrouting: ip wg-quick-wg0 postmangle; 
+  [W3-stopped] nft tables: table inet s6obs table ip6 wg-quick-wg0 table ip wg-quick-wg0 
+  [W3-stopped] socket marks: 
+  polywan exited with status 1: 2026-10-08T06:54:40.098115Z ERROR ipv4: a rule at priority 1000 with protocol 0 collides with PolyWAN's priority range 1000–1699 (FR-ROUTE-6) 
+  ! 2026-10-08T06:54:40.098018Z  WARN ipv4: the rule at priority 999 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+  ! 2026-10-08T06:54:40.098046Z  WARN ipv6: the rule at priority 999 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+  ! 2026-10-08T06:54:40.098115Z ERROR ipv4: a rule at priority 1000 with protocol 0 collides with PolyWAN's priority range 1000–1699 (FR-ROUTE-6)
+
+06:54:40 == W4, tunnel transport IPv4
+  polywan started
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+06:54:48 -- W4 wg-quick down
+  wg-quick down: deletions of "table main suppress_prefixlength 0": 7
+  [W4-down] rules4: 
+  [W4-down] rules6: 
+  [W4-down] polywan rules: v4 22 v6 22, first 1001
+  [W4-down] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [W4-down] nft tables: table inet s6obs table inet polywan 
+  [W4-down] socket marks: 
+  [W4-down] PolyWAN rules missing: v4 1100: from all lookup main suppress_prefixlength 0 proto 249; v6 1100: from all lookup main suppress_prefixlength 0 proto 249;
+  [W4-down] events: active_set_changed=2 artifact_repaired=5 daemon_started=1 status_degraded=1
+  | polywan 2.0.0, up 0h 00m, status degraded (ownership_conflict)
+  [W4-down] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 3, "2001:db8:b::2": 1}}}
+  [W4-down] from client: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [W4-down] provA: mk_tcp4=2 mk_udp4=5 mk_tcp6=1 mk_udp6=4 probes4=48 probes6=48 all4=80 all6=65
+  [W4-down] provB: mk_tcp4=2 mk_udp4=3 mk_tcp6=3 mk_udp6=4 probes4=48 probes6=48 all4=77 all6=88
+  [W4-down] wgsrv(wg0 in): -
+  [W4-down] tspeer(tailscale0 in): -
+  [W4-down] router: -
+  [W4-down] leak sink: v4=0 v6=0
+  [W4-down] client TCP works again after 38 s
+  [W4-down] PolyWAN rules missing now: v4  v6 
+  [W4-down] events: active_set_changed=2 artifact_repaired=5 daemon_started=1 status_degraded=1
+06:55:43 -- W4 wg-quick up again
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+  [W4-up] rules4: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W4-up] rules6: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W4-up] polywan rules: v4 23 v6 23, first 1001
+  [W4-up] hooks at -150 (ip family, in run order): prerouting: ip wg-quick-wg0 premangle; prerouting: inet polywan prerouting; output: inet polywan output; postrouting: ip wg-quick-wg0 postmangle; postrouting: inet polywan postrouting; 
+  [W4-up] nft tables: table inet s6obs table inet polywan table ip6 wg-quick-wg0 table ip wg-quick-wg0 
+  [W4-up] socket marks: 
+  [W4-up] wg: handshake 2s ago rx 92 tx 23284
+  [W4-up] ping through the tunnel: v4 0 received v6 0 received
+
+06:55:48 == W5, tunnel transport IPv4
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+  polywan started
+06:55:55 -- W5 wg-quick down
+  wg-quick down: deletions of "table main suppress_prefixlength 0": 7
+  [W5-down] PolyWAN rules missing: v4 1100: from all lookup main suppress_prefixlength 0 proto 249; v6 1100: from all lookup main suppress_prefixlength 0 proto 249;
+  [W5-down] events: active_set_changed=2 artifact_repaired=5 daemon_started=1 status_degraded=1
+  [W5-down] client TCP works again after 58 s
+
+06:56:54 == W0, tunnel transport IPv6
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+  [W0] rules4: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W0] rules6: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W0] polywan rules: v4 0 v6 0, first 
+  [W0] hooks at -150 (ip family, in run order): prerouting: ip wg-quick-wg0 premangle; postrouting: ip wg-quick-wg0 postmangle; 
+  [W0] nft tables: table inet s6obs table ip6 wg-quick-wg0 table ip wg-quick-wg0 
+  [W0] socket marks: 
+  [W0] wg: handshake 2s ago rx 92 tx 244
+  [W0] ping through the tunnel: v4 2 received v6 2 received
+  [W0] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [W0] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [W0] provA: wg_transport=128 all6=128
+  [W0] provB: -
+  [W0] wgsrv(wg0 in): mk_tcp4=8 mk_udp4=8 mk_tcp6=8 mk_udp6=8 from_lan4=32 from_lan6=32 all4=64 all6=64
+  [W0] tspeer(tailscale0 in): -
+  [W0] router: -
+  [W0] leak sink: v4=0 v6=0
+
+06:56:59 == W1, tunnel transport IPv6
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+  polywan started
+  [W1] rules4: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W1] rules6: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W1] polywan rules: v4 23 v6 23, first 1001
+  [W1] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip wg-quick-wg0 premangle; output: inet polywan output; postrouting: inet polywan postrouting; postrouting: ip wg-quick-wg0 postmangle; 
+  [W1] nft tables: table inet s6obs table ip6 wg-quick-wg0 table ip wg-quick-wg0 table inet polywan 
+  [W1] socket marks: 
+  [W1] wg: handshake never rx 0 tx 148
+  [W1] ping through the tunnel: v4 2 received v6 2 received
+  [W1] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}}
+  [W1] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 3, "2001:db8:b::2": 1}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}}
+  [W1] provA: mk_tcp4=4 mk_udp4=4 mk_tcp6=5 mk_udp6=3 all4=32 all6=38
+  [W1] provB: mk_tcp4=4 mk_udp4=4 mk_tcp6=3 mk_udp6=5 all4=32 all6=26
+  [W1] wgsrv(wg0 in): -
+  [W1] tspeer(tailscale0 in): -
+  [W1] router: -
+  [W1] leak sink: v4=0 v6=0
+  [W1] client UDP flows (policy: via b = 198.51.100.2 / 2001:db8:b::2): {'udp 198.18.100.10': {'192.0.2.2': 3, '198.51.100.2': 5}, 'udp 2001:db8:100::10': {'2001:db8:a::2': 4, '2001:db8:b::2': 4}}
+  | polywan 2.0.0, up 0h 00m, status ok
+  | generation: desired 1, applied 1
+  | active ipv4: a, b
+  | active ipv6: a, b
+  | uplink a (id 1, wana)
+  |   ipv4: up (startup) since 2026-10-08T06:57:03.100Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T06:57:03.100Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  | uplink b (id 2, wanb)
+  |   ipv4: up (startup) since 2026-10-08T06:57:03.100Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T06:57:03.100Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+06:57:07 -- W1 reload with one more policy (PolyWAN's table replaced)
+  reload: configuration reloaded, applied in generation 2
+  [W1-reload] rules4: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W1-reload] rules6: 32764:	from all lookup main suppress_prefixlength 0;32765:	not from all fwmark 0xca6c lookup 51820;
+  [W1-reload] polywan rules: v4 23 v6 23, first 1001
+  [W1-reload] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip wg-quick-wg0 premangle; output: inet polywan output; postrouting: inet polywan postrouting; postrouting: ip wg-quick-wg0 postmangle; 
+  [W1-reload] nft tables: table inet s6obs table ip6 wg-quick-wg0 table ip wg-quick-wg0 table inet polywan 
+  [W1-reload] socket marks: 
+  [W1-reload] client UDP flows (policy: via b = 198.51.100.2 / 2001:db8:b::2): {'udp 198.18.100.10': {'192.0.2.2': 4, '198.51.100.2': 4}, 'udp 2001:db8:100::10': {'2001:db8:a::2': 6, '2001:db8:b::2': 2}}
+
+06:57:08 == W2, tunnel transport IPv6
+  polywan started
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+  [W2] rules4: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W2] rules6: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W2] polywan rules: v4 23 v6 23, first 1001
+  [W2] hooks at -150 (ip family, in run order): prerouting: ip wg-quick-wg0 premangle; prerouting: inet polywan prerouting; output: inet polywan output; postrouting: ip wg-quick-wg0 postmangle; postrouting: inet polywan postrouting; 
+  [W2] nft tables: table inet s6obs table inet polywan table ip6 wg-quick-wg0 table ip wg-quick-wg0 
+  [W2] socket marks: 
+  [W2] wg: handshake 5s ago rx 92 tx 38820
+  [W2] ping through the tunnel: v4 0 received v6 0 received
+  [W2] from router: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [W2] from client: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [W2] provA: probes4=96 probes6=96 all4=96 all6=96
+  [W2] provB: probes4=96 probes6=96 all4=96 all6=96
+  [W2] wgsrv(wg0 in): -
+  [W2] tspeer(tailscale0 in): -
+  [W2] router: wg_loop=569
+  [W2] leak sink: v4=0 v6=0
+  | polywan 2.0.0, up 0h 00m, status ok
+  | generation: desired 1, applied 1
+  | active ipv4: a, b
+  | active ipv6: a, b
+  | uplink a (id 1, wana)
+  |   ipv4: up (startup) since 2026-10-08T06:57:10.403Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.2 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T06:57:10.403Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  | uplink b (id 2, wanb)
+  |   ipv4: up (startup) since 2026-10-08T06:57:10.403Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T06:57:10.403Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+06:57:59 -- W3 PolyWAN restarted (its shutdown cleanup leaves wg-quick's rules)
+  [W3-stopped] rules4: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W3-stopped] rules6: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W3-stopped] polywan rules: v4 0 v6 0, first 
+  [W3-stopped] hooks at -150 (ip family, in run order): prerouting: ip wg-quick-wg0 premangle; postrouting: ip wg-quick-wg0 postmangle; 
+  [W3-stopped] nft tables: table inet s6obs table ip6 wg-quick-wg0 table ip wg-quick-wg0 
+  [W3-stopped] socket marks: 
+  polywan exited with status 1: 2026-10-08T06:57:59.771273Z ERROR ipv4: a rule at priority 1000 with protocol 0 collides with PolyWAN's priority range 1000–1699 (FR-ROUTE-6) 
+  ! 2026-10-08T06:57:59.771186Z  WARN ipv4: the rule at priority 999 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+  ! 2026-10-08T06:57:59.771206Z  WARN ipv6: the rule at priority 999 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+  ! 2026-10-08T06:57:59.771273Z ERROR ipv4: a rule at priority 1000 with protocol 0 collides with PolyWAN's priority range 1000–1699 (FR-ROUTE-6)
+
+06:57:59 == W4, tunnel transport IPv6
+  polywan started
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+06:58:07 -- W4 wg-quick down
+  wg-quick down: deletions of "table main suppress_prefixlength 0": 7
+  [W4-down] rules4: 
+  [W4-down] rules6: 
+  [W4-down] polywan rules: v4 22 v6 22, first 1001
+  [W4-down] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [W4-down] nft tables: table inet s6obs table inet polywan 
+  [W4-down] socket marks: 
+  [W4-down] PolyWAN rules missing: v4 1100: from all lookup main suppress_prefixlength 0 proto 249; v6 1100: from all lookup main suppress_prefixlength 0 proto 249;
+  [W4-down] events: active_set_changed=2 artifact_repaired=5 daemon_started=1 status_degraded=1
+  | polywan 2.0.0, up 0h 00m, status degraded (ownership_conflict)
+  [W4-down] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}}
+  [W4-down] from client: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [W4-down] provA: mk_tcp4=3 mk_udp4=1 mk_tcp6=2 mk_udp6=3 probes4=48 probes6=48 all4=75 all6=79
+  [W4-down] provB: mk_tcp4=1 mk_udp4=7 mk_tcp6=2 mk_udp6=5 probes4=48 probes6=48 all4=82 all6=74
+  [W4-down] wgsrv(wg0 in): -
+  [W4-down] tspeer(tailscale0 in): -
+  [W4-down] router: -
+  [W4-down] leak sink: v4=0 v6=0
+  [W4-down] client TCP works again after 39 s
+  [W4-down] PolyWAN rules missing now: v4  v6 
+  [W4-down] events: active_set_changed=2 artifact_repaired=5 daemon_started=1 status_degraded=1
+06:59:03 -- W4 wg-quick up again
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+  [W4-up] rules4: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W4-up] rules6: 999:	from all lookup main suppress_prefixlength 0;1000:	not from all fwmark 0xca6c lookup 51820;
+  [W4-up] polywan rules: v4 23 v6 23, first 1001
+  [W4-up] hooks at -150 (ip family, in run order): prerouting: ip wg-quick-wg0 premangle; prerouting: inet polywan prerouting; output: inet polywan output; postrouting: ip wg-quick-wg0 postmangle; postrouting: inet polywan postrouting; 
+  [W4-up] nft tables: table inet s6obs table inet polywan table ip6 wg-quick-wg0 table ip wg-quick-wg0 
+  [W4-up] socket marks: 
+  [W4-up] wg: handshake 2s ago rx 92 tx 15636
+  [W4-up] ping through the tunnel: v4 0 received v6 0 received
+
+06:59:08 == W5, tunnel transport IPv6
+  wg-quick: [#] ip -6 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -6 rule add table main suppress_prefixlength 0
+  wg-quick: [#] nft -f /dev/fd/63
+  wg-quick: [#] ip -4 rule add not fwmark 51820 table 51820
+  wg-quick: [#] ip -4 rule add table main suppress_prefixlength 0
+  wg-quick: [#] sysctl -q net.ipv4.conf.all.src_valid_mark=1
+  wg-quick: [#] nft -f /dev/fd/63
+  polywan started
+06:59:15 -- W5 wg-quick down
+  wg-quick down: deletions of "table main suppress_prefixlength 0": 7
+  [W5-down] PolyWAN rules missing: v4 1100: from all lookup main suppress_prefixlength 0 proto 249; v6 1100: from all lookup main suppress_prefixlength 0 proto 249;
+  [W5-down] events: active_set_changed=2 artifact_repaired=5 daemon_started=1 status_degraded=1
+  [W5-down] client TCP works again after 59 s
+
+######## t2
+# 7.1.13+deb13-amd64, nft nftables v1.1.7 (Commodore Bullmoose #8), tailscale 1.104.1, headscale 0.29.4
+
+07:17:34 == T0 (nftables): Tailscale alone
+  router: tailscale up ok
+  tailnet addresses: router 100.64.0.2 fd7a:115c:a1e0::2, peer 100.64.0.1 fd7a:115c:a1e0::1
+  [T0-nftables] tailscale: router Running, peer Running
+  [T0-nftables] tailscale ping router->peer: pong from s6t (100.64.0.1) via 198.18.6.2:41641 in 1ms
+  [T0-nftables] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T0-nftables] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T0-nftables] polywan rules: v4 0 v6 0, first 
+  [T0-nftables] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; output: ip mangle OUTPUT; 
+  [T0-nftables] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle 
+  [T0-nftables] socket marks:  4 fwmark:0x80000 
+  [T0-nftables] router -> peer (tailnet): {"tcp 100.64.0.1": {"errors": {}, "ok": 2, "seen_as": {"100.64.0.2": 2}}, "tcp fd7a:115c:a1e0::1": {"errors": {}, "ok": 2, "seen_as": {"fd7a:115c:a1e0::2": 2}}, "udp 100.64.0.1": {"errors": {}, "ok": 2, "seen_as": {"100.64.0.2": 2}}, "udp fd7a:115c:a1e0::1": {"errors": {}, "ok": 2, "seen_as": {"fd7a:115c:a1e0::2": 2}}}
+  [T0-nftables] tspeer -> LAN client (subnet route): {"tcp 10.1.0.2": {"errors": {}, "ok": 2, "seen_as": {"10.1.0.1": 2}}, "tcp fd00:1::2": {"errors": {}, "ok": 2, "seen_as": {"fd00:1::1": 2}}, "udp 10.1.0.2": {"errors": {}, "ok": 2, "seen_as": {"10.1.0.1": 2}}, "udp fd00:1::2": {"errors": {}, "ok": 2, "seen_as": {"fd00:1::1": 2}}}
+  [T0-nftables] tspeer via router exit node -> inet: {"tcp 198.18.100.10": {"errors": {}, "ok": 2, "seen_as": {"192.0.2.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 2, "seen_as": {"2001:db8:a::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 2, "seen_as": {"192.0.2.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 2, "seen_as": {"2001:db8:a::2": 2}}}
+  [T0-nftables] provA: mk_tcp4=2 mk_udp4=2 mk_tcp6=2 mk_udp6=2 ts_transport=102 all4=49 all6=113
+  [T0-nftables] provB: -
+  [T0-nftables] wgsrv(wg0 in): -
+  [T0-nftables] tspeer(tailscale0 in): mk_tcp4=6 mk_udp4=2 mk_tcp6=6 mk_udp6=2 to_tailnet4=42 to_tailnet6=42 from_tailnet4=18 from_tailnet6=18 from_lan4=12 from_lan6=12 all4=42 all6=42
+  [T0-nftables] router: -
+  [T0-nftables] leak sink: v4=0 v6=0
+  [T0-nftables-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T0-nftables-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T0-nftables-useexit] polywan rules: v4 0 v6 0, first 
+  [T0-nftables-useexit] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; output: ip mangle OUTPUT; 
+  [T0-nftables-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle 
+  [T0-nftables-useexit] socket marks:  4 fwmark:0x80000 
+  [T0-nftables-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.6.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff06::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.6.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff06::2": 4}}}
+  [T0-nftables-useexit] from client: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [T0-nftables-useexit] provA: ts_transport=171 hs_control=7 all4=64 all6=192
+  [T0-nftables-useexit] provB: -
+  [T0-nftables-useexit] wgsrv(wg0 in): -
+  [T0-nftables-useexit] tspeer(tailscale0 in): mk_tcp4=4 mk_udp4=8 mk_tcp6=4 mk_udp6=8 from_tailnet4=56 from_tailnet6=32 from_lan4=9 from_lan6=8 all4=65 all6=40
+  [T0-nftables-useexit] router: -
+  [T0-nftables-useexit] leak sink: v4=0 v6=0
+
+07:18:23 == T0 (iptables): Tailscale alone
+  router: tailscale up ok
+  tailnet addresses: router 100.64.0.2 fd7a:115c:a1e0::2, peer 100.64.0.1 fd7a:115c:a1e0::1
+  [T0-iptables] tailscale: router Running, peer Running
+  [T0-iptables] tailscale ping router->peer: pong from s6t (100.64.0.1) via 198.18.6.2:41641 in 1ms
+# Warning: table ip filter is managed by iptables-nft, do not touch!
+# Warning: table ip nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 filter is managed by iptables-nft, do not touch!
+# Warning: table ip6 nat is managed by iptables-nft, do not touch!
+# Warning: table ip mangle is managed by iptables-nft, do not touch!
+# Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+  [T0-iptables] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T0-iptables] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T0-iptables] polywan rules: v4 0 v6 0, first 
+  [T0-iptables] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; output: ip mangle OUTPUT; 
+  [T0-iptables] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle 
+  [T0-iptables] socket marks:  4 fwmark:0x80000 
+  [T0-iptables] router -> peer (tailnet): {"tcp 100.64.0.1": {"errors": {}, "ok": 2, "seen_as": {"100.64.0.2": 2}}, "tcp fd7a:115c:a1e0::1": {"errors": {}, "ok": 2, "seen_as": {"fd7a:115c:a1e0::2": 2}}, "udp 100.64.0.1": {"errors": {}, "ok": 2, "seen_as": {"100.64.0.2": 2}}, "udp fd7a:115c:a1e0::1": {"errors": {}, "ok": 2, "seen_as": {"fd7a:115c:a1e0::2": 2}}}
+  [T0-iptables] tspeer -> LAN client (subnet route): {"tcp 10.1.0.2": {"errors": {}, "ok": 2, "seen_as": {"10.1.0.1": 2}}, "tcp fd00:1::2": {"errors": {}, "ok": 2, "seen_as": {"fd00:1::1": 2}}, "udp 10.1.0.2": {"errors": {}, "ok": 2, "seen_as": {"10.1.0.1": 2}}, "udp fd00:1::2": {"errors": {}, "ok": 2, "seen_as": {"fd00:1::1": 2}}}
+  [T0-iptables] tspeer via router exit node -> inet: {"tcp 198.18.100.10": {"errors": {}, "ok": 2, "seen_as": {"192.0.2.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 2, "seen_as": {"2001:db8:a::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 2, "seen_as": {"192.0.2.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 2, "seen_as": {"2001:db8:a::2": 2}}}
+  [T0-iptables] provA: mk_tcp4=2 mk_udp4=2 mk_tcp6=2 mk_udp6=2 ts_transport=102 all4=130 all6=34
+  [T0-iptables] provB: -
+  [T0-iptables] wgsrv(wg0 in): -
+  [T0-iptables] tspeer(tailscale0 in): mk_tcp4=6 mk_udp4=2 mk_tcp6=6 mk_udp6=2 to_tailnet4=42 to_tailnet6=42 from_tailnet4=18 from_tailnet6=18 from_lan4=12 from_lan6=12 all4=42 all6=42
+  [T0-iptables] router: -
+  [T0-iptables] leak sink: v4=0 v6=0
+# Warning: table ip filter is managed by iptables-nft, do not touch!
+# Warning: table ip nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 filter is managed by iptables-nft, do not touch!
+# Warning: table ip6 nat is managed by iptables-nft, do not touch!
+# Warning: table ip mangle is managed by iptables-nft, do not touch!
+# Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+  [T0-iptables-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T0-iptables-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T0-iptables-useexit] polywan rules: v4 0 v6 0, first 
+  [T0-iptables-useexit] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; output: ip mangle OUTPUT; 
+  [T0-iptables-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle 
+  [T0-iptables-useexit] socket marks:  4 fwmark:0x80000 
+  [T0-iptables-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.6.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff06::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.6.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff06::2": 4}}}
+  [T0-iptables-useexit] from client: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [T0-iptables-useexit] provA: ts_transport=165 hs_control=8 all4=228 all6=18
+  [T0-iptables-useexit] provB: -
+  [T0-iptables-useexit] wgsrv(wg0 in): -
+  [T0-iptables-useexit] tspeer(tailscale0 in): mk_tcp4=4 mk_udp4=8 mk_tcp6=4 mk_udp6=8 from_tailnet4=52 from_tailnet6=32 from_lan4=8 from_lan6=8 all4=60 all6=40
+  [T0-iptables-useexit] router: -
+  [T0-iptables-useexit] leak sink: v4=0 v6=0
+
+07:19:11 == T1-ts-first: ts-first, fwmark_mask 0x00ff0000, Tailscale firewall mode nftables
+  router: tailscale up ok
+  tailnet addresses: router 100.64.0.2 fd7a:115c:a1e0::2, peer 100.64.0.1 fd7a:115c:a1e0::1
+  polywan started
+  [T1-ts-first] tailscale: router Running, peer Running
+  [T1-ts-first] tailscale ping router->peer: no reply
+  [T1-ts-first] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1-ts-first] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1-ts-first] polywan rules: v4 23 v6 23, first 1001
+  [T1-ts-first] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip mangle PREROUTING; output: inet polywan output; output: ip mangle OUTPUT; postrouting: inet polywan postrouting; 
+  [T1-ts-first] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle table inet polywan 
+  [T1-ts-first] socket marks:  4 fwmark:0x80000 
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:19:30.650Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.4 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:19:30.650Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:19:30.650Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:19:30.650Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [T1-ts-first] events: active_set_changed=2 daemon_started=1
+  ! 2026-10-08T07:19:30.648606Z  WARN chain ip nat ts-postrouting performs source NAT; if it applies to uplink interfaces, set nat = "none" on those paths (FR-NAT-4)
+  ! 2026-10-08T07:19:30.648629Z  WARN chain ip6 nat ts-postrouting performs source NAT; if it applies to uplink interfaces, set nat = "none" on those paths (FR-NAT-4)
+  [T1-ts-first] router -> peer (tailnet): {"tcp 100.64.0.1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd7a:115c:a1e0::1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 100.64.0.1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd7a:115c:a1e0::1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T1-ts-first] tspeer -> LAN client (subnet route): {"tcp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "tcp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T1-ts-first] tspeer via router exit node -> inet: {"tcp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T1-ts-first] provA: mk_udp6=2 to_tailnet4=2 to_tailnet6=2 probes4=198 probes6=198 all4=200 all6=200
+  [T1-ts-first] provB: mk_udp4=2 to_tailnet4=4 to_tailnet6=6 probes4=198 probes6=198 all4=202 all6=204
+  [T1-ts-first] wgsrv(wg0 in): -
+  [T1-ts-first] tspeer(tailscale0 in): -
+  [T1-ts-first] router: -
+  [T1-ts-first] leak sink: v4=0 v6=0
+  router set exit node: node 100.64.0.1 is not advertising an exit node
+  [T1-ts-first-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1-ts-first-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1-ts-first-useexit] polywan rules: v4 23 v6 23, first 1001
+  [T1-ts-first-useexit] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip mangle PREROUTING; output: inet polywan output; output: ip mangle OUTPUT; postrouting: inet polywan postrouting; 
+  [T1-ts-first-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle table inet polywan 
+  [T1-ts-first-useexit] socket marks:  3 fwmark:0x80000 
+  [T1-ts-first-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 3, "2001:db8:b::2": 1}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 4}}}
+  [T1-ts-first-useexit] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 3, "2001:db8:b::2": 1}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}}
+  [T1-ts-first-useexit] provA: mk_tcp4=4 mk_udp4=3 mk_tcp6=6 mk_udp6=6 probes4=18 probes6=18 all4=49 all6=66
+  [T1-ts-first-useexit] provB: mk_tcp4=4 mk_udp4=5 mk_tcp6=2 mk_udp6=2 probes4=18 probes6=18 all4=51 all6=34
+  [T1-ts-first-useexit] wgsrv(wg0 in): -
+  [T1-ts-first-useexit] tspeer(tailscale0 in): -
+  [T1-ts-first-useexit] router: -
+  [T1-ts-first-useexit] leak sink: v4=0 v6=0
+
+07:20:53 == T1-pw-first: pw-first, fwmark_mask 0x00ff0000, Tailscale firewall mode nftables
+  polywan started
+  router: tailscale up failed: See https://tailscale.com/s/ethtool-config-udp-gro timeout waiting for Tailscale service to enter a Running state; check health with "tailscale status" 
+  headscale: router not registered
+  tailnet addresses: router  , peer 100.64.0.1 fd7a:115c:a1e0::1
+  [T1-pw-first] tailscale: router NeedsLogin, peer Running
+  [T1-pw-first] tailscale ping router->peer: Logged out.
+  [T1-pw-first] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1-pw-first] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1-pw-first] polywan rules: v4 23 v6 23, first 1001
+  [T1-pw-first] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [T1-pw-first] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table inet polywan 
+  [T1-pw-first] socket marks:  2 fwmark:0x80000 
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:20:56.059Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:20:56.059Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:20:56.059Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:20:56.059Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [T1-pw-first] events: active_set_changed=2 daemon_started=1
+  [T1-pw-first] router -> peer (tailnet): {"tcp 100.64.0.1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd7a:115c:a1e0::1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 100.64.0.1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd7a:115c:a1e0::1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T1-pw-first] tspeer -> LAN client (subnet route): {"tcp 10.1.0.2": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd00:1::2": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T1-pw-first] provA: mk_udp4=2 mk_udp6=1 to_tailnet4=3 to_tailnet6=1 probes4=90 probes6=90 all4=93 all6=91
+  [T1-pw-first] provB: mk_udp6=1 to_tailnet4=3 to_tailnet6=7 probes4=90 probes6=90 all4=93 all6=97
+  [T1-pw-first] wgsrv(wg0 in): -
+  [T1-pw-first] tspeer(tailscale0 in): -
+  [T1-pw-first] router: -
+  [T1-pw-first] leak sink: v4=0 v6=0
+  [T1-pw-first-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1-pw-first-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1-pw-first-useexit] polywan rules: v4 23 v6 23, first 1001
+  [T1-pw-first-useexit] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [T1-pw-first-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table inet polywan 
+  [T1-pw-first-useexit] socket marks:  2 fwmark:0x80000 
+  [T1-pw-first-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}}
+  [T1-pw-first-useexit] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 3, "2001:db8:b::2": 1}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}}
+  [T1-pw-first-useexit] provA: mk_tcp4=5 mk_udp4=3 mk_tcp6=7 mk_udp6=3 probes4=15 probes6=15 all4=53 all6=67
+  [T1-pw-first-useexit] provB: mk_tcp4=3 mk_udp4=5 mk_tcp6=1 mk_udp6=5 probes4=15 probes6=15 all4=41 all6=27
+  [T1-pw-first-useexit] wgsrv(wg0 in): -
+  [T1-pw-first-useexit] tspeer(tailscale0 in): -
+  [T1-pw-first-useexit] router: -
+  [T1-pw-first-useexit] leak sink: v4=0 v6=0
+
+07:22:03 == T1c-pw-first: pw-first, fwmark_mask 0x00ff0000, Tailscale firewall mode nftables, uplink b id 8
+  polywan started
+  router: tailscale up ok
+  tailnet addresses: router 100.64.0.2 fd7a:115c:a1e0::2, peer 100.64.0.1 fd7a:115c:a1e0::1
+  [T1c-pw-first] tailscale: router Running, peer Running
+  [T1c-pw-first] tailscale ping router->peer: pong from s6t (100.64.0.1) via [2001:db8:ff06::2]:41641 in 1ms
+  [T1c-pw-first] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1c-pw-first] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1c-pw-first] polywan rules: v4 23 v6 23, first 1001
+  [T1c-pw-first] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; prerouting: inet polywan prerouting; output: ip mangle OUTPUT; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [T1c-pw-first] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table inet polywan table ip mangle table ip6 mangle 
+  [T1c-pw-first] socket marks:  4 fwmark:0x80000 
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:22:06.890Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:22:06.890Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:22:06.890Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:22:06.890Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [T1c-pw-first] events: active_set_changed=2 daemon_started=1
+  [T1c-pw-first] router -> peer (tailnet): {"tcp 100.64.0.1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd7a:115c:a1e0::1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 100.64.0.1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd7a:115c:a1e0::1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T1c-pw-first] tspeer -> LAN client (subnet route): {"tcp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "tcp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T1c-pw-first] tspeer via router exit node -> inet: {"tcp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T1c-pw-first] provA: mk_udp4=1 to_tailnet4=15 to_tailnet6=12 from_tailnet6=3 from_lan4=12 from_lan6=10 probes4=198 probes6=198 all4=229 all6=213
+  [T1c-pw-first] provB: mk_udp4=3 mk_udp6=4 ts_transport=50 hs_control=6 to_tailnet4=7 to_tailnet6=14 from_tailnet4=8 from_tailnet6=5 from_lan4=4 from_lan6=8 probes4=198 probes6=198 all4=375 all6=302
+  [T1c-pw-first] wgsrv(wg0 in): -
+  [T1c-pw-first] tspeer(tailscale0 in): -
+  [T1c-pw-first] router: -
+  [T1c-pw-first] leak sink: v4=0 v6=0
+  [T1c-pw-first-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1c-pw-first-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T1c-pw-first-useexit] polywan rules: v4 23 v6 23, first 1001
+  [T1c-pw-first-useexit] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; prerouting: inet polywan prerouting; output: ip mangle OUTPUT; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [T1c-pw-first-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table inet polywan table ip mangle table ip6 mangle 
+  [T1c-pw-first-useexit] socket marks:  3 fwmark:0x80000 
+  [T1c-pw-first-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 3, "2001:db8:b::2": 1}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [T1c-pw-first-useexit] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [T1c-pw-first-useexit] provA: mk_tcp4=4 mk_udp4=3 mk_tcp6=4 mk_udp6=5 probes4=63 probes6=63 all4=94 all6=96
+  [T1c-pw-first-useexit] provB: mk_tcp4=4 mk_udp4=5 mk_tcp6=4 mk_udp6=3 ts_transport=14 hs_control=8 probes4=63 probes6=63 all4=139 all6=113
+  [T1c-pw-first-useexit] wgsrv(wg0 in): -
+  [T1c-pw-first-useexit] tspeer(tailscale0 in): -
+  [T1c-pw-first-useexit] router: -
+  [T1c-pw-first-useexit] leak sink: v4=0 v6=0
+
+07:23:53 == T2-ts-first: ts-first, fwmark_mask 0xff000000, Tailscale firewall mode nftables
+  router: tailscale up ok
+  tailnet addresses: router 100.64.0.2 fd7a:115c:a1e0::2, peer 100.64.0.1 fd7a:115c:a1e0::1
+  polywan started
+  [T2-ts-first] tailscale: router Running, peer Running
+  [T2-ts-first] tailscale ping router->peer: pong from s6t (100.64.0.1) via [2001:db8:ff06::2]:41641 in 1ms
+  [T2-ts-first] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-ts-first] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-ts-first] polywan rules: v4 23 v6 23, first 1001
+  [T2-ts-first] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip mangle PREROUTING; output: inet polywan output; output: ip mangle OUTPUT; postrouting: inet polywan postrouting; 
+  [T2-ts-first] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle table inet polywan 
+  [T2-ts-first] socket marks:  5 fwmark:0x80000 
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:24:12.521Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.2 ms, jitter 0.0 ms, loss 23%
+  |   ipv6: up (startup) since 2026-10-08T07:24:12.521Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:24:12.521Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 23%
+  |   ipv6: up (startup) since 2026-10-08T07:24:12.521Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.3 ms, jitter 0.1 ms, loss 0%
+  [T2-ts-first] events: active_set_changed=2 daemon_started=1
+  ! 2026-10-08T07:24:12.518912Z  WARN chain ip nat ts-postrouting performs source NAT; if it applies to uplink interfaces, set nat = "none" on those paths (FR-NAT-4)
+  ! 2026-10-08T07:24:12.518934Z  WARN chain ip6 nat ts-postrouting performs source NAT; if it applies to uplink interfaces, set nat = "none" on those paths (FR-NAT-4)
+  [T2-ts-first] router -> peer (tailnet): {"tcp 100.64.0.1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd7a:115c:a1e0::1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 100.64.0.1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd7a:115c:a1e0::1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T2-ts-first] tspeer -> LAN client (subnet route): {"tcp 10.1.0.2": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd00:1::2": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T2-ts-first] tspeer via router exit node -> inet: {"tcp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T2-ts-first] provA: mk_udp4=3 mk_udp6=1 ts_transport=21 to_tailnet4=16 to_tailnet6=5 probes4=168 probes6=168 all4=308 all6=196
+  [T2-ts-first] provB: mk_udp4=1 mk_udp6=3 ts_transport=16 to_tailnet4=4 to_tailnet6=17 probes4=168 probes6=168 all4=219 all6=239
+  [T2-ts-first] wgsrv(wg0 in): -
+  [T2-ts-first] tspeer(tailscale0 in): -
+  [T2-ts-first] router: -
+  [T2-ts-first] leak sink: v4=0 v6=0
+  router set exit node: node 100.64.0.1 is not advertising an exit node
+  [T2-ts-first-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-ts-first-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-ts-first-useexit] polywan rules: v4 23 v6 23, first 1001
+  [T2-ts-first-useexit] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip mangle PREROUTING; output: inet polywan output; output: ip mangle OUTPUT; postrouting: inet polywan postrouting; 
+  [T2-ts-first-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle table inet polywan 
+  [T2-ts-first-useexit] socket marks:  2 fwmark:0x80000 
+  [T2-ts-first-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 3, "2001:db8:b::2": 1}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}}
+  [T2-ts-first-useexit] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}}
+  [T2-ts-first-useexit] provA: mk_tcp4=2 mk_udp4=5 mk_tcp6=4 mk_udp6=3 probes4=18 probes6=18 all4=43 all6=49
+  [T2-ts-first-useexit] provB: mk_tcp4=6 mk_udp4=3 mk_tcp6=4 mk_udp6=5 ts_transport=3 to_tailnet6=1 probes4=18 probes6=18 all4=66 all6=58
+  [T2-ts-first-useexit] wgsrv(wg0 in): -
+  [T2-ts-first-useexit] tspeer(tailscale0 in): -
+  [T2-ts-first-useexit] router: -
+  [T2-ts-first-useexit] leak sink: v4=0 v6=0
+
+07:25:19 == T2-pw-first: pw-first, fwmark_mask 0xff000000, Tailscale firewall mode nftables
+  polywan started
+  router: tailscale up ok
+  tailnet addresses: router 100.64.0.2 fd7a:115c:a1e0::2, peer 100.64.0.1 fd7a:115c:a1e0::1
+  [T2-pw-first] tailscale: router Running, peer Running
+  [T2-pw-first] tailscale ping router->peer: pong from s6t (100.64.0.1) via [2001:db8:ff06::2]:41641 in 1ms
+  [T2-pw-first] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-pw-first] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-pw-first] polywan rules: v4 23 v6 23, first 1001
+  [T2-pw-first] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; prerouting: inet polywan prerouting; output: ip mangle OUTPUT; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [T2-pw-first] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table inet polywan table ip mangle table ip6 mangle 
+  [T2-pw-first] socket marks:  4 fwmark:0x80000 
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:25:22.336Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:25:22.336Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.4 ms, jitter 0.1 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:25:22.336Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:25:22.336Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  [T2-pw-first] events: active_set_changed=2 daemon_started=1
+  [T2-pw-first] router -> peer (tailnet): {"tcp 100.64.0.1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd7a:115c:a1e0::1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 100.64.0.1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd7a:115c:a1e0::1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T2-pw-first] tspeer -> LAN client (subnet route): {"tcp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "tcp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T2-pw-first] tspeer via router exit node -> inet: {"tcp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T2-pw-first] provA: mk_udp4=3 mk_udp6=3 ts_transport=16 to_tailnet4=19 to_tailnet6=15 from_lan4=7 from_lan6=6 probes4=198 probes6=198 all4=332 all6=235
+  [T2-pw-first] provB: mk_udp4=1 mk_udp6=1 ts_transport=34 hs_control=6 to_tailnet4=19 to_tailnet6=25 from_lan4=9 from_lan6=12 probes4=198 probes6=198 all4=278 all6=296
+  [T2-pw-first] wgsrv(wg0 in): -
+  [T2-pw-first] tspeer(tailscale0 in): -
+  [T2-pw-first] router: -
+  [T2-pw-first] leak sink: v4=0 v6=0
+  [T2-pw-first-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-pw-first-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-pw-first-useexit] polywan rules: v4 23 v6 23, first 1001
+  [T2-pw-first-useexit] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; prerouting: inet polywan prerouting; output: ip mangle OUTPUT; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [T2-pw-first-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table inet polywan table ip mangle table ip6 mangle 
+  [T2-pw-first-useexit] socket marks:  3 fwmark:0x80000 
+  [T2-pw-first-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}}
+  [T2-pw-first-useexit] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 4}}}
+  [T2-pw-first-useexit] provA: mk_tcp4=5 mk_udp4=5 mk_tcp6=4 mk_udp6=6 to_tailnet6=1 probes4=15 probes6=15 all4=66 all6=52
+  [T2-pw-first-useexit] provB: mk_tcp4=3 mk_udp4=3 mk_tcp6=4 mk_udp6=2 ts_transport=4 hs_control=7 probes4=15 probes6=15 all4=49 all6=53
+  [T2-pw-first-useexit] wgsrv(wg0 in): -
+  [T2-pw-first-useexit] tspeer(tailscale0 in): -
+  [T2-pw-first-useexit] router: -
+  [T2-pw-first-useexit] leak sink: v4=0 v6=0
+
+07:26:53 == T2-ts-first-ipt: ts-first, fwmark_mask 0xff000000, Tailscale firewall mode iptables
+  router: tailscale up ok
+  tailnet addresses: router 100.64.0.2 fd7a:115c:a1e0::2, peer 100.64.0.1 fd7a:115c:a1e0::1
+  polywan started
+  [T2-ts-first-ipt] tailscale: router Running, peer Running
+  [T2-ts-first-ipt] tailscale ping router->peer: pong from s6t (100.64.0.1) via [2001:db8:ff06::2]:41641 in 1ms
+# Warning: table ip filter is managed by iptables-nft, do not touch!
+# Warning: table ip nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 filter is managed by iptables-nft, do not touch!
+# Warning: table ip6 nat is managed by iptables-nft, do not touch!
+# Warning: table ip mangle is managed by iptables-nft, do not touch!
+# Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+  [T2-ts-first-ipt] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-ts-first-ipt] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-ts-first-ipt] polywan rules: v4 23 v6 23, first 1001
+  [T2-ts-first-ipt] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip mangle PREROUTING; output: inet polywan output; output: ip mangle OUTPUT; postrouting: inet polywan postrouting; 
+  [T2-ts-first-ipt] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle table inet polywan 
+  [T2-ts-first-ipt] socket marks:  5 fwmark:0x80000 
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:27:11.884Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:27:11.884Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:27:11.884Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:27:11.884Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [T2-ts-first-ipt] events: active_set_changed=2 daemon_started=1
+  [T2-ts-first-ipt] router -> peer (tailnet): {"tcp 100.64.0.1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd7a:115c:a1e0::1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 100.64.0.1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd7a:115c:a1e0::1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T2-ts-first-ipt] tspeer -> LAN client (subnet route): {"tcp 10.1.0.2": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd00:1::2": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T2-ts-first-ipt] tspeer via router exit node -> inet: {"tcp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T2-ts-first-ipt] provA: mk_udp4=1 mk_udp6=2 ts_transport=16 to_tailnet4=2 to_tailnet6=2 probes4=168 probes6=168 all4=287 all6=186
+  [T2-ts-first-ipt] provB: mk_udp4=3 mk_udp6=2 ts_transport=20 to_tailnet4=18 to_tailnet6=20 probes4=168 probes6=168 all4=235 all6=253
+  [T2-ts-first-ipt] wgsrv(wg0 in): -
+  [T2-ts-first-ipt] tspeer(tailscale0 in): -
+  [T2-ts-first-ipt] router: -
+  [T2-ts-first-ipt] leak sink: v4=0 v6=0
+  router set exit node: node 100.64.0.1 is not advertising an exit node
+# Warning: table ip filter is managed by iptables-nft, do not touch!
+# Warning: table ip nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 filter is managed by iptables-nft, do not touch!
+# Warning: table ip6 nat is managed by iptables-nft, do not touch!
+# Warning: table ip mangle is managed by iptables-nft, do not touch!
+# Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+  [T2-ts-first-ipt-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-ts-first-ipt-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T2-ts-first-ipt-useexit] polywan rules: v4 23 v6 23, first 1001
+  [T2-ts-first-ipt-useexit] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip mangle PREROUTING; output: inet polywan output; output: ip mangle OUTPUT; postrouting: inet polywan postrouting; 
+  [T2-ts-first-ipt-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle table inet polywan 
+  [T2-ts-first-ipt-useexit] socket marks:  2 fwmark:0x80000 
+  [T2-ts-first-ipt-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}}
+  [T2-ts-first-ipt-useexit] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.51.100.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}}
+  [T2-ts-first-ipt-useexit] provA: mk_tcp4=2 mk_udp4=2 mk_tcp6=3 mk_udp6=4 ts_transport=3 probes4=18 probes6=18 all4=42 all6=45
+  [T2-ts-first-ipt-useexit] provB: mk_tcp4=6 mk_udp4=6 mk_tcp6=5 mk_udp6=4 to_tailnet6=1 probes4=18 probes6=18 all4=69 all6=59
+  [T2-ts-first-ipt-useexit] wgsrv(wg0 in): -
+  [T2-ts-first-ipt-useexit] tspeer(tailscale0 in): -
+  [T2-ts-first-ipt-useexit] router: -
+  [T2-ts-first-ipt-useexit] leak sink: v4=0 v6=0
+
+07:28:18 == T3-ts-first: ts-first, fwmark_mask 0xff000000, Tailscale firewall mode nftables, tailscale0 as downlink
+  router: tailscale up ok
+  tailnet addresses: router 100.64.0.2 fd7a:115c:a1e0::2, peer 100.64.0.1 fd7a:115c:a1e0::1
+  polywan started
+  [T3-ts-first] tailscale: router Running, peer Running
+  [T3-ts-first] tailscale ping router->peer: pong from s6t (100.64.0.1) via [2001:db8:ff06::2]:41641 in 1ms
+  [T3-ts-first] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T3-ts-first] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T3-ts-first] polywan rules: v4 23 v6 23, first 1001
+  [T3-ts-first] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip mangle PREROUTING; output: inet polywan output; output: ip mangle OUTPUT; postrouting: inet polywan postrouting; 
+  [T3-ts-first] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle table inet polywan 
+  [T3-ts-first] socket marks:  5 fwmark:0x80000 
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:28:38.286Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:28:38.286Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:28:38.286Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:28:38.286Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [T3-ts-first] events: active_set_changed=2 daemon_started=1
+  ! 2026-10-08T07:28:38.284103Z  WARN chain ip nat ts-postrouting performs source NAT; if it applies to uplink interfaces, set nat = "none" on those paths (FR-NAT-4)
+  ! 2026-10-08T07:28:38.284126Z  WARN chain ip6 nat ts-postrouting performs source NAT; if it applies to uplink interfaces, set nat = "none" on those paths (FR-NAT-4)
+  [T3-ts-first] router -> peer (tailnet): {"tcp 100.64.0.1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd7a:115c:a1e0::1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 100.64.0.1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd7a:115c:a1e0::1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T3-ts-first] tspeer -> LAN client (subnet route): {"tcp 10.1.0.2": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd00:1::2": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T3-ts-first] tspeer via router exit node -> inet: {"tcp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T3-ts-first] provA: mk_udp4=4 mk_udp6=1 ts_transport=30 to_tailnet4=11 to_tailnet6=15 probes4=168 probes6=168 all4=305 all6=208
+  [T3-ts-first] provB: mk_udp6=3 ts_transport=6 to_tailnet4=9 to_tailnet6=7 probes4=168 probes6=168 all4=220 all6=212
+  [T3-ts-first] wgsrv(wg0 in): -
+  [T3-ts-first] tspeer(tailscale0 in): -
+  [T3-ts-first] router: -
+  [T3-ts-first] leak sink: v4=0 v6=0
+  router set exit node: node 100.64.0.1 is not advertising an exit node
+  [T3-ts-first-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T3-ts-first-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T3-ts-first-useexit] polywan rules: v4 23 v6 23, first 1001
+  [T3-ts-first-useexit] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip mangle PREROUTING; output: inet polywan output; output: ip mangle OUTPUT; postrouting: inet polywan postrouting; 
+  [T3-ts-first-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle table inet polywan 
+  [T3-ts-first-useexit] socket marks:  2 fwmark:0x80000 
+  [T3-ts-first-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}}
+  [T3-ts-first-useexit] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 4}}}
+  [T3-ts-first-useexit] provA: mk_tcp4=7 mk_udp4=3 mk_tcp6=4 mk_udp6=5 ts_transport=3 to_tailnet6=1 probes4=15 probes6=15 all4=80 all6=50
+  [T3-ts-first-useexit] provB: mk_tcp4=1 mk_udp4=5 mk_tcp6=4 mk_udp6=3 probes4=15 probes6=15 all4=29 all6=50
+  [T3-ts-first-useexit] wgsrv(wg0 in): -
+  [T3-ts-first-useexit] tspeer(tailscale0 in): -
+  [T3-ts-first-useexit] router: -
+  [T3-ts-first-useexit] leak sink: v4=0 v6=0
+
+07:29:44 == T3-pw-first: pw-first, fwmark_mask 0xff000000, Tailscale firewall mode nftables, tailscale0 as downlink
+  polywan started
+  router: tailscale up ok
+  tailnet addresses: router 100.64.0.2 fd7a:115c:a1e0::2, peer 100.64.0.1 fd7a:115c:a1e0::1
+  [T3-pw-first] tailscale: router Running, peer Running
+  [T3-pw-first] tailscale ping router->peer: pong from s6t (100.64.0.1) via 198.18.6.2:41641 in 1ms
+  [T3-pw-first] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T3-pw-first] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T3-pw-first] polywan rules: v4 23 v6 23, first 1001
+  [T3-pw-first] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; prerouting: inet polywan prerouting; output: ip mangle OUTPUT; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [T3-pw-first] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table inet polywan table ip mangle table ip6 mangle 
+  [T3-pw-first] socket marks:  4 fwmark:0x80000 
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:29:48.101Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:29:48.101Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:29:48.101Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:29:48.101Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [T3-pw-first] events: active_set_changed=2 daemon_started=1
+  [T3-pw-first] router -> peer (tailnet): {"tcp 100.64.0.1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "tcp fd7a:115c:a1e0::1": {"errors": {"ENETUNREACH": 2}, "ok": 0, "seen_as": {}}, "udp 100.64.0.1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd7a:115c:a1e0::1": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T3-pw-first] tspeer -> LAN client (subnet route): {"tcp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "tcp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 10.1.0.2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp fd00:1::2": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T3-pw-first] tspeer via router exit node -> inet: {"tcp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 0, "seen_as": {}}}
+  [T3-pw-first] provA: mk_udp6=2 ts_transport=35 hs_control=5 to_tailnet4=14 to_tailnet6=21 from_lan4=6 from_lan6=11 probes4=198 probes6=198 all4=349 all6=239
+  [T3-pw-first] provB: mk_udp4=4 mk_udp6=2 ts_transport=16 to_tailnet4=24 to_tailnet6=19 from_lan4=10 from_lan6=7 probes4=198 probes6=198 all4=269 all6=272
+  [T3-pw-first] wgsrv(wg0 in): -
+  [T3-pw-first] tspeer(tailscale0 in): -
+  [T3-pw-first] router: -
+  [T3-pw-first] leak sink: v4=0 v6=0
+  [T3-pw-first-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T3-pw-first-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [T3-pw-first-useexit] polywan rules: v4 23 v6 23, first 1001
+  [T3-pw-first-useexit] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; prerouting: inet polywan prerouting; output: ip mangle OUTPUT; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [T3-pw-first-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table inet polywan table ip mangle table ip6 mangle 
+  [T3-pw-first-useexit] socket marks:  3 fwmark:0x80000 
+  [T3-pw-first-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}}
+  [T3-pw-first-useexit] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}}
+  [T3-pw-first-useexit] provA: mk_tcp4=3 mk_udp4=6 mk_tcp6=6 mk_udp6=2 ts_transport=4 hs_control=7 probes4=15 probes6=15 all4=57 all6=60
+  [T3-pw-first-useexit] provB: mk_tcp4=5 mk_udp4=2 mk_tcp6=2 mk_udp6=6 to_tailnet6=1 probes4=15 probes6=15 all4=57 all6=39
+  [T3-pw-first-useexit] wgsrv(wg0 in): -
+  [T3-pw-first-useexit] tspeer(tailscale0 in): -
+  [T3-pw-first-useexit] router: -
+  [T3-pw-first-useexit] leak sink: v4=0 v6=0
+
+07:31:18 == RT1-ts-first: ts-first, fwmark_mask 0xff000000, Tailscale firewall mode nftables
+  router: tailscale up ok
+  tailnet addresses: router 100.64.0.2 fd7a:115c:a1e0::2, peer 100.64.0.1 fd7a:115c:a1e0::1
+  polywan started
+  recipe RT1: 999: not from all fwmark 0x80000/0xff0000 lookup 52
+  [RT1-ts-first] tailscale: router Running, peer Running
+  [RT1-ts-first] tailscale ping router->peer: pong from s6t (100.64.0.1) via [2001:db8:ff06::2]:41641 in 1ms
+  [RT1-ts-first] rules4: 999:	not from all fwmark 0x80000/0xff0000 lookup 52;5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [RT1-ts-first] rules6: 999:	not from all fwmark 0x80000/0xff0000 lookup 52;5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [RT1-ts-first] polywan rules: v4 23 v6 23, first 1001
+  [RT1-ts-first] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip mangle PREROUTING; output: inet polywan output; output: ip mangle OUTPUT; postrouting: inet polywan postrouting; 
+  [RT1-ts-first] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle table inet polywan 
+  [RT1-ts-first] socket marks:  5 fwmark:0x80000 
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:31:38.165Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:31:38.165Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:31:38.165Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:31:38.165Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  [RT1-ts-first] events: active_set_changed=2 daemon_started=1
+  ! 2026-10-08T07:31:38.162601Z  WARN chain ip nat ts-postrouting performs source NAT; if it applies to uplink interfaces, set nat = "none" on those paths (FR-NAT-4)
+  ! 2026-10-08T07:31:38.162625Z  WARN chain ip6 nat ts-postrouting performs source NAT; if it applies to uplink interfaces, set nat = "none" on those paths (FR-NAT-4)
+  [RT1-ts-first] router -> peer (tailnet): {"tcp 100.64.0.1": {"errors": {}, "ok": 2, "seen_as": {"100.64.0.2": 2}}, "tcp fd7a:115c:a1e0::1": {"errors": {}, "ok": 2, "seen_as": {"fd7a:115c:a1e0::2": 2}}, "udp 100.64.0.1": {"errors": {}, "ok": 2, "seen_as": {"100.64.0.2": 2}}, "udp fd7a:115c:a1e0::1": {"errors": {}, "ok": 2, "seen_as": {"fd7a:115c:a1e0::2": 2}}}
+  [RT1-ts-first] tspeer -> LAN client (subnet route): {"tcp 10.1.0.2": {"errors": {}, "ok": 2, "seen_as": {"10.1.0.1": 2}}, "tcp fd00:1::2": {"errors": {}, "ok": 2, "seen_as": {"fd00:1::1": 2}}, "udp 10.1.0.2": {"errors": {}, "ok": 2, "seen_as": {"10.1.0.1": 2}}, "udp fd00:1::2": {"errors": {}, "ok": 2, "seen_as": {"fd00:1::1": 2}}}
+  [RT1-ts-first] tspeer via router exit node -> inet: {"tcp 198.18.100.10": {"errors": {}, "ok": 2, "seen_as": {"198.51.100.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 2, "seen_as": {"2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 2, "seen_as": {"198.51.100.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 2, "seen_as": {"2001:db8:b::2": 2}}}
+  [RT1-ts-first] provA: ts_transport=86 probes4=21 probes6=21 all4=122 all6=25
+  [RT1-ts-first] provB: mk_tcp4=2 mk_udp4=2 mk_tcp6=2 mk_udp6=2 ts_transport=16 probes4=21 probes6=21 all4=49 all6=60
+  [RT1-ts-first] wgsrv(wg0 in): -
+  [RT1-ts-first] tspeer(tailscale0 in): mk_tcp4=6 mk_udp4=2 mk_tcp6=6 mk_udp6=2 to_tailnet4=42 to_tailnet6=42 from_tailnet4=18 from_tailnet6=18 from_lan4=12 from_lan6=12 all4=42 all6=42
+  [RT1-ts-first] router: -
+  [RT1-ts-first] leak sink: v4=0 v6=0
+  router set exit node: node 100.64.0.1 is not advertising an exit node
+  [RT1-ts-first-useexit] rules4: 999:	not from all fwmark 0x80000/0xff0000 lookup 52;5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [RT1-ts-first-useexit] rules6: 999:	not from all fwmark 0x80000/0xff0000 lookup 52;5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [RT1-ts-first-useexit] polywan rules: v4 23 v6 23, first 1001
+  [RT1-ts-first-useexit] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; prerouting: ip mangle PREROUTING; output: inet polywan output; output: ip mangle OUTPUT; postrouting: inet polywan postrouting; 
+  [RT1-ts-first-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle table inet polywan 
+  [RT1-ts-first-useexit] socket marks:  4 fwmark:0x80000 
+  [RT1-ts-first-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 1, "198.51.100.2": 3}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}}
+  [RT1-ts-first-useexit] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}}
+  [RT1-ts-first-useexit] provA: mk_tcp4=5 mk_udp4=4 mk_tcp6=3 mk_udp6=2 ts_transport=2 probes4=15 probes6=15 all4=68 all6=40
+  [RT1-ts-first-useexit] provB: mk_tcp4=3 mk_udp4=4 mk_tcp6=5 mk_udp6=6 ts_transport=2 probes4=15 probes6=15 all4=47 all6=63
+  [RT1-ts-first-useexit] wgsrv(wg0 in): -
+  [RT1-ts-first-useexit] tspeer(tailscale0 in): -
+  [RT1-ts-first-useexit] router: -
+  [RT1-ts-first-useexit] leak sink: v4=0 v6=0
+
+######## t3
+# 7.1.13+deb13-amd64
+
+07:31:57 == RW1, tunnel transport IPv4, pw-first
+  polywan started
+  wg-quick: [#] ip -4 rule add pref 990 table main suppress_prefixlength 0; ip -6 rule add pref 990 table main suppress_prefixlength 0
+  wg-quick: [#] ip -4 rule add pref 991 not fwmark 0xca6c/0xffff table 51820; ip -6 rule add pref 991 not fwmark 0xca6c/0xffff table 51820
+  [RW1] rules4: 990:	from all lookup main suppress_prefixlength 0;991:	not from all fwmark 0xca6c/0xffff lookup 51820;
+  [RW1] rules6: 990:	from all lookup main suppress_prefixlength 0;991:	not from all fwmark 0xca6c/0xffff lookup 51820;
+  [RW1] polywan rules: v4 23 v6 23, first 1001
+  [RW1] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [RW1] nft tables: table inet s6obs table inet polywan 
+  [RW1] socket marks: 
+  [RW1] wg: handshake 4s ago rx 92 tx 308
+  [RW1] ping through the tunnel: v4 2 received v6 2 received
+  [RW1] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW1] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW1] provA: wg_transport=130 probes4=9 probes6=9 all4=139 all6=9
+  [RW1] provB: probes4=9 probes6=9 all4=9 all6=9
+  [RW1] wgsrv(wg0 in): mk_tcp4=8 mk_udp4=8 mk_tcp6=8 mk_udp6=8 from_lan4=32 from_lan6=32 all4=64 all6=64
+  [RW1] tspeer(tailscale0 in): -
+  [RW1] router: -
+  [RW1] leak sink: v4=0 v6=0
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:31:59.002Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:31:59.002Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:31:59.002Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:31:59.002Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+07:32:10 -- RW1: wg-quick down and up
+  [RW1-down] PolyWAN rules missing: v4  v6  events: active_set_changed=2 daemon_started=1
+  [RW1-down] foreign rules left: 
+  wg-quick: [#] ip -4 rule add pref 990 table main suppress_prefixlength 0; ip -6 rule add pref 990 table main suppress_prefixlength 0
+  wg-quick: [#] ip -4 rule add pref 991 not fwmark 0xca6c/0xffff table 51820; ip -6 rule add pref 991 not fwmark 0xca6c/0xffff table 51820
+  [RW1-up] wg: handshake 4s ago rx 92 tx 276
+  [RW1-up] ping through the tunnel: v4 2 received v6 2 received
+07:32:14 -- RW1: the transport's conntrack mark is 131072 (path 2); wanb goes down
+  [RW1-fail wanb] tunnel ping: not recovered within 45 s
+  [RW1-fail] wg: handshake 50s ago rx 636 tx 820
+  [RW1-fail] ping through the tunnel: v4 0 received v6 0 received
+
+07:33:02 == RW1, tunnel transport IPv4, wg-first
+  wg-quick: [#] ip -4 rule add pref 990 table main suppress_prefixlength 0; ip -6 rule add pref 990 table main suppress_prefixlength 0
+  wg-quick: [#] ip -4 rule add pref 991 not fwmark 0xca6c/0xffff table 51820; ip -6 rule add pref 991 not fwmark 0xca6c/0xffff table 51820
+  polywan started
+  [RW1] rules4: 990:	from all lookup main suppress_prefixlength 0;991:	not from all fwmark 0xca6c/0xffff lookup 51820;
+  [RW1] rules6: 990:	from all lookup main suppress_prefixlength 0;991:	not from all fwmark 0xca6c/0xffff lookup 51820;
+  [RW1] polywan rules: v4 23 v6 23, first 1001
+  [RW1] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [RW1] nft tables: table inet s6obs table inet polywan 
+  [RW1] socket marks: 
+  [RW1] wg: handshake 2s ago rx 92 tx 360
+  [RW1] ping through the tunnel: v4 2 received v6 2 received
+  [RW1] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW1] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW1] provA: probes4=9 probes6=9 all4=9 all6=9
+  [RW1] provB: wg_transport=130 probes4=9 probes6=9 all4=139 all6=9
+  [RW1] wgsrv(wg0 in): mk_tcp4=8 mk_udp4=8 mk_tcp6=8 mk_udp6=8 from_lan4=32 from_lan6=32 all4=64 all6=64
+  [RW1] tspeer(tailscale0 in): -
+  [RW1] router: -
+  [RW1] leak sink: v4=0 v6=0
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:33:06.880Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:33:06.880Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:33:06.880Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:33:06.880Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  ! 2026-10-08T07:33:06.878077Z  WARN ipv4: the rule at priority 990 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+  ! 2026-10-08T07:33:06.878102Z  WARN ipv4: the rule at priority 991 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+  ! 2026-10-08T07:33:06.878110Z  WARN ipv6: the rule at priority 990 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+  ! 2026-10-08T07:33:06.878117Z  WARN ipv6: the rule at priority 991 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+07:33:15 -- RW1: wg-quick down and up
+  [RW1-down] PolyWAN rules missing: v4  v6  events: active_set_changed=2 daemon_started=1
+  [RW1-down] foreign rules left: 
+  wg-quick: [#] ip -4 rule add pref 990 table main suppress_prefixlength 0; ip -6 rule add pref 990 table main suppress_prefixlength 0
+  wg-quick: [#] ip -4 rule add pref 991 not fwmark 0xca6c/0xffff table 51820; ip -6 rule add pref 991 not fwmark 0xca6c/0xffff table 51820
+  [RW1-up] wg: handshake 4s ago rx 92 tx 276
+  [RW1-up] ping through the tunnel: v4 2 received v6 2 received
+07:33:20 -- RW1: the transport's conntrack mark is 131072 (path 2); wanb goes down
+  [RW1-fail wanb] tunnel ping: not recovered within 45 s
+  [RW1-fail] wg: handshake 50s ago rx 636 tx 820
+  [RW1-fail] ping through the tunnel: v4 0 received v6 0 received
+
+07:34:08 == RW2, tunnel transport IPv4, pw-first
+  polywan started
+  [RW2] rules4: 
+  [RW2] rules6: 
+  [RW2] polywan rules: v4 23 v6 23, first 1001
+  [RW2] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [RW2] nft tables: table inet s6obs table inet polywan 
+  [RW2] socket marks: 
+  [RW2] wg: handshake 4s ago rx 92 tx 308
+  [RW2] ping through the tunnel: v4 2 received v6 2 received
+  [RW2] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW2] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW2] provA: wg_transport=130 probes4=9 probes6=9 all4=139 all6=9
+  [RW2] provB: probes4=9 probes6=9 all4=9 all6=9
+  [RW2] wgsrv(wg0 in): mk_tcp4=8 mk_udp4=8 mk_tcp6=8 mk_udp6=8 from_lan4=32 from_lan6=32 all4=64 all6=64
+  [RW2] tspeer(tailscale0 in): -
+  [RW2] router: -
+  [RW2] leak sink: v4=0 v6=0
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:34:10.595Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.2 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:34:10.595Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:34:10.595Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:34:10.595Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+07:34:21 -- RW2: wg-quick down and up
+  [RW2-down] PolyWAN rules missing: v4  v6  events: active_set_changed=2 daemon_started=1
+  [RW2-down] foreign rules left: 
+  [RW2-up] wg: handshake 4s ago rx 92 tx 276
+  [RW2-up] ping through the tunnel: v4 2 received v6 2 received
+07:34:26 -- RW2: the transport's conntrack mark is 65536 (path 1); wana goes down
+  [RW2-fail wana] tunnel ping: not recovered within 45 s
+  [RW2-fail] wg: handshake 49s ago rx 636 tx 690252
+  [RW2-fail] ping through the tunnel: v4 0 received v6 0 received
+
+07:35:14 == RW1, tunnel transport IPv6, pw-first
+  polywan started
+  wg-quick: [#] ip -4 rule add pref 990 table main suppress_prefixlength 0; ip -6 rule add pref 990 table main suppress_prefixlength 0
+  wg-quick: [#] ip -4 rule add pref 991 not fwmark 0xca6c/0xffff table 51820; ip -6 rule add pref 991 not fwmark 0xca6c/0xffff table 51820
+  [RW1] rules4: 990:	from all lookup main suppress_prefixlength 0;991:	not from all fwmark 0xca6c/0xffff lookup 51820;
+  [RW1] rules6: 990:	from all lookup main suppress_prefixlength 0;991:	not from all fwmark 0xca6c/0xffff lookup 51820;
+  [RW1] polywan rules: v4 23 v6 23, first 1001
+  [RW1] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [RW1] nft tables: table inet s6obs table inet polywan 
+  [RW1] socket marks: 
+  [RW1] wg: handshake 4s ago rx 92 tx 308
+  [RW1] ping through the tunnel: v4 2 received v6 2 received
+  [RW1] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW1] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW1] provA: probes4=9 probes6=9 all4=9 all6=9
+  [RW1] provB: wg_transport=130 probes4=9 probes6=9 all4=9 all6=139
+  [RW1] wgsrv(wg0 in): mk_tcp4=8 mk_udp4=8 mk_tcp6=8 mk_udp6=8 from_lan4=32 from_lan6=32 all4=64 all6=64
+  [RW1] tspeer(tailscale0 in): -
+  [RW1] router: -
+  [RW1] leak sink: v4=0 v6=0
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:35:16.128Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.4 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:35:16.128Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:35:16.128Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:35:16.128Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+07:35:27 -- RW1: wg-quick down and up
+  [RW1-down] PolyWAN rules missing: v4  v6  events: active_set_changed=2 daemon_started=1
+  [RW1-down] foreign rules left: 
+  wg-quick: [#] ip -4 rule add pref 990 table main suppress_prefixlength 0; ip -6 rule add pref 990 table main suppress_prefixlength 0
+  wg-quick: [#] ip -4 rule add pref 991 not fwmark 0xca6c/0xffff table 51820; ip -6 rule add pref 991 not fwmark 0xca6c/0xffff table 51820
+  [RW1-up] wg: handshake 4s ago rx 92 tx 276
+  [RW1-up] ping through the tunnel: v4 2 received v6 2 received
+07:35:32 -- RW1: the transport's conntrack mark is 131072 (path 2); wanb goes down
+  [RW1-fail wanb] tunnel ping: recovered after about 1 s1
+  [RW1-fail] wg: handshake 5s ago rx 764 tx 948
+  [RW1-fail] ping through the tunnel: v4 2 received v6 2 received
+
+07:35:32 == RW1, tunnel transport IPv6, wg-first
+  wg-quick: [#] ip -4 rule add pref 990 table main suppress_prefixlength 0; ip -6 rule add pref 990 table main suppress_prefixlength 0
+  wg-quick: [#] ip -4 rule add pref 991 not fwmark 0xca6c/0xffff table 51820; ip -6 rule add pref 991 not fwmark 0xca6c/0xffff table 51820
+  polywan started
+  [RW1] rules4: 990:	from all lookup main suppress_prefixlength 0;991:	not from all fwmark 0xca6c/0xffff lookup 51820;
+  [RW1] rules6: 990:	from all lookup main suppress_prefixlength 0;991:	not from all fwmark 0xca6c/0xffff lookup 51820;
+  [RW1] polywan rules: v4 23 v6 23, first 1001
+  [RW1] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [RW1] nft tables: table inet s6obs table inet polywan 
+  [RW1] socket marks: 
+  [RW1] wg: handshake 2s ago rx 92 tx 360
+  [RW1] ping through the tunnel: v4 2 received v6 2 received
+  [RW1] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW1] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW1] provA: probes4=9 probes6=9 all4=9 all6=9
+  [RW1] provB: wg_transport=130 probes4=9 probes6=9 all4=9 all6=139
+  [RW1] wgsrv(wg0 in): mk_tcp4=8 mk_udp4=8 mk_tcp6=8 mk_udp6=8 from_lan4=32 from_lan6=32 all4=64 all6=64
+  [RW1] tspeer(tailscale0 in): -
+  [RW1] router: -
+  [RW1] leak sink: v4=0 v6=0
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:35:36.787Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.4 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:35:36.787Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:35:36.787Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:35:36.787Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+  ! 2026-10-08T07:35:36.784587Z  WARN ipv4: the rule at priority 990 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+  ! 2026-10-08T07:35:36.784610Z  WARN ipv4: the rule at priority 991 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+  ! 2026-10-08T07:35:36.784617Z  WARN ipv6: the rule at priority 990 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+  ! 2026-10-08T07:35:36.784624Z  WARN ipv6: the rule at priority 991 precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches
+07:35:45 -- RW1: wg-quick down and up
+  [RW1-down] PolyWAN rules missing: v4  v6  events: active_set_changed=2 daemon_started=1
+  [RW1-down] foreign rules left: 
+  wg-quick: [#] ip -4 rule add pref 990 table main suppress_prefixlength 0; ip -6 rule add pref 990 table main suppress_prefixlength 0
+  wg-quick: [#] ip -4 rule add pref 991 not fwmark 0xca6c/0xffff table 51820; ip -6 rule add pref 991 not fwmark 0xca6c/0xffff table 51820
+  [RW1-up] wg: handshake 4s ago rx 92 tx 276
+  [RW1-up] ping through the tunnel: v4 2 received v6 2 received
+07:35:50 -- RW1: the transport's conntrack mark is 65536 (path 1); wana goes down
+  [RW1-fail wana] tunnel ping: recovered after about 1 s1
+  [RW1-fail] wg: handshake 4s ago rx 764 tx 948
+  [RW1-fail] ping through the tunnel: v4 2 received v6 2 received
+
+07:35:51 == RW2, tunnel transport IPv6, pw-first
+  polywan started
+  [RW2] rules4: 
+  [RW2] rules6: 
+  [RW2] polywan rules: v4 23 v6 23, first 1001
+  [RW2] hooks at -150 (ip family, in run order): prerouting: inet polywan prerouting; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [RW2] nft tables: table inet s6obs table inet polywan 
+  [RW2] socket marks: 
+  [RW2] wg: handshake 4s ago rx 92 tx 308
+  [RW2] ping through the tunnel: v4 2 received v6 2 received
+  [RW2] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW2] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"198.18.4.2": 4}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff04::2": 4}}}
+  [RW2] provA: wg_transport=130 probes4=9 probes6=9 all4=9 all6=139
+  [RW2] provB: probes4=9 probes6=9 all4=9 all6=9
+  [RW2] wgsrv(wg0 in): mk_tcp4=8 mk_udp4=8 mk_tcp6=8 mk_udp6=8 from_lan4=32 from_lan6=32 all4=64 all6=64
+  [RW2] tspeer(tailscale0 in): -
+  [RW2] router: -
+  [RW2] leak sink: v4=0 v6=0
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  | active ipv6: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:35:53.301Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.1 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:35:53.301Z, ready, active, source 2001:db8:a::2 via fe80::1, rtt 0.3 ms, jitter 0.0 ms, loss 0%
+  |   ipv4: up (startup) since 2026-10-08T07:35:53.301Z, ready, active, source 198.51.100.2 via 198.51.100.1, rtt 0.2 ms, jitter 0.0 ms, loss 0%
+  |   ipv6: up (startup) since 2026-10-08T07:35:53.301Z, ready, active, source 2001:db8:b::2 via fe80::1, rtt 0.1 ms, jitter 0.0 ms, loss 0%
+07:36:04 -- RW2: wg-quick down and up
+  [RW2-down] PolyWAN rules missing: v4  v6  events: active_set_changed=2 daemon_started=1
+  [RW2-down] foreign rules left: 
+  [RW2-up] wg: handshake 4s ago rx 92 tx 276
+  [RW2-up] ping through the tunnel: v4 2 received v6 2 received
+07:36:09 -- RW2: the transport's conntrack mark is 131072 (path 2); wanb goes down
+  [RW2-fail wanb] tunnel ping: recovered after about 1 s1
+  [RW2-fail] wg: handshake 5s ago rx 764 tx 948
+  [RW2-fail] ping through the tunnel: v4 2 received v6 2 received
+
+######## t4
+# 7.1.13+deb13-amd64
+
+07:42:54 == E0
+  [E0] route get 100.64.0.1: 100.64.0.1 dev tailscale0 table 52 src 100.64.0.2 uid 0 
+  [E0] route get 100.64.0.1 mark 0x80000: 100.64.0.1 via 192.0.2.1 dev wana src 192.0.2.2 mark 0x80000 uid 0 
+  [E0] route get 10.1.0.2: 10.1.0.2 dev lan src 10.1.0.1 uid 0 
+  [E0] route get 10.1.0.2 mark 0x80000: 10.1.0.2 dev lan src 10.1.0.1 mark 0x80000 uid 0 
+  [E0] route get 198.18.100.10: 198.18.100.10 via 192.0.2.1 dev wana src 192.0.2.2 uid 0 
+  [E0] route get 198.18.100.10 mark 0x80000: 198.18.100.10 via 192.0.2.1 dev wana src 192.0.2.2 mark 0x80000 uid 0 
+  [E0] route get fd7a:115c:a1e0::1: fd7a:115c:a1e0::1 from :: dev tailscale0 table 52 src fd7a:115c:a1e0::2 metric 1024 pref medium
+  [E0] route get fd7a:115c:a1e0::1 mark 0x80000: fd7a:115c:a1e0::1 from :: via fe80::1 dev wana src 2001:db8:a::2 metric 1024 pref medium
+  [E0] route get fd00:1::2: fd00:1::2 from :: dev lan proto kernel src fd00:1::1 metric 256 pref medium
+  [E0] route get fd00:1::2 mark 0x80000: fd00:1::2 from :: dev lan proto kernel src fd00:1::1 metric 256 pref medium
+  [E0] route get 2001:db8:100::10: 2001:db8:100::10 from :: via fe80::1 dev wana src 2001:db8:a::2 metric 1024 pref medium
+  [E0] route get 2001:db8:100::10 mark 0x80000: 2001:db8:100::10 from :: via fe80::1 dev wana src 2001:db8:a::2 metric 1024 pref medium
+  [E0] mark operations outside PolyWAN's table:  ct state established,related ct mark & 0x00ff0000 != 0x00000000 meta mark set ct mark & 0x00ff0000; ct state new meta mark & 0x00ff0000 != 0x00000000 ct mark set meta mark & 0x00ff0000; iifname "tailscale0*" counter packets 0 bytes 0 meta mark set meta mark & 0xff04ffff | 0x00040000; meta mark & 0x00ff0000 == 0x00040000 counter packets 0 bytes 0 accept; meta mark & 0x00ff0000 == 0x00040000 counter packets 0 bytes 0 masquerade;
+  [E0-useexit] router uses exit node 100.64.0.1 (offered after about 1 s): [True]
+  [E0-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [E0-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [E0-useexit] polywan rules: v4 0 v6 0, first 
+  [E0-useexit] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; output: ip mangle OUTPUT; 
+  [E0-useexit] nft tables: table inet s6obs table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle 
+  [E0-useexit] socket marks:  4 fwmark:0x80000 
+  [E0-useexit] table 52: 8 v4 routes, default: default dev tailscale0 
+  [E0-useexit] route get 100.64.0.1: 100.64.0.1 dev tailscale0 table 52 src 100.64.0.2 uid 0 
+  [E0-useexit] route get 100.64.0.1 mark 0x80000: 100.64.0.1 via 192.0.2.1 dev wana src 192.0.2.2 mark 0x80000 uid 0 
+  [E0-useexit] route get 10.1.0.2: 10.1.0.2 dev tailscale0 table 52 src 100.64.0.2 uid 0 
+  [E0-useexit] route get 10.1.0.2 mark 0x80000: 10.1.0.2 dev lan src 10.1.0.1 mark 0x80000 uid 0 
+  [E0-useexit] route get 198.18.100.10: 198.18.100.10 dev tailscale0 table 52 src 100.64.0.2 uid 0 
+  [E0-useexit] route get 198.18.100.10 mark 0x80000: 198.18.100.10 via 192.0.2.1 dev wana src 192.0.2.2 mark 0x80000 uid 0 
+  [E0-useexit] route get fd7a:115c:a1e0::1: fd7a:115c:a1e0::1 from :: dev tailscale0 table 52 src fd7a:115c:a1e0::2 metric 1024 pref medium
+  [E0-useexit] route get fd7a:115c:a1e0::1 mark 0x80000: fd7a:115c:a1e0::1 from :: via fe80::1 dev wana src 2001:db8:a::2 metric 1024 pref medium
+  [E0-useexit] route get fd00:1::2: fd00:1::2 from :: dev tailscale0 table 52 src fd7a:115c:a1e0::2 metric 1024 pref medium
+  [E0-useexit] route get fd00:1::2 mark 0x80000: fd00:1::2 from :: dev lan proto kernel src fd00:1::1 metric 256 pref medium
+  [E0-useexit] route get 2001:db8:100::10: 2001:db8:100::10 from :: dev tailscale0 table 52 src fd7a:115c:a1e0::2 metric 1024 pref medium
+  [E0-useexit] route get 2001:db8:100::10 mark 0x80000: 2001:db8:100::10 from :: via fe80::1 dev wana src 2001:db8:a::2 metric 1024 pref medium
+  [E0-useexit] from router: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 2, "seen_as": {"2001:db8:ff06::2": 2}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff06::2": 4}}}
+  [E0-useexit] from client: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [E0-useexit] provA: ts_transport=169 hs_control=3 all4=208 all6=62
+  [E0-useexit] provB: -
+  [E0-useexit] wgsrv(wg0 in): -
+  [E0-useexit] tspeer(tailscale0 in): mk_udp4=8 mk_tcp6=2 mk_udp6=8 from_tailnet4=39 from_tailnet6=22 from_lan4=8 from_lan6=8 all4=47 all6=30
+  [E0-useexit] router: -
+  [E0-useexit] leak sink: v4=0 v6=0
+  | 2026-10-08T07:43:45.801680Z ERROR /run/s6a/pw/status.sock: cannot connect: No such file or directory (os error 2)
+
+07:43:45 == E2
+  polywan started
+  [E2] route get 100.64.0.1: 100.64.0.1 via 192.0.2.1 dev wana table 1000 src 192.0.2.2 uid 0 
+  [E2] route get 100.64.0.1 mark 0x80000: 100.64.0.1 via 192.0.2.1 dev wana table 1000 src 192.0.2.2 mark 0x80000 uid 0 
+  [E2] route get 10.1.0.2: 10.1.0.2 dev lan src 10.1.0.1 uid 0 
+  [E2] route get 10.1.0.2 mark 0x80000: 10.1.0.2 dev lan src 10.1.0.1 mark 0x80000 uid 0 
+  [E2] route get 198.18.100.10: 198.18.100.10 via 198.51.100.1 dev wanb table 1000 src 198.51.100.2 uid 0 
+  [E2] route get 198.18.100.10 mark 0x80000: 198.18.100.10 via 198.51.100.1 dev wanb table 1000 src 198.51.100.2 mark 0x80000 uid 0 
+  [E2] route get fd7a:115c:a1e0::1: fd7a:115c:a1e0::1 from :: via fe80::1 dev wana table 1000 proto 249 src 2001:db8:a::2 metric 100 pref medium
+  [E2] route get fd7a:115c:a1e0::1 mark 0x80000: fd7a:115c:a1e0::1 from :: via fe80::1 dev wana table 1000 proto 249 src 2001:db8:a::2 metric 100 pref medium
+  [E2] route get fd00:1::2: fd00:1::2 from :: dev lan proto kernel src fd00:1::1 metric 256 pref medium
+  [E2] route get fd00:1::2 mark 0x80000: fd00:1::2 from :: dev lan proto kernel src fd00:1::1 metric 256 pref medium
+  [E2] route get 2001:db8:100::10: 2001:db8:100::10 from :: via fe80::1 dev wanb table 1000 proto 249 src 2001:db8:b::2 metric 100 pref medium
+  [E2] route get 2001:db8:100::10 mark 0x80000: 2001:db8:100::10 from :: via fe80::1 dev wanb table 1000 proto 249 src 2001:db8:b::2 metric 100 pref medium
+  [E2] mark operations outside PolyWAN's table:  ct state established,related ct mark & 0x00ff0000 != 0x00000000 meta mark set ct mark & 0x00ff0000; ct state new meta mark & 0x00ff0000 != 0x00000000 ct mark set meta mark & 0x00ff0000; iifname "tailscale0*" counter packets 0 bytes 0 meta mark set meta mark & 0xff04ffff | 0x00040000; meta mark & 0x00ff0000 == 0x00040000 counter packets 0 bytes 0 accept; meta mark & 0x00ff0000 == 0x00040000 counter packets 0 bytes 0 masquerade;
+  [E2-useexit] router uses exit node 100.64.0.1 (offered after about 1 s): [True]
+  [E2-useexit] rules4: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [E2-useexit] rules6: 5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [E2-useexit] polywan rules: v4 23 v6 23, first 1001
+  [E2-useexit] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; prerouting: inet polywan prerouting; output: ip mangle OUTPUT; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [E2-useexit] nft tables: table inet s6obs table inet polywan table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle 
+  [E2-useexit] socket marks:  4 fwmark:0x80000 
+  [E2-useexit] table 52: 8 v4 routes, default: default dev tailscale0 
+  [E2-useexit] route get 100.64.0.1: 100.64.0.1 via 192.0.2.1 dev wana table 1000 src 192.0.2.2 uid 0 
+  [E2-useexit] route get 100.64.0.1 mark 0x80000: 100.64.0.1 via 192.0.2.1 dev wana table 1000 src 192.0.2.2 mark 0x80000 uid 0 
+  [E2-useexit] route get 10.1.0.2: 10.1.0.2 dev lan src 10.1.0.1 uid 0 
+  [E2-useexit] route get 10.1.0.2 mark 0x80000: 10.1.0.2 dev lan src 10.1.0.1 mark 0x80000 uid 0 
+  [E2-useexit] route get 198.18.100.10: 198.18.100.10 via 198.51.100.1 dev wanb table 1000 src 198.51.100.2 uid 0 
+  [E2-useexit] route get 198.18.100.10 mark 0x80000: 198.18.100.10 via 198.51.100.1 dev wanb table 1000 src 198.51.100.2 mark 0x80000 uid 0 
+  [E2-useexit] route get fd7a:115c:a1e0::1: fd7a:115c:a1e0::1 from :: via fe80::1 dev wana table 1000 proto 249 src 2001:db8:a::2 metric 100 pref medium
+  [E2-useexit] route get fd7a:115c:a1e0::1 mark 0x80000: fd7a:115c:a1e0::1 from :: via fe80::1 dev wana table 1000 proto 249 src 2001:db8:a::2 metric 100 pref medium
+  [E2-useexit] route get fd00:1::2: fd00:1::2 from :: dev lan proto kernel src fd00:1::1 metric 256 pref medium
+  [E2-useexit] route get fd00:1::2 mark 0x80000: fd00:1::2 from :: dev lan proto kernel src fd00:1::1 metric 256 pref medium
+  [E2-useexit] route get 2001:db8:100::10: 2001:db8:100::10 from :: via fe80::1 dev wanb table 1000 proto 249 src 2001:db8:b::2 metric 100 pref medium
+  [E2-useexit] route get 2001:db8:100::10 mark 0x80000: 2001:db8:100::10 from :: via fe80::1 dev wanb table 1000 proto 249 src 2001:db8:b::2 metric 100 pref medium
+  [E2-useexit] from router: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 3, "198.51.100.2": 1}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 1, "2001:db8:b::2": 3}}}
+  [E2-useexit] from client: {"tcp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "tcp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 2, "2001:db8:b::2": 2}}, "udp 198.18.100.10": {"errors": {}, "ok": 4, "seen_as": {"192.0.2.2": 2, "198.51.100.2": 2}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:a::2": 3, "2001:db8:b::2": 1}}}
+  [E2-useexit] provA: mk_tcp4=5 mk_udp4=4 mk_tcp6=4 mk_udp6=4 probes4=9 probes6=9 all4=55 all6=43
+  [E2-useexit] provB: mk_tcp4=3 mk_udp4=4 mk_tcp6=4 mk_udp6=4 probes4=9 probes6=9 all4=35 all6=43
+  [E2-useexit] wgsrv(wg0 in): -
+  [E2-useexit] tspeer(tailscale0 in): -
+  [E2-useexit] router: -
+  [E2-useexit] leak sink: v4=0 v6=0
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:43:48.254Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.5 ms, jitter 0.2 ms, loss 0%
+
+07:44:13 == ER
+  polywan started
+  [ER] route get 100.64.0.1: 100.64.0.1 dev tailscale0 table 52 src 100.64.0.2 uid 0 
+  [ER] route get 100.64.0.1 mark 0x80000: 100.64.0.1 via 192.0.2.1 dev wana table 1000 src 192.0.2.2 mark 0x80000 uid 0 
+  [ER] route get 10.1.0.2: 10.1.0.2 dev lan src 10.1.0.1 uid 0 
+  [ER] route get 10.1.0.2 mark 0x80000: 10.1.0.2 dev lan src 10.1.0.1 mark 0x80000 uid 0 
+  [ER] route get 198.18.100.10: 198.18.100.10 via 198.51.100.1 dev wanb table 1000 src 198.51.100.2 uid 0 
+  [ER] route get 198.18.100.10 mark 0x80000: 198.18.100.10 via 198.51.100.1 dev wanb table 1000 src 198.51.100.2 mark 0x80000 uid 0 
+  [ER] route get fd7a:115c:a1e0::1: fd7a:115c:a1e0::1 from :: dev tailscale0 table 52 src fd7a:115c:a1e0::2 metric 1024 pref medium
+  [ER] route get fd7a:115c:a1e0::1 mark 0x80000: fd7a:115c:a1e0::1 from :: via fe80::1 dev wana table 1000 proto 249 src 2001:db8:a::2 metric 100 pref medium
+  [ER] route get fd00:1::2: fd00:1::2 from :: dev lan proto kernel src fd00:1::1 metric 256 pref medium
+  [ER] route get fd00:1::2 mark 0x80000: fd00:1::2 from :: dev lan proto kernel src fd00:1::1 metric 256 pref medium
+  [ER] route get 2001:db8:100::10: 2001:db8:100::10 from :: via fe80::1 dev wanb table 1000 proto 249 src 2001:db8:b::2 metric 100 pref medium
+  [ER] route get 2001:db8:100::10 mark 0x80000: 2001:db8:100::10 from :: via fe80::1 dev wanb table 1000 proto 249 src 2001:db8:b::2 metric 100 pref medium
+  [ER] mark operations outside PolyWAN's table:  ct state established,related ct mark & 0x00ff0000 != 0x00000000 meta mark set ct mark & 0x00ff0000; ct state new meta mark & 0x00ff0000 != 0x00000000 ct mark set meta mark & 0x00ff0000; iifname "tailscale0*" counter packets 0 bytes 0 meta mark set meta mark & 0xff04ffff | 0x00040000; meta mark & 0x00ff0000 == 0x00040000 counter packets 0 bytes 0 accept; meta mark & 0x00ff0000 == 0x00040000 counter packets 0 bytes 0 masquerade;
+  [ER-useexit] router uses exit node 100.64.0.1 (offered after about 2 s): [True]
+  [ER-useexit] rules4: 999:	not from all fwmark 0x80000/0xff0000 lookup 52;5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [ER-useexit] rules6: 999:	not from all fwmark 0x80000/0xff0000 lookup 52;5210:	from all fwmark 0x80000/0xff0000 lookup main;5230:	from all fwmark 0x80000/0xff0000 lookup default;5250:	from all fwmark 0x80000/0xff0000 unreachable;5270:	from all lookup 52;
+  [ER-useexit] polywan rules: v4 23 v6 23, first 1001
+  [ER-useexit] hooks at -150 (ip family, in run order): prerouting: ip mangle PREROUTING; prerouting: inet polywan prerouting; output: ip mangle OUTPUT; output: inet polywan output; postrouting: inet polywan postrouting; 
+  [ER-useexit] nft tables: table inet s6obs table inet polywan table ip filter table ip nat table ip6 filter table ip6 nat table ip mangle table ip6 mangle 
+  [ER-useexit] socket marks:  4 fwmark:0x80000 
+  [ER-useexit] table 52: 8 v4 routes, default: default dev tailscale0 
+  [ER-useexit] route get 100.64.0.1: 100.64.0.1 dev tailscale0 table 52 src 100.64.0.2 uid 0 
+  [ER-useexit] route get 100.64.0.1 mark 0x80000: 100.64.0.1 via 192.0.2.1 dev wana table 1000 src 192.0.2.2 mark 0x80000 uid 0 
+  [ER-useexit] route get 10.1.0.2: 10.1.0.2 dev tailscale0 table 52 src 100.64.0.2 uid 0 
+  [ER-useexit] route get 10.1.0.2 mark 0x80000: 10.1.0.2 dev lan src 10.1.0.1 mark 0x80000 uid 0 
+  [ER-useexit] route get 198.18.100.10: 198.18.100.10 dev tailscale0 table 52 src 100.64.0.2 uid 0 
+  [ER-useexit] route get 198.18.100.10 mark 0x80000: 198.18.100.10 via 198.51.100.1 dev wanb table 1000 src 198.51.100.2 mark 0x80000 uid 0 
+  [ER-useexit] route get fd7a:115c:a1e0::1: fd7a:115c:a1e0::1 from :: dev tailscale0 table 52 src fd7a:115c:a1e0::2 metric 1024 pref medium
+  [ER-useexit] route get fd7a:115c:a1e0::1 mark 0x80000: fd7a:115c:a1e0::1 from :: via fe80::1 dev wana table 1000 proto 249 src 2001:db8:a::2 metric 100 pref medium
+  [ER-useexit] route get fd00:1::2: fd00:1::2 from :: dev tailscale0 table 52 src fd7a:115c:a1e0::2 metric 1024 pref medium
+  [ER-useexit] route get fd00:1::2 mark 0x80000: fd00:1::2 from :: dev lan proto kernel src fd00:1::1 metric 256 pref medium
+  [ER-useexit] route get 2001:db8:100::10: 2001:db8:100::10 from :: dev tailscale0 table 52 src fd7a:115c:a1e0::2 metric 1024 pref medium
+  [ER-useexit] route get 2001:db8:100::10 mark 0x80000: 2001:db8:100::10 from :: via fe80::1 dev wanb table 1000 proto 249 src 2001:db8:b::2 metric 100 pref medium
+  [ER-useexit] from router: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 2}, "ok": 2, "seen_as": {"2001:db8:ff06::2": 2}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {}, "ok": 4, "seen_as": {"2001:db8:ff06::2": 4}}}
+  [ER-useexit] from client: {"tcp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "tcp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 198.18.100.10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}, "udp 2001:db8:100::10": {"errors": {"timeout": 4}, "ok": 0, "seen_as": {}}}
+  [ER-useexit] provA: ts_transport=132 hs_control=3 probes4=87 probes6=87 all4=264 all6=100
+  [ER-useexit] provB: ts_transport=38 probes4=87 probes6=87 all4=104 all6=142
+  [ER-useexit] wgsrv(wg0 in): -
+  [ER-useexit] tspeer(tailscale0 in): mk_udp4=8 mk_tcp6=2 mk_udp6=8 from_tailnet4=38 from_tailnet6=22 from_lan4=8 from_lan6=9 all4=46 all6=31
+  [ER-useexit] router: -
+  [ER-useexit] leak sink: v4=0 v6=0
+  | polywan 2.0.0, up 0h 00m, status ok
+  | active ipv4: a, b
+  |   ipv4: up (startup) since 2026-10-08T07:44:15.814Z, ready, active, source 192.0.2.2 via 192.0.2.1, rtt 0.4 ms, jitter 0.1 ms, loss 0%
+

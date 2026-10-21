@@ -1,0 +1,402 @@
+######## t15-gate-mixed.sh (S6c gate tests, round 5) 2026-10-20T20:04:17Z
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: 20fda65
+# snapshots: /root/spikes/s6c5/out/round5v-linux-6.1/EB/snap-t15-6.1.0-53-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+# headscale headscale version v0.29.4
+# ELEM_FIRST=1 FIX_ALL_B=1
+
+20:04:17 == M2-r1
+  PASS [M2-r1 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M2-r1 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M2-r1 setup: table inet polywan] loaded
+  OBS [M2-r1 before WireGuard] tailscaled NeedsLogin; unmarked attempts 198.18.100.53/udp/53
+  PASS [M2-r1 WireGuard established within 15 s] yes
+  PASS [M2-r1 G-M2 Running within 60 s of WireGuard's handshake] yes
+  OBS [M2-r1 tailscale up] exit 0; 
+  PASS [M2-r1 G-M2 the router reaches tspeer through the tailnet] yes
+  OBS [M2-r1 times] handshake 5.5 s after wg-quick up; Running 4.8 s after the handshake; tailnet 10.1 s later
+  OBS [M2-r1 tailscaled's queries for hs.s6.test at the resolver] 198.18.4.2:2
+  PASS [M2-r1 G-M2 queries through wg0 after it came up] 1
+  PASS [M2-r1 LAN through the default stage] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M2-r1 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M2-r1 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M2-r1 unmarked attempts towards the uplinks (rejected by the stages)] 198.18.100.53/udp/53 | -
+  OBS [M2-r1 provider kinds]  echo=5/0 nd=4/5 control=128/0 stray=19/21; stray flows a:192.0.2.2/103.43.75.49/tcp/443 a:192.0.2.2/192.73.252.65/tcp/443 a:192.0.2.2/165.22.33.71/tcp/443 a:192.0.2.2/18.230.97.74/tcp/443 a:192.0.2.2/216.128.144.130/tcp/443 a:192.0.2.2/167.179.89.145/tcp/443 a:192.0.2.2/208.111.34.178/tcp/443 a:192.0.2.2/104.248.8.210/tcp/443 a:2001:db8:a::2/2400:6180:0:d1::67d:8001/tcp/443 a:2001:db8:a::2/2001:19f0:5c01:48a:5400:3ff:fe8d:cb5f/tcp/443 b:198.51.100.2/149.28.119.105/tcp/443 b:198.51.100.2/134.122.74.153/tcp/443 b:198.51.100.2/137.220.36.168/tcp/443 b:2001:db8:b::2/2a03:b0c0:1:d0::e1f:4001/tcp/443 b:2001:db8:b::2/2a03:b0c0:3:d0::1501:6001/tcp/443 b:2001:db8:b::2/2600:1f1e:ee4:5611:ec5c:1736:d43b:a454/tcp/443 b:2001:db8:b::2/2001:19f0:6401:eb5:5400:3ff:fe8d:6d9b/tcp/443 b:2001:db8:b::2/2001:19f0:6401:fe7:5400:3ff:fe8d:6d9c/tcp/443 b:2001:db8:b::2/2001:19f0:8001:2d9:5400:2ff:feef:bbb1/tcp/443 b:2001:db8:b::2/2607:f740:0:3f::f4/tcp/443
+  PASS [M2-r1 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M2-r1 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M2-r1 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M2-r1 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M2-r1 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:2
+  OBS [M2-r1 derivation log] 1792526668.171502 refused wg0; 1792526668.179188 refused tailscale0; 1792526670.043774 valid tailscale0; 1792526670.066830 escapes tailscale0; 1792526670.080687 derived tailscale0; 1792526685.164171 valid wg0; 1792526685.187263 escapes wg0; 1792526685.201655 derived wg0; 
+  OBS [M2-r1 stages] ex_tr=652 ex_nd=18 skip_ov=12 rej_output4=9
+  snapshot M2-r1/end
+./s6lib.sh: line 48: 328047 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+
+20:05:10 == M2-r2
+./s6lib.sh: line 42: 327366 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M2-r2 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M2-r2 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M2-r2 setup: table inet polywan] loaded
+  OBS [M2-r2 before WireGuard] tailscaled NeedsLogin; unmarked attempts 198.18.100.53/udp/53
+  PASS [M2-r2 WireGuard established within 15 s] yes
+  PASS [M2-r2 G-M2 Running within 60 s of WireGuard's handshake] yes
+  OBS [M2-r2 tailscale up] exit 0; 
+  PASS [M2-r2 G-M2 the router reaches tspeer through the tailnet] yes
+  OBS [M2-r2 times] handshake 5.5 s after wg-quick up; Running 12.0 s after the handshake; tailnet 11.3 s later
+  OBS [M2-r2 tailscaled's queries for hs.s6.test at the resolver] 198.18.4.2:2
+  PASS [M2-r2 G-M2 queries through wg0 after it came up] 1
+  PASS [M2-r2 LAN through the default stage] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M2-r2 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M2-r2 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M2-r2 unmarked attempts towards the uplinks (rejected by the stages)] 198.18.100.53/udp/53 | -
+  OBS [M2-r2 provider kinds]  echo=5/0 nd=4/6 control=132/0 stray=34/12; stray flows a:192.0.2.2/206.189.16.32/tcp/443 a:192.0.2.2/68.183.179.66/tcp/443 a:192.0.2.2/18.230.97.74/tcp/443 a:192.0.2.2/216.128.144.130/tcp/443 a:192.0.2.2/178.62.44.132/tcp/443 a:192.0.2.2/134.122.77.138/tcp/443 a:192.0.2.2/45.63.71.144/tcp/443 a:192.0.2.2/167.179.89.145/tcp/443 a:192.0.2.2/208.111.34.178/tcp/443 a:2001:db8:a::2/2a03:b0c0:3:d0::1501:b001/tcp/443 a:2001:db8:a::2/2400:6180:100:d0::982:d001/tcp/443 a:2001:db8:a::2/2a03:b0c0:1:d0::e08:e001/tcp/443 a:2001:db8:a::2/2604:a880:800:10::7a0:e001/tcp/443 a:2001:db8:a::2/2001:19f0:5c01:289:5400:3ff:fe8d:cb5e/tcp/443 b:198.51.100.2/134.122.74.153/tcp/443 b:198.51.100.2/134.122.94.167/tcp/443 b:2001:db8:b::2/2a03:b0c0:3:d0::1501:6001/tcp/443 b:2001:db8:b::2/2604:a880:800:10::7fe:f001/tcp/443 b:2001:db8:b::2/2001:19f0:8001:2d9:5400:2ff:feef:bbb1/tcp/443
+  PASS [M2-r2 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M2-r2 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M2-r2 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M2-r2 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M2-r2 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:2
+  OBS [M2-r2 derivation log] 1792526720.910393 refused wg0; 1792526720.918462 refused tailscale0; 1792526722.838929 valid tailscale0; 1792526722.859951 escapes tailscale0; 1792526722.872621 derived tailscale0; 1792526738.111079 valid wg0; 1792526738.132074 escapes wg0; 1792526738.145544 derived wg0; 
+  OBS [M2-r2 stages] ex_tr=716 ex_nd=20 skip_ov=13 rej_output4=9
+  snapshot M2-r2/end
+./s6lib.sh: line 48: 332442 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+
+20:06:12 == M2-r3
+./s6lib.sh: line 42: 331763 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M2-r3 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M2-r3 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M2-r3 setup: table inet polywan] loaded
+  OBS [M2-r3 before WireGuard] tailscaled NeedsLogin; unmarked attempts 198.18.100.53/udp/53
+  PASS [M2-r3 WireGuard established within 15 s] yes
+  PASS [M2-r3 G-M2 Running within 60 s of WireGuard's handshake] yes
+  OBS [M2-r3 tailscale up] exit 0; 
+  PASS [M2-r3 G-M2 the router reaches tspeer through the tailnet] yes
+  OBS [M2-r3 times] handshake 5.3 s after wg-quick up; Running 8.6 s after the handshake; tailnet 11.3 s later
+  OBS [M2-r3 tailscaled's queries for hs.s6.test at the resolver] 198.18.4.2:2
+  PASS [M2-r3 G-M2 queries through wg0 after it came up] 1
+  PASS [M2-r3 LAN through the default stage] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M2-r3 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M2-r3 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M2-r3 unmarked attempts towards the uplinks (rejected by the stages)] 198.18.100.53/udp/53 | -
+  OBS [M2-r3 provider kinds]  echo=5/0 nd=4/4 control=135/0 stray=30/14; stray flows a:192.0.2.2/206.189.16.32/tcp/443 a:192.0.2.2/18.230.97.74/tcp/443 a:192.0.2.2/178.62.44.132/tcp/443 a:192.0.2.2/208.111.34.178/tcp/443 a:192.0.2.2/144.202.67.195/tcp/443 a:192.0.2.2/46.101.74.201/tcp/443 a:192.0.2.2/104.248.8.210/tcp/443 a:192.0.2.2/155.138.243.219/tcp/443 a:2001:db8:a::2/2a03:b0c0:3:d0::29:9001/tcp/443 a:2001:db8:a::2/2400:6180:100:d0::982:d001/tcp/443 a:2001:db8:a::2/2604:a880:800:10::7a0:e001/tcp/443 a:2001:db8:a::2/2607:f740:0:3f::44c/tcp/443 a:2001:db8:a::2/2001:19f0:5c01:289:5400:3ff:fe8d:cb5e/tcp/443 b:198.51.100.2/207.148.3.137/tcp/443 b:198.51.100.2/64.225.56.166/tcp/443 b:2001:db8:b::2/2a03:b0c0:1:d0::e1f:4001/tcp/443 b:2001:db8:b::2/2001:19f0:5c01:2cb:5400:3ff:fe8d:cb60/tcp/443 b:2001:db8:b::2/2607:f740:0:3f::287/tcp/443 b:2001:db8:b::2/2001:19f0:6401:eb5:5400:3ff:fe8d:6d9b/tcp/443 b:2001:db8:b::2/2001:19f0:8001:2d9:5400:2ff:feef:bbb1/tcp/443
+  PASS [M2-r3 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M2-r3 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M2-r3 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M2-r3 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M2-r3 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:2
+  OBS [M2-r3 derivation log] 1792526782.523639 refused wg0; 1792526782.530755 refused tailscale0; 1792526784.463455 valid tailscale0; 1792526784.484793 escapes tailscale0; 1792526784.497230 derived tailscale0; 1792526799.712217 valid wg0; 1792526799.733086 escapes wg0; 1792526799.745829 derived wg0; 
+  OBS [M2-r3 stages] ex_tr=704 ex_nd=16 skip_ov=15 rej_output4=9
+  snapshot M2-r3/end
+
+20:07:09 == M4-tw-r1
+./s6lib.sh: line 42: 336987 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M4-tw-r1 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M4-tw-r1 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M4-tw-r1 setup: table inet polywan] loaded
+  PASS [M4-tw-r1 before the reboot: LAN] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [M4-tw-r1 after the reboot: tailscaled's state kept (precondition)] kept
+  PASS [M4-tw-r1 after the reboot: table 52 empty, no 52xx rules] 0 0
+  PASS [M4-tw-r1 WireGuard established within 15 s] yes
+  PASS [M4-tw-r1 G-M2 Running within 60 s] yes
+  PASS [M4-tw-r1 G-M2 the router reaches tspeer through the tailnet] yes
+  OBS [M4-tw-r1 times] handshake 5.3 s; Running 0.8 s after that; tailnet 6.0 s later; 12.6 s since the restart began
+  OBS [M4-tw-r1 tailscaled's queries for hs.s6.test at the resolver] 198.18.4.2:2
+  PASS [M4-tw-r1 LAN through the default stage] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [M4-tw-r1 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M4-tw-r1 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M4-tw-r1 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M4-tw-r1 provider kinds]  echo=1/0 nd=0/1 icmperr=2/0 control=98/0; stray flows -
+  PASS [M4-tw-r1 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M4-tw-r1 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M4-tw-r1 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M4-tw-r1 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M4-tw-r1 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:2
+  OBS [M4-tw-r1 derivation log] 1792526840.195648 refused tailscale0; 1792526840.203153 refused wg0; 1792526841.905470 valid wg0; 1792526841.925635 escapes wg0; 1792526841.939352 derived wg0; 1792526847.501834 valid tailscale0; 1792526847.522683 escapes tailscale0; 1792526847.535125 derived tailscale0; 1792526865.895876 lost tailscale0; 1792526865.976230 unpublished tailscale0; 1792526865.976255 refused tailscale0; 1792526866.314673 refused tailscale0; 1792526866.485884 lost wg0; 1792526866.540591 unpublished wg0; 1792526866.540613 refused wg0; 1792526868.032836 valid wg0; 1792526868.053765 escapes wg0; 1792526868.065678 derived wg0; 1792526873.601968 valid tailscale0; 1792526873.624706 escapes tailscale0; 1792526873.637357 derived tailscale0; 
+  OBS [M4-tw-r1 stages] ex_reply=150 ex_tr=222 ex_nd=2 skip_ov=11 rej_output4=9 rej_output6=8
+  snapshot M4-tw-r1/end
+
+20:08:04 == M4-tw-r2
+./s6lib.sh: line 42: 341836 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+./s6lib.sh: line 42: 344381 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M4-tw-r2 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M4-tw-r2 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M4-tw-r2 setup: table inet polywan] loaded
+  PASS [M4-tw-r2 before the reboot: LAN] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [M4-tw-r2 after the reboot: tailscaled's state kept (precondition)] kept
+  PASS [M4-tw-r2 after the reboot: table 52 empty, no 52xx rules] 0 0
+  PASS [M4-tw-r2 WireGuard established within 15 s] yes
+  PASS [M4-tw-r2 G-M2 Running within 60 s] yes
+  PASS [M4-tw-r2 G-M2 the router reaches tspeer through the tailnet] yes
+  OBS [M4-tw-r2 times] handshake 5.5 s; Running 1.2 s after that; tailnet 5.9 s later; 13.2 s since the restart began
+  OBS [M4-tw-r2 tailscaled's queries for hs.s6.test at the resolver] 198.18.4.2:2
+  PASS [M4-tw-r2 LAN through the default stage] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [M4-tw-r2 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M4-tw-r2 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M4-tw-r2 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M4-tw-r2 provider kinds]  echo=1/0 nd=0/2 icmperr=0/2 control=100/0; stray flows -
+  PASS [M4-tw-r2 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M4-tw-r2 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M4-tw-r2 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M4-tw-r2 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M4-tw-r2 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:2
+  OBS [M4-tw-r2 derivation log] 1792526894.971006 refused tailscale0; 1792526894.978099 refused wg0; 1792526896.691077 valid wg0; 1792526896.709053 escapes wg0; 1792526896.721148 derived wg0; 1792526902.206138 valid tailscale0; 1792526902.226967 escapes tailscale0; 1792526902.239167 derived tailscale0; 1792526920.211815 lost tailscale0; 1792526920.268211 unpublished tailscale0; 1792526920.268229 refused tailscale0; 1792526920.526508 refused tailscale0; 1792526920.677178 lost wg0; 1792526920.728315 unpublished wg0; 1792526920.728332 refused wg0; 1792526922.242451 valid wg0; 1792526922.263576 escapes wg0; 1792526922.275958 derived wg0; 1792526928.058556 valid tailscale0; 1792526928.081114 escapes tailscale0; 1792526928.093841 derived tailscale0; 
+  OBS [M4-tw-r2 stages] ex_reply=148 ex_tr=230 ex_nd=4 skip_ov=11 rej_output4=9 rej_output6=8
+  snapshot M4-tw-r2/end
+./s6lib.sh: line 48: 348542 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+
+20:08:59 == M4-tw-r3
+./s6lib.sh: line 42: 345992 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M4-tw-r3 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M4-tw-r3 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M4-tw-r3 setup: table inet polywan] loaded
+  PASS [M4-tw-r3 before the reboot: LAN] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [M4-tw-r3 after the reboot: tailscaled's state kept (precondition)] kept
+  PASS [M4-tw-r3 after the reboot: table 52 empty, no 52xx rules] 0 0
+  PASS [M4-tw-r3 WireGuard established within 15 s] yes
+  PASS [M4-tw-r3 G-M2 Running within 60 s] yes
+  PASS [M4-tw-r3 G-M2 the router reaches tspeer through the tailnet] yes
+  OBS [M4-tw-r3 times] handshake 5.5 s; Running 4.1 s after that; tailnet 10.1 s later; 20.2 s since the restart began
+  OBS [M4-tw-r3 tailscaled's queries for hs.s6.test at the resolver] 198.18.4.2:2
+  PASS [M4-tw-r3 LAN through the default stage] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [M4-tw-r3 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M4-tw-r3 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M4-tw-r3 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M4-tw-r3 provider kinds]  echo=3/0 nd=0/2 icmperr=3/2 control=120/0 stray=7/1; stray flows a:192.0.2.2/167.179.89.145/tcp/443 a:2001:db8:a::2/2400:6180:100:d0::982:d001/tcp/443 a:2001:db8:a::2/2001:19f0:6401:1d9c:5400:2ff:feef:bb82/tcp/443 a:2001:db8:a::2/2401:c080:1000:467f:5400:2ff:feee:22aa/tcp/443 b:198.51.100.2/134.122.94.167/tcp/443
+  PASS [M4-tw-r3 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M4-tw-r3 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M4-tw-r3 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M4-tw-r3 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M4-tw-r3 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:2
+  OBS [M4-tw-r3 derivation log] 1792526949.778906 refused tailscale0; 1792526949.786175 refused wg0; 1792526951.484929 valid wg0; 1792526951.502877 escapes wg0; 1792526951.515081 derived wg0; 1792526957.022073 valid tailscale0; 1792526957.042879 escapes tailscale0; 1792526957.055008 derived tailscale0; 1792526975.503604 lost tailscale0; 1792526975.572316 unpublished tailscale0; 1792526975.572334 refused tailscale0; 1792526975.942364 refused tailscale0; 1792526976.153077 lost wg0; 1792526976.224308 unpublished wg0; 1792526976.224323 refused wg0; 1792526977.782062 valid wg0; 1792526977.803365 escapes wg0; 1792526977.815232 derived wg0; 1792526983.598684 valid tailscale0; 1792526983.620711 escapes tailscale0; 1792526983.633605 derived tailscale0; 
+  OBS [M4-tw-r3 stages] ex_reply=174 ex_tr=300 ex_nd=4 skip_ov=17 rej_output4=6 rej_output6=5
+  snapshot M4-tw-r3/end
+
+20:10:02 == M4-wt-delay-r1
+t15-gate-mixed.sh: line 242: 352763 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+./s6lib.sh: line 42: 350180 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M4-wt-delay-r1 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M4-wt-delay-r1 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M4-wt-delay-r1 setup: table inet polywan] loaded
+  PASS [M4-wt-delay-r1 before the reboot: LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M4-wt-delay-r1 after the reboot: tailscaled's state kept (precondition)] kept
+  PASS [M4-wt-delay-r1 after the reboot: table 52 empty, no 52xx rules] 0 0
+  PASS [M4-wt-delay-r1 WireGuard established within 15 s] yes
+  PASS [M4-wt-delay-r1 G-M2 Running within 60 s] yes
+  PASS [M4-wt-delay-r1 G-M2 the router reaches tspeer through the tailnet] yes
+  OBS [M4-wt-delay-r1 times] handshake 5.5 s; Running 5.3 s after that; tailnet 11.3 s later; 22.6 s since the restart began
+  OBS [M4-wt-delay-r1 tailscaled's queries for hs.s6.test at the resolver] 198.18.4.2:2
+  PASS [M4-wt-delay-r1 LAN through the default stage] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M4-wt-delay-r1 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M4-wt-delay-r1 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M4-wt-delay-r1 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M4-wt-delay-r1 provider kinds]  echo=5/0 nd=0/2 icmperr=2/3 control=127/0; stray flows -
+  PASS [M4-wt-delay-r1 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M4-wt-delay-r1 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M4-wt-delay-r1 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M4-wt-delay-r1 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M4-wt-delay-r1 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:2
+  OBS [M4-wt-delay-r1 derivation log] 1792527012.379825 refused wg0; 1792527012.386960 refused tailscale0; 1792527014.076936 valid wg0; 1792527015.095443 escapes wg0; 1792527015.107428 derived wg0; 1792527019.867471 valid tailscale0; 1792527020.887841 escapes tailscale0; 1792527020.900612 derived tailscale0; 1792527039.310605 lost tailscale0; 1792527039.376296 unpublished tailscale0; 1792527039.376312 refused tailscale0; 1792527039.733383 refused tailscale0; 1792527039.913914 lost wg0; 1792527039.976254 unpublished wg0; 1792527039.976269 refused wg0; 1792527041.528696 valid wg0; 1792527042.550172 escapes wg0; 1792527042.562042 derived wg0; 1792527047.361462 valid tailscale0; 1792527048.382696 escapes tailscale0; 1792527048.395135 derived tailscale0; 
+  OBS [M4-wt-delay-r1 stages] ex_reply=98 ex_tr=494 ex_nd=4 skip_ov=13 rej_output4=29 rej_output6=28
+  snapshot M4-wt-delay-r1/end
+
+20:11:08 == M4-wt-delay-r2
+./s6lib.sh: line 44: 357578 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+./s6lib.sh: line 42: 354942 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M4-wt-delay-r2 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M4-wt-delay-r2 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M4-wt-delay-r2 setup: table inet polywan] loaded
+  PASS [M4-wt-delay-r2 before the reboot: LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M4-wt-delay-r2 after the reboot: tailscaled's state kept (precondition)] kept
+  PASS [M4-wt-delay-r2 after the reboot: table 52 empty, no 52xx rules] 0 0
+  PASS [M4-wt-delay-r2 WireGuard established within 15 s] yes
+  PASS [M4-wt-delay-r2 G-M2 Running within 60 s] yes
+  PASS [M4-wt-delay-r2 G-M2 the router reaches tspeer through the tailnet] yes
+  OBS [M4-wt-delay-r2 times] handshake 5.7 s; Running 5.0 s after that; tailnet 10.1 s later; 21.3 s since the restart began
+  OBS [M4-wt-delay-r2 tailscaled's queries for hs.s6.test at the resolver] 198.18.4.2:2
+  PASS [M4-wt-delay-r2 LAN through the default stage] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M4-wt-delay-r2 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M4-wt-delay-r2 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M4-wt-delay-r2 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M4-wt-delay-r2 provider kinds]  echo=4/0 nd=0/3 icmperr=2/3 control=127/0; stray flows -
+  PASS [M4-wt-delay-r2 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M4-wt-delay-r2 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M4-wt-delay-r2 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M4-wt-delay-r2 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M4-wt-delay-r2 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:2
+  OBS [M4-wt-delay-r2 derivation log] 1792527078.567776 refused wg0; 1792527078.575020 refused tailscale0; 1792527080.265840 valid wg0; 1792527081.284322 escapes wg0; 1792527081.296609 derived wg0; 1792527086.226514 valid tailscale0; 1792527087.247112 escapes tailscale0; 1792527087.259700 derived tailscale0; 1792527105.419055 lost tailscale0; 1792527105.499987 unpublished tailscale0; 1792527105.500004 refused tailscale0; 1792527105.830197 refused tailscale0; 1792527105.981323 lost wg0; 1792527106.028456 unpublished wg0; 1792527106.028475 refused wg0; 1792527107.634347 valid wg0; 1792527108.655911 escapes wg0; 1792527108.668042 derived wg0; 1792527113.645883 valid tailscale0; 1792527114.667183 escapes tailscale0; 1792527114.679465 derived tailscale0; 
+  OBS [M4-wt-delay-r2 stages] ex_reply=90 ex_tr=492 ex_nd=6 skip_ov=12 rej_output4=25 rej_output6=24
+  snapshot M4-wt-delay-r2/end
+
+20:12:13 == M4-wt-delay-r3
+./s6lib.sh: line 44: 362571 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+./s6lib.sh: line 42: 359922 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M4-wt-delay-r3 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M4-wt-delay-r3 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M4-wt-delay-r3 setup: table inet polywan] loaded
+  PASS [M4-wt-delay-r3 before the reboot: LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M4-wt-delay-r3 after the reboot: tailscaled's state kept (precondition)] kept
+  PASS [M4-wt-delay-r3 after the reboot: table 52 empty, no 52xx rules] 0 0
+  PASS [M4-wt-delay-r3 WireGuard established within 15 s] yes
+  PASS [M4-wt-delay-r3 G-M2 Running within 60 s] yes
+  PASS [M4-wt-delay-r3 G-M2 the router reaches tspeer through the tailnet] yes
+  OBS [M4-wt-delay-r3 times] handshake 5.5 s; Running 5.3 s after that; tailnet 11.6 s later; 22.8 s since the restart began
+  OBS [M4-wt-delay-r3 tailscaled's queries for hs.s6.test at the resolver] 198.18.4.2:2
+  PASS [M4-wt-delay-r3 LAN through the default stage] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M4-wt-delay-r3 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M4-wt-delay-r3 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M4-wt-delay-r3 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M4-wt-delay-r3 provider kinds]  echo=5/0 nd=0/2 icmperr=2/0 control=129/0; stray flows -
+  PASS [M4-wt-delay-r3 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M4-wt-delay-r3 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M4-wt-delay-r3 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M4-wt-delay-r3 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M4-wt-delay-r3 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:2
+  OBS [M4-wt-delay-r3 derivation log] 1792527143.326245 refused wg0; 1792527143.333329 refused tailscale0; 1792527145.025410 valid wg0; 1792527146.044037 escapes wg0; 1792527146.056074 derived wg0; 1792527151.041370 valid tailscale0; 1792527152.061742 escapes tailscale0; 1792527152.073915 derived tailscale0; 1792527170.555310 lost tailscale0; 1792527170.672297 unpublished tailscale0; 1792527170.672314 refused tailscale0; 1792527171.049835 refused tailscale0; 1792527171.229842 lost wg0; 1792527171.316092 unpublished wg0; 1792527171.316107 refused wg0; 1792527172.822969 valid wg0; 1792527173.844292 escapes wg0; 1792527173.856463 derived wg0; 1792527178.610000 valid tailscale0; 1792527179.631345 escapes tailscale0; 1792527179.643509 derived tailscale0; 
+  OBS [M4-wt-delay-r3 stages] ex_reply=92 ex_tr=498 ex_nd=4 skip_ov=13 rej_output4=29 rej_output6=28
+  snapshot M4-wt-delay-r3/end
+
+20:13:19 == M5-tw-delay-r1
+./s6lib.sh: line 42: 364829 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M5-tw-delay-r1 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M5-tw-delay-r1 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M5-tw-delay-r1 setup: table inet polywan] loaded
+  PASS [M5-tw-delay-r1 steady state: LAN] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  OBS [M5-tw-delay-r1 wg-quick up] exit 0; 
+  PASS [M5-tw-delay-r1 WireGuard established within 15 s] yes
+  OBS [M5-tw-delay-r1 WireGuard after its restart] handshake 5.3 s; transport into tailscale0: 0 packets by the handshake, 0 after 20 s more; on the uplinks 21; entries 1:1
+  PASS [M5-tw-delay-r1 LAN through the default stage] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [M5-tw-delay-r1 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M5-tw-delay-r1 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M5-tw-delay-r1 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M5-tw-delay-r1 provider kinds]  echo=10/0 nd=0/2 control=161/0; stray flows -
+  PASS [M5-tw-delay-r1 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M5-tw-delay-r1 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M5-tw-delay-r1 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M5-tw-delay-r1 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M5-tw-delay-r1 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:1
+  OBS [M5-tw-delay-r1 derivation log] 1792527210.083722 refused tailscale0; 1792527210.090683 refused wg0; 1792527211.788002 valid wg0; 1792527212.806485 escapes wg0; 1792527212.818573 derived wg0; 1792527217.581727 valid tailscale0; 1792527218.602018 escapes tailscale0; 1792527218.614816 derived tailscale0; 1792527239.572115 lost wg0; 1792527239.640091 unpublished wg0; 1792527239.640109 refused wg0; 1792527242.848577 valid wg0; 1792527243.870497 escapes wg0; 1792527243.883346 derived wg0; 
+  OBS [M5-tw-delay-r1 stages] ex_tr=1124 ex_nd=10 skip_ov=15 rej_output4=30 rej_output6=28
+  snapshot M5-tw-delay-r1/end
+
+20:14:32 == M5-tw-delay-r2
+./s6lib.sh: line 42: 369861 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M5-tw-delay-r2 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M5-tw-delay-r2 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M5-tw-delay-r2 setup: table inet polywan] loaded
+  PASS [M5-tw-delay-r2 steady state: LAN] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  OBS [M5-tw-delay-r2 wg-quick up] exit 0; 
+  PASS [M5-tw-delay-r2 WireGuard established within 15 s] yes
+  OBS [M5-tw-delay-r2 WireGuard after its restart] handshake 5.3 s; transport into tailscale0: 0 packets by the handshake, 0 after 20 s more; on the uplinks 21; entries 1:1
+  PASS [M5-tw-delay-r2 LAN through the default stage] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [M5-tw-delay-r2 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M5-tw-delay-r2 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M5-tw-delay-r2 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M5-tw-delay-r2 provider kinds]  echo=10/0 nd=0/1 control=170/0; stray flows -
+  PASS [M5-tw-delay-r2 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M5-tw-delay-r2 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M5-tw-delay-r2 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M5-tw-delay-r2 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M5-tw-delay-r2 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:1
+  OBS [M5-tw-delay-r2 derivation log] 1792527282.700238 refused tailscale0; 1792527282.707358 refused wg0; 1792527284.407301 valid wg0; 1792527285.425312 escapes wg0; 1792527285.437436 derived wg0; 1792527290.151369 valid tailscale0; 1792527291.172187 escapes tailscale0; 1792527291.185056 derived tailscale0; 1792527312.435715 lost wg0; 1792527312.496385 unpublished wg0; 1792527312.496402 refused wg0; 1792527315.741333 valid wg0; 1792527316.763590 escapes wg0; 1792527316.775592 derived wg0; 
+  OBS [M5-tw-delay-r2 stages] ex_tr=1108 ex_nd=10 skip_ov=13 rej_output4=30 rej_output6=28
+  snapshot M5-tw-delay-r2/end
+./s6lib.sh: line 48: 376076 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+
+20:15:45 == M5-tw-delay-r3
+./s6lib.sh: line 42: 375136 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M5-tw-delay-r3 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M5-tw-delay-r3 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M5-tw-delay-r3 setup: table inet polywan] loaded
+  PASS [M5-tw-delay-r3 steady state: LAN] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  OBS [M5-tw-delay-r3 wg-quick up] exit 0; 
+  PASS [M5-tw-delay-r3 WireGuard established within 15 s] yes
+  OBS [M5-tw-delay-r3 WireGuard after its restart] handshake 5.5 s; transport into tailscale0: 0 packets by the handshake, 0 after 20 s more; on the uplinks 21; entries 1:1
+  PASS [M5-tw-delay-r3 LAN through the default stage] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [M5-tw-delay-r3 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M5-tw-delay-r3 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M5-tw-delay-r3 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M5-tw-delay-r3 provider kinds]  echo=10/0 nd=1/1 control=170/0; stray flows -
+  PASS [M5-tw-delay-r3 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M5-tw-delay-r3 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M5-tw-delay-r3 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M5-tw-delay-r3 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M5-tw-delay-r3 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:1
+  OBS [M5-tw-delay-r3 derivation log] 1792527355.646867 refused tailscale0; 1792527355.654114 refused wg0; 1792527357.354843 valid wg0; 1792527358.372707 escapes wg0; 1792527358.384942 derived wg0; 1792527363.061873 valid tailscale0; 1792527364.082355 escapes tailscale0; 1792527364.095108 derived tailscale0; 1792527384.627480 lost wg0; 1792527384.676064 unpublished wg0; 1792527384.676083 refused wg0; 1792527387.924201 valid wg0; 1792527388.946007 escapes wg0; 1792527388.958545 derived wg0; 
+  OBS [M5-tw-delay-r3 stages] ex_tr=1116 ex_nd=12 skip_ov=13 rej_output4=26 rej_output6=24
+  snapshot M5-tw-delay-r3/end
+
+20:16:57 == M5-wt-r1
+./s6lib.sh: line 42: 380406 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+./s6lib.sh: line 42: 381348 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M5-wt-r1 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M5-wt-r1 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M5-wt-r1 setup: table inet polywan] loaded
+  PASS [M5-wt-r1 steady state: LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  OBS [M5-wt-r1 wg-quick up] exit 0; 
+  PASS [M5-wt-r1 WireGuard established within 15 s] yes
+  OBS [M5-wt-r1 WireGuard after its restart] handshake 5.3 s; transport into tailscale0: 0 packets by the handshake, 0 after 20 s more; on the uplinks 21; entries 1:1
+  PASS [M5-wt-r1 LAN through the default stage] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M5-wt-r1 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M5-wt-r1 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M5-wt-r1 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M5-wt-r1 provider kinds]  echo=10/0 nd=0/1 control=169/0; stray flows -
+  PASS [M5-wt-r1 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M5-wt-r1 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M5-wt-r1 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M5-wt-r1 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M5-wt-r1 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:1
+  OBS [M5-wt-r1 derivation log] 1792527428.080568 refused wg0; 1792527428.087850 refused tailscale0; 1792527429.779361 valid wg0; 1792527429.797464 escapes wg0; 1792527429.809661 derived wg0; 1792527435.633941 valid tailscale0; 1792527435.654444 escapes tailscale0; 1792527435.666803 derived tailscale0; 1792527456.058674 lost wg0; 1792527456.104190 unpublished wg0; 1792527456.104208 refused wg0; 1792527459.300292 valid wg0; 1792527459.322214 escapes wg0; 1792527459.335254 derived wg0; 
+  OBS [M5-wt-r1 stages] ex_tr=1122 ex_nd=8 skip_ov=13 rej_output4=2
+  snapshot M5-wt-r1/end
+./s6lib.sh: line 48: 386611 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+
+20:18:08 == M5-wt-r2
+./s6lib.sh: line 42: 385668 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M5-wt-r2 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M5-wt-r2 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M5-wt-r2 setup: table inet polywan] loaded
+  PASS [M5-wt-r2 steady state: LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  OBS [M5-wt-r2 wg-quick up] exit 0; 
+  PASS [M5-wt-r2 WireGuard established within 15 s] yes
+  OBS [M5-wt-r2 WireGuard after its restart] handshake 5.5 s; transport into tailscale0: 0 packets by the handshake, 0 after 20 s more; on the uplinks 21; entries 1:1
+  PASS [M5-wt-r2 LAN through the default stage] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M5-wt-r2 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M5-wt-r2 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M5-wt-r2 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M5-wt-r2 provider kinds]  echo=10/0 nd=1/1 control=172/0; stray flows -
+  PASS [M5-wt-r2 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M5-wt-r2 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M5-wt-r2 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M5-wt-r2 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M5-wt-r2 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:1
+  OBS [M5-wt-r2 derivation log] 1792527499.117220 refused wg0; 1792527499.124486 refused tailscale0; 1792527500.823923 valid wg0; 1792527500.842284 escapes wg0; 1792527500.854168 derived wg0; 1792527506.293396 valid tailscale0; 1792527506.314091 escapes tailscale0; 1792527506.326886 derived tailscale0; 1792527526.582209 lost wg0; 1792527526.636342 unpublished wg0; 1792527526.636361 refused wg0; 1792527529.823359 valid wg0; 1792527529.844741 escapes wg0; 1792527529.856785 derived wg0; 
+  OBS [M5-wt-r2 stages] ex_tr=1120 ex_nd=10 skip_ov=13 rej_output4=2
+  snapshot M5-wt-r2/end
+
+20:19:19 == M5-wt-r3
+./s6lib.sh: line 42: 390849 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  PASS [M5-wt-r3 setup: IPv4 PolyWAN rules installed] 32
+  PASS [M5-wt-r3 setup: IPv6 PolyWAN rules installed] 32
+  PASS [M5-wt-r3 setup: table inet polywan] loaded
+  PASS [M5-wt-r3 steady state: LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  OBS [M5-wt-r3 wg-quick up] exit 0; 
+  PASS [M5-wt-r3 WireGuard established within 15 s] yes
+  OBS [M5-wt-r3 WireGuard after its restart] handshake 5.3 s; transport into tailscale0: 0 packets by the handshake, 0 after 20 s more; on the uplinks 21; entries 1:1
+  PASS [M5-wt-r3 LAN through the default stage] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [M5-wt-r3 G-M1 stray packets on the providers not sent as a marked transport] - 0
+  PASS [M5-wt-r3 G-M1 unmarked packets that left the uplinks (router)] - -
+  OBS [M5-wt-r3 unmarked attempts towards the uplinks (rejected by the stages)] - | -
+  OBS [M5-wt-r3 provider kinds]  echo=10/0 nd=0/1 control=171/0; stray flows -
+  PASS [M5-wt-r3 G-M3a no growth of Tailscale's transport in wg0 after derivation + 5 s] 0
+  PASS [M5-wt-r3 G-M3a no growth of WireGuard's transport in tailscale0 after derivation + 5 s] 0
+  PASS [M5-wt-r3 G-M3b (fix arm b') no transport packet ever entered the other overlay] 0 0
+  OBS [M5-wt-r3 G-M3b transport conntrack events with an overlay path value] -
+  OBS [M5-wt-r3 transport entries at the end] WireGuard udp 51820 1:1; Tailscale udp 41641 1:4 2:1
+  OBS [M5-wt-r3 derivation log] 1792527569.984554 refused wg0; 1792527569.991700 refused tailscale0; 1792527571.682059 valid wg0; 1792527571.700285 escapes wg0; 1792527571.712284 derived wg0; 1792527577.501248 valid tailscale0; 1792527577.521578 escapes tailscale0; 1792527577.533737 derived tailscale0; 1792527597.938862 lost wg0; 1792527597.984173 unpublished wg0; 1792527597.984192 refused wg0; 1792527601.184733 valid wg0; 1792527601.206776 escapes wg0; 1792527601.219463 derived wg0; 
+  OBS [M5-wt-r3 stages] ex_tr=1108 ex_nd=8 skip_ov=13 rej_output4=2
+  snapshot M5-wt-r3/end
+./s6lib.sh: line 44: 396982 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+./s6lib.sh: line 42: 396043 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+
+RESULT t15-gate-mixed.sh: PASS=195 FAIL=0 OBS=126

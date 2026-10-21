@@ -159,11 +159,19 @@ topo_up() {
 table inet leak {
   counter v4 {}
   counter v6 {}
+  set d4 { type ipv4_addr . ipv4_addr . inet_proto . inet_service; flags dynamic; counter; size 4096; }
+  set d6 { type ipv6_addr . ipv6_addr . inet_proto . inet_service; flags dynamic; counter; size 4096; }
+  set o4 { type ipv4_addr . ipv4_addr . inet_proto; flags dynamic; counter; size 4096; }
+  set o6 { type ipv6_addr . ipv6_addr . inet_proto; flags dynamic; counter; size 4096; }
   chain in {
     type filter hook prerouting priority 0; policy drop;
     meta nfproto ipv4 counter name v4
+    meta nfproto ipv4 meta l4proto { tcp, udp } update @d4 { ip saddr . ip daddr . meta l4proto . th dport } drop
+    meta nfproto ipv4 update @o4 { ip saddr . ip daddr . meta l4proto } drop
     icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } accept
     meta nfproto ipv6 counter name v6
+    meta l4proto { tcp, udp } update @d6 { ip6 saddr . ip6 daddr . meta l4proto . th dport } drop
+    update @o6 { ip6 saddr . ip6 daddr . meta l4proto }
   }
 }
 EOF
@@ -185,6 +193,20 @@ leaks() { # prints "v4 v6" packet counts seen by the leak sink
     python3 -c 'import json,sys; d={o["counter"]["name"]:o["counter"]["packets"] for o in json.load(sys.stdin)["nftables"] if "counter" in o}; print(d["v4"], d["v6"])'
 }
 leaks_reset() { nsx nft reset counters table inet leak >/dev/null; }
+leak_detail() { # every flow the leak sink received: "SRC>DST/PROTO[:DPORT]=packets"
+  nsx nft -j list table inet leak | python3 -c '
+import json, sys
+out = []
+for o in json.load(sys.stdin)["nftables"]:
+    st = o.get("set")
+    if not st: continue
+    for e in st.get("elem", []) or []:
+        el = e.get("elem", e); v = el.get("val", el)
+        if not isinstance(v, dict): continue
+        c = v["concat"]; n = el.get("counter", {}).get("packets", 0)
+        out.append(f"{c[0]}>{c[1]}/{c[2]}" + (f":{c[3]}" if len(c) > 3 else "") + f"={n}")
+print(" ".join(out) or "none")'
+}
 
 # ---------------------------------------------------------------- FTR artifacts
 fam_flag() { [ "$1" = 6 ] && echo -6 || echo -4; }

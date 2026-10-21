@@ -1,0 +1,138 @@
+# revision: 733f789 on spikes-2.1, synced 2026-10-16T05:38:34Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   8fc31e3e50ecfdbf9f5d091979e94a44f4b274f4cb9ef4deb44cb87679299d47  s8-flow-offload/s8lib.sh
+# revision:   ffa6be384197fdd1e3d1e8460ab87b7fc88979fb09be46563d467a2a28c7029a  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   13d4a478aa4a93d6f99eea8bda589c9e360e77d3d4188ad3602831b7f7becd9f  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# revision:   9a056105c682ef9dfdecbdca82dea404927bc535d3f0487feb655222e9b716f9  s8b-offload-benchmark/g0-concurrent.sh
+# revision:   e5067806a6b830501d4d6416399317a62bbed1ade8477f5368cc0fdb83df1981  s8b-offload-benchmark/g0-run.sh
+# revision:   8021805bc1362f3bb133840cddb1bcb8ec532216a694cbc78c5413aac26e533f  s8b-offload-benchmark/q1-blocks.sh
+# revision:   1bf91a83f6b11a86097c57b0463eeaa922b898629c46bc4ce4b94efa2afb5ddd  s8b-offload-benchmark/q1-confirm.sh
+# revision:   08505a66b8c2f1b399c222cedeceab803f6858acee3a8bb1daabd20b114d8c34  s8b-offload-benchmark/q1-dry.sh
+# revision:   ade6b2153c111a258b8e9d29bbccd3b4961cea115cc77d6a5ebfeb1210c232c7  s8b-offload-benchmark/q1-idlecheck.sh
+# revision:   8b85facf050053954352c1826583272a4e7d15ef8cb7a2be2cdd24e50762cd1e  s8b-offload-benchmark/q1-ipi.sh
+# revision:   cca077855140b465b31e8622c85ccef9b69992a5c4f5259b1403b515e674fc18  s8b-offload-benchmark/q1-mixdry.sh
+# revision:   95091b21d14e5ff000fd16f4488bceb8b3a1955d887bc611d884b4fc784d0a2b  s8b-offload-benchmark/q1-night.sh
+# revision:   28c0316c262a971b7209d181ca00144b09166be94a5b862cb16a1362d164e088  s8b-offload-benchmark/q1-pathtest.sh
+# revision:   cc7c61458a659444a92320ef77c49a18da2149b09ee89289e2d3f9320ef40b03  s8b-offload-benchmark/q1-sweep.sh
+# revision:   7ac2c3745698c548931061a691570cdb56f77e62c56f3c050b0bd0115e01b203  s8b-offload-benchmark/q1-udpprof.sh
+# revision:   32de09eb191efad7382e110a1772448ecc07d8adf0dd64a2f1f5e7c85bcb033f  s8b-offload-benchmark/q1-warm.sh
+# revision:   d39d341ca866efbd2bf2a73ed00afe96771fdced6ca499fe3d857ba7bf029abf  s8b-offload-benchmark/s8blib.sh
+# kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4), ip utility, iproute2-6.15.0, libbpf 1.5.0
+# tune r/lan rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wana rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wanb rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/ulc rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wanx rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune c/lan rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune a/cust rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune a/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune b/cust rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune b/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune C/ulc rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune C/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pa rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pb rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pc rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# cpufreq performance performance performance performance cur_khz=1500000 arm=1500398464
+# iperf3 iperf 3.18 (cJSON 1.7.15)
+06:13:59 block blk-a1up-50-v4-b1 done
+06:18:52 block blk-a1up-50-v4-b2 done
+06:23:44 block blk-a1up-50-v4-b3 done
+06:28:37 block blk-a1up-50-v4-b4 done
+06:33:30 block blk-a1up-50-v4-b5 done
+06:38:23 block blk-a1R-50-v4-b1 done
+06:43:16 block blk-a1R-50-v4-b2 done
+06:48:09 block blk-a1R-50-v4-b3 done
+06:53:02 block blk-a1R-50-v4-b4 done
+06:57:55 block blk-a1R-50-v4-b5 done
+07:02:48 block blk-a4up-50-v4-b1 done
+07:07:41 block blk-a4up-50-v4-b2 done
+07:12:34 block blk-a4up-50-v4-b3 done
+07:17:27 block blk-a4up-50-v4-b4 done
+07:22:20 block blk-a4up-50-v4-b5 done
+07:27:13 block blk-a4R-50-v4-b1 done
+07:32:06 block blk-a4R-50-v4-b2 done
+07:36:59 block blk-a4R-50-v4-b3 done
+07:41:52 block blk-a4R-50-v4-b4 done
+07:46:45 block blk-a4R-50-v4-b5 done
+07:51:38 block blk-a16up-50-v4-b1 done
+07:56:31 block blk-a16up-50-v4-b2 done
+08:01:25 block blk-a16up-50-v4-b3 done
+08:06:18 block blk-a16up-50-v4-b4 done
+08:11:11 block blk-a16up-50-v4-b5 done
+08:16:04 block blk-a16R-50-v4-b1 done
+08:20:57 block blk-a16R-50-v4-b2 done
+08:25:50 block blk-a16R-50-v4-b3 done
+08:30:44 block blk-a16R-50-v4-b4 done
+08:35:37 block blk-a16R-50-v4-b5 done
+08:40:30 block blk-b64-50-v4-b1 done
+08:45:23 block blk-b64-50-v4-b2 done
+08:50:16 block blk-b64-50-v4-b3 done
+08:55:08 block blk-b64-50-v4-b4 done
+09:00:01 block blk-b64-50-v4-b5 done
+09:04:54 block blk-b512-50-v4-b1 done
+09:09:47 block blk-b512-50-v4-b2 done
+09:14:40 block blk-b512-50-v4-b3 done
+09:19:33 block blk-b512-50-v4-b4 done
+09:24:26 block blk-b512-50-v4-b5 done
+09:29:19 block blk-a1up-50-v6-b1 done
+09:34:12 block blk-a1up-50-v6-b2 done
+09:39:05 block blk-a1up-50-v6-b3 done
+09:43:58 block blk-a1up-50-v6-b4 done
+09:48:51 block blk-a1up-50-v6-b5 done
+09:53:44 block blk-a1R-50-v6-b1 done
+09:58:37 block blk-a1R-50-v6-b2 done
+10:03:30 block blk-a1R-50-v6-b3 done
+10:08:23 block blk-a1R-50-v6-b4 done
+10:13:16 block blk-a1R-50-v6-b5 done
+10:18:09 block blk-a4up-50-v6-b1 done
+10:23:02 block blk-a4up-50-v6-b2 done
+10:27:55 block blk-a4up-50-v6-b3 done
+10:32:48 block blk-a4up-50-v6-b4 done
+10:37:41 block blk-a4up-50-v6-b5 done
+10:42:34 block blk-a4R-50-v6-b1 done
+10:47:27 block blk-a4R-50-v6-b2 done
+10:52:20 block blk-a4R-50-v6-b3 done
+10:57:13 block blk-a4R-50-v6-b4 done
+11:02:06 block blk-a4R-50-v6-b5 done
+11:06:59 block blk-a16up-50-v6-b1 done
+11:11:53 block blk-a16up-50-v6-b2 done
+11:16:46 block blk-a16up-50-v6-b3 done
+11:21:39 block blk-a16up-50-v6-b4 done
+11:26:32 block blk-a16up-50-v6-b5 done
+11:31:26 block blk-a16R-50-v6-b1 done
+11:36:19 block blk-a16R-50-v6-b2 done
+11:41:12 block blk-a16R-50-v6-b3 done
+11:46:05 block blk-a16R-50-v6-b4 done
+11:50:59 block blk-a16R-50-v6-b5 done
+11:55:52 block blk-b64-50-v6-b1 done
+12:00:44 block blk-b64-50-v6-b2 done
+12:05:37 block blk-b64-50-v6-b3 done
+12:10:30 block blk-b64-50-v6-b4 done
+12:15:23 block blk-b64-50-v6-b5 done
+12:20:16 block blk-b512-50-v6-b1 done
+12:25:09 block blk-b512-50-v6-b2 done
+12:30:02 block blk-b512-50-v6-b3 done
+12:34:55 block blk-b512-50-v6-b4 done
+12:39:48 block blk-b512-50-v6-b5 done
+12:52:52 block blk-c100-v4-b1 done
+13:05:56 block blk-c100-v4-b2 done
+13:19:00 block blk-c100-v4-b3 done
+13:32:04 block blk-c100-v4-b4 done
+13:45:07 block blk-c100-v4-b5 done
+GIVING-UP blk-c300-v4-b1-1: path-cross=59399 conn-window=17388
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

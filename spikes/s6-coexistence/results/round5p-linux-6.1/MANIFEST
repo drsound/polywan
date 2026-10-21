@@ -1,0 +1,6 @@
+revision 7c90358
+tls0 exit 0
+tls1 exit 0
+RESULT t15-gate-mixed.sh: PASS=65 FAIL=0 OBS=45
+RESULT t15-gate-mixed.sh: PASS=65 FAIL=0 OBS=45
+done

@@ -1,0 +1,101 @@
+# revision: 292947e on spikes-2.1 + working tree, synced 2026-10-12T20:06:30Z
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   5105eeb274f5373e64285d1a4e5e771bfd18d4e41ed781e34b07927f33f621e7  s10-address-hash/t1-hash.sh
+# revision:   dc097d10d9853235e7766b46a51f69aeb77d3415fa49d2fc6bbfdc8c831700c6  s10-address-hash/s10count.py
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+20:16:12 == 1 stickiness: one address pair
+PASS v4 client, policy 3: 10 000 distinct UDP flows sent, no error
+PASS v4 client, policy 3: 1 000 TCP connections completed, no error
+PASS v4 client, policy 3: every UDP packet of the pair on one uplink
+PASS v4 client, policy 3: every TCP packet of the pair on one uplink
+PASS v4 client, policy 3: UDP and TCP of the pair on the same uplink
+PASS v4 router, policy 3: 10 000 distinct UDP flows sent, no error
+PASS v4 router, policy 3: 1 000 TCP connections completed, no error
+PASS v4 router, policy 3: every UDP packet of the pair on one uplink
+PASS v4 router, policy 3: every TCP packet of the pair on one uplink
+PASS v4 router, policy 3: UDP and TCP of the pair on the same uplink
+PASS v6 client, policy 3: 10 000 distinct UDP flows sent, no error
+PASS v6 client, policy 3: 1 000 TCP connections completed, no error
+PASS v6 client, policy 3: every UDP packet of the pair on one uplink
+PASS v6 client, policy 3: every TCP packet of the pair on one uplink
+PASS v6 client, policy 3: UDP and TCP of the pair on the same uplink
+PASS v6 router, policy 3: 10 000 distinct UDP flows sent, no error
+PASS v6 router, policy 3: 1 000 TCP connections completed, no error
+PASS v6 router, policy 3: every UDP packet of the pair on one uplink
+PASS v6 router, policy 3: every TCP packet of the pair on one uplink
+PASS v6 router, policy 3: UDP and TCP of the pair on the same uplink
+PASS v4 client, policy 1: 10 000 distinct UDP flows sent, no error
+PASS v4 client, policy 1: 1 000 TCP connections completed, no error
+OBS  v4 client, policy 1 (control): UDP a=4987 b=5013, TCP a=2395 b=2605
+PASS v4 router, policy 1: 10 000 distinct UDP flows sent, no error
+PASS v4 router, policy 1: 1 000 TCP connections completed, no error
+OBS  v4 router, policy 1 (control): UDP a=5011 b=4989, TCP a=2485 b=2515
+PASS v6 client, policy 1: 10 000 distinct UDP flows sent, no error
+PASS v6 client, policy 1: 1 000 TCP connections completed, no error
+OBS  v6 client, policy 1 (control): UDP a=5066 b=4934, TCP a=2350 b=2650
+PASS v6 router, policy 1: 10 000 distinct UDP flows sent, no error
+PASS v6 router, policy 1: 1 000 TCP connections completed, no error
+OBS  v6 router, policy 1 (control): UDP a=5116 b=4884, TCP a=2535 b=2465
+OBS  v6 client, policy 0 (addresses and flow label): a=985 b=1015, 1999 distinct flow labels in 2 000 flows
+PASS v6 client: flow labels vary across the flows (the policy-0 control is meaningful)
+OBS  v6 automatic flow labels: net.ipv6.auto_flowlabels=1, client 1
+20:16:26 == 2 distribution
+PASS v4 policy 3, weights 1:1: 1 200 datagrams sent, no error
+PASS v4 policy 3, weights 1:1: 1 200 pairs seen, none split
+PASS v4 policy 3, weights 1:1, 1 200 pairs: a carries 51.2% (expected 45-55)
+OBS  v4 policy 3, weights 1:1: pairs=1200 split=0 a=615 b=585; 50 sources x 20 destinations: a=502 b=498
+PASS v4 policy 3, weights 3:1: 1 200 datagrams sent, no error
+PASS v4 policy 3, weights 3:1: 1 200 pairs seen, none split
+PASS v4 policy 3, weights 3:1, 1 200 pairs: a carries 74.8% (expected 70-80)
+OBS  v4 policy 3, weights 3:1: pairs=1200 split=0 a=897 b=303; 50 sources x 20 destinations: a=751 b=249
+PASS v6 policy 3, weights 1:1: 1 200 datagrams sent, no error
+PASS v6 policy 3, weights 1:1: 1 200 pairs seen, none split
+PASS v6 policy 3, weights 1:1, 1 200 pairs: a carries 50.1% (expected 45-55)
+OBS  v6 policy 3, weights 1:1: pairs=1200 split=0 a=601 b=599; 50 sources x 20 destinations: a=494 b=506
+PASS v6 policy 3, weights 3:1: 1 200 datagrams sent, no error
+PASS v6 policy 3, weights 3:1: 1 200 pairs seen, none split
+PASS v6 policy 3, weights 3:1, 1 200 pairs: a carries 75.0% (expected 70-80)
+OBS  v6 policy 3, weights 3:1: pairs=1200 split=0 a=900 b=300; 50 sources x 20 destinations: a=731 b=269
+PASS v4 policy 1, weights 1:1: 1 200 datagrams sent, no error
+PASS v4 policy 1, weights 1:1: 1 200 pairs seen, none split
+OBS  v4 policy 1, weights 1:1, 1 200 pairs: a 50.6% (pairs=1200 split=0 a=607 b=593); 50 x 20: a=507 b=493
+PASS v4 policy 1, weights 3:1: 1 200 datagrams sent, no error
+PASS v4 policy 1, weights 3:1: 1 200 pairs seen, none split
+OBS  v4 policy 1, weights 3:1, 1 200 pairs: a 74.7% (pairs=1200 split=0 a=896 b=304); 50 x 20: a=743 b=257
+PASS v6 policy 1, weights 1:1: 1 200 datagrams sent, no error
+PASS v6 policy 1, weights 1:1: 1 200 pairs seen, none split
+OBS  v6 policy 1, weights 1:1, 1 200 pairs: a 47.5% (pairs=1200 split=0 a=570 b=630); 50 x 20: a=489 b=511
+PASS v6 policy 1, weights 3:1: 1 200 datagrams sent, no error
+PASS v6 policy 1, weights 3:1: 1 200 pairs seen, none split
+OBS  v6 policy 1, weights 3:1, 1 200 pairs: a 76.6% (pairs=1200 split=0 a=919 b=281); 50 x 20: a=744 b=256
+20:16:35 == 3 changes (policy 3, 1 000 pairs)
+OBS  v4 same route, fresh flows: 0.0% of 1000 pairs moved
+OBS  v4 weights 1:1 -> 3:1: 23.0% of 1000 pairs moved
+OBS  v4 member c added: 47.5% of 1000 pairs moved
+OBS  v4 member c removed again: 0.0% of 1000 pairs moved
+OBS  v4 nexthop order swapped (b, a): 100.0% of 1000 pairs moved
+OBS  v4 a strategy table with the same members instead of balancing: 0.0% of 1000 pairs moved
+OBS  v6 same route, fresh flows: 0.0% of 1000 pairs moved
+OBS  v6 weights 1:1 -> 3:1: 25.1% of 1000 pairs moved
+OBS  v6 member c added: 51.1% of 1000 pairs moved
+OBS  v6 member c removed again: 0.0% of 1000 pairs moved
+OBS  v6 nexthop order swapped (b, a): 100.0% of 1000 pairs moved
+OBS  v6 a strategy table with the same members instead of balancing: 0.0% of 1000 pairs moved
+PASS every mapping phase saw 1 000 pairs, none split (14 phases)
+20:16:46 == 4 pinning across a hash policy change
+PASS v4 ten connections established before the change
+PASS v4   ten connections seen before and after the change
+PASS v4   no connection split over two uplinks, before (pairs=10 split=0 a=7 b=3) and after (pairs=10 split=0 a=7 b=3)
+PASS v4   each on the same uplink before and after
+PASS v4   no error, every connection still echoing (max gap < 1 s)
+OBS  v4 uplinks of the ten connections:  7 a 3 b 
+PASS v6 ten connections established before the change
+PASS v6   ten connections seen before and after the change
+PASS v6   no connection split over two uplinks, before (pairs=10 split=0 a=4 b=6) and after (pairs=10 split=0 a=4 b=6)
+PASS v6   each on the same uplink before and after
+PASS v6   no error, every connection still echoing (max gap < 1 s)
+OBS  v6 uplinks of the ten connections:  4 a 6 b 
+
+t1-hash.sh: 60 passed, 0 failed (kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8))

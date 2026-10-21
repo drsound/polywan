@@ -1,0 +1,49 @@
+# revision: a0e2ff3 on spikes-2.1, synced 2026-10-13T15:06:40Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   ddcfbdd082b72b5b2ec99a78442ea8769e5044321f8449fc41164a48330b4908  s8-flow-offload/s8lib.sh
+# revision:   3bb673bc2c4707114cebf0934dc04bc37417d4d125c31b4173c50631756d3987  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   f4f59454a1888dd5c2355ebd91d427c9635b310fa2225821cf4b551171276b45  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+15:36:18 == v4 A1 AS-30 DNAT case
+OBS  v4 A1: {o:lan=59/1 r:wanb=30/0 slow_o=1 slow_r=0 offload=1 field=0x2 bytes=10797 id=3382809142} {echo=32 error=0} main defaults left: 0
+PASS v4 A1 empty active set, no OS default: replies through b only, answered, offloaded on path 2
+PASS v4 A1: nothing reached the leak sink
+15:36:22 == v4 A2 forged reply on another ingress
+OBS  v4 A2 flowtable: entry {offload=1 field=0x1 bytes=2144 id=131025217}, forged datagrams delivered to the client: 1
+OBS  v4 A2 none: entry {offload=0 field=0x1 bytes=2144 id=1862168907}, forged datagrams delivered to the client: 1
+PASS v4 A2 the forged packet gets the same verdict with and without the flowtable (delivered: 1 / 1)
+15:36:29 == v4 A3 fragments and extension headers
+OBS  v4 A3: answers {small=20 large=5} evidence {o:wana=17/8 r:lan=23/2 slow_o=8 slow_r=2 offload=1 field=0x1 bytes=16670 id=2657344059}
+PASS v4 A3 large datagrams (and IPv6 destination options) answered inside an offloaded flow
+PASS v4 A3 the flow was offloaded and stays on path 1, nothing through another uplink
+15:36:30 == v6 A1 AS-30 DNAT case
+OBS  v6 A1: {o:lan=62/0 r:wanb=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=14703 id=2390245374} {echo=32 error=0} main defaults left: 0
+PASS v6 A1 empty active set, no OS default: replies through b only, answered, offloaded on path 2
+PASS v6 A1: nothing reached the leak sink
+15:36:35 == v6 A2 forged reply on another ingress
+OBS  v6 A2 flowtable: entry {offload=1 field=0x1 bytes=3552 id=680147430}, forged datagrams delivered to the client: 1
+OBS  v6 A2 none: entry {offload=0 field=0x1 bytes=3552 id=1693810313}, forged datagrams delivered to the client: 1
+PASS v6 A2 the forged packet gets the same verdict with and without the flowtable (delivered: 1 / 1)
+15:36:41 == v6 A3 fragments and extension headers
+OBS  v6 A3: answers {small=20 large=5 dstopts=5} evidence {o:wana=17/13 r:lan=28/2 slow_o=13 slow_r=2 offload=1 field=0x1 bytes=18365 id=336396843}
+PASS v6 A3 large datagrams (and IPv6 destination options) answered inside an offloaded flow
+PASS v6 A3 the flow was offloaded and stays on path 1, nothing through another uplink
+OBS  leak sink flows: none
+PASS whole run: nothing reached the leak sink (v4 v6)
+
+t7-as30.sh: 11 passed, 0 failed (kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

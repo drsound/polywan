@@ -1,0 +1,15 @@
+[package]
+name = "s7a-loader"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# S7a: load a cgroup/sock_create program that writes the PolyWAN field of
+# the socket mark, from three sources (hand-assembled, C, aya-ebpf), with
+# aya's loader and no unsafe code in this crate.
+[dependencies]
+aya = "0.14"
+object = { version = "0.40", default-features = false, features = ["write", "elf", "std"] }
+
+[profile.release]
+opt-level = 1

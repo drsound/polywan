@@ -1,0 +1,54 @@
+######## t3-q3.sh (S11) 2026-10-20T12:56:07Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+# openvpn 2.7.8, openconnect v9.12-3+deb13u2, ocserv 1.3.0, pppd 2.5.2, wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0
+# revision: 3a32be7 2026-10-20T14:09:45+02:00
+# snapshots: /root/spikes/s11/final-cur/q3/snapshots
+
+=== controls: layout H, uplinks only
+  PASS [uplinks only: nothing] silent ((no findings)|)
+  PASS [a bridge without a default: nothing] silent ((no findings)|)
+
+=== D3: a VPN-type default (NetworkManager's routes on an OpenVPN tunnel)
+  PASS [D3 used v4] D3 v4 tun0: main's IPv4 default route through tun0, a VPN-type device (tun), is used for traffic that reaches the default stage; earlier policies and rules keep precedence; PolyWAN does not protect against tun0 failing
+  PASS [D3 used v6] D3 v6 tun0: main's IPv6 default route through tun0, a VPN-type device (tun), is used for traffic that reaches the default stage; earlier policies and rules keep precedence; PolyWAN does not protect against tun0 failing
+  PASS [D3 refused under the kill switch] D3 v4 tun0: main's IPv4 default route through tun0, a VPN-type device (tun), is not used: the kill switch is on and tun0's VPN transport is blocked; declare a WireGuard VPN as an [[overlay]] or turn the kill switch off
+  PASS [D3 silent when tun0 is a declared overlay] silent ((no findings)|)
+  PASS [I3: a VPN-type default main does not select] I3 v4 tun0: tun0's IPv4 default route (metric 200) is not main's choice and is not used
+  PASS [D3 silent then] silent (I3 v4 tun0: tun0's IPv4 default route (metric 200) is not main's choice and is not used|D3 v6 tun0: main's IPv6 default route through tun0, a VPN-type device (tun), is used for traffic that reaches th)
+
+=== I2: OpenVPN def1 routes (INV-1)
+  PASS [I2 def1] I2 v4 main: routes 0.0.0.0/1 128.0.0.0/1 through non-uplinks are honoured before policies and pinned connections (INV-1); they also carry replies of connections arriving on the uplinks and traffic bound to an uplink address
+  PASS [I2 OpenVPN redirect-gateway ipv6] I2 v6 main: routes 2000::/4 3000::/4 through non-uplinks are honoured before policies and pinned connections (INV-1); they also carry replies of connections arriving on the uplinks and traffic bound to an uplink address
+  PASS [I2 silent for ordinary specific routes] silent ((no findings)|)
+
+=== D3: non-VPN defaults are ignored and reported
+  PASS [D3 undeclared Ethernet (veth)] D3 v4 wanx: main's IPv4 default route through wanx (veth) is ignored: wanx is not an uplink; declare it as an uplink or remove the route
+  PASS [D3 a LAN router (the downlink)] D3 v4 lan: main's IPv4 default route through lan (veth) is ignored: lan is not an uplink; declare it as an uplink or remove the route
+  PASS [D3 a GRE device] D3 v4 wanc: main's IPv4 default route through wanc (gre) is ignored: wanc is not an uplink; declare it as an uplink or remove the route
+  PASS [D3 silent for lo] silent ((no findings)|)
+
+=== D3: a ppp line
+  PASS [D3 ppp: wording, provenance unknown] D3 v4 ppp0: main's IPv4 default route through ppp0, a PPP device (VPN provenance unknown: a dial-up line or a PPP-based VPN), is used for traffic that reaches the default stage; earlier policies and rules keep precedence; PolyWAN does not protect against ppp0 failing
+
+=== D1: NetworkManager WireGuard automatic mode (rules as NetworkManager 1.52 installed them in t6-nm.sh)
+  PASS [D1 unreachable rule with the nmcli remedy] D1 v4 rule 31239: lookup 52310 (src all fwmark 0xcc56) comes after PolyWAN's final rule (1699): traffic PolyWAN routes never reaches it; wgnm is a WireGuard VPN in automatic mode (NetworkManager profile '<profile>'): run nmcli connection modify '<profile>' wireguard.fwmark 0xca6c wireguard.ip4-auto-default-route no wireguard.ip6-auto-default-route no ipv4.route-table 51820 ipv6.route-table 51820, reactivate it and declare it as an [[overlay]]
+  PASS [D1 v6] D1 v6 rule 31239: lookup 52310 (src all fwmark 0xcc56) comes after PolyWAN's final rule (1699): traffic PolyWAN routes never reaches it; wgnm is a WireGuard VPN in automatic mode (NetworkManager profile '<profile>'): run nmcli connection modify '<profile>' wireguard.fwmark 0xca6c wireguard.ip4-auto-default-route no wireguard.ip6-auto-default-route no ipv4.route-table 51820 ipv6.route-table 51820, reactivate it and declare it as an [[overlay]]
+
+=== D1 control: a declared overlay (table 51820, rules inside PolyWAN's range)
+  PASS [declared overlay: no D1, no D2, no D3] silent ((no findings)|)
+  PASS [declared overlay: WireGuard's fwmark 0xca6c outside the field] silent ((no findings)|)
+
+=== D2: a foreign rule inside the range
+  PASS [D2] D2 v4 rule 1150: a rule that is not PolyWAN's (src all lookup 77) sits inside PolyWAN's range 1000-1699; move it outside or change rule_priority_base
+
+=== I1: an IPsec-style rule before B (table 220)
+  PASS [I1 table 220] I1 v4 rule 220: lookup 220 (src all) comes before PolyWAN's rules and takes precedence over them
+
+=== D4: mark writers
+  PASS [D4 an overwriting writer] D4 - inet s11foreign out handle 2: writes the packet mark without preserving PolyWAN's field (0xff000000)
+  PASS [D4 exactly the two writers that touch the field (0x1 overwrites all, 0xff00ffff keeps only part of 0xff000000)] 2
+  PASS [D4 WireGuard fwmark inside the field] D4 - wgx: WireGuard's fwmark 0x1000000 overlaps PolyWAN's field (0xff000000)
+  PASS [end: nothing left] silent ((no findings)|)
+
+RESULT t3-q3.sh: PASS=26 FAIL=0 INCONCLUSIVE=0 OBS=0

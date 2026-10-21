@@ -1,0 +1,151 @@
+# revision: a0e2ff3 on spikes-2.1, synced 2026-10-13T15:06:40Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   ddcfbdd082b72b5b2ec99a78442ea8769e5044321f8449fc41164a48330b4908  s8-flow-offload/s8lib.sh
+# revision:   3bb673bc2c4707114cebf0934dc04bc37417d4d125c31b4173c50631756d3987  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   f4f59454a1888dd5c2355ebd91d427c9635b310fa2225821cf4b551171276b45  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+15:13:38 == v4 shape (S), flowtable { lan, dmz, wana, wanb, wanc }
+OBS  v4 out-tcp: o:wana=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=9302 id=3212920847 echo=55 error=0
+PASS v4 outbound TCP: offloaded, path 1, fast path both ways
+OBS  v4 out-udp: o:wana=31/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=3618 id=1298299479 echo=54 error=0
+PASS v4 outbound UDP (answered): offloaded, path 1, fast path both ways
+OBS  v4 in-tcp: o:lan=62/0 r:wanb=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=9303 id=2111804039 echo=54 error=0
+PASS v4 inbound TCP through b: offloaded, path 2, fast path both ways
+OBS  v4 in-udp: o:lan=31/0 r:wanb=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=3672 id=1936706781 echo=55 error=0
+PASS v4 inbound UDP through b: offloaded, path 2, fast path both ways
+OBS  v4 policy: o:wanb=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=9305 id=3476665930 echo=55 error=0
+PASS v4 policy connection (selection {b}): offloaded, path 2, leaves through b only
+OBS  v4 one-way UDP: o:wana=0/40 slow_o=40 slow_r=0 offload=0 field=0x1 bytes=1160 id=3117759253
+PASS v4 one-way UDP: not admitted, every datagram on the slow path
+OBS  v4 downlinks: o:dmz=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x0 bytes=9301 id=3101926190 echo=55 error=0
+PASS v4 LAN to dmz: field 0, admitted, fast path both ways
+OBS  v4 via-c: o:wanc=0/62 r:lan=0/31 slow_o=60 slow_r=30 offload=0 field=0x3 bytes=9304 id=3592066969 echo=55 error=0
+PASS v4 outbound through c (listed, not eligible): path 3, not admitted, slow path both ways
+OBS  v4 in-c: o:lan=0/62 r:wanc=0/31 slow_o=60 slow_r=30 offload=0 field=0x3 bytes=9303 id=130653636 echo=55 error=0
+PASS v4 inbound through c (listed, not eligible): path 3, not admitted, slow path both ways
+OBS  v4 unmanaged: o:unm=62/0 r:lan=31/0 slow_o=62 slow_r=31 offload=0 field=0x0 bytes=9301 id=1750844237 echo=54 error=0
+PASS v4 LAN to an unmanaged interface: field 0, not admitted
+OBS  v4 nonpath: o:wana=62/0 r:lan=31/0 slow_o=60 slow_r=30 offload=0 field=0xa1 bytes=9302 id=1433611975 echo=55 error=0
+PASS v4 a connection whose field carries a group value: not admitted
+OBS  v4 dmz-reused: o:dmz=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x0 bytes=9301 id=2874923099 echo=54 error=0
+OBS  v4 dmz re-created, flowtable not re-created: offload=1 field=0x0 fast 62 31
+OBS  v4 dmz-recreated: o:dmz=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x0 bytes=9301 id=2724381403 echo=54 error=0
+PASS v4 dmz re-created, then the flowtable re-created (PolyWAN reacts to the link): admitted, fast path both ways
+OBS  v4 accounting, counter flag 1: before {offload=1 field=0x1 bytes=5650 id=1225474508} after {o:wana=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=10962 id=1225474508}, delta 5312 bytes
+PASS v4 accounting with the counter flag: both directions offloaded, the entry's bytes grow
+OBS  v4 accounting, counter flag 0: before {offload=1 field=0x1 bytes=286 id=2606292866} after {o:wana=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=286 id=2606292866}, delta 0 bytes
+PASS v4 accounting without the counter flag: both directions offloaded, the entry's bytes do not grow
+Error: No such file or directory
+flush set inet s8ft seen_o4
+                    ^^^^^^^
+Error: No such file or directory
+flush set inet s8ft seen_r4
+                    ^^^^^^^
+Error: No such file or directory
+flush set inet s8ft seen_o6
+                    ^^^^^^^
+Error: No such file or directory
+flush set inet s8ft seen_r6
+                    ^^^^^^^
+PASS v4 router's own connection: not offloaded
+Error: No such file or directory
+list set inet s8ft seen_o4
+                   ^^^^^^^
+Error: No such file or directory
+list set inet s8ft seen_r4
+                   ^^^^^^^
+Error: No such file or directory
+list set inet s8ft seen_o6
+                   ^^^^^^^
+Error: No such file or directory
+list set inet s8ft seen_r6
+                   ^^^^^^^
+PASS v4 router's own connection: no admission evidence recorded
+15:14:32 == v4 control: no flowtable (2.0 baseline)
+OBS  v4 base-out: o:wana=0/62 r:lan=0/31 slow_o=60 slow_r=30 offload=0 field=0x1 bytes=9302 id=876647090 echo=55 error=0
+PASS v4 baseline: every packet on the slow path, field set on egress
+15:14:35 == v4 control: the administrator's downlink-only flowtable
+OBS  v4 admin-out: o:wana=62/0 r:lan=0/31 slow_o=0 slow_r=31 offload=1 field=0x1 bytes=3364 id=2074964268 echo=54 error=0
+PASS v4 downlink-only flowtable: LAN-ingress packets bypass PolyWAN and leave a with the field empty (S2 F13)
+15:14:39 == v6 shape (S), flowtable { lan, dmz, wana, wanb, wanc }
+OBS  v6 out-tcp: o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=12666 id=1356915137 echo=55 error=0
+PASS v6 outbound TCP: offloaded, path 1, fast path both ways
+OBS  v6 out-udp: o:wana=31/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=5994 id=2434450695 echo=54 error=0
+PASS v6 outbound UDP (answered): offloaded, path 1, fast path both ways
+OBS  v6 in-tcp: o:lan=62/0 r:wanb=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=12669 id=3469664416 echo=54 error=0
+PASS v6 inbound TCP through b: offloaded, path 2, fast path both ways
+OBS  v6 in-udp: o:lan=31/0 r:wanb=31/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=6156 id=2132881852 echo=55 error=0
+PASS v6 inbound UDP through b: offloaded, path 2, fast path both ways
+OBS  v6 policy: o:wanb=64/0 r:lan=32/0 slow_o=0 slow_r=0 offload=1 field=0x2 bytes=12666 id=896621482 echo=55 error=0
+PASS v6 policy connection (selection {b}): offloaded, path 2, leaves through b only
+OBS  v6 one-way UDP: o:wana=0/40 slow_o=40 slow_r=0 offload=0 field=0x1 bytes=1960 id=2951636005
+PASS v6 one-way UDP: not admitted, every datagram on the slow path
+OBS  v6 downlinks: o:dmz=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x0 bytes=12662 id=563631910 echo=54 error=0
+PASS v6 LAN to dmz: field 0, admitted, fast path both ways
+OBS  v6 via-c: o:wanc=0/62 r:lan=0/31 slow_o=62 slow_r=31 offload=0 field=0x3 bytes=12666 id=3651379750 echo=54 error=0
+PASS v6 outbound through c (listed, not eligible): path 3, not admitted, slow path both ways
+OBS  v6 in-c: o:lan=0/62 r:wanc=0/31 slow_o=60 slow_r=30 offload=0 field=0x3 bytes=12669 id=4148890535 echo=54 error=0
+PASS v6 inbound through c (listed, not eligible): path 3, not admitted, slow path both ways
+OBS  v6 unmanaged: o:unm=62/0 r:lan=31/0 slow_o=62 slow_r=31 offload=0 field=0x0 bytes=12662 id=3019990545 echo=54 error=0
+PASS v6 LAN to an unmanaged interface: field 0, not admitted
+OBS  v6 nonpath: o:wana=62/0 r:lan=31/0 slow_o=60 slow_r=30 offload=0 field=0xa1 bytes=12666 id=3722515266 echo=54 error=0
+PASS v6 a connection whose field carries a group value: not admitted
+OBS  v6 dmz-reused: o:dmz=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x0 bytes=12436 id=1354368156 echo=54 error=0
+OBS  v6 dmz re-created, flowtable not re-created: offload=1 field=0x0 fast 62 31
+OBS  v6 dmz-recreated: o:dmz=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x0 bytes=12662 id=3953574900 echo=54 error=0
+PASS v6 dmz re-created, then the flowtable re-created (PolyWAN reacts to the link): admitted, fast path both ways
+OBS  v6 accounting, counter flag 1: before {offload=1 field=0x1 bytes=7694 id=3217022262} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=14926 id=3217022262}, delta 7232 bytes
+PASS v6 accounting with the counter flag: both directions offloaded, the entry's bytes grow
+OBS  v6 accounting, counter flag 0: before {offload=1 field=0x1 bytes=390 id=3120952285} after {o:wana=62/0 r:lan=31/0 slow_o=0 slow_r=0 offload=1 field=0x1 bytes=390 id=3120952285}, delta 0 bytes
+PASS v6 accounting without the counter flag: both directions offloaded, the entry's bytes do not grow
+Error: No such file or directory
+flush set inet s8ft seen_o4
+                    ^^^^^^^
+Error: No such file or directory
+flush set inet s8ft seen_r4
+                    ^^^^^^^
+Error: No such file or directory
+flush set inet s8ft seen_o6
+                    ^^^^^^^
+Error: No such file or directory
+flush set inet s8ft seen_r6
+                    ^^^^^^^
+PASS v6 router's own connection: not offloaded
+Error: No such file or directory
+list set inet s8ft seen_o4
+                   ^^^^^^^
+Error: No such file or directory
+list set inet s8ft seen_r4
+                   ^^^^^^^
+Error: No such file or directory
+list set inet s8ft seen_o6
+                   ^^^^^^^
+Error: No such file or directory
+list set inet s8ft seen_r6
+                   ^^^^^^^
+PASS v6 router's own connection: no admission evidence recorded
+15:15:33 == v6 control: no flowtable (2.0 baseline)
+OBS  v6 base-out: o:wana=0/62 r:lan=0/31 slow_o=60 slow_r=30 offload=0 field=0x1 bytes=12666 id=4076695224 echo=55 error=0
+PASS v6 baseline: every packet on the slow path, field set on egress
+15:15:37 == v6 control: the administrator's downlink-only flowtable
+OBS  v6 admin-out: o:wana=62/0 r:lan=0/31 slow_o=0 slow_r=30 offload=1 field=0x1 bytes=4548 id=3630447282 echo=55 error=0
+PASS v6 downlink-only flowtable: LAN-ingress packets bypass PolyWAN and leave a with the field empty (S2 F13)
+OBS  leak sink flows: none
+PASS whole run: nothing reached the leak sink (v4 v6)
+
+t2-admission.sh: 37 passed, 0 failed (kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

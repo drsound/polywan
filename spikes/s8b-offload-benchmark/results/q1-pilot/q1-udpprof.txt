@@ -1,0 +1,385 @@
+# revision: 8990937 on spikes-2.1, synced 2026-10-16T00:56:30Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   8fc31e3e50ecfdbf9f5d091979e94a44f4b274f4cb9ef4deb44cb87679299d47  s8-flow-offload/s8lib.sh
+# revision:   ffa6be384197fdd1e3d1e8460ab87b7fc88979fb09be46563d467a2a28c7029a  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   13d4a478aa4a93d6f99eea8bda589c9e360e77d3d4188ad3602831b7f7becd9f  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# revision:   9a056105c682ef9dfdecbdca82dea404927bc535d3f0487feb655222e9b716f9  s8b-offload-benchmark/g0-concurrent.sh
+# revision:   e5067806a6b830501d4d6416399317a62bbed1ade8477f5368cc0fdb83df1981  s8b-offload-benchmark/g0-run.sh
+# revision:   738f0ab45adf3e9869b6bd2d76ad489c94bf7014d9be6e798b7f6eeff1e56bfd  s8b-offload-benchmark/q1-blocks.sh
+# revision:   1bf91a83f6b11a86097c57b0463eeaa922b898629c46bc4ce4b94efa2afb5ddd  s8b-offload-benchmark/q1-confirm.sh
+# revision:   08505a66b8c2f1b399c222cedeceab803f6858acee3a8bb1daabd20b114d8c34  s8b-offload-benchmark/q1-dry.sh
+# revision:   cca077855140b465b31e8622c85ccef9b69992a5c4f5259b1403b515e674fc18  s8b-offload-benchmark/q1-mixdry.sh
+# revision:   95091b21d14e5ff000fd16f4488bceb8b3a1955d887bc611d884b4fc784d0a2b  s8b-offload-benchmark/q1-night.sh
+# revision:   cc7c61458a659444a92320ef77c49a18da2149b09ee89289e2d3f9320ef40b03  s8b-offload-benchmark/q1-sweep.sh
+# revision:   32de09eb191efad7382e110a1772448ecc07d8adf0dd64a2f1f5e7c85bcb033f  s8b-offload-benchmark/q1-warm.sh
+# revision:   bec19e1edf7c4d0bdc30b8c7aef297ffcc4ec23d15fe15c9e943210eea7e2faf  s8b-offload-benchmark/s8blib.sh
+# revision:   77c19c1bde9ff7a8c6aeaac50bca18efc2f1c112dac70d9f5099cef045530af6  s8b-offload-benchmark/q1-pilot.py
+# revision:   54781c05dae8b0085be659e5ad2611bee5524c7fb8d6664b69b3030f94d4b20e  s8b-offload-benchmark/q1-result.py
+# revision:   80de0d780ff45cfff6d57f78aa598799dfe1690670f05f1083b4da46a85fbe39  s8b-offload-benchmark/q1-sat.py
+# revision:   147367c1200912034bab99a71536676ba64c8218a5328dc526f7adf2aba3f7ab  s8b-offload-benchmark/s8bsnap.py
+# revision:   e2694298b0b68bbae095a69d851547e4d295d8682399502a119c6daee089c182  s8b-offload-benchmark/s8bsum.py
+# revision:   5d6d9ba12a0463857316dc975971321bc62989f573971a435e880fb4846dcd46  s8b-offload-benchmark/s8bvalid.py
+# kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4), ip utility, iproute2-6.15.0, libbpf 1.5.0
+label=udpprof-A1 arm=A1 kind=udp fam=4 args=64/57062605 window_s=20.026 pkts=2231929 fwd_pps=111451 tx_lan=1 tx_wana=0 tx_wanb=2231928 sent=2231928 erx=2231909 erx_ratio=1.0 loss_win=1e-05 rx_bps_c=17 rx_bps_i=94509962 cycles=25281939950 instr=21052197852 cyc_run_pct=100.0 ins_run_pct=100.0 cyc_pkt=11327.4 ipc=0.833 busy_cpu0=0.619 sirq_cpu0=0.053 busy_cpu1=0.12 sirq_cpu1=0.114 busy_cpu2=0.27 sirq_cpu2=0.26 busy_cpu3=0.262 sirq_cpu3=0.132 drop0=0 sq0=0 drop1=0 sq1=0 drop2=0 sq2=0 drop3=0 sq3=0 skew_ms=1.64 ctl_ms=0.8 ack=ack+ack lf_bps=0 lf_lag_ms=24.57 leak=0 prov=a=1,b=1,both=0,full=0 offloaded=0 gen_bps=57061178 lost_pct=0.0471 gen_pkts=3120617 c0=temp=58.9,thr=0x50000,arm_hz=1500345728 c1=temp=64.7,thr=0x50000,arm_hz=1500398464
+label=udpprof-A2 arm=A2 kind=udp fam=4 args=64/57062605 window_s=20.0466 pkts=2234218 fwd_pps=111451 tx_lan=1 tx_wana=2234217 tx_wanb=0 sent=2234152 erx=2234092 erx_ratio=0.9999 loss_win=3e-05 rx_bps_c=17 rx_bps_i=94505220 cycles=17743003054 instr=10930733774 cyc_run_pct=100.0 ins_run_pct=100.0 cyc_pkt=7941.5 ipc=0.616 busy_cpu0=0.769 sirq_cpu0=0.117 busy_cpu1=0.274 sirq_cpu1=0.268 busy_cpu2=0.043 sirq_cpu2=0.036 busy_cpu3=0.692 sirq_cpu3=0.334 drop0=0 sq0=0 drop1=0 sq1=0 drop2=0 sq2=0 drop3=0 sq3=0 skew_ms=4.25 ctl_ms=1.03 ack=ack+ack lf_bps=0 lf_lag_ms=43.32 leak=0 prov=a=2,b=0,both=0,full=0 offloaded=2 gen_bps=57061180 lost_pct=0.3154 gen_pkts=3120627 c0=temp=62.8,thr=0x50000,arm_hz=1500398464 c1=temp=65.7,thr=0x50000,arm_hz=1500345728
+label=udpprof-A3 arm=A3 kind=udp fam=4 args=64/57062605 window_s=20.0476 pkts=2234282 fwd_pps=111449 tx_lan=1 tx_wana=2234281 tx_wanb=0 sent=2234308 erx=2234333 erx_ratio=1.0 loss_win=-1e-05 rx_bps_c=17 rx_bps_i=94510804 cycles=17734544973 instr=10848960097 cyc_run_pct=100.0 ins_run_pct=100.0 cyc_pkt=7937.5 ipc=0.612 busy_cpu0=0.752 sirq_cpu0=0.101 busy_cpu1=0.243 sirq_cpu1=0.235 busy_cpu2=0.051 sirq_cpu2=0.046 busy_cpu3=0.666 sirq_cpu3=0.316 drop0=0 sq0=0 drop1=0 sq1=0 drop2=0 sq2=0 drop3=0 sq3=0 skew_ms=2.89 ctl_ms=0.48 ack=ack+ack lf_bps=0 lf_lag_ms=45.06 leak=0 prov=a=2,b=0,both=0,full=0 offloaded=2 gen_bps=57061191 lost_pct=0.2476 gen_pkts=3120613 c0=temp=64.7,thr=0x50000,arm_hz=1500398464 c1=temp=67.2,thr=0x50000,arm_hz=1500398464
+label=udpprof-A0 arm=A0 kind=udp fam=4 args=64/57062605 window_s=20.0299 pkts=2232351 fwd_pps=111451 tx_lan=1 tx_wana=2232350 tx_wanb=0 sent=2232357 erx=2232361 erx_ratio=1.0 loss_win=-0.0 rx_bps_c=17 rx_bps_i=94510573 cycles=19754011637 instr=15841174048 cyc_run_pct=100.0 ins_run_pct=100.0 cyc_pkt=8849.0 ipc=0.802 busy_cpu0=0.586 sirq_cpu0=0.038 busy_cpu1=0.135 sirq_cpu1=0.131 busy_cpu2=0.099 sirq_cpu2=0.098 busy_cpu3=0.287 sirq_cpu3=0.152 drop0=0 sq0=0 drop1=0 sq1=0 drop2=0 sq2=0 drop3=0 sq3=0 skew_ms=1.66 ctl_ms=0.43 ack=ack+ack lf_bps=0 lf_lag_ms=28.22 leak=0 prov=a=2,b=0,both=0,full=0 offloaded=0 gen_bps=57061158 lost_pct=0.0544 gen_pkts=3120610 c0=temp=65.7,thr=0x50000,arm_hz=1500345728 c1=temp=67.6,thr=0x50000,arm_hz=1500398464
+03:09:53 == A1 conntrack: 1 udp entries, 0 offloaded
+#   udp      17 120 src=10.1.0.2 dst=198.18.100.10 sport=39581 dport=5201 packets=897737 bytes=82591744 src=198.18.100.10 dst=192.0.2.2 sport=5201 dport=39581 packets=1 bytes=32 [ASSURED] mark=16777216 use=2
+03:10:10 == A1 top symbols (CPU 2, cycles)
+     5.03%  [k] fib_table_lookup
+     2.84%  [k] fib_rules_lookup
+     2.74%  [k] __pi_memset_generic
+     2.71%  [k] ip_route_input_slow
+     2.45%  [k] ip_forward
+     2.37%  [k] __skb_flow_dissect
+     2.18%  [k] default_idle_call
+     1.98%  [k] ip_finish_output2
+     1.95%  [k] nft_objname_hash_cmp
+     1.88%  [k] veth_xmit
+     1.80%  [k] __siphash_unaligned
+     1.73%  [k] __xfrm_decode_session
+     1.64%  [k] __dev_queue_xmit
+     1.56%  [k] sock_wfree
+     1.50%  [k] nf_conntrack_in
+     1.43%  [k] nft_register_chain_type
+     1.40%  [k] _raw_spin_unlock_irqrestore
+     1.38%  [k] __rcu_read_unlock
+     1.38%  [k] __netif_receive_skb_core.constprop.0
+     1.28%  [k] nft_dynset_init
+     1.24%  [k] ip_rcv_core
+     1.20%  [k] fib_lookup_good_nhc
+     1.17%  [k] __fib_validate_source
+     1.16%  [k] nf_nat_csum_recalc
+     1.16%  [k] fib_get_table
+     1.04%  [k] __nf_nat_mangle_tcp_packet
+     1.00%  [k] map_id_range_down
+     0.98%  [k] __rcu_read_lock
+     0.98%  [k] fib4_rule_action
+     0.96%  [k] dev_get_by_index_rcu
+     0.95%  [k] skb_csum_hwoffload_help
+     0.95%  [k] __dev_forward_skb2
+     0.93%  [k] ip_rcv_finish_core
+     0.88%  [k] validate_xmit_xfrm
+     0.87%  [k] nf_conntrack_get_tuple_skb
+     0.86%  [k] udp_v4_early_demux
+     0.86%  [k] 0x0000000000009994
+     0.83%  [k] nf_nat_ipv4_local_in
+     0.80%  [k] nf_hook_slow
+     0.79%  [k] _raw_spin_unlock_irq
+grep: write error: Broken pipe
+03:10:11 == A1 top call chains into the hottest symbols
+    95.82%     0.21%  [k] handle_softirqs
+    95.63%     0.00%  [k] do_softirq_own_stack
+    95.63%     0.00%  [k] call_on_irq_stack
+    95.63%     0.00%  [k] ____do_softirq
+    95.63%     0.00%  [k] __do_softirq
+    95.62%     0.00%  [k] irq_exit_rcu
+    95.62%     0.00%  [k] __irq_exit_rcu
+    95.57%     0.11%  [k] net_rx_action
+    95.10%     0.02%  [k] __napi_poll
+    93.95%     0.42%  [k] process_backlog
+    93.60%     0.17%  [k] __netif_receive_skb
+    93.29%     0.24%  [k] __netif_receive_skb_one_core
+    91.10%     0.33%  [k] ip_rcv
+    89.95%     0.00%  [k] el1h_64_irq
+    89.95%     0.00%  [k] el1h_64_irq_handler
+    89.95%     0.00%  [k] el1_interrupt
+    89.36%     0.00%  [k] __secondary_switched
+    89.36%     0.00%  [k] secondary_start_kernel
+    89.36%     0.00%  [k] cpu_startup_entry
+    89.34%     0.04%  [k] do_idle
+    89.00%     2.18%  [k] default_idle_call
+    70.27%     0.47%  [k] ip_rcv_finish
+    45.91%     2.45%  [k] ip_forward
+    43.45%     0.09%  [k] ip_forward_finish
+    42.84%     0.49%  [k] ip_output
+    40.98%     0.80%  [k] nf_hook_slow
+    23.74%     0.93%  [k] ip_rcv_finish_core
+    21.78%     0.28%  [k] ip_route_input_noref
+    20.93%     2.71%  [k] ip_route_input_slow
+    18.21%     0.14%  [k] ip_finish_output
+    17.95%     0.26%  [k] __ip_finish_output
+    16.71%     1.98%  [k] ip_finish_output2
+    14.41%     0.40%  [k] __fib_lookup
+    14.25%     1.64%  [k] __dev_queue_xmit
+    13.91%     0.17%  [k] nft_do_chain_ipv4
+    11.20%     2.84%  [k] fib_rules_lookup
+     9.54%     0.00%  [.] __libc_start_main
+                       0x55944f3d28
+                       0x55944f7110
+                       0x55944f84b4
+grep: write error: Broken pipe
+03:10:26 == A2 conntrack: 1 udp entries, 1 offloaded
+#   udp      17 src=10.1.0.2 dst=198.18.100.10 sport=36881 dport=5201 packets=902333 bytes=83014576 src=198.18.100.10 dst=192.0.2.2 sport=5201 dport=36881 packets=1 bytes=32 [OFFLOAD] mark=16777216 use=2
+03:10:43 == A2 top symbols (CPU 2, cycles)
+    41.78%  [k] default_idle_call
+     6.39%  [k] handle_softirqs
+     4.61%  [k] _raw_spin_unlock_irq
+     2.91%  [k] _raw_spin_unlock_irqrestore
+     2.69%  [k] __dev_queue_xmit
+     2.48%  [k] nf_flow_offload_ip_hook
+     2.33%  [k] net_rx_action
+     1.90%  [k] nft_dev_forward_path
+     1.88%  [k] veth_xmit
+     1.68%  [k] __netif_receive_skb_core.constprop.0
+     1.58%  [k] __smp_call_single_queue
+     1.41%  [k] hash_conntrack_raw
+     1.34%  [k] nf_flow_table_cleanup
+     1.33%  [k] flow_offload_fill_route.isra.0
+     1.19%  [k] inet_proto_csum_replace4
+     1.18%  [k] skb_defer_free_flush
+     1.18%  [k] net_rps_action_and_irq_enable
+     1.06%  [k] validate_xmit_xfrm
+     1.02%  [k] get_rps_cpu
+     1.02%  [k] ipv4_dst_check
+     0.98%  [k] netif_skb_features
+     0.92%  [k] flow_offload_teardown
+     0.86%  [k] enqueue_to_backlog
+     0.81%  [k] do_idle
+     0.71%  [k] __pi_memset_generic
+     0.68%  [k] skb_network_protocol
+     0.63%  [k] dev_hard_start_xmit
+     0.61%  [k] eth_type_trans
+     0.56%  [k] process_backlog
+     0.52%  [k] nf_flow_offload_inet_hook
+     0.50%  [k] skb_scrub_packet
+     0.48%  [k] netdev_core_pick_tx
+     0.47%  [k] jhash.constprop.0
+     0.47%  [k] _raw_spin_lock_irqsave
+     0.46%  [k] __rcu_read_unlock
+     0.43%  [k] skb_clone_tx_timestamp
+     0.42%  [k] memcmp
+     0.42%  [k] __dev_forward_skb2
+     0.41%  [k] nf_flow_skb_encap_protocol
+     0.38%  [k] nf_flow_offload_ipv6_lookup
+grep: write error: Broken pipe
+03:10:44 == A2 top call chains into the hottest symbols
+    97.31%     0.00%  [k] __secondary_switched
+    97.31%     0.00%  [k] secondary_start_kernel
+    97.31%     0.00%  [k] cpu_startup_entry
+    97.18%     0.81%  [k] do_idle
+    96.35%    41.78%  [k] default_idle_call
+    55.53%     0.00%  [k] irq_exit_rcu
+    55.53%     0.00%  [k] __irq_exit_rcu
+    55.53%     0.00%  [k] do_softirq_own_stack
+    55.53%     0.00%  [k] call_on_irq_stack
+    55.53%     0.00%  [k] ____do_softirq
+    55.53%     0.00%  [k] __do_softirq
+    55.44%     6.39%  [k] handle_softirqs
+    54.76%     0.00%  [k] el1h_64_irq
+    54.76%     0.00%  [k] el1h_64_irq_handler
+    54.76%     0.00%  [k] el1_interrupt
+    48.69%     2.33%  [k] net_rx_action
+    41.30%     0.14%  [k] __napi_poll
+    36.04%     0.56%  [k] process_backlog
+    35.65%     0.22%  [k] __netif_receive_skb
+    35.36%     0.13%  [k] __netif_receive_skb_one_core
+    34.93%     1.68%  [k] __netif_receive_skb_core.constprop.0
+    32.95%     0.25%  [k] nf_hook_slow
+    32.86%     0.52%  [k] nf_flow_offload_inet_hook
+    18.10%     0.00%  [k] nft_is_valid_ether_device
+    18.01%     0.38%  [k] nf_flow_offload_ipv6_lookup
+    17.27%     2.69%  [k] __dev_queue_xmit
+    10.64%     0.63%  [k] dev_hard_start_xmit
+     9.45%     1.88%  [k] veth_xmit
+     6.73%     2.48%  [k] nf_flow_offload_ip_hook
+     5.51%     0.13%  [k] __netif_rx
+     5.05%     0.27%  [k] netif_rx_internal
+     4.62%     4.61%  [k] _raw_spin_unlock_irq
+     4.07%     1.90%  [k] nft_dev_forward_path
+     3.88%     1.18%  [k] net_rps_action_and_irq_enable
+     2.97%     2.91%  [k] _raw_spin_unlock_irqrestore
+     2.50%     0.20%  [k] smp_call_function_single_async
+     2.49%     0.33%  [k] generic_exec_single
+     2.36%     0.00%  [.] __libc_start_main
+                       0x555ff0962c
+     2.36%     0.00%  [.] 0x000000555ff0bd30
+grep: write error: Broken pipe
+03:10:56 == A3 conntrack: 1 udp entries, 1 offloaded
+#   udp      17 src=10.1.0.2 dst=198.18.100.10 sport=60291 dport=5201 packets=1 bytes=32 src=198.18.100.10 dst=192.0.2.2 sport=5201 dport=60291 packets=1 bytes=32 [OFFLOAD] mark=0 use=2
+03:11:13 == A3 top symbols (CPU 2, cycles)
+    40.93%  [k] default_idle_call
+     5.81%  [k] handle_softirqs
+     4.40%  [k] _raw_spin_unlock_irq
+     3.23%  [k] _raw_spin_unlock_irqrestore
+     2.86%  [k] nft_dev_forward_path
+     2.81%  [k] __dev_queue_xmit
+     2.47%  [k] nf_flow_offload_ip_hook
+     2.26%  [k] net_rx_action
+     1.67%  [k] veth_xmit
+     1.55%  [k] __smp_call_single_queue
+     1.54%  [k] nf_flow_table_cleanup
+     1.50%  [k] __netif_receive_skb_core.constprop.0
+     1.36%  [k] netif_skb_features
+     1.16%  [k] inet_proto_csum_replace4
+     1.13%  [k] flow_offload_fill_route.isra.0
+     1.12%  [k] get_rps_cpu
+     1.01%  [k] enqueue_to_backlog
+     0.99%  [k] net_rps_action_and_irq_enable
+     0.99%  [k] flow_offload_teardown
+     0.92%  [k] ipv4_dst_check
+     0.88%  [k] do_idle
+     0.85%  [k] validate_xmit_xfrm
+     0.81%  [k] dev_hard_start_xmit
+     0.79%  [k] skb_defer_free_flush
+     0.76%  [k] skb_clone_tx_timestamp
+     0.65%  [k] process_backlog
+     0.61%  [k] __pi_memset_generic
+     0.60%  [k] skb_scrub_packet
+     0.58%  [k] memcmp
+     0.53%  [k] skb_network_protocol
+     0.51%  [k] eth_type_trans
+     0.50%  [k] dev_get_by_index_rcu
+     0.49%  [k] nf_flow_offload_ipv6_lookup
+     0.47%  [k] gic_ipi_send_mask
+     0.46%  [k] nf_flow_offload_inet_hook
+     0.46%  [k] validate_xmit_skb
+     0.43%  [k] eth_header
+     0.42%  [k] __dev_forward_skb2
+     0.41%  [k] __local_bh_enable_ip
+     0.40%  [k] netdev_core_pick_tx
+grep: write error: Broken pipe
+03:11:13 == A3 top call chains into the hottest symbols
+    94.76%     0.00%  [k] __secondary_switched
+    94.76%     0.00%  [k] secondary_start_kernel
+    94.76%     0.00%  [k] cpu_startup_entry
+    94.63%     0.88%  [k] do_idle
+    93.71%    40.93%  [k] default_idle_call
+    54.54%     0.00%  [k] irq_exit_rcu
+    54.54%     0.00%  [k] __irq_exit_rcu
+    54.54%     0.00%  [k] do_softirq_own_stack
+    54.54%     0.00%  [k] call_on_irq_stack
+    54.54%     0.00%  [k] ____do_softirq
+    54.54%     0.00%  [k] __do_softirq
+    54.51%     5.81%  [k] handle_softirqs
+    53.30%     0.00%  [k] el1h_64_irq
+    53.30%     0.00%  [k] el1h_64_irq_handler
+    53.30%     0.00%  [k] el1_interrupt
+    48.32%     2.26%  [k] net_rx_action
+    41.55%     0.11%  [k] __napi_poll
+    36.29%     0.65%  [k] process_backlog
+    35.95%     0.34%  [k] __netif_receive_skb
+    35.51%     0.12%  [k] __netif_receive_skb_one_core
+    35.14%     1.50%  [k] __netif_receive_skb_core.constprop.0
+    33.41%     0.18%  [k] nf_hook_slow
+    33.38%     0.46%  [k] nf_flow_offload_inet_hook
+    19.20%     0.00%  [k] nft_is_valid_ether_device
+    19.06%     0.49%  [k] nf_flow_offload_ipv6_lookup
+    18.29%     2.81%  [k] __dev_queue_xmit
+    11.43%     0.81%  [k] dev_hard_start_xmit
+     9.72%     1.67%  [k] veth_xmit
+     6.67%     2.47%  [k] nf_flow_offload_ip_hook
+     6.03%     0.30%  [k] __netif_rx
+     5.29%     0.22%  [k] netif_rx_internal
+     5.19%     2.86%  [k] nft_dev_forward_path
+     4.42%     4.40%  [k] _raw_spin_unlock_irq
+     3.75%     0.99%  [k] net_rps_action_and_irq_enable
+     3.25%     3.23%  [k] _raw_spin_unlock_irqrestore
+     2.81%     0.00%  [.] __libc_start_main
+                       0x555ff0962c
+                                  0x7f966a4a94
+     2.77%     0.46%  [k] validate_xmit_skb
+     2.69%     0.00%  [.] 0x000000555ff0bd30
+grep: write error: Broken pipe
+03:11:26 == A0 conntrack: 1 udp entries, 0 offloaded
+#   udp      17 120 src=10.1.0.2 dst=198.18.100.10 sport=57777 dport=5201 packets=898719 bytes=82682088 src=198.18.100.10 dst=192.0.2.2 sport=5201 dport=57777 packets=1 bytes=32 [ASSURED] mark=0 use=1
+03:11:43 == A0 top symbols (CPU 2, cycles)
+     5.72%  [k] fib_table_lookup
+     3.94%  [k] default_idle_call
+     2.70%  [k] ip_finish_output2
+     2.69%  [k] ip_route_input_slow
+     2.42%  [k] veth_xmit
+     2.36%  [k] ip_forward
+     2.30%  [k] fib_rules_lookup
+     2.27%  [k] __pi_memset_generic
+     2.07%  [k] __skb_flow_dissect
+     2.05%  [k] __netif_receive_skb_core.constprop.0
+     1.95%  [k] sock_wfree
+     1.89%  [k] __rcu_read_unlock
+     1.76%  [k] _raw_spin_unlock_irqrestore
+     1.72%  [k] __dev_queue_xmit
+     1.69%  [k] nf_conntrack_in
+     1.60%  [k] ip_rcv_core
+     1.57%  [k] nf_hook_slow
+     1.50%  [k] __siphash_unaligned
+     1.49%  [k] fib4_rule_action
+     1.47%  [k] _raw_spin_unlock_irq
+     1.46%  [k] __xfrm_decode_session
+     1.29%  [k] __fib_validate_source
+     1.26%  [k] fib_get_table
+     1.23%  [k] __nf_nat_mangle_tcp_packet
+     1.20%  [k] map_id_range_down
+     1.20%  [k] nf_nat_csum_recalc
+     1.12%  [k] get_rps_cpu
+     1.04%  [k] __rcu_read_lock
+     1.00%  [k] skb_csum_hwoffload_help
+     0.99%  [k] ip_rcv_finish_core
+     0.99%  [k] nf_nat_ipv4_local_in
+     0.96%  [k] fib4_rule_match
+     0.96%  [k] nf_nat_proto_clean
+     0.95%  [k] l4proto_manip_pkt
+     0.95%  [k] nfnetlink_parse_nat_setup
+     0.95%  [k] xfrm_lookup_with_ifid
+     0.94%  [k] __dev_forward_skb2
+     0.93%  [k] fib_info_nh_uses_dev
+     0.91%  [k] netif_skb_features
+     0.90%  [k] validate_xmit_xfrm
+grep: write error: Broken pipe
+03:11:43 == A0 top call chains into the hottest symbols
+    96.24%     0.00%  [k] __secondary_switched
+    96.24%     0.00%  [k] secondary_start_kernel
+    96.24%     0.00%  [k] cpu_startup_entry
+    96.22%     0.02%  [k] do_idle
+    96.11%     3.94%  [k] default_idle_call
+    94.63%     0.35%  [k] handle_softirqs
+    94.54%     0.00%  [k] irq_exit_rcu
+    94.54%     0.00%  [k] __irq_exit_rcu
+    94.54%     0.00%  [k] do_softirq_own_stack
+    94.54%     0.00%  [k] call_on_irq_stack
+    94.54%     0.00%  [k] ____do_softirq
+    94.54%     0.00%  [k] __do_softirq
+    94.24%     0.16%  [k] net_rx_action
+    93.69%     0.01%  [k] __napi_poll
+    93.22%     0.00%  [k] el1h_64_irq
+    93.22%     0.00%  [k] el1h_64_irq_handler
+    93.22%     0.00%  [k] el1_interrupt
+    91.61%     0.64%  [k] process_backlog
+    91.09%     0.25%  [k] __netif_receive_skb
+    90.73%     0.23%  [k] __netif_receive_skb_one_core
+    87.50%     0.52%  [k] ip_rcv
+    70.33%     0.59%  [k] ip_rcv_finish
+    43.98%     2.36%  [k] ip_forward
+    41.67%     0.18%  [k] ip_forward_finish
+    40.96%     0.49%  [k] ip_output
+    31.31%     1.57%  [k] nf_hook_slow
+    25.43%     0.99%  [k] ip_rcv_finish_core
+    23.31%     0.24%  [k] ip_route_input_noref
+    22.43%     2.69%  [k] ip_route_input_slow
+    22.23%     0.22%  [k] ip_finish_output
+    21.80%     0.46%  [k] __ip_finish_output
+    20.48%     2.70%  [k] ip_finish_output2
+    17.42%     1.72%  [k] __dev_queue_xmit
+    14.97%     0.49%  [k] __fib_lookup
+    11.30%     2.30%  [k] fib_rules_lookup
+    10.53%     0.58%  [k] dev_hard_start_xmit
+     9.97%     0.03%  [k] nf_ct_netns_get
+     9.18%     2.42%  [k] veth_xmit
+     9.11%     0.49%  [k] fib_validate_source
+     8.45%     1.20%  [k] nf_nat_csum_recalc
+grep: write error: Broken pipe
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

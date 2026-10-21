@@ -1,0 +1,7 @@
+# q1-ipi.sh at 399cdca (run interactively, result lines only)
+udp A1 pkts=1131299 ipi=68124 ipi_per_pkt=0.060 cyc_pkt=11099
+udp A2 pkts=1133799 ipi=1133774 ipi_per_pkt=1.000 cyc_pkt=7798
+udp A3 pkts=1134800 ipi=1134659 ipi_per_pkt=1.000 cyc_pkt=7756
+tcp A1 pkts=946335 ipi=15461 ipi_per_pkt=0.016 cyc_pkt=12006
+tcp A2 pkts=946145 ipi=31011 ipi_per_pkt=0.033 cyc_pkt=2236
+tcp A3 pkts=946012 ipi=31043 ipi_per_pkt=0.033 cyc_pkt=2180

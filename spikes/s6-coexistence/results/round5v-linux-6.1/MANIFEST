@@ -1,0 +1,18 @@
+revision 20fda65
+b020c2839f781ca6afe0fe46293e8702da9ef51062751bd8edc26d24289fdd61  r5derive.py
+b7b8bc82037e762ab2c6d4dc69a0e4fcb9866e0eac73636317a7b1de65995b38  r5stamp.py
+83c40ee1e521b20ce7703d778ef8e6eb66cacc7fd9c108ec6c13583ea6edb475  r5timeline.py
+e7ab6e862b1c9ee7a150df4e8c17a2973862447466b91d5f70686a5ba36e9694  r5lib.sh
+ec4194ba995d71b6df9327c4fcb4619405b60ca104230a63c60ce0419b8ae3dc  t15-gate-mixed.sh
+9bcd92b0d6ec8cb798b1e6a8ee151e9a995889e1e1cbed76dd687820f0f6c0f8  t16-gate-unmanaged.sh
+E m1 exit 0
+E exit 1
+EB m1 exit 0
+EB exit 0
+U2 exit 0
+RESULT t15-gate-mixed.sh: PASS=72 FAIL=0 OBS=60
+RESULT t15-gate-mixed.sh: PASS=173 FAIL=7 OBS=141
+RESULT t15-gate-mixed.sh: PASS=78 FAIL=0 OBS=54
+RESULT t15-gate-mixed.sh: PASS=195 FAIL=0 OBS=126
+RESULT t16-gate-unmanaged.sh: PASS=38 FAIL=0 OBS=8
+done

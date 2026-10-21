@@ -1,0 +1,5 @@
+delay 0 ms v4: attempts 10, outcomes {'ok': 10}, interval median 0.000 max 0.000 ms, with >= 2 retirements 0
+delay 0 ms v6: attempts 10, outcomes {'ok': 10}, interval median 66.995 max 157.071 ms, with >= 2 retirements 0
+delay 5 ms v4: attempts 10, outcomes {'ok': 10}, interval median 0.000 max 0.000 ms, with >= 2 retirements 0
+delay 5 ms v6: attempts 10, outcomes {'ok': 10}, interval median 72.948 max 141.012 ms, with >= 2 retirements 0
+DELAY_MS=0 (rule: 0 unless more than half the attempts of a family at 0 ms start two or more retirements)

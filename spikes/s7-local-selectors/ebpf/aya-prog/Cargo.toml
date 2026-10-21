@@ -1,0 +1,22 @@
+[package]
+name = "s7a-prog"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# S7a, variant (i): the program in Rust with aya-ebpf. Built with
+#   cargo +nightly build --release -Z build-std=core --target bpfel-unknown-none
+[dependencies]
+aya-ebpf = "0.2"
+
+[[bin]]
+name = "s7mark"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+debug = 2
+
+[profile.dev]
+panic = "abort"

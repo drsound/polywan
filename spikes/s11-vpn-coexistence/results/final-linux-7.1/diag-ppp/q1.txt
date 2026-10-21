@@ -1,0 +1,57 @@
+######## t1-q1.sh (S11) 2026-10-20T13:42:28Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+# openvpn 2.7.8, openconnect v9.12-3+deb13u2, ocserv 1.3.0, pppd 2.5.2, wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0
+# revision: 3a32be7 2026-10-20T14:09:45+02:00
+# snapshots: /root/spikes/s11/out/dbg-ppp/snapshots
+# DCO available: yes; configurations: ppp; arms: H
+
+=== ppp arm H order pwfirst (D4D6 - 100/101 ppp)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  pppd up after 0.2 s
+  [up] main defaults v4 ppp0/50 wana/100 wanb/101, v6 ppp0/51 wana/100 wanb/101; route get (all rules) v4 ppp0 v6 ppp0
+  OBS [ppp/H-pwfirst device] ppp0 kind ppp
+  OBS [ppp/H-pwfirst route manager] 1792503754.913461 v4 none: main's choice is the uplink wana;1792503754.918167 v6 none: main's choice is the uplink wana;1792503755.421962 v4 install default dev ppp0 (metric 50 in main);1792503755.428642 v6 install default dev ppp0 (metric 51 in main); table: v4 ppp0 v6 ppp0
+  PASS [ppp/H-pwfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ppp/H-pwfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  FAIL [ppp/H-pwfirst router v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@a+v seen 2001:db8:ff07::2 marker@v; udp 2001:db8:100::10 timeout@v; tcp 2001:db8:100::10 ok@a+v seen 2001:db8:ff07::2 marker@v; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  FAIL [ppp/H-pwfirst client v6] ok via=v (4 flows): tcp 2001:db8:100::10 timeout@v; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [ppp/H-pwfirst transport (ppp, during the flows)] a=55 b=0 v=0
+  PASS [ppp/H-pwfirst transport on an uplink, never in the tunnel] a=55 b=0 v=0
+  PASS [ppp/H-pwfirst router DNS to 8.8.8.8] ok v
+  PASS [ppp/H-pwfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ppp/H-pwfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ppp/H-pwfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ppp/H-pwfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ppp/H-pwfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [ppp/H-pwfirst after the VPN stopped] main v4 wana/100 wanb/101 v6 wana/100 wanb/101
+  PASS [ppp/H-pwfirst foreign table empty after the VPN stopped] 0 0
+  PASS [ppp/H-pwfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ppp/H-pwfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+
+=== ppp arm H order vpnfirst (D4D6 - 100/101 ppp)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  pppd up after 0.2 s
+  [up] main defaults v4 ppp0/50 wana/100 wanb/101, v6 ppp0/51 wana/100 wanb/101; route get (all rules) v4 ppp0 v6 ppp0
+  OBS [ppp/H-vpnfirst device] ppp0 kind ppp
+  OBS [ppp/H-vpnfirst route manager] 1792503784.189000 v4 install default dev ppp0 (metric 50 in main);1792503784.196517 v6 install default dev ppp0 (metric 51 in main); table: v4 ppp0 v6 ppp0
+  PASS [ppp/H-vpnfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ppp/H-vpnfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  FAIL [ppp/H-vpnfirst router v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@a+v seen 2001:db8:ff07::2 marker@v; udp 2001:db8:100::10 timeout@v; tcp 2001:db8:100::10 timeout@v; udp 2001:db8:100::10 timeout@v
+  PASS [ppp/H-vpnfirst client v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [ppp/H-vpnfirst transport (ppp, during the flows)] a=56 b=0 v=0
+  PASS [ppp/H-vpnfirst transport on an uplink, never in the tunnel] a=56 b=0 v=0
+  PASS [ppp/H-vpnfirst router DNS to 8.8.8.8] ok v
+  PASS [ppp/H-vpnfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ppp/H-vpnfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ppp/H-vpnfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ppp/H-vpnfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ppp/H-vpnfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [ppp/H-vpnfirst after the VPN stopped] main v4 wana/100 wanb/101 v6 wana/100 wanb/101
+  PASS [ppp/H-vpnfirst foreign table empty after the VPN stopped] 0 0
+  PASS [ppp/H-vpnfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ppp/H-vpnfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+
+RESULT t1-q1.sh: PASS=25 FAIL=3 INCONCLUSIVE=0 OBS=8

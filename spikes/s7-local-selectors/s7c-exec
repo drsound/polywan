@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""S7c launcher, the emulation of `polywan exec`.
+
+  s7c-exec --group G [--variant A|B] [--follow] -- PROGRAM ARGS...
+      A: a transient scope per launch (polywan-G-<random>.scope) in the
+         caller's manager (the user's, or the system's for root), attached;
+      B: the same scope inside polywan-g-G.slice, the slice attached.
+      The program is exec'd only after the daemon acknowledges, so no socket
+      of it precedes the attachment.
+  s7c-exec --attach-self --group G [--level unit]
+      the handshake alone (a unit's ExecStartPre=): exits 0 once attached.
+  s7c-exec --inner ...   (internal: runs inside the new scope)
+
+Exit status 75 when the daemon refuses or fails: the program never runs.
+"""
+import json
+import os
+import secrets
+import socket
+import sys
+
+SOCK = "/run/s7c/ctl.sock"
+
+
+def ask(req):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(SOCK)
+    s.sendall((json.dumps(req) + "\n").encode())
+    res = json.loads(s.makefile().readline() or '{"ok": false, "error": "no answer"}')
+    s.close()
+    return res
+
+
+# Options are read before the first "--" only: the program's own arguments
+# may contain the same words (a launcher launching a launcher).
+sep = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
+argv = sys.argv[:sep]
+prog = sys.argv[sep + 1:]
+
+
+def opt(name, default=None):
+    if name in argv:
+        return argv[argv.index(name) + 1]
+    return default
+
+
+group = opt("--group")
+if "--attach-self" in argv:
+    r = ask({"op": "attach-self", "group": group, "level": opt("--level", "unit")})
+    print(json.dumps(r), file=sys.stderr)
+    sys.exit(0 if r.get("ok") else 75)
+if "--inner" in argv:
+    r = ask({"op": "attach-self", "group": group, "level": opt("--level"), "follow": "--follow" in argv})
+    print(json.dumps(r), file=sys.stderr, flush=True)
+    if not r.get("ok"):
+        sys.exit(75)
+    os.execvp(prog[0], prog)
+variant = opt("--variant", "A")
+unit = "polywan-%s-%s.scope" % (group, secrets.token_hex(4))
+cmd = ["systemd-run", "--scope", "--quiet", "--collect", "--unit=" + unit]
+if os.getuid() != 0:
+    cmd.insert(1, "--user")
+if variant == "B":
+    cmd.append("--slice=polywan-g-%s.slice" % group)
+inner = [os.path.abspath(__file__), "--inner", "--group", group, "--level", "slice" if variant == "B" else "scope"]
+if "--follow" in argv:
+    inner.append("--follow")
+os.execvp(cmd[0], cmd + ["--"] + inner + ["--"] + prog)

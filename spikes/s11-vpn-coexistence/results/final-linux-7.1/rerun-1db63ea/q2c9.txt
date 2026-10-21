@@ -1,0 +1,25 @@
+######## t2-q2.sh (S11) 2026-10-20T13:44:34Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+# openvpn 2.7.8, openconnect v9.12-3+deb13u2, ocserv 1.3.0, pppd 2.5.2, wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0
+# revision: 1db63ea 2026-10-20T15:44:25+02:00
+# snapshots: /root/spikes/s11/final-cur-rerun/q2c9/snapshots
+
+=== c9-withdrawal
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  PASS [c9-withdrawal route deleted, three times: the copy withdrawn within 1 s (ms from before the deletion)]  57 56 56
+  OBS [c9-withdrawal withdrawal (ms)]  57 56 56
+  OBS [c9-withdrawal traffic across the deletion, run 1] tunnel's last after t0: 34.7 ms; uplinks' first after t0: 39.7 ms; datagrams: tunnel 386, uplinks 780
+  OBS [c9-withdrawal traffic across the deletion, run 2] tunnel's last after t0: 33.2 ms; uplinks' first after t0: 38.2 ms; datagrams: tunnel 386, uplinks 782
+  OBS [c9-withdrawal traffic across the deletion, run 3] tunnel's last after t0: 33.9 ms; uplinks' first after t0: 38.9 ms; datagrams: tunnel 386, uplinks 782
+  PASS [c9-withdrawal after the withdrawal router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [c9-withdrawal after the withdrawal client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [c9-withdrawal after the withdrawal router v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [c9-withdrawal after the withdrawal client v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  OBS [c9-withdrawal OpenVPN stopped (device removed)] copy gone after timeout ms; manager: 1792503901.675140 v4 none: main's choice is the uplink wana;1792503901.679634 v6 none: main's choice is the uplink wana;
+  PASS [c9-withdrawal after the VPN stopped router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [c9-withdrawal after the VPN stopped client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [c9-withdrawal after the VPN stopped router v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [c9-withdrawal after the VPN stopped client v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+
+RESULT t2-q2.sh: PASS=9 FAIL=0 INCONCLUSIVE=0 OBS=5

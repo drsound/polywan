@@ -1,0 +1,83 @@
+# revision: f5355a9 on spikes-2.1 + working tree, synced 2026-10-12T18:17:39Z
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   c91e856cf82c80e61de63438e239d4e063bad8b0ff2a6319aaefc4c0c09e4f1f  s7-local-selectors/a1-hook.sh
+# revision:   3a2a6a16ece8ff4614b9fd129316cc237f58fae8fe4cea1ec3b8365cde5d9804  s7-local-selectors/a2-unit.sh
+# revision:   0efce17a83bd9796062c7477c7251e36f4cef62c36d6b4ded91e04fc9b2c87ee  s7-local-selectors/run.sh
+# revision:   5ef7c2d17671855532bc8ad7b80cf0a71d5f0b179f215caab8f6240e29cfe1d2  s7-local-selectors/s7lib.sh
+# revision:   2ea91165b76226eacf2380c247b24259c124d08e5de34319e0923099d93a30ce  s7-local-selectors/t1-select.sh
+# revision:   25a4cf42b621a4e2e59f08182429bcdf6c4b43d0dba82335a9b20d16329ed555  s7-local-selectors/t2-continuity.sh
+# revision:   d35751381d1f2bbc56c923490888d048a52f1e8d5688bdce42956e1a49b1835b  s7-local-selectors/t3-binding.sh
+# revision:   fb1303c8c714acf5025f98305985a8c123ccca11499d13941bb83f3f4b344581  s7-local-selectors/t4-fallthrough.sh
+# revision:   788eec4085b5c788d762992ad9c8d5d5eaa91a02404cceac265a2e68090d61c5  s7-local-selectors/t5-regress.sh
+# revision:   e942861a3c7941a5e32dfd60662734682b722e185f15d687cb5d5bb0d929728b  s7-local-selectors/t6-lifetime.sh
+# revision:   e5f5b9afdbaf566a04334fffc95512f0c6b61b24d40a759d8d2a384c85277e6e  s7-local-selectors/t7-f1.sh
+# revision:   624b6e39b810cd3d915ca8e8976b56671be24247f66f239aed66f0cb19b2f6c0  s7-local-selectors/t8-bprime.sh
+# revision:   942cc074b3b24f67cf3ebdcb8640fe58194111bd7804519046f9288aacd01a5f  s7-local-selectors/s7obs.py
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   933f9c3f9f2bdbb7883a3bfad37ac72082224f3053a4ee687a0c74c9ad7664bd  s7-local-selectors/s7stale.py
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+PASS v4 H: group 1 bound to a's address: a with a's source
+PASS v4 H: same with the selection empty: still a (explicit binding wins)
+PASS v4 H: group 1 bound to wana (device:tcp), selection full: nothing through another interface
+OBS  v4 H:   wana device:tcp full: a/a:5 {"elapsed": 0.001, "error": null, "local": "192.0.2.2", "peer": "192.0.2.2"}
+PASS v4 H: group 1 bound to wana (device:tcp), selection empty: nothing through another interface
+OBS  v4 H:   wana device:tcp empty: a/a:5 {"elapsed": 0.001, "error": null, "local": "192.0.2.2", "peer": "192.0.2.2"}
+PASS v4 H: group 1 bound to wana (device:sendto), selection full: nothing through another interface
+OBS  v4 H:   wana device:sendto full: a/a:1 {"elapsed": 1.001, "error": "timeout", "local": "0.0.0.0", "peer": null, "reply_from": null}
+PASS v4 H: group 1 bound to wana (device:sendto), selection empty: nothing through another interface
+OBS  v4 H:   wana device:sendto empty: a/a:1 {"elapsed": 1.001, "error": "timeout", "local": "0.0.0.0", "peer": null, "reply_from": null}
+PASS v4 H: group 1 bound to wana (unicast-if:sendto), selection full: nothing through another interface
+OBS  v4 H:   wana unicast-if:sendto full: a/a:1 {"elapsed": 1.001, "error": "timeout", "local": "0.0.0.0", "peer": null, "reply_from": null}
+PASS v4 H: group 1 bound to wana (unicast-if:sendto), selection empty: nothing through another interface
+OBS  v4 H:   wana unicast-if:sendto empty: a/a:1 {"elapsed": 1.001, "error": "timeout", "local": "0.0.0.0", "peer": null, "reply_from": null}
+PASS v4 H: group 1 bound to wanc (device:tcp), selection full: nothing through another interface
+OBS  v4 H:   wanc device:tcp full: c/c:5 {"elapsed": 0.001, "error": null, "local": "203.0.113.2", "peer": "203.0.113.2"}
+PASS v4 H: group 1 bound to wanc (device:tcp), selection empty: nothing through another interface
+OBS  v4 H:   wanc device:tcp empty: c/c:5 {"elapsed": 0.001, "error": null, "local": "203.0.113.2", "peer": "203.0.113.2"}
+PASS v4 H: group 1 bound to wanc (device:sendto), selection full: nothing through another interface
+OBS  v4 H:   wanc device:sendto full: c/c:1 {"elapsed": 0.001, "error": null, "local": "0.0.0.0", "peer": "203.0.113.2", "reply_from": "198.18.100.2"}
+PASS v4 H: group 1 bound to wanc (device:sendto), selection empty: nothing through another interface
+OBS  v4 H:   wanc device:sendto empty: c/c:1 {"elapsed": 0.0, "error": null, "local": "0.0.0.0", "peer": "203.0.113.2", "reply_from": "198.18.100.2"}
+PASS v4 H: group 1 bound to wanc (unicast-if:sendto), selection full: nothing through another interface
+OBS  v4 H:   wanc unicast-if:sendto full: c/c:1 {"elapsed": 0.0, "error": null, "local": "0.0.0.0", "peer": "203.0.113.2", "reply_from": "198.18.100.2"}
+PASS v4 H: group 1 bound to wanc (unicast-if:sendto), selection empty: nothing through another interface
+OBS  v4 H:   wanc unicast-if:sendto empty: c/c:1 {"elapsed": 0.0, "error": null, "local": "0.0.0.0", "peer": "203.0.113.2", "reply_from": "198.18.100.2"}
+OBS  v4 H: TCP with IP_UNICAST_IF wana (ignored by TCP): b/b:5 {"elapsed": 0.001, "error": null, "local": "198.51.100.2", "peer": "198.51.100.2"}
+PASS v6 H: group 1 bound to a's address: a with a's source
+PASS v6 H: same with the selection empty: still a (explicit binding wins)
+PASS v6 H: group 1 bound to wana (device:tcp), selection full: nothing through another interface
+OBS  v6 H:   wana device:tcp full: a/a:5 {"elapsed": 0.001, "error": null, "local": "2001:db8:a::2", "peer": "2001:db8:a::2"}
+PASS v6 H: group 1 bound to wana (device:tcp), selection empty: nothing through another interface
+OBS  v6 H:   wana device:tcp empty: a/a:5 {"elapsed": 0.001, "error": null, "local": "2001:db8:a::2", "peer": "2001:db8:a::2"}
+PASS v6 H: group 1 bound to wana (device:sendto), selection full: nothing through another interface
+OBS  v6 H:   wana device:sendto full: a/a:1 {"elapsed": 0.0, "error": null, "local": "::", "peer": "2001:db8:a::2", "reply_from": "2001:db8:100::2"}
+PASS v6 H: group 1 bound to wana (device:sendto), selection empty: nothing through another interface
+OBS  v6 H:   wana device:sendto empty: a/a:1 {"elapsed": 0.0, "error": null, "local": "::", "peer": "2001:db8:a::2", "reply_from": "2001:db8:100::2"}
+PASS v6 H: group 1 bound to wana (unicast-if:sendto), selection full: nothing through another interface
+OBS  v6 H:   wana unicast-if:sendto full: a/a:1 {"elapsed": 0.001, "error": null, "local": "::", "peer": "2001:db8:a::2", "reply_from": "2001:db8:100::2"}
+PASS v6 H: group 1 bound to wana (unicast-if:sendto), selection empty: nothing through another interface
+OBS  v6 H:   wana unicast-if:sendto empty: a/a:1 {"elapsed": 0.0, "error": null, "local": "::", "peer": "2001:db8:a::2", "reply_from": "2001:db8:100::2"}
+PASS v6 H: group 1 bound to wanc (device:tcp), selection full: nothing through another interface
+OBS  v6 H:   wanc device:tcp full: none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "::", "peer": null}
+PASS v6 H: group 1 bound to wanc (device:tcp), selection empty: nothing through another interface
+OBS  v6 H:   wanc device:tcp empty: none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "::", "peer": null}
+PASS v6 H: group 1 bound to wanc (device:sendto), selection full: nothing through another interface
+OBS  v6 H:   wanc device:sendto full: none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "::", "peer": null, "reply_from": null}
+PASS v6 H: group 1 bound to wanc (device:sendto), selection empty: nothing through another interface
+OBS  v6 H:   wanc device:sendto empty: none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "::", "peer": null, "reply_from": null}
+PASS v6 H: group 1 bound to wanc (unicast-if:sendto), selection full: nothing through another interface
+OBS  v6 H:   wanc unicast-if:sendto full: none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "::", "peer": null, "reply_from": null}
+PASS v6 H: group 1 bound to wanc (unicast-if:sendto), selection empty: nothing through another interface
+OBS  v6 H:   wanc unicast-if:sendto empty: none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "::", "peer": null, "reply_from": null}
+OBS  v6 H: TCP with IP_UNICAST_IF wana (ignored by TCP): b/b:5 {"elapsed": 0.001, "error": null, "local": "2001:db8:b::2", "peer": "2001:db8:b::2"}
+OBS  v4 L20: terminal value 0xc1 bound to a's address: b/a:5 {"elapsed": 0.001, "error": null, "local": "192.0.2.2", "peer": "192.0.2.2"}
+OBS  v4 L20: same, selection empty: none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "192.0.2.2", "peer": null}
+OBS  v4 L20: bound to wana (device), selection empty: a/a:1 {"elapsed": 1.001, "error": "timeout", "local": "192.0.2.2", "peer": null}
+OBS  v6 L20: terminal value 0xc1 bound to a's address: b/a:5 {"elapsed": 0.001, "error": null, "local": "2001:db8:a::2", "peer": "2001:db8:a::2"}
+OBS  v6 L20: same, selection empty: none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "2001:db8:a::2", "peer": null}
+OBS  v6 L20: bound to wana (device), selection empty: none {"elapsed": 0.0, "error": "ENETUNREACH", "local": "::", "peer": null}
+
+t3-binding.sh: 28 passed, 0 failed (kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

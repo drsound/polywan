@@ -1,0 +1,7 @@
+# Q1 duration pilot, churn class: the mix (d) as amended (2026-10-15):
+# four long download streams carrying 80% of the application payload
+# (4 x 7 193 600 b/s) beside 100 connections/s of 4 exchanges, 200-byte
+# requests and 2 KB responses; warm-up 125 s (A1's conntrack steady after
+# TCP TIME_WAIT). 20 s and 60 s blocks interleaved (PILOT=1).
+p-d-20 10 20 125 mix 4 4 28774400 100 200:2048 R
+p-d-60 10 60 125 mix 4 4 28774400 100 200:2048 R

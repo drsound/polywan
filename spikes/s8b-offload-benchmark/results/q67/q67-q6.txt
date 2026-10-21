@@ -1,0 +1,21 @@
+1792320843.783 control offloaded 10 of 10
+1792320859.090 flood: so_lan_4tcp at its size after 12 s; failures evf_lan_4tcpo=5912
+1792320872.662 probes during the full set: offloaded 3 of 10; so_lan_4tcp 4096; failures evf_lan_4tcpo=60383 evf_wana_4tcpr=1329 evf_wanb_4tcpr=3982
+1792320878.825 negative-control traffic: v6 {"tcp":{"flows":2,"failed":0,"exch":298},"udp":{"flows":2,"open_failed":0,"sent":298,"recv":298,"lost":0},"late":0,"lat_ms":{"p50":0.214,"p99":3.176,"max":5.969},"open_s":0.006,"elapsed_s":14.982}; v4 udp {"tcp":{"flows":0,"failed":0,"exch":0},"udp":{"flows":2,"open_failed":0,"sent":298,"recv":298,"lost":0},"late":0,"lat_ms":{"p50":0.183,"p99":3.325,"max":4.738},"open_s":0.002,"elapsed_s":14.953}
+1792320893.872 probes: {"tcp":{"flows":10,"failed":0,"exch":2989},"udp":{"flows":0,"open_failed":0,"sent":0,"recv":0,"lost":0},"late":0,"lat_ms":{"p50":0.220,"p99":3.624,"max":6.669},"open_s":0.018,"elapsed_s":30.000}; TCP segments retransmitted (client + server) over the probe window 0
+1792320913.811 flood ended: {"scheduled":21000,"completed":21000,"failed":0,"exchanges":84000,"elapsed_s":70.004,"lat_ms":{"mean":1.316,"p50":1.030,"p99":5.245,"max":12.892}}
+1792320944.380 quiet: so_lan_4tcp 0 after 30 s; Slab:136812 SUnreclaim:54152 
+1792320954.543 fresh connections after the quiet phase: offloaded 9 of 10 (expected 10); failures before {evf_lan_4tcpo=137666 evf_wana_4tcpr=12088 evf_wanb_4tcpr=15428}, now {evf_lan_4tcpo=137666 evf_wana_4tcpr=12088 evf_wanb_4tcpr=15428}
+1792320964.480 fresh: {"tcp":{"flows":10,"failed":0,"exch":1989},"udp":{"flows":0,"open_failed":0,"sent":0,"recv":0,"lost":0},"late":0,"lat_ms":{"p50":0.187,"p99":4.165,"max":4.442},"open_s":0.018,"elapsed_s":19.999}
+1792320966.384 control flows still offloaded 8 of 10
+1792320970.171 control sport 53556 not flagged: offload=0 field=0x2 bytes=10372 id=3285992491; prerouting packets in 3 s: ; so_lan element: 0
+1792320970.573 control sport 53564 not flagged: offload=0 field=0x2 bytes=10372 id=3729981073; prerouting packets in 3 s: ; so_lan element: 0
+1792320973.547 fresh sport 18526 not flagged: offload=0 field=0x2 bytes=10372 id=2896947831; prerouting packets in 3 s: ; so_lan element: 1
+1792321115.287 control: {"tcp":{"flows":10,"failed":0,"exch":27989},"udp":{"flows":0,"open_failed":0,"sent":0,"recv":0,"lost":0},"late":0,"lat_ms":{"p50":0.096,"p99":4.177,"max":10.538},"open_s":0.018,"elapsed_s":280.001}
+1792321115.462 path monitor a=2 b=8 cross=0 full=0; leak sink 0 0
+# negative controls (IPv6 and UDP failure counters over the whole phase, expected none): 
+1792321115.687 scratch, two elements: elements = { 198.18.100.241 expires 29s892ms, 			 198.18.100.242 expires 29s972ms } fail packets 0
+1792321115.799 scratch, a third refused: elements = { 198.18.100.241 expires 29s780ms, 			 198.18.100.242 expires 29s860ms } fail packets 1
+1792321121.914 scratch, the first again 6 s later (expiry renewed, counter unchanged): elements = { 198.18.100.241 expires 29s972ms, 			 198.18.100.242 expires 23s748ms } fail packets 1
+1792321152.195 memory v4: 60000 elements; before Slab:125008 SUnreclaim:42352 | empty set Slab:124976 SUnreclaim:42320 | filled Slab:134632 SUnreclaim:51904 | deleted +5 s Slab:125116 SUnreclaim:42388 | deleted +20 s Slab:124992 SUnreclaim:42264 
+1792321183.143 memory v6: 60000 elements; before Slab:124992 SUnreclaim:42264 | empty set Slab:124992 SUnreclaim:42264 | filled Slab:134640 SUnreclaim:51832 | deleted +5 s Slab:125136 SUnreclaim:42328 | deleted +20 s Slab:125140 SUnreclaim:42332 

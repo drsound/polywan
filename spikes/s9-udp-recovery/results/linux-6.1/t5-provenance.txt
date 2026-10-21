@@ -1,0 +1,207 @@
+# revision: 8fba5587ab5b0d858d4d1f04db38bab8fe40ff803a05fefe22c1e0ed1c8ad690  ./run.sh
+# revision: 5f6f67c30dcac20ffb567ebcb8f2672bb6453eb93c9e87cb16b7221e3e7fd292  ./s9lib.sh
+# revision: 9afb4141d5fbf2a29da549c3b0dca33f933db434f0ff097a2268c684b0b20f77  ./t1-labels.sh
+# revision: bbd8b99764569d2156d7a0dc42573ae78b783602f54121f9b04d17671eebaad3  ./t2-stuck.sh
+# revision: 85ccd4011b6f7df97423662f7de4e20aa2297f0174710616052a79ff6b4b76dc  ./t3-recovery.sh
+# revision: 90b2a3915a85fefe8cb6196e90ee438a84003fbfac1db48a8032cdb1c3237f3a  ./t4-transport.sh
+# revision: c282a71105f5871a0f8c5e4828a2fc2459d45788a5c85efed8b3038d527876d8  ./t5-provenance.sh
+# revision: 1e401772130cfbb182c879ee412d71cf1fa28d3788f0dadb84c47d261b73280d  ./t6-controls.sh
+# revision: 0024ae2164f11908c8e92f6d2e0a58cb6675f13d96ee53232f675c975527be56  ./t7-reset.sh
+# revision: 44dae64f6b54a715d8088cc32c1f76646a0c9c70f1760cebdcd011f4cb626c7a  ./t8-races.sh
+# revision: 305216c8a99dd8cae541c39dfd4934fe683ca14cf39a7ff8a61e70f1b1020fdd  ./t9-voip.sh
+# revision: 4c531cd01bf29cab2f7a32a70b59fa782cd3d0faa79d431eb97cdbd7805caf0a  ./s9trace.py
+# revision: b51a6feb867f96cbf93d6946b0160920bfbed1c127862a3cdc7db2bd7ed04447  ./s9udp.py
+# revision: 4a959f7979dbf321a0f7bbbe171da51895f57ab8d00e6c8d31d542763d38ea42  s9ct/src/main.rs
+# revision: bccb168ffa52a094df3dc6ec9f335f34e114ee8b25ab98e51c3ca46475677b9a  s9ct/Cargo.toml
+# s9ct: 24833ec1ef581a37
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), ip utility, iproute2-6.1.0, libbpf 1.1.2
+== group A: healthy4 [2 3] healthy6 [2 3] drained [] kill switch 0
+PASS fixture: every flow pinned to a
+PASS fixture: every UDP flow's labels exactly as §9.2 compiles them
+OBS  H4 2,3 D4 1 H6 2,3 D6 1
+OBS  KEPT no-replacement=2 not-udp=4 DELETED ok=16
+PASS A host 2 IPv4: d:2
+PASS A host 2 IPv6: d:2
+PASS A host 11 IPv4: d:2
+PASS A host 11 IPv6: d:2
+PASS A host 12 IPv4: d:2
+PASS A host 12 IPv6: d:2
+PASS A host 13 IPv4: d:3
+PASS A host 13 IPv6: d:3
+PASS A host 14 IPv4: d:3
+PASS A host 14 IPv6: d:3
+PASS A host 15 IPv4: d:3
+PASS A host 15 IPv6: d:3
+PASS A host 16 IPv4: d:2
+PASS A host 16 IPv6: d:2
+PASS A host 17 IPv4: k
+PASS A host 17 IPv6: k
+PASS A host 18 IPv4: d:2
+PASS A host 18 IPv6: d:2
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+== group B: healthy4 [2] healthy6 [2] drained [] kill switch 0
+PASS fixture: every flow pinned to a
+PASS fixture: every UDP flow's labels exactly as §9.2 compiles them
+OBS  H4 2 D4 1 H6 2 D6 1
+OBS  KEPT no-replacement=6 not-udp=4 DELETED ok=12
+PASS B host 2 IPv4: d:2
+PASS B host 2 IPv6: d:2
+PASS B host 11 IPv4: d:2
+PASS B host 11 IPv6: d:2
+PASS B host 12 IPv4: d:2
+PASS B host 12 IPv6: d:2
+PASS B host 13 IPv4: d:2
+PASS B host 13 IPv6: d:2
+PASS B host 14 IPv4: k
+PASS B host 14 IPv6: k
+PASS B host 15 IPv4: k
+PASS B host 15 IPv6: k
+PASS B host 16 IPv4: d:2
+PASS B host 16 IPv6: d:2
+PASS B host 17 IPv4: k
+PASS B host 17 IPv6: k
+PASS B host 18 IPv4: d:2
+PASS B host 18 IPv6: d:2
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+== group C: healthy4 [2] healthy6 [2] drained [2] kill switch 0
+PASS fixture: every flow pinned to a
+PASS fixture: every UDP flow's labels exactly as §9.2 compiles them
+OBS  H4 - D4 0 H6 - D6 0
+OBS  KEPT no-replacement=18 not-udp=4 DELETED
+PASS C host 2 IPv4: k
+PASS C host 2 IPv6: k
+PASS C host 11 IPv4: k
+PASS C host 11 IPv6: k
+PASS C host 12 IPv4: k
+PASS C host 12 IPv6: k
+PASS C host 13 IPv4: k
+PASS C host 13 IPv6: k
+PASS C host 14 IPv4: k
+PASS C host 14 IPv6: k
+PASS C host 15 IPv4: k
+PASS C host 15 IPv6: k
+PASS C host 16 IPv4: k
+PASS C host 16 IPv6: k
+PASS C host 17 IPv4: k
+PASS C host 17 IPv6: k
+PASS C host 18 IPv4: k
+PASS C host 18 IPv6: k
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+== group D: healthy4 [2] healthy6 [] drained [] kill switch 0
+PASS fixture: every flow pinned to a
+PASS fixture: every UDP flow's labels exactly as §9.2 compiles them
+OBS  H4 2 D4 1 H6 - D6 0
+OBS  KEPT no-replacement=12 not-udp=4 DELETED ok=6
+PASS D host 2 IPv4: d:2
+PASS D host 2 IPv6: k
+PASS D host 11 IPv4: d:2
+PASS D host 11 IPv6: k
+PASS D host 12 IPv4: d:2
+PASS D host 12 IPv6: k
+PASS D host 13 IPv4: d:2
+PASS D host 13 IPv6: k
+PASS D host 14 IPv4: k
+PASS D host 14 IPv6: k
+PASS D host 15 IPv4: k
+PASS D host 15 IPv6: k
+PASS D host 16 IPv4: d:2
+PASS D host 16 IPv6: k
+PASS D host 17 IPv4: k
+PASS D host 17 IPv6: k
+PASS D host 18 IPv4: d:2
+PASS D host 18 IPv6: k
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+== group E: healthy4 [2 3] healthy6 [2 3] drained [] kill switch 1
+PASS fixture: every flow pinned to a
+PASS fixture: every UDP flow's labels exactly as §9.2 compiles them
+OBS  H4 2,3 D4 0 H6 2,3 D6 0
+OBS  KEPT no-replacement=6 not-udp=4 DELETED ok=12
+PASS E host 2 IPv4: k
+PASS E host 2 IPv6: k
+PASS E host 11 IPv4: d:2
+PASS E host 11 IPv6: d:2
+PASS E host 12 IPv4: d:2
+PASS E host 12 IPv6: d:2
+PASS E host 13 IPv4: d:3
+PASS E host 13 IPv6: d:3
+PASS E host 14 IPv4: d:3
+PASS E host 14 IPv6: d:3
+PASS E host 15 IPv4: d:3
+PASS E host 15 IPv6: d:3
+PASS E host 16 IPv4: k
+PASS E host 16 IPv6: k
+PASS E host 17 IPv4: k
+PASS E host 17 IPv6: k
+PASS E host 18 IPv4: d:2
+PASS E host 18 IPv6: d:2
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+== group F: lifetime (edits while the entries survive)
+PASS fixture: every flow pinned to a
+PASS fixture: every UDP flow's labels exactly as §9.2 compiles them
+OBS  KEPT no-replacement=6 not-udp=4 DELETED ok=12
+PASS F host 11 IPv4: d:1
+PASS F host 11 IPv6: d:1
+PASS F host 14 IPv4: k
+PASS F host 14 IPv6: k
+PASS F host 18 IPv4: d:2
+PASS F host 18 IPv6: d:2
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+== group G: total outage, then b recovers while a stays failed
+PASS fixture: every flow pinned to a
+PASS fixture: every UDP flow's labels exactly as §9.2 compiles them
+OBS  outage: KEPT no-replacement=12 not-udp=4 DELETED ok=6
+PASS G-outage host 2 IPv4: k
+PASS G-outage host 2 IPv6: k
+PASS G-outage host 11 IPv4: k
+PASS G-outage host 11 IPv6: k
+PASS G-outage host 12 IPv4: k
+PASS G-outage host 12 IPv6: k
+PASS G-outage host 13 IPv4: d:3
+PASS G-outage host 13 IPv6: d:3
+PASS G-outage host 14 IPv4: d:3
+PASS G-outage host 14 IPv6: d:3
+PASS G-outage host 15 IPv4: d:3
+PASS G-outage host 15 IPv6: d:3
+PASS G-outage host 16 IPv4: k
+PASS G-outage host 16 IPv6: k
+PASS G-outage host 17 IPv4: k
+PASS G-outage host 17 IPv6: k
+PASS G-outage host 18 IPv4: k
+PASS G-outage host 18 IPv6: k
+OBS  b recovered: KEPT no-replacement=2 not-udp=4 DELETED ok=10
+PASS G re-evaluation: host 2, 11, 12, 16, 18 IPv4 on b
+PASS G re-evaluation: host 2, 11, 12, 16, 18 IPv6 on b
+PASS G re-evaluation: host 17 (uplink a, block) still on a
+== labels of TCP connections
+PASS host 11 TCP IPv4: M only, exactly (no R, no F)
+PASS host 11 TCP IPv6: M only, exactly (no R, no F)
+PASS host 12 TCP IPv4: M only, exactly (no R, no F)
+PASS host 12 TCP IPv6: M only, exactly (no R, no F)
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+== the deleter's pause barrier and the routing read-back
+PASS fixture: every flow pinned to a
+PASS fixture: every UDP flow's labels exactly as §9.2 compiles them
+PASS barrier: one batch of 4 deleted, then stopped
+PASS   the stopped entries are untouched (still on a)
+PASS a routing read-back mismatch keeps the deleter from running
+PASS   no entry deleted
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+== clear-member and foreign bits
+PASS fixture: every flow pinned to a
+PASS fixture: every UDP flow's labels exactly as §9.2 compiles them
+PASS ICMP entries of host 11 carry member b (bit 66) before the clearing
+PASS clear-member stopped after 3 updates (a simulated crash after a complete dump)
+PASS clear-member run again: complete
+PASS   no entry keeps bit 66 (member b), ICMP and ICMPv6 included
+PASS   the ICMP entries still carry member a (bit 65)
+PASS   the foreign bit 5 of host 19's entry kept (R and F too)
+     entries with labels before: 25
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+== a first packet dropped in forward
+PASS fixture: every flow pinned to a
+PASS fixture: every UDP flow's labels exactly as §9.2 compiles them
+PASS the dropped first packet leaves no entry
+PASS the retry's entry carries R and F (unmatched)
+
+t5-provenance.sh: 153 passed, 0 failed (kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

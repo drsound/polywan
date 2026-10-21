@@ -1,0 +1,6 @@
+# Q1 duration pilot, long TCP and UDP classes (run budget item 2; 80% loads
+# from results/q1-sweep): 20 s and 60 s blocks interleaved (PILOT=1).
+p-a1up-20 10 20 5 tcp 4 1 1066532650
+p-a1up-60 10 60 5 tcp 4 1 1066532650
+p-b64-20  10 20 5 udp 4 64 57062605
+p-b64-60  10 60 5 udp 4 64 57062605

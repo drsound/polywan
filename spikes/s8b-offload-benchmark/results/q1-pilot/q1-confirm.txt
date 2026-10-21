@@ -1,0 +1,61 @@
+02:16:03 start confirm
+# revision: b16122f on spikes-2.1, synced 2026-10-15T21:56:46Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   8fc31e3e50ecfdbf9f5d091979e94a44f4b274f4cb9ef4deb44cb87679299d47  s8-flow-offload/s8lib.sh
+# revision:   ffa6be384197fdd1e3d1e8460ab87b7fc88979fb09be46563d467a2a28c7029a  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   13d4a478aa4a93d6f99eea8bda589c9e360e77d3d4188ad3602831b7f7becd9f  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# revision:   9a056105c682ef9dfdecbdca82dea404927bc535d3f0487feb655222e9b716f9  s8b-offload-benchmark/g0-concurrent.sh
+# revision:   e5067806a6b830501d4d6416399317a62bbed1ade8477f5368cc0fdb83df1981  s8b-offload-benchmark/g0-run.sh
+# revision:   47b96e8e9a2d3f6f688c8a0fc2c59b469db28711c5eeb24a48aee7fd99b845e4  s8b-offload-benchmark/q1-blocks.sh
+# revision:   1bf91a83f6b11a86097c57b0463eeaa922b898629c46bc4ce4b94efa2afb5ddd  s8b-offload-benchmark/q1-confirm.sh
+# revision:   08505a66b8c2f1b399c222cedeceab803f6858acee3a8bb1daabd20b114d8c34  s8b-offload-benchmark/q1-dry.sh
+# revision:   cca077855140b465b31e8622c85ccef9b69992a5c4f5259b1403b515e674fc18  s8b-offload-benchmark/q1-mixdry.sh
+# revision:   95091b21d14e5ff000fd16f4488bceb8b3a1955d887bc611d884b4fc784d0a2b  s8b-offload-benchmark/q1-night.sh
+# revision:   cc7c61458a659444a92320ef77c49a18da2149b09ee89289e2d3f9320ef40b03  s8b-offload-benchmark/q1-sweep.sh
+# revision:   32de09eb191efad7382e110a1772448ecc07d8adf0dd64a2f1f5e7c85bcb033f  s8b-offload-benchmark/q1-warm.sh
+# revision:   b229c721036095d7b676a7c3a58f7444c633924fd0d8db5c16fbdfe1af2ee576  s8b-offload-benchmark/s8blib.sh
+# revision:   77c19c1bde9ff7a8c6aeaac50bca18efc2f1c112dac70d9f5099cef045530af6  s8b-offload-benchmark/q1-pilot.py
+# revision:   80de0d780ff45cfff6d57f78aa598799dfe1690670f05f1083b4da46a85fbe39  s8b-offload-benchmark/q1-sat.py
+# revision:   147367c1200912034bab99a71536676ba64c8218a5328dc526f7adf2aba3f7ab  s8b-offload-benchmark/s8bsnap.py
+# revision:   e2694298b0b68bbae095a69d851547e4d295d8682399502a119c6daee089c182  s8b-offload-benchmark/s8bsum.py
+# revision:   5d6d9ba12a0463857316dc975971321bc62989f573971a435e880fb4846dcd46  s8b-offload-benchmark/s8bvalid.py
+# kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4), ip utility, iproute2-6.15.0, libbpf 1.5.0
+# tune r/lan rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wana rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wanb rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/ulc rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune r/wanx rps=4 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune c/lan rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune a/cust rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune a/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune b/cust rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune b/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune C/ulc rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune C/core rps=2 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pa rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pb rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# tune i/pc rps=8 tcp-segmentation-offload:=off generic-segmentation-offload:=off generic-receive-offload:=off xdp=0
+# cpufreq performance performance performance performance cur_khz=1500000 arm=1500345728
+# iperf3 iperf 3.18 (cJSON 1.7.15)
+02:16:15 == A1 ruleset: clean
+label=sweep-tcp-1-up-v4-1700M arm=A1 kind=tcp fam=4 args=1/1700000000 window_s=10.0384 pkts=1197125 fwd_pps=119255 tx_lan=26354 tx_wana=1170771 tx_wanb=0 sent=1197116 erx=1196983 erx_ratio=0.9999 loss_win=0.00011 rx_bps_c=1386175 rx_bps_i=1412448752 cycles=15038354420 instr=11720228840 cyc_run_pct=100.0 ins_run_pct=100.0 cyc_pkt=12562.1 ipc=0.779 busy_cpu0=0.124 sirq_cpu0=0.014 busy_cpu1=0.226 sirq_cpu1=0.22 busy_cpu2=0.983 sirq_cpu2=0.983 busy_cpu3=0.471 sirq_cpu3=0.347 drop0=0 sq0=0 drop1=0 sq1=0 drop2=0 sq2=0 drop3=0 sq3=0 skew_ms=3.69 ctl_ms=17.52 ack=ack+ack lf_bps=1350442478 lf_lag_ms=41.38 leak=0 prov=a=2,b=0,both=0,full=0 offloaded=0 sent_bps=1345518822 recv_bps=1344056184 retrans=0 c0=temp=63.3,thr=0x50000,arm_hz=1500398464 c1=temp=67.6,thr=0x50000,arm_hz=1500345728
+label=sweep-tcp-1-up-v4-2200M arm=A1 kind=tcp fam=4 args=1/2200000000 window_s=10.0372 pkts=1191991 fwd_pps=118757 tx_lan=26957 tx_wana=0 tx_wanb=1165034 sent=1192007 erx=1191928 erx_ratio=0.9999 loss_win=7e-05 rx_bps_c=1417951 rx_bps_i=1405787314 cycles=15061937747 instr=11883058241 cyc_run_pct=100.0 ins_run_pct=100.0 cyc_pkt=12635.9 ipc=0.789 busy_cpu0=0.116 sirq_cpu0=0.015 busy_cpu1=0.218 sirq_cpu1=0.213 busy_cpu2=0.979 sirq_cpu2=0.979 busy_cpu3=0.457 sirq_cpu3=0.325 drop0=0 sq0=0 drop1=0 sq1=0 drop2=0 sq2=0 drop3=0 sq3=0 skew_ms=1.49 ctl_ms=28.94 ack=ack+ack lf_bps=1344315694 lf_lag_ms=45.77 leak=0 prov=a=0,b=2,both=0,full=0 offloaded=0 sent_bps=1344256216 recv_bps=1342762027 retrans=0 c0=temp=66.2,thr=0x50000,arm_hz=1500345728 c1=temp=67.6,thr=0x50000,arm_hz=1500398464
+label=sweep-tcp-1-R-v4-1700M arm=A1 kind=tcp fam=4 args=1/1700000000/R window_s=10.0396 pkts=1369082 fwd_pps=136368 tx_lan=1267509 tx_wana=101573 tx_wanb=0 sent=1369206 erx=1369095 erx_ratio=1.0 loss_win=8e-05 rx_bps_c=1529167850 rx_bps_i=5342458 cycles=15072368160 instr=12155194396 cyc_run_pct=100.0 ins_run_pct=100.0 cyc_pkt=11009.1 ipc=0.806 busy_cpu0=0.347 sirq_cpu0=0.0 busy_cpu1=0.395 sirq_cpu1=0.387 busy_cpu2=1.0 sirq_cpu2=1.0 busy_cpu3=0.277 sirq_cpu3=0.138 drop0=0 sq0=0 drop1=0 sq1=0 drop2=12 sq2=0 drop3=0 sq3=0 skew_ms=1.38 ctl_ms=17.69 ack=ack+ack lf_bps=1463404657 lf_lag_ms=43.84 leak=0 prov=a=1,b=1,both=0,full=0 offloaded=0 sent_bps=1463314106 recv_bps=1462048322 retrans=261 c0=temp=67.2,thr=0x50000,arm_hz=1500398464 c1=temp=68.6,thr=0x50000,arm_hz=1500398464
+label=sweep-tcp-1-R-v4-2200M arm=A1 kind=tcp fam=4 args=1/2200000000/R window_s=10.0421 pkts=1363397 fwd_pps=135769 tx_lan=1258456 tx_wana=104941 tx_wanb=0 sent=1363343 erx=1363383 erx_ratio=1.0 loss_win=-3e-05 rx_bps_c=1517844024 rx_bps_i=5518072 cycles=15081320207 instr=12112670529 cyc_run_pct=100.0 ins_run_pct=100.0 cyc_pkt=11061.6 ipc=0.803 busy_cpu0=0.373 sirq_cpu0=0.0 busy_cpu1=0.449 sirq_cpu1=0.429 busy_cpu2=0.999 sirq_cpu2=0.999 busy_cpu3=0.312 sirq_cpu3=0.143 drop0=0 sq0=0 drop1=0 sq1=0 drop2=12 sq2=0 drop3=0 sq3=0 skew_ms=3.14 ctl_ms=11.61 ack=ack+ack lf_bps=1451385523 lf_lag_ms=43.25 leak=0 prov=a=1,b=1,both=0,full=0 offloaded=0 sent_bps=1454211747 recv_bps=1453009367 retrans=427 c0=temp=68.1,thr=0x50000,arm_hz=1500345728 c1=temp=69.6,thr=0x50000,arm_hz=1500345728
+label=sweep-udp-64-v4-170k arm=A1 kind=udp fam=4 args=64/87040000 window_s=10.028 pkts=1401045 fwd_pps=139714 tx_lan=0 tx_wana=1401045 tx_wanb=0 sent=1401078 erx=1401045 erx_ratio=1.0 loss_win=2e-05 rx_bps_c=0 rx_bps_i=118477155 cycles=15047143518 instr=12774068598 cyc_run_pct=100.0 ins_run_pct=100.0 cyc_pkt=10739.9 ipc=0.849 busy_cpu0=0.745 sirq_cpu0=0.044 busy_cpu1=0.112 sirq_cpu1=0.109 busy_cpu2=1.0 sirq_cpu2=1.0 busy_cpu3=0.376 sirq_cpu3=0.159 drop0=0 sq0=0 drop1=0 sq1=0 drop2=0 sq2=0 drop3=0 sq3=0 skew_ms=1.78 ctl_ms=18.6 ack=ack+ack lf_bps=0 lf_lag_ms=30.25 leak=0 prov=a=2,b=0,both=0,full=0 offloaded=0 gen_bps=71497393 lost_pct=0.0629 gen_pkts=2513815 c0=temp=67.2,thr=0x50000,arm_hz=1500345728 c1=temp=69.1,thr=0x50000,arm_hz=1500398464
+label=sweep-udp-64-v4-220k arm=A1 kind=udp fam=4 args=64/112640000 window_s=10.0303 pkts=1402446 fwd_pps=139822 tx_lan=0 tx_wana=1402446 tx_wanb=0 sent=1402441 erx=1402436 erx_ratio=1.0 loss_win=0.0 rx_bps_c=0 rx_bps_i=118567879 cycles=15066260902 instr=12799554269 cyc_run_pct=100.0 ins_run_pct=100.0 cyc_pkt=10742.8 ipc=0.85 busy_cpu0=0.726 sirq_cpu0=0.041 busy_cpu1=0.116 sirq_cpu1=0.115 busy_cpu2=1.0 sirq_cpu2=1.0 busy_cpu3=0.377 sirq_cpu3=0.16 drop0=0 sq0=0 drop1=0 sq1=0 drop2=0 sq2=0 drop3=0 sq3=0 skew_ms=1.68 ctl_ms=15.4 ack=ack+ack lf_bps=0 lf_lag_ms=39.03 leak=0 prov=a=2,b=0,both=0,full=0 offloaded=0 gen_bps=71627338 lost_pct=0.0517 gen_pkts=2518394 c0=temp=69.1,thr=0x50000,arm_hz=1500345728 c1=temp=71.1,thr=0x50000,arm_hz=1500345728
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

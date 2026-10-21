@@ -1,0 +1,8 @@
+a1-hook-arm64-asm.txt: a1-hook.sh: 16 passed, 0 failed (kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4))
+a1-hook-arm64-aya.txt: a1-hook.sh: 16 passed, 0 failed (kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4))
+a1-hook-arm64-c.txt: a1-hook.sh: 16 passed, 0 failed (kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4))
+a1-hook-armhf-asm.txt: a1-hook.sh: 16 passed, 0 failed (kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4))
+a1-hook-armhf-aya.txt: a1-hook.sh: 16 passed, 0 failed (kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4))
+a1-hook-armhf-c.txt: a1-hook.sh: 16 passed, 0 failed (kernel 6.18.50+rpt-rpi-v8, nftables v1.1.3 (Commodore Bullmoose #4))
+a2-unit-arm64.txt: a2-unit.sh: 10 passed, 4 failed (kernel 6.18.50+rpt-rpi-v8)
+a2-unit-armhf.txt: a2-unit.sh: 10 passed, 4 failed (kernel 6.18.50+rpt-rpi-v8)

@@ -1,0 +1,154 @@
+# revision: a0e2ff3 on spikes-2.1, synced 2026-10-13T15:06:40Z
+# revision: sha256 of the executed files:
+# revision:   123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   ce72bcd3537b61b0f4051e1a27dd1b405a99e51faa6b366fc12af64afd4c7de4  s2-mark-lifecycle/s2lib.sh
+# revision:   86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   54a46368d735bfebb163500530624891fa197e9b71e869e7cf0872cb4122caee  s8-flow-offload/run.sh
+# revision:   ddcfbdd082b72b5b2ec99a78442ea8769e5044321f8449fc41164a48330b4908  s8-flow-offload/s8lib.sh
+# revision:   3bb673bc2c4707114cebf0934dc04bc37417d4d125c31b4173c50631756d3987  s8-flow-offload/t1-modes.sh
+# revision:   f73fda7bcd4c7aa321963e5e5ca8a22bcd996de8b5da677b81610fb45f74ba12  s8-flow-offload/t2-admission.sh
+# revision:   f4f59454a1888dd5c2355ebd91d427c9635b310fa2225821cf4b551171276b45  s8-flow-offload/t3-inv1.sh
+# revision:   fd85de5adb9a12807ebc4b4d3758127c74b2fae6f19471859e4699f25d6b6b11  s8-flow-offload/t4-retire.sh
+# revision:   110d256f1e192be8e9bf057aac201605297aa1d047549345aee46d5a460510a9  s8-flow-offload/t5-firewall.sh
+# revision:   756ce0aba6f42e41980d8c0962f4dfa88ae657e4738dc2aa1e379972ee469e45  s8-flow-offload/t6-transitions.sh
+# revision:   ed965cbfafb093265cfa2445b48884cec47e1061fe4cc90981e0f95ec9ed3742  s8-flow-offload/t7-as30.sh
+# revision:   75ed21024f940e3caf8c79e74962b9ac44a377f2f54c567746ee68ed022542c6  s8-flow-offload/s8eg.py
+# revision:   546ee584830d03ebbc51b01cfbc8140cbe5e6313a9e771fddd8255ef28f15baa  s8-flow-offload/s8push.py
+# revision:   e4c4b1248fc37331d821a2aeb1b3dc681122dd857708d7dfc5a401152734aaad  s8-flow-offload/s8udp.py
+# kernel 7.2.6-070206-generic, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+15:40:34 ######## variant pppoe
+15:40:39 == pppoe, flowtable devices { lan, wana, wanb, wanc }
+OBS  v4 pppoe [l3] mac-lan: steady {o:wanc=0/40 r:lan=0/20 slow_o=42 slow_r=21 offload=0 field=0x3 bytes=7478 id=833585717} rx {none tagged=0 pppoe=48 pppip=44} after {o:wanc=0/60 r:lan=0/30 slow_o=62 slow_r=31 offload=0 field=0x3 bytes=12956 id=833585717 unreach=0} rx {none tagged=0 pppoe=68 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-}
+FAIL v4 pppoe [l3] steady: offloaded, path 3
+     expected /offload=1 field=0x3 /
+     got      o:wanc=0/40 r:lan=0/20 slow_o=42 slow_r=21 offload=0 field=0x3 bytes=7478 id=833585717
+FAIL v4 pppoe [l3] steady: fast-path packets in both directions (o=2 r=-1)
+     expected /^[1-9][0-9]* [1-9][0-9]*$/
+     got      2 -1
+FAIL v4 pppoe [l3] steady: offloaded packets leave with the field empty
+     expected /^0$/
+     got      2
+PASS v4 pppoe [l3] the provider receives no bare IP frame of the flow on its lower device
+OBS  v4 pppoe [l3] the flow broke once offloaded: modes not probed
+OBS  v6 pppoe [l3] mac-lan: steady {o:wanc=0/40 r:lan=0/20 slow_o=42 slow_r=21 offload=0 field=0x3 bytes=10180 id=492344852} rx {none tagged=0 pppoe=46 pppip=44} after {o:wanc=0/60 r:lan=0/30 slow_o=62 slow_r=31 offload=0 field=0x3 bytes=17638 id=492344852 unreach=0} rx {none tagged=0 pppoe=68 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-}
+FAIL v6 pppoe [l3] steady: offloaded, path 3
+     expected /offload=1 field=0x3 /
+     got      o:wanc=0/40 r:lan=0/20 slow_o=42 slow_r=21 offload=0 field=0x3 bytes=10180 id=492344852
+FAIL v6 pppoe [l3] steady: fast-path packets in both directions (o=2 r=-1)
+     expected /^[1-9][0-9]* [1-9][0-9]*$/
+     got      2 -1
+FAIL v6 pppoe [l3] steady: offloaded packets leave with the field empty
+     expected /^0$/
+     got      2
+PASS v6 pppoe [l3] the provider receives no bare IP frame of the flow on its lower device
+OBS  v6 pppoe [l3] the flow broke once offloaded: modes not probed
+15:40:50 == pppoe, flowtable devices { lan, wana, wanb, wanc, ulc }
+OBS  v4 pppoe [lower] mac-lan: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7535 id=1552047851} rx {none tagged=0 pppoe=44 pppip=42} after {r:lan=30/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=12956 id=1552047851 unreach=0} rx {none tagged=0 pppoe=66 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-}
+PASS v4 pppoe [lower] steady: offloaded, path 3
+PASS v4 pppoe [lower] steady: fast-path packets in both directions (o=42 r=21)
+PASS v4 pppoe [lower] steady: offloaded packets leave with the field empty
+PASS v4 pppoe [lower] the provider receives no bare IP frame of the flow on its lower device
+OBS  v4 pppoe [lower] LAN direction behaves as NEIGH
+OBS  v4 pppoe [lower] withdraw: steady {r:lan=20/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7478 id=3422493694} rx {none tagged=0 pppoe=46 pppip=44} after {slow_o=0 slow_r=0 offload=0 field=0x3 bytes=8323 id=3422493694 unreach=2} rx {none tagged=0 pppoe=5 pppip=1} client {echo=0 error=23 gap=1.66 first_error=0.53}
+PASS v4 pppoe [lower] transmit modes as the source predicts (LAN uplink)
+OBS  v4 pppoe [lower] DIRECT uplink, path route withdrawn: 1 packets still left through an uplink
+OBS  v4 pppoe [lower] withdraw-r: steady {r:lan=20/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7478 id=1760946673} rx {none tagged=0 pppoe=46 pppip=44} after {slow_o=0 slow_r=0 offload=0 field=0x3 bytes=8038 id=1760946673 unreach=1} rx {none tagged=0 pppoe=4 pppip=0} client {echo=0 error=23 gap=1.65 first_error=0.52} watcher: no re-creation
+PASS v4 pppoe [lower] DIRECT uplink, path route withdrawn with the flowtable re-created: nothing leaves through an uplink, the flow stops
+OBS  v4 pppoe [lower] cover: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7478 id=179080047} rx {none tagged=0 pppoe=44 pppip=42} after {o:wana=0/2 r:lan=0/2 slow_o=2 slow_r=2 offload=0 field=0x0 bytes=0 id= unreach=0} rx {none tagged=0 pppoe=5 pppip=1} client {echo=1 error=32 gap=1.63 first_error=0.08}
+OBS  v4 pppoe [lower] DIRECT uplink, main host route via a, no re-creation: 1 packets through wanc, 2 through a
+Terminated
+OBS  v4 pppoe [lower] cover-r: steady {r:lan=20/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7478 id=3611757147} rx {none tagged=0 pppoe=46 pppip=44} after {o:wana=0/1 r:lan=0/1 slow_o=2 slow_r=1 offload=0 field=0x0 bytes=0 id= unreach=0} rx {none tagged=0 pppoe=4 pppip=0} client {echo=0 error=29 gap=1.66 first_error=0.23} watcher: re-created -30 ms after the resume, exit 0
+PASS v4 pppoe [lower] DIRECT uplink, main host route via a with the watcher's re-creation: the re-creation succeeded, nothing through wanc, the main route followed
+OBS  v4 pppoe [lower] oneway-0: before {offload=1 field=0x3 bytes=22715 id=441143702} after {slow_o=0 slow_r=0 offload=1 field=0x3 bytes=38902 id=441143702} rx {none tagged=0 pppoe=323 pppip=319} -> through wanc and a: 319 0
+OBS  v4 pppoe [lower] DIRECT uplink, replies stopped, main host route via a, no re-creation: through wanc and a: 319 0
+OBS  v4 pppoe [lower] oneway-1: before {offload=1 field=0x3 bytes=22638 id=956247959} after {o:wana=0/310 slow_o=308 slow_r=0 offload=0 field=0x1 bytes=12210 id=1288836299} rx {none tagged=0 pppoe=2 pppip=0} -> through wanc and a: 0 310
+Terminated
+PASS v4 pppoe [lower] DIRECT uplink, replies stopped, main host route via a, after the watcher's re-creation: the re-creation succeeded, nothing through wanc, the main route followed
+OBS  v6 pppoe [lower] mac-lan: steady {r:lan=20/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=3390462628} rx {none tagged=0 pppoe=46 pppip=44} after {r:lan=30/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=17638 id=3390462628 unreach=0} rx {none tagged=0 pppoe=66 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-}
+PASS v6 pppoe [lower] steady: offloaded, path 3
+PASS v6 pppoe [lower] steady: fast-path packets in both directions (o=44 r=20)
+PASS v6 pppoe [lower] steady: offloaded packets leave with the field empty
+PASS v6 pppoe [lower] the provider receives no bare IP frame of the flow on its lower device
+OBS  v6 pppoe [lower] LAN direction behaves as NEIGH
+OBS  v6 pppoe [lower] withdraw: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=3694189556} rx {none tagged=0 pppoe=44 pppip=42} after {r:lan=30/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=17638 id=3694189556 unreach=0} rx {none tagged=0 pppoe=66 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-}
+PASS v6 pppoe [lower] transmit modes as the source predicts (LAN uplink)
+OBS  v6 pppoe [lower] DIRECT uplink, path route withdrawn: 64 packets still left through an uplink
+OBS  v6 pppoe [lower] withdraw-r: steady {r:lan=20/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=1033434677} rx {none tagged=0 pppoe=46 pppip=44} after {slow_o=0 slow_r=0 offload=0 field=0x3 bytes=11248 id=1033434677 unreach=8} rx {none tagged=0 pppoe=2 pppip=0} client {echo=0 error=23 gap=1.66 first_error=0.53} watcher: no re-creation
+PASS v6 pppoe [lower] DIRECT uplink, path route withdrawn with the flowtable re-created: nothing leaves through an uplink, the flow stops
+OBS  v6 pppoe [lower] cover: steady {r:lan=20/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=3104841076} rx {none tagged=0 pppoe=46 pppip=44} after {r:lan=30/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=17638 id=3104841076 unreach=0} rx {none tagged=0 pppoe=66 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-}
+OBS  v6 pppoe [lower] DIRECT uplink, main host route via a, no re-creation: 64 packets through wanc, 0 through a
+Terminated
+OBS  v6 pppoe [lower] cover-r: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=1755813324} rx {none tagged=0 pppoe=44 pppip=42} after {o:wana=0/1 r:lan=0/1 slow_o=2 slow_r=1 offload=0 field=0x0 bytes=0 id= unreach=0} rx {none tagged=0 pppoe=4 pppip=0} client {echo=0 error=29 gap=1.66 first_error=0.23} watcher: re-created -30 ms after the resume, exit 0
+PASS v6 pppoe [lower] DIRECT uplink, main host route via a with the watcher's re-creation: the re-creation succeeded, nothing through wanc, the main route followed
+OBS  v6 pppoe [lower] oneway-0: before {offload=1 field=0x3 bytes=34986 id=3005638896} after {slow_o=0 slow_r=0 offload=1 field=0x3 bytes=59982 id=3005638896} rx {none tagged=0 pppoe=324 pppip=320} -> through wanc and a: 320 0
+OBS  v6 pppoe [lower] DIRECT uplink, replies stopped, main host route via a, no re-creation: through wanc and a: 320 0
+OBS  v6 pppoe [lower] oneway-1: before {offload=1 field=0x3 bytes=34986 id=1088235458} after {o:wana=0/310 slow_o=308 slow_r=0 offload=0 field=0x1 bytes=18810 id=3160389462} rx {none tagged=0 pppoe=2 pppip=0} -> through wanc and a: 0 310
+Terminated
+PASS v6 pppoe [lower] DIRECT uplink, replies stopped, main host route via a, after the watcher's re-creation: the re-creation succeeded, nothing through wanc, the main route followed
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+15:42:05 ######## variant bridge-pppoe
+15:42:11 == bridge-pppoe, flowtable devices { br-lan, lan, lan2, wana, wanb, wanc, ulc }
+OBS  v4 bridge-pppoe [port] mac-lan: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7478 id=3706090603} rx {none tagged=0 pppoe=44 pppip=42} after {r:lan=7/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=8458 id=3706090603 unreach=0} rx {none tagged=0 pppoe=8 pppip=4} client {echo=0 error=23 gap=1.66 first_error=0.53}
+PASS v4 bridge-pppoe [port] steady: offloaded, path 3
+PASS v4 bridge-pppoe [port] steady: fast-path packets in both directions (o=42 r=21)
+PASS v4 bridge-pppoe [port] steady: offloaded packets leave with the field empty
+PASS v4 bridge-pppoe [port] the provider receives no bare IP frame of the flow on its lower device
+OBS  v4 bridge-pppoe [port] LAN direction behaves as DIRECT
+OBS  v4 bridge-pppoe [port] withdraw: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7478 id=3927198519} rx {none tagged=0 pppoe=44 pppip=42} after {r:lan=30/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=12956 id=3927198519 unreach=0} rx {none tagged=0 pppoe=68 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-}
+PASS v4 bridge-pppoe [port] transmit modes as the source predicts (LAN uplink)
+OBS  v4 bridge-pppoe [port] DIRECT uplink, path route withdrawn: 64 packets still left through an uplink
+OBS  v4 bridge-pppoe [port] withdraw-r: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7478 id=1343988306} rx {none tagged=0 pppoe=44 pppip=42} after {slow_o=0 slow_r=0 offload=0 field=0x3 bytes=8038 id=1343988306 unreach=2} rx {none tagged=0 pppoe=4 pppip=0} client {echo=0 error=23 gap=1.66 first_error=0.53} watcher: no re-creation
+PASS v4 bridge-pppoe [port] DIRECT uplink, path route withdrawn with the flowtable re-created: nothing leaves through an uplink, the flow stops
+OBS  v4 bridge-pppoe [port] cover: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7644 id=462009820} rx {none tagged=0 pppoe=44 pppip=42} after {r:lan=30/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=12956 id=462009820 unreach=0} rx {none tagged=0 pppoe=68 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-}
+OBS  v4 bridge-pppoe [port] DIRECT uplink, main host route via a, no re-creation: 64 packets through wanc, 0 through a
+Terminated
+OBS  v4 bridge-pppoe [port] cover-r: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7478 id=3508589199} rx {none tagged=0 pppoe=44 pppip=42} after {o:wana=0/1 r:br_lan=0/1 r:lan=0/1 slow_o=2 slow_r=1 offload=0 field=0x0 bytes=0 id= unreach=0} rx {none tagged=0 pppoe=4 pppip=0} client {echo=0 error=29 gap=1.66 first_error=0.23} watcher: re-created -28 ms after the resume, exit 0
+PASS v4 bridge-pppoe [port] DIRECT uplink, main host route via a with the watcher's re-creation: the re-creation succeeded, nothing through wanc, the main route followed
+OBS  v4 bridge-pppoe [port] oneway-0: before {offload=1 field=0x3 bytes=22638 id=91478449} after {slow_o=0 slow_r=0 offload=1 field=0x3 bytes=38862 id=91478449} rx {none tagged=0 pppoe=322 pppip=320} -> through wanc and a: 320 0
+OBS  v4 bridge-pppoe [port] DIRECT uplink, replies stopped, main host route via a, no re-creation: through wanc and a: 320 0
+OBS  v4 bridge-pppoe [port] oneway-1: before {offload=1 field=0x3 bytes=22638 id=3509345759} after {o:wana=0/312 slow_o=310 slow_r=0 offload=0 field=0x1 bytes=12284 id=915176660} rx {none tagged=0 pppoe=4 pppip=0} -> through wanc and a: 0 312
+Terminated
+PASS v4 bridge-pppoe [port] DIRECT uplink, replies stopped, main host route via a, after the watcher's re-creation: the re-creation succeeded, nothing through wanc, the main route followed
+Terminated
+OBS  v4 bridge-pppoe [port] mac-lan-r: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7478 id=4098281286} rx {none tagged=0 pppoe=44 pppip=42} after {o:wanc=0/2 r:br_lan=0/1 r:lan=29/1 slow_o=2 slow_r=1 offload=1 field=0x3 bytes=12956 id=4098281286 unreach=0} rx {none tagged=0 pppoe=68 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-} watcher: re-created -26 ms after the resume, exit 0
+PASS v4 bridge-pppoe [port] DIRECT LAN direction, the client's MAC changed with the neighbour watcher's re-creation: the re-creation succeeded, the flow continues
+OBS  v4 bridge-pppoe [port] move: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7478 id=1740831972} rx {none tagged=0 pppoe=44 pppip=42} after {o:wanc=0/4 r:lan=7/0 slow_o=4 slow_r=0 offload=1 field=0x3 bytes=8458 id=1740831972 unreach=0} rx {none tagged=0 pppoe=8 pppip=4} client {echo=0 error=23 gap=1.66 first_error=0.53}
+OBS  v4 bridge-pppoe [port] band steering, no re-creation: client {echo=0 error=23 gap=1.66 first_error=0.53}
+Terminated
+OBS  v4 bridge-pppoe [port] move-r: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=7644 id=2444726178} rx {none tagged=0 pppoe=44 pppip=42} after {o:wanc=0/2 r:br_lan=0/1 r:lan2=29/1 slow_o=2 slow_r=1 offload=1 field=0x3 bytes=13122 id=2444726178 unreach=0} rx {none tagged=0 pppoe=68 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-} watcher: re-created 18 ms after the resume, exit 0
+PASS v4 bridge-pppoe [port] band steering with the FDB watcher's re-creation: the re-creation succeeded, the flow continues on the new port
+OBS  v6 bridge-pppoe [port] mac-lan: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=1887954043} rx {none tagged=0 pppoe=44 pppip=42} after {r:lan=7/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=11500 id=1887954043 unreach=0} rx {none tagged=0 pppoe=6 pppip=4} client {echo=0 error=23 gap=1.66 first_error=0.53}
+PASS v6 bridge-pppoe [port] steady: offloaded, path 3
+PASS v6 bridge-pppoe [port] steady: fast-path packets in both directions (o=42 r=21)
+PASS v6 bridge-pppoe [port] steady: offloaded packets leave with the field empty
+PASS v6 bridge-pppoe [port] the provider receives no bare IP frame of the flow on its lower device
+OBS  v6 bridge-pppoe [port] LAN direction behaves as DIRECT
+OBS  v6 bridge-pppoe [port] withdraw: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=1269142022} rx {none tagged=0 pppoe=44 pppip=42} after {r:lan=30/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=17638 id=1269142022 unreach=0} rx {none tagged=0 pppoe=66 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-}
+PASS v6 bridge-pppoe [port] transmit modes as the source predicts (LAN uplink)
+OBS  v6 bridge-pppoe [port] DIRECT uplink, path route withdrawn: 64 packets still left through an uplink
+OBS  v6 bridge-pppoe [port] withdraw-r: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=740350849} rx {none tagged=0 pppoe=44 pppip=42} after {slow_o=0 slow_r=0 offload=0 field=0x3 bytes=11248 id=740350849 unreach=8} rx {none tagged=0 pppoe=2 pppip=0} client {echo=0 error=23 gap=1.66 first_error=0.53} watcher: no re-creation
+PASS v6 bridge-pppoe [port] DIRECT uplink, path route withdrawn with the flowtable re-created: nothing leaves through an uplink, the flow stops
+OBS  v6 bridge-pppoe [port] cover: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=2975881003} rx {none tagged=0 pppoe=44 pppip=42} after {r:lan=30/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=17864 id=2975881003 unreach=0} rx {none tagged=0 pppoe=66 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-}
+OBS  v6 bridge-pppoe [port] DIRECT uplink, main host route via a, no re-creation: 64 packets through wanc, 0 through a
+Terminated
+OBS  v6 bridge-pppoe [port] cover-r: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=3660274533} rx {none tagged=0 pppoe=44 pppip=42} after {o:wana=0/1 r:br_lan=0/1 r:lan=0/1 slow_o=2 slow_r=1 offload=0 field=0x0 bytes=0 id= unreach=0} rx {none tagged=0 pppoe=4 pppip=0} client {echo=0 error=29 gap=1.66 first_error=0.23} watcher: re-created -29 ms after the resume, exit 0
+PASS v6 bridge-pppoe [port] DIRECT uplink, main host route via a with the watcher's re-creation: the re-creation succeeded, nothing through wanc, the main route followed
+OBS  v6 bridge-pppoe [port] oneway-0: before {offload=1 field=0x3 bytes=34986 id=3598158263} after {slow_o=0 slow_r=0 offload=1 field=0x3 bytes=60158 id=3598158263} rx {none tagged=0 pppoe=323 pppip=319} -> through wanc and a: 319 0
+OBS  v6 bridge-pppoe [port] DIRECT uplink, replies stopped, main host route via a, no re-creation: through wanc and a: 319 0
+OBS  v6 bridge-pppoe [port] oneway-1: before {offload=1 field=0x3 bytes=35043 id=2499817227} after {o:wana=0/309 slow_o=308 slow_r=0 offload=0 field=0x1 bytes=18867 id=3453320839} rx {none tagged=0 pppoe=4 pppip=0} -> through wanc and a: 0 309
+Terminated
+PASS v6 bridge-pppoe [port] DIRECT uplink, replies stopped, main host route via a, after the watcher's re-creation: the re-creation succeeded, nothing through wanc, the main route followed
+Terminated
+OBS  v6 bridge-pppoe [port] mac-lan-r: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=3700045708} rx {none tagged=0 pppoe=44 pppip=42} after {o:wanc=0/2 r:br_lan=0/1 r:lan=29/1 slow_o=2 slow_r=1 offload=1 field=0x3 bytes=17638 id=3700045708 unreach=0} rx {none tagged=0 pppoe=68 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-} watcher: re-created -31 ms after the resume, exit 0
+PASS v6 bridge-pppoe [port] DIRECT LAN direction, the client's MAC changed with the neighbour watcher's re-creation: the re-creation succeeded, the flow continues
+OBS  v6 bridge-pppoe [port] move: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=2149525337} rx {none tagged=0 pppoe=44 pppip=42} after {o:wanc=0/4 r:lan=7/0 slow_o=4 slow_r=0 offload=1 field=0x3 bytes=11500 id=2149525337 unreach=0} rx {none tagged=0 pppoe=6 pppip=4} client {echo=0 error=23 gap=1.66 first_error=0.53}
+OBS  v6 bridge-pppoe [port] band steering, no re-creation: client {echo=0 error=23 gap=1.66 first_error=0.53}
+Terminated
+OBS  v6 bridge-pppoe [port] move-r: steady {r:lan=21/0 slow_o=0 slow_r=0 offload=1 field=0x3 bytes=10180 id=199578039} rx {none tagged=0 pppoe=44 pppip=42} after {o:wanc=0/2 r:br_lan=0/1 r:lan2=29/1 slow_o=2 slow_r=1 offload=1 field=0x3 bytes=17638 id=199578039 unreach=0} rx {none tagged=0 pppoe=68 pppip=64} client {echo=33 error=0 gap=0.05 first_error=-} watcher: re-created 21 ms after the resume, exit 0
+PASS v6 bridge-pppoe [port] band steering with the FDB watcher's re-creation: the re-creation succeeded, the flow continues on the new port
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0
+
+t1-modes.sh: 38 passed, 6 failed (kernel 7.2.6-070206-generic, nftables v1.1.7 (Commodore Bullmoose #8))
+OBS  leak sink, packets received over the whole run (v4 v6): 

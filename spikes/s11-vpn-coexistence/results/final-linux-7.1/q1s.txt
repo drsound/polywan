@@ -1,0 +1,249 @@
+######## t1-q1.sh (S11) 2026-10-20T12:46:14Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+# openvpn 2.7.8, openconnect v9.12-3+deb13u2, ocserv 1.3.0, pppd 2.5.2, wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0
+# revision: 3a32be7 2026-10-20T14:09:45+02:00
+# snapshots: /root/spikes/s11/final-cur/q1s/snapshots
+# DCO available: yes; configurations: ovpn-def1 ovpn-def1-ipv6 ovpn-rg-ipv6 ovpn6-outer dco-def1; arms: Hs
+
+=== ovpn-def1 arm Hs order pwfirst (- S4 100/101 ovpn)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [up] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 tun0 v6 wanb
+  OBS [ovpn-def1/Hs-pwfirst device] tun0 kind tun
+  OBS [ovpn-def1/Hs-pwfirst route manager] 1792500380.387758 v4 none: main's choice is the uplink wana;1792500380.396816 v6 none: main's choice is the uplink wana;1792500380.931186 v4 install split 0.0.0.0/1 via 10.8.0.1 dev tun0;1792500380.933362 v4 install split 128.0.0.0/1 via 10.8.0.1 dev tun0; table: v4 - v6 -
+  PASS [ovpn-def1/Hs-pwfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-def1/Hs-pwfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-def1/Hs-pwfirst router v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [ovpn-def1/Hs-pwfirst client v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  OBS [ovpn-def1/Hs-pwfirst transport (ovpn, during the flows)] a=32 b=0 v=0
+  PASS [ovpn-def1/Hs-pwfirst transport on an uplink, never in the tunnel] a=32 b=0 v=0
+  PASS [ovpn-def1/Hs-pwfirst router DNS to 8.8.8.8] ok v
+  PASS [ovpn-def1/Hs-pwfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ovpn-def1/Hs-pwfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn-def1/Hs-pwfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-def1/Hs-pwfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-def1/Hs-pwfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [ovpn-def1/Hs-pwfirst after the VPN stopped] main v4 wana/100 wanb/101 v6 wana/100 wanb/101
+  PASS [ovpn-def1/Hs-pwfirst foreign table empty after the VPN stopped] 0 0
+  PASS [ovpn-def1/Hs-pwfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn-def1/Hs-pwfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+
+=== ovpn-def1 arm Hs order vpnfirst (- S4 100/101 ovpn)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [up] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 tun0 v6 wanb
+  OBS [ovpn-def1/Hs-vpnfirst device] tun0 kind tun
+  OBS [ovpn-def1/Hs-vpnfirst route manager] 1792500402.648326 v4 none: main's choice is the uplink wana;1792500402.655128 v4 install split 0.0.0.0/1 via 10.8.0.1 dev tun0;1792500402.657329 v4 install split 128.0.0.0/1 via 10.8.0.1 dev tun0;1792500402.661711 v6 none: main's choice is the uplink wana; table: v4 - v6 -
+  PASS [ovpn-def1/Hs-vpnfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-def1/Hs-vpnfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-def1/Hs-vpnfirst router v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [ovpn-def1/Hs-vpnfirst client v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  OBS [ovpn-def1/Hs-vpnfirst transport (ovpn, during the flows)] a=32 b=0 v=0
+  PASS [ovpn-def1/Hs-vpnfirst transport on an uplink, never in the tunnel] a=32 b=0 v=0
+  PASS [ovpn-def1/Hs-vpnfirst router DNS to 8.8.8.8] ok v
+  PASS [ovpn-def1/Hs-vpnfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ovpn-def1/Hs-vpnfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn-def1/Hs-vpnfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-def1/Hs-vpnfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-def1/Hs-vpnfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [ovpn-def1/Hs-vpnfirst after the VPN stopped] main v4 wana/100 wanb/101 v6 wana/100 wanb/101
+  PASS [ovpn-def1/Hs-vpnfirst foreign table empty after the VPN stopped] 0 0
+  PASS [ovpn-def1/Hs-vpnfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [ovpn-def1/Hs-vpnfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+
+=== ovpn-def1-ipv6 arm Hs order pwfirst (- S4S6 100/101 ovpn)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [up] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 tun0 v6 tun0
+  OBS [ovpn-def1-ipv6/Hs-pwfirst device] tun0 kind tun
+  OBS [ovpn-def1-ipv6/Hs-pwfirst route manager] 1792500424.288548 v4 none: main's choice is the uplink wana;1792500424.297724 v6 none: main's choice is the uplink wana;1792500424.833500 v4 install split 0.0.0.0/1 via 10.8.0.1 dev tun0;1792500424.835691 v4 install split 128.0.0.0/1 via 10.8.0.1 dev tun0;1792500424.846658 v6 install split ::/3 dev tun0;1792500424.848821 v6 install split 2000::/4 dev tun0;1792500424.850903 v6 install split 3000::/4 dev tun0;1792500424.853057 v6 install split fc00::/7 dev tun0; table: v4 - v6 -
+  PASS [ovpn-def1-ipv6/Hs-pwfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-def1-ipv6/Hs-pwfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-def1-ipv6/Hs-pwfirst router v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  PASS [ovpn-def1-ipv6/Hs-pwfirst client v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [ovpn-def1-ipv6/Hs-pwfirst transport (ovpn, during the flows)] a=63 b=0 v=0
+  PASS [ovpn-def1-ipv6/Hs-pwfirst transport on an uplink, never in the tunnel] a=63 b=0 v=0
+  PASS [ovpn-def1-ipv6/Hs-pwfirst router DNS to 8.8.8.8] ok v
+  PASS [ovpn-def1-ipv6/Hs-pwfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ovpn-def1-ipv6/Hs-pwfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn-def1-ipv6/Hs-pwfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-def1-ipv6/Hs-pwfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-def1-ipv6/Hs-pwfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [ovpn-def1-ipv6/Hs-pwfirst after the VPN stopped] main v4 wana/100 wanb/101 v6 wana/100 wanb/101
+  PASS [ovpn-def1-ipv6/Hs-pwfirst foreign table empty after the VPN stopped] 0 0
+  PASS [ovpn-def1-ipv6/Hs-pwfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn-def1-ipv6/Hs-pwfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+
+=== ovpn-def1-ipv6 arm Hs order vpnfirst (- S4S6 100/101 ovpn)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [up] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 tun0 v6 tun0
+  OBS [ovpn-def1-ipv6/Hs-vpnfirst device] tun0 kind tun
+  OBS [ovpn-def1-ipv6/Hs-vpnfirst route manager] 1792500446.360831 v4 none: main's choice is the uplink wana;1792500446.367564 v4 install split 0.0.0.0/1 via 10.8.0.1 dev tun0;1792500446.369785 v4 install split 128.0.0.0/1 via 10.8.0.1 dev tun0;1792500446.374227 v6 none: main's choice is the uplink wana;1792500446.381175 v6 install split ::/3 dev tun0;1792500446.383288 v6 install split 2000::/4 dev tun0;1792500446.385453 v6 install split 3000::/4 dev tun0;1792500446.387547 v6 install split fc00::/7 dev tun0; table: v4 - v6 -
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst router v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst client v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [ovpn-def1-ipv6/Hs-vpnfirst transport (ovpn, during the flows)] a=64 b=0 v=0
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst transport on an uplink, never in the tunnel] a=64 b=0 v=0
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst router DNS to 8.8.8.8] ok v
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [ovpn-def1-ipv6/Hs-vpnfirst after the VPN stopped] main v4 wana/100 wanb/101 v6 wana/100 wanb/101
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst foreign table empty after the VPN stopped] 0 0
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [ovpn-def1-ipv6/Hs-vpnfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+
+=== ovpn-rg-ipv6 arm Hs order pwfirst (D4 S6 100/101 ovpn)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [up] main defaults v4 tun0/0 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 tun0 v6 tun0
+  OBS [ovpn-rg-ipv6/Hs-pwfirst device] tun0 kind tun
+  OBS [ovpn-rg-ipv6/Hs-pwfirst route manager] 1792500468.089965 v4 none: main's choice is the uplink wana;1792500468.098927 v6 none: main's choice is the uplink wana;1792500468.629414 v4 install default via 10.8.0.1 dev tun0 (metric 0 in main);1792500468.645170 v6 install split ::/3 dev tun0;1792500468.647298 v6 install split 2000::/4 dev tun0;1792500468.649444 v6 install split 3000::/4 dev tun0;1792500468.651703 v6 install split fc00::/7 dev tun0; table: v4 tun0 v6 -
+  PASS [ovpn-rg-ipv6/Hs-pwfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-rg-ipv6/Hs-pwfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-rg-ipv6/Hs-pwfirst router v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  PASS [ovpn-rg-ipv6/Hs-pwfirst client v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [ovpn-rg-ipv6/Hs-pwfirst transport (ovpn, during the flows)] a=64 b=0 v=0
+  PASS [ovpn-rg-ipv6/Hs-pwfirst transport on an uplink, never in the tunnel] a=64 b=0 v=0
+  PASS [ovpn-rg-ipv6/Hs-pwfirst router DNS to 8.8.8.8] ok v
+  PASS [ovpn-rg-ipv6/Hs-pwfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ovpn-rg-ipv6/Hs-pwfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn-rg-ipv6/Hs-pwfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-rg-ipv6/Hs-pwfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-rg-ipv6/Hs-pwfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/0 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [ovpn-rg-ipv6/Hs-pwfirst after the VPN stopped] main v4 wana/0 wanb/101 v6 wana/100 wanb/101
+  PASS [ovpn-rg-ipv6/Hs-pwfirst foreign table empty after the VPN stopped] 0 0
+  PASS [ovpn-rg-ipv6/Hs-pwfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn-rg-ipv6/Hs-pwfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+
+=== ovpn-rg-ipv6 arm Hs order vpnfirst (D4 S6 100/101 ovpn)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [up] main defaults v4 tun0/0 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 tun0 v6 tun0
+  OBS [ovpn-rg-ipv6/Hs-vpnfirst device] tun0 kind tun
+  OBS [ovpn-rg-ipv6/Hs-vpnfirst route manager] 1792500490.028335 v4 install default via 10.8.0.1 dev tun0 (metric 0 in main);1792500490.037434 v6 none: main's choice is the uplink wana;1792500490.044490 v6 install split ::/3 dev tun0;1792500490.046662 v6 install split 2000::/4 dev tun0;1792500490.048818 v6 install split 3000::/4 dev tun0;1792500490.050972 v6 install split fc00::/7 dev tun0; table: v4 tun0 v6 -
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst router v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst client v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [ovpn-rg-ipv6/Hs-vpnfirst transport (ovpn, during the flows)] a=64 b=0 v=0
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst transport on an uplink, never in the tunnel] a=64 b=0 v=0
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst router DNS to 8.8.8.8] ok v
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/0 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [ovpn-rg-ipv6/Hs-vpnfirst after the VPN stopped] main v4 wana/0 wanb/101 v6 wana/100 wanb/101
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst foreign table empty after the VPN stopped] 0 0
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn-rg-ipv6/Hs-vpnfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+
+=== ovpn6-outer arm Hs order pwfirst (D4 S6 100/101 ovpn)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [up] main defaults v4 tun0/0 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 tun0 v6 tun0
+  OBS [ovpn6-outer/Hs-pwfirst device] tun0 kind tun
+  OBS [ovpn6-outer/Hs-pwfirst route manager] 1792500511.737114 v4 none: main's choice is the uplink wana;1792500511.746114 v6 none: main's choice is the uplink wana;1792500512.277532 v4 install default via 10.6.0.1 dev tun0 (metric 0 in main);1792500512.293078 v6 install split ::/3 dev tun0;1792500512.295188 v6 install split 2000::/4 dev tun0;1792500512.297364 v6 install split 3000::/4 dev tun0;1792500512.299541 v6 install split fc00::/7 dev tun0; table: v4 tun0 v6 -
+  PASS [ovpn6-outer/Hs-pwfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn6-outer/Hs-pwfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn6-outer/Hs-pwfirst router v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  PASS [ovpn6-outer/Hs-pwfirst client v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [ovpn6-outer/Hs-pwfirst transport (ovpn6, during the flows)] a=64 b=0 v=0
+  PASS [ovpn6-outer/Hs-pwfirst transport on an uplink, never in the tunnel] a=64 b=0 v=0
+  PASS [ovpn6-outer/Hs-pwfirst router DNS to 8.8.8.8] ok v
+  PASS [ovpn6-outer/Hs-pwfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ovpn6-outer/Hs-pwfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn6-outer/Hs-pwfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn6-outer/Hs-pwfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn6-outer/Hs-pwfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/0 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [ovpn6-outer/Hs-pwfirst after the VPN stopped] main v4 wana/0 wanb/101 v6 wana/100 wanb/101
+  PASS [ovpn6-outer/Hs-pwfirst foreign table empty after the VPN stopped] 0 0
+  PASS [ovpn6-outer/Hs-pwfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [ovpn6-outer/Hs-pwfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+
+=== ovpn6-outer arm Hs order vpnfirst (D4 S6 100/101 ovpn)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  openvpn c up after 0.2 s: TUN/TAP device tun0 opened
+  [up] main defaults v4 tun0/0 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 tun0 v6 tun0
+  OBS [ovpn6-outer/Hs-vpnfirst device] tun0 kind tun
+  OBS [ovpn6-outer/Hs-vpnfirst route manager] 1792500533.859902 v4 install default via 10.6.0.1 dev tun0 (metric 0 in main);1792500533.869375 v6 none: main's choice is the uplink wana;1792500533.876308 v6 install split ::/3 dev tun0;1792500533.878564 v6 install split 2000::/4 dev tun0;1792500533.880768 v6 install split 3000::/4 dev tun0;1792500533.883000 v6 install split fc00::/7 dev tun0; table: v4 tun0 v6 -
+  PASS [ovpn6-outer/Hs-vpnfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn6-outer/Hs-vpnfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [ovpn6-outer/Hs-vpnfirst router v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  PASS [ovpn6-outer/Hs-vpnfirst client v6] ok via=v (4 flows): tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; tcp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2; udp 2001:db8:100::10 ok@v seen 2001:db8:ff07::2
+  OBS [ovpn6-outer/Hs-vpnfirst transport (ovpn6, during the flows)] a=64 b=0 v=0
+  PASS [ovpn6-outer/Hs-vpnfirst transport on an uplink, never in the tunnel] a=64 b=0 v=0
+  PASS [ovpn6-outer/Hs-vpnfirst router DNS to 8.8.8.8] ok v
+  PASS [ovpn6-outer/Hs-vpnfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [ovpn6-outer/Hs-vpnfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn6-outer/Hs-vpnfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn6-outer/Hs-vpnfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [ovpn6-outer/Hs-vpnfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/0 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [ovpn6-outer/Hs-vpnfirst after the VPN stopped] main v4 wana/0 wanb/101 v6 wana/100 wanb/101
+  PASS [ovpn6-outer/Hs-vpnfirst foreign table empty after the VPN stopped] 0 0
+  PASS [ovpn6-outer/Hs-vpnfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [ovpn6-outer/Hs-vpnfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+
+=== dco-def1 arm Hs order pwfirst (- S4 100/101 ovpn)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  openvpn c up after 0.2 s: DCO device ovpn0 opened
+  [up] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 ovpn0 v6 wanb
+  OBS [dco-def1/Hs-pwfirst device] ovpn0 kind ovpn
+  OBS [dco-def1/Hs-pwfirst route manager] 1792500555.626636 v4 none: main's choice is the uplink wana;1792500555.635910 v6 none: main's choice is the uplink wana;1792500556.176747 v4 install split 0.0.0.0/1 via 10.8.0.1 dev ovpn0;1792500556.178897 v4 install split 128.0.0.0/1 via 10.8.0.1 dev ovpn0; table: v4 - v6 -
+  PASS [dco-def1/Hs-pwfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [dco-def1/Hs-pwfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [dco-def1/Hs-pwfirst router v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [dco-def1/Hs-pwfirst client v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  OBS [dco-def1/Hs-pwfirst transport (ovpn, during the flows)] a=29 b=0 v=0
+  PASS [dco-def1/Hs-pwfirst transport on an uplink, never in the tunnel] a=29 b=0 v=0
+  PASS [dco-def1/Hs-pwfirst router DNS to 8.8.8.8] ok v
+  PASS [dco-def1/Hs-pwfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [dco-def1/Hs-pwfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [dco-def1/Hs-pwfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [dco-def1/Hs-pwfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [dco-def1/Hs-pwfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [dco-def1/Hs-pwfirst after the VPN stopped] main v4 wana/100 wanb/101 v6 wana/100 wanb/101
+  PASS [dco-def1/Hs-pwfirst foreign table empty after the VPN stopped] 0 0
+  PASS [dco-def1/Hs-pwfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [dco-def1/Hs-pwfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+
+=== dco-def1 arm Hs order vpnfirst (- S4 100/101 ovpn)
+  [before] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wana v6 wana
+  openvpn c up after 0.2 s: DCO device ovpn0 opened
+  [up] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 ovpn0 v6 wanb
+  OBS [dco-def1/Hs-vpnfirst device] ovpn0 kind ovpn
+  OBS [dco-def1/Hs-vpnfirst route manager] 1792500577.878995 v4 none: main's choice is the uplink wana;1792500577.886308 v4 install split 0.0.0.0/1 via 10.8.0.1 dev ovpn0;1792500577.888783 v4 install split 128.0.0.0/1 via 10.8.0.1 dev ovpn0;1792500577.893190 v6 none: main's choice is the uplink wana; table: v4 - v6 -
+  PASS [dco-def1/Hs-vpnfirst router v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [dco-def1/Hs-vpnfirst client v4] ok via=v (4 flows): tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2; tcp 198.18.100.10 ok@v seen 198.18.7.2; udp 198.18.100.10 ok@v seen 198.18.7.2
+  PASS [dco-def1/Hs-vpnfirst router v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [dco-def1/Hs-vpnfirst client v6] ok via=uplink (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  OBS [dco-def1/Hs-vpnfirst transport (ovpn, during the flows)] a=28 b=0 v=0
+  PASS [dco-def1/Hs-vpnfirst transport on an uplink, never in the tunnel] a=28 b=0 v=0
+  PASS [dco-def1/Hs-vpnfirst router DNS to 8.8.8.8] ok v
+  PASS [dco-def1/Hs-vpnfirst inbound to the router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [dco-def1/Hs-vpnfirst router bound to a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [dco-def1/Hs-vpnfirst router bound to b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [dco-def1/Hs-vpnfirst policy udp -> b (client)] ok via=b (4 flows): udp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [dco-def1/Hs-vpnfirst policy tcp -> b (client)] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  [down] main defaults v4 wana/100 wanb/101, v6 wana/100 wanb/101; route get (all rules) v4 wanb v6 wanb
+  OBS [dco-def1/Hs-vpnfirst after the VPN stopped] main v4 wana/100 wanb/101 v6 wana/100 wanb/101
+  PASS [dco-def1/Hs-vpnfirst foreign table empty after the VPN stopped] 0 0
+  PASS [dco-def1/Hs-vpnfirst after router v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [dco-def1/Hs-vpnfirst after client v4] ok via=uplink (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+
+RESULT t1-q1.sh: PASS=140 FAIL=0 INCONCLUSIVE=0 OBS=40

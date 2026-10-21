@@ -1,0 +1,9 @@
+# Q1 production, reported cells (c) at the TIME_WAIT fix: the run of
+# prod-report.txt stopped at c300-v4 (the client's TIME_WAIT limit, 16 384,
+# below 300/s x 60 s: sockets closed without TIME_WAIT, ports reused at
+# once, path evidence crossed). All four (c) cells rerun here at one
+# revision, c100-v4 included; prod-report.txt keeps (a) and (b) at 50%.
+c100-v4 5 60 125 conn 4 100 200:2048
+c300-v4 5 60 125 conn 4 300 200:2048
+c100-v6 5 60 125 conn 6 100 200:2048
+c300-v6 5 60 125 conn 6 300 200:2048

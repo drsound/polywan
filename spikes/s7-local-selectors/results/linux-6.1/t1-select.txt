@@ -1,0 +1,285 @@
+# revision: f5355a9 on spikes-2.1 + working tree, synced 2026-10-12T18:17:39Z
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+# revision:   c91e856cf82c80e61de63438e239d4e063bad8b0ff2a6319aaefc4c0c09e4f1f  s7-local-selectors/a1-hook.sh
+# revision:   3a2a6a16ece8ff4614b9fd129316cc237f58fae8fe4cea1ec3b8365cde5d9804  s7-local-selectors/a2-unit.sh
+# revision:   0efce17a83bd9796062c7477c7251e36f4cef62c36d6b4ded91e04fc9b2c87ee  s7-local-selectors/run.sh
+# revision:   5ef7c2d17671855532bc8ad7b80cf0a71d5f0b179f215caab8f6240e29cfe1d2  s7-local-selectors/s7lib.sh
+# revision:   2ea91165b76226eacf2380c247b24259c124d08e5de34319e0923099d93a30ce  s7-local-selectors/t1-select.sh
+# revision:   25a4cf42b621a4e2e59f08182429bcdf6c4b43d0dba82335a9b20d16329ed555  s7-local-selectors/t2-continuity.sh
+# revision:   d35751381d1f2bbc56c923490888d048a52f1e8d5688bdce42956e1a49b1835b  s7-local-selectors/t3-binding.sh
+# revision:   fb1303c8c714acf5025f98305985a8c123ccca11499d13941bb83f3f4b344581  s7-local-selectors/t4-fallthrough.sh
+# revision:   788eec4085b5c788d762992ad9c8d5d5eaa91a02404cceac265a2e68090d61c5  s7-local-selectors/t5-regress.sh
+# revision:   e942861a3c7941a5e32dfd60662734682b722e185f15d687cb5d5bb0d929728b  s7-local-selectors/t6-lifetime.sh
+# revision:   e5f5b9afdbaf566a04334fffc95512f0c6b61b24d40a759d8d2a384c85277e6e  s7-local-selectors/t7-f1.sh
+# revision:   624b6e39b810cd3d915ca8e8976b56671be24247f66f239aed66f0cb19b2f6c0  s7-local-selectors/t8-bprime.sh
+# revision:   942cc074b3b24f67cf3ebdcb8640fe58194111bd7804519046f9288aacd01a5f  s7-local-selectors/s7obs.py
+# revision:   d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+# revision:   933f9c3f9f2bdbb7883a3bfad37ac72082224f3053a4ee687a0c74c9ad7664bd  s7-local-selectors/s7stale.py
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), ip utility, iproute2-6.1.0, libbpf 1.1.2
+---- snapshot layout H
+  4 0:	from all lookup local
+  4 1001:	from all fwmark 0x41000000/0xff000000 lookup 1001 proto 249
+  4 1002:	from all fwmark 0x42000000/0xff000000 lookup 1002 proto 249
+  4 1003:	from all fwmark 0x43000000/0xff000000 lookup 1003 proto 249
+  4 1064:	from all fwmark 0x40000000/0xc0000000 unreachable proto 249
+  4 1100:	from all lookup main suppress_prefixlength 0 proto 249
+  4 1201:	from all fwmark 0x1000000/0xff000000 lookup 1001 proto 249
+  4 1202:	from all fwmark 0x2000000/0xff000000 lookup 1002 proto 249
+  4 1203:	from all fwmark 0x3000000/0xff000000 lookup 1003 proto 249
+  4 1264:	from all fwmark 0x1000000/0xc1000000 unreachable proto 249
+  4 1264:	from all fwmark 0x2000000/0xc2000000 unreachable proto 249
+  4 1264:	from all fwmark 0x4000000/0xc4000000 unreachable proto 249
+  4 1264:	from all fwmark 0x8000000/0xc8000000 unreachable proto 249
+  4 1264:	from all fwmark 0x10000000/0xd0000000 unreachable proto 249
+  4 1264:	from all fwmark 0x20000000/0xe0000000 unreachable proto 249
+  4 1301:	from 192.0.2.2 iif lo lookup 1001 proto 249
+  4 1302:	from 198.51.100.2 iif lo lookup 1002 proto 249
+  4 1303:	from 203.0.113.2 iif lo lookup 1003 proto 249
+  4 1364:	from 192.0.2.2 iif lo unreachable proto 249
+  4 1364:	from 198.51.100.2 iif lo unreachable proto 249
+  4 1364:	from 203.0.113.2 iif lo unreachable proto 249
+  4 1401:	from all fwmark 0x81000000/0xbf000000 lookup 1065 proto 249
+  4 1402:	from all fwmark 0x82000000/0xbf000000 lookup 1066 proto 249
+  4 1403:	from all fwmark 0x83000000/0xbf000000 lookup 1067 proto 249
+  4 1404:	from all fwmark 0x84000000/0xbf000000 lookup 1068 proto 249
+  4 1464:	from all fwmark 0xc0000000/0xc0000000 unreachable proto 249
+  4 1465:	from all fwmark 0x80000000/0xe0000000 goto 1579 proto 249
+  4 1500:	from all fwmark 0xa6000000/0xff000000 iif lo uidrange 4242-4242 lookup 1068 proto 249
+  4 1501:	from all fwmark 0xa6000000/0xff000000 iif lo uidrange 4242-4242 goto 1579 proto 249
+  4 1502:	from all iif lo uidrange 4242-4242 lookup 1065 proto 249
+  4 1503:	from all iif lo uidrange 4242-4242 goto 1579 proto 249
+  4 1504:	from all fwmark 0xa1000000/0xff000000 iif lo lookup 1065 proto 249
+  4 1505:	from all fwmark 0xa1000000/0xff000000 iif lo goto 1579 proto 249
+  4 1506:	from all fwmark 0xa2000000/0xff000000 iif lo ipproto tcp dport 443 lookup 1065 proto 249
+  4 1507:	from all fwmark 0xa2000000/0xff000000 iif lo ipproto tcp dport 443 goto 1579 proto 249
+  4 1508:	from all fwmark 0xa2000000/0xff000000 iif lo ipproto udp dport 53 lookup 1065 proto 249
+  4 1509:	from all fwmark 0xa2000000/0xff000000 iif lo ipproto udp dport 53 goto 1579 proto 249
+  4 1510:	from all to 198.18.100.128/25 fwmark 0xa2000000/0xff000000 iif lo lookup 1065 proto 249
+  4 1511:	from all to 198.18.100.128/25 fwmark 0xa2000000/0xff000000 iif lo goto 1579 proto 249
+  4 1512:	from all fwmark 0xa3000000/0xff000000 iif lo lookup 1067 proto 249
+  4 1513:	from all fwmark 0xa3000000/0xff000000 iif lo goto 1579 proto 249
+  4 1514:	from all fwmark 0xa4000000/0xff000000 iif lo lookup 1067 proto 249
+  4 1515:	from all fwmark 0xa4000000/0xff000000 iif lo unreachable proto 249
+  4 1516:	from all fwmark 0xa5000000/0xff000000 iif lo lookup 1066 proto 249
+  4 1517:	from all fwmark 0xa5000000/0xff000000 iif lo goto 1579 proto 249
+  4 1579:	from all nop proto 249
+  4 1600:	from all lookup 1000 proto 249
+  4 1699:	from all unreachable proto 249
+  4 32766:	from all lookup main
+  4 32767:	from all lookup default
+  6 0:	from all lookup local
+  6 1001:	from all fwmark 0x41000000/0xff000000 lookup 1001 proto 249
+  6 1002:	from all fwmark 0x42000000/0xff000000 lookup 1002 proto 249
+  6 1003:	from all fwmark 0x43000000/0xff000000 lookup 1003 proto 249
+  6 1064:	from all fwmark 0x40000000/0xc0000000 unreachable proto 249
+  6 1100:	from all lookup main suppress_prefixlength 0 proto 249
+  6 1201:	from all fwmark 0x1000000/0xff000000 lookup 1001 proto 249
+  6 1202:	from all fwmark 0x2000000/0xff000000 lookup 1002 proto 249
+  6 1203:	from all fwmark 0x3000000/0xff000000 lookup 1003 proto 249
+  6 1264:	from all fwmark 0x1000000/0xc1000000 unreachable proto 249
+  6 1264:	from all fwmark 0x2000000/0xc2000000 unreachable proto 249
+  6 1264:	from all fwmark 0x4000000/0xc4000000 unreachable proto 249
+  6 1264:	from all fwmark 0x8000000/0xc8000000 unreachable proto 249
+  6 1264:	from all fwmark 0x10000000/0xd0000000 unreachable proto 249
+  6 1264:	from all fwmark 0x20000000/0xe0000000 unreachable proto 249
+  6 1301:	from 2001:db8:a::2 iif lo lookup 1001 proto 249
+  6 1302:	from 2001:db8:b::2 iif lo lookup 1002 proto 249
+  6 1303:	from 2001:db8:c::2 iif lo lookup 1003 proto 249
+  6 1364:	from 2001:db8:a::2 iif lo unreachable proto 249
+  6 1364:	from 2001:db8:b::2 iif lo unreachable proto 249
+  6 1364:	from 2001:db8:c::2 iif lo unreachable proto 249
+  6 1401:	from all fwmark 0x81000000/0xbf000000 lookup 1065 proto 249
+  6 1402:	from all fwmark 0x82000000/0xbf000000 lookup 1066 proto 249
+  6 1403:	from all fwmark 0x83000000/0xbf000000 lookup 1067 proto 249
+  6 1404:	from all fwmark 0x84000000/0xbf000000 lookup 1068 proto 249
+  6 1464:	from all fwmark 0xc0000000/0xc0000000 unreachable proto 249
+  6 1465:	from all fwmark 0x80000000/0xe0000000 goto 1579 proto 249
+  6 1500:	from all fwmark 0xa6000000/0xff000000 iif lo uidrange 4242-4242 lookup 1068 proto 249
+  6 1501:	from all fwmark 0xa6000000/0xff000000 iif lo uidrange 4242-4242 goto 1579 proto 249
+  6 1502:	from all iif lo uidrange 4242-4242 lookup 1065 proto 249
+  6 1503:	from all iif lo uidrange 4242-4242 goto 1579 proto 249
+  6 1504:	from all fwmark 0xa1000000/0xff000000 iif lo lookup 1065 proto 249
+  6 1505:	from all fwmark 0xa1000000/0xff000000 iif lo goto 1579 proto 249
+  6 1506:	from all fwmark 0xa2000000/0xff000000 iif lo ipproto tcp dport 443 lookup 1065 proto 249
+  6 1507:	from all fwmark 0xa2000000/0xff000000 iif lo ipproto tcp dport 443 goto 1579 proto 249
+  6 1508:	from all fwmark 0xa2000000/0xff000000 iif lo ipproto udp dport 53 lookup 1065 proto 249
+  6 1509:	from all fwmark 0xa2000000/0xff000000 iif lo ipproto udp dport 53 goto 1579 proto 249
+  6 1510:	from all to 2001:db8:100::80/121 fwmark 0xa2000000/0xff000000 iif lo lookup 1065 proto 249
+  6 1511:	from all to 2001:db8:100::80/121 fwmark 0xa2000000/0xff000000 iif lo goto 1579 proto 249
+  6 1512:	from all fwmark 0xa3000000/0xff000000 iif lo lookup 1067 proto 249
+  6 1513:	from all fwmark 0xa3000000/0xff000000 iif lo goto 1579 proto 249
+  6 1514:	from all fwmark 0xa4000000/0xff000000 iif lo lookup 1067 proto 249
+  6 1515:	from all fwmark 0xa4000000/0xff000000 iif lo unreachable proto 249
+  6 1516:	from all fwmark 0xa5000000/0xff000000 iif lo lookup 1066 proto 249
+  6 1517:	from all fwmark 0xa5000000/0xff000000 iif lo goto 1579 proto 249
+  6 1579:	from all nop proto 249
+  6 1600:	from all lookup 1000 proto 249
+  6 1699:	from all unreachable proto 249
+  6 32766:	from all lookup main
+18:18:51 == v4 who x kind (q4, q5)
+PASS v4 user TCP: egress
+PASS v4 user TCP: result
+PASS v4 user connected UDP: egress
+PASS v4 user connected UDP: result
+PASS v4 user unconnected UDP: egress
+PASS v4 user unconnected UDP: result
+PASS v4 user ICMP echo (ping socket): egress
+PASS v4 user ICMP echo (ping socket): result
+PASS v4 g1 TCP: egress
+PASS v4 g1 TCP: result
+PASS v4 g1 connected UDP: egress
+PASS v4 g1 connected UDP: result
+PASS v4 g1 unconnected UDP: egress
+PASS v4 g1 unconnected UDP: result
+PASS v4 g1 ICMP echo (ping socket): egress
+PASS v4 g1 ICMP echo (ping socket): result
+PASS v4 root TCP: egress
+PASS v4 root TCP: result
+PASS v4 root connected UDP: egress
+PASS v4 root connected UDP: result
+PASS v4 root unconnected UDP: egress
+PASS v4 root unconnected UDP: result
+PASS v4 root ICMP echo (ping socket): egress
+PASS v4 root ICMP echo (ping socket): result
+18:18:56 == v4 what selectors
+PASS v4 group 2 TCP 443: egress
+PASS v4 group 2 TCP 443: result
+PASS v4 group 2 TCP 7 (no policy): egress
+PASS v4 group 2 TCP 7 (no policy): result
+PASS v4 group 2 UDP 53: egress
+PASS v4 group 2 UDP 53: result
+PASS v4 group 2 UDP 7 (no policy): egress
+PASS v4 group 2 UDP 7 (no policy): result
+PASS v4 group 2 to the upper half: egress
+PASS v4 group 2 to the upper half: result
+OBS  v4 lookups of that connection: 255>-/-11:sk 254>wanx/0:sk 1065>wanb/0:sk 255>-/-11:sk 254>wanx/0:sk 1002>wanb/0:sk 255>-/-11:sk 254>wanx/0:sk 1002>wanb/0:sk 254>core/0:in 254>lo/0:in 255>lo/0:sk 255>-/-11:in 254>wanx/0:in 1002>wanb/0:in 255>-/-11:rr 254>wanx/0:rr 1002>wanb/0:rr 254>core/0:in 254>lo/0:in 255>lo/0:sk 255>-/-11:in 254>wanx/0:in 1002>wanb/0:in 255>-/-11:rr 254>wanx/0:rr 1002>wanb/0:rr 254>core/0:in 255>-/-11:rr 254>wanx/0:rr 1002>wanb/0:rr 254>core/0:in 255>-/-11:rr 254>wanx/0:rr 1002>wanb/0:rr 254>core/0:in
+18:18:58 == v4 empty selection
+PASS v4 group 3, empty, falling through: default stage: egress
+PASS v4 group 3, empty, falling through: default stage: result
+PASS v4 group 4, empty, terminal: rejected, nothing leaves: egress
+PASS v4 group 4, empty, terminal: rejected, nothing leaves: result
+PASS v4 group 4, empty, terminal, UDP: rejected: egress
+PASS v4 group 4, empty, terminal, UDP: rejected: result
+18:18:59 == v6 who x kind (q4, q5)
+PASS v6 user TCP: egress
+PASS v6 user TCP: result
+PASS v6 user connected UDP: egress
+PASS v6 user connected UDP: result
+PASS v6 user unconnected UDP: egress
+PASS v6 user unconnected UDP: result
+PASS v6 user ICMP echo (ping socket): egress
+PASS v6 user ICMP echo (ping socket): result
+PASS v6 g1 TCP: egress
+PASS v6 g1 TCP: result
+PASS v6 g1 connected UDP: egress
+PASS v6 g1 connected UDP: result
+PASS v6 g1 unconnected UDP: egress
+PASS v6 g1 unconnected UDP: result
+PASS v6 g1 ICMP echo (ping socket): egress
+PASS v6 g1 ICMP echo (ping socket): result
+PASS v6 root TCP: egress
+PASS v6 root TCP: result
+PASS v6 root connected UDP: egress
+PASS v6 root connected UDP: result
+PASS v6 root unconnected UDP: egress
+PASS v6 root unconnected UDP: result
+PASS v6 root ICMP echo (ping socket): egress
+PASS v6 root ICMP echo (ping socket): result
+18:19:03 == v6 what selectors
+PASS v6 group 2 TCP 443: egress
+PASS v6 group 2 TCP 443: result
+PASS v6 group 2 TCP 7 (no policy): egress
+PASS v6 group 2 TCP 7 (no policy): result
+PASS v6 group 2 UDP 53: egress
+PASS v6 group 2 UDP 53: result
+PASS v6 group 2 UDP 7 (no policy): egress
+PASS v6 group 2 UDP 7 (no policy): result
+PASS v6 group 2 to the upper half: egress
+PASS v6 group 2 to the upper half: result
+OBS  v6 lookups of that connection: 255>lo/-113:sk 254>wanx/0:sk 1065>wanb/0:sk 255>lo/-113:in 254>core/0:in 255>lo/0:in 255>lo/-113:rr 254>wanx/0:rr 1002>wanb/0:rr 255>lo/-113:in 254>core/0:in 255>lo/0:in 255>lo/-113:rr 254>wanx/0:rr 1002>wanb/0:rr 255>lo/-113:in 254>core/0:in 255>lo/-113:rr 254>wanx/0:rr 1002>wanb/0:rr 255>lo/-113:in 254>core/0:in 255>lo/-113:rr 254>wanx/0:rr 1002>wanb/0:rr 255>lo/-113:in 254>core/0:in
+18:19:05 == v6 empty selection
+PASS v6 group 3, empty, falling through: default stage: egress
+PASS v6 group 3, empty, falling through: default stage: result
+OBS  v6 group 4, empty, terminal, tcp (F1): egress a/a:5 {"elapsed": 0.001, "error": null, "local": "2001:db8:a::2", "peer": "2001:db8:a::2"}
+OBS  v6   lookups: 255>lo/-113:sk 254>wanx/0:sk 1067>lo/-113:sk 255>lo/-113:sk 254>wanx/0:sk 1001>wana/0:sk 255>lo/-113:in 254>core/0:in 255>lo/0:in 255>lo/-113:rr 254>wanx/0:rr 1
+OBS  v6 group 4, empty, terminal, sendto (F1): egress a/a:1 {"elapsed": 0.0, "error": null, "local": "::", "peer": "2001:db8:a::2", "reply_from": "2001:db8:100::29"}
+OBS  v6   lookups: 255>lo/-113:sk 254>wanx/0:sk 1067>lo/-113:sk 255>lo/-113:sk 254>wanx/0:sk 1001>wana/0:sk 255>lo/-113:in 254>core/0:in 255>lo/0:in
+18:19:06 == two-member selection (b and c, layer-4 hash): source equal to egress
+PASS v4 H, group 5: 200 TCP connections, source = egress
+OBS  v4 H, group 5 TCP: b/b:420,c/c:580 mismatch=0 peers {"errors": {}, "peers": {"198.51.100.2": 84, "203.0.113.2": 116}}
+PASS v4 H, group 5: 50 connected UDP sockets, source = egress
+OBS  v4 H, group 5 UDP: b/b:26,c/c:24 mismatch=0
+PASS v6 H, group 5: 200 TCP connections, source = egress
+OBS  v6 H, group 5 TCP: b/b:520,c/c:480 mismatch=0 peers {"errors": {}, "peers": {"2001:db8:b::2": 104, "2001:db8:c::2": 96}}
+PASS v6 H, group 5: 50 connected UDP sockets, source = egress
+OBS  v6 H, group 5 UDP: b/b:27,c/c:23 mismatch=0
+18:19:13 == uid controls
+PASS v4 socket created by s7user, connected by root: egress
+PASS v4 socket created by s7user, connected by root: result
+PASS v4 socket created by root, connected as s7user: egress
+PASS v4 socket created by root, connected as s7user: result
+PASS v4 socket created by s7user, passed over SCM_RIGHTS to root: egress
+PASS v4 socket created by s7user, passed over SCM_RIGHTS to root: result
+PASS v4 forwarded from the client: balancing: egress
+PASS v4 forwarded from the client: balancing: result
+PASS v4 forwarded with an 'iif lo uidrange 0-0' policy: balancing: egress
+PASS v4 forwarded with an 'iif lo uidrange 0-0' policy: balancing: result
+PASS v4 root with an 'iif lo uidrange 0-0' policy: selection 1: egress
+PASS v4 root with an 'iif lo uidrange 0-0' policy: selection 1: result
+PASS v4 forwarded with 'uidrange 0-0' and no iif lo: captured (control): egress
+PASS v4 forwarded with 'uidrange 0-0' and no iif lo: captured (control): result
+PASS v6 socket created by s7user, connected by root: egress
+PASS v6 socket created by s7user, connected by root: result
+PASS v6 socket created by root, connected as s7user: egress
+PASS v6 socket created by root, connected as s7user: result
+PASS v6 socket created by s7user, passed over SCM_RIGHTS to root: egress
+PASS v6 socket created by s7user, passed over SCM_RIGHTS to root: result
+PASS v6 forwarded from the client: balancing: egress
+PASS v6 forwarded from the client: balancing: result
+PASS v6 forwarded with an 'iif lo uidrange 0-0' policy: balancing: egress
+PASS v6 forwarded with an 'iif lo uidrange 0-0' policy: balancing: result
+PASS v6 root with an 'iif lo uidrange 0-0' policy: selection 1: egress
+PASS v6 root with an 'iif lo uidrange 0-0' policy: selection 1: result
+PASS v6 forwarded with 'uidrange 0-0' and no iif lo: captured (control): egress
+PASS v6 forwarded with 'uidrange 0-0' and no iif lo: captured (control): result
+OBS  v4 s7user TCP, policy on sport 1024-65534, ephemeral port: egress a/a:5 {"elapsed": 0.001, "error": null, "local": "192.0.2.2", "peer": "192.0.2.2"} lookups 255>-/-11:sk 254>wanx/0:sk 1000>wana/0:sk 255>-/-11:sk 254>wanx/0:sk 1001>wana/0:sk 255>-/-11:sk 254>wanx/0:sk 1001>wana/0:sk 254>core/0:in 254>lo/0:in 255>lo/0:sk 255>-/-11:in 254>wanx/0:in 1001>wana/0:in 255>-/-11:rr 254>wanx/0:rr 1001>wana/0:rr 254>core/0:in 254>lo/0:in 255>lo/0:sk 255>-/-11:in 254>wanx/0:in 1001>wana/0:in 255>-/-11:rr 254>wanx/0:rr 1001>wana/0:rr 254>core/0:in 255>-/-11:rr 254>wanx/0:rr 1001>wana/0:rr 254>core/0:in 255>-/-11:rr 254>wanx/0:rr 1001>wana/0:rr 254>core/0:in
+OBS  v4 same, bound to port 40001: egress c/c:5 {"elapsed": 0.001, "error": null, "local": "203.0.113.2", "peer": "203.0.113.2"}
+OBS  v6 s7user TCP, policy on sport 1024-65534, ephemeral port: egress a/a:5 {"elapsed": 0.001, "error": null, "local": "2001:db8:a::2", "peer": "2001:db8:a::2"} lookups 255>lo/-113:sk 254>wanx/0:sk 1000>wana/0:sk 255>lo/-113:in 254>core/0:in 255>lo/0:in 255>lo/-113:rr 254>wanx/0:rr 1001>wana/0:rr 255>lo/-113:in 254>core/0:in 255>lo/0:in 255>lo/-113:rr 254>wanx/0:rr 1001>wana/0:rr 255>lo/-113:in 254>core/0:in 255>lo/-113:rr 254>wanx/0:rr 1001>wana/0:rr 255>lo/-113:in 254>core/0:in 255>lo/-113:rr 254>wanx/0:rr 1001>wana/0:rr 255>lo/-113:in 254>core/0:in
+OBS  v6 same, bound to port 40001: egress c/c:5 {"elapsed": 0.001, "error": null, "local": "2001:db8:c::2", "peer": "2001:db8:c::2"}
+18:19:19 == O8: uidrange and a group mark in one rule
+PASS v4 s7user socket with group 6: selection 4 (c): egress
+PASS v4 s7user socket with group 6: selection 4 (c): result
+PASS v4 root socket with group 6: no policy (a): egress
+PASS v4 root socket with group 6: no policy (a): result
+PASS v6 s7user socket with group 6: selection 4 (c): egress
+PASS v6 s7user socket with group 6: selection 4 (c): result
+PASS v6 root socket with group 6: no policy (a): egress
+PASS v6 root socket with group 6: no policy (a): result
+18:19:21 == DSCP capability (q9)
+OBS  v4 'ip rule tos 0x10': accepted (1499:	from all tos 0x10 lookup 1065 proto 249)
+OBS  v4   root TCP with that TOS/traffic class: egress b/b:5 {"elapsed": 0.001, "error": null, "local": "198.51.100.2", "peer": "198.51.100.2"}
+OBS  v4 'ip rule tos 0xb8': refused: Error: Invalid tos.
+OBS  v4 'ip rule dscp 46': refused: Error: argument "dscp" is wrong: Failed to parse rule type
+OBS  v6 'ip rule tos 0x10': accepted (1499:	from all tos 0x10 lookup 1065 proto 249)
+OBS  v6   root TCP with that TOS/traffic class: egress b/b:5 {"elapsed": 0.001, "error": null, "local": "2001:db8:b::2", "peer": "2001:db8:b::2"}
+OBS  v6 'ip rule tos 0xb8': accepted (1499:	from all tos EF lookup 1065 proto 249)
+OBS  v6   root TCP with that TOS/traffic class: egress b/b:5 {"elapsed": 0.001, "error": null, "local": "2001:db8:b::2", "peer": "2001:db8:b::2"}
+OBS  v6 'ip rule dscp 46': refused: Error: argument "dscp" is wrong: Failed to parse rule type
+18:19:22 == L20 counterexample: two-member selection under the 2.0 layout
+OBS  v4 L20, mark 0x82 (b and c), 200 TCP: b/b:225,b/c:270,c/b:195,c/c:310 mismatch=465 peers {"errors": {}, "peers": {"198.51.100.2": 84, "203.0.113.2": 116}}
+OBS  v4 L20, 50 connected UDP: b/b:8,b/c:9,c/b:16,c/c:17 mismatch=25
+PASS v4 L20, terminal value 0xc3 with an empty table: rejected, nothing leaves: egress
+PASS v4 L20, terminal value 0xc3 with an empty table: rejected, nothing leaves: result
+PASS v4 L20, terminal value 0xc3, unconnected UDP: rejected: egress
+PASS v4 L20, terminal value 0xc3, unconnected UDP: rejected: result
+OBS  v6 L20, mark 0x82 (b and c), 200 TCP: b/b:520,c/c:480 mismatch=0 peers {"errors": {}, "peers": {"2001:db8:b::2": 104, "2001:db8:c::2": 96}}
+OBS  v6 L20, 50 connected UDP: b/b:22,c/c:28 mismatch=0
+PASS v6 L20, terminal value 0xc3 with an empty table: rejected, nothing leaves: egress
+PASS v6 L20, terminal value 0xc3 with an empty table: rejected, nothing leaves: result
+PASS v6 L20, terminal value 0xc3, unconnected UDP: rejected: egress
+PASS v6 L20, terminal value 0xc3, unconnected UDP: rejected: result
+
+t1-select.sh: 124 passed, 0 failed (kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5))
+OBS  leak sink, packets received over the whole run (v4 v6): 0 0

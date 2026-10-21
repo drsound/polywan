@@ -1,0 +1,37 @@
+# revision: 8fba5587ab5b0d858d4d1f04db38bab8fe40ff803a05fefe22c1e0ed1c8ad690  ./run.sh
+# revision: d9381adf10bdb02020750a65b7c451f8e1b1cbf78eb143a2615f429b30563727  ./s9lib.sh
+# revision: 9afb4141d5fbf2a29da549c3b0dca33f933db434f0ff097a2268c684b0b20f77  ./t1-labels.sh
+# revision: d9fa488064eb59256433ac717487a50969d8661b84c9758b4e717ce3619e5a20  ./t2-stuck.sh
+# revision: 1c2e4587f6f3a8f1fe34a885e44fa9d4b796eb03f5013bd90995457fefc6583d  ./t3-recovery.sh
+# revision: 8d986e337be6b8b6d4ce85e8574b81de88a80bdbd84de2b69a024e5fc68b132a  ./t4-transport.sh
+# revision: f139d61d583c3a216d0d90335929de0bfeb9a59458fbdf6ef98f41624ff79c6c  ./t5-provenance.sh
+# revision: c0bc4e84ca4eed5662d3a756e29293c32684a793855bb7e85aec4d6774b20336  ./t6-controls.sh
+# revision: 324d57a9e710f50a51452c937f987934a36347104caca29e323801bbbeb1d9b8  ./t7-reset.sh
+# revision: 91f80cdf7a2d8ae8615178973613f66ec5d01caeca810782fee1a5b6c7bfb1f6  ./t8-races.sh
+# revision: 73cc018d43fd5dfca2f41ebf4a27546545a00d727b8c10730d0fc05fc5c586f9  ./t9-voip.sh
+# revision: 327aa20d5bd92f47dd39e8c132eb161383a2046533ba87670d01c031e2a5e216  ./s9trace.py
+# revision: 6d4dc8b148d22496edc4107bc24894844cd1fcdaf21661834940d73d5cafeccb  ./s9udp.py
+# revision: 7862f5d3d42b6aba7741aff864e311f8baf4ddb18b24aca3b8e97bd0388c1fe3  s9ct/src/main.rs
+# revision: bccb168ffa52a094df3dc6ec9f335f34e114ee8b25ab98e51c3ca46475677b9a  s9ct/Cargo.toml
+# s9ct: b032262e76ef568f
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), ip utility, iproute2-6.15.0, libbpf 1.5.0
+== SIP helper off
+PASS off: call set up
+PASS off: signalling and media on a
+OBS  off: signalling entry labels=00000000000000800100000000000000 helper=-; media status=0x19e labels=00000000000000800100000000000000 master=0
+OBS  off: deleter KEPT DELETED ok=2
+OBS  off: during the failure (+3 s to the deletion): registrations ok 0, media in 0
+OBS  off: after the deletion: first registration ok +9.94 s; outbound media at the server +0.03 198.51.100.2:40000; inbound media at the phone +0.04 s
+PASS off: registration recovers within 10 s of the deletion (one interval)
+PASS off: outbound media recovers within 1 s, from b's address
+PASS off: inbound media recovers within 1 s
+== SIP helper on
+PASS on: call set up
+PASS on: signalling and media on a
+OBS  on: signalling entry labels=00000000000000800100000000000000 helper=sip; media status=0x19f labels=- master=1
+OBS  on: deleter KEPT helper=1 no-labels=1 DELETED
+OBS  on: during the failure (+3 s to the deletion): registrations ok 0, media in 0
+OBS  on: after the deletion: first registration ok +never s; outbound media at the server +never; inbound media at the phone +never s
+
+t9-voip.sh: 7 passed, 0 failed (kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8))
+OBS  leak sink, packets received over the whole run (v4 v6): 

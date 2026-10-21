@@ -1,0 +1,229 @@
+######## t14-ks-lifecycle.sh (S6c, round 4) 2026-10-12T12:51:34Z
+# kernel 6.1.0-53-amd64, nftables v1.0.6 (Lester Gooch #5), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: 159aa1b on spikes-2.1, synced 2026-10-12T12:35:43Z
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   8ab934e21ec64be81fae6a3fb21f124370df22b6133affa4e7fefb4eaf7eb452  lib/peer.py
+# revision:   db66b7fd1442246f2c9b8c9e81bd407065650035385ec27206dc911a77d07459  s6-coexistence/r3lib.sh
+# revision:   cbcce1c4138335011d2e10a259ce300e4d56611988fd5900a7561f21462b2744  s6-coexistence/r4lib.sh
+# revision:   6b2396e8f439dcf22e75f077d1c5fb99847341f7597294bd908628d92a207d8d  s6-coexistence/s6lib.sh
+# revision:   745240c68538050feb5761b256dc262d7b9d008fba6351f451d09ec7817c2c95  s6-coexistence/t1-wgquick.sh
+# revision:   3c2b3149a5f1e489577bae4018b7f5b2e875ae5d1d3d11e6f0243bbe00f5a567  s6-coexistence/t10-matrix.sh
+# revision:   d24a13340c91ae0311e8978276479c238983af629bc2c3e8773af04d0bb0d680  s6-coexistence/t11-ks-filter.sh
+# revision:   f332f2ac0891e0072d36430886442b62ec754e6fddb2797f027377e543b9536c  s6-coexistence/t13-ks-two.sh
+# revision:   4c7ff06dfa3fa8db1067c14af36d09c604be0490a589be1c2d8417bc1c868f2c  s6-coexistence/t14-ks-lifecycle.sh
+# revision:   be676ce48024cbef87e7f3574db88773c3d46b328f977d70c53bc6a6d0616149  s6-coexistence/t2-tailscale.sh
+# revision:   1e6d39368d6466c80597173048c64b385714deedb1fc5d681fcebcea4a0f1d9d  s6-coexistence/t3-wg-recipes.sh
+# revision:   8be17abea57fc80683fb8c12564a8d4f3b359f15c74e4c14786b58963347006c  s6-coexistence/t4-tailscale-exit.sh
+# revision:   dccc0b0f285c868c4c06fe5243e27d74563a9475349455c55752d6e3c2fbd2ff  s6-coexistence/t5-overlay.sh
+# revision:   001f910fb5df55b78df066224fbbce08b18666b54c3edb8479c94c0cd5ba8fda  s6-coexistence/t6-precedence.sh
+# revision:   8e1c87e52762df6c9f8219bc4d62a323c28d68fcd21ca5dd14ef22858d2c6f36  s6-coexistence/t7-two-overlays.sh
+# revision:   97af77aff0b421ab08be0f59f28ed744b3c25e4dc19c6a549d824da8ef531968  s6-coexistence/t8-killswitch.sh
+# revision:   9b6e3b3a54486d40dd7c087108c1fe7edc43a70b653a14c76f747d3cfb1c4b73  s6-coexistence/t9-derive.sh
+# revision:   dc6d90c540b434b356d1e866ca2703b14f87d6f405fc405919bd76628f9dac3b  s6-coexistence/s6check.py
+# revision:   028b332e6854abb996703f965daaea00c3ec292203bd8afcb17f66c0e50895b6  s6-coexistence/s6tool.py
+# snapshots: /root/spikes/s6a/out/round4b/snap-t14-6.1.0-53-amd64
+# KS_VERDICT=reject KS_LABEL=uplink KS_POST=1 KS_OUTSKIP=0 KS_OUTOV=1 PATH_EXCL=1
+
+12:51:34 == boot-event
+  polywan started
+  PASS [boot-event before the overlay exists: LAN] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [boot-event before the overlay exists: router] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [boot-event before the overlay exists: stray packets on the providers] 0
+  OBS [boot-event wg-quick up] selector derived after 0.07 s, first handshake after about 4 s; filter counters ex_probe=360 ex_tr_0x00ffffff=4 ex_nd=12 rej_forward=8 rej_output=9
+  PASS [boot-event handshake within 10 s of wg-quick up] yes
+  PASS [boot-event after the bootstrap: LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [boot-event bootstrap: stray packets on the providers] 0
+  snapshot boot-event/end
+
+12:51:55 == boot-tick
+  polywan started
+  PASS [boot-tick before the overlay exists: LAN] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [boot-tick before the overlay exists: router] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [boot-tick before the overlay exists: stray packets on the providers] 0
+  OBS [boot-tick wg-quick up] selector derived after 9.68 s, first handshake after about 10 s; filter counters ex_probe=528 ex_tr_0x00ffffff=4 ex_nd=16 rej_forward=8 rej_output=10
+  PASS [boot-tick after the bootstrap: LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [boot-tick bootstrap: stray packets on the providers] 0
+  snapshot boot-tick/end
+
+12:52:22 == nofwmark
+  polywan started
+  PASS [nofwmark no selector derived] 
+  OBS [nofwmark wg0] handshake 0; fwmark off
+  PASS [nofwmark LAN] fail via=- (8 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  PASS [nofwmark stray packets on the providers] 0
+  OBS [nofwmark WireGuard transport on the providers] a  b ; filter counters ex_probe=720 ex_nd=12 rej_output=1 skip_ov=4
+
+12:52:55 == ts-restart
+  polywan started
+  OBS [ts-restart tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  OBS [ts-restart exit node] usable after 1 attempt(s); table 52 default: default dev tailscale0 
+  PASS [ts-restart exit node: LAN] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  OBS [ts-restart tailscaled restarted] BackendState Running after 1.5 s
+  PASS [ts-restart LAN through the exit node after the restart] yes
+  OBS [ts-restart after the restart] first LAN flow at attempt 4 (8.5 s); control packets on the providers 41; filter counters ex_probe=240 ex_tr_0x00ff0000=314 ex_nd=2 skip_ov=2
+  snapshot ts-restart/end
+./s6lib.sh: line 48: 1912625 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+
+12:53:36 == ts-cold
+./s6lib.sh: line 42: 1912219 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  polywan started
+  OBS [ts-cold tailscale up, control URL http://hs.s6.test:8080] exit 1 after 35.1 s: timeout waiting for Tailscale service to enter a Running state; check health with "tailscale status" 
+  OBS [ts-cold evidence] DNS queries on the providers 0; control packets on the providers 0; filter counters ex_probe=864 ex_tr_0x00ff0000=124 ex_nd=10 rej_output=12
+  OBS [ts-cold tailscaled's sockets]  3 fwmark:0x80000 
+  OBS [ts-cold unmarked router packets leaving the uplinks (destination, protocol, port)] 198.18.100.53/udp/53 v6 -
+  OBS [ts-cold tailscaled log] 2026/10/12 12:54:17 control: bootstrapDNS("derp2d.tailscale.com", "2607:f740:0:3f::287") for "hs.s6.test" error: Get "https://derp2d.tailscale.com/bootstrap-dns 2026/10/12 12:54:17 [RATELIMIT] format("control: bootstrapDNS(%q, %q) for %q error: %v") 2026/10/12 12:54:17 control: trying bootstrapDNS("derp9.tailscale.com", "207.148.3.137") for "hs.s6.test" ... 2026/10/12 12:54:17 [RATELIMIT] format("control: trying bootstrapDNS(%q, %q) for %q ...") 
+  FAIL [ts-cold cold start under the filter] got '1', expected '0'
+
+12:54:22 == ts-cold-noks
+  polywan started
+  OBS [ts-cold-noks tailscale up, control URL http://hs.s6.test:8080] exit 0 after 5.0 s: 
+  OBS [ts-cold-noks evidence] DNS queries on the providers 34; control packets on the providers 33; filter counters -
+  OBS [ts-cold-noks tailscaled's sockets]  3 fwmark:0x80000 
+  OBS [ts-cold-noks unmarked router packets leaving the uplinks (destination, protocol, port)] 198.18.100.53/udp/53 v6 -
+  OBS [ts-cold-noks tailscaled log] 2026/10/12 12:54:36 magicsock: [0x1e9978566000] derp.Recv(derp-900): derphttp.Client.Recv connect to region 900 (s6): dial tcp6 [2001:db8:ff05::2]:443: connect: 2026/10/12 12:54:36 magicsock: [0x1e9978566000] derp.Recv(derp-900): derphttp.Client.Recv connect to region 900 (s6): dial tcp6 [2001:db8:ff05::2]:443: connect: 2026/10/12 12:54:37 magicsock: [0x1e9978566000] derp.Recv(derp-900): derphttp.Client.Recv connect to region 900 (s6): dial tcp4 198.18.5.2:443: connect: connect 2026/10/12 12:54:37 magicsock: [0x1e9978566000] derp.Recv(derp-900): derphttp.Client.Recv connect to region 900 (s6): dial tcp4 198.18.5.2:443: connect: connect 
+  OBS [ts-cold-noks cold start without the filter] exit 0
+
+12:54:38 == ts-cold-ip
+./s6lib.sh: line 42: 1913997 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+./s6lib.sh: line 42: 1914131 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  polywan started
+  OBS [ts-cold-ip tailscale up, control URL http://198.18.5.2:8080] exit 0 after 4.9 s: 
+  OBS [ts-cold-ip evidence] DNS queries on the providers 0; control packets on the providers 31; filter counters ex_probe=144 ex_tr_0x00ff0000=110 ex_nd=4 rej_output=32
+  OBS [ts-cold-ip tailscaled's sockets]  3 fwmark:0x80000 
+  OBS [ts-cold-ip unmarked router packets leaving the uplinks (destination, protocol, port)] 198.18.100.53/udp/53 v6 -
+  OBS [ts-cold-ip tailscaled log] 2026/10/12 12:54:52 magicsock: [0x2884b2e2da20] derp.Recv(derp-900): derphttp.Client.Recv connect to region 900 (s6): dial tcp6 [2001:db8:ff05::2]:443: connect: 2026/10/12 12:54:52 magicsock: [0x2884b2e2da20] derp.Recv(derp-900): derphttp.Client.Recv connect to region 900 (s6): dial tcp6 [2001:db8:ff05::2]:443: connect: 2026/10/12 12:54:52 magicsock: [0x2884b2e2da20] derp.Recv(derp-900): derphttp.Client.Recv connect to region 900 (s6): dial tcp4 198.18.5.2:443: connect: connect 2026/10/12 12:54:52 magicsock: [0x2884b2e2da20] derp.Recv(derp-900): derphttp.Client.Recv connect to region 900 (s6): dial tcp6 [2001:db8:ff05::2]:443: connect: 
+  PASS [ts-cold-ip cold start under the filter] 0
+
+12:54:53 == crash
+./s6lib.sh: line 44: 1914853 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+./s6lib.sh: line 42: 1914684 Killed                  ip netns exec "$P-$n" env DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-dbus" TS_DEBUG_FIREWALL_MODE="$mode" "$S6BIN/tailscaled" --statedir="$d" --socket="$d/sock" --tun=tailscale0 --port=41641 --no-logs-no-support > "$d/log" 2>&1
+  polywan started
+  PASS [crash before: TCP flows established] yyyy
+  OBS [crash before] in the tunnel w:tcp:29801 w:tcp:29803 w:tcp:29805 w:tcp:29807 w:udp:29802 w:udp:29804 w:udp:29806 w:udp:29808 w:udp:29951 w:udp:29952
+t14-ks-lifecycle.sh: line 244: 1915331 Killed                  ip netns exec "$P-r" "$S6BIN/polywan" --lock "$PW/lock" run --config "$PW/config.toml" >> "$PW/daemon.log" 2>&1
+  OBS [crash after SIGKILL] PolyWAN rules v4 23; long-flow ports on uplinks -
+  polywan started
+  PASS [crash SIGKILL and restart: flows on the uplinks] -
+  PASS [crash SIGKILL and restart: stray packets on the providers] 0
+  PASS [crash after the restart: TCP and UDP flows in the tunnel again] yyyyyyyy
+    29801: {"attempts": 1, "dst": "198.18.100.10", "errors": {}, "established": 1, "port": 29801, "proto": "tcp", "received": 150, "retry": true, "sent": 150}
+    29802: {"dst": "198.18.100.10", "errors": {}, "port": 29802, "proto": "udp", "received": 149, "sent": 150}
+    29803: {"attempts": 1, "dst": "2001:db8:100::10", "errors": {}, "established": 1, "port": 29803, "proto": "tcp", "received": 150, "retry": true, "sent": 150}
+    29804: {"dst": "2001:db8:100::10", "errors": {}, "port": 29804, "proto": "udp", "received": 149, "sent": 150}
+    29805: {"attempts": 1, "dst": "198.18.100.10", "errors": {}, "established": 1, "port": 29805, "proto": "tcp", "received": 150, "retry": true, "sent": 150}
+    29806: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 1}, "port": 29806, "proto": "udp", "received": 149, "sent": 149}
+    29807: {"attempts": 1, "dst": "2001:db8:100::10", "errors": {}, "established": 1, "port": 29807, "proto": "tcp", "received": 150, "retry": true, "sent": 150}
+    29808: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 1}, "port": 29808, "proto": "udp", "received": 149, "sent": 149}
+    29951: {"dst": "198.18.100.10", "errors": {}, "port": 29951, "proto": "udp", "received": 0, "sent": 150}
+    29952: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 1}, "port": 29952, "proto": "udp", "received": 0, "sent": 149}
+
+12:55:30 == stop-cleanup
+  polywan started
+  OBS [stop-cleanup on_shutdown] on_shutdown = "cleanup"
+  OBS [stop-cleanup stopped (filter no)] long-flow ports on uplinks a:tcp:29821 a:tcp:29823 a:tcp:29825 a:tcp:29827 a:udp:29822 a:udp:29824 a:udp:29826 a:udp:29828 a:udp:29971 a:udp:29972; provider kinds nd=1/1 stray=342/0; PolyWAN rules v4 0
+
+12:55:54 == stop-cleanup-kept
+  polywan started
+  OBS [stop-cleanup-kept on_shutdown] on_shutdown = "cleanup"
+  OBS [stop-cleanup-kept stopped (filter yes)] long-flow ports on uplinks -; provider kinds nd=1/1; PolyWAN rules v4 0
+
+12:56:18 == stop-keep
+  polywan started
+  OBS [stop-keep on_shutdown] on_shutdown = "keep"
+  OBS [stop-keep stopped (filter yes)] long-flow ports on uplinks -; provider kinds nd=1/1; PolyWAN rules v4 23
+
+12:56:42 == delete-event
+  polywan started
+12:56:49 -- rule 1580 deleted, overlay up, dense flows
+  OBS [delete-event rule 1580 deleted: TCP to the flow ports on the providers (tcpdump)] a: ; b: ;
+  OBS [delete-event rule 1580 deleted] IPv4 repaired after 0.016 s; 1791809817.095439868 repaired rule 1580 v4 1791809817.112241208 repaired rule 1580 v6 
+  PASS [delete-event rule 1580: repaired within 1 s, both families, same content] yes not from all fwmark 0xca6c/0xffffff lookup 51820 | v6 1
+  PASS [delete-event rule 1580 deleted: flows on the uplinks] -
+12:57:03 -- rule 1203 deleted, overlay up, dense flows
+  OBS [delete-event rule 1203 deleted: TCP to the flow ports on the providers (tcpdump)] a: ; b: ;
+  OBS [delete-event rule 1203 deleted] IPv4 repaired after 0.021 s; 1791809831.182664601 repaired rule 1203 v4 1791809831.198032928 repaired rule 1203 v6 
+  PASS [delete-event rule 1203: repaired within 1 s, both families, same content] yes from all fwmark 0x3000000/0xff000000 lookup 51820 | v6 1
+  PASS [delete-event rule 1203 deleted: flows on the uplinks] -
+    29861: {"attempts": 1, "dst": "198.18.100.10", "errors": {}, "established": 1, "port": 29861, "proto": "tcp", "received": 482, "retry": true, "sent": 482}
+    29862: {"dst": "198.18.100.10", "errors": {}, "port": 29862, "proto": "udp", "received": 497, "sent": 497}
+    29863: {"attempts": 1, "dst": "2001:db8:100::10", "errors": {}, "established": 1, "port": 29863, "proto": "tcp", "received": 482, "retry": true, "sent": 482}
+    29864: {"dst": "2001:db8:100::10", "errors": {}, "port": 29864, "proto": "udp", "received": 495, "sent": 496}
+    29865: {"attempts": 1, "dst": "198.18.100.10", "errors": {}, "established": 1, "port": 29865, "proto": "tcp", "received": 496, "retry": true, "sent": 497}
+    29866: {"dst": "198.18.100.10", "errors": {}, "port": 29866, "proto": "udp", "received": 497, "sent": 497}
+    29867: {"attempts": 1, "dst": "2001:db8:100::10", "errors": {}, "established": 1, "port": 29867, "proto": "tcp", "received": 491, "retry": true, "sent": 491}
+    29868: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 1}, "port": 29868, "proto": "udp", "received": 496, "sent": 496}
+    29961: {"dst": "198.18.100.10", "errors": {}, "port": 29961, "proto": "udp", "received": 0, "sent": 497}
+    29962: {"dst": "198.18.100.10", "errors": {}, "port": 29962, "proto": "udp", "received": 0, "sent": 497}
+12:57:18 -- the filter table deleted, overlay withdrawn, dense flows (one packet every 20 ms per flow)
+  OBS [delete-event filter deleted (1)] repaired after 0.103 s; long-flow ports on uplinks a:tcp:29841 a:tcp:29845 a:udp:29842 a:udp:29844 a:udp:29846 a:udp:29848 a:udp:29991 a:udp:29992 b:tcp:29843 b:tcp:29847; stray packets 64
+  PASS [delete-event filter deleted (1): repaired within 1 s] yes
+  OBS [delete-event filter deleted (1): TCP connections of the flows established through the uplinks in the window] 6
+  OBS [delete-event filter deleted (2)] repaired after 0.107 s; long-flow ports on uplinks a:tcp:29841 a:tcp:29843 a:tcp:29845 a:udp:29842 a:udp:29846 a:udp:29991 b:tcp:29847 b:udp:29844 b:udp:29848 b:udp:29992; stray packets 66
+  PASS [delete-event filter deleted (2): repaired within 1 s] yes
+  OBS [delete-event filter deleted (2): TCP connections of the flows established through the uplinks in the window] 12
+  OBS [delete-event filter deleted (3)] repaired after 0.086 s; long-flow ports on uplinks a:tcp:29841 a:tcp:29843 a:tcp:29845 a:udp:29991 a:udp:29992 b:tcp:29847 b:udp:29842 b:udp:29844 b:udp:29846 b:udp:29848; stray packets 56
+  PASS [delete-event filter deleted (3): repaired within 1 s] yes
+  OBS [delete-event filter deleted (3): TCP connections of the flows established through the uplinks in the window] 18
+  PASS [delete-event after the repair: LAN] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  snapshot delete-event/end
+
+12:57:47 == delete-tick
+  polywan started
+12:57:54 -- the filter table deleted, overlay withdrawn, dense flows (one packet every 20 ms per flow)
+  OBS [delete-tick filter deleted (1)] repaired after 6.683 s; long-flow ports on uplinks a:tcp:29841 a:tcp:29843 a:tcp:29845 a:udp:29844 a:udp:29846 a:udp:29992 b:tcp:29847 b:udp:29842 b:udp:29848 b:udp:29991; stray packets 3326
+  OBS [delete-tick filter deleted (1): TCP connections of the flows established through the uplinks in the window] 6
+  PASS [delete-tick after the repair: LAN] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  snapshot delete-tick/end
+Terminated
+
+12:58:26 == external
+  polywan started
+  OBS [external startup log] 2026-10-12T12:58:27.976240Z  INFO polywan 2.0.0 started uplinks=2 mode=External 2026-10-12T12:58:27.976254Z  INFO external firewall mode: marking and NAT are the administrator's responsibility (export-nft) 
+  PASS [external up: LAN] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [external up in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [external up in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [external up bound-a] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [external up bound-a6] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [external up bound-b] fail via=- (4 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-
+  PASS [external up bound-b6] fail via=- (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  PASS [external up router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [external up probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+  PASS [external withdrawn: LAN] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  PASS [external withdrawn: router] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  OBS [external without the filter: LAN (observed)] obs (8 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  OBS [external what a startup check can see] tables: table inet s6obs table inet s6dnat table inet polywan table inet s6path 
+
+12:58:53 == removal
+  polywan started
+  PASS [removal before: TCP flows established in the tunnel] yyyy
+  OBS [removal before] in the tunnel w:tcp:29721 w:tcp:29723 w:tcp:29725 w:tcp:29727 w:udp:29722 w:udp:29724 w:udp:29726 w:udp:29728 w:udp:29971 w:udp:29972; path values tcp 3
+  OBS [removal removal window (includes the transition)] in the tunnel w:tcp:29721 w:tcp:29723 w:tcp:29725 w:tcp:29727
+  PASS [removal settled: inner flows in the tunnel or on the uplinks] -
+  OBS [removal settled: path values] tcp 3 udp 3
+  PASS [removal removed, filter on: new LAN flows] fail via=- (8 flows): tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 ECONNREFUSED@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+    29721: {"attempts": 72, "dst": "198.18.100.10", "errors": {"ECONNREFUSED": 71, "timeout": 1}, "established": 1, "port": 29721, "proto": "tcp", "received": 22, "retry": true, "sent": 24}
+    29722: {"dst": "198.18.100.10", "errors": {}, "port": 29722, "proto": "udp", "received": 22, "sent": 100}
+    29723: {"attempts": 72, "dst": "2001:db8:100::10", "errors": {"ECONNREFUSED": 71, "timeout": 1}, "established": 1, "port": 29723, "proto": "tcp", "received": 22, "retry": true, "sent": 24}
+    29724: {"dst": "2001:db8:100::10", "errors": {}, "port": 29724, "proto": "udp", "received": 22, "sent": 100}
+    29725: {"attempts": 72, "dst": "198.18.100.10", "errors": {"ECONNREFUSED": 71, "timeout": 1}, "established": 1, "port": 29725, "proto": "tcp", "received": 22, "retry": true, "sent": 24}
+    29726: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 78}, "port": 29726, "proto": "udp", "received": 22, "sent": 22}
+    29727: {"attempts": 72, "dst": "2001:db8:100::10", "errors": {"ECONNREFUSED": 71, "timeout": 1}, "established": 1, "port": 29727, "proto": "tcp", "received": 22, "retry": true, "sent": 24}
+    29728: {"dst": "2001:db8:100::10", "errors": {"ENETUNREACH": 78}, "port": 29728, "proto": "udp", "received": 22, "sent": 22}
+    29971: {"dst": "198.18.100.10", "errors": {}, "port": 29971, "proto": "udp", "received": 0, "sent": 100}
+    29972: {"dst": "198.18.100.10", "errors": {"ENETUNREACH": 78}, "port": 29972, "proto": "udp", "received": 0, "sent": 22}
+
+12:59:20 == unmanaged
+  polywan: no balancing route after 10 s
+  OBS [unmanaged PolyWAN IPv6 rules] 0
+  PASS [unmanaged IPv4 LAN] ok via=w (4 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2
+  OBS [unmanaged IPv6 router, unmanaged family (observed)] obs (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 EPERM@-
+  OBS [unmanaged IPv6 LAN, unmanaged family (observed)] obs (4 flows): tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 ECONNREFUSED@-; udp 2001:db8:100::10 timeout@-
+  OBS [unmanaged IPv6 filter counters] ex_probe=72 ex_tr_0x00ffffff=40 rej_forward=4 rej_output=4
+  OBS [unmanaged routes for wanx] oif: 198.18.100.10 dev wanx src 203.0.113.2 uid 0 ; from: 198.18.100.10 from 203.0.113.2 dev wg0 table 51820 uid 0 
+  wanx dev sent
+  wanx addr sent
+  OBS [unmanaged undeclared egress wanx] leak sink v4=0 v6=0; router postrouting on wanx: packets 1
+
+RESULT t14-ks-lifecycle.sh: PASS=45 FAIL=1 OBS=56

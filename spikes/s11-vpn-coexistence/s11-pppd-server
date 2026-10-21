@@ -1,0 +1,4 @@
+#!/bin/sh
+# The server end of the PPP-based VPN emulation: pppd on socat's pty.
+exec pppd notty nodetach noauth local nodefaultroute 10.28.0.1:10.28.0.2 +ipv6 ipv6 ::1,::2 \
+  nodeflate nobsdcomp noccp ifname ppps lcp-echo-interval 0

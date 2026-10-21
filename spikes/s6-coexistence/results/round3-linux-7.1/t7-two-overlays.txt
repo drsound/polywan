@@ -1,0 +1,398 @@
+######## t7-two-overlays.sh (S6a round 3) 2026-10-10T17:33:42Z
+# kernel 7.1.13+deb13-amd64, nftables v1.1.7 (Commodore Bullmoose #8), wireguard-tools v1.0.20210914
+# polywan polywan 2.0.0, tailscale 1.104.1
+# revision: fa252bb on spikes-2.1, synced 2026-10-10T17:06:44Z
+# revision:    M spikes/lib/peer.py
+# revision:    M spikes/s6-coexistence/derive/src/main.rs
+# revision:    M spikes/s6-coexistence/r3lib.sh
+# revision:    M spikes/s6-coexistence/s6check.py
+# revision:    M spikes/s6-coexistence/s6lib.sh
+# revision:    M spikes/s6-coexistence/t10-matrix.sh
+# revision:    M spikes/s6-coexistence/t6-precedence.sh
+# revision:    M spikes/s6-coexistence/t7-two-overlays.sh
+# revision:    M spikes/s6-coexistence/t8-killswitch.sh
+# revision:    M spikes/s6-coexistence/t9-derive.sh
+# revision: sha256 of the executed files:
+# revision:   b34c257698d45c5a001640665015fd559d09a421b5f190d666cb9e1f9b601d52  lib/netns.sh
+# revision:   8ab934e21ec64be81fae6a3fb21f124370df22b6133affa4e7fefb4eaf7eb452  lib/peer.py
+# revision:   db66b7fd1442246f2c9b8c9e81bd407065650035385ec27206dc911a77d07459  s6-coexistence/r3lib.sh
+# revision:   6b2396e8f439dcf22e75f077d1c5fb99847341f7597294bd908628d92a207d8d  s6-coexistence/s6lib.sh
+# revision:   745240c68538050feb5761b256dc262d7b9d008fba6351f451d09ec7817c2c95  s6-coexistence/t1-wgquick.sh
+# revision:   3c2b3149a5f1e489577bae4018b7f5b2e875ae5d1d3d11e6f0243bbe00f5a567  s6-coexistence/t10-matrix.sh
+# revision:   be676ce48024cbef87e7f3574db88773c3d46b328f977d70c53bc6a6d0616149  s6-coexistence/t2-tailscale.sh
+# revision:   1e6d39368d6466c80597173048c64b385714deedb1fc5d681fcebcea4a0f1d9d  s6-coexistence/t3-wg-recipes.sh
+# revision:   8be17abea57fc80683fb8c12564a8d4f3b359f15c74e4c14786b58963347006c  s6-coexistence/t4-tailscale-exit.sh
+# revision:   dccc0b0f285c868c4c06fe5243e27d74563a9475349455c55752d6e3c2fbd2ff  s6-coexistence/t5-overlay.sh
+# revision:   001f910fb5df55b78df066224fbbce08b18666b54c3edb8479c94c0cd5ba8fda  s6-coexistence/t6-precedence.sh
+# revision:   8e1c87e52762df6c9f8219bc4d62a323c28d68fcd21ca5dd14ef22858d2c6f36  s6-coexistence/t7-two-overlays.sh
+# revision:   1ed7007d3d89409b66dec3ffdd98efb7fcc0f590dfde92c55ecc98953a6c2bab  s6-coexistence/t8-killswitch.sh
+# revision:   aabce4bd1a9cfb7e7fa53b0ce5fa4f80b60fd0c0ad6fd5b8e2288a9af8031aa3  s6-coexistence/t9-derive.sh
+# revision:   dc6d90c540b434b356d1e866ca2703b14f87d6f405fc405919bd76628f9dac3b  s6-coexistence/s6check.py
+# revision:   94002a924e9ae4a418fe252ba1fcbef0e1455d7ebdee8a76701c08bc83fe5568  s6-coexistence/s6tool.py
+# revision:   ca1df404df881ad65f87f22ebe53744e9baf55c8c2703b3de43d7a0665f3d021  s6-coexistence/derive/src/main.rs
+# revision:   a022f7b7bcd91c5c0f88585a7b3c7baeff96cbcd12b1f68c0e2a67ed7b3ee3c6  s6-coexistence/derive/Cargo.toml
+# snapshots: /root/spikes/s6a/out/r3b/snap-t7-7.1.13+deb13-amd64
+
+17:33:43 == two-naive-pw-first-wg-first
+  polywan started
+  overlay rules (naive): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1102: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;1581: not from all fwmark 0x80000/0xff0000 lookup 52;
+  OBS [two-naive-pw-first-wg-first tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  snapshot two-naive-pw-first-wg-first/start
+17:34:16 -- both overlays, no exit node
+  OBS [two-naive-pw-first-wg-first out-lan] obs (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  OBS [two-naive-pw-first-wg-first tailnet-lan] obs (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  [two-naive-pw-first-wg-first] WireGuard transport: a 35 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 8
+  OBS [two-naive-pw-first-wg-first WireGuard transport] uplinks yes, in-tailscale 0
+  OBS [two-naive-pw-first-wg-first Tailscale transport] uplinks no, in-wireguard 8
+17:34:22 -- two defaults: the router also uses tspeer as exit node (wg declared first)
+  OBS [two-naive-pw-first-wg-first exit node] usable after 1 attempt(s); table 52 default: default dev tailscale0 
+  OBS [two-naive-pw-first-wg-first two-defaults out-lan] obs (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-naive-pw-first-wg-first two-defaults] WireGuard transport: a 19 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 8
+  OBS [two-naive-pw-first-wg-first two-defaults WireGuard transport] uplinks yes, in-tailscale 0
+  OBS [two-naive-pw-first-wg-first two-defaults Tailscale transport] uplinks no, in-wireguard 8
+  snapshot two-naive-pw-first-wg-first/two-defaults
+  PASS [two-naive-pw-first-wg-first wg-quick down: wg0 gone] gone
+  OBS [two-naive-pw-first-wg-first wg down] obs (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  wg-quick up: [#] ip link add wg0 type wireguard
+  wg-quick up: [#] wg setconf wg0 /dev/fd/63
+  wg-quick up: [#] ip -4 address add 10.200.0.2/24 dev wg0
+  wg-quick up: [#] ip -6 address add fd00:200::2/64 dev wg0
+  wg-quick up: [#] ip link set mtu 1420 up dev wg0
+  wg-quick up: [#] ip -6 route add ::/0 dev wg0 table 51820
+  wg-quick up: [#] ip -4 route add 0.0.0.0/0 dev wg0 table 51820
+  PASS [two-naive-pw-first-wg-first wg-quick up: wg0 and its table] wg0 default wg0
+  OBS [two-naive-pw-first-wg-first wg up again] obs (8 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  snapshot two-naive-pw-first-wg-first/end
+
+17:34:53 == two-goto-pw-first-wg-first
+  polywan started
+  overlay rules (goto): 1101: from all fwmark 0xca6c/0xffffff goto 1120;1102: from all fwmark 0x80000/0xff0000 goto 1120;1110: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1111: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1120: from all nop;1570: from all fwmark 0xca6c/0xffffff goto 1595;1571: from all fwmark 0x80000/0xff0000 goto 1595;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;1581: not from all fwmark 0x80000/0xff0000 lookup 52;1595: from all nop;
+  OBS [two-goto-pw-first-wg-first tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  snapshot two-goto-pw-first-wg-first/start
+17:35:27 -- both overlays, no exit node
+  PASS [two-goto-pw-first-wg-first out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-pw-first-wg-first out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-pw-first-wg-first tailnet-router] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2
+  PASS [two-goto-pw-first-wg-first tailnet-lan] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-pw-first-wg-first subnet] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  [two-goto-pw-first-wg-first] WireGuard transport: a 7 b 0 inside tailscale0 0; Tailscale transport: a 7 b 1 inside wg0 0
+  PASS [two-goto-pw-first-wg-first WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-wg-first Tailscale transport] uplinks yes, in-wireguard 0
+  PASS [two-goto-pw-first-wg-first in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [two-goto-pw-first-wg-first in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [two-goto-pw-first-wg-first bound-a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [two-goto-pw-first-wg-first bound-a6] ok via=a (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [two-goto-pw-first-wg-first bound-b] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [two-goto-pw-first-wg-first bound-b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [two-goto-pw-first-wg-first router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [two-goto-pw-first-wg-first probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+17:35:44 -- two defaults: the router also uses tspeer as exit node (wg declared first)
+  OBS [two-goto-pw-first-wg-first exit node] usable after 1 attempt(s); table 52 default: default dev tailscale0 
+  PASS [two-goto-pw-first-wg-first two-defaults out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-pw-first-wg-first two-defaults tailnet-lan] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  [two-goto-pw-first-wg-first two-defaults] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 6 b 2 inside wg0 0
+  PASS [two-goto-pw-first-wg-first two-defaults WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-wg-first two-defaults Tailscale transport] uplinks yes, in-wireguard 0
+  snapshot two-goto-pw-first-wg-first/two-defaults
+  PASS [two-goto-pw-first-wg-first wg-quick down: wg0 gone] gone
+  PASS [two-goto-pw-first-wg-first wg down: exit node takes over] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  wg-quick up: [#] ip link add wg0 type wireguard
+  wg-quick up: [#] wg setconf wg0 /dev/fd/63
+  wg-quick up: [#] ip -4 address add 10.200.0.2/24 dev wg0
+  wg-quick up: [#] ip -6 address add fd00:200::2/64 dev wg0
+  wg-quick up: [#] ip link set mtu 1420 up dev wg0
+  wg-quick up: [#] ip -6 route add ::/0 dev wg0 table 51820
+  wg-quick up: [#] ip -4 route add 0.0.0.0/0 dev wg0 table 51820
+  PASS [two-goto-pw-first-wg-first wg-quick up: wg0 and its table] wg0 default wg0
+  PASS [two-goto-pw-first-wg-first wg up again] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+17:35:58 -- fault with both defaults active: the default stage's landing deleted
+  PASS [two-goto-pw-first-wg-first two-defaults landing deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-pw-first-wg-first two-defaults landing deleted] WireGuard transport: a 28 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 8
+  OBS [two-goto-pw-first-wg-first two-defaults landing deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 8
+  [two-goto-pw-first-wg-first two-defaults landing restored] WireGuard transport: a 3 b 0 inside tailscale0 0; Tailscale transport: a 7 b 1 inside wg0 0
+  PASS [two-goto-pw-first-wg-first two-defaults landing restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-wg-first two-defaults landing restored Tailscale transport] uplinks yes, in-wireguard 0
+17:36:13 -- lifecycle: PolyWAN reload, tailscaled restart
+  reload: configuration reloaded, applied in generation 2
+  PASS [two-goto-pw-first-wg-first overlay rules after reload and a reconciliation] 10 10
+  OBS [two-goto-pw-first-wg-first tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 4
+  PASS [two-goto-pw-first-wg-first after-restart out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-pw-first-wg-first after-restart out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-pw-first-wg-first after-restart tailnet-router] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2
+  PASS [two-goto-pw-first-wg-first after-restart tailnet-lan] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-pw-first-wg-first after-restart subnet] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  [two-goto-pw-first-wg-first after-restart] WireGuard transport: a 12 b 0 inside tailscale0 0; Tailscale transport: a 10 b 0 inside wg0 0
+  PASS [two-goto-pw-first-wg-first after-restart WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-wg-first after-restart Tailscale transport] uplinks yes, in-wireguard 0
+17:36:48 -- faults: the default stage's landing deleted, then one escape
+  OBS [two-goto-pw-first-wg-first landing deleted, rule state] 1570: from all fwmark 0xca6c/0xffffff goto 1595 [unresolved];1571: from all fwmark 0x80000/0xff0000 goto 1595 [unresolved];
+  PASS [two-goto-pw-first-wg-first landing deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-pw-first-wg-first landing deleted] WireGuard transport: a 23 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 9
+  OBS [two-goto-pw-first-wg-first landing deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 9
+  OBS [two-goto-pw-first-wg-first landing deleted tailnet-lan] obs (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-pw-first-wg-first landing restored out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-pw-first-wg-first landing restored] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 8 b 0 inside wg0 0
+  PASS [two-goto-pw-first-wg-first landing restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-wg-first landing restored Tailscale transport] uplinks yes, in-wireguard 0
+  PASS [two-goto-pw-first-wg-first Tailscale escape deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-pw-first-wg-first Tailscale escape deleted] WireGuard transport: a 18 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 7
+  OBS [two-goto-pw-first-wg-first Tailscale escape deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 7
+  OBS [two-goto-pw-first-wg-first Tailscale escape deleted tailnet-lan] obs (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  [two-goto-pw-first-wg-first escape restored] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 8 b 0 inside wg0 0
+  PASS [two-goto-pw-first-wg-first escape restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-wg-first escape restored Tailscale transport] uplinks yes, in-wireguard 0
+17:37:15 -- faults: the bypass stage's landing deleted
+  OBS [two-goto-pw-first-wg-first bypass landing deleted tailnet-lan] obs (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-pw-first-wg-first bypass landing deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-pw-first-wg-first bypass landing deleted] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 8 b 0 inside wg0 0
+  OBS [two-goto-pw-first-wg-first bypass landing deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks yes, in-wireguard 0
+  [two-goto-pw-first-wg-first bypass landing restored] WireGuard transport: a 3 b 0 inside tailscale0 0; Tailscale transport: a 7 b 0 inside wg0 0
+  PASS [two-goto-pw-first-wg-first bypass landing restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-wg-first bypass landing restored Tailscale transport] uplinks yes, in-wireguard 0
+17:37:28 -- faults: the first overlay's default lookup deleted (observed: what is left decides)
+  OBS [two-goto-pw-first-wg-first first default lookup deleted out-lan] obs (8 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  OBS [two-goto-pw-first-wg-first deleted rule] 1580: not from all fwmark 0xca6c/0xffffff lookup 51820
+  snapshot two-goto-pw-first-wg-first/end
+
+17:37:30 == two-goto-overlays-first-wg-first
+  polywan started
+  overlay rules (goto): 1101: from all fwmark 0xca6c/0xffffff goto 1120;1102: from all fwmark 0x80000/0xff0000 goto 1120;1110: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1111: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1120: from all nop;1570: from all fwmark 0xca6c/0xffffff goto 1595;1571: from all fwmark 0x80000/0xff0000 goto 1595;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;1581: not from all fwmark 0x80000/0xff0000 lookup 52;1595: from all nop;
+  OBS [two-goto-overlays-first-wg-first tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  snapshot two-goto-overlays-first-wg-first/start
+17:38:03 -- both overlays, no exit node
+  PASS [two-goto-overlays-first-wg-first out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-overlays-first-wg-first out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-overlays-first-wg-first tailnet-router] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2
+  PASS [two-goto-overlays-first-wg-first tailnet-lan] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-overlays-first-wg-first subnet] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  [two-goto-overlays-first-wg-first] WireGuard transport: a 8 b 0 inside tailscale0 0; Tailscale transport: a 2 b 7 inside wg0 0
+  PASS [two-goto-overlays-first-wg-first WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-overlays-first-wg-first Tailscale transport] uplinks yes, in-wireguard 0
+  PASS [two-goto-overlays-first-wg-first in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [two-goto-overlays-first-wg-first in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [two-goto-overlays-first-wg-first bound-a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [two-goto-overlays-first-wg-first bound-a6] ok via=a (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [two-goto-overlays-first-wg-first bound-b] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [two-goto-overlays-first-wg-first bound-b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [two-goto-overlays-first-wg-first router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [two-goto-overlays-first-wg-first probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+17:38:21 -- two defaults: the router also uses tspeer as exit node (wg declared first)
+  OBS [two-goto-overlays-first-wg-first exit node] usable after 1 attempt(s); table 52 default: default dev tailscale0 
+  PASS [two-goto-overlays-first-wg-first two-defaults out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-overlays-first-wg-first two-defaults tailnet-lan] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  [two-goto-overlays-first-wg-first two-defaults] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 1 b 6 inside wg0 0
+  PASS [two-goto-overlays-first-wg-first two-defaults WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-overlays-first-wg-first two-defaults Tailscale transport] uplinks yes, in-wireguard 0
+  snapshot two-goto-overlays-first-wg-first/two-defaults
+  PASS [two-goto-overlays-first-wg-first wg-quick down: wg0 gone] gone
+  PASS [two-goto-overlays-first-wg-first wg down: exit node takes over] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  wg-quick up: [#] ip link add wg0 type wireguard
+  wg-quick up: [#] wg setconf wg0 /dev/fd/63
+  wg-quick up: [#] ip -4 address add 10.200.0.2/24 dev wg0
+  wg-quick up: [#] ip -6 address add fd00:200::2/64 dev wg0
+  wg-quick up: [#] ip link set mtu 1420 up dev wg0
+  wg-quick up: [#] ip -6 route add ::/0 dev wg0 table 51820
+  wg-quick up: [#] ip -4 route add 0.0.0.0/0 dev wg0 table 51820
+  PASS [two-goto-overlays-first-wg-first wg-quick up: wg0 and its table] wg0 default wg0
+  PASS [two-goto-overlays-first-wg-first wg up again] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+17:38:34 -- fault with both defaults active: the default stage's landing deleted
+  PASS [two-goto-overlays-first-wg-first two-defaults landing deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-overlays-first-wg-first two-defaults landing deleted] WireGuard transport: a 22 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 7
+  OBS [two-goto-overlays-first-wg-first two-defaults landing deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 7
+  [two-goto-overlays-first-wg-first two-defaults landing restored] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 8 b 0 inside wg0 0
+  PASS [two-goto-overlays-first-wg-first two-defaults landing restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-overlays-first-wg-first two-defaults landing restored Tailscale transport] uplinks yes, in-wireguard 0
+17:38:49 -- lifecycle: PolyWAN reload, tailscaled restart
+  reload: configuration reloaded, applied in generation 2
+  PASS [two-goto-overlays-first-wg-first overlay rules after reload and a reconciliation] 10 10
+  OBS [two-goto-overlays-first-wg-first tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 4
+  PASS [two-goto-overlays-first-wg-first after-restart out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-overlays-first-wg-first after-restart out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-overlays-first-wg-first after-restart tailnet-router] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2
+  PASS [two-goto-overlays-first-wg-first after-restart tailnet-lan] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-overlays-first-wg-first after-restart subnet] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  [two-goto-overlays-first-wg-first after-restart] WireGuard transport: a 15 b 0 inside tailscale0 0; Tailscale transport: a 10 b 0 inside wg0 0
+  PASS [two-goto-overlays-first-wg-first after-restart WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-overlays-first-wg-first after-restart Tailscale transport] uplinks yes, in-wireguard 0
+17:39:24 -- faults: the default stage's landing deleted, then one escape
+  OBS [two-goto-overlays-first-wg-first landing deleted, rule state] 1570: from all fwmark 0xca6c/0xffffff goto 1595 [unresolved];1571: from all fwmark 0x80000/0xff0000 goto 1595 [unresolved];
+  PASS [two-goto-overlays-first-wg-first landing deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-overlays-first-wg-first landing deleted] WireGuard transport: a 22 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 9
+  OBS [two-goto-overlays-first-wg-first landing deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 9
+  OBS [two-goto-overlays-first-wg-first landing deleted tailnet-lan] obs (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-overlays-first-wg-first landing restored out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-overlays-first-wg-first landing restored] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 8 b 0 inside wg0 0
+  PASS [two-goto-overlays-first-wg-first landing restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-overlays-first-wg-first landing restored Tailscale transport] uplinks yes, in-wireguard 0
+  PASS [two-goto-overlays-first-wg-first Tailscale escape deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-overlays-first-wg-first Tailscale escape deleted] WireGuard transport: a 19 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 7
+  OBS [two-goto-overlays-first-wg-first Tailscale escape deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 7
+  OBS [two-goto-overlays-first-wg-first Tailscale escape deleted tailnet-lan] obs (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  [two-goto-overlays-first-wg-first escape restored] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 8 b 0 inside wg0 0
+  PASS [two-goto-overlays-first-wg-first escape restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-overlays-first-wg-first escape restored Tailscale transport] uplinks yes, in-wireguard 0
+17:39:51 -- faults: the bypass stage's landing deleted
+  OBS [two-goto-overlays-first-wg-first bypass landing deleted tailnet-lan] obs (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-overlays-first-wg-first bypass landing deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-overlays-first-wg-first bypass landing deleted] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 8 b 0 inside wg0 0
+  OBS [two-goto-overlays-first-wg-first bypass landing deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks yes, in-wireguard 0
+  [two-goto-overlays-first-wg-first bypass landing restored] WireGuard transport: a 3 b 0 inside tailscale0 0; Tailscale transport: a 7 b 0 inside wg0 0
+  PASS [two-goto-overlays-first-wg-first bypass landing restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-overlays-first-wg-first bypass landing restored Tailscale transport] uplinks yes, in-wireguard 0
+17:40:04 -- faults: the first overlay's default lookup deleted (observed: what is left decides)
+  OBS [two-goto-overlays-first-wg-first first default lookup deleted out-lan] obs (8 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  OBS [two-goto-overlays-first-wg-first deleted rule] 1580: not from all fwmark 0xca6c/0xffffff lookup 51820
+  snapshot two-goto-overlays-first-wg-first/end
+
+17:40:05 == two-naive-overlays-first-wg-first
+  polywan started
+  overlay rules (naive): 1101: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1102: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;1581: not from all fwmark 0x80000/0xff0000 lookup 52;
+  OBS [two-naive-overlays-first-wg-first tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  snapshot two-naive-overlays-first-wg-first/start
+17:40:40 -- both overlays, no exit node
+  OBS [two-naive-overlays-first-wg-first out-lan] obs (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  OBS [two-naive-overlays-first-wg-first tailnet-lan] obs (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  [two-naive-overlays-first-wg-first] WireGuard transport: a 24 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 8
+  OBS [two-naive-overlays-first-wg-first WireGuard transport] uplinks yes, in-tailscale 0
+  OBS [two-naive-overlays-first-wg-first Tailscale transport] uplinks no, in-wireguard 8
+17:40:45 -- two defaults: the router also uses tspeer as exit node (wg declared first)
+  OBS [two-naive-overlays-first-wg-first exit node] usable after 1 attempt(s); table 52 default: default dev tailscale0 
+  OBS [two-naive-overlays-first-wg-first two-defaults out-lan] obs (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-naive-overlays-first-wg-first two-defaults] WireGuard transport: a 21 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 8
+  OBS [two-naive-overlays-first-wg-first two-defaults WireGuard transport] uplinks yes, in-tailscale 0
+  OBS [two-naive-overlays-first-wg-first two-defaults Tailscale transport] uplinks no, in-wireguard 8
+  snapshot two-naive-overlays-first-wg-first/two-defaults
+  PASS [two-naive-overlays-first-wg-first wg-quick down: wg0 gone] gone
+  OBS [two-naive-overlays-first-wg-first wg down] obs (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  wg-quick up: [#] ip link add wg0 type wireguard
+  wg-quick up: [#] wg setconf wg0 /dev/fd/63
+  wg-quick up: [#] ip -4 address add 10.200.0.2/24 dev wg0
+  wg-quick up: [#] ip -6 address add fd00:200::2/64 dev wg0
+  wg-quick up: [#] ip link set mtu 1420 up dev wg0
+  wg-quick up: [#] ip -6 route add ::/0 dev wg0 table 51820
+  wg-quick up: [#] ip -4 route add 0.0.0.0/0 dev wg0 table 51820
+  PASS [two-naive-overlays-first-wg-first wg-quick up: wg0 and its table] wg0 default wg0
+  OBS [two-naive-overlays-first-wg-first wg up again] obs (8 flows): tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 198.18.100.10 timeout@-; udp 198.18.100.10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-; tcp 2001:db8:100::10 timeout@-; udp 2001:db8:100::10 timeout@-
+  snapshot two-naive-overlays-first-wg-first/end
+
+17:41:18 == two-goto-pw-first-ts-first
+  polywan started
+  overlay rules (goto): 1101: from all fwmark 0xca6c/0xffffff goto 1120;1102: from all fwmark 0x80000/0xff0000 goto 1120;1110: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1111: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1120: from all nop;1570: from all fwmark 0xca6c/0xffffff goto 1595;1571: from all fwmark 0x80000/0xff0000 goto 1595;1580: not from all fwmark 0x80000/0xff0000 lookup 52;1581: not from all fwmark 0xca6c/0xffffff lookup 51820;1595: from all nop;
+  OBS [two-goto-pw-first-ts-first tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  snapshot two-goto-pw-first-ts-first/start
+17:41:52 -- both overlays, no exit node
+  PASS [two-goto-pw-first-ts-first out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-pw-first-ts-first out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-pw-first-ts-first tailnet-router] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2
+  PASS [two-goto-pw-first-ts-first tailnet-lan] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-pw-first-ts-first subnet] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  [two-goto-pw-first-ts-first] WireGuard transport: a 8 b 0 inside tailscale0 0; Tailscale transport: a 1 b 7 inside wg0 0
+  PASS [two-goto-pw-first-ts-first WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-ts-first Tailscale transport] uplinks yes, in-wireguard 0
+  PASS [two-goto-pw-first-ts-first in-router] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [two-goto-pw-first-ts-first in-dnat] ok via=arrival (16 flows): tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 192.0.2.2 ok@a seen 198.18.1.1; udp 192.0.2.2 ok@a seen 198.18.1.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 198.51.100.2 ok@b seen 198.18.2.1; udp 198.51.100.2 ok@b seen 198.18.2.1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; udp 2001:db8:a::2 ok@a seen 2001:db8:ff01::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; tcp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1; udp 2001:db8:b::2 ok@b seen 2001:db8:ff02::1
+  PASS [two-goto-pw-first-ts-first bound-a] ok via=a (4 flows): tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2; tcp 198.18.100.10 ok@a seen 192.0.2.2; udp 198.18.100.10 ok@a seen 192.0.2.2
+  PASS [two-goto-pw-first-ts-first bound-a6] ok via=a (4 flows): tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2; tcp 2001:db8:100::10 ok@a seen 2001:db8:a::2; udp 2001:db8:100::10 ok@a seen 2001:db8:a::2
+  PASS [two-goto-pw-first-ts-first bound-b] ok via=b (4 flows): tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2; tcp 198.18.100.10 ok@b seen 198.51.100.2; udp 198.18.100.10 ok@b seen 198.51.100.2
+  PASS [two-goto-pw-first-ts-first bound-b6] ok via=b (4 flows): tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2; tcp 2001:db8:100::10 ok@b seen 2001:db8:b::2; udp 2001:db8:100::10 ok@b seen 2001:db8:b::2
+  PASS [two-goto-pw-first-ts-first router-lan] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  PASS [two-goto-pw-first-ts-first probes on their uplinks, none in a tunnel] yes in-tunnel 0/0
+17:42:09 -- two defaults: the router also uses tspeer as exit node (ts declared first)
+  OBS [two-goto-pw-first-ts-first exit node] usable after 1 attempt(s); table 52 default: default dev tailscale0 
+  PASS [two-goto-pw-first-ts-first two-defaults out-lan] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  PASS [two-goto-pw-first-ts-first two-defaults tailnet-lan] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  [two-goto-pw-first-ts-first two-defaults] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 1 b 7 inside wg0 0
+  PASS [two-goto-pw-first-ts-first two-defaults WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-ts-first two-defaults Tailscale transport] uplinks yes, in-wireguard 0
+  snapshot two-goto-pw-first-ts-first/two-defaults
+  PASS [two-goto-pw-first-ts-first wg-quick down: wg0 gone] gone
+  PASS [two-goto-pw-first-ts-first wg down: exit node takes over] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  wg-quick up: [#] ip link add wg0 type wireguard
+  wg-quick up: [#] wg setconf wg0 /dev/fd/63
+  wg-quick up: [#] ip -4 address add 10.200.0.2/24 dev wg0
+  wg-quick up: [#] ip -6 address add fd00:200::2/64 dev wg0
+  wg-quick up: [#] ip link set mtu 1420 up dev wg0
+  wg-quick up: [#] ip -6 route add ::/0 dev wg0 table 51820
+  wg-quick up: [#] ip -4 route add 0.0.0.0/0 dev wg0 table 51820
+  PASS [two-goto-pw-first-ts-first wg-quick up: wg0 and its table] wg0 default wg0
+  PASS [two-goto-pw-first-ts-first wg up again] ok via=t (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+17:42:23 -- fault with both defaults active: the default stage's landing deleted
+  PASS [two-goto-pw-first-ts-first two-defaults landing deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 198.18.100.10 ok@t seen 10.1.0.2; udp 198.18.100.10 ok@t seen 10.1.0.2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2; tcp 2001:db8:100::10 ok@t seen fd00:1::2; udp 2001:db8:100::10 ok@t seen fd00:1::2
+  [two-goto-pw-first-ts-first two-defaults landing deleted] WireGuard transport: a 24 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 8
+  OBS [two-goto-pw-first-ts-first two-defaults landing deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 8
+  [two-goto-pw-first-ts-first two-defaults landing restored] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 8 b 0 inside wg0 0
+  PASS [two-goto-pw-first-ts-first two-defaults landing restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-ts-first two-defaults landing restored Tailscale transport] uplinks yes, in-wireguard 0
+17:42:37 -- lifecycle: PolyWAN reload, tailscaled restart
+  reload: configuration reloaded, applied in generation 2
+  PASS [two-goto-pw-first-ts-first overlay rules after reload and a reconciliation] 10 10
+  OBS [two-goto-pw-first-ts-first tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 4
+  PASS [two-goto-pw-first-ts-first after-restart out-router] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-pw-first-ts-first after-restart out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  PASS [two-goto-pw-first-ts-first after-restart tailnet-router] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp 100.64.0.1 ok@t seen 100.64.0.2; udp 100.64.0.1 ok@t seen 100.64.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; tcp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2; udp fd7a:115c:a1e0::1 ok@t seen fd7a:115c:a1e0::2
+  PASS [two-goto-pw-first-ts-first after-restart tailnet-lan] ok via=t (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-pw-first-ts-first after-restart subnet] ok via=- (8 flows): tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp 10.1.0.2 ok@- seen 10.1.0.1; udp 10.1.0.2 ok@- seen 10.1.0.1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1; tcp fd00:1::2 ok@- seen fd00:1::1; udp fd00:1::2 ok@- seen fd00:1::1
+  [two-goto-pw-first-ts-first after-restart] WireGuard transport: a 11 b 0 inside tailscale0 0; Tailscale transport: a 0 b 10 inside wg0 0
+  PASS [two-goto-pw-first-ts-first after-restart WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-ts-first after-restart Tailscale transport] uplinks yes, in-wireguard 0
+17:43:13 -- faults: the default stage's landing deleted, then one escape
+  OBS [two-goto-pw-first-ts-first landing deleted, rule state] 1570: from all fwmark 0xca6c/0xffffff goto 1595 [unresolved];1571: from all fwmark 0x80000/0xff0000 goto 1595 [unresolved];
+  PASS [two-goto-pw-first-ts-first landing deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-pw-first-ts-first landing deleted] WireGuard transport: a 25 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 9
+  OBS [two-goto-pw-first-ts-first landing deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 9
+  OBS [two-goto-pw-first-ts-first landing deleted tailnet-lan] obs (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-pw-first-ts-first landing restored out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-pw-first-ts-first landing restored] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 0 b 8 inside wg0 0
+  PASS [two-goto-pw-first-ts-first landing restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-ts-first landing restored Tailscale transport] uplinks yes, in-wireguard 0
+  PASS [two-goto-pw-first-ts-first Tailscale escape deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-pw-first-ts-first Tailscale escape deleted] WireGuard transport: a 19 b 0 inside tailscale0 0; Tailscale transport: a 0 b 0 inside wg0 7
+  OBS [two-goto-pw-first-ts-first Tailscale escape deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks no, in-wireguard 7
+  OBS [two-goto-pw-first-ts-first Tailscale escape deleted tailnet-lan] obs (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  [two-goto-pw-first-ts-first escape restored] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 0 b 8 inside wg0 0
+  PASS [two-goto-pw-first-ts-first escape restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-ts-first escape restored Tailscale transport] uplinks yes, in-wireguard 0
+17:43:39 -- faults: the bypass stage's landing deleted
+  OBS [two-goto-pw-first-ts-first bypass landing deleted tailnet-lan] obs (8 flows): tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp 100.64.0.1 ok@t seen 10.1.0.2; udp 100.64.0.1 ok@t seen 10.1.0.2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; tcp fd7a:115c:a1e0::1 ok@t seen fd00:1::2; udp fd7a:115c:a1e0::1 ok@t seen fd00:1::2
+  PASS [two-goto-pw-first-ts-first bypass landing deleted out-lan] any via=w|t|- (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  [two-goto-pw-first-ts-first bypass landing deleted] WireGuard transport: a 4 b 0 inside tailscale0 0; Tailscale transport: a 0 b 8 inside wg0 0
+  OBS [two-goto-pw-first-ts-first bypass landing deleted] WireGuard: uplinks yes, in-tailscale 0; Tailscale: uplinks yes, in-wireguard 0
+  [two-goto-pw-first-ts-first bypass landing restored] WireGuard transport: a 3 b 0 inside tailscale0 0; Tailscale transport: a 0 b 7 inside wg0 0
+  PASS [two-goto-pw-first-ts-first bypass landing restored WireGuard transport] uplinks yes, in-tailscale 0
+  PASS [two-goto-pw-first-ts-first bypass landing restored Tailscale transport] uplinks yes, in-wireguard 0
+17:43:53 -- faults: the first overlay's default lookup deleted (observed: what is left decides)
+  OBS [two-goto-pw-first-ts-first first default lookup deleted out-lan] obs (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  OBS [two-goto-pw-first-ts-first deleted rule] 1580: not from all fwmark 0x80000/0xff0000 lookup 52
+  snapshot two-goto-pw-first-ts-first/end
+
+17:43:54 == mtu-exit-node
+  polywan started
+  overlay rules (goto): 1101: from all fwmark 0xca6c/0xffffff goto 1120;1102: from all fwmark 0x80000/0xff0000 goto 1120;1110: not from all fwmark 0xca6c/0xffffff lookup 51820 suppress_prefixlength 0;1111: not from all fwmark 0x80000/0xff0000 lookup 52 suppress_prefixlength 0;1120: from all nop;1570: from all fwmark 0xca6c/0xffffff goto 1595;1571: from all fwmark 0x80000/0xff0000 goto 1595;1580: not from all fwmark 0xca6c/0xffffff lookup 51820;1581: not from all fwmark 0x80000/0xff0000 lookup 52;1595: from all nop;
+  OBS [mtu-exit-node tailnet warm-up] router TCP to 100.64.0.1 succeeded at attempt 6
+  OBS [mtu-exit-node exit node] usable after 1 attempt(s); table 52 default: default dev tailscale0 
+  OBS [mtu-exit-node unmarked route to the WireGuard endpoint] 198.18.4.2 dev tailscale0 table 52 src 100.64.0.2 uid 0 
+  OBS [mtu-exit-node tailscale0 MTU] mtu 1280
+17:44:26 -- wg-quick up, no MTU in the file (every line shown)
+  wg-quick up: [#] ip link add wg0 type wireguard
+  wg-quick up: [#] wg setconf wg0 /dev/fd/63
+  wg-quick up: [#] ip -4 address add 10.200.0.2/24 dev wg0
+  wg-quick up: [#] ip -6 address add fd00:200::2/64 dev wg0
+  wg-quick up: [#] ip link set mtu 1200 up dev wg0
+  wg-quick up: [#] ip -6 route add ::/0 dev wg0 table 51820
+  wg-quick up: RTNETLINK answers: No such device
+  wg-quick up: [#] ip link delete dev wg0
+  OBS [mtu-exit-node wg0 after up without MTU] Device "wg0" does not exist.
+  snapshot mtu-exit-node/without-mtu
+17:44:27 -- wg-quick up with MTU = 1420
+  wg-quick up: [#] ip link add wg0 type wireguard
+  wg-quick up: [#] wg setconf wg0 /dev/fd/63
+  wg-quick up: [#] ip -4 address add 10.200.0.2/24 dev wg0
+  wg-quick up: [#] ip -6 address add fd00:200::2/64 dev wg0
+  wg-quick up: [#] ip link set mtu 1420 up dev wg0
+  wg-quick up: [#] ip -6 route add ::/0 dev wg0 table 51820
+  wg-quick up: [#] ip -4 route add 0.0.0.0/0 dev wg0 table 51820
+  PASS [mtu-exit-node wg-quick up: wg0 and its table] wg0 default wg0
+  PASS [mtu-exit-node with MTU: two defaults, out-lan] ok via=w (8 flows): tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 198.18.100.10 ok@w seen 198.18.4.2; udp 198.18.100.10 ok@w seen 198.18.4.2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; tcp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2; udp 2001:db8:100::10 ok@w seen 2001:db8:ff04::2
+  snapshot mtu-exit-node/with-mtu
+
+RESULT t7-two-overlays.sh: PASS=138 FAIL=0 OBS=66

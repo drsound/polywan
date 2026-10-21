@@ -1,0 +1,19 @@
+32a1ff2 on spikes-2.1, synced 2026-10-12T20:53:54Z
+sha256 of the executed files:
+  123ba2d99ef186d46b95f7560361078fb04d3f582437e0259cd8a1a399760882  lib/netns.sh
+  d5b62fd4e1e46b5b65cfda7a9566f06776966abdc08c3b53cbcc7132dc80c03f  lib/peer.py
+  c91e856cf82c80e61de63438e239d4e063bad8b0ff2a6319aaefc4c0c09e4f1f  s7-local-selectors/a1-hook.sh
+  3a2a6a16ece8ff4614b9fd129316cc237f58fae8fe4cea1ec3b8365cde5d9804  s7-local-selectors/a2-unit.sh
+  0efce17a83bd9796062c7477c7251e36f4cef62c36d6b4ded91e04fc9b2c87ee  s7-local-selectors/run.sh
+  86a1f3b09d4c769e6ab8f9dbec79fdb1562636dfab68b863b81bf4e989990068  s7-local-selectors/s7lib.sh
+  2ea91165b76226eacf2380c247b24259c124d08e5de34319e0923099d93a30ce  s7-local-selectors/t1-select.sh
+  e7e239da9eb10343f0e03af9d7285b41624ab65b929e83e986ebe27b2d556679  s7-local-selectors/t2-continuity.sh
+  d35751381d1f2bbc56c923490888d048a52f1e8d5688bdce42956e1a49b1835b  s7-local-selectors/t3-binding.sh
+  fb1303c8c714acf5025f98305985a8c123ccca11499d13941bb83f3f4b344581  s7-local-selectors/t4-fallthrough.sh
+  788eec4085b5c788d762992ad9c8d5d5eaa91a02404cceac265a2e68090d61c5  s7-local-selectors/t5-regress.sh
+  5edb4208fe151b36bb7f18a3e6c012a6c2f365ee31285909a646f03ba8dec9aa  s7-local-selectors/t6-lifetime.sh
+  7f0371f5aaf0226432007ed6a78b176033193085f4db83ee74d157525cd5d1cb  s7-local-selectors/t7-f1.sh
+  9f0c0bc4639c8f719e42c62c95f005c32025a4c55d4bb054534cff9aa97a244f  s7-local-selectors/t8-bprime.sh
+  942cc074b3b24f67cf3ebdcb8640fe58194111bd7804519046f9288aacd01a5f  s7-local-selectors/s7obs.py
+  d90855c7918de30b583b3699309b607b148cbc31b2d75c1859b559049efc5299  s7-local-selectors/s7sock.py
+  933f9c3f9f2bdbb7883a3bfad37ac72082224f3053a4ee687a0c74c9ad7664bd  s7-local-selectors/s7stale.py

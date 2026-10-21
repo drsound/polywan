@@ -1,0 +1,24 @@
+# Q1 production, deciding cells (run with AB_AFTER="3 6 9"; S8b run budget
+# item 1, amendments of 2026-10-15): criterion 2's mix (d) first, both
+# families (four download streams with 80% of the application payload,
+# 100 connections/s of 200:2048, warm-up 125 s), then criterion 1's (a)
+# and (b) at 80% of A1's saturation (q1-sat.py on results/q1-sweep,
+# confirmed by results/q1-pilot/q1-confirm.txt). 60 s everywhere (pilot).
+d-v4 10 60 125 mix 4 4 28774400 100 200:2048 R
+d-v6 10 60 125 mix 6 4 28774400 100 200:2048 R
+a1up-80-v4 10 60 5 tcp 4 1 1066532650
+a1R-80-v4 10 60 5 tcp 4 1 1166225382 R
+a4up-80-v4 10 60 5 tcp 4 4 1016810287
+a4R-80-v4 10 60 5 tcp 4 4 1111623245 R
+a16up-80-v4 10 60 5 tcp 4 16 1006677358
+a16R-80-v4 10 60 5 tcp 4 16 1015611104 R
+b64-80-v4 10 60 5 udp 4 64 57062605
+b512-80-v4 10 60 5 udp 4 512 454878822
+a1up-80-v6 10 60 5 tcp 6 1 1025667208
+a1R-80-v6 10 60 5 tcp 6 1 1180393588 R
+a4up-80-v6 10 60 5 tcp 6 4 986825615
+a4R-80-v6 10 60 5 tcp 6 4 1116295884 R
+a16up-80-v6 10 60 5 tcp 6 16 967787581
+a16R-80-v6 10 60 5 tcp 6 16 1019823844 R
+b64-80-v6 10 60 5 udp 6 64 56643174
+b512-80-v6 10 60 5 udp 6 512 454315213

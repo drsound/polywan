@@ -1,0 +1,21 @@
+# Q2 production on the real NICs (q2-blocks.sh). The loads are 80% of A1's
+# demonstrated throughput from q2sat.py on results/q2-2026-10-18/q2-sweep.txt
+# (the receiver's RX FIFO overflow with the router saturated not counted
+# as a receiver limit in UDP upload, agreed in review): saturation only
+# where a plateau shows it (TCP, reverse 64 B); in UDP upload the
+# forwarded rate collapses past the limit, so 64 B v6 and 512 B v4 derive
+# from the throughput before the collapse (capacity in the step gap), and
+# 64 B v4, 512 B v6 and reverse 512 B from the FALLBACK (router-forwarded
+# throughput below the router-loss threshold). Both arms run at the same
+# load, so the comparison holds at these loads, not at exactly 80% of the
+# true capacity. 60 s windows, 5 s warm-up, 4 UDP streams. (b) UDP upload
+# 64/512 B, both families; (a) one TCP stream, upload, both families.
+# The reverse UDP cells (r64-v4, r512-v4: iperf3 -R) were replaced by
+# cells/q2-inbound.txt: iperf3 -R sends the data in the connection's reply
+# direction, which never admits (no A2 run could pass).
+b64-v4 10 60 5 udp 4 64 41050112 4
+b64-v6 10 60 5 udp 6 64 32768000 4
+b512-v4 10 60 5 udp 4 512 263136870 4
+b512-v6 10 60 5 udp 6 512 263736525 4
+a1-v4 5 60 5 tcp 4 1 553961066
+a1-v6 5 60 5 tcp 6 1 504735695
