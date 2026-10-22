@@ -60,15 +60,14 @@ pub(crate) fn boundary(s: &str, mut at: usize) -> usize {
     at
 }
 
-/// An object's name as published (FR-API-7): names distinguish every
-/// object observed at the same time, so a name longer than the bound keeps
-/// its start and gains `~` and the first 8 hexadecimal digits of the
-/// SHA-256 of the whole name; two names cut alike stay distinct. The full
-/// name stays with the producer, which identifies objects by it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+/// An object's name (FR-API-7): the full name, which identifies the
+/// object (equality, order, damping), and its published form, bounded in
+/// bytes: a name longer than the bound keeps its start and gains `~` and
+/// the first 8 hexadecimal digits of the SHA-256 of the whole name, so
+/// that two names cut alike stay distinct.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(extend("x-polywan-max-bytes" = NAME_BYTES)))]
-#[serde(transparent)]
 pub struct ObjectName(String);
 
 /// The bound of a published object name, in bytes.
@@ -76,22 +75,68 @@ pub const NAME_BYTES: usize = 128;
 
 impl ObjectName {
     pub fn new(name: &str) -> ObjectName {
+        ObjectName(name.to_owned())
+    }
+
+    /// The full name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The name as documents publish it.
+    pub fn published(&self) -> std::borrow::Cow<'_, str> {
+        let name = &self.0;
         if name.len() <= NAME_BYTES {
-            return ObjectName(name.to_owned());
+            return name.into();
         }
         let suffix = format!("~{}", &crate::config::digest(name)[..8]);
         let keep = boundary(name, NAME_BYTES - suffix.len());
-        ObjectName(format!("{}{suffix}", &name[..keep]))
+        format!("{}{suffix}", &name[..keep]).into()
+    }
+}
+
+impl Serialize for ObjectName {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.published())
+    }
+}
+
+/// A list whose length depends on the running system (FR-API-6): at most
+/// `N` entries, in the order given (the producer puts degraded findings
+/// first), and the number of entries left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "{T}List{N}"))]
+pub struct BoundedList<T, const N: usize> {
+    #[cfg_attr(feature = "schema", schemars(extend("maxItems" = N)))]
+    entries: Vec<T>,
+    omitted: usize,
+}
+
+impl<T, const N: usize> BoundedList<T, N> {
+    pub fn entries(&self) -> &[T] {
+        &self.entries
     }
 
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub fn omitted(&self) -> usize {
+        self.omitted
+    }
+}
+
+impl<T, const N: usize> FromIterator<T> for BoundedList<T, N> {
+    fn from_iter<I: IntoIterator<Item = T>>(items: I) -> BoundedList<T, N> {
+        let mut items = items.into_iter();
+        let entries: Vec<T> = items.by_ref().take(N).collect();
+        BoundedList {
+            entries,
+            omitted: items.count(),
+        }
     }
 }
 
 impl fmt::Display for ObjectName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.published())
     }
 }
 
@@ -104,9 +149,12 @@ mod tests {
         assert_eq!(Bounded::<16>::new("uplink a is down").as_str(), "uplink a is down");
     }
 
+    /// Serialised, decoded, and measured in bytes (§14.4).
     fn check<const N: usize>(text: &str) {
         let s = Bounded::<N>::new(text);
-        assert!(s.0.len() <= N, "{s:?} over {N} bytes");
+        let decoded: String = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(decoded, s.0);
+        assert!(decoded.len() <= N, "{s:?} over {N} bytes");
         if text.len() <= N {
             assert_eq!(s.0, text);
         } else {
@@ -147,10 +195,28 @@ mod tests {
         let a = format!("{}a", "x".repeat(200));
         let b = format!("{}b", "x".repeat(200));
         let (na, nb) = (ObjectName::new(&a), ObjectName::new(&b));
+        // The identity is the full name; the published names differ too.
         assert_ne!(na, nb);
-        assert!(na.as_str().len() <= NAME_BYTES && nb.as_str().len() <= NAME_BYTES);
-        assert_eq!(ObjectName::new("wan1").as_str(), "wan1");
+        assert_eq!(na.as_str(), a);
+        let published =
+            |n: &ObjectName| -> String { serde_json::from_str(&serde_json::to_string(n).unwrap()).unwrap() };
+        let (pa, pb) = (published(&na), published(&nb));
+        assert_ne!(pa, pb);
+        assert!(pa.len() <= NAME_BYTES && pb.len() <= NAME_BYTES);
+        assert_eq!(published(&ObjectName::new("wan1")), "wan1");
         let multibyte = "€".repeat(60);
-        assert!(ObjectName::new(&multibyte).as_str().len() <= NAME_BYTES);
+        assert!(published(&ObjectName::new(&multibyte)).len() <= NAME_BYTES);
+    }
+
+    #[test]
+    fn bounded_lists_count_what_they_leave_out() {
+        let l: BoundedList<u32, 3> = (1..=5).collect();
+        assert_eq!((l.entries(), l.omitted()), (&[1, 2, 3][..], 2));
+        assert_eq!(
+            serde_json::to_value(&l).unwrap(),
+            serde_json::json!({"entries": [1, 2, 3], "omitted": 2})
+        );
+        let short: BoundedList<u32, 3> = [7].into_iter().collect();
+        assert_eq!((short.entries(), short.omitted()), (&[7][..], 0));
     }
 }

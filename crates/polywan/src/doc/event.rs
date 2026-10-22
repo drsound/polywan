@@ -8,11 +8,62 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use super::answer::MESSAGE_BYTES;
 use super::{
-    AttachmentFailure, BootstrapWindowReason, EventType, GatewayReason, HealthState, OnShutdown, PortalEndReason,
-    PortalStartReason, PreviousRun, ReadinessReason, ReloadOutcome, RepairedKind, SelectionReason, StartKind, StepKind,
-    TransitionReason, VpnDefaultState, WindowState,
+    AttachmentFailure, BootstrapWindowReason, Bounded, Code, EventType, GatewayReason, HealthState, Object, OnShutdown,
+    PortalEndReason, PortalStartReason, PreviousRun, ReadinessReason, ReloadOutcome, RepairedKind, SelectionReason,
+    Severity, StartKind, StepKind, TransitionReason, VpnDefaultState, WindowState,
 };
+
+/// A finding that changed, in a state event about several (FR-EV-2):
+/// its previous and current severity, `None` while it is not active.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FindingChange {
+    pub code: Code,
+    pub object: Object,
+    pub old: Option<Severity>,
+    pub new: Option<Severity>,
+}
+
+/// The type word of the notification test's synthetic event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyTestType {
+    NotifyTest,
+}
+
+/// The synthetic event every hook receives from a notification test
+/// (FR-MAIL-4): the envelope of FR-EV-2 with `type` `notify_test` and
+/// `test: true`; not a type of FR-EV-1, never logged, emailed as an event
+/// or kept in the ring, hence a document of its own.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct NotifyTestEvent {
+    pub seq: u64,
+    pub instance: String,
+    pub time: String,
+    #[serde(rename = "type")]
+    pub kind: NotifyTestType,
+    pub object: Object,
+    pub message: Bounded<MESSAGE_BYTES>,
+    pub test: bool,
+}
+
+impl NotifyTestEvent {
+    pub fn new(instance: &str, time: String) -> NotifyTestEvent {
+        NotifyTestEvent {
+            seq: 0,
+            instance: instance.to_owned(),
+            time,
+            kind: NotifyTestType::NotifyTest,
+            object: Object::daemon(),
+            message: Bounded::new("notification test"),
+            test: true,
+        }
+    }
+}
 
 /// A path's readiness, with the reason when it is not ready (FR-HEALTH-4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -235,10 +286,6 @@ pub enum EventBody {
         #[serde(skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
     },
-    /// The synthetic event of a notification test (FR-MAIL-4): not a type
-    /// of FR-EV-1, never in the API's documents, the log or the ring.
-    #[cfg_attr(feature = "schema", schemars(skip))]
-    NotifyTest {},
 }
 
 impl EventBody {
@@ -274,11 +321,10 @@ impl EventBody {
         }
     }
 
-    /// The event's type; `None` for the notification test's synthetic
-    /// event.
-    pub fn event_type(&self) -> Option<EventType> {
+    /// The event's type.
+    pub fn event_type(&self) -> EventType {
         use EventBody as B;
-        Some(match self {
+        match self {
             B::DaemonStarted { .. } => EventType::DaemonStarted,
             B::DaemonStopping { .. } => EventType::DaemonStopping,
             B::ConfigReloaded { .. } => EventType::ConfigReloaded,
@@ -309,13 +355,12 @@ impl EventBody {
             B::OutageEnded { .. } => EventType::OutageEnded,
             B::GroupAttachmentFailed { .. } => EventType::GroupAttachmentFailed,
             B::LaunchNotFollowed { .. } => EventType::LaunchNotFollowed,
-            B::NotifyTest {} => return None,
-        })
+        }
     }
 
     /// The `type` word.
     pub fn type_str(&self) -> &'static str {
-        self.event_type().map_or("notify_test", EventType::as_str)
+        self.event_type().as_str()
     }
 
     /// The contents as JSON fields (`type`, `old`, `new`, `reason`, ...),
@@ -346,7 +391,6 @@ mod tests {
                 new: HealthState::Down,
                 reason: TransitionReason::QualityDegraded,
             },
-            EventBody::NotifyTest {},
         ];
         for b in bodies {
             let v = serde_json::to_value(&b).unwrap();

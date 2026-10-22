@@ -200,13 +200,7 @@ pub async fn status(socket: &Path, json: bool) -> Result<()> {
 
 fn print_event(e: &Value) {
     let text = |k: &str| e[k].as_str().unwrap_or("");
-    crate::say!(
-        "{} #{} {} {}",
-        text("timestamp"),
-        e["seq"],
-        text("type"),
-        text("message")
-    );
+    crate::say!("{} #{} {} {}", text("time"), e["seq"], text("type"), text("message"));
 }
 
 /// `events`: the history, then with `follow` each new event; with `json`,

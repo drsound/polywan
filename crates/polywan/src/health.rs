@@ -30,6 +30,15 @@ impl Reason {
     }
 }
 
+impl From<State> for crate::doc::HealthState {
+    fn from(s: State) -> crate::doc::HealthState {
+        match s {
+            State::Up => crate::doc::HealthState::Up,
+            State::Down => crate::doc::HealthState::Down,
+        }
+    }
+}
+
 impl From<Reason> for crate::doc::TransitionReason {
     fn from(r: Reason) -> crate::doc::TransitionReason {
         use crate::doc::TransitionReason as T;

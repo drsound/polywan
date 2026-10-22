@@ -20,6 +20,7 @@ use crate::checks;
 use crate::config::{self, Config, FirewallMode, OnShutdown};
 use crate::discover::{self, Discovered};
 use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer};
+use crate::doc::finding::logged;
 use crate::doc::{
     Channel, CheckFinding, CheckSeverity, Code, ErrorCode, ForgetResult, HealthState, Object, ObjectKind, ReloadResult,
     RepairedKind, StepKind, WriteResult,
@@ -221,15 +222,15 @@ impl Pending {
             Pending::Reload => {
                 let findings = failed
                     .iter()
-                    .map(|f| {
-                        CheckFinding::new(
+                    .filter_map(|f| {
+                        logged(CheckFinding::new(
                             Channel::FailedStep,
                             Code::ApplyFailed,
                             CheckSeverity::Error,
                             Object::new(ObjectKind::Artifact, f.kind.as_str()),
                             format!("{} failed", f.operation),
                             f.errno.map_or_else(String::new, |e| format!("errno {e}")),
-                        )
+                        ))
                     })
                     .collect();
                 let answer = ReloadAnswer {
@@ -436,28 +437,21 @@ fn sysctl_scope(s: &sysctl::Setting) -> SysctlScope {
 }
 
 fn state_name(s: health::State) -> &'static str {
-    match s {
-        health::State::Up => "up",
-        health::State::Down => "down",
-    }
+    HealthState::from(s).as_str()
 }
 
 /// `path_state_changed` (FR-EV-1, FR-HEALTH-4).
 fn path_event(uplink: &str, family: Family, t: health::Transition) -> NewEvent {
     let (from, to) = (state_name(t.from), state_name(t.to));
-    let state = |s| match s {
-        health::State::Up => HealthState::Up,
-        health::State::Down => HealthState::Down,
-    };
     NewEvent::new(
         EventBody::PathStateChanged {
-            old: state(t.from),
-            new: state(t.to),
+            old: t.from.into(),
+            new: t.to.into(),
             reason: t.reason.into(),
         },
         format!("uplink {uplink} {family}: {from} -> {to} ({})", t.reason),
     )
-    .path(uplink, family.key())
+    .path(uplink, family)
 }
 
 /// `path_address_changed` (the source) or `path_gateway_changed`.
@@ -486,7 +480,7 @@ fn change_event(
         body,
         format!("uplink {uplink} {family}: {what} {} -> {}", text(old), text(new)),
     )
-    .path(uplink, family.key())
+    .path(uplink, family)
 }
 
 /// The kind of a failed step (FR-REC-5).
@@ -515,7 +509,8 @@ fn failure_event(op: &str, kind: FailureKind, errno: Option<i32>, extack: Option
         errno,
         extack: extack.map(str::to_owned),
     };
-    NewEvent::new(body, message)
+    // The step's object: the artifact of its kind (FR-EV-1).
+    NewEvent::new(body, message).object(Object::new(ObjectKind::Artifact, kind.as_str()))
 }
 
 /// `run`: startup (FR-REC-1, FR-REC-8, IMPL-6) and the event loop.
@@ -710,7 +705,8 @@ pub async fn run(opts: Options) -> Result<()> {
     let (orders, orders_rx) = mpsc::channel(crate::api::ORDER_QUEUE);
     let runtime_dir = opts.lock.parent().unwrap_or(Path::new("/run/polywan")).to_owned();
     // FR-HOOK-4: the hooks read their own bounded queue of the bus.
-    let hook_events = d.bus.add_notifier("hooks", crate::hooks::QUEUE, usize::MAX);
+    let [email, hooks] = crate::metrics::NOTIFIERS;
+    let hook_events = d.bus.add_notifier(hooks, crate::hooks::QUEUE, usize::MAX);
     // FR-MET-2: failed notifications, counted by the notifiers.
     let failures = Arc::new(crate::metrics::Failures::default());
     // FR-HOOK-3: one concurrency limit for hooks and their tests.
@@ -722,9 +718,7 @@ pub async fn run(opts: Options) -> Result<()> {
         Arc::clone(&failures),
     ));
     // FR-MAIL-2: the email queue receives the selected types only.
-    let mail_events = d
-        .bus
-        .add_notifier("email", crate::mail::QUEUE, crate::mail::QUEUE_BYTES);
+    let mail_events = d.bus.add_notifier(email, crate::mail::QUEUE, crate::mail::QUEUE_BYTES);
     d.bus.select("email", Some(email_selection(&d.cfg)));
     d.totals().events_dropped = d.bus.dropped();
     // FR-MAIL-3: notification tests take the notifier's sendmail turn.
@@ -1311,7 +1305,8 @@ impl Daemon {
                 {
                     let mut totals = self.totals();
                     for sample in &r.samples {
-                        let result = if sample.rtt.is_some() { "ok" } else { "lost" };
+                        let [ok, lost] = crate::metrics::PROBE_RESULTS;
+                        let result = if sample.rtt.is_some() { ok } else { lost };
                         let key = (r.path.uplink, r.path.family, sample.target, result);
                         crate::metrics::Totals::count(&mut totals.probe_samples, key);
                     }
@@ -1628,7 +1623,7 @@ impl Daemon {
         info!(uplink = key.uplink.get(), family = %key.family, from = ?t.from, to = ?t.to, reason = %t.reason, "path state changed");
         crate::metrics::Totals::count(
             &mut self.totals().transitions,
-            (key.uplink, key.family, state_name(t.to)),
+            (key.uplink, key.family, HealthState::from(t.to)),
         );
         if let Some(u) = self.cfg.uplink(key.uplink) {
             self.pending_events.push(path_event(&u.name, key.family, t));
@@ -1883,7 +1878,7 @@ impl Daemon {
                 let (old, new) = (names(&previous), names(&set));
                 let message = format!("{family} active set: [{}] -> [{}]", old.join(", "), new.join(", "));
                 self.pending_events
-                    .push(NewEvent::new(EventBody::ActiveSetChanged { old, new }, message).family(family.key()));
+                    .push(NewEvent::new(EventBody::ActiveSetChanged { old, new }, message).family(family));
                 self.active.insert(family, set.clone());
                 self.write_checkpoint();
             }
@@ -2254,10 +2249,13 @@ impl Daemon {
             }
             for kind in std::mem::take(&mut self.repairs) {
                 crate::metrics::Totals::count(&mut self.totals().repairs, kind);
-                self.pending_events.push(NewEvent::new(
-                    EventBody::ArtifactRepaired { kind, artifact: None },
-                    format!("PolyWAN's {} removed by a third party restored", kind.as_str()),
-                ));
+                self.pending_events.push(
+                    NewEvent::new(
+                        EventBody::ArtifactRepaired { kind, artifact: None },
+                        format!("PolyWAN's {} removed by a third party restored", kind.as_str()),
+                    )
+                    .object(Object::new(ObjectKind::Artifact, kind.as_str())),
+                );
             }
             if self.applied_ops > 0 {
                 info!(
@@ -2479,15 +2477,15 @@ impl Daemon {
             // validation error is `config_invalid`.
             let findings = errors
                 .iter()
-                .map(|e| {
-                    CheckFinding::new(
+                .filter_map(|e| {
+                    logged(CheckFinding::new(
                         Channel::Reload,
                         Code::ConfigInvalid,
                         CheckSeverity::Error,
                         Object::daemon(),
                         "the configuration was not reloaded; the running configuration is kept",
                         e.clone(),
-                    )
+                    ))
                 })
                 .collect();
             let answer = ReloadAnswer {
@@ -2933,5 +2931,36 @@ mod tests {
         // An uplink moved to another interface by a reload.
         let moved: BTreeSet<Assignment> = [a4, (path(2, Family::V4), "wanc".to_owned())].into();
         assert_eq!(unassigned(&moved, Some(&applied)), [path(2, Family::V4)].into());
+    }
+
+    /// The answers of applied commands go through the findings' checked
+    /// constructors: a failed step is published, not dropped.
+    #[test]
+    fn partial_answers_carry_their_failed_steps() {
+        let step = FailedStep {
+            kind: StepKind::Route,
+            operation: "replace route".into(),
+            errno: Some(22),
+        };
+        let body = |a: Answer| serde_json::from_slice::<serde_json::Value>(&a.body).unwrap();
+        let reload = body(Pending::Reload.answer(None, vec![step.clone()]));
+        assert_eq!(reload["result"], "partial");
+        crate::doc::testing::expect_code(&reload, Code::ApplyFailed);
+        let drain = body(
+            Pending::Drain {
+                uplink: "a".into(),
+                drained: true,
+            }
+            .answer(None, vec![step]),
+        );
+        assert_eq!(
+            (drain["result"].as_str(), drain["failed_steps"][0]["errno"].as_i64()),
+            (Some("partial"), Some(22))
+        );
+        let applied = body(Pending::Reload.answer(Some(4), Vec::new()));
+        assert_eq!(
+            (applied["result"].as_str(), applied["generation"].as_u64()),
+            (Some("applied"), Some(4))
+        );
     }
 }

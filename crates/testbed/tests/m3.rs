@@ -1229,7 +1229,7 @@ fn as25_hooks_run_bounded_and_detached() -> Result<()> {
     );
     let stdin: serde_json::Value = serde_json::from_str(&read("stdin"))?;
     assert_eq!(
-        (stdin["type"].as_str(), stdin["uplink"].as_str()),
+        (stdin["type"].as_str(), stdin["object"]["uplink"].as_str()),
         (Some("path_state_changed"), Some("b"))
     );
     // The sleeping hook and its child are gone after the timeout.

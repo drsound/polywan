@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, watch};
 
 use crate::config::Notify;
-use crate::events::Event;
+use crate::doc::event::NotifyTestEvent;
 use crate::mail::{self, Sendmail, Times};
 use crate::subprocess::{self, End};
 
@@ -108,17 +108,8 @@ impl Report {
 }
 
 /// The synthetic event of a hook test, never in the ring (FR-MAIL-4).
-pub fn event(instance: &str) -> Event {
-    Event {
-        seq: 0,
-        instance: instance.to_owned(),
-        timestamp: crate::events::rfc3339(std::time::SystemTime::now()),
-        body: crate::events::EventBody::NotifyTest {},
-        uplink: None,
-        family: None,
-        message: "notification test".into(),
-        test: true,
-    }
+pub fn event(instance: &str) -> NotifyTestEvent {
+    NotifyTestEvent::new(instance, crate::events::rfc3339(std::time::SystemTime::now()))
 }
 
 /// The test message's body: its last lines check that the transport keeps
@@ -198,7 +189,7 @@ pub async fn run(notify: &Notify, c: &Channels) -> Result<Vec<Report>, Refusal> 
             let slot = Arc::new(Slot::default());
             slots.push(("hook".into(), program.clone(), Arc::clone(&slot)));
             let spec = match &user {
-                Ok(ids) => crate::hooks::spec(hook, &e, *ids).ok_or_else(|| "empty command".to_owned()),
+                Ok(ids) => crate::hooks::test_spec(hook, &e, *ids).ok_or_else(|| "empty command".to_owned()),
                 Err(e) => Err(e.clone()),
             };
             let permits = Arc::clone(&c.slots);
@@ -349,8 +340,11 @@ mod tests {
         assert!(body.lines().any(|l| l == "."), "a lone dot");
         assert!(!body.is_ascii(), "non-ASCII text");
         let e = event("abc");
-        assert_eq!((e.kind(), e.test, e.seq), ("notify_test", true, 0));
-        assert_eq!(serde_json::to_value(&e).unwrap()["test"], true);
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(
+            (v["type"].as_str(), v["test"].as_bool(), e.seq),
+            (Some("notify_test"), Some(true), 0)
+        );
     }
 
     #[tokio::test]

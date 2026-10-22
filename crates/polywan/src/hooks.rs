@@ -14,7 +14,10 @@ use tokio::sync::{Semaphore, watch};
 use tracing::{info, warn};
 
 use crate::config::{Hook, Notify};
+use crate::doc::Document;
+use crate::doc::event::NotifyTestEvent;
 use crate::events::{Event, Queue};
+use crate::model::Family;
 use crate::subprocess::{self, End, Spec};
 
 /// Hooks running at the same time (FR-HOOK-3).
@@ -33,8 +36,11 @@ pub fn environment(e: &Event) -> Vec<(String, String)> {
     };
     vec![
         ("POLYWAN_EVENT".into(), e.kind().to_owned()),
-        ("POLYWAN_UPLINK".into(), e.uplink.clone().unwrap_or_default()),
-        ("POLYWAN_FAMILY".into(), e.family.unwrap_or_default().to_owned()),
+        ("POLYWAN_UPLINK".into(), e.object.uplink.clone().unwrap_or_default()),
+        (
+            "POLYWAN_FAMILY".into(),
+            e.object.family.map_or("", Family::key).to_owned(),
+        ),
         ("POLYWAN_OLD".into(), text("old")),
         ("POLYWAN_NEW".into(), text("new")),
         ("POLYWAN_REASON".into(), text("reason")),
@@ -46,16 +52,42 @@ pub fn selects(hook: &Hook, kind: &str) -> bool {
     hook.events.as_ref().is_none_or(|list| list.iter().any(|k| k == kind))
 }
 
-/// The run of one hook for one event.
+/// The run of one hook for one event: the event's JSON on standard input
+/// and its environment (FR-HOOK-2).
 pub fn spec(hook: &Hook, event: &Event, user: (u32, u32)) -> Option<Spec> {
+    run_spec(
+        hook,
+        serde_json::to_vec(event).unwrap_or_default(),
+        environment(event),
+        user,
+    )
+}
+
+/// The run of one hook for the notification test's synthetic event
+/// (FR-MAIL-4): only its type in the environment.
+pub fn test_spec(hook: &Hook, event: &NotifyTestEvent, user: (u32, u32)) -> Option<Spec> {
+    let mut env = vec![("POLYWAN_EVENT".to_owned(), "notify_test".to_owned())];
+    for k in [
+        "POLYWAN_UPLINK",
+        "POLYWAN_FAMILY",
+        "POLYWAN_OLD",
+        "POLYWAN_NEW",
+        "POLYWAN_REASON",
+    ] {
+        env.push((k.to_owned(), String::new()));
+    }
+    run_spec(hook, event.to_json(), env, user)
+}
+
+fn run_spec(hook: &Hook, input: Vec<u8>, env: Vec<(String, String)>, user: (u32, u32)) -> Option<Spec> {
     let (program, args) = hook.command.split_first()?;
     Some(Spec {
         program: program.into(),
         args: args.to_vec(),
-        env: environment(event),
+        env,
         uid: user.0,
         gid: user.1,
-        input: serde_json::to_vec(event).unwrap_or_default(),
+        input,
         capture_stdout: true,
         supervise_descendants: true,
         input_may_go_unread: true,
@@ -165,15 +197,16 @@ mod tests {
         Event {
             seq: 3,
             instance: "i".into(),
-            timestamp: "t".into(),
+            time: "t".into(),
             body: crate::events::EventBody::ActiveSetChanged {
                 old: vec!["a".into(), "b".into()],
                 new: vec!["a".into()],
             },
-            uplink: None,
-            family: Some("ipv4"),
+            object: crate::doc::Object::family(Family::V4),
             message: "m".into(),
-            test: false,
+            code: None,
+            related: Vec::new(),
+            findings: Vec::new(),
         }
     }
 

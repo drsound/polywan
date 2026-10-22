@@ -150,13 +150,15 @@ case $job in
       exit 1
     fi
     # The schema's crates are build-time tools (IMPL-2): not in the
-    # release build's dependency graph.
-    for c in schemars jsonschema; do
-      if cargo tree --locked -p polywan --target "$target" -e normal,build -i "$c" >/dev/null 2>&1; then
-        echo "$c is in the release build's dependency graph" >&2
-        exit 1
-      fi
-    done
+    # release build's dependency graph (the tree must be listed, and must
+    # not name them).
+    graph=$(cargo tree --locked -p polywan --target "$target" -e normal,build --prefix none --format '{p}')
+    test -n "$graph"
+    if printf '%s\n' "$graph" | grep -Eq '^(schemars|schemars_derive|jsonschema) '; then
+      echo "a build-time crate is in the release build's dependency graph:" >&2
+      printf '%s\n' "$graph" | grep -E '^(schemars|schemars_derive|jsonschema) ' >&2
+      exit 1
+    fi
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     $run "$bin" generate-config >"$tmp/example.toml"

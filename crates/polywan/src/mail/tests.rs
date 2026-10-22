@@ -14,16 +14,17 @@ fn event(message: &str) -> Event {
     Event {
         seq: 1,
         instance: "i".into(),
-        timestamp: "2026-10-05T01:02:03.456Z".into(),
+        time: "2026-10-05T01:02:03.456Z".into(),
         body: crate::events::EventBody::PathStateChanged {
             old: crate::doc::HealthState::Up,
             new: crate::doc::HealthState::Down,
             reason: crate::doc::TransitionReason::ProbeFailed,
         },
-        uplink: Some("a".into()),
-        family: Some("ipv4"),
+        object: crate::doc::Object::path("a", crate::model::Family::V4),
         message: message.into(),
-        test: false,
+        code: None,
+        related: Vec::new(),
+        findings: Vec::new(),
     }
 }
 
@@ -132,10 +133,17 @@ fn batches_retain_200_changes_and_64_kib() {
     assert_eq!(body.matches("path_state_changed a ipv4: change").count(), 200);
     assert!(body.contains("50 further changes were omitted"), "{body}");
     let mut b = Batch::new(now);
-    for _ in 0..20 {
+    // Messages are bounded (1 KiB): the byte bound stops the batch before
+    // the 200 changes.
+    for _ in 0..150 {
         b.add(&event(&"x".repeat(10_000)));
     }
-    assert_eq!((b.changes, b.omitted), (6, 14));
+    assert!(
+        b.changes < 150 && b.changes + b.omitted == 150,
+        "{} {}",
+        b.changes,
+        b.omitted
+    );
     assert!(b.text.len() <= BATCH_BYTES);
     // Control characters never add lines.
     assert_eq!(

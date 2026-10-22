@@ -17,32 +17,42 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, watch};
 
-pub use crate::doc::event::EventBody;
+use crate::doc::answer::MESSAGE_BYTES;
+pub use crate::doc::event::{EventBody, FindingChange};
+use crate::doc::{Bounded, Code, Object};
+use crate::model::Family;
 
 /// Bounds of the ring and of one response (FR-API-2).
 pub const RING_EVENTS: usize = 1000;
 pub const RING_BYTES: usize = 4 << 20;
 
-/// One event (FR-EV-2): its type and contents are the typed [`EventBody`]
-/// (FR-EV-1). Messages and reasons are built from selected operational
-/// fields, never from error chains (FR-API-2).
+/// One event (FR-EV-2): the envelope of every type, and the type with its
+/// contents, the typed [`EventBody`] (FR-EV-1). Messages and reasons are
+/// built from selected operational fields, never from error chains
+/// (FR-API-2). The notification test's synthetic event is another
+/// document ([`crate::doc::event::NotifyTestEvent`]), never an `Event`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Event {
     pub seq: u64,
     pub instance: String,
     /// RFC 3339, UTC, milliseconds.
-    pub timestamp: String,
+    pub time: String,
     #[serde(flatten)]
     pub body: EventBody,
+    /// Its kind and name, with the uplink and the family where they apply.
+    pub object: Object,
+    pub message: Bounded<MESSAGE_BYTES>,
+    /// For an event that concerns one finding: its code and the other
+    /// codes of its incident (FR-API-7).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub uplink: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub family: Option<&'static str>,
-    pub message: String,
-    /// The synthetic event of a notification test (FR-MAIL-4).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub test: bool,
+    pub code: Option<Code>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<Code>,
+    /// For a state event that concerns several findings (`overlay_changed`,
+    /// `vpn_default_changed`, `offload_changed`): those that changed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<FindingChange>,
 }
 
 impl Event {
@@ -52,38 +62,51 @@ impl Event {
     }
 }
 
-/// What an emitter provides; the bus adds the rest.
+/// What an emitter provides; the bus adds the rest. The object is the
+/// daemon unless the emitter names another.
 #[derive(Clone, Debug)]
 pub struct NewEvent {
     pub body: EventBody,
-    pub uplink: Option<String>,
-    pub family: Option<&'static str>,
+    pub object: Object,
     pub message: String,
+    pub code: Option<Code>,
+    pub related: Vec<Code>,
+    pub findings: Vec<FindingChange>,
 }
 
 impl NewEvent {
     pub fn new(body: EventBody, message: impl Into<String>) -> NewEvent {
         NewEvent {
             body,
-            uplink: None,
-            family: None,
+            object: Object::daemon(),
             message: message.into(),
+            code: None,
+            related: Vec::new(),
+            findings: Vec::new(),
         }
     }
 
-    pub fn path(mut self, uplink: &str, family: &'static str) -> NewEvent {
-        self.uplink = Some(uplink.to_owned());
-        self.family = Some(family);
+    pub fn object(mut self, object: Object) -> NewEvent {
+        self.object = object;
         self
     }
 
-    pub fn uplink(mut self, uplink: &str) -> NewEvent {
-        self.uplink = Some(uplink.to_owned());
-        self
+    pub fn path(self, uplink: &str, family: Family) -> NewEvent {
+        self.object(Object::path(uplink, family))
     }
 
-    pub fn family(mut self, family: &'static str) -> NewEvent {
-        self.family = Some(family);
+    pub fn uplink(self, uplink: &str) -> NewEvent {
+        self.object(Object::uplink(uplink))
+    }
+
+    pub fn family(self, family: Family) -> NewEvent {
+        self.object(Object::family(family))
+    }
+
+    /// The finding the event concerns, and the other codes of its incident.
+    pub fn code(mut self, code: Code, related: Vec<Code>) -> NewEvent {
+        self.code = Some(code);
+        self.related = related;
         self
     }
 }
@@ -189,12 +212,13 @@ impl Bus {
         let event = Arc::new(Event {
             seq: self.seq,
             instance: self.instance.clone(),
-            timestamp: rfc3339(SystemTime::now()),
+            time: rfc3339(SystemTime::now()),
             body: new.body,
-            uplink: new.uplink,
-            family: new.family,
-            message: new.message,
-            test: false,
+            object: new.object,
+            message: Bounded::new(new.message),
+            code: new.code,
+            related: new.related,
+            findings: new.findings,
         });
         let stored = StoredEvent::new(&event);
         let size = stored.len();
@@ -424,7 +448,7 @@ mod tests {
                 },
                 "uplink a ipv4: up -> down (carrier_lost)",
             )
-            .path("a", "ipv4"),
+            .path("a", Family::V4),
         );
         assert_eq!((e.seq, e.instance.as_str()), (1, "abc"));
         let json: Value =
@@ -435,7 +459,10 @@ mod tests {
             (&json["old"], &json["reason"]),
             (&Value::from("up"), &Value::from("carrier_lost"))
         );
-        assert_eq!(json["family"], "ipv4");
+        assert_eq!(
+            (&json["object"]["kind"], &json["object"]["family"]),
+            (&Value::from("path"), &Value::from("ipv4"))
+        );
         assert!(json.get("test").is_none());
         // The notifier's queue holds one event: the second is dropped and
         // counted, routing never waits.

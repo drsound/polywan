@@ -1,8 +1,13 @@
 //! Findings (SPEC.md FR-API-7): the runtime finding of the status and the
 //! events, and the finding of `check-config` and `reload`'s answer
 //! (FR-CFG-8). Both are built only through constructors that check the
-//! code's row of FR-API-8, so that a producer cannot publish a severity,
-//! an object kind or a feature the registry does not give the code.
+//! code's row of FR-API-8 and refuse a severity, a channel or an object
+//! kind the row does not give the code; the feature comes from the row.
+//! A refusal is a defect of the producer: its tests go through these
+//! constructors, and at run time the producer logs it and publishes
+//! nothing rather than a finding the registry does not allow.
+
+use std::fmt;
 
 use serde::Serialize;
 use tracing::error;
@@ -50,10 +55,64 @@ impl Object {
         }
     }
 
+    /// An uplink, with its name as the uplink.
+    pub fn uplink(name: &str) -> Object {
+        Object {
+            uplink: Some(name.to_owned()),
+            ..Object::new(ObjectKind::Uplink, name)
+        }
+    }
+
+    /// A family, `ipv4` or `ipv6`.
+    pub fn family(family: Family) -> Object {
+        Object {
+            family: Some(family),
+            ..Object::new(ObjectKind::Family, family.key())
+        }
+    }
+
     /// A configuration key or a sysctl's path.
     pub fn setting(key: &str) -> Object {
         Object::new(ObjectKind::Setting, key)
     }
+}
+
+/// A finding that its code's row of FR-API-8 does not allow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidFinding {
+    pub code: Code,
+    pub reason: String,
+}
+
+impl fmt::Display for InvalidFinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "internal: finding {} refused: {}", self.code.as_str(), self.reason)
+    }
+}
+
+impl std::error::Error for InvalidFinding {}
+
+/// A finding to publish: one its row refuses is logged and left out.
+pub fn logged<T>(finding: Result<T, InvalidFinding>) -> Option<T> {
+    finding.map_err(|e| error!("{e}")).ok()
+}
+
+/// Whether the code's row allows the severity (`allowed`) and the object.
+fn check(code: Code, severity_allowed: bool, what: impl fmt::Debug, object: &Object) -> Result<(), InvalidFinding> {
+    let refuse = |reason: String| Err(InvalidFinding { code, reason });
+    if !severity_allowed {
+        return refuse(format!("severity or channel {what:?} not in the row"));
+    }
+    let kinds = code.meta().objects;
+    if !kinds.is_empty() && !kinds.contains(&object.kind) {
+        return refuse(format!("object kind {:?} not in the row", object.kind));
+    }
+    Ok(())
+}
+
+/// The other codes of an incident, without the finding's own.
+fn related(code: Code, codes: impl IntoIterator<Item = Code>) -> Vec<Code> {
+    codes.into_iter().filter(|&c| c != code).collect()
 }
 
 /// A finding at runtime, as the status and the events publish it.
@@ -74,10 +133,8 @@ pub struct Finding {
 }
 
 impl Finding {
-    /// A finding of `code`. A severity or an object kind that the code's
-    /// row does not allow is a defect of the producer: it is logged, and
-    /// the row's first runtime severity is published instead, never a
-    /// panic in the daemon (each producer's tests go through here).
+    /// A finding of `code`, if its row gives the code this runtime
+    /// severity and this kind of object.
     pub fn new(
         code: Code,
         severity: Severity,
@@ -85,20 +142,9 @@ impl Finding {
         summary: impl Into<String>,
         detail: impl Into<String>,
         since: String,
-    ) -> Finding {
-        let meta = code.meta();
-        let severity = if meta.runtime.contains(&severity) {
-            severity
-        } else {
-            error!(
-                code = code.as_str(),
-                ?severity,
-                "internal: severity not in the code's row"
-            );
-            meta.runtime.first().copied().unwrap_or(Severity::Warning)
-        };
-        check_object(code, &object);
-        Finding {
+    ) -> Result<Finding, InvalidFinding> {
+        check(code, code.meta().runtime.contains(&severity), severity, &object)?;
+        Ok(Finding {
             code,
             related: Vec::new(),
             severity,
@@ -107,7 +153,7 @@ impl Finding {
             summary: Bounded::new(summary),
             detail: Bounded::new(detail),
             since,
-        }
+        })
     }
 
     /// The other codes of the same incident (FR-ROUTE-10).
@@ -131,20 +177,6 @@ impl Finding {
     pub fn summary(&self) -> &str {
         self.summary.as_str()
     }
-}
-
-/// An object kind that the code's row does not give is a defect of the
-/// producer: logged, never a panic in the daemon.
-fn check_object(code: Code, object: &Object) {
-    let kinds = code.meta().objects;
-    if !kinds.is_empty() && !kinds.contains(&object.kind) {
-        error!(code = code.as_str(), kind = ?object.kind, "internal: object kind not in the code's row");
-    }
-}
-
-/// The other codes of an incident, without the finding's own.
-fn related(code: Code, codes: impl IntoIterator<Item = Code>) -> Vec<Code> {
-    codes.into_iter().filter(|&c| c != code).collect()
 }
 
 /// Where a check finding is reported (FR-API-7, FR-CFG-8): a code can
@@ -179,8 +211,9 @@ pub struct CheckFinding {
 }
 
 impl CheckFinding {
-    /// A finding of `code` for `channel`, checked against the code's row
-    /// like [`Finding::new`].
+    /// A finding of `code` for `channel`, if its row gives the code this
+    /// severity there and this kind of object; a failed step is always an
+    /// error.
     pub fn new(
         channel: Channel,
         code: Code,
@@ -188,26 +221,15 @@ impl CheckFinding {
         object: Object,
         summary: impl Into<String>,
         detail: impl Into<String>,
-    ) -> CheckFinding {
+    ) -> Result<CheckFinding, InvalidFinding> {
         let meta = code.meta();
         let allowed = match channel {
-            Channel::CheckConfig => meta.check_config,
-            Channel::Reload => meta.reload,
-            Channel::FailedStep => &[CheckSeverity::Error],
+            Channel::CheckConfig => meta.check_config.contains(&severity),
+            Channel::Reload => meta.reload.contains(&severity),
+            Channel::FailedStep => severity == CheckSeverity::Error,
         };
-        let severity = if allowed.contains(&severity) {
-            severity
-        } else {
-            error!(
-                code = code.as_str(),
-                ?channel,
-                ?severity,
-                "internal: severity not in the code's row"
-            );
-            allowed.first().copied().unwrap_or(CheckSeverity::Error)
-        };
-        check_object(code, &object);
-        CheckFinding {
+        check(code, allowed, (channel, severity), &object)?;
+        Ok(CheckFinding {
             code,
             related: Vec::new(),
             severity,
@@ -217,7 +239,7 @@ impl CheckFinding {
             file: None,
             line: None,
             key: None,
-        }
+        })
     }
 
     /// Where in the configuration file the finding applies.
@@ -246,38 +268,62 @@ impl CheckFinding {
 mod tests {
     use super::*;
 
+    fn check_finding(
+        channel: Channel,
+        code: Code,
+        severity: CheckSeverity,
+        kind: ObjectKind,
+    ) -> Result<CheckFinding, InvalidFinding> {
+        CheckFinding::new(channel, code, severity, Object::new(kind, "x"), "s", "d")
+    }
+
     #[test]
     fn severities_follow_the_registry() {
         // handshake_mismatch: a warning in check-config, an error in reload.
-        let o = Object::new(ObjectKind::Service, "app.service");
-        let c = CheckFinding::new(
-            Channel::CheckConfig,
-            Code::HandshakeMismatch,
-            CheckSeverity::Error,
-            o.clone(),
-            "s",
-            "d",
-        );
-        assert_eq!(c.severity(), CheckSeverity::Warning);
-        let r = CheckFinding::new(
-            Channel::Reload,
-            Code::HandshakeMismatch,
-            CheckSeverity::Error,
-            o,
-            "s",
-            "d",
-        );
-        assert_eq!(r.severity(), CheckSeverity::Error);
-        // A check-only code has no runtime severity: clamped, still published.
+        let (c, h, s) = (Channel::CheckConfig, Code::HandshakeMismatch, ObjectKind::Service);
+        assert!(check_finding(c, h, CheckSeverity::Error, s).is_err());
+        assert!(check_finding(c, h, CheckSeverity::Warning, s).is_ok());
+        assert!(check_finding(Channel::Reload, h, CheckSeverity::Error, s).is_ok());
+        // A check-only code has no runtime severity; a runtime-only code
+        // no check-config channel.
         let f = Finding::new(
             Code::ConfigInvalid,
-            Severity::Info,
+            Severity::Warning,
             Object::daemon(),
             "s",
             "d",
             String::new(),
         );
-        assert_eq!(f.severity(), Severity::Warning);
+        assert!(f.is_err());
+        let groups = Finding::new(
+            Code::GroupsCheckIncomplete,
+            Severity::Warning,
+            Object::daemon(),
+            "",
+            "",
+            String::new(),
+        );
+        assert!(groups.is_err(), "C only: no runtime finding");
+        assert!(check_finding(c, Code::ApplyFailed, CheckSeverity::Error, ObjectKind::Artifact).is_err());
+        assert!(
+            check_finding(
+                Channel::FailedStep,
+                Code::ApplyFailed,
+                CheckSeverity::Error,
+                ObjectKind::Artifact
+            )
+            .is_ok()
+        );
+        // An object kind outside the row.
+        assert!(
+            check_finding(
+                Channel::Reload,
+                Code::ConfigInvalid,
+                CheckSeverity::Error,
+                ObjectKind::Route
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -290,9 +336,10 @@ mod tests {
             "s",
             "d",
             String::new(),
-        );
+        )
+        .unwrap();
         assert_eq!(w.feature, Some(Feature::Offload));
-        let i = Finding::new(Code::OffloadInactive, Severity::Info, o, "s", "d", String::new());
+        let i = Finding::new(Code::OffloadInactive, Severity::Info, o, "s", "d", String::new()).unwrap();
         assert_eq!(i.feature, None);
     }
 
@@ -309,21 +356,28 @@ mod tests {
                 m.appears.status,
                 "{code:?}: lifecycle event without status"
             );
-            assert!(m.appears.check_config == !m.check_config.is_empty(), "{code:?}");
+            assert_eq!(m.appears.check_config, !m.check_config.is_empty(), "{code:?}");
+            if !m.runtime.is_empty() {
+                assert!(
+                    m.appears.status || m.appears.startup_log,
+                    "{code:?}: runtime severity, no runtime channel"
+                );
+            }
+            if m.appears.status {
+                assert!(
+                    !m.runtime.is_empty(),
+                    "{code:?}: in the status without a runtime severity"
+                );
+            }
         }
     }
 
     #[test]
     fn related_codes_exclude_the_code() {
-        let f = Finding::new(
-            Code::OverlayNotDerived,
-            Severity::Degraded,
-            Object::new(ObjectKind::Overlay, "wg0"),
-            "s",
-            "d",
-            String::new(),
-        )
-        .related([Code::OverlayNotDerived, Code::ForeignRuleAfterGuard]);
+        let o = Object::new(ObjectKind::Overlay, "wg0");
+        let f = Finding::new(Code::OverlayNotDerived, Severity::Degraded, o, "s", "d", String::new())
+            .unwrap()
+            .related([Code::OverlayNotDerived, Code::ForeignRuleAfterGuard]);
         assert_eq!(f.related, [Code::ForeignRuleAfterGuard]);
     }
 }

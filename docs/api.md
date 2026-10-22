@@ -139,7 +139,7 @@ The daemon protects its routing from its clients; a client that exceeds a limit 
 - Each connection carries one request; the daemon closes it after the response.
 - A request has 10 seconds for its headers, body, handling and response; `GET /v1/events` may additionally wait up to 60 seconds for an event, and `POST /v1/notify-test` for the test's duration.
 - Request headers and trailers are limited to 8 KiB and 64 fields each, bodies to 64 KiB (413 beyond).
-- Commands (drain, undrain, forget, reload) run one at a time; when too many wait, the answer is 503 `too many commands in progress`.
+- Commands (drain, undrain, forget, reload) run one at a time; when too many wait, the answer is 503 with the code `busy`.
 
 Status and event requests are served from snapshots and never wait for the routing; a saturated status socket or metrics listener does not take capacity from the control socket.
 
@@ -247,10 +247,9 @@ Query parameters, all optional:
     {
       "seq": 2,
       "instance": "6f1d0c2b9a8e4f3d2c1b0a9f8e7d6c5b",
-      "timestamp": "2026-10-06T09:41:55.230Z",
+      "time": "2026-10-06T09:41:55.230Z",
       "type": "path_state_changed",
-      "uplink": "fwa5g",
-      "family": "ipv6",
+      "object": { "kind": "path", "name": "fwa5g/ipv6", "uplink": "fwa5g", "family": "ipv6" },
       "old": "up",
       "new": "down",
       "reason": "probe_failed",
@@ -265,23 +264,25 @@ The daemon keeps the last 1000 events, or fewer when they exceed 4 MiB, in memor
 - `reset` is true when `instance` names another run of the daemon (it restarted) or `after` is beyond the last event: the response then starts from the oldest event kept.
 - `truncated` is true when events after `after` were evicted before they could be read.
 
-Event fields: `seq` (increasing within a run), `instance`, `timestamp` (RFC 3339, UTC), `type`, `message` (human-readable), and, where they apply, `uplink`, `family`, `old`, `new` and `reason`:
+Event fields: `seq` (increasing within a run), `instance`, `time` (RFC 3339, UTC), `type`, `object` (its `kind` and `name`, with `uplink` and `family` where they apply), `message` (human-readable), `code` and `related` for an event about one finding, and the fields of its type:
 
-| Type | Fields | When |
-|---|---|---|
-| `daemon_started` | | the daemon started |
-| `daemon_stopping` | | the daemon is stopping |
-| `config_reloaded` | | a new configuration was accepted |
-| `reload_failed` | | a reload was rejected; the running configuration is kept, the errors are in the log |
-| `path_state_changed` | `uplink`, `family`, `old`, `new` (`up`, `down`), `reason` | a path's health changed |
-| `path_address_changed` | `uplink`, `family`, `old`, `new` (addresses or `null`) | a path's source address changed |
-| `path_gateway_changed` | `uplink`, `family`, `old`, `new` (addresses or `null`) | a path's next hop changed |
-| `active_set_changed` | `family`, `old`, `new` (lists of uplink names) | a family's active set changed |
-| `uplink_drained`, `uplink_undrained` | `uplink` | an uplink was drained or undrained |
-| `artifact_repaired` | `reason` (`rules`, `routes`, `nftables`) | PolyWAN restored objects that another program removed |
-| `apply_failed` | `reason` (`route`, `rule`, `nftables`, `sysctl`) | an operation failed; the message names it, with the errno and the kernel's message |
-| `status_degraded` | `old`, `new`, `reason` | the overall status became `degraded`, for the reason given |
-| `status_recovered` | `old`, `new`, `reason` | the overall status became `ok` again, the last reason cleared |
+| Type | Object | Fields | When |
+|---|---|---|---|
+| `daemon_started` | daemon | | the daemon started |
+| `daemon_stopping` | daemon | | the daemon is stopping |
+| `config_reloaded` | daemon | | a new configuration was accepted |
+| `reload_failed` | daemon | | a reload was rejected; the running configuration is kept, the errors are in the log |
+| `path_state_changed` | path | `old`, `new` (`up`, `down`), `reason` | a path's health changed |
+| `path_address_changed` | path | `old`, `new` (addresses or `null`) | a path's source address changed |
+| `path_gateway_changed` | path | `old`, `new` (addresses or `null`) | a path's next hop changed |
+| `active_set_changed` | family | `old`, `new` (lists of uplink names) | a family's active set changed |
+| `uplink_drained`, `uplink_undrained` | uplink | | an uplink was drained or undrained |
+| `artifact_repaired` | artifact | `kind` (`route`, `rule`, `nftables`, `sysctl`) | PolyWAN restored objects that another program removed |
+| `apply_failed` | artifact | `kind` (`route`, `rule`, `nftables`, `sysctl`, `systemd`), `operation`, `errno`, `extack` | an operation failed |
+| `status_degraded` | daemon | `new` (the degradation reasons) | the overall status became `degraded` |
+| `status_recovered` | daemon | | the overall status became `ok` again |
+
+The JSON Schema of every event and answer is [api/schema.json](api/schema.json).
 
 Hooks receive the same JSON on standard input. A notification test sends hooks a synthetic event of type `notify_test` with `"test": true`, which does not appear in the history.
 
@@ -289,20 +290,22 @@ Hooks receive the same JSON on standard input. A notification test sends hooks a
 
 Only the drain endpoint takes a body, `{"force": true}` to drain the last candidate of a family; the others take none (400 otherwise). Uplink names are the configured `name`s.
 
+Every refusal or failure has the body `{"error": {"code": CODE, "message": TEXT}}`; scripts should test the code, which is stable, and show the message.
+
 | Answer | Body | When |
 |---|---|---|
-| 200 | drain, undrain: `{"uplink": NAME, "drained": BOOL, "generation": N}`; reload: `{"reloaded": true, "generation": N}`; forget: `{"uplink": NAME, "id": ID}` | done and applied in generation `N` |
-| 202 | `{"error": ..., "generation": N}` | accepted but not applied within 8 seconds; PolyWAN keeps applying it |
-| 400 | `{"error": ...}` | a malformed body or query |
-| 404 | `{"error": ...}` | no configured uplink has that name |
-| 409 | `{"error": ...}` | drain of the last candidate without `force`; forget of an uplink still configured, or not known |
-| 413 | `{"error": ...}` | the body exceeds 64 KiB |
-| 422 | `{"error": ..., "errors": [...]}` | reload: the configuration is invalid; the running one is kept |
-| 500 | `{"error": ..., "failed_steps": [{"operation", "kind", "errno"}]}` | a step failed while applying; PolyWAN keeps retrying it |
-| 503 | `{"error": ...}` | too many commands waiting, the state directory busy, or the daemon stopping |
-| 504 | `{"error": ...}` | no answer in time; the command may still complete |
+| 200 | drain, undrain: `{"result": "applied", "uplink": NAME, "drained": BOOL, "generation": N}`; reload: `{"result": "applied", "findings": [], "generation": N}`; forget: `{"result": "released", "name": NAME, "number": ID}` | done and applied in generation `N` |
+| 200 | drain, undrain: `{"result": "partial", ..., "failed_steps": [{"kind", "operation", "errno"}]}`; reload: `{"result": "partial", "findings": [...]}` with an `apply_failed` finding per failed step | recorded, but a step failed while applying; PolyWAN keeps retrying it |
+| 400 | `invalid_body`, `invalid_query` | a malformed body or query |
+| 404 | `not_found` | no configured uplink has that name, or an unknown path |
+| 405 | `method_not_allowed` | an unsupported method on an existing path |
+| 409 | `last_candidate`, `in_use` | drain of the last candidate without `force`; forget of an uplink still configured |
+| 409 | reload: `{"result": "rejected", "findings": [...]}` | the configuration is invalid; the running one is kept |
+| 413 | `too_large` | the body exceeds 64 KiB |
+| 500 | `internal` | an internal failure, for example the drain state could not be written |
+| 503 | `busy` | too many commands waiting, the state directory busy, the daemon stopping, or the command not confirmed as applied within the deadline; the message says whether it was taken, or that this is unknown, and the command can be repeated |
 
-`POST /v1/notify-test` answers 200 with `{"channels": [...]}`, one report per channel: `channel` (`email` or `hook`), `program` (a hook's executable), `outcome` (`succeeded`, `failed`, `timed_out`, `not_started`), `exit_status` and `signal` where available, `error` (a failure around the process, for example an untrusted executable), `stderr` (at most 64 KiB) and `stderr_truncated`. It answers 429 while another test runs, and 503 when the email notifier cannot admit a test at that moment. A client that disconnects does not cancel the test, and never causes a second one.
+`POST /v1/notify-test` answers 200 with `{"channels": [...]}`, one report per channel: `channel` (`email` or `hook`), `program` (a hook's executable), `outcome` (`succeeded`, `failed`, `timed_out`, `not_started`), `exit_status` and `signal` where available, `error` (a failure around the process, for example an untrusted executable), `stderr` (at most 64 KiB) and `stderr_truncated`. It answers 429 (`test_running`) while another test runs, and 503 (`not_admitted`) when the email notifier cannot admit a test at that moment. A client that disconnects does not cancel the test, and never causes a second one.
 
 ## Metrics
 
@@ -321,10 +324,10 @@ With `metrics.listen` set, `GET /metrics` serves, in the Prometheus text format:
 | `polywan_path_loss_ratio` | `uplink`, `family` | loss ratio of the window, when available |
 | `polywan_path_transitions_total` | `uplink`, `family`, `to` | health transitions |
 | `polywan_probe_samples_total` | `uplink`, `family`, `target`, `result` (`ok`, `lost`) | probe samples |
-| `polywan_artifact_repairs_total` | `kind` | repairs of objects removed by other programs |
+| `polywan_artifact_repairs_total` | `kind` (`route`, `rule`, `nftables`, `sysctl`) | repairs of objects removed by other programs |
 | `polywan_apply_failures_total` | `kind` | failed operations |
 | `polywan_events_dropped_total` | `notifier` (`email`, `hooks`) | events a full notifier queue had to drop |
-| `polywan_notifications_failed_total` | `channel` (`email`, `hook`) | failed notification attempts, each retry included, tests excluded |
+| `polywan_notifications_failed_total` | `channel` (`email`, `hooks`) | failed notification attempts, each retry included, tests excluded |
 
 ## Users and groups
 

@@ -382,6 +382,77 @@ const ANSWERS: &[(&str, &[&str])] = &[
     ("CheckSeverity", &["error", "warning", "info"]),
 ];
 
+/// Where each answer enumeration is listed: (enumeration, requirement,
+/// text before the list, text after it, the list's words that belong to
+/// other enumerations or are field names).
+type AnswerList = (&'static str, &'static str, &'static str, &'static str, Words);
+
+const ANSWER_LISTS: &[AnswerList] = &[
+    (
+        "WriteResult",
+        "FR-API-3",
+        "| `POST /v1/uplinks/{name}/drain` |",
+        "| `POST /v1/uplinks/{name}/undrain`",
+        &["last_resort", "last_candidate", "force"],
+    ),
+    (
+        "ForgetResult",
+        "FR-API-3",
+        "| `POST /v1/forget` |",
+        "| `POST /v1/udp-flows/reset`",
+        &["group", "uplink", "in_use"],
+    ),
+    ("LaunchResult", "FR-API-3", "is one of: ", "A launch (", &[]),
+    (
+        "UnattachedReason",
+        "FR-API-3",
+        "A launch (",
+        "The reasons of `refused`",
+        &["launch", "unattached"],
+    ),
+    (
+        "ErrorCode",
+        "FR-API-3",
+        "| Endpoint |",
+        "The answer of `launch`",
+        &[
+            "applied",
+            "partial",
+            "last_resort",
+            "force",
+            "for",
+            "released",
+            "group",
+            "uplink",
+            "incomplete",
+            "dry_run",
+        ],
+    ),
+    (
+        "ErrorCode",
+        "FR-API-3",
+        "The reasons of `refused`:",
+        "`attached` and `unattached` are answered",
+        &[],
+    ),
+    (
+        "ErrorCode",
+        "FR-API-3",
+        "Every other refusal or failure",
+        "The codes are part",
+        &[],
+    ),
+    ("CheckResult", "FR-CFG-8", "`check-config`: ", "; `reload`:", &[]),
+    ("ReloadResult", "FR-CFG-8", "; `reload`: ", ", the last", &[]),
+    (
+        "CheckSeverity",
+        "FR-CFG-8",
+        "with `severity` ",
+        " as FR-API-7 maps it",
+        &[],
+    ),
+];
+
 /// Words of FR-API-3 and FR-CFG-8 that are field names, kinds, commands or
 /// codes of FR-API-8, not answer words.
 const ANSWER_OTHER: &[&str] = &[
@@ -520,7 +591,9 @@ fn parse_codes(s: &Spec) -> anyhow::Result<Vec<CodeRow>> {
                     "{code}: severity cell {sev:?} needs an entry in SEVERITY_CELLS"
                 );
                 let mapped = second.unwrap_or_else(|| check_severity(first)).to_owned();
-                let runtime = if first == "error" {
+                // A runtime severity only where the code appears at run
+                // time: the status or the startup log.
+                let runtime = if first == "error" || !(status || startup_log) {
                     vec![]
                 } else {
                     vec![first.to_owned()]
@@ -749,7 +822,35 @@ fn parse_answers(s: &Spec, enums: &mut BTreeMap<String, Vec<String>>) -> anyhow:
         classified.extend(words.iter().map(|w| (*w).to_owned()));
         enums.insert((*name).to_owned(), strings(words));
     }
-    same_words("FR-API-3 and FR-CFG-8", &words_of(&text), &classified)
+    same_words("FR-API-3 and FR-CFG-8", &words_of(&text), &classified)?;
+    // Each enumeration against the lists that state it, so that a word
+    // moved from one list to another is seen.
+    let mut listed: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (name, req, from, to, others) in ANSWER_LISTS {
+        let block = s.requirement(req)?;
+        let segment = block
+            .split_once(from)
+            .and_then(|(_, rest)| rest.split_once(to))
+            .map(|(seg, _)| seg)
+            .with_context(|| format!("{req}: the list of {name} between {from:?} and {to:?} not found"))?;
+        let mut words = words_of(segment);
+        for o in *others {
+            ensure!(
+                words.remove(*o),
+                "{req}: {o:?} no longer in the list of {name}; update ANSWER_LISTS"
+            );
+        }
+        listed.entry(name).or_default().extend(words);
+    }
+    for (name, words) in ANSWERS {
+        let declared: BTreeSet<String> = strings(words).into_iter().collect();
+        same_words(
+            &format!("the list of {name}"),
+            listed.get(name).unwrap_or(&BTreeSet::new()),
+            &declared,
+        )?;
+    }
+    Ok(())
 }
 
 fn parse_metrics(s: &Spec) -> anyhow::Result<Vec<Metric>> {
@@ -1139,5 +1240,22 @@ mod tests {
             .unwrap(),
             ["email", "hooks"]
         );
+    }
+
+    /// A word moved from one answer list to another fails the generation,
+    /// although every word is still classified somewhere.
+    #[test]
+    fn answer_words_are_checked_per_list() {
+        let root = crate::root();
+        let text = std::fs::read_to_string(root.join("SPEC.md")).unwrap();
+        let mut enums = BTreeMap::new();
+        parse_answers(&Spec::from_text(&text), &mut enums).unwrap();
+        let moved = text.replace(
+            "`\"accepted\"` or `\"rejected\"`; `reload`",
+            "`\"accepted\"` or `\"partial\"`; `reload`",
+        );
+        assert_ne!(moved, text);
+        let err = parse_answers(&Spec::from_text(&moved), &mut BTreeMap::new()).unwrap_err();
+        assert!(err.to_string().contains("CheckResult"), "{err}");
     }
 }

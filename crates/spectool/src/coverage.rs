@@ -4,15 +4,21 @@
 //! principle 3); `--enforce` fails on anything missing.
 //!
 //! The scan reads token streams, not syntax trees, so that tests generated
-//! by macros count: a test is a function under `#[test]` or
-//! `#[tokio::test]`, or a scenario named in an invocation of a `per_…!`
-//! macro of the testbed. A scenario is carried by a test whose name starts
-//! with `asNN` (a case letter may follow: `as45b_…`), or by a script line
-//! `# scenario: AS-NN`; a code is expected by a test that names
-//! `Code::Name` in a call of `expect_code` or `expect_code_in_log`
-//! (crates/polywan/src/doc/testing.rs). Also the metrics: a metric name in
-//! metrics.rs that §10 does not have fails at once, one not produced yet is
-//! reported until package 17 closes.
+//! by macros count. A test is a function under `#[test]` or
+//! `#[tokio::test]`, or a scenario named in `per_family!` (the testbed's
+//! registration macro), identified by its file, its module and its name. A
+//! scenario is carried by a test whose name starts with `asNN` (a case
+//! letter may follow: `as45b_…`); a code is expected by a test whose own
+//! body (nested functions left out) names `Code::Name` in a call of
+//! `expect_code` or `expect_code_in_log` (crates/polywan/src/doc/
+//! testing.rs). Scripts of the `vm` and `sd` levels count when listed in
+//! tests/scenarios.manifest, by their lines `# scenario: AS-NN(cases)` and
+//! `# expects: code, ...`; a one-time validation's record in tests/records
+//! counts for the current feature release when its front matter says
+//! `release:` that release, with its `revision:`, `scenarios:` and
+//! `cases:`. Also the metrics: a metric name in metrics.rs that §10 does
+//! not have fails at once, one not produced yet is reported until package
+//! 17 closes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -28,12 +34,22 @@ use crate::spec::Spec;
 /// Calls that expect a code.
 const EXPECT: &[&str] = &["expect_code", "expect_code_in_log"];
 
-/// What the scan of the test code found.
+/// The macros that register scenarios as tests.
+const REGISTRATIONS: &[&str] = &["per_family"];
+
+/// The scripts of the `vm` and `sd` levels that count.
+const MANIFEST: &str = "tests/scenarios.manifest";
+
+/// The records of one-time validations.
+const RECORDS: &str = "tests/records";
+
+/// What the scan of the test code found, by function identity
+/// (`file::module::name`).
 #[derive(Default)]
 struct Found {
-    /// Registered test functions and scenarios, by name.
+    /// Registered tests.
     tests: BTreeSet<String>,
-    /// Codes (as `Code::Name`) expected inside each function's body.
+    /// Codes (registry words) expected by each function's own body.
     expected: BTreeMap<String, BTreeSet<String>>,
     /// String literals equal to a code, by function: (place, word).
     literals: BTreeMap<String, Vec<(String, String)>>,
@@ -68,33 +84,23 @@ pub fn run(root: &Path, enforce: bool) -> anyhow::Result<()> {
         scan(&tokens, &rel, &codes, &mut found);
     }
 
-    let mut carried = BTreeSet::new();
-    for t in &found.tests {
-        if let Some(id) = scenario_of(t) {
-            carried.insert(id);
-        }
-    }
-    let mut scripts = Vec::new();
-    walk(&root.join("tests"), &mut scripts, "sh")?;
-    for s in &scripts {
-        for line in fs::read_to_string(s)?.lines() {
-            if let Some(rest) = line.trim().strip_prefix("# scenario: ") {
-                carried.extend(rest.split([',', ' ']).filter_map(|w| {
-                    let id = w.split('(').next()?;
-                    (id.starts_with("AS-") && id.len() >= 5).then(|| id[..5].to_owned())
-                }));
-            }
-        }
-    }
-    let expected: BTreeSet<&String> = found
+    let mut carried: BTreeSet<String> = found
+        .tests
+        .iter()
+        .filter_map(|id| scenario_of(id.rsplit("::").next().unwrap_or(id)))
+        .collect();
+    let mut expected: BTreeSet<String> = found
         .expected
         .iter()
         .filter(|(f, _)| found.tests.contains(*f))
-        .flat_map(|(_, c)| c)
+        .flat_map(|(_, c)| c.iter().cloned())
         .collect();
+    let mut failures = Vec::new();
+    scripts(root, &codes, &mut carried, &mut expected, &mut failures)?;
+    records(root, &mut carried, &mut failures)?;
 
     let missing_scenarios: Vec<&String> = scenarios.iter().filter(|s| !carried.contains(*s)).collect();
-    let missing_codes: Vec<&String> = codes.values().filter(|c| !expected.contains(c)).collect();
+    let missing_codes: Vec<&String> = codes.values().filter(|c| !expected.contains(*c)).collect();
     println!(
         "scenarios carried by a test: {} of {}; missing: {missing_scenarios:?}",
         scenarios.len() - missing_scenarios.len(),
@@ -117,7 +123,7 @@ pub fn run(root: &Path, enforce: bool) -> anyhow::Result<()> {
         );
     }
 
-    let mut failures = metrics(root, &reg)?;
+    failures.extend(metrics(root, &reg)?);
     if enforce {
         failures.extend(missing_scenarios.iter().map(|s| format!("{s}: no test carries it")));
         failures.extend(missing_codes.iter().map(|c| format!("{c}: no test expects it")));
@@ -141,6 +147,16 @@ fn scenario_of(name: &str) -> Option<String> {
     ok.then(|| format!("AS-{digits}"))
 }
 
+/// The scenario ids of a list such as `AS-73(a, b), AS-74`.
+fn scenario_list(text: &str) -> Vec<String> {
+    text.match_indices("AS-")
+        .filter_map(|(i, _)| {
+            let d = text.get(i + 3..i + 5)?;
+            d.chars().all(|c| c.is_ascii_digit()).then(|| format!("AS-{d}"))
+        })
+        .collect()
+}
+
 /// The scenarios of §14.3's tables: rows `| AS-NN | ...`.
 fn scenario_ids(spec: &Spec) -> BTreeSet<String> {
     spec.lines()
@@ -150,7 +166,100 @@ fn scenario_ids(spec: &Spec) -> BTreeSet<String> {
         .collect()
 }
 
-fn scan(tokens: &TokenStream, file: &str, codes: &BTreeMap<String, String>, found: &mut Found) {
+/// The scripts listed in the manifest: their scenarios and expected codes.
+fn scripts(
+    root: &Path,
+    codes: &BTreeMap<String, String>,
+    carried: &mut BTreeSet<String>,
+    expected: &mut BTreeSet<String>,
+    failures: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    let Ok(manifest) = fs::read_to_string(root.join(MANIFEST)) else {
+        return Ok(());
+    };
+    for line in manifest
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let Ok(text) = fs::read_to_string(root.join(line)) else {
+            failures.push(format!("{MANIFEST}: {line} cannot be read"));
+            continue;
+        };
+        for l in text.lines().map(str::trim) {
+            if let Some(rest) = l.strip_prefix("# scenario: ") {
+                carried.extend(scenario_list(rest));
+            } else if let Some(rest) = l.strip_prefix("# expects: ") {
+                for w in rest.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+                    if codes.values().any(|c| c == w) {
+                        expected.insert(w.to_owned());
+                    } else {
+                        failures.push(format!("{line}: `# expects: {w}` is not a code of FR-API-8"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The records of one-time validations of the current feature release.
+fn records(root: &Path, carried: &mut BTreeSet<String>, failures: &mut Vec<String>) -> anyhow::Result<()> {
+    let Ok(entries) = fs::read_dir(root.join(RECORDS)) else {
+        return Ok(());
+    };
+    let release = feature_release(root)?;
+    for e in entries {
+        let path = e?.path();
+        if path.extension().is_none_or(|x| x != "md") {
+            continue;
+        }
+        let text = fs::read_to_string(&path)?;
+        let front: BTreeMap<&str, &str> = text
+            .strip_prefix("---\n")
+            .and_then(|t| t.split_once("\n---"))
+            .map(|(f, _)| {
+                f.lines()
+                    .filter_map(|l| l.split_once(':'))
+                    .map(|(k, v)| (k.trim(), v.trim()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let name = path.display();
+        let missing: Vec<&str> = ["release", "revision", "scenarios", "cases"]
+            .into_iter()
+            .filter(|k| !front.contains_key(k))
+            .collect();
+        if !missing.is_empty() {
+            failures.push(format!("{name}: front matter without {missing:?}"));
+            continue;
+        }
+        if front["release"] == release {
+            carried.extend(scenario_list(front["scenarios"]));
+        }
+    }
+    Ok(())
+}
+
+/// `MAJOR.MINOR` of the workspace's version.
+fn feature_release(root: &Path) -> anyhow::Result<String> {
+    let manifest = fs::read_to_string(root.join("Cargo.toml"))?;
+    let version = manifest
+        .lines()
+        .find_map(|l| l.strip_prefix("version = \""))
+        .and_then(|v| v.split('"').next())
+        .context("no workspace version")?;
+    let mut parts = version.split('.');
+    Ok(format!(
+        "{}.{}",
+        parts.next().unwrap_or("0"),
+        parts.next().unwrap_or("0")
+    ))
+}
+
+/// Registered tests and their expectations, by identity
+/// `file::module::name`.
+fn scan(tokens: &TokenStream, scope: &str, codes: &BTreeMap<String, String>, found: &mut Found) {
     let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
     let mut test_attr = false;
     let mut i = 0;
@@ -171,47 +280,56 @@ fn scan(tokens: &TokenStream, file: &str, codes: &BTreeMap<String, String>, foun
                     continue;
                 }
             }
-            // `per_family!(as12_x, as13_y)`: scenarios registered as tests.
-            TokenTree::Ident(id) if id.to_string().starts_with("per_") => {
+            // `per_family!(as12_x, as13_y)`: scenarios of this module.
+            TokenTree::Ident(id) if REGISTRATIONS.contains(&id.to_string().as_str()) => {
                 if let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g))) = (trees.get(i + 1), trees.get(i + 2))
                     && bang.as_char() == '!'
                 {
                     for t in g.stream() {
                         if let TokenTree::Ident(name) = t {
-                            found.tests.insert(name.to_string());
+                            found.tests.insert(format!("{scope}::{name}"));
                         }
                     }
                     i += 3;
                     continue;
                 }
             }
+            // `mod name { ... }`: its own scope.
+            TokenTree::Ident(id) if id == "mod" => {
+                if let (Some(TokenTree::Ident(name)), Some(TokenTree::Group(g))) = (trees.get(i + 1), trees.get(i + 2))
+                    && g.delimiter() == Delimiter::Brace
+                {
+                    scan(&g.stream(), &format!("{scope}::{name}"), codes, found);
+                    i += 3;
+                    continue;
+                }
+            }
             TokenTree::Ident(id) if id == "fn" => {
                 if let Some(TokenTree::Ident(name)) = trees.get(i + 1) {
-                    let name = name.to_string();
+                    let id = format!("{scope}::{name}");
                     if std::mem::take(&mut test_attr) {
-                        found.tests.insert(name.clone());
+                        found.tests.insert(id.clone());
                     }
                     // The body: the first brace group after the signature.
-                    if let Some(body) = trees[i + 2..].iter().find_map(|t| match t {
-                        TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => Some(g.stream()),
-                        _ => None,
-                    }) {
+                    if let Some(at) = trees[i + 2..]
+                        .iter()
+                        .position(|t| matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace))
+                    {
+                        let TokenTree::Group(body) = &trees[i + 2 + at] else {
+                            unreachable!()
+                        };
                         let (mut expected, mut literals) = (BTreeSet::new(), Vec::new());
-                        body_codes(
-                            &body,
-                            codes,
-                            &mut expected,
-                            &mut literals,
-                            &format!("{file}: fn {name}"),
-                        );
-                        found.literals.entry(name.clone()).or_default().extend(literals);
-                        found.expected.entry(name).or_default().extend(expected);
-                        // Nested functions and modules are scanned too.
-                        scan(&body, file, codes, found);
+                        body_codes(&body.stream(), codes, &mut expected, &mut literals, &id);
+                        found.literals.entry(id.clone()).or_default().extend(literals);
+                        found.expected.entry(id.clone()).or_default().extend(expected);
+                        // Nested functions and modules: their own identities.
+                        scan(&body.stream(), &id, codes, found);
+                        i += 3 + at;
+                        continue;
                     }
                 }
             }
-            TokenTree::Group(g) => scan(&g.stream(), file, codes, found),
+            TokenTree::Group(g) => scan(&g.stream(), scope, codes, found),
             _ => {}
         }
         i += 1;
@@ -219,7 +337,7 @@ fn scan(tokens: &TokenStream, file: &str, codes: &BTreeMap<String, String>, foun
 }
 
 /// The codes a body expects (`expect_code(..., Code::X)`), and the string
-/// literals equal to a code.
+/// literals equal to a code; nested functions are not this body's.
 fn body_codes(
     body: &TokenStream,
     codes: &BTreeMap<String, String>,
@@ -228,8 +346,12 @@ fn body_codes(
     place: &str,
 ) {
     let trees: Vec<TokenTree> = body.clone().into_iter().collect();
+    let mut nested_fn = false;
     for (i, t) in trees.iter().enumerate() {
         match t {
+            TokenTree::Ident(id) if id == "fn" => nested_fn = true,
+            TokenTree::Group(g) if nested_fn && g.delimiter() == Delimiter::Brace => nested_fn = false,
+            _ if nested_fn => {}
             TokenTree::Ident(id) if EXPECT.contains(&id.to_string().as_str()) => {
                 if let Some(TokenTree::Group(args)) = trees.get(i + 1) {
                     let a: Vec<TokenTree> = args.stream().into_iter().collect();
@@ -329,17 +451,25 @@ mod tests {
     fn tests_are_registered_by_attribute_or_scenario_macro() {
         let f = found(
             "per_family!(as12_one, as45b_two);
-             fn as12_one(f: Family) { expect_code(&s, Code::SipHelper); }
+             per_other!(as13_not_registered);
+             fn as12_one(f: Family) {
+                 expect_code(&s, Code::SipHelper);
+                 fn nested() { expect_code(&s, Code::ApplyFailed); }
+             }
              fn helper() { expect_code(&s, Code::ApplyFailed); }
-             mod tests { #[test] fn unit() { let x = \"sip_helper\"; } #[tokio::test(flavor = \"current_thread\")] async fn a() {} }",
+             mod tests { #[test] fn unit() { let x = \"sip_helper\"; } #[tokio::test(flavor = \"current_thread\")] async fn a() {} }
+             mod other { fn unit() { expect_code(&s, Code::ApplyFailed); } }",
         );
-        assert!(f.tests.contains("as12_one") && f.tests.contains("as45b_two"));
-        assert!(f.tests.contains("unit") && f.tests.contains("a"));
-        assert!(!f.tests.contains("helper"));
-        assert_eq!(f.expected["as12_one"], BTreeSet::from(["sip_helper".to_owned()]));
+        assert!(f.tests.contains("t.rs::as12_one") && f.tests.contains("t.rs::as45b_two"));
+        assert!(f.tests.contains("t.rs::tests::unit") && f.tests.contains("t.rs::tests::a"));
+        assert!(!f.tests.contains("t.rs::helper") && !f.tests.contains("t.rs::as13_not_registered"));
+        // The nested function's expectation is not the scenario's.
+        assert_eq!(f.expected["t.rs::as12_one"], BTreeSet::from(["sip_helper".to_owned()]));
+        // A homonym in another module is another function.
+        assert!(!f.tests.contains("t.rs::other::unit"));
         assert_eq!(
-            f.literals["unit"],
-            [("t.rs: fn unit".to_owned(), "sip_helper".to_owned())]
+            f.literals["t.rs::tests::unit"],
+            [("t.rs::tests::unit".to_owned(), "sip_helper".to_owned())]
         );
     }
 
@@ -349,5 +479,6 @@ mod tests {
         assert_eq!(scenario_of("as05_x").as_deref(), Some("AS-05"));
         assert_eq!(scenario_of("assert_x"), None);
         assert_eq!(scenario_of("as1_x"), None);
+        assert_eq!(scenario_list("AS-73(a, b), AS-74"), ["AS-73", "AS-74"]);
     }
 }

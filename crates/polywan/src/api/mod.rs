@@ -770,8 +770,14 @@ async fn command(action: Action, shared: &Shared) -> Reply {
     // for the response write.
     match tokio::time::timeout(DEADLINE - Duration::from_secs(1), answer).await {
         Ok(Ok(a)) => send(a),
-        Ok(Err(_)) => error(ErrorCode::Busy, "the daemon is stopping"),
-        Err(_) => error(ErrorCode::Busy, "no answer in time; the command may still complete"),
+        Ok(Err(_)) => error(
+            ErrorCode::Busy,
+            "the daemon is stopping; whether the command was taken is unknown",
+        ),
+        Err(_) => error(
+            ErrorCode::Busy,
+            "no answer in time; whether the command was taken is unknown, it may still complete",
+        ),
     }
 }
 

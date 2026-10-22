@@ -71,6 +71,7 @@ documents! {
     "StatusDocument": crate::api::StatusReply,
     "EventsPage": crate::events::EventsPage,
     "Event": crate::events::Event,
+    "NotifyTestEvent": super::event::NotifyTestEvent,
     "NotifyTestAnswer": crate::notifytest::Answer,
     "ErrorBody": super::answer::ErrorBody,
     "DrainAnswer": super::answer::DrainAnswer,

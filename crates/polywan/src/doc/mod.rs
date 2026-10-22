@@ -21,7 +21,7 @@ pub mod text;
 pub use document::Document;
 pub use finding::{Channel, CheckFinding, Finding, Object};
 pub use registry::*;
-pub use text::{Bounded, ObjectName};
+pub use text::{Bounded, BoundedList, ObjectName};
 
 /// Where a code appears (FR-API-8's "Where" column).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

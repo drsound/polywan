@@ -310,16 +310,17 @@ mod tests {
         let event = Event {
             seq: 7,
             instance: "6f1d".into(),
-            timestamp: "2026-10-22T10:00:00.000Z".into(),
+            time: "2026-10-22T10:00:00.000Z".into(),
             body: EventBody::PathStateChanged {
                 old: HealthState::Up,
                 new: HealthState::Down,
                 reason: TransitionReason::ProbeFailed,
             },
-            uplink: Some("fiber".into()),
-            family: Some("ipv4"),
-            message: "uplink fiber ipv4: up -> down (probe_failed)".into(),
-            test: false,
+            object: Object::path("fiber", polywan::model::Family::V4),
+            message: Bounded::new("uplink fiber ipv4: up -> down (probe_failed)"),
+            code: None,
+            related: Vec::new(),
+            findings: Vec::new(),
         };
         let finding = CheckFinding::new(
             Channel::Reload,
@@ -329,6 +330,7 @@ mod tests {
             "the configuration was not reloaded",
             "line 3: unknown key",
         )
+        .unwrap()
         .at(
             Some("/etc/polywan/config.toml".into()),
             Some(3),
@@ -346,6 +348,10 @@ mod tests {
                 events: vec![StoredEvent::new(&event)],
             }),
             doc(&event),
+            doc(&polywan::doc::event::NotifyTestEvent::new(
+                "6f1d",
+                "2026-10-22T10:00:00.000Z".into(),
+            )),
             doc(&polywan::notifytest::Answer { channels: Vec::new() }),
             doc(&ErrorBody::new(
                 ErrorCode::LastCandidate,
@@ -396,6 +402,29 @@ mod tests {
         // And a document the schema refuses: a code that is no error code.
         let bad = json!({"error": {"code": "no_such_code", "message": "x"}});
         assert!(!validator(&schema, "ErrorBody").unwrap().is_valid(&bad));
+        // Byte bounds: annotated in the schema with the bound the types
+        // enforce, and kept by a serialised multibyte text (§14.4).
+        use polywan::doc::finding::{DETAIL_BYTES, SUMMARY_BYTES};
+        for (def, bound) in [
+            ("Bounded256", SUMMARY_BYTES),
+            ("Bounded4096", DETAIL_BYTES),
+            ("ObjectName", 128),
+        ] {
+            assert_eq!(schema["$defs"][def]["x-polywan-max-bytes"], bound, "{def}");
+        }
+        let long = CheckFinding::new(
+            Channel::CheckConfig,
+            Code::UntrustedPath,
+            CheckSeverity::Error,
+            Object::new(ObjectKind::Setting, &"€".repeat(100)),
+            "𝄞".repeat(100),
+            "é",
+        )
+        .unwrap();
+        let v: Value = serde_json::from_slice(&serde_json::to_vec(&long).unwrap()).unwrap();
+        assert!(v["summary"].as_str().unwrap().len() <= SUMMARY_BYTES);
+        assert!(v["object"]["name"].as_str().unwrap().len() <= 128);
+        validate(&schema, "CheckFinding", &v);
     }
 
     #[test]

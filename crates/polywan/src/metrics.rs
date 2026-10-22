@@ -19,10 +19,15 @@ use crate::status::Status;
 /// are named when rendered. A scrape copies them under the lock and
 /// formats the copy, so that the State task never waits for a rendering
 /// (IMPL-4).
+/// The values the producers give two enumerated labels (FR-MET-2): probe
+/// sample results, and the notifiers (`notifier`, `channel`).
+pub const PROBE_RESULTS: [&str; 2] = ["ok", "lost"];
+pub const NOTIFIERS: [&str; 2] = ["email", "hooks"];
+
 #[derive(Clone, Debug, Default)]
 pub struct Totals {
     /// Health transitions by path and new state.
-    pub transitions: BTreeMap<(UplinkId, Family, &'static str), u64>,
+    pub transitions: BTreeMap<(UplinkId, Family, crate::doc::HealthState), u64>,
     /// Probe samples by path, target and result (`ok`, `lost`).
     pub probe_samples: BTreeMap<(UplinkId, Family, Target, &'static str), u64>,
     pub repairs: BTreeMap<crate::doc::RepairedKind, u64>,
@@ -178,7 +183,9 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             "Health transitions of the path, by new state.",
             c.transitions
                 .iter()
-                .filter_map(|((u, f, to), n)| Some((format!("{},to=\"{to}\"", path_of(u, f)?), n.to_string())))
+                .filter_map(|((u, f, to), n)| {
+                    Some((format!("{},to=\"{}\"", path_of(u, f)?, to.as_str()), n.to_string()))
+                })
                 .collect(),
         );
         family(
@@ -235,8 +242,8 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
         by(
             "channel",
             [
-                ("email", failures.email.load(Ordering::Relaxed)),
-                ("hooks", failures.hook.load(Ordering::Relaxed)),
+                (NOTIFIERS[0], failures.email.load(Ordering::Relaxed)),
+                (NOTIFIERS[1], failures.hook.load(Ordering::Relaxed)),
             ],
         ),
     );
@@ -295,11 +302,12 @@ mod tests {
         Failures::add(&f.email);
         let a = UplinkId::new(1).unwrap();
         let mut c = Totals::default();
-        c.transitions.insert((a, Family::V4, "down"), 2);
+        c.transitions.insert((a, Family::V4, crate::doc::HealthState::Down), 2);
         c.probe_samples
             .insert((a, Family::V4, Target::Icmp([192, 0, 2, 1].into()), "lost"), 3);
         // Not named by the status: left out.
-        c.transitions.insert((UplinkId::new(3).unwrap(), Family::V4, "up"), 1);
+        c.transitions
+            .insert((UplinkId::new(3).unwrap(), Family::V4, crate::doc::HealthState::Up), 1);
         c.apply_failures.insert(FailureKind::Route, 1);
         c.repairs.insert(crate::doc::RepairedKind::Rule, 4);
         c.events_dropped = vec![("hooks", 0), ("email", 5)];
@@ -384,5 +392,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every value a producer can give an enumerated label is one of §10's,
+    /// also for branches the rendering fixture does not reach.
+    #[test]
+    fn producers_label_values_are_the_registrys() {
+        use crate::doc::{HealthState, METRICS, RepairedKind};
+        let values = |metric: &str, label: &str| -> &'static [&'static str] {
+            let m = METRICS.iter().find(|m| m.name == metric).unwrap();
+            m.values.iter().find(|(l, _)| *l == label).unwrap().1
+        };
+        let check = |metric: &str, label: &str, produced: &[&str]| {
+            for v in produced {
+                assert!(
+                    values(metric, label).contains(v),
+                    "{metric}{{{label}={v:?}}} is not in §10"
+                );
+            }
+        };
+        check("polywan_probe_samples_total", "result", &PROBE_RESULTS);
+        check("polywan_events_dropped_total", "notifier", &NOTIFIERS);
+        check("polywan_notifications_failed_total", "channel", &NOTIFIERS);
+        let states: Vec<&str> = HealthState::ALL.iter().map(|s| s.as_str()).collect();
+        check("polywan_path_transitions_total", "to", &states);
+        let repaired: Vec<&str> = RepairedKind::ALL.iter().map(|k| k.as_str()).collect();
+        check("polywan_artifact_repairs_total", "kind", &repaired);
+        let failed: Vec<&str> = [
+            FailureKind::Route,
+            FailureKind::Rule,
+            FailureKind::Nftables,
+            FailureKind::Sysctl,
+        ]
+        .iter()
+        .map(|k| k.as_str())
+        .collect();
+        check("polywan_apply_failures_total", "kind", &failed);
     }
 }

@@ -945,7 +945,7 @@ static CODE_META: [CodeMeta; 121] = [
     },
     // notrack_rules
     CodeMeta {
-        runtime: &[Severity::Warning],
+        runtime: &[],
         check_config: &[CheckSeverity::Warning],
         reload: &[CheckSeverity::Warning],
         objects: &[ObjectKind::Rule],
@@ -956,7 +956,7 @@ static CODE_META: [CodeMeta; 121] = [
     },
     // foreign_nat
     CodeMeta {
-        runtime: &[Severity::Warning],
+        runtime: &[],
         check_config: &[CheckSeverity::Warning],
         reload: &[CheckSeverity::Warning],
         objects: &[ObjectKind::Rule],
@@ -1198,7 +1198,7 @@ static CODE_META: [CodeMeta; 121] = [
     },
     // uid0_policy
     CodeMeta {
-        runtime: &[Severity::Warning],
+        runtime: &[],
         check_config: &[CheckSeverity::Warning],
         reload: &[CheckSeverity::Warning],
         objects: &[ObjectKind::Policy],
@@ -1209,7 +1209,7 @@ static CODE_META: [CodeMeta; 121] = [
     },
     // terminal_policy_lost_destinations
     CodeMeta {
-        runtime: &[Severity::Info],
+        runtime: &[],
         check_config: &[CheckSeverity::Info],
         reload: &[CheckSeverity::Info],
         objects: &[ObjectKind::Policy],
@@ -1231,7 +1231,7 @@ static CODE_META: [CodeMeta; 121] = [
     },
     // policy_destination_shadowed
     CodeMeta {
-        runtime: &[Severity::Info],
+        runtime: &[],
         check_config: &[CheckSeverity::Info],
         reload: &[CheckSeverity::Info],
         objects: &[ObjectKind::Policy],
@@ -1671,7 +1671,7 @@ static CODE_META: [CodeMeta; 121] = [
     },
     // groups_check_incomplete
     CodeMeta {
-        runtime: &[Severity::Warning],
+        runtime: &[],
         check_config: &[CheckSeverity::Warning],
         reload: &[CheckSeverity::Warning],
         objects: &[ObjectKind::Daemon],

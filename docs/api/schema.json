@@ -356,7 +356,7 @@
       "type": "object"
     },
     "Event": {
-      "description": "One event (FR-EV-2): its type and contents are the typed [`EventBody`]\n(FR-EV-1). Messages and reasons are built from selected operational\nfields, never from error chains (FR-API-2).",
+      "description": "One event (FR-EV-2): the envelope of every type, and the type with its\ncontents, the typed [`EventBody`] (FR-EV-1). Messages and reasons are\nbuilt from selected operational fields, never from error chains\n(FR-API-2). The notification test's synthetic event is another\ndocument ([`crate::doc::event::NotifyTestEvent`]), never an `Event`.",
       "oneOf": [
         {
           "properties": {
@@ -1163,42 +1163,55 @@
         }
       ],
       "properties": {
-        "family": {
-          "type": [
-            "string",
-            "null"
-          ]
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Code"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For an event that concerns one finding: its code and the other\ncodes of its incident (FR-API-7)."
+        },
+        "findings": {
+          "description": "For a state event that concerns several findings (`overlay_changed`,\n`vpn_default_changed`, `offload_changed`): those that changed.",
+          "items": {
+            "$ref": "#/$defs/FindingChange"
+          },
+          "type": "array"
         },
         "instance": {
           "type": "string"
         },
         "message": {
-          "type": "string"
+          "$ref": "#/$defs/Bounded1024"
+        },
+        "object": {
+          "$ref": "#/$defs/Object",
+          "description": "Its kind and name, with the uplink and the family where they apply."
+        },
+        "related": {
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "type": "array"
         },
         "seq": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
-        "test": {
-          "description": "The synthetic event of a notification test (FR-MAIL-4).",
-          "type": "boolean"
-        },
-        "timestamp": {
+        "time": {
           "description": "RFC 3339, UTC, milliseconds.",
           "type": "string"
-        },
-        "uplink": {
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "required": [
         "seq",
         "instance",
-        "timestamp",
+        "time",
+        "object",
         "message"
       ],
       "type": "object"
@@ -1261,6 +1274,44 @@
         "ipv6"
       ],
       "type": "string"
+    },
+    "FindingChange": {
+      "description": "A finding that changed, in a state event about several (FR-EV-2):\nits previous and current severity, `None` while it is not active.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "new": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Severity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "object": {
+          "$ref": "#/$defs/Object"
+        },
+        "old": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Severity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "object",
+        "old",
+        "new"
+      ],
+      "type": "object"
     },
     "FollowNotice": {
       "properties": {
@@ -1403,6 +1454,51 @@
       ],
       "type": "object"
     },
+    "NotifyTestEvent": {
+      "description": "The synthetic event every hook receives from a notification test\n(FR-MAIL-4): the envelope of FR-EV-2 with `type` `notify_test` and\n`test: true`; not a type of FR-EV-1, never logged, emailed as an event\nor kept in the ring, hence a document of its own.",
+      "properties": {
+        "instance": {
+          "type": "string"
+        },
+        "message": {
+          "$ref": "#/$defs/Bounded1024"
+        },
+        "object": {
+          "$ref": "#/$defs/Object"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "test": {
+          "type": "boolean"
+        },
+        "time": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/NotifyTestType"
+        }
+      },
+      "required": [
+        "seq",
+        "instance",
+        "time",
+        "type",
+        "object",
+        "message",
+        "test"
+      ],
+      "type": "object"
+    },
+    "NotifyTestType": {
+      "description": "The type word of the notification test's synthetic event.",
+      "enum": [
+        "notify_test"
+      ],
+      "type": "string"
+    },
     "Object": {
       "description": "What a finding or an event concerns (FR-API-7, FR-EV-2).",
       "properties": {
@@ -1465,7 +1561,7 @@
       "type": "string"
     },
     "ObjectName": {
-      "description": "An object's name as published (FR-API-7): names distinguish every\nobject observed at the same time, so a name longer than the bound keeps\nits start and gains `~` and the first 8 hexadecimal digits of the\nSHA-256 of the whole name; two names cut alike stay distinct. The full\nname stays with the producer, which identifies objects by it.",
+      "description": "An object's name (FR-API-7): the full name, which identifies the\nobject (equality, order, damping), and its published form, bounded in\nbytes: a name longer than the bound keeps its start and gains `~` and\nthe first 8 hexadecimal digits of the SHA-256 of the whole name, so\nthat two names cut alike stay distinct.",
       "type": "string",
       "x-polywan-max-bytes": 128
     },
@@ -1819,6 +1915,15 @@
         "healthy",
         "last_resort_ready",
         "empty"
+      ],
+      "type": "string"
+    },
+    "Severity": {
+      "description": "A finding's severity at runtime (FR-API-7).",
+      "enum": [
+        "degraded",
+        "warning",
+        "info"
       ],
       "type": "string"
     },
