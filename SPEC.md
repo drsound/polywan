@@ -958,15 +958,17 @@ A router with three internet lines and one LAN:
 # Each [[uplink]] block is one internet line. The [uplink.ipv4] and
 # [uplink.ipv6] tables that follow it belong to that line and enable
 # the family on it: a line without [uplink.ipv6] carries no IPv6.
-# Settings shown commented out are defaults or optional overrides.
+# Settings shown commented out are the defaults; uncomment one only to
+# change it. The settings not commented out are this router's choices.
 
 [routing]
-# When every line fails its health checks, keep using the best lines
-# that are still up at the link level.
+# When every line fails its health checks, keep using the lines that
+# are still connected (link up, with an address and a gateway), the
+# preferred ones first.
 # all_down_policy = "ready"
 # Accelerate established connections in the kernel where it is safe.
 # flow_offload = "auto"
-# Move forwarded UDP flows (VPNs, calls) off a line that failed.
+# Move UDP flows from the LAN (VPNs, calls) off a line that failed.
 # udp_recovery = true
 # New connections between the same two addresses use the same line
 # (as long as the lines in use and their weights do not change).
@@ -984,10 +986,10 @@ priority = 1                          # lowest number = preferred group
 weight = 10                           # share of new connections inside the group
 
 [uplink.ipv4]
-nat = "masquerade"
+# nat = "masquerade"                  # the default for IPv4 on a router
 
 [uplink.ipv6]
-nat = "masquerade"
+nat = "masquerade"                    # IPv6 has no default: write "masquerade", "snat" or "none"
 
 [[uplink]]
 name = "fwa5g"
@@ -997,7 +999,6 @@ priority = 1
 weight = 3
 
 [uplink.ipv4]
-nat = "masquerade"
 
 [uplink.ipv6]
 nat = "masquerade"
@@ -1009,14 +1010,13 @@ interface = "ppp0"                    # PPP interfaces have no MAC: identified b
 priority = 2                          # used only when no priority-1 line is healthy
 
 [uplink.ipv4]
-nat = "masquerade"
 
 [uplink.health]                       # health settings for this line only
 standby_interval = "5m"               # metered: check it rarely while it is not needed
 
 [health]
-interval = "5s"                       # lines in use are checked every 5 s
-standby_interval = "60s"              # lines not needed at the moment, every 60 s
+# interval = "5s"                     # lines in use are checked every 5 s
+# standby_interval = "60s"            # lines not needed at the moment, every 60 s
 
 # A strategy ranks lines for the traffic of a policy: tiers are tried
 # in order, the lines inside a tier share the traffic by weight.
@@ -1033,8 +1033,7 @@ strategy = "voice"
 
 [[policy]]
 name = "smtp-via-fiber"
-family = "ipv4"
-source = "192.168.1.25/32"
+source = "192.168.1.25/32"            # the mail server (an IPv4 address: IPv4 only)
 protocol = "tcp"
 destination_port = 25
 uplink = "fiber"
@@ -1044,15 +1043,16 @@ fallback = "block"                    # the mail server's PTR record is on the f
 [[policy]]
 name = "resolver"
 scope = "local"
-unit = "unbound.service"              # PolyWAN adds a start-up hook to this service
-uplink = "fiber"                      # when the fiber is down, the resolver follows the other lines
+unit = "unbound.service"              # PolyWAN hooks into the service's start, so that every
+                                      # connection it opens is covered
+uplink = "fiber"                      # when the fiber is down, the resolver uses the other lines
 
 [notify.email]
 from = "router@example.com"
 to = ["admin@example.com"]
 # The mail system (for example msmtp) is configured separately; test it
 # through the running daemon with `polywan notify-test`.
-sendmail = "/usr/sbin/sendmail"
+# sendmail = "/usr/sbin/sendmail"
 ```
 
 A laptop in host mode:
@@ -1090,8 +1090,8 @@ priority = 2                          # default traffic uses it when the Etherne
 [[uplink]]
 name = "phone"
 description = "Phone, USB tethering (metered)"
-permanent_mac = "5e:08:ed:7d:41:fc"   # the permanent address the kernel reports for the phone; if it
-                                      # changes per session, use interface = "usb0" instead
+permanent_mac = "5e:08:ed:7d:41:fc"   # some phones change this address at every connection:
+                                      # for those, write interface = "usb0" instead
 # no priority: used only by the strategies and policies that name it
 
 [uplink.ipv4]
@@ -1111,8 +1111,9 @@ last_resort = "block"                 # a backup can wait: never over the phone
 [[policy]]
 name = "video-calls"
 scope = "local"                       # the machine's own traffic
-application = "org.chromium.Chromium" # sockets this application's processes open once attached
-                                      # (the companion lists the ids it sees)
+application = "org.chromium.Chromium" # the connections this application opens once PolyWAN has
+                                      # found it, a moment after it starts (the companion lists
+                                      # the ids of the applications it sees)
 strategy = "calls"
 
 [[policy]]
@@ -1132,18 +1133,27 @@ fallback = "block"                    # only over the Ethernet, never another li
 A laptop with a WireGuard VPN and the kill switch:
 
 ```toml
+# PolyWAN on a laptop whose traffic goes through a WireGuard VPN.
+
 [routing]
-# Nothing leaves directly through a line, VPN up or down, except the
-# VPN's own traffic, PolyWAN's health checks of the lines, replies to
-# connections that came in through a line, local-network essentials
-# (DHCP, neighbour discovery) and what a policy explicitly allows.
+# Kill switch: this laptop's traffic reaches the internet only through
+# the VPN. If the VPN is down, the traffic is blocked: it never goes out
+# directly through the Wi-Fi or the phone, not even to devices on the
+# local network (a printer, a NAS).
+# Only these go out directly:
+# - the VPN's own encrypted traffic to its server;
+# - PolyWAN's health checks of the lines;
+# - replies to connections that reached this laptop through a line;
+# - what the local network needs to work (DHCP, IPv6 neighbour discovery);
+# - the traffic that a policy below explicitly sends through a line.
 overlay_kill_switch = true
 
 [[overlay]]
-interface = "wg0"                     # wg0.conf needs Table = <n> and an FwMark outside PolyWAN's
-                                      # mark bits; PolyWAN prints the exact lines if they are missing
-# bootstrap_dns = true                # only if Endpoint is a name, not an IP address: lets the
-                                      # machine's DNS queries out for up to 2 minutes while wg0 starts
+interface = "wg0"                     # wg0.conf needs its own Table and FwMark lines; if they are
+                                      # missing or wrong, PolyWAN says exactly what to write
+# bootstrap_dns = true                # only if the VPN server (Endpoint in wg0.conf) is a name, not
+                                      # an IP address: while wg0 starts, DNS queries may go out
+                                      # directly, outside the VPN, for at most 2 minutes
 
 [[uplink]]
 name = "wifi"
@@ -1152,9 +1162,9 @@ priority = 1
 
 [uplink.ipv4]
 
-[uplink.ipv6]                         # keep both families: a family left out is blocked by the
-                                      # kill switch on a network that offers it, and
-                                      # check-config reports it
+[uplink.ipv6]                         # keep both IPv4 and IPv6: if one is left out and the network
+                                      # offers it, the kill switch blocks all of that traffic
+                                      # (check-config warns about it)
 
 [[uplink]]
 name = "phone"
@@ -1165,14 +1175,16 @@ priority = 2
 
 [uplink.ipv6]
 
-# A program allowed to bypass the VPN: the video-call app goes
-# directly over the Wi-Fi (the laptop's DNS resolver is not covered).
+# A program allowed to bypass the VPN: the video-call app, started with
+# `polywan launch direct -- PROGRAM`, goes directly over the Wi-Fi.
+# Its DNS lookups still go through the VPN, because the system resolver
+# makes them: while the VPN is down, it cannot look up names.
 [[policy]]
 name = "calls-direct"
 scope = "local"
-launcher = "direct"                   # `polywan launch direct -- PROGRAM`
+launcher = "direct"
 uplink = "wifi"
-fallback = "block"
+fallback = "block"                    # when the Wi-Fi is down, its connections are refused
 ```
 
 ## 12. Architecture and implementation
