@@ -123,7 +123,7 @@
       "type": "string"
     },
     "CheckSeverity": {
-      "description": "A finding's severity in `check-config` and in `reload`'s answer\n(FR-API-7, FR-CFG-8).",
+      "description": "Values of `CheckSeverity` (SPEC.md).",
       "enum": [
         "error",
         "warning",

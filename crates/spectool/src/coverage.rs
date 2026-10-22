@@ -53,7 +53,7 @@ pub fn run(root: &Path, enforce: bool) -> anyhow::Result<()> {
 
     let mut found = Found::default();
     let mut files = Vec::new();
-    rust_files(&root.join("crates"), &mut files)?;
+    walk(&root.join("crates"), &mut files, "rs")?;
     files.sort();
     for f in &files {
         let rel = f.strip_prefix(root).unwrap_or(f).display().to_string();
@@ -75,7 +75,7 @@ pub fn run(root: &Path, enforce: bool) -> anyhow::Result<()> {
         }
     }
     let mut scripts = Vec::new();
-    script_files(&root.join("tests"), &mut scripts)?;
+    walk(&root.join("tests"), &mut scripts, "sh")?;
     for s in &scripts {
         for line in fs::read_to_string(s)?.lines() {
             if let Some(rest) = line.trim().strip_prefix("# scenario: ") {
@@ -294,23 +294,16 @@ fn metrics(root: &Path, reg: &Registries) -> anyhow::Result<Vec<String>> {
     Ok(unknown)
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
-    walk(dir, out, &|p| p.extension().is_some_and(|e| e == "rs"))
-}
-
-fn script_files(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
-    walk(dir, out, &|p| p.extension().is_some_and(|e| e == "sh"))
-}
-
-fn walk(dir: &Path, out: &mut Vec<PathBuf>, keep: &dyn Fn(&Path) -> bool) -> anyhow::Result<()> {
+/// The files with extension `ext` under `dir`, build directories left out.
+fn walk(dir: &Path, out: &mut Vec<PathBuf>, ext: &str) -> anyhow::Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("{}", dir.display()))? {
         let path = entry?.path();
         if path.is_dir() {
             if path.file_name().is_some_and(|n| n == "target") {
                 continue;
             }
-            walk(&path, out, keep)?;
-        } else if keep(&path) {
+            walk(&path, out, ext)?;
+        } else if path.extension().is_some_and(|e| e == ext) {
             out.push(path);
         }
     }

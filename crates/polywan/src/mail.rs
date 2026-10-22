@@ -313,11 +313,7 @@ pub fn base64_lines(data: &[u8]) -> String {
 /// `body` cut to at most `max` bytes at a character boundary.
 fn truncate_utf8(body: &mut String, max: usize) {
     if body.len() > max {
-        let mut end = max;
-        while !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        body.truncate(end);
+        body.truncate(crate::doc::text::boundary(body, max));
     }
 }
 

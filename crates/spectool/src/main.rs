@@ -11,10 +11,8 @@ mod deps;
 mod registries;
 mod spec;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
 use clap::Parser;
 
 #[derive(Parser)]
@@ -37,24 +35,7 @@ enum Task {
 
 fn main() -> anyhow::Result<()> {
     match Task::parse() {
-        Task::Registries { check } => {
-            let root = root();
-            let spec = spec::Spec::load(&root.join("SPEC.md"))?;
-            let text = registries::Registries::parse(&spec)?.render();
-            let path = root.join(registries::OUTPUT);
-            if check {
-                let committed = fs::read_to_string(&path).unwrap_or_default();
-                anyhow::ensure!(
-                    committed == text,
-                    "{} differs from SPEC.md's tables: run `cargo spec registries`",
-                    registries::OUTPUT
-                );
-                println!("registries: equal to SPEC.md");
-                Ok(())
-            } else {
-                fs::write(&path, text).with_context(|| format!("{}", path.display()))
-            }
-        }
+        Task::Registries { check } => registries::run(&root(), check),
         Task::Deps => deps::check(&root()),
         Task::Coverage { enforce } => coverage::run(&root(), enforce),
     }

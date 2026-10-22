@@ -221,39 +221,45 @@ impl Bus {
 
 /// An event as the ring stores it: serialised once, and only from an
 /// [`Event`], so that the events page publishes nothing but events.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoredEvent(Arc<str>);
+/// Pages write it as it is, without parsing it again.
+#[derive(Clone, Debug, Serialize)]
+pub struct StoredEvent(Arc<RawValue>);
 
 impl StoredEvent {
     pub fn new(event: &Event) -> StoredEvent {
-        StoredEvent(serde_json::to_string(event).unwrap_or_default().into())
+        // Serialising an event cannot fail (string keys, no fallible field).
+        let raw = serde_json::value::to_raw_value(event)
+            .unwrap_or_else(|_| RawValue::from_string("null".into()).expect("null is JSON"));
+        StoredEvent(raw.into())
     }
 
-    /// Ring tests only: a stored event of any content.
+    /// Ring tests only: a stored event of a given size (a JSON string).
     #[cfg(test)]
-    fn raw(json: String) -> StoredEvent {
-        StoredEvent(json.into())
+    fn raw(size: usize) -> StoredEvent {
+        let json = format!("\"{}\"", "x".repeat(size.saturating_sub(2)));
+        StoredEvent(RawValue::from_string(json).unwrap().into())
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.0.get().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.get().is_empty()
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.get()
     }
 }
 
-impl Serialize for StoredEvent {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let raw: &RawValue = serde_json::from_str(&self.0).map_err(serde::ser::Error::custom)?;
-        raw.serialize(s)
+impl PartialEq for StoredEvent {
+    fn eq(&self, other: &StoredEvent) -> bool {
+        self.as_str() == other.as_str()
     }
 }
+
+impl Eq for StoredEvent {}
 
 #[cfg(feature = "schema")]
 impl schemars::JsonSchema for StoredEvent {
@@ -462,7 +468,7 @@ mod tests {
     fn ring_of(n: u64, size: usize) -> Ring {
         let mut r = Ring::new("i1".into());
         for seq in 1..=n {
-            r.push(seq, StoredEvent::raw("x".repeat(size)));
+            r.push(seq, StoredEvent::raw(size));
         }
         r
     }

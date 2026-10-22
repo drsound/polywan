@@ -641,12 +641,16 @@ fn reply(code: StatusCode, body: impl Into<Bytes>) -> Reply {
     r
 }
 
+fn send(a: Answer) -> Reply {
+    reply(a.code, a.body)
+}
+
 fn error(code: ErrorCode, message: &str) -> Reply {
-    reply(status_of(code), ErrorBody::new(code, message).to_json())
+    send(Answer::error(code, message))
 }
 
 fn document<T: Document>(code: StatusCode, document: &T) -> Reply {
-    reply(code, document.to_json())
+    send(Answer::json(code, document))
 }
 
 /// A command on an uplink (FR-API-3).
@@ -765,7 +769,7 @@ async fn command(action: Action, shared: &Shared) -> Reply {
     // The State task answers within the deadline; the margin leaves time
     // for the response write.
     match tokio::time::timeout(DEADLINE - Duration::from_secs(1), answer).await {
-        Ok(Ok(a)) => reply(a.code, a.body),
+        Ok(Ok(a)) => send(a),
         Ok(Err(_)) => error(ErrorCode::Busy, "the daemon is stopping"),
         Err(_) => error(ErrorCode::Busy, "no answer in time; the command may still complete"),
     }

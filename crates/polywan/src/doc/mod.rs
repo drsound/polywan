@@ -18,76 +18,10 @@ pub mod registry;
 pub mod testing;
 pub mod text;
 
-use serde::Serialize;
-
 pub use document::Document;
 pub use finding::{Channel, CheckFinding, Finding, Object};
 pub use registry::*;
 pub use text::{Bounded, ObjectName};
-
-/// A finding's severity at runtime (FR-API-7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Severity {
-    Degraded,
-    Warning,
-    Info,
-}
-
-/// A finding's severity in `check-config` and in `reload`'s answer
-/// (FR-API-7, FR-CFG-8).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum CheckSeverity {
-    Error,
-    Warning,
-    Info,
-}
-
-/// The kinds of object a finding or an event concerns (FR-API-7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum ObjectKind {
-    Daemon,
-    Uplink,
-    Downlink,
-    Overlay,
-    Strategy,
-    Group,
-    Policy,
-    Path,
-    Selection,
-    Family,
-    Device,
-    Interface,
-    Service,
-    Scope,
-    Launch,
-    Route,
-    Rule,
-    Flowtable,
-    Socket,
-    Destination,
-    Setting,
-    Artifact,
-    Offload,
-}
-
-/// The features a reduced finding can name (FR-API-6 `features`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Feature {
-    Offload,
-    UdpRecovery,
-    KillSwitch,
-    Overlays,
-    Groups,
-    Notifications,
-}
 
 /// Where a code appears (FR-API-8's "Where" column).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

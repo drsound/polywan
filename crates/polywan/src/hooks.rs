@@ -25,7 +25,8 @@ pub const QUEUE: usize = 256;
 /// The environment of a hook run (FR-HOOK-2): strings as they are, other
 /// values as JSON, absent fields empty.
 pub fn environment(e: &Event) -> Vec<(String, String)> {
-    let text = |v: &Option<Value>| match v {
+    let fields = e.body.fields();
+    let text = |k: &str| match fields.get(k) {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
@@ -34,9 +35,9 @@ pub fn environment(e: &Event) -> Vec<(String, String)> {
         ("POLYWAN_EVENT".into(), e.kind().to_owned()),
         ("POLYWAN_UPLINK".into(), e.uplink.clone().unwrap_or_default()),
         ("POLYWAN_FAMILY".into(), e.family.unwrap_or_default().to_owned()),
-        ("POLYWAN_OLD".into(), text(&e.body.field("old"))),
-        ("POLYWAN_NEW".into(), text(&e.body.field("new"))),
-        ("POLYWAN_REASON".into(), text(&e.body.field("reason"))),
+        ("POLYWAN_OLD".into(), text("old")),
+        ("POLYWAN_NEW".into(), text("new")),
+        ("POLYWAN_REASON".into(), text("reason")),
     ]
 }
 

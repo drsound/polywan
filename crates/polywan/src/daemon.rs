@@ -344,7 +344,7 @@ struct Daemon {
     started: std::time::SystemTime,
     /// Kinds of artifacts a third party removed, reported as repaired once
     /// a pass leaves nothing to do (FR-COEX-3).
-    repairs: BTreeSet<&'static str>,
+    repairs: BTreeSet<RepairedKind>,
     /// The totals of FR-MET-2, shared with the metrics' scrape.
     totals: Arc<Mutex<crate::metrics::Totals>>,
     /// The API listener manager; none in a dry run.
@@ -381,7 +381,7 @@ struct Daemon {
     nft_adopted: Option<BTreeSet<Assignment>>,
     retry: Option<Retry>,
     degraded: BTreeSet<&'static str>,
-    ownership: BTreeMap<&'static str, Ownership>,
+    ownership: BTreeMap<RepairedKind, Ownership>,
     /// Artifacts removed by a third party while immediate repairs of their
     /// kind are suspended (FR-COEX-4): re-created only by a full
     /// reconciliation.
@@ -496,16 +496,6 @@ fn step_kind(kind: FailureKind) -> StepKind {
         FailureKind::Rule => StepKind::Rule,
         FailureKind::Nftables => StepKind::Nftables,
         FailureKind::Sysctl => StepKind::Sysctl,
-    }
-}
-
-/// The kind of a repaired artifact, as the metrics count it.
-fn repaired_kind(kind: &str) -> RepairedKind {
-    match kind {
-        "route" => RepairedKind::Route,
-        "rule" => RepairedKind::Rule,
-        "sysctl" => RepairedKind::Sysctl,
-        _ => RepairedKind::Nftables,
     }
 }
 
@@ -988,7 +978,7 @@ impl Daemon {
                 let differs = listing.is_none() || (self.nft_listing.is_some() && listing != self.nft_listing);
                 if differs && self.nft_applied.is_some() {
                     warn!("the nftables table is missing or was changed by a third party; it will be replaced");
-                    self.count_removal("nftables");
+                    self.count_removal(RepairedKind::Nftables);
                 }
                 self.nft_missing = differs || self.nft_listing.is_none();
             }
@@ -1045,7 +1035,7 @@ impl Daemon {
         }
     }
 
-    fn count_removal(&mut self, kind: &'static str) {
+    fn count_removal(&mut self, kind: RepairedKind) {
         self.repairs.insert(kind);
         let o = self.ownership.entry(kind).or_default();
         let now = Instant::now();
@@ -1062,14 +1052,14 @@ impl Daemon {
             o.conflict = true;
             self.degrade("ownership_conflict");
             warn!(
-                kind,
+                kind = kind.as_str(),
                 "artifacts removed by a third party more than 3 times in 5 minutes: immediate repairs stop (FR-COEX-4)"
             );
         }
     }
 
-    fn immediate_repairs(&self, kind: &str) -> bool {
-        !self.ownership.get(kind).is_some_and(|o| o.conflict)
+    fn immediate_repairs(&self, kind: RepairedKind) -> bool {
+        !self.ownership.get(&kind).is_some_and(|o| o.conflict)
     }
 
     /// FR-DISC-3: a path whose only candidate routes use nexthop groups.
@@ -1131,8 +1121,8 @@ impl Daemon {
                 priority = r.priority,
                 "PolyWAN artifact removed by a third party"
             );
-            self.count_removal("rules");
-            if !self.immediate_repairs("rules") {
+            self.count_removal(RepairedKind::Rule);
+            if !self.immediate_repairs(RepairedKind::Rule) {
                 self.held_rules.push(r);
             }
         }
@@ -1143,8 +1133,8 @@ impl Daemon {
                 table = key.1,
                 "PolyWAN artifact removed by a third party"
             );
-            self.count_removal("routes");
-            if !self.immediate_repairs("routes") {
+            self.count_removal(RepairedKind::Route);
+            if !self.immediate_repairs(RepairedKind::Route) {
                 self.held_routes.insert(key);
             }
         }
@@ -1891,16 +1881,9 @@ impl Daemon {
                         .collect()
                 };
                 let (old, new) = (names(&previous), names(&set));
-                self.pending_events.push(
-                    NewEvent::new(
-                        EventBody::ActiveSetChanged {
-                            old: old.clone(),
-                            new: new.clone(),
-                        },
-                        format!("{family} active set: [{}] -> [{}]", old.join(", "), new.join(", ")),
-                    )
-                    .family(family.key()),
-                );
+                let message = format!("{family} active set: [{}] -> [{}]", old.join(", "), new.join(", "));
+                self.pending_events
+                    .push(NewEvent::new(EventBody::ActiveSetChanged { old, new }, message).family(family.key()));
                 self.active.insert(family, set.clone());
                 self.write_checkpoint();
             }
@@ -2272,11 +2255,8 @@ impl Daemon {
             for kind in std::mem::take(&mut self.repairs) {
                 crate::metrics::Totals::count(&mut self.totals().repairs, kind);
                 self.pending_events.push(NewEvent::new(
-                    EventBody::ArtifactRepaired {
-                        kind: repaired_kind(kind),
-                        artifact: None,
-                    },
-                    format!("PolyWAN's {kind} removed by a third party are restored"),
+                    EventBody::ArtifactRepaired { kind, artifact: None },
+                    format!("PolyWAN's {} removed by a third party restored", kind.as_str()),
                 ));
             }
             if self.applied_ops > 0 {

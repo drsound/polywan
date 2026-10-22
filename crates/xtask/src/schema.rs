@@ -162,21 +162,26 @@ fn examples(root: &Path, schema: &Value) -> anyhow::Result<Vec<String>> {
                     continue;
                 }
             };
-            let wrapper = json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "$ref": format!("#/$defs/{target}"),
-                "$defs": schema["$defs"],
-            });
-            let validator = jsonschema::options()
-                .with_draft(jsonschema::Draft::Draft202012)
-                .build(&wrapper)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let validator = validator(schema, &target)?;
             for e in validator.iter_errors(&instance) {
                 failures.push(format!("{rel}:{}: {target}: {e} at {}", n + 1, e.instance_path()));
             }
         }
     }
     Ok(failures)
+}
+
+/// A validator of the definition `name` of the schema.
+fn validator(schema: &Value, name: &str) -> anyhow::Result<jsonschema::Validator> {
+    let wrapper = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$ref": format!("#/$defs/{name}"),
+        "$defs": schema["$defs"],
+    });
+    jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(&wrapper)
+        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 fn collect_markdown(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> anyhow::Result<()> {
@@ -285,15 +290,7 @@ mod tests {
     use super::*;
 
     fn validate(schema: &Value, name: &str, instance: &Value) {
-        let wrapper = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$ref": format!("#/$defs/{name}"),
-            "$defs": schema["$defs"],
-        });
-        let v = jsonschema::options()
-            .with_draft(jsonschema::Draft::Draft202012)
-            .build(&wrapper)
-            .unwrap();
+        let v = validator(schema, name).unwrap();
         let errors: Vec<String> = v
             .iter_errors(instance)
             .map(|e| format!("{e} at {}", e.instance_path()))
@@ -398,12 +395,7 @@ mod tests {
         }
         // And a document the schema refuses: a code that is no error code.
         let bad = json!({"error": {"code": "no_such_code", "message": "x"}});
-        let wrapper = json!({"$ref": "#/$defs/ErrorBody", "$defs": schema["$defs"]});
-        let v = jsonschema::options()
-            .with_draft(jsonschema::Draft::Draft202012)
-            .build(&wrapper)
-            .unwrap();
-        assert!(!v.is_valid(&bad));
+        assert!(!validator(&schema, "ErrorBody").unwrap().is_valid(&bad));
     }
 
     #[test]

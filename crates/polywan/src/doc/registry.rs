@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use super::{CheckSeverity, CodeMeta, Feature, MetricKind, MetricMeta, ObjectKind, Severity, Where};
+use super::{CodeMeta, MetricKind, MetricMeta, Where};
 
 /// A finding code (FR-API-8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -2059,6 +2059,185 @@ impl EventType {
     }
 }
 
+/// A finding's severity at runtime (FR-API-7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Severity {
+    #[serde(rename = "degraded")]
+    Degraded,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "info")]
+    Info,
+}
+
+impl Severity {
+    pub const ALL: [Severity; 3] = [
+        Severity::Degraded,
+        Severity::Warning,
+        Severity::Info,
+    ];
+
+    /// The word as SPEC.md writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Degraded => "degraded",
+            Severity::Warning => "warning",
+            Severity::Info => "info",
+        }
+    }
+}
+
+/// The kinds of object a finding or an event concerns (FR-API-7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ObjectKind {
+    #[serde(rename = "daemon")]
+    Daemon,
+    #[serde(rename = "uplink")]
+    Uplink,
+    #[serde(rename = "downlink")]
+    Downlink,
+    #[serde(rename = "overlay")]
+    Overlay,
+    #[serde(rename = "strategy")]
+    Strategy,
+    #[serde(rename = "group")]
+    Group,
+    #[serde(rename = "policy")]
+    Policy,
+    #[serde(rename = "path")]
+    Path,
+    #[serde(rename = "selection")]
+    Selection,
+    #[serde(rename = "family")]
+    Family,
+    #[serde(rename = "device")]
+    Device,
+    #[serde(rename = "interface")]
+    Interface,
+    #[serde(rename = "service")]
+    Service,
+    #[serde(rename = "scope")]
+    Scope,
+    #[serde(rename = "launch")]
+    Launch,
+    #[serde(rename = "route")]
+    Route,
+    #[serde(rename = "rule")]
+    Rule,
+    #[serde(rename = "flowtable")]
+    Flowtable,
+    #[serde(rename = "socket")]
+    Socket,
+    #[serde(rename = "destination")]
+    Destination,
+    #[serde(rename = "setting")]
+    Setting,
+    #[serde(rename = "artifact")]
+    Artifact,
+    #[serde(rename = "offload")]
+    Offload,
+}
+
+impl ObjectKind {
+    pub const ALL: [ObjectKind; 23] = [
+        ObjectKind::Daemon,
+        ObjectKind::Uplink,
+        ObjectKind::Downlink,
+        ObjectKind::Overlay,
+        ObjectKind::Strategy,
+        ObjectKind::Group,
+        ObjectKind::Policy,
+        ObjectKind::Path,
+        ObjectKind::Selection,
+        ObjectKind::Family,
+        ObjectKind::Device,
+        ObjectKind::Interface,
+        ObjectKind::Service,
+        ObjectKind::Scope,
+        ObjectKind::Launch,
+        ObjectKind::Route,
+        ObjectKind::Rule,
+        ObjectKind::Flowtable,
+        ObjectKind::Socket,
+        ObjectKind::Destination,
+        ObjectKind::Setting,
+        ObjectKind::Artifact,
+        ObjectKind::Offload,
+    ];
+
+    /// The word as SPEC.md writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ObjectKind::Daemon => "daemon",
+            ObjectKind::Uplink => "uplink",
+            ObjectKind::Downlink => "downlink",
+            ObjectKind::Overlay => "overlay",
+            ObjectKind::Strategy => "strategy",
+            ObjectKind::Group => "group",
+            ObjectKind::Policy => "policy",
+            ObjectKind::Path => "path",
+            ObjectKind::Selection => "selection",
+            ObjectKind::Family => "family",
+            ObjectKind::Device => "device",
+            ObjectKind::Interface => "interface",
+            ObjectKind::Service => "service",
+            ObjectKind::Scope => "scope",
+            ObjectKind::Launch => "launch",
+            ObjectKind::Route => "route",
+            ObjectKind::Rule => "rule",
+            ObjectKind::Flowtable => "flowtable",
+            ObjectKind::Socket => "socket",
+            ObjectKind::Destination => "destination",
+            ObjectKind::Setting => "setting",
+            ObjectKind::Artifact => "artifact",
+            ObjectKind::Offload => "offload",
+        }
+    }
+}
+
+/// The features a reduced finding can name (FR-API-6 `features`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Feature {
+    #[serde(rename = "offload")]
+    Offload,
+    #[serde(rename = "udp_recovery")]
+    UdpRecovery,
+    #[serde(rename = "kill_switch")]
+    KillSwitch,
+    #[serde(rename = "overlays")]
+    Overlays,
+    #[serde(rename = "groups")]
+    Groups,
+    #[serde(rename = "notifications")]
+    Notifications,
+}
+
+impl Feature {
+    pub const ALL: [Feature; 6] = [
+        Feature::Offload,
+        Feature::UdpRecovery,
+        Feature::KillSwitch,
+        Feature::Overlays,
+        Feature::Groups,
+        Feature::Notifications,
+    ];
+
+    /// The word as SPEC.md writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Feature::Offload => "offload",
+            Feature::UdpRecovery => "udp_recovery",
+            Feature::KillSwitch => "kill_switch",
+            Feature::Overlays => "overlays",
+            Feature::Groups => "groups",
+            Feature::Notifications => "notifications",
+        }
+    }
+}
+
 /// Values of `AttachmentFailure` (SPEC.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2142,6 +2321,35 @@ impl CheckResult {
         match self {
             CheckResult::Accepted => "accepted",
             CheckResult::Rejected => "rejected",
+        }
+    }
+}
+
+/// Values of `CheckSeverity` (SPEC.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum CheckSeverity {
+    #[serde(rename = "error")]
+    Error,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "info")]
+    Info,
+}
+
+impl CheckSeverity {
+    pub const ALL: [CheckSeverity; 3] = [
+        CheckSeverity::Error,
+        CheckSeverity::Warning,
+        CheckSeverity::Info,
+    ];
+
+    /// The word as SPEC.md writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckSeverity::Error => "error",
+            CheckSeverity::Warning => "warning",
+            CheckSeverity::Info => "info",
         }
     }
 }

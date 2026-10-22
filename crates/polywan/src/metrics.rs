@@ -25,7 +25,7 @@ pub struct Totals {
     pub transitions: BTreeMap<(UplinkId, Family, &'static str), u64>,
     /// Probe samples by path, target and result (`ok`, `lost`).
     pub probe_samples: BTreeMap<(UplinkId, Family, Target, &'static str), u64>,
-    pub repairs: BTreeMap<&'static str, u64>,
+    pub repairs: BTreeMap<crate::doc::RepairedKind, u64>,
     pub apply_failures: BTreeMap<FailureKind, u64>,
     pub events_dropped: Vec<(&'static str, u64)>,
 }
@@ -203,7 +203,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             "polywan_artifact_repairs_total",
             "counter",
             "Artifacts re-created after a removal by a third party, by kind.",
-            by("kind", c.repairs.iter().map(|(k, n)| (*k, *n))),
+            by("kind", c.repairs.iter().map(|(k, n)| (k.as_str(), *n))),
         );
         family(
             "polywan_apply_failures_total",
@@ -301,6 +301,7 @@ mod tests {
         // Not named by the status: left out.
         c.transitions.insert((UplinkId::new(3).unwrap(), Family::V4, "up"), 1);
         c.apply_failures.insert(FailureKind::Route, 1);
+        c.repairs.insert(crate::doc::RepairedKind::Rule, 4);
         c.events_dropped = vec![("hooks", 0), ("email", 5)];
         let text = render(&status(), &Mutex::new(c), &f);
         for line in [
@@ -317,6 +318,7 @@ mod tests {
             "polywan_path_transitions_total{uplink=\"a\",family=\"ipv4\",to=\"down\"} 2",
             "polywan_probe_samples_total{uplink=\"a\",family=\"ipv4\",target=\"icmp:192.0.2.1\",result=\"lost\"} 3",
             "polywan_apply_failures_total{kind=\"route\"} 1",
+            "polywan_artifact_repairs_total{kind=\"rule\"} 4",
             "polywan_apply_failures_total{kind=\"rule\"} 0",
             "polywan_events_dropped_total{notifier=\"email\"} 5",
             "polywan_notifications_failed_total{channel=\"email\"} 1",

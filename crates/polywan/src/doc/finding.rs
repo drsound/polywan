@@ -97,9 +97,7 @@ impl Finding {
             );
             meta.runtime.first().copied().unwrap_or(Severity::Warning)
         };
-        if !meta.objects.is_empty() && !meta.objects.contains(&object.kind) {
-            error!(code = code.as_str(), kind = ?object.kind, "internal: object kind not in the code's row");
-        }
+        check_object(code, &object);
         Finding {
             code,
             related: Vec::new(),
@@ -114,7 +112,7 @@ impl Finding {
 
     /// The other codes of the same incident (FR-ROUTE-10).
     pub fn related(mut self, codes: impl IntoIterator<Item = Code>) -> Finding {
-        self.related = codes.into_iter().filter(|&c| c != self.code).collect();
+        self.related = related(self.code, codes);
         self
     }
 
@@ -133,6 +131,20 @@ impl Finding {
     pub fn summary(&self) -> &str {
         self.summary.as_str()
     }
+}
+
+/// An object kind that the code's row does not give is a defect of the
+/// producer: logged, never a panic in the daemon.
+fn check_object(code: Code, object: &Object) {
+    let kinds = code.meta().objects;
+    if !kinds.is_empty() && !kinds.contains(&object.kind) {
+        error!(code = code.as_str(), kind = ?object.kind, "internal: object kind not in the code's row");
+    }
+}
+
+/// The other codes of an incident, without the finding's own.
+fn related(code: Code, codes: impl IntoIterator<Item = Code>) -> Vec<Code> {
+    codes.into_iter().filter(|&c| c != code).collect()
 }
 
 /// Where a check finding is reported (FR-API-7, FR-CFG-8): a code can
@@ -194,9 +206,7 @@ impl CheckFinding {
             );
             allowed.first().copied().unwrap_or(CheckSeverity::Error)
         };
-        if !meta.objects.is_empty() && !meta.objects.contains(&object.kind) {
-            error!(code = code.as_str(), kind = ?object.kind, "internal: object kind not in the code's row");
-        }
+        check_object(code, &object);
         CheckFinding {
             code,
             related: Vec::new(),
@@ -219,7 +229,7 @@ impl CheckFinding {
     }
 
     pub fn related(mut self, codes: impl IntoIterator<Item = Code>) -> CheckFinding {
-        self.related = codes.into_iter().filter(|&c| c != self.code).collect();
+        self.related = related(self.code, codes);
         self
     }
 

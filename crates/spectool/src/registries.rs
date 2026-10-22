@@ -19,6 +19,24 @@ use crate::spec::{self, Spec, Table};
 
 pub const OUTPUT: &str = "crates/polywan/src/doc/registry.rs";
 
+/// `cargo spec registries [--check]`: writes the registries, or fails when
+/// the committed file differs from SPEC.md's tables.
+pub fn run(root: &std::path::Path, check: bool) -> anyhow::Result<()> {
+    let spec = Spec::load(&root.join("SPEC.md"))?;
+    let text = Registries::parse(&spec)?.render();
+    let path = root.join(OUTPUT);
+    if check {
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        ensure!(
+            committed == text,
+            "{OUTPUT} differs from SPEC.md's tables: run `cargo spec registries`"
+        );
+        println!("registries: equal to SPEC.md");
+        return Ok(());
+    }
+    std::fs::write(&path, text).with_context(|| format!("{}", path.display()))
+}
+
 const SEVERITIES: [&str; 4] = ["error", "degraded", "warning", "info"];
 
 const OBJECT_KINDS: [&str; 23] = [
@@ -157,6 +175,14 @@ struct EventClass {
     other: &'static [&'static str],
 }
 
+/// An event row whose contents name no reason, value or field.
+const NONE: EventClass = EventClass {
+    types: &[],
+    reasons: Reasons::None,
+    values: &[],
+    other: &[],
+};
+
 const EVENTS: &[EventClass] = &[
     EventClass {
         types: &["daemon_started"],
@@ -169,21 +195,19 @@ const EVENTS: &[EventClass] = &[
     },
     EventClass {
         types: &["daemon_stopping"],
-        reasons: Reasons::None,
         values: &[("OnShutdown", &["keep", "cleanup"])],
         other: &["on_shutdown"],
+        ..NONE
     },
     EventClass {
         types: &["config_reloaded"],
         reasons: Reasons::Row("ReloadOutcome", &["applied", "partial"]),
-        values: &[],
         other: &["old", "new", "reason"],
+        ..NONE
     },
     EventClass {
         types: &["reload_failed"],
-        reasons: Reasons::None,
-        values: &[],
-        other: &[],
+        ..NONE
     },
     EventClass {
         types: &["path_state_changed"],
@@ -193,99 +217,82 @@ const EVENTS: &[EventClass] = &[
     },
     EventClass {
         types: &["path_link_changed"],
-        reasons: Reasons::None,
-        values: &[],
         other: &["old", "new", "route_install_failed"],
+        ..NONE
     },
     EventClass {
         types: &["path_address_changed"],
-        reasons: Reasons::None,
-        values: &[],
         other: &["old", "new"],
+        ..NONE
     },
     EventClass {
         types: &["path_gateway_changed"],
         reasons: Reasons::Row("GatewayReason", &["gateway_retained"]),
-        values: &[],
         other: &["old", "new", "reason"],
+        ..NONE
     },
     EventClass {
         types: &["active_set_changed"],
-        reasons: Reasons::None,
-        values: &[],
         other: &["old", "new"],
+        ..NONE
     },
     EventClass {
         types: &["uplink_drained", "uplink_undrained"],
-        reasons: Reasons::None,
-        values: &[],
         other: &["force"],
+        ..NONE
     },
     EventClass {
         types: &["artifact_repaired"],
-        reasons: Reasons::None,
         values: &[("RepairedKind", &["route", "rule", "nftables", "sysctl"])],
-        other: &[],
+        ..NONE
     },
     EventClass {
         types: &["apply_failed"],
-        reasons: Reasons::None,
         values: &[("StepKind", &["route", "rule", "nftables", "sysctl", "systemd"])],
-        other: &[],
+        ..NONE
     },
     EventClass {
         types: &["status_degraded", "status_recovered"],
-        reasons: Reasons::None,
-        values: &[],
         other: &["new"],
+        ..NONE
     },
     EventClass {
         types: &["selection_changed"],
         reasons: Reasons::Selections,
-        values: &[],
         other: &["old", "new", "reason"],
+        ..NONE
     },
     EventClass {
         types: &["overlay_changed"],
-        reasons: Reasons::None,
-        values: &[],
         other: &["old", "new", "overlays"],
+        ..NONE
     },
     EventClass {
         types: &["vpn_default_changed"],
-        reasons: Reasons::None,
         values: &[("VpnDefaultState", &["in_use", "none", "not_used"])],
         other: &["old", "new", "vpn_default"],
+        ..NONE
     },
     EventClass {
         types: &["detection_changed"],
-        reasons: Reasons::None,
-        values: &[],
-        other: &[],
+        ..NONE
     },
     EventClass {
         types: &["offload_changed"],
-        reasons: Reasons::None,
-        values: &[],
         other: &["old", "new"],
+        ..NONE
     },
     EventClass {
         types: &["udp_flows_recovered"],
-        reasons: Reasons::None,
-        values: &[],
-        other: &[],
+        ..NONE
     },
     EventClass {
         types: &["udp_flows_reset"],
-        reasons: Reasons::None,
-        values: &[],
-        other: &[],
+        ..NONE
     },
     EventClass {
         types: &["kill_switch_blocked"],
-        reasons: Reasons::None,
-        values: &[],
-        other: &[],
+        ..NONE
     },
     EventClass {
         types: &["bootstrap_window_changed"],
@@ -296,38 +303,33 @@ const EVENTS: &[EventClass] = &[
     EventClass {
         types: &["portal_login_started"],
         reasons: Reasons::Row("PortalStartReason", &["started", "extended"]),
-        values: &[],
         other: &["reason"],
+        ..NONE
     },
     EventClass {
         types: &["portal_login_ended"],
         reasons: Reasons::Row("PortalEndReason", &["expired", "ended", "drained", "config", "stopped"]),
-        values: &[],
         other: &["reason", "daemon_started"],
+        ..NONE
     },
     EventClass {
         types: &["outage_started", "outage_ended"],
-        reasons: Reasons::None,
-        values: &[],
         other: &["outage_ended"],
+        ..NONE
     },
     EventClass {
         types: &["group_attachment_failed"],
         reasons: Reasons::Row("AttachmentFailure", &["kernel_error", "group_conflict", "capacity"]),
-        values: &[],
         other: &["reason"],
+        ..NONE
     },
     EventClass {
         types: &["launch_not_followed"],
-        reasons: Reasons::None,
-        values: &[],
-        other: &[],
+        ..NONE
     },
 ];
 
-/// The answer words of FR-API-3 and FR-CFG-8, by enumeration. `CheckSeverity`
-/// is written by hand in the daemon; its words are registered here for the
-/// schema check.
+/// The answer words of FR-API-3 and FR-CFG-8, by enumeration.
 const ANSWERS: &[(&str, &[&str])] = &[
     ("WriteResult", &["applied", "partial"]),
     ("ForgetResult", &["released", "incomplete"]),
@@ -409,9 +411,6 @@ const ANSWER_OTHER: &[&str] = &[
     "key",
 ];
 
-/// The enumerations every hand-written type of the daemon must match.
-const HAND_WRITTEN: &[&str] = &["CheckSeverity"];
-
 struct CodeRow {
     code: String,
     runtime: Vec<String>,
@@ -430,7 +429,8 @@ struct CodeRow {
 struct EventRow {
     name: String,
     objects: Vec<String>,
-    reason: Option<(String, Vec<String>)>,
+    /// The name of its reasons' enumeration.
+    reason: Option<String>,
 }
 
 struct Metric {
@@ -611,7 +611,7 @@ fn table_feature(table: &Table) -> anyhow::Result<Option<(String, Vec<String>)>>
     let only = match tail.strip_prefix(" for ") {
         Some(list) => {
             let list = list.split(')').next().unwrap_or_default();
-            spec::ticks(list).into_iter().map(str::to_owned).collect()
+            strings(&spec::ticks(list))
         }
         None => vec![],
     };
@@ -677,11 +677,10 @@ fn parse_events(s: &Spec, enums: &mut BTreeMap<String, Vec<String>>) -> anyhow::
         .split_once("the reason: ")
         .context("FR-API-6 `selections`: no reasons")?
         .1;
-    let selection_reasons: Vec<String> = spec::ticks(&spec::without_parentheses(after))
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    enums.insert("SelectionReason".into(), selection_reasons);
+    enums.insert(
+        "SelectionReason".into(),
+        strings(&spec::ticks(&spec::without_parentheses(after))),
+    );
 
     let mut rows = Vec::new();
     let mut classified_types = BTreeSet::new();
@@ -732,10 +731,7 @@ fn parse_events(s: &Spec, enums: &mut BTreeMap<String, Vec<String>>) -> anyhow::
             rows.push(EventRow {
                 name: ty.to_owned(),
                 objects: objects.clone(),
-                reason: reason.clone().map(|n| {
-                    let values = enums.get(&n).cloned().unwrap_or_default();
-                    (n, values)
-                }),
+                reason: reason.clone(),
             });
         }
     }
@@ -843,11 +839,11 @@ fn label_values(label: &str, meaning: &str) -> Option<Vec<String>> {
         let end = rest.find([';', '.']).unwrap_or(rest.len());
         let list = &rest[..end];
         let list = list.split(" = ").next().unwrap_or(list);
-        return Some(spec::ticks(list).into_iter().map(str::to_owned).collect());
+        return Some(strings(&spec::ticks(list)));
     }
     if label == "cadence" && meaning.starts_with("1 for the path's current cadence (") {
         let inner = meaning.split_once('(')?.1.split_once(')')?.0;
-        return Some(spec::ticks(inner).into_iter().map(str::to_owned).collect());
+        return Some(strings(&spec::ticks(inner)));
     }
     None
 }
@@ -944,7 +940,7 @@ impl Registries {
         o += "// @generated by `cargo spec registries` from SPEC.md; do not edit.\n";
         o += "// The gates regenerate it and fail on any difference (impl-2.1 package 1).\n\n";
         o += "use serde::Serialize;\n\n";
-        o += "use super::{CheckSeverity, CodeMeta, Feature, MetricKind, MetricMeta, ObjectKind, Severity, Where};\n\n";
+        o += "use super::{CodeMeta, MetricKind, MetricMeta, Where};\n\n";
 
         let codes: Vec<&str> = self.codes.iter().map(|c| c.code.as_str()).collect();
         render_enum(&mut o, "Code", "A finding code (FR-API-8).", &codes);
@@ -998,15 +994,33 @@ impl Registries {
         }
         o += "        }\n    }\n\n    /// The name of the enumeration of its reasons, if it has some.\n    pub fn reasons(self) -> Option<&'static str> {\n        match self {\n";
         for e in &self.events {
-            let r = e.reason.as_ref().map_or("None".into(), |(n, _)| format!("Some({n:?})"));
+            let r = e.reason.as_ref().map_or("None".into(), |n| format!("Some({n:?})"));
             let _ = writeln!(o, "            EventType::{} => {r},", camel(&e.name));
         }
         o += "        }\n    }\n}\n\n";
 
+        // FR-API-7's vocabulary: the severities, the object kinds, the
+        // features (the generator reads the code rows with these lists).
+        render_enum(
+            &mut o,
+            "Severity",
+            "A finding's severity at runtime (FR-API-7).",
+            &SEVERITIES[1..],
+        );
+        render_enum(
+            &mut o,
+            "ObjectKind",
+            "The kinds of object a finding or an event concerns (FR-API-7).",
+            &OBJECT_KINDS,
+        );
+        render_enum(
+            &mut o,
+            "Feature",
+            "The features a reduced finding can name (FR-API-6 `features`).",
+            &FEATURES,
+        );
+
         for (name, words) in &self.enums {
-            if HAND_WRITTEN.contains(&name.as_str()) {
-                continue;
-            }
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             render_enum(&mut o, name, &format!("Values of `{name}` (SPEC.md)."), &words);
         }
@@ -1125,16 +1139,5 @@ mod tests {
             .unwrap(),
             ["email", "hooks"]
         );
-    }
-
-    /// The registries of the SPEC in this tree parse, and the committed
-    /// file is their rendering.
-    #[test]
-    fn registry_is_current() {
-        let root = crate::root();
-        let s = Spec::load(&root.join("SPEC.md")).unwrap();
-        let r = Registries::parse(&s).unwrap();
-        let committed = std::fs::read_to_string(root.join(OUTPUT)).unwrap();
-        assert!(committed == r.render(), "run `cargo spec registries`");
     }
 }

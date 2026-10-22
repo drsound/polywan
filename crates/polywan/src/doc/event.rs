@@ -318,12 +318,12 @@ impl EventBody {
         self.event_type().map_or("notify_test", EventType::as_str)
     }
 
-    /// A field of the contents as JSON (`old`, `new`, `reason`, ...), for
-    /// the hooks' environment.
-    pub fn field(&self, name: &str) -> Option<Value> {
+    /// The contents as JSON fields (`type`, `old`, `new`, `reason`, ...),
+    /// for the hooks' environment.
+    pub fn fields(&self) -> serde_json::Map<String, Value> {
         match serde_json::to_value(self) {
-            Ok(Value::Object(mut m)) => m.remove(name),
-            _ => None,
+            Ok(Value::Object(m)) => m,
+            _ => serde_json::Map::new(),
         }
     }
 }
@@ -357,7 +357,8 @@ mod tests {
             new: HealthState::Down,
             reason: TransitionReason::ProbeFailed,
         };
-        assert_eq!(b.field("reason"), Some(Value::from("probe_failed")));
-        assert_eq!(b.field("missing"), None);
+        let f = b.fields();
+        assert_eq!(f.get("reason"), Some(&Value::from("probe_failed")));
+        assert_eq!(f.get("missing"), None);
     }
 }

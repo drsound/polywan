@@ -6,7 +6,6 @@
 use std::fmt;
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 /// The indication that a string was cut.
 pub const CUT: &str = "…";
@@ -54,7 +53,7 @@ impl<const N: usize> From<String> for Bounded<N> {
 }
 
 /// The largest character boundary of `s` at or before `at`.
-fn boundary(s: &str, mut at: usize) -> usize {
+pub(crate) fn boundary(s: &str, mut at: usize) -> usize {
     while !s.is_char_boundary(at) {
         at -= 1;
     }
@@ -80,8 +79,7 @@ impl ObjectName {
         if name.len() <= NAME_BYTES {
             return ObjectName(name.to_owned());
         }
-        let digest = Sha256::digest(name.as_bytes());
-        let suffix = format!("~{:02x}{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2], digest[3]);
+        let suffix = format!("~{}", &crate::config::digest(name)[..8]);
         let keep = boundary(name, NAME_BYTES - suffix.len());
         ObjectName(format!("{}{suffix}", &name[..keep]))
     }

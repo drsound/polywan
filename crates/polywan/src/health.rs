@@ -24,19 +24,9 @@ pub enum Reason {
 }
 
 impl Reason {
+    /// FR-HEALTH-4's word, as the registry writes it.
     pub fn as_str(self) -> &'static str {
-        match self {
-            Reason::ProbeFailed => "probe_failed",
-            Reason::Degraded => "quality_degraded",
-            Reason::CarrierLost => "carrier_lost",
-            Reason::InterfaceRemoved => "interface_removed",
-            Reason::AddressLost => "address_lost",
-            Reason::AddressConflict => "address_conflict",
-            Reason::GatewayLost => "gateway_lost",
-            Reason::RouteInstallFailed => "route_install_failed",
-            Reason::ProbesRecovered => "probes_recovered",
-            Reason::Startup => "startup",
-        }
+        crate::doc::TransitionReason::from(self).as_str()
     }
 }
 
