@@ -875,13 +875,21 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
     if without_manifest {
         f.extend(checks::adoptable(&system, layout, cfg.routing.route_protocol));
     }
-    // A reload is refused when the flowtables cannot be inspected.
-    if let Err(e) = nftctl::flowtables(&cfg.firewall.nft_path).await {
-        f.items.push(Diagnostic::invalid(
+    // The flowtable inspection of a reload, which refuses when it fails;
+    // its findings once, also when the ruleset's inspection above failed.
+    match nftctl::flowtables(&cfg.firewall.nft_path).await {
+        Ok(r) => {
+            for d in checks::flowtables(&r, cfg).items {
+                if !f.items.contains(&d) {
+                    f.items.push(d);
+                }
+            }
+        }
+        Err(e) => f.items.push(Diagnostic::invalid(
             None,
             "",
             format!("cannot inspect the flowtables: {e}"),
-        ));
+        )),
     }
     f.extend(checks::unmanaged_family(
         &cfg.config,
