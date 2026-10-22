@@ -556,10 +556,10 @@ impl Diagnostic {
         Diagnostic::new(code, CheckSeverity::Error, object, key, message)
     }
 
-    /// A listener of the API or the metrics that cannot be prepared
-    /// (FR-API-1, FR-MET-1).
-    pub fn listener_failed(message: impl Into<String>) -> Diagnostic {
-        Diagnostic::error(Code::ListenerFailed, Object::setting("api.socket"), "", message)
+    /// A listener of the API or the metrics that cannot be prepared, named
+    /// by its setting (FR-API-1, FR-MET-1).
+    pub fn listener_failed(setting: &str, message: impl Into<String>) -> Diagnostic {
+        Diagnostic::error(Code::ListenerFailed, Object::setting(setting), setting, message)
     }
 
     /// A refusal of the file: `config_invalid` at the line and key.

@@ -195,7 +195,7 @@ pub enum Done {
     /// The API listeners of a reloaded configuration are bound (FR-API-1).
     ApiPrepared {
         seq: u64,
-        result: Result<(), String>,
+        result: Result<(), crate::api::PrepareError>,
     },
 }
 
@@ -498,7 +498,14 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
             if targets.has_errors() {
                 return Err(targets.items);
             }
-            let endpoints = crate::api::endpoints(&new).map_err(|e| vec![Diagnostic::listener_failed(e)])?;
+            let endpoints = crate::api::endpoints(&new).map_err(|e| {
+                vec![Diagnostic::error(
+                    Code::AccountInvalid,
+                    Object::setting("api"),
+                    "api",
+                    e,
+                )]
+            })?;
             Ok((new, endpoints, warnings))
         });
         (digest, result)

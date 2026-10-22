@@ -54,6 +54,21 @@ pub enum Role {
     Metrics,
 }
 
+impl Role {
+    /// The configuration key of its listener (FR-API-8's `listener_failed`).
+    pub fn setting(self) -> &'static str {
+        match self {
+            Role::Control => "api.socket",
+            Role::Status => "api.status_socket",
+            Role::Metrics => "metrics.listen",
+        }
+    }
+}
+
+/// A listener that could not be prepared, with the role whose setting
+/// names it.
+pub type PrepareError = (Role, String);
+
 /// Where a listener listens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Address {
@@ -96,8 +111,8 @@ pub fn endpoints(cfg: &crate::config::Resolved) -> Result<Vec<Endpoint>, String>
     let api = &cfg.api;
     let gid = |name: &str| -> Result<u32, String> {
         crate::identity::group(name)
-            .map_err(|e| format!("group {name:?}: {e}"))?
-            .ok_or_else(|| format!("group {name:?} does not exist"))
+            .map_err(|e| format!("api: group {name:?}: {e}"))?
+            .ok_or_else(|| format!("api: group {name:?} does not exist"))
     };
     let mut v = vec![Endpoint {
         role: Role::Control,
@@ -237,7 +252,7 @@ pub enum Command {
     /// FR-MET-1); nothing changes for clients until the commit.
     Prepare {
         endpoints: Vec<Endpoint>,
-        reply: oneshot::Sender<Result<(), String>>,
+        reply: oneshot::Sender<Result<(), PrepareError>>,
     },
     /// Serves the prepared configuration: new sockets start, removed ones
     /// close with their connections, changed access applies and closes the
@@ -271,13 +286,14 @@ impl Api {
         Ok(Api { commands })
     }
 
-    pub async fn prepare(&self, endpoints: Vec<Endpoint>) -> Result<(), String> {
+    pub async fn prepare(&self, endpoints: Vec<Endpoint>) -> Result<(), PrepareError> {
+        let stopped = || (Role::Control, "the API manager stopped".to_owned());
         let (reply, rx) = oneshot::channel();
         self.commands
             .send(Command::Prepare { endpoints, reply })
             .await
-            .map_err(|_| "the API manager stopped".to_owned())?;
-        rx.await.map_err(|_| "the API manager stopped".to_owned())?
+            .map_err(|_| stopped())?;
+        rx.await.map_err(|_| stopped())?
     }
 
     pub fn send(&self, c: Command) -> bool {
@@ -364,9 +380,12 @@ async fn manager(
                     match serving.iter().find(|l| l.endpoint.address.same_place(&e.address)) {
                         // FR-API-1: an existing path never changes role.
                         Some(l) if l.endpoint.role != e.role => {
-                            result = Err(format!(
-                                "{} cannot change from the {:?} to the {:?} socket on reload",
-                                e.address, l.endpoint.role, e.role
+                            result = Err((
+                                e.role,
+                                format!(
+                                    "{} cannot change from the {:?} to the {:?} socket on reload",
+                                    e.address, l.endpoint.role, e.role
+                                ),
                             ));
                             break;
                         }
@@ -377,7 +396,7 @@ async fn manager(
                         None => match bind(e.clone(), &[]).await {
                             Ok(b) => prepared.push(b),
                             Err(err) => {
-                                result = Err(err);
+                                result = Err((e.role, err));
                                 break;
                             }
                         },

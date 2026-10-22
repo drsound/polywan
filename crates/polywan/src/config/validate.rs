@@ -883,7 +883,7 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
         cx.err(span, k("timeout"), "must be greater than zero");
     }
     let attempts = cx.int::<u8>(h.attempts, 2, 1..=5, span, &k("attempts"));
-    if timeout * u32::from(attempts) >= interval {
+    if timeout.checked_mul(u32::from(attempts)).is_none_or(|t| t >= interval) {
         cx.err(
             span,
             k("timeout"),
@@ -967,17 +967,16 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
     }
     let quality_window = cx.int::<u8>(h.quality_window, 6, 2..=100, span, &k("quality_window"));
     let quality_min_samples = cx.int::<u16>(h.quality_min_samples, 10, 1..=10_000, span, &k("quality_min_samples"));
-    if quality.enabled() {
-        // Sample capacity of the window uses the smallest target list.
-        if let Some(n) = max_targets {
-            let capacity = n * usize::from(quality_window);
-            if usize::from(quality_min_samples) > capacity {
-                cx.err(
-                    span,
-                    k("quality_min_samples"),
-                    format!("{quality_min_samples} exceeds targets × quality_window ({capacity}) (FR-PROBE-5)"),
-                );
-            }
+    // FR-PROBE-5: the window must be able to hold the samples, gates or
+    // not; its capacity uses the smallest target list.
+    if let Some(n) = max_targets {
+        let capacity = n * usize::from(quality_window);
+        if usize::from(quality_min_samples) > capacity {
+            cx.err(
+                span,
+                k("quality_min_samples"),
+                format!("{quality_min_samples} exceeds targets × quality_window ({capacity}) (FR-PROBE-5)"),
+            );
         }
     }
     Health {

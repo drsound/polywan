@@ -745,7 +745,7 @@ pub async fn run(opts: Options) -> Result<()> {
     }
     d.notifier = sdnotify::Notifier::from_env().map(sdnotify::Notifications::new);
     // The API sockets (FR-API-1), served on the I/O runtime.
-    let endpoints = crate::api::endpoints(&d.cfg).map_err(|e| anyhow::anyhow!("api: {e}"))?;
+    let endpoints = crate::api::endpoints(&d.cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
     let (orders, orders_rx) = mpsc::channel(crate::api::ORDER_QUEUE);
     let runtime_dir = opts.lock.parent().unwrap_or(Path::new("/run/polywan")).to_owned();
     // FR-HOOK-4: the hooks read their own bounded queue of the bus.
@@ -850,8 +850,10 @@ fn email_selection(cfg: &Resolved) -> Vec<String> {
 }
 
 /// The system checks of online `check-config` (§9, FR-CFG-8) on a
-/// configuration whose trust and accounts passed.
-pub async fn check_system(cfg: &Resolved) -> Result<checks::Findings> {
+/// configuration whose trust and accounts passed: those of startup (the
+/// adoption check too, `without_manifest`) and the flowtable inspection
+/// that a reload requires.
+pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<checks::Findings> {
     let mut f = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
     if cfg.firewall.mode == FirewallMode::Managed {
         let v = nftctl::run(&cfg.firewall.nft_path, &["--version"], None)
@@ -870,6 +872,17 @@ pub async fn check_system(cfg: &Resolved) -> Result<checks::Findings> {
         .map_err(|e| anyhow::anyhow!("dump: {e}"))?
         .system;
     f.extend(system_findings(&system, cfg).await);
+    if without_manifest {
+        f.extend(checks::adoptable(&system, layout, cfg.routing.route_protocol));
+    }
+    // A reload is refused when the flowtables cannot be inspected.
+    if let Err(e) = nftctl::flowtables(&cfg.firewall.nft_path).await {
+        f.items.push(Diagnostic::invalid(
+            None,
+            "",
+            format!("cannot inspect the flowtables: {e}"),
+        ));
+    }
     f.extend(checks::unmanaged_family(
         &cfg.config,
         &system,
@@ -980,6 +993,20 @@ fn file_findings(path: &str, running: &str, c: &worker::ConfigFile, changed: boo
         );
     }
     findings
+}
+
+/// The new findings, each holding since the time of an earlier finding of
+/// the same code and object: a condition that lasts keeps its first time,
+/// with the texts observed now.
+fn keep_since(old: &[Finding], new: Vec<Finding>) -> Vec<Finding> {
+    new.into_iter()
+        .map(
+            |f| match old.iter().find(|o| o.code() == f.code() && o.object() == f.object()) {
+                Some(o) => f.with_since(o.since().to_owned()),
+                None => f,
+            },
+        )
+        .collect()
 }
 
 /// How long the file on disk may differ from the running configuration
@@ -2547,16 +2574,7 @@ impl Daemon {
         // FR-CFG-13, on the system as observed.
         let unmanaged = checks::unmanaged_family(&self.cfg.config, &self.system, &c.forwarding);
         findings.extend(unmanaged.items.iter().filter_map(|d| d.status_finding(&since)));
-        // A finding keeps its first time while it lasts.
-        for f in &mut findings {
-            if let Some(old) = self
-                .file_findings
-                .iter()
-                .find(|o| o.code() == f.code() && o.object() == f.object())
-            {
-                *f = old.clone();
-            }
-        }
+        let findings = keep_since(&self.file_findings, findings);
         if findings != self.file_findings {
             for f in findings.iter().filter(|f| !self.file_findings.contains(f)) {
                 warn!("{} {}", f.code().as_str(), f.summary());
@@ -2718,7 +2736,7 @@ impl Daemon {
     }
 
     /// The API listeners are prepared: the manifest binding follows.
-    fn api_prepared(&mut self, seq: u64, result: std::result::Result<(), String>) {
+    fn api_prepared(&mut self, seq: u64, result: std::result::Result<(), crate::api::PrepareError>) {
         let Some(ReloadPhase::Preparing {
             config: new, checked, ..
         }) = self
@@ -2727,8 +2745,8 @@ impl Daemon {
         else {
             return;
         };
-        if let Err(e) = result {
-            return self.reload_failed(checked.digest, vec![Diagnostic::listener_failed(e)]);
+        if let Err((role, e)) = result {
+            return self.reload_failed(checked.digest, vec![Diagnostic::listener_failed(role.setting(), e)]);
         }
         let drained: BTreeSet<UplinkId> = self
             .drained
@@ -3226,5 +3244,38 @@ mod tests {
         crate::doc::testing::expect_code(&codes(f), Code::DefaultConfigDiffers);
         other.default_digest = Some("a".into());
         assert!(file_findings("/srv/polywan.toml", "a", &other, false, "t").is_empty());
+    }
+
+    /// FR-CFG-18: a file that stays invalid keeps its first time, with the
+    /// problem and remedy observed now (an invalid file, then another
+    /// problem, then the file removed).
+    #[test]
+    fn lasting_file_findings_keep_their_time_and_follow_the_file() {
+        let file = |state| worker::ConfigFile {
+            state,
+            default_digest: None,
+            forwarding: Vec::new(),
+        };
+        let p = "/etc/polywan/config.toml";
+        let invalid = |problem: &str| {
+            file(worker::FileState::Invalid {
+                digest: "b".into(),
+                problem: problem.into(),
+            })
+        };
+        let first = file_findings(p, "a", &invalid("line 1: x"), true, "t1");
+        let second = keep_since(&first, file_findings(p, "a", &invalid("line 2: y"), true, "t2"));
+        assert_eq!(second[0].since(), "t1");
+        let detail = |f: &[Finding]| {
+            serde_json::to_value(f).unwrap()[0]["detail"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(detail(&second).contains("line 2: y"), "{}", detail(&second));
+        let gone = file(worker::FileState::Unreadable("No such file or directory".into()));
+        let third = keep_since(&second, file_findings(p, "a", &gone, true, "t3"));
+        assert_eq!(third[0].since(), "t1");
+        assert!(detail(&third).starts_with("Restore /etc/polywan/config.toml"));
     }
 }

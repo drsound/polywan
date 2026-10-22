@@ -177,6 +177,18 @@ impl Finding {
     pub fn summary(&self) -> &str {
         self.summary.as_str()
     }
+
+    /// Since when the condition holds (RFC 3339, UTC).
+    pub fn since(&self) -> &str {
+        &self.since
+    }
+
+    /// The same finding, holding since `since`: a condition that lasts keeps
+    /// its first time while its texts follow what is observed now.
+    pub fn with_since(mut self, since: String) -> Finding {
+        self.since = since;
+        self
+    }
 }
 
 /// Where a check finding is reported (FR-API-7, FR-CFG-8): a code can

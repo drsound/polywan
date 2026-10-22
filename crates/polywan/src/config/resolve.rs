@@ -342,15 +342,16 @@ pub fn resolve(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec
                     uplink,
                     fallback,
                 });
-            } else if fallback == Fallback::Block {
+            } else {
+                // Its connections are rejected (terminal) or handed to the
+                // default stage without the later policies (FR-CFG-13,
+                // FR-POL-1): neither has a 2.0 rule.
                 errors.push(pending(
                     &key,
-                    &format!("a terminal policy over {family}, which its uplink does not enable,"),
+                    &format!("a policy over {family}, which its uplink does not enable,"),
                     5,
                 ));
             }
-            // A falling-through policy in a family its uplink does not
-            // enable hands its connections to the default stage: no rule.
         }
     }
     if !errors.is_empty() {
@@ -448,9 +449,14 @@ mod tests {
             "name = \"b\"\ninterface = \"wanb\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n",
         ) + "[[policy]]\nname = \"all\"\nprotocol = \"tcp\"\nuplink = \"b\"\n\
              [[policy]]\nname = \"fall\"\nprotocol = \"tcp\"\nuplink = \"a\"\n";
-        let r = resolve(Arc::new(parse(&text).unwrap()), &[]).unwrap();
+        // `fall` covers IPv6 too, which a does not enable: its IPv6
+        // connections take the default stage without the later policies
+        // (FR-CFG-13, FR-POL-1), which the 2.0 rules cannot express yet.
+        let e = resolve(Arc::new(parse(&text).unwrap()), &[]).unwrap_err();
+        assert!(e[0].message.contains("ipv6, which its uplink does not enable"), "{e:?}");
+        let fall_v4 = text.replace("name = \"fall\"\n", "name = \"fall\"\nfamily = \"ipv4\"\n");
+        let r = resolve(Arc::new(parse(&fall_v4).unwrap()), &[]).unwrap();
         let got: Vec<(&str, Family)> = r.policies.iter().map(|p| (p.name.as_str(), p.family)).collect();
-        // `fall` falls through in IPv6, which a does not enable: no rule.
         assert_eq!(got, [("all", Family::V4), ("all", Family::V6), ("fall", Family::V4)]);
         let terminal = text.replace("uplink = \"a\"\n", "uplink = \"a\"\nfallback = \"block\"\n");
         assert!(resolve(Arc::new(parse(&terminal).unwrap()), &[]).is_err());

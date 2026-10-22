@@ -188,10 +188,19 @@ async fn check_candidate(path: &Path, offline: bool) -> Result<(Option<String>, 
             conflict.to_string(),
         ));
     }
-    let system = crate::daemon::check_system(&resolved).await?;
-    out.extend(system.items);
-    for n in system.notes {
-        tracing::warn!("{n}");
+    match crate::daemon::check_system(&resolved, manifest.is_none()).await {
+        Ok(system) => {
+            out.extend(system.items);
+            for n in system.notes {
+                tracing::warn!("{n}");
+            }
+        }
+        // FR-CFG-8: still one answer, with the digest of the capture.
+        Err(e) => out.push(Diagnostic::invalid(
+            None,
+            "",
+            format!("the system checks failed: {e:#}"),
+        )),
     }
     Ok((digest, out))
 }

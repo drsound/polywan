@@ -1607,3 +1607,22 @@ fn as59_arp_interfaces_all_without_sysctl_management() {
     assert_eq!(c.routing.arp_interfaces, ArpInterfaces::All);
     assert!(!c.routing.manage_sysctls);
 }
+
+/// Codex PK2-R4: a timeout whose product with `attempts` overflows is
+/// refused, not a panic.
+#[test]
+fn an_overflowing_timeout_is_refused() {
+    let d = errors(&format!("{MINIMAL}[health]\ntimeout = \"18446744073709551615s\"\n"));
+    assert!(d.iter().any(|x| x.key == "health.timeout"), "{d:?}");
+}
+
+/// FR-PROBE-5 (Codex PK2-R6): the window holds `quality_min_samples`
+/// also without quality gates.
+#[test]
+fn the_sample_capacity_holds_without_gates() {
+    let text = format!(
+        "{MINIMAL}[health]\nquality_window = 2\nquality_min_samples = 9\n[health.ipv4]\ntargets = [\"icmp:192.0.2.1\", \"icmp:192.0.2.2\", \"icmp:192.0.2.3\", \"icmp:192.0.2.4\"]\n"
+    );
+    let d = errors(&text);
+    assert!(d.iter().any(|x| x.key == "health.quality_min_samples"), "{d:?}");
+}
