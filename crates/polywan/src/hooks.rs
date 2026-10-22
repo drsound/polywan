@@ -26,7 +26,8 @@ pub const CONCURRENCY: usize = 4;
 pub const QUEUE: usize = 256;
 
 /// The environment of a hook run (FR-HOOK-2): strings as they are, other
-/// values as JSON, absent fields empty.
+/// values as JSON, absent fields empty; `POLYWAN_OBJECT` as `KIND:NAME`,
+/// `POLYWAN_CODE` only for an event that carries a code.
 pub fn environment(e: &Event) -> Vec<(String, String)> {
     let fields = e.body.fields();
     let text = |k: &str| match fields.get(k) {
@@ -34,8 +35,12 @@ pub fn environment(e: &Event) -> Vec<(String, String)> {
         Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
     };
-    vec![
+    let mut env = vec![
         ("POLYWAN_EVENT".into(), e.kind().to_owned()),
+        (
+            "POLYWAN_OBJECT".into(),
+            format!("{}:{}", e.object.kind.as_str(), e.object.name.published()),
+        ),
         ("POLYWAN_UPLINK".into(), e.object.uplink.clone().unwrap_or_default()),
         (
             "POLYWAN_FAMILY".into(),
@@ -44,7 +49,11 @@ pub fn environment(e: &Event) -> Vec<(String, String)> {
         ("POLYWAN_OLD".into(), text("old")),
         ("POLYWAN_NEW".into(), text("new")),
         ("POLYWAN_REASON".into(), text("reason")),
-    ]
+    ];
+    if let Some(code) = e.code {
+        env.push(("POLYWAN_CODE".into(), code.as_str().to_owned()));
+    }
+    env
 }
 
 /// Whether a hook's filter selects an event type.
@@ -219,6 +228,12 @@ mod tests {
         assert_eq!(get("POLYWAN_FAMILY"), Some("ipv4"));
         assert_eq!(get("POLYWAN_OLD"), Some(r#"["a","b"]"#));
         assert_eq!(get("POLYWAN_NEW"), Some(r#"["a"]"#));
+        assert_eq!(get("POLYWAN_OBJECT"), Some("family:ipv4"));
+        assert_eq!(get("POLYWAN_CODE"), None);
+        let mut coded = event();
+        coded.code = Some(crate::doc::Code::ApplyFailed);
+        let env = environment(&coded);
+        assert!(env.iter().any(|(k, v)| k == "POLYWAN_CODE" && v == "apply_failed"));
     }
 
     #[test]

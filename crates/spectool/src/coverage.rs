@@ -214,31 +214,43 @@ fn records(root: &Path, carried: &mut BTreeSet<String>, failures: &mut Vec<Strin
         if path.extension().is_none_or(|x| x != "md") {
             continue;
         }
-        let text = fs::read_to_string(&path)?;
-        let front: BTreeMap<&str, &str> = text
-            .strip_prefix("---\n")
-            .and_then(|t| t.split_once("\n---"))
-            .map(|(f, _)| {
-                f.lines()
-                    .filter_map(|l| l.split_once(':'))
-                    .map(|(k, v)| (k.trim(), v.trim()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let name = path.display();
-        let missing: Vec<&str> = ["release", "revision", "scenarios", "cases"]
-            .into_iter()
-            .filter(|k| !front.contains_key(k))
-            .collect();
-        if !missing.is_empty() {
-            failures.push(format!("{name}: front matter without {missing:?}"));
-            continue;
-        }
-        if front["release"] == release {
-            carried.extend(scenario_list(front["scenarios"]));
+        match record(&fs::read_to_string(&path)?, &release) {
+            Ok(scenarios) => carried.extend(scenarios),
+            Err(e) => failures.push(format!("{}: {e}", path.display())),
         }
     }
     Ok(())
+}
+
+/// The scenarios a record credits for `release`: those of its
+/// `scenarios:` whose covered cases its `cases:` names (`AS-73(a, b)`);
+/// none for another release. Every field must be present and non-empty.
+fn record(text: &str, release: &str) -> Result<Vec<String>, String> {
+    let front: BTreeMap<&str, &str> = text
+        .strip_prefix("---\n")
+        .and_then(|t| t.split_once("\n---"))
+        .map(|(f, _)| {
+            f.lines()
+                .filter_map(|l| l.split_once(':'))
+                .map(|(k, v)| (k.trim(), v.trim()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let empty: Vec<&str> = ["release", "revision", "scenarios", "cases"]
+        .into_iter()
+        .filter(|k| front.get(k).is_none_or(|v| v.is_empty()))
+        .collect();
+    if !empty.is_empty() {
+        return Err(format!("front matter without {empty:?}"));
+    }
+    if front["release"] != release {
+        return Ok(Vec::new());
+    }
+    let cases = scenario_list(front["cases"]);
+    Ok(scenario_list(front["scenarios"])
+        .into_iter()
+        .filter(|s| cases.contains(s))
+        .collect())
 }
 
 /// `MAJOR.MINOR` of the workspace's version.
@@ -349,7 +361,11 @@ fn body_codes(
     let mut nested_fn = false;
     for (i, t) in trees.iter().enumerate() {
         match t {
-            TokenTree::Ident(id) if id == "fn" => nested_fn = true,
+            // A nested function's declaration (`fn name`), not a function
+            // pointer's type (`fn()`).
+            TokenTree::Ident(id) if id == "fn" && matches!(trees.get(i + 1), Some(TokenTree::Ident(_))) => {
+                nested_fn = true
+            }
             TokenTree::Group(g) if nested_fn && g.delimiter() == Delimiter::Brace => nested_fn = false,
             _ if nested_fn => {}
             TokenTree::Ident(id) if EXPECT.contains(&id.to_string().as_str()) => {
@@ -458,7 +474,8 @@ mod tests {
              }
              fn helper() { expect_code(&s, Code::ApplyFailed); }
              mod tests { #[test] fn unit() { let x = \"sip_helper\"; } #[tokio::test(flavor = \"current_thread\")] async fn a() {} }
-             mod other { fn unit() { expect_code(&s, Code::ApplyFailed); } }",
+             mod other { fn unit() { expect_code(&s, Code::ApplyFailed); } }
+             #[test] fn pointer() { let f: fn() = helper; expect_code(&s, Code::ApplyFailed); }",
         );
         assert!(f.tests.contains("t.rs::as12_one") && f.tests.contains("t.rs::as45b_two"));
         assert!(f.tests.contains("t.rs::tests::unit") && f.tests.contains("t.rs::tests::a"));
@@ -467,10 +484,23 @@ mod tests {
         assert_eq!(f.expected["t.rs::as12_one"], BTreeSet::from(["sip_helper".to_owned()]));
         // A homonym in another module is another function.
         assert!(!f.tests.contains("t.rs::other::unit"));
+        // A function pointer's type is no nested function.
+        assert_eq!(f.expected["t.rs::pointer"], BTreeSet::from(["apply_failed".to_owned()]));
         assert_eq!(
             f.literals["t.rs::tests::unit"],
             [("t.rs::tests::unit".to_owned(), "sip_helper".to_owned())]
         );
+    }
+
+    #[test]
+    fn records_credit_their_covered_cases_for_the_release() {
+        let rec = |front: &str| record(&format!("---\n{front}\n---\nnotes"), "2.1");
+        let ok = "release: 2.1\nrevision: abc1234\nscenarios: AS-73, AS-74\ncases: AS-73(a, b)";
+        assert_eq!(rec(ok).unwrap(), ["AS-73"]);
+        assert!(rec(&ok.replace("2.1\n", "2.0\n")).unwrap().is_empty());
+        assert!(rec("release: 2.1\nrevision:\nscenarios: AS-73\ncases: AS-73(a)").is_err());
+        assert!(rec("release: 2.1\nrevision: abc\nscenarios: AS-73").is_err());
+        assert!(record("no front matter", "2.1").is_err());
     }
 
     #[test]

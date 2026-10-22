@@ -270,7 +270,7 @@ mod tests {
                 samples: 4,
                 loss: Some(0.25),
                 rtt_seconds: rtt,
-                jitter_seconds: None,
+                jitter_seconds: rtt.map(|_| 0.004),
             },
         };
         Status {
@@ -340,7 +340,8 @@ mod tests {
         registry_lines(&text);
         // A statistic without its inputs is absent, not zero.
         assert!(!text.contains("polywan_path_rtt_seconds{uplink=\"a\""));
-        assert!(!text.contains("polywan_path_jitter_seconds{"));
+        assert!(!text.contains("polywan_path_jitter_seconds{uplink=\"a\""));
+        assert!(text.contains("polywan_path_jitter_seconds{uplink=\"b\\\"x\",family=\"ipv4\"} 0.004"));
         assert!(!text.contains("to=\"up\""));
     }
 
@@ -355,6 +356,16 @@ mod tests {
                 .find(|m| m.name == name)
                 .unwrap_or_else(|| panic!("{name} is not a metric of §10"))
         };
+        // Every family rendered has a sample here, so that its labels and
+        // values are checked.
+        for line in text.lines().filter_map(|l| l.strip_prefix("# TYPE ")) {
+            let name = line.split(' ').next().unwrap();
+            assert!(
+                text.lines()
+                    .any(|l| l.starts_with(&format!("{name}{{")) || l.starts_with(&format!("{name} "))),
+                "no sample of {name} in the fixture"
+            );
+        }
         for line in text.lines() {
             if let Some(rest) = line.strip_prefix("# TYPE ") {
                 let (name, kind) = rest.split_once(' ').unwrap();
