@@ -190,14 +190,14 @@ pub fn path_route(t: &Topology, fam: Family, table: u32) -> Result<String> {
 }
 
 pub fn ab() -> Vec<UplinkSpec> {
-    vec![UplinkSpec::new(Uplink::A, 1), UplinkSpec::new(Uplink::B, 2)]
+    vec![UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B)]
 }
 
 pub fn abc() -> Vec<UplinkSpec> {
     vec![
-        UplinkSpec::new(Uplink::A, 1),
-        UplinkSpec::new(Uplink::B, 2),
-        UplinkSpec::new(Uplink::C, 3),
+        UplinkSpec::new(Uplink::A),
+        UplinkSpec::new(Uplink::B),
+        UplinkSpec::new(Uplink::C),
     ]
 }
 

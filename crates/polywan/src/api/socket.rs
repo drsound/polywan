@@ -107,7 +107,7 @@ pub fn bind(
         .ok_or_else(|| io::Error::other(format!("{}: no parent directory", path.display())))?;
     // The directory must be root's alone, also through symbolic links.
     let trust = checks::ownership(parent, "api socket directory");
-    if let Some(e) = trust.errors.first() {
+    if let Some(e) = trust.errors().first() {
         return Err(io::Error::other(e.clone()));
     }
     match fs::symlink_metadata(path) {

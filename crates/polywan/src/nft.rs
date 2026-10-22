@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::net::IpAddr;
 
-use crate::config::{AutoOr, Config, Fallback, Nat, Policy, Protocol};
+use crate::config::{AutoOr, Fallback, Nat, Protocol, Resolved, ResolvedPolicy};
 use crate::model::{Family, FieldValue, FwMask, UplinkId};
 
 /// Name of the managed table (`inet`, FR-FW-1).
@@ -106,7 +106,7 @@ impl Gen {
 
     /// One policy rule: the original direction only, so that replies of
     /// connections without a path value follow FR-ROUTE-3.
-    fn policy(&mut self, config: &Config, p: &Policy) {
+    fn policy(&mut self, config: &Resolved, p: &ResolvedPolicy) {
         let (ip, l4) = match p.family {
             Family::V4 => ("ip", "icmp"),
             Family::V6 => ("ip6", "ipv6-icmp"),
@@ -181,7 +181,7 @@ impl Gen {
 }
 
 /// The table definition (without the replacement commands).
-pub fn ruleset(config: &Config) -> String {
+pub fn ruleset(config: &Resolved) -> String {
     let mut g = Gen {
         mask: config.routing.fwmark_mask,
         out: String::new(),
@@ -192,7 +192,7 @@ pub fn ruleset(config: &Config) -> String {
         [only] => Some(format!("meta nfproto != {} return", nfproto(*only))),
         _ => None,
     };
-    let paths: Vec<(&crate::config::Uplink, Family)> = config
+    let paths: Vec<(&crate::config::ResolvedUplink, Family)> = config
         .uplinks
         .iter()
         .flat_map(|u| u.families().map(move |f| (u, f)))
@@ -315,7 +315,8 @@ pub fn ruleset(config: &Config) -> String {
     let downlinks = config.downlinks.iter().map(|d| quote(d)).collect::<Vec<_>>().join(", ");
     for (u, f) in &paths {
         let p = u.path(*f).expect("paths lists enabled families");
-        let action = match (p.nat, p.source) {
+        // Host mode sets no `nat` (FR-CFG-11): nothing is translated.
+        let action = match (p.nat.unwrap_or(Nat::None), p.source) {
             (Nat::None, _) => continue,
             (Nat::Masquerade, _) => "masquerade".to_owned(),
             (Nat::Snat, AutoOr::Static(IpAddr::V4(a))) => format!("snat ip to {a}"),
@@ -340,7 +341,7 @@ pub fn ruleset(config: &Config) -> String {
 
 /// The atomic replacement transaction (FR-FW-1): `add table` (so that the
 /// delete succeeds when the table is missing), `delete table`, full table.
-pub fn transaction(config: &Config) -> String {
+pub fn transaction(config: &Resolved) -> String {
     format!("add table inet {TABLE}\ndelete table inet {TABLE}\n{}", ruleset(config))
 }
 
@@ -356,9 +357,22 @@ mod tests {
 
     const CONFIG: &str = include_str!("../tests/golden/ipv4.toml");
 
+    /// The golden configuration lists uplink `c` before `b` and expects the
+    /// ids 1, 3, 2: resolve it against an earlier configuration that holds
+    /// the three names in id order.
+    fn golden_ipv4() -> config::Resolved {
+        let before = config::resolved(
+            "[[downlink]]\ninterface = \"lan\"\n\
+             [[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n\
+             [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv4]\n\
+             [[uplink]]\nname = \"c\"\ninterface = \"ppp0\"\n[uplink.ipv4]\n",
+        );
+        config::resolved_after(CONFIG, &before)
+    }
+
     #[test]
     fn golden_ipv4_ruleset() {
-        let cfg = config::parse(CONFIG).unwrap();
+        let cfg = golden_ipv4();
         let text = ruleset(&cfg);
         let expected = include_str!("../tests/golden/ipv4.nft");
         if text != expected {
@@ -370,7 +384,7 @@ mod tests {
 
     #[test]
     fn golden_dual_stack_ruleset() {
-        let cfg = config::parse(include_str!("../tests/golden/dual.toml")).unwrap();
+        let cfg = config::resolved(include_str!("../tests/golden/dual.toml"));
         let text = ruleset(&cfg);
         let expected = include_str!("../tests/golden/dual.nft");
         if text != expected {
@@ -383,7 +397,7 @@ mod tests {
 
     #[test]
     fn golden_policies_ruleset() {
-        let cfg = config::parse(include_str!("../tests/golden/policies.toml")).unwrap();
+        let cfg = config::resolved(include_str!("../tests/golden/policies.toml"));
         let text = ruleset(&cfg);
         let expected = include_str!("../tests/golden/policies.nft");
         if text != expected {
@@ -394,8 +408,8 @@ mod tests {
 
     #[test]
     fn mark_operations_use_the_configured_mask() {
-        let text = CONFIG.replace("[firewall]", "[routing]\nfwmark_mask = 0xff\n[firewall]");
-        let cfg = config::parse(&text).unwrap();
+        let text = CONFIG.replace("fwmark_mask = 0x00ff0000", "fwmark_mask = 0xff");
+        let cfg = config::resolved(&text);
         let text = ruleset(&cfg);
         assert!(
             text.contains(
@@ -407,7 +421,7 @@ mod tests {
 
     #[test]
     fn no_verdicts_other_than_return() {
-        let cfg = config::parse(CONFIG).unwrap();
+        let cfg = golden_ipv4();
         let text = ruleset(&cfg);
         for word in ["accept", "drop", "reject", "jump", "goto", "queue"] {
             let uses = text
@@ -424,7 +438,7 @@ mod tests {
 
     #[test]
     fn restoration_covers_all_63_path_values() {
-        let cfg = config::parse(CONFIG).unwrap();
+        let cfg = golden_ipv4();
         let text = ruleset(&cfg);
         let restores = text
             .lines()
@@ -444,7 +458,7 @@ mod tests {
 
     #[test]
     fn transaction_replaces_the_table() {
-        let cfg = config::parse(CONFIG).unwrap();
+        let cfg = golden_ipv4();
         let t = transaction(&cfg);
         assert!(t.starts_with("add table inet polywan\ndelete table inet polywan\ntable inet polywan {\n"));
     }

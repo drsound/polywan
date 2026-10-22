@@ -92,7 +92,7 @@ pub struct Endpoint {
 
 /// The endpoints of a configuration, with the groups resolved; the metrics
 /// listener, if any, comes last.
-pub fn endpoints(cfg: &crate::config::Config) -> Result<Vec<Endpoint>, String> {
+pub fn endpoints(cfg: &crate::config::Resolved) -> Result<Vec<Endpoint>, String> {
     let api = &cfg.api;
     let gid = |name: &str| -> Result<u32, String> {
         crate::identity::group(name)
@@ -147,10 +147,21 @@ pub struct Shared {
 /// A command of the control socket (FR-API-3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    Drain { uplink: String, force: bool },
-    Undrain { uplink: String },
-    Forget { uplink: String },
-    Reload,
+    Drain {
+        uplink: String,
+        force: bool,
+    },
+    Undrain {
+        uplink: String,
+    },
+    Forget {
+        uplink: String,
+    },
+    /// `if_digest`: reload only if the bytes captured have this digest
+    /// (FR-CFG-9).
+    Reload {
+        if_digest: Option<String>,
+    },
 }
 
 /// The State task's answer to a command: a document of FR-API-5,
@@ -723,23 +734,29 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
     }
     let query = req.uri().query().unwrap_or("").to_owned();
     // A write endpoint's body is read within its bound.
-    let force = if method == Method::POST {
+    let body = if method == Method::POST {
         match read_body(req, &route).await {
-            Ok(force) => force,
+            Ok(body) => body,
             Err((code, e)) => return error(code, &e),
         }
     } else {
-        false
+        Body::default()
     };
     match route {
         Route::Status => status(shared),
         Route::Events => events(&query, shared, deadline).await,
         Route::Metrics => metrics(shared),
         Route::NotifyTest => notify_test(shared, deadline).await,
-        Route::Reload => command(Action::Reload, shared).await,
+        Route::Reload => {
+            let if_digest = body.if_digest;
+            command(Action::Reload { if_digest }, shared).await
+        }
         Route::Uplink { name: uplink, op } => {
             let action = match op {
-                Op::Drain => Action::Drain { uplink, force },
+                Op::Drain => Action::Drain {
+                    uplink,
+                    force: body.force,
+                },
                 Op::Undrain => Action::Undrain { uplink },
                 Op::Forget => Action::Forget { uplink },
             };
@@ -748,8 +765,8 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
     }
 }
 
-/// The body of a write endpoint, within its bound; `force` for a drain.
-async fn read_body(req: Request<Incoming>, route: &Route) -> Result<bool, (ErrorCode, String)> {
+/// The body of a write endpoint, within its bound.
+async fn read_body(req: Request<Incoming>, route: &Route) -> Result<Body, (ErrorCode, String)> {
     use http_body_util::{BodyExt, Limited};
 
     let body = match Limited::new(req.into_body(), BODY_BYTES).collect().await {
@@ -808,23 +825,53 @@ async fn notify_test(shared: &Shared, deadline: &watch::Sender<Instant>) -> Repl
     }
 }
 
-/// The body of a write endpoint: only a drain takes one, `{"force": bool}`;
+/// What a write endpoint's body says: `{"force": bool}` for a drain,
+/// `{"if_digest": "HEX"}` for a reload (FR-CFG-9).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Body {
+    force: bool,
+    if_digest: Option<String>,
+}
+
+/// The body of a write endpoint: only a drain and a reload take one;
 /// whitespace is no body.
-fn parse_body(route: &Route, body: &[u8]) -> Result<bool, String> {
+fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct DrainBody {
         #[serde(default)]
         force: bool,
     }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ReloadBody {
+        if_digest: Option<String>,
+    }
     if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(false);
+        return Ok(Body::default());
     }
-    if !matches!(route, Route::Uplink { op: Op::Drain, .. }) {
-        return Err("this endpoint takes no body".to_owned());
+    match route {
+        Route::Uplink { op: Op::Drain, .. } => {
+            let b: DrainBody = serde_json::from_slice(body).map_err(|e| format!("body: {e}"))?;
+            Ok(Body {
+                force: b.force,
+                ..Body::default()
+            })
+        }
+        Route::Reload => {
+            let b: ReloadBody = serde_json::from_slice(body).map_err(|e| format!("body: {e}"))?;
+            if let Some(d) = &b.if_digest
+                && !(d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit()))
+            {
+                return Err("if_digest: not a SHA-256 digest (64 hexadecimal digits)".to_owned());
+            }
+            Ok(Body {
+                if_digest: b.if_digest.map(|d| d.to_ascii_lowercase()),
+                ..Body::default()
+            })
+        }
+        _ => Err("this endpoint takes no body".to_owned()),
     }
-    let b: DrainBody = serde_json::from_slice(body).map_err(|e| format!("body: {e}"))?;
-    Ok(b.force)
 }
 
 /// `GET /metrics` (FR-MET-2), in the Prometheus text format.
@@ -959,12 +1006,18 @@ mod tests {
             name: "a".into(),
             op: Op::Drain,
         };
-        assert_eq!(parse_body(&drain, br#"{"force": true}"#), Ok(true));
-        assert_eq!(parse_body(&drain, b""), Ok(false));
+        assert!(parse_body(&drain, br#"{"force": true}"#).unwrap().force);
+        assert_eq!(parse_body(&drain, b""), Ok(Body::default()));
         assert!(parse_body(&drain, br#"{"force": 1}"#).is_err());
         assert!(parse_body(&drain, br#"{"other": true}"#).is_err());
         assert!(parse_body(&Route::Reload, b"x").is_err());
-        assert_eq!(parse_body(&Route::Reload, b" \n"), Ok(false));
+        assert_eq!(parse_body(&Route::Reload, b" \n"), Ok(Body::default()));
+        // FR-CFG-9: a conditional reload names a SHA-256 digest.
+        let hex = "AB".repeat(32);
+        let b = parse_body(&Route::Reload, format!(r#"{{"if_digest": "{hex}"}}"#).as_bytes()).unwrap();
+        assert_eq!(b.if_digest, Some("ab".repeat(32)));
+        assert!(parse_body(&Route::Reload, br#"{"if_digest": "abc"}"#).is_err());
+        assert!(parse_body(&Route::Reload, br#"{"force": true}"#).is_err());
         assert!(parse_body(&Route::NotifyTest, br#"{"force": true}"#).is_err());
     }
 

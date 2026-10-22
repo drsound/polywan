@@ -8,7 +8,6 @@ The LAN uses a unique local prefix (ULA, `fd00::/8`, for example `fd00:1::/64`),
 
 ```toml
 [[uplink]]
-id = 1
 name = "fiber"
 interface = "wan0"
 priority = 1
@@ -37,7 +36,6 @@ A connection that leaves through one provider with a source address from another
 
 ```toml
 [[uplink]]
-id = 2
 name = "cable"
 interface = "wan1"
 priority = 1

@@ -1,7 +1,10 @@
-//! Validation of the raw configuration (SPEC.md §11.2). Every problem is
-//! collected, with the line of the innermost table that holds the key.
+//! Validation of the raw configuration (SPEC.md §11.2, and the rules of
+//! §11.3 that need no system information). Every problem is collected,
+//! with the line of the innermost table that holds the key; a refusal is
+//! `config_invalid` or `config_capacity`, the warnings and information that
+//! accept the configuration carry their own codes (FR-CFG-8).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::{Range, RangeInclusive};
 use std::path::{Path, PathBuf};
@@ -12,25 +15,9 @@ use toml::Spanned;
 
 use super::raw;
 use super::*;
+use crate::doc::{EventType, ObjectKind};
 use crate::duration;
-
-/// Event types of FR-EV-1, accepted in hook filters.
-pub const EVENT_TYPES: &[&str] = &[
-    "daemon_started",
-    "daemon_stopping",
-    "config_reloaded",
-    "reload_failed",
-    "path_state_changed",
-    "path_address_changed",
-    "path_gateway_changed",
-    "active_set_changed",
-    "uplink_drained",
-    "uplink_undrained",
-    "artifact_repaired",
-    "apply_failed",
-    "status_degraded",
-    "status_recovered",
-];
+use crate::model::NumberKind;
 
 /// Event types that produce email when `notify.email.events` is absent
 /// (FR-MAIL-2).
@@ -60,19 +47,45 @@ pub const DEFAULT_TARGETS_V6: &[&str] = &[
     "icmp:2620:fe::fe",
 ];
 
+/// At most 16 overlays (FR-CFG-17, FR-ROUTE-3).
+pub const MAX_OVERLAYS: usize = 16;
+/// At most 39 local policies (FR-CFG-17, §4.3).
+pub const MAX_LOCAL_POLICIES: usize = 39;
+/// PolyWAN's own unit, which no policy may select (FR-CFG-15).
+pub const OWN_UNIT: &str = "polywan.service";
+
 struct Ctx<'a> {
     text: &'a str,
     diags: Vec<Diagnostic>,
 }
 
 impl Ctx<'_> {
+    fn line(&self, span: Option<&Range<usize>>) -> Option<usize> {
+        span.map(|s| line_of(self.text, s.start))
+    }
+
     fn err(&mut self, span: Option<&Range<usize>>, key: impl Into<String>, message: impl Into<String>) {
-        let line = span.map(|s| line_of(self.text, s.start));
-        self.diags.push(Diagnostic {
-            line,
-            key: key.into(),
-            message: message.into(),
-        });
+        let line = self.line(span);
+        self.diags.push(Diagnostic::invalid(line, key, message));
+    }
+
+    /// A diagnostic with its own code, severity and object.
+    fn push(
+        &mut self,
+        span: Option<&Range<usize>>,
+        key: impl Into<String>,
+        message: impl Into<String>,
+        code: Code,
+        severity: CheckSeverity,
+        object: Object,
+    ) {
+        let line = self.line(span);
+        self.diags
+            .push(Diagnostic::new(code, severity, object, key, message).at(line));
+    }
+
+    fn errors(&self) -> usize {
+        self.diags.iter().filter(|d| d.is_error()).count()
     }
 
     /// An integer in `range`, `default` when absent.
@@ -137,33 +150,50 @@ fn span_of<T>(s: &Option<Spanned<T>>) -> Option<Range<usize>> {
     s.as_ref().map(Spanned::span)
 }
 
-pub fn validate(text: &str, raw: raw::Config) -> Result<Config, Vec<Diagnostic>> {
+/// The identities of the blocks seen so far, with the block that names
+/// each (FR-CFG-12: unique across uplinks, downlinks and overlays together).
+#[derive(Default)]
+struct Identities(Vec<(Identity, String)>);
+
+impl Identities {
+    /// Records `identity` for `owner` (`uplink[0]`), or says which block
+    /// already uses it.
+    fn claim(&mut self, identity: &Identity, owner: &str) -> Result<(), String> {
+        if let Some((_, other)) = self.0.iter().find(|(i, _)| i == identity) {
+            let what = match identity {
+                Identity::Interface(_) => "interface",
+                Identity::PermanentMac(_) => "permanent address",
+            };
+            return Err(format!("{what} {identity} is already named by {other}"));
+        }
+        self.0.push((identity.clone(), owner.to_owned()));
+        Ok(())
+    }
+}
+
+pub fn validate(text: &str, raw: raw::Config) -> Result<Checked, Vec<Diagnostic>> {
     let mut cx = Ctx {
         text,
         diags: Vec::new(),
     };
+    let routing_span = span_of(&raw.routing);
     let routing = routing(&mut cx, raw.routing);
+    let firewall_span = span_of(&raw.firewall);
     let firewall = firewall(&mut cx, raw.firewall);
+    let host_mode = raw.downlink.is_empty();
 
-    let mut interfaces: HashSet<String> = HashSet::new();
+    let mut seen = Identities::default();
     let mut downlinks = Vec::new();
-    if raw.downlink.is_empty() {
-        cx.err(None, "downlink", "at least one [[downlink]] is required");
-    }
-    for (i, d) in raw.downlink.iter().enumerate() {
-        let key = format!("downlink[{i}].interface");
+    for (i, d) in raw.downlink.into_iter().enumerate() {
         let span = d.span();
-        let name = &d.get_ref().interface;
-        if let Err(e) = check_interface_name(name) {
-            cx.err(Some(&span), &key, e);
-        } else if !interfaces.insert(name.clone()) {
-            cx.err(
-                Some(&span),
-                &key,
-                format!("interface {name:?} is listed more than once"),
-            );
+        let d = d.into_inner();
+        let key = format!("downlink[{i}]");
+        if let Some(identity) = identity(&mut cx, &span, &key, d.interface, d.permanent_mac, &mut seen) {
+            downlinks.push(Downlink {
+                identity,
+                offload: d.offload.unwrap_or(true),
+            });
         }
-        downlinks.push(name.clone());
     }
 
     let global_health = raw.health.as_ref().map(|h| (h.get_ref().clone(), h.span()));
@@ -176,24 +206,6 @@ pub fn validate(text: &str, raw: raw::Config) -> Result<Config, Vec<Diagnostic>>
         let span = u.span();
         let u = u.into_inner();
         let key = format!("uplink[{i}]");
-        let id = match u8::try_from(u.id).ok().and_then(UplinkId::new) {
-            Some(id) => id,
-            None => {
-                cx.err(
-                    Some(&span),
-                    format!("{key}.id"),
-                    format!("{} is out of range 1–63", u.id),
-                );
-                UplinkId::new(1).expect("1 is a valid id")
-            }
-        };
-        if uplinks.iter().any(|o| o.id == id) && (1..=63).contains(&u.id) {
-            cx.err(
-                Some(&span),
-                format!("{key}.id"),
-                format!("id {id} is used by another uplink"),
-            );
-        }
         if !valid_uplink_name(&u.name) {
             cx.err(
                 Some(&span),
@@ -207,18 +219,7 @@ pub fn validate(text: &str, raw: raw::Config) -> Result<Config, Vec<Diagnostic>>
                 format!("name {:?} is used by another uplink", u.name),
             );
         }
-        if let Err(e) = check_interface_name(&u.interface) {
-            cx.err(Some(&span), format!("{key}.interface"), e);
-        } else if !interfaces.insert(u.interface.clone()) {
-            cx.err(
-                Some(&span),
-                format!("{key}.interface"),
-                format!(
-                    "interface {:?} is already used by another uplink or downlink",
-                    u.interface
-                ),
-            );
-        }
+        let identity = identity(&mut cx, &span, &key, u.interface, u.permanent_mac, &mut seen);
         let priority = u
             .priority
             .map(|p| cx.int::<u16>(Some(p), 1, 1..=1000, Some(&span), &format!("{key}.priority")));
@@ -227,11 +228,15 @@ pub fn validate(text: &str, raw: raw::Config) -> Result<Config, Vec<Diagnostic>>
             cx.err(
                 Some(&span),
                 &key,
-                "at least one of [uplink.ipv4] and [uplink.ipv6] is required",
+                "add [uplink.ipv4] or [uplink.ipv6] (an empty table enables the family with automatic settings): an uplink needs at least one",
             );
         }
-        let ipv4 = u.ipv4.map(|p| path(&mut cx, p, Family::V4, &format!("{key}.ipv4")));
-        let ipv6 = u.ipv6.map(|p| path(&mut cx, p, Family::V6, &format!("{key}.ipv6")));
+        let ipv4 = u
+            .ipv4
+            .map(|p| path(&mut cx, p, Family::V4, &format!("{key}.ipv4"), host_mode));
+        let ipv6 = u
+            .ipv6
+            .map(|p| path(&mut cx, p, Family::V6, &format!("{key}.ipv6"), host_mode));
         for p in [&ipv4, &ipv6].into_iter().flatten() {
             if let AutoOr::Static(a) = p.source {
                 if let Some((_, other)) = static_sources.iter().find(|(s, _)| *s == a) {
@@ -262,37 +267,46 @@ pub fn validate(text: &str, raw: raw::Config) -> Result<Config, Vec<Diagnostic>>
             .map(|f| f.0)
             .collect();
         let health = health(&mut cx, &merged, &families, health_span.as_ref(), &health_key);
-        uplinks.push(Uplink {
-            id,
-            description: u.description.unwrap_or_else(|| u.name.clone()),
-            name: u.name,
-            interface: u.interface,
-            priority,
-            weight,
-            ipv4,
-            ipv6,
-            health,
-        });
+        if let Some(identity) = identity {
+            uplinks.push(Uplink {
+                description: u.description.unwrap_or_else(|| u.name.clone()),
+                name: u.name,
+                identity,
+                priority,
+                weight,
+                ipv4,
+                ipv6,
+                offload: u.offload.unwrap_or(true),
+                health,
+            });
+        }
     }
     // Problems found while merging the global health settings repeat for
     // every uplink without an override.
     cx.diags.sort();
     cx.diags.dedup();
 
-    let policies = raw
-        .policy
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, p)| policy(&mut cx, p, i, &uplinks, &downlinks))
-        .collect::<Vec<_>>();
-    let mut names = HashSet::new();
-    for (i, p) in policies.iter().enumerate() {
-        if !names.insert(p.name.clone()) {
-            cx.err(
-                None,
-                format!("policy[{i}].name"),
-                format!("policy name {:?} is used more than once", p.name),
-            );
+    let overlays = overlays(&mut cx, raw.overlay, &mut seen);
+    let strategies = strategies(&mut cx, raw.strategy, &uplinks, &overlays);
+    let env = PolicyEnv {
+        host_mode,
+        downlinks: &downlinks,
+        uplinks: &uplinks,
+        overlays: &overlays,
+        strategies: &strategies,
+    };
+    let mut policies: Vec<Policy> = Vec::new();
+    for (i, p) in raw.policy.into_iter().enumerate() {
+        let span = p.span();
+        if let Some(p) = policy(&mut cx, p, i, &env) {
+            if policies.iter().any(|o| o.name == p.name) {
+                cx.err(
+                    Some(&span),
+                    format!("policy[{i}].name"),
+                    format!("policy name {:?} is used more than once", p.name),
+                );
+            }
+            policies.push(p);
         }
     }
 
@@ -328,40 +342,208 @@ pub fn validate(text: &str, raw: raw::Config) -> Result<Config, Vec<Diagnostic>>
         None => PathBuf::from("/var/lib/polywan"),
     };
 
-    if cx.diags.is_empty() {
-        Ok(Config {
-            routing,
-            firewall,
-            downlinks,
-            uplinks,
-            policies,
-            notify,
-            api,
-            metrics_listen,
-            state_dir,
-            digest: String::new(),
+    let config = Config {
+        routing,
+        firewall,
+        downlinks,
+        uplinks,
+        overlays,
+        strategies,
+        policies,
+        notify,
+        api,
+        metrics_listen,
+        state_dir,
+        digest: String::new(),
+    };
+    across(&mut cx, &config, routing_span.as_ref(), firewall_span.as_ref());
+
+    cx.diags.sort_by(|a, b| (a.line, &a.key).cmp(&(b.line, &b.key)));
+    cx.diags.dedup();
+    if cx.errors() == 0 {
+        Ok(Checked {
+            config,
+            warnings: cx.diags,
         })
     } else {
-        cx.diags.sort_by_key(|d| (d.line, d.key.clone()));
-        cx.diags.dedup();
         Err(cx.diags)
+    }
+}
+
+/// The rules across keys that the per-table checks cannot see (§11.3).
+fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Option<&Range<usize>>) {
+    let r = &c.routing;
+    let managed = c.firewall.mode == FirewallMode::Managed;
+    // FR-CFG-11, FR-OFL-1: flow offload.
+    if r.flow_offload == FlowOffload::On && !managed {
+        cx.err(
+            routing.or(firewall),
+            "routing.flow_offload",
+            "set flow_offload = \"auto\" or \"off\", or firewall.mode = \"managed\": \"on\" needs the managed firewall mode, since PolyWAN installs the offload in its own nftables table (FR-OFL-1)",
+        );
+    } else if r.flow_offload == FlowOffload::On && c.host_mode() {
+        cx.push(
+            routing,
+            "routing.flow_offload",
+            "flow_offload = \"on\" has no effect without [[downlink]]: in host mode no traffic is forwarded, so there is nothing to accelerate (FR-CFG-11)",
+            Code::FlowOffloadIgnored,
+            CheckSeverity::Warning,
+            Object::setting("routing.flow_offload"),
+        );
+    }
+    // FR-CFG-16: the kill switch and its settings.
+    if r.overlay_kill_switch && c.overlays.is_empty() {
+        cx.err(
+            routing,
+            "routing.overlay_kill_switch",
+            "declare the VPN interface with an [[overlay]] block, or remove overlay_kill_switch: the kill switch keeps traffic inside a declared overlay and needs at least one (FR-CFG-16)",
+        );
+    }
+    let inactive = |cx: &mut Ctx, span: Option<&Range<usize>>, key: &str| {
+        cx.push(
+            span,
+            key,
+            format!("{key} has no effect while overlay_kill_switch is off; it applies when the kill switch is turned on (FR-CFG-16)"),
+            Code::KillSwitchSettingInactive,
+            CheckSeverity::Info,
+            Object::setting(key),
+        );
+    };
+    let local = "routing.overlay_kill_switch_allow_local_network";
+    if r.overlay_kill_switch_allow_local_network {
+        if !managed {
+            cx.err(
+                routing.or(firewall),
+                local,
+                "set firewall.mode = \"managed\", or remove overlay_kill_switch_allow_local_network: PolyWAN keeps the local networks in its own nftables table, which the external mode does not have (FR-FW-2)",
+            );
+        } else if !r.overlay_kill_switch {
+            inactive(cx, routing, local);
+        }
+    }
+    for (i, o) in c.overlays.iter().enumerate() {
+        if !o.bootstrap_dns {
+            continue;
+        }
+        let key = format!("overlay[{i}].bootstrap_dns");
+        if !managed {
+            cx.err(
+                firewall.or(routing),
+                &key,
+                "set firewall.mode = \"managed\", or remove bootstrap_dns: the bootstrap window is opened in PolyWAN's own nftables table, which the external mode does not have (FR-FW-2)",
+            );
+        } else if !r.overlay_kill_switch {
+            inactive(cx, None, &key);
+        }
+    }
+    // FR-CFG-14: no line takes part in the default strategy.
+    if !c.uplinks.is_empty() && c.uplinks.iter().all(|u| u.priority.is_none()) {
+        cx.push(
+            None,
+            "uplink",
+            "Give priority = 1 to the lines that should carry the traffic that no policy or VPN route handles, the VPN's own connection included. Why: no line has a priority, so no line takes part in that fallback and such connections are refused.",
+            Code::NoDefaultLines,
+            CheckSeverity::Warning,
+            Object::daemon(),
+        );
+    }
+    // FR-CFG-14: strategies no policy names.
+    for s in &c.strategies {
+        let named = c
+            .policies
+            .iter()
+            .any(|p| matches!(&p.selection, SelectionRef::Strategy(n) if *n == s.name));
+        if !named {
+            cx.push(
+                None,
+                format!("strategy {:?}", s.name),
+                format!(
+                    "strategy {:?} is not used by any policy: name it in a policy (strategy = {:?}) or remove it; until then it installs nothing (FR-CFG-14)",
+                    s.name, s.name
+                ),
+                Code::StrategyUnused,
+                CheckSeverity::Warning,
+                Object::new(ObjectKind::Strategy, &s.name),
+            );
+        }
+    }
+    // FR-CFG-15: groups nested by their slices' names.
+    let groups = c.groups();
+    let slice_names: Vec<&str> = groups
+        .iter()
+        .filter_map(|g| match g {
+            GroupKey::Unit(n) => n.strip_suffix(".slice"),
+            _ => None,
+        })
+        .collect();
+    for a in &slice_names {
+        for b in &slice_names {
+            if b.len() > a.len() && b.starts_with(a) && b.as_bytes()[a.len()] == b'-' {
+                cx.err(
+                    None,
+                    "policy",
+                    format!(
+                        "unit {b}.slice is inside {a}.slice: two groups whose control groups are nested cannot both be selected; keep the policy for one of them (FR-CFG-15)"
+                    ),
+                );
+            }
+        }
+    }
+    // FR-CFG-17: capacity, without the reservations (offline).
+    let paths = c.uplinks.len() + c.overlays.len();
+    let local = c.policies.iter().filter(|p| p.scope == Scope::Local).count();
+    for (n, max, key, kind, what) in [
+        (
+            paths,
+            usize::from(NumberKind::Path.max()),
+            "uplink",
+            ObjectKind::Uplink,
+            "uplinks and overlays, which share the path ids",
+        ),
+        (
+            c.selections().len(),
+            usize::from(NumberKind::Selection.max()),
+            "policy",
+            ObjectKind::Selection,
+            "selections that policies name (strategies, and uplinks named by `uplink`)",
+        ),
+        (
+            groups.len(),
+            usize::from(NumberKind::Group.max()),
+            "policy",
+            ObjectKind::Group,
+            "groups that policies form (units, applications and launchers)",
+        ),
+        (
+            local,
+            MAX_LOCAL_POLICIES,
+            "policy",
+            ObjectKind::Policy,
+            "policies with scope = \"local\"",
+        ),
+    ] {
+        capacity(cx, None, key, kind, n, max, what);
+    }
+}
+
+/// `config_capacity` when `n` exceeds `max` (FR-CFG-17).
+fn capacity(cx: &mut Ctx, span: Option<&Range<usize>>, key: &str, kind: ObjectKind, n: usize, max: usize, what: &str) {
+    if n > max {
+        cx.push(
+            span,
+            key,
+            format!("{n} {what}: at most {max} are possible (FR-CFG-17)"),
+            Code::ConfigCapacity,
+            CheckSeverity::Error,
+            Object::new(kind, kind.as_str()),
+        );
     }
 }
 
 fn routing(cx: &mut Ctx, raw: Option<Spanned<raw::Routing>>) -> Routing {
     let span = span_of(&raw);
     let span = span.as_ref();
-    let r = raw.map(Spanned::into_inner).unwrap_or(raw::Routing {
-        table_base: None,
-        rule_priority_base: None,
-        route_protocol: None,
-        fwmark_mask: None,
-        all_down_policy: None,
-        discovery_tables: None,
-        manage_sysctls: None,
-        reconcile_interval: None,
-        on_shutdown: None,
-    });
+    let r = raw.map(Spanned::into_inner).unwrap_or_default();
     let table_base = cx.int::<u32>(r.table_base, 1000, 1..=4_294_967_294 - 191, span, "routing.table_base");
     if (table_base..=table_base + 191).contains(&253) || (table_base..=table_base + 191).contains(&255) {
         cx.err(
@@ -452,6 +634,12 @@ fn routing(cx: &mut Ctx, raw: Option<Spanned<raw::Routing>>) -> Routing {
         all_down_policy: r.all_down_policy.unwrap_or(AllDownPolicy::Ready),
         discovery_tables,
         manage_sysctls: r.manage_sysctls.unwrap_or(true),
+        arp_interfaces: r.arp_interfaces.unwrap_or(ArpInterfaces::Uplinks),
+        multipath_hash: r.multipath_hash.unwrap_or(MultipathHash::Addresses),
+        flow_offload: r.flow_offload.unwrap_or(FlowOffload::Auto),
+        udp_recovery: r.udp_recovery.unwrap_or(true),
+        overlay_kill_switch: r.overlay_kill_switch.unwrap_or(false),
+        overlay_kill_switch_allow_local_network: r.overlay_kill_switch_allow_local_network.unwrap_or(false),
         reconcile_interval,
         on_shutdown: r.on_shutdown.unwrap_or(OnShutdown::Keep),
     }
@@ -460,11 +648,7 @@ fn routing(cx: &mut Ctx, raw: Option<Spanned<raw::Routing>>) -> Routing {
 fn firewall(cx: &mut Ctx, raw: Option<Spanned<raw::Firewall>>) -> Firewall {
     let span = span_of(&raw);
     let span = span.as_ref();
-    let f = raw.map(Spanned::into_inner).unwrap_or(raw::Firewall {
-        mode: None,
-        nat_priority: None,
-        nft_path: None,
-    });
+    let f = raw.map(Spanned::into_inner).unwrap_or_default();
     let nat_priority = cx.int::<i32>(f.nat_priority, 100, -149..=400, span, "firewall.nat_priority");
     let nft_path = f.nft_path.unwrap_or_else(|| PathBuf::from("/usr/sbin/nft"));
     if !nft_path.is_absolute() {
@@ -477,7 +661,80 @@ fn firewall(cx: &mut Ctx, raw: Option<Spanned<raw::Firewall>>) -> Firewall {
     }
 }
 
-fn path(cx: &mut Ctx, raw: Spanned<raw::Path>, family: Family, key: &str) -> PathSettings {
+/// `permanent_mac`: six colon-separated pairs of hexadecimal digits,
+/// case-insensitive, not all zero (FR-CFG-12).
+pub fn parse_mac(text: &str) -> Result<MacAddr, String> {
+    let bad = || format!("{text:?} is not a hardware address such as 3c:ec:ef:10:20:30 (FR-CFG-12)");
+    let mut out = [0u8; 6];
+    let mut parts = text.split(':');
+    for b in &mut out {
+        let p = parts.next().ok_or_else(bad)?;
+        if p.len() != 2 || !p.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(bad());
+        }
+        *b = u8::from_str_radix(p, 16).map_err(|_| bad())?;
+    }
+    if parts.next().is_some() {
+        return Err(bad());
+    }
+    if out == [0; 6] {
+        return Err(format!(
+            "{text:?} is all zero, which no device has as its permanent address: identify the device with interface (FR-CFG-12)"
+        ));
+    }
+    Ok(MacAddr(out))
+}
+
+/// An uplink's or a downlink's identity: exactly one of `interface` and
+/// `permanent_mac`, unique across the blocks (FR-CFG-12).
+fn identity(
+    cx: &mut Ctx,
+    span: &Range<usize>,
+    key: &str,
+    interface: Option<String>,
+    permanent_mac: Option<String>,
+    seen: &mut Identities,
+) -> Option<Identity> {
+    let identity = match (interface, permanent_mac) {
+        (Some(_), Some(_)) => {
+            cx.err(
+                Some(span),
+                key,
+                "write either interface or permanent_mac, not both (FR-CFG-12)",
+            );
+            return None;
+        }
+        (None, None) => {
+            cx.err(
+                Some(span),
+                key,
+                "add interface = \"NAME\", or permanent_mac = \"ADDRESS\" for a device with a permanent hardware address (FR-CFG-12)",
+            );
+            return None;
+        }
+        (Some(name), None) => match check_interface_name(&name) {
+            Ok(()) => Identity::Interface(name),
+            Err(e) => {
+                cx.err(Some(span), format!("{key}.interface"), e);
+                return None;
+            }
+        },
+        (None, Some(text)) => match parse_mac(&text) {
+            Ok(m) => Identity::PermanentMac(m),
+            Err(e) => {
+                cx.err(Some(span), format!("{key}.permanent_mac"), e);
+                return None;
+            }
+        },
+    };
+    if let Err(e) = seen.claim(&identity, key) {
+        cx.err(Some(span), format!("{key}.{}", identity.key()), e);
+        return None;
+    }
+    Some(identity)
+}
+
+fn path(cx: &mut Ctx, raw: Spanned<raw::Path>, family: Family, key: &str, host_mode: bool) -> PathSettings {
     let span = raw.span();
     let p = raw.into_inner();
     let addr = |cx: &mut Ctx, value: Option<String>, what: &str| -> AutoOr<IpAddr> {
@@ -524,18 +781,27 @@ fn path(cx: &mut Ctx, raw: Spanned<raw::Path>, family: Family, key: &str) -> Pat
         );
     }
     let nat = match (p.nat, family) {
-        (Some(n), _) => n,
-        (None, Family::V4) => Nat::Masquerade,
+        (Some(_), _) if host_mode => {
+            cx.err(
+                Some(&span),
+                format!("{key}.nat"),
+                "remove nat: without [[downlink]] (host mode) PolyWAN routes only this machine's own connections and translates nothing; declare a [[downlink]] to forward and translate a network's traffic (FR-CFG-11)",
+            );
+            None
+        }
+        (None, _) if host_mode => None,
+        (Some(n), _) => Some(n),
+        (None, Family::V4) => Some(Nat::Masquerade),
         (None, Family::V6) => {
             cx.err(
                 Some(&span),
                 format!("{key}.nat"),
                 "must be set explicitly for IPv6 (\"masquerade\", \"snat\" or \"none\", FR-NAT-1)",
             );
-            Nat::None
+            None
         }
     };
-    if nat == Nat::Snat && source == AutoOr::Auto {
+    if nat == Some(Nat::Snat) && source == AutoOr::Auto {
         cx.err(
             Some(&span),
             format!("{key}.source"),
@@ -562,6 +828,7 @@ fn merge_health(global: Option<&raw::Health>, local: Option<&raw::Health>) -> ra
     });
     raw::Health {
         interval: l.interval.or(g.interval),
+        standby_interval: l.standby_interval.or(g.standby_interval),
         timeout: l.timeout.or(g.timeout),
         attempts: l.attempts.or(g.attempts),
         required_reachable: l.required_reachable.or(g.required_reachable),
@@ -584,6 +851,33 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
         span,
         &k("interval"),
     );
+    // §11.2: from `interval` to 1 h, on the uplink's effective values.
+    let standby_interval = cx.duration(
+        h.standby_interval.as_deref(),
+        Duration::from_secs(60),
+        span,
+        &k("standby_interval"),
+    );
+    if standby_interval > Duration::from_secs(3600) {
+        cx.err(
+            span,
+            k("standby_interval"),
+            format!(
+                "{} is longer than 1h, the longest standby interval",
+                duration::format(standby_interval)
+            ),
+        );
+    } else if standby_interval < interval {
+        cx.err(
+            span,
+            k("standby_interval"),
+            format!(
+                "standby_interval ({}) is shorter than interval ({}): standby paths cannot be probed more often than the paths in use; raise standby_interval or lower interval (§5.2)",
+                duration::format(standby_interval),
+                duration::format(interval)
+            ),
+        );
+    }
     let timeout = cx.duration(h.timeout.as_deref(), Duration::from_secs(1), span, &k("timeout"));
     if timeout.is_zero() {
         cx.err(span, k("timeout"), "must be greater than zero");
@@ -688,6 +982,7 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
     }
     Health {
         interval,
+        standby_interval,
         timeout,
         attempts,
         required_reachable,
@@ -721,102 +1016,336 @@ pub fn parse_target(text: &str) -> Result<Target, String> {
     Err(bad())
 }
 
-fn policy(
-    cx: &mut Ctx,
-    raw: Spanned<raw::Policy>,
-    i: usize,
-    uplinks: &[Uplink],
-    downlinks: &[String],
-) -> Option<Policy> {
-    let span = raw.span();
-    let p = raw.into_inner();
-    let key = format!("policy[{i}]");
-    let before = cx.diags.len();
-    let family = match p.family {
-        raw::PolicyFamily::Ipv4 => Family::V4,
-        raw::PolicyFamily::Ipv6 => Family::V6,
-    };
-    let uplink = match uplinks.iter().find(|u| u.name == p.uplink) {
-        Some(u) => {
-            if u.path(family).is_none() {
-                cx.err(
-                    Some(&span),
-                    format!("{key}.uplink"),
-                    format!("uplink {:?} does not enable {family}", u.name),
-                );
-            }
-            Some(u.id)
+/// `[[overlay]]` blocks (FR-CFG-16, FR-CFG-17).
+fn overlays(cx: &mut Ctx, raw: Vec<Spanned<raw::Overlay>>, seen: &mut Identities) -> Vec<Overlay> {
+    capacity(
+        cx,
+        raw.get(MAX_OVERLAYS).map(Spanned::span).as_ref(),
+        "overlay",
+        ObjectKind::Overlay,
+        raw.len(),
+        MAX_OVERLAYS,
+        "overlays",
+    );
+    let mut out = Vec::new();
+    for (i, o) in raw.into_iter().enumerate() {
+        let span = o.span();
+        let o = o.into_inner();
+        let key = format!("overlay[{i}].interface");
+        if let Err(e) = check_interface_name(&o.interface) {
+            cx.err(Some(&span), &key, e);
+            continue;
         }
-        None => {
+        let identity = Identity::Interface(o.interface.clone());
+        if let Err(e) = seen.claim(&identity, &format!("overlay[{i}]")) {
             cx.err(
                 Some(&span),
-                format!("{key}.uplink"),
-                format!("no uplink is named {:?}", p.uplink),
+                &key,
+                format!("{e}: an overlay is a VPN interface of its own, never an uplink's or a downlink's (FR-CFG-16)"),
             );
+            continue;
+        }
+        out.push(Overlay {
+            interface: o.interface,
+            bootstrap_dns: o.bootstrap_dns.unwrap_or(false),
+        });
+    }
+    out
+}
+
+/// `[[strategy]]` blocks (FR-CFG-14).
+fn strategies(
+    cx: &mut Ctx,
+    raw: Vec<Spanned<raw::Strategy>>,
+    uplinks: &[Uplink],
+    overlays: &[Overlay],
+) -> Vec<Strategy> {
+    let mut out: Vec<Strategy> = Vec::new();
+    for (i, s) in raw.into_iter().enumerate() {
+        let span = s.span();
+        let s = s.into_inner();
+        let key = format!("strategy[{i}]");
+        let before = cx.errors();
+        if !valid_uplink_name(&s.name) {
+            cx.err(
+                Some(&span),
+                format!("{key}.name"),
+                format!("{:?} must match [a-z0-9_-]{{1,32}}", s.name),
+            );
+        } else if out.iter().any(|o| o.name == s.name) {
+            cx.err(
+                Some(&span),
+                format!("{key}.name"),
+                format!("name {:?} is used by another strategy", s.name),
+            );
+        }
+        let tiers_key = format!("{key}.tiers");
+        if s.tiers.is_empty() {
+            cx.err(
+                Some(&span),
+                &tiers_key,
+                "at least one tier is required, such as tiers = [[\"fiber\"]]",
+            );
+        }
+        let mut named: Vec<&str> = Vec::new();
+        for (t, tier) in s.tiers.iter().enumerate() {
+            if tier.is_empty() {
+                cx.err(
+                    Some(&span),
+                    &tiers_key,
+                    format!("tier {} is empty: every tier names at least one uplink", t + 1),
+                );
+            }
+            for name in tier {
+                if uplinks.iter().any(|u| u.name == *name) {
+                    if named.contains(&name.as_str()) {
+                        cx.err(
+                            Some(&span),
+                            &tiers_key,
+                            format!(
+                                "uplink {name:?} appears more than once: each uplink can be in one tier of a strategy"
+                            ),
+                        );
+                    }
+                    named.push(name);
+                } else if overlays.iter().any(|o| o.interface == *name) {
+                    cx.err(
+                        Some(&span),
+                        &tiers_key,
+                        format!(
+                            "{name:?} is an overlay's interface: a VPN cannot be a tier of a strategy, whose tiers are uplinks; the default stage uses the overlays (FR-CFG-14)"
+                        ),
+                    );
+                } else {
+                    cx.err(Some(&span), &tiers_key, format!("no uplink is named {name:?}"));
+                }
+            }
+        }
+        if cx.errors() == before {
+            out.push(Strategy {
+                name: s.name,
+                tiers: s.tiers,
+                last_resort: s.last_resort.unwrap_or(LastResort::Default),
+            });
+        }
+    }
+    out
+}
+
+/// What a policy may refer to.
+struct PolicyEnv<'a> {
+    host_mode: bool,
+    downlinks: &'a [Downlink],
+    uplinks: &'a [Uplink],
+    overlays: &'a [Overlay],
+    strategies: &'a [Strategy],
+}
+
+fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) -> Option<Policy> {
+    let span = raw.span();
+    let s = Some(&span);
+    let p = raw.into_inner();
+    let key = format!("policy[{i}]");
+    let k = |what: &str| format!("{key}.{what}");
+    let before = cx.errors();
+    let scope = p.scope.unwrap_or(Scope::Forwarded);
+
+    // Who selectors (FR-CFG-15).
+    let mut whos: Vec<(&str, Who)> = Vec::new();
+    if let Some(u) = p.user {
+        match u {
+            raw::UserRef::Uid(n) => match u32::try_from(n) {
+                Ok(uid) if uid <= 4_294_967_294 => whos.push(("user", Who::User(User::Uid(uid)))),
+                _ => cx.err(s, k("user"), format!("{n} is out of range 0–4294967294")),
+            },
+            raw::UserRef::Name(n) => match check_account_name(&n) {
+                Ok(()) => whos.push(("user", Who::User(User::Name(n)))),
+                Err(e) => cx.err(s, k("user"), e),
+            },
+        }
+    }
+    if let Some(u) = p.unit {
+        match check_unit(&u) {
+            Ok(()) => whos.push(("unit", Who::Unit(u))),
+            Err(e) => cx.err(s, k("unit"), e),
+        }
+    }
+    if let Some(a) = p.application {
+        if a.is_empty() || a.len() > 255 || a.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            cx.err(
+                s,
+                k("application"),
+                format!(
+                    "{a:?} is not an application id such as \"org.chromium.Chromium\" (polywan applications lists them)"
+                ),
+            );
+        } else {
+            whos.push(("application", Who::Application(a)));
+        }
+    }
+    if let Some(l) = p.launcher {
+        if valid_uplink_name(&l) {
+            whos.push(("launcher", Who::Launcher(l)));
+        } else {
+            cx.err(s, k("launcher"), format!("{l:?} must match [a-z0-9_-]{{1,32}}"));
+        }
+    }
+    let who = match scope {
+        Scope::Forwarded => {
+            if env.host_mode {
+                cx.err(
+                    s,
+                    k("scope"),
+                    "write scope = \"local\": without [[downlink]] (host mode) no traffic is forwarded, so a forwarded policy could match nothing; a local policy selects this machine's own connections (FR-CFG-11)",
+                );
+            }
+            if let Some((name, _)) = whos.first() {
+                cx.err(
+                    s,
+                    k(name),
+                    format!(
+                        "add scope = \"local\": {name} selects this machine's own connections, and a policy without scope is a forwarded one (FR-CFG-15)"
+                    ),
+                );
+            }
             None
         }
+        Scope::Local => {
+            for (what, value) in [
+                ("source", p.source.is_some()),
+                ("input_interface", p.input_interface.is_some()),
+            ] {
+                if value {
+                    cx.err(
+                        s,
+                        k(what),
+                        format!(
+                            "remove {what}: it selects forwarded connections, and a local policy selects by user, unit, application or launcher (FR-CFG-15)"
+                        ),
+                    );
+                }
+            }
+            match whos.len() {
+                0 => {
+                    cx.err(
+                        s,
+                        &key,
+                        "add one of user, unit, application or launcher: a local policy selects whose connections it routes (FR-CFG-15)",
+                    );
+                    None
+                }
+                1 => whos.pop().map(|(_, w)| w),
+                _ => {
+                    let names: Vec<&str> = whos.iter().map(|(n, _)| *n).collect();
+                    cx.err(
+                        s,
+                        &key,
+                        format!(
+                            "keep one of {}: a local policy has exactly one of user, unit, application and launcher; write one policy per selector (FR-CFG-15)",
+                            names.join(", ")
+                        ),
+                    );
+                    None
+                }
+            }
+        }
     };
-    if let Some(i) = &p.input_interface
-        && !downlinks.contains(i)
-    {
-        cx.err(
-            Some(&span),
-            format!("{key}.input_interface"),
-            format!("{i:?} is not a downlink"),
-        );
-    }
+
+    // The downlink a forwarded policy names (FR-CFG-12).
+    let input_interface = match (&p.input_interface, scope) {
+        (Some(text), Scope::Forwarded) => {
+            let wanted = parse_mac(text).ok();
+            let found = env.downlinks.iter().find(|d| match &d.identity {
+                Identity::Interface(n) => n == text,
+                Identity::PermanentMac(m) => Some(*m) == wanted,
+            });
+            match found {
+                Some(d) => Some(d.identity.clone()),
+                None => {
+                    cx.err(
+                        s,
+                        k("input_interface"),
+                        format!("{text:?} is not a downlink: write a [[downlink]]'s interface or permanent_mac value"),
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+
+    // Prefixes, protocol and the family they imply (FR-CFG-13).
     let prefix = |cx: &mut Ctx, v: &Option<String>, what: &str| -> Option<IpNet> {
         let text = v.as_deref()?;
         let net = text
             .parse::<IpNet>()
             .or_else(|_| text.parse::<IpAddr>().map(IpNet::from));
         match net {
-            Ok(n) if Family::of(n.addr()) == family => Some(n.trunc()),
-            Ok(_) => {
-                cx.err(
-                    Some(&span),
-                    format!("{key}.{what}"),
-                    format!("{text} is not an {family} prefix"),
-                );
-                None
-            }
+            Ok(n) => Some(n.trunc()),
             Err(_) => {
-                cx.err(
-                    Some(&span),
-                    format!("{key}.{what}"),
-                    format!("{text:?} is not a prefix"),
-                );
+                cx.err(s, k(what), format!("{text:?} is not a prefix"));
                 None
             }
         }
     };
-    let source = prefix(cx, &p.source, "source");
+    let source = if scope == Scope::Forwarded {
+        prefix(cx, &p.source, "source")
+    } else {
+        None
+    };
     let destination = prefix(cx, &p.destination, "destination");
-    match (p.protocol, family) {
-        (Some(Protocol::Icmp), Family::V6) => cx.err(
-            Some(&span),
-            format!("{key}.protocol"),
-            "\"icmp\" is IPv4 only, use \"icmpv6\"",
-        ),
-        (Some(Protocol::Icmpv6), Family::V4) => cx.err(
-            Some(&span),
-            format!("{key}.protocol"),
-            "\"icmpv6\" is IPv6 only, use \"icmp\"",
-        ),
+    let mut implied: Vec<(Family, String)> = Vec::new();
+    if let Some(n) = source {
+        implied.push((Family::of(n.addr()), format!("source {n}")));
+    }
+    if let Some(n) = destination {
+        implied.push((Family::of(n.addr()), format!("destination {n}")));
+    }
+    match p.protocol {
+        Some(Protocol::Icmp) => implied.push((Family::V4, "protocol \"icmp\"".into())),
+        Some(Protocol::Icmpv6) => implied.push((Family::V6, "protocol \"icmpv6\"".into())),
         _ => {}
     }
+    let explicit = p.family.map(|f| match f {
+        raw::PolicyFamily::Ipv4 => Family::V4,
+        raw::PolicyFamily::Ipv6 => Family::V6,
+    });
+    let mut family = explicit;
+    for (f, why) in &implied {
+        match family {
+            Some(g) if g != *f => {
+                let first = implied.iter().find(|(x, _)| *x == g).map(|(_, w)| w.clone());
+                let theirs = match (explicit, first) {
+                    (Some(_), _) => format!("family = \"{g}\""),
+                    (None, Some(w)) => w,
+                    (None, None) => g.to_string(),
+                };
+                cx.err(
+                    s,
+                    &key,
+                    format!(
+                        "{why} is {f} but {theirs} is {g}: a policy's selectors must agree on one family; write two policies, one per family (FR-CFG-13)"
+                    ),
+                );
+                break;
+            }
+            Some(_) => {}
+            None => family = Some(*f),
+        }
+    }
+
     let destination_port = p.destination_port.as_ref().and_then(|spec| {
         if !matches!(p.protocol, Some(Protocol::Tcp | Protocol::Udp | Protocol::Sctp)) {
             cx.err(
-                Some(&span),
-                format!("{key}.destination_port"),
-                "ports require protocol \"tcp\", \"udp\" or \"sctp\"",
+                s,
+                k("destination_port"),
+                "add protocol = \"tcp\", \"udp\" or \"sctp\": ports exist only for these protocols",
             );
             return None;
         }
         let range = match spec {
             raw::PortSpec::Port(n) => Some((*n, *n)),
-            raw::PortSpec::Range(s) => s
+            raw::PortSpec::Range(r) => r
                 .split_once('-')
                 .and_then(|(a, b)| Some((a.trim().parse::<i64>().ok()?, b.trim().parse::<i64>().ok()?))),
         };
@@ -826,28 +1355,146 @@ fn policy(
             }
             _ => {
                 cx.err(
-                    Some(&span),
-                    format!("{key}.destination_port"),
+                    s,
+                    k("destination_port"),
                     "must be a port 1–65535 or a range \"A-B\" with A ≤ B",
                 );
                 None
             }
         }
     });
-    if cx.diags.len() != before {
+
+    // The selection (FR-CFG-14).
+    let selection = match (p.uplink, p.strategy) {
+        (Some(_), Some(_)) => {
+            cx.err(
+                s,
+                &key,
+                "keep one of uplink and strategy: a policy sends its connections to one selection (FR-CFG-14)",
+            );
+            None
+        }
+        (None, None) => {
+            cx.err(
+                s,
+                &key,
+                "add uplink = \"NAME\" or strategy = \"NAME\": a policy says where its connections go (FR-CFG-14)",
+            );
+            None
+        }
+        (Some(name), None) => {
+            if env.uplinks.iter().any(|u| u.name == name) {
+                Some(SelectionRef::Uplink {
+                    name,
+                    fallback: p.fallback.unwrap_or(Fallback::Balance),
+                })
+            } else {
+                let hint = if env.overlays.iter().any(|o| o.interface == name) {
+                    ": it is an overlay's interface, and a policy sends connections to uplinks; the default stage uses the overlays"
+                } else {
+                    ""
+                };
+                cx.err(s, k("uplink"), format!("no uplink is named {name:?}{hint}"));
+                None
+            }
+        }
+        (None, Some(name)) => {
+            if p.fallback.is_some() {
+                cx.err(
+                    s,
+                    k("fallback"),
+                    "remove fallback, which applies only with uplink: a strategy's last_resort says what its connections get when no tier is healthy (FR-CFG-14)",
+                );
+            }
+            if env.strategies.iter().any(|x| x.name == name) {
+                Some(SelectionRef::Strategy(name))
+            } else {
+                cx.err(s, k("strategy"), format!("no strategy is named {name:?}"));
+                None
+            }
+        }
+    };
+
+    // FR-CFG-13: an explicit family needs a member that enables it.
+    if let (Some(f), Some(sel)) = (explicit, &selection) {
+        let names = sel.names(env.strategies);
+        let enabled = env
+            .uplinks
+            .iter()
+            .any(|u| names.contains(&u.name.as_str()) && u.path(f).is_some());
+        if !enabled {
+            cx.err(
+                s,
+                k("family"),
+                format!(
+                    "no uplink of the policy's selection enables {f}: add [uplink.{f}] to one of them, or change family (FR-CFG-13)"
+                ),
+            );
+        }
+    }
+
+    if cx.errors() != before {
         return None;
     }
     Some(Policy {
         name: p.name,
+        scope,
         family,
-        input_interface: p.input_interface,
+        input_interface,
         source,
         destination,
         protocol: p.protocol,
         destination_port,
-        uplink: uplink?,
-        fallback: p.fallback.unwrap_or(Fallback::Balance),
+        who,
+        selection: selection?,
     })
+}
+
+/// A unit a local policy may select (FR-CFG-15): a system service
+/// (`NAME.service`, `NAME@INSTANCE.service`) or a slice (`NAME.slice`);
+/// never a template, a glob, another unit type, PolyWAN's own unit or the
+/// root slice. Aliases, user units and the slices that contain PolyWAN's
+/// unit need the system manager, online.
+pub fn check_unit(name: &str) -> Result<(), String> {
+    if name.contains(['*', '?', '[', ']']) {
+        return Err(format!(
+            "{name:?} is a pattern: name one unit, and write one policy per unit (FR-CFG-15)"
+        ));
+    }
+    let ok_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-' | '@' | '\\');
+    if name.is_empty() || name.len() > 255 || !name.chars().all(ok_char) {
+        return Err(format!("{name:?} is not a systemd unit name"));
+    }
+    if name == OWN_UNIT {
+        return Err("PolyWAN's own unit cannot be selected: its connections are PolyWAN's probes and need no policy (FR-CFG-15)".into());
+    }
+    if name == "-.slice" {
+        return Err(
+            "-.slice is the root slice, which holds every unit: select a service or a narrower slice (FR-CFG-15)"
+                .into(),
+        );
+    }
+    if let Some(base) = name.strip_suffix(".service") {
+        if base.is_empty() || base.starts_with('@') {
+            return Err(format!("{name:?} is not a systemd unit name"));
+        }
+        if base.ends_with('@') {
+            return Err(format!(
+                "{name:?} is a template: name an instance, such as {}INSTANCE.service (FR-CFG-15)",
+                base
+            ));
+        }
+        return Ok(());
+    }
+    if let Some(base) = name.strip_suffix(".slice") {
+        if base.is_empty() || base.contains('@') {
+            return Err(format!("{name:?} is not a slice name"));
+        }
+        return Ok(());
+    }
+    Err(format!(
+        "{name:?} is neither a service nor a slice: unit selects a system service (NAME.service) or a slice (NAME.slice); user units are selected with application or launcher (FR-CFG-15)"
+    ))
 }
 
 fn notify(cx: &mut Ctx, raw: Option<Spanned<raw::Notify>>) -> Notify {
@@ -964,7 +1611,7 @@ fn check_events(cx: &mut Ctx, list: &[String], span: Option<&Range<usize>>, key:
         cx.err(span, key, "must not be empty (omit it for the default selection)");
     }
     for ev in list {
-        if !EVENT_TYPES.contains(&ev.as_str()) {
+        if !EventType::ALL.iter().any(|t| t.as_str() == ev) {
             cx.err(span, key, format!("unknown event type {ev:?}"));
         }
     }
@@ -973,12 +1620,7 @@ fn check_events(cx: &mut Ctx, list: &[String], span: Option<&Range<usize>>, key:
 fn api(cx: &mut Ctx, raw: Option<Spanned<raw::Api>>) -> Api {
     let span = span_of(&raw);
     let span = span.as_ref();
-    let a = raw.map(Spanned::into_inner).unwrap_or(raw::Api {
-        socket: None,
-        group: None,
-        status_socket: None,
-        status_group: None,
-    });
+    let a = raw.map(Spanned::into_inner).unwrap_or_default();
     let socket = a.socket.unwrap_or_else(|| PathBuf::from(DEFAULT_API_SOCKET));
     if let Err(m) = check_socket_path(&socket) {
         cx.err(span, "api.socket", m);

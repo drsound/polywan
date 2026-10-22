@@ -17,13 +17,13 @@ use tracing::{debug, error, info, warn};
 
 use crate::api::{Action, Answer, Order};
 use crate::checks;
-use crate::config::{self, Config, FirewallMode, OnShutdown};
+use crate::config::{self, Diagnostic, FirewallMode, OnShutdown, Resolved};
 use crate::discover::{self, Discovered};
 use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer};
 use crate::doc::finding::logged;
 use crate::doc::{
-    Channel, CheckFinding, CheckSeverity, Code, ErrorCode, ForgetResult, HealthState, Object, ObjectKind, ReloadResult,
-    RepairedKind, StepKind, WriteResult,
+    Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Finding, ForgetResult, HealthState, Object, ObjectKind,
+    ReloadResult, RepairedKind, Severity, StepKind, WriteResult,
 };
 use crate::events::{self, Bus, EventBody, NewEvent};
 use crate::health::{self, Hysteresis, Machine, Reason, Round};
@@ -173,7 +173,11 @@ enum Active {
     },
     /// A reload requested through the API: answered when it ends, with its
     /// errors or, once committed, when applied (FR-API-3).
-    Reloading { reply: oneshot::Sender<Answer> },
+    Reloading {
+        reply: oneshot::Sender<Answer>,
+        /// The digest the client read (FR-CFG-9).
+        if_digest: Option<String>,
+    },
     /// The binding of a removed uplink is being released (FR-MARK-4).
     Forgetting {
         seq: u64,
@@ -195,8 +199,16 @@ enum Active {
 /// What an applied command answers (FR-API-3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pending {
-    Drain { uplink: String, drained: bool },
-    Reload,
+    Drain {
+        uplink: String,
+        drained: bool,
+    },
+    /// The digest of the bytes captured and the warnings of the
+    /// validation (FR-CFG-8).
+    Reload {
+        digest: Option<String>,
+        findings: Vec<CheckFinding>,
+    },
 }
 
 impl Pending {
@@ -219,8 +231,8 @@ impl Pending {
                     failed_steps: failed,
                 },
             ),
-            Pending::Reload => {
-                let findings = failed
+            Pending::Reload { digest, mut findings } => {
+                let failed = failed
                     .iter()
                     .filter_map(|f| {
                         logged(CheckFinding::new(
@@ -232,14 +244,15 @@ impl Pending {
                             f.errno.map_or_else(String::new, |e| format!("errno {e}")),
                         ))
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
+                findings.splice(0..0, failed);
                 let answer = ReloadAnswer {
                     result: if partial {
                         ReloadResult::Partial
                     } else {
                         ReloadResult::Applied
                     },
-                    digest: None,
+                    digest,
                     findings,
                     generation,
                 };
@@ -273,17 +286,37 @@ enum ReloadPhase {
     /// The API listeners of the new configuration are being bound.
     Preparing {
         seq: u64,
-        config: Arc<Config>,
+        config: Arc<Resolved>,
+        checked: ReloadMeta,
     },
     Binding {
         seq: u64,
-        config: Arc<Config>,
+        config: Arc<Resolved>,
         drained: BTreeSet<UplinkId>,
+        checked: ReloadMeta,
     },
 }
 
+/// What a validated reload answers besides its result: the digest of the
+/// bytes captured and the warnings of its validation (FR-CFG-8).
+#[derive(Clone, Debug, Default)]
+struct ReloadMeta {
+    digest: Option<String>,
+    warnings: Vec<Diagnostic>,
+}
+
 struct Daemon {
-    cfg: Config,
+    cfg: Resolved,
+    /// The findings of the running configuration that the status shows
+    /// (FR-CFG-14, FR-CFG-16), from its validation's warnings.
+    config_findings: Vec<Finding>,
+    /// FR-CFG-18: since when the file on disk differs from the running
+    /// configuration, and the finding that says so once 60 s have passed;
+    /// FR-CFG-7: the finding of a different file at the default path.
+    file_differs_since: Option<Instant>,
+    file_findings: Vec<Finding>,
+    /// A read of the configuration file is in flight (FR-CFG-18).
+    file_check: bool,
     config_path: PathBuf,
     /// The I/O thread; taken at shutdown, which stops its lanes.
     io: Option<Io>,
@@ -515,13 +548,17 @@ fn failure_event(op: &str, kind: FailureKind, errno: Option<i32>, extack: Option
 
 /// `run`: startup (FR-REC-1, FR-REC-8, IMPL-6) and the event loop.
 pub async fn run(opts: Options) -> Result<()> {
-    let cfg = config::load(&opts.config).map_err(|e| ConfigRefused(e.to_string()))?;
+    let checked = config::load(&opts.config).map_err(|e| ConfigRefused(e.to_string()))?;
+    // FR-CFG-8: the warnings of the file, in the startup log.
+    for w in &checked.warnings {
+        warn!("{} {w}", w.code.as_str());
+    }
     // FR-CFG-5: nothing configured runs before its ownership is verified;
     // FR-HOOK-3: no subprocess may inherit a descriptor of ours.
     let inherited = crate::subprocess::inherited_descriptors();
-    let runnable = checks::runnable(&opts.config, &cfg, &inherited);
-    if !runnable.refused.is_empty() {
-        return Err(ConfigRefused(runnable.refused.join("\n")).into());
+    let runnable = checks::runnable(&opts.config, &checked.config, &inherited);
+    if runnable.refused.has_errors() {
+        return Err(ConfigRefused(runnable.refused.errors().join("\n")).into());
     }
     if !runnable.failed.is_empty() {
         bail!("{}", runnable.failed.join("\n"));
@@ -533,8 +570,8 @@ pub async fn run(opts: Options) -> Result<()> {
         );
     }
     let mut findings = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
-    if cfg.firewall.mode == FirewallMode::Managed {
-        let v = nftctl::run(&cfg.firewall.nft_path, &["--version"], None)
+    if checked.config.firewall.mode == FirewallMode::Managed {
+        let v = nftctl::run(&checked.config.firewall.nft_path, &["--version"], None)
             .await
             .unwrap_or_default();
         findings.extend(checks::nftables(&v));
@@ -548,10 +585,10 @@ pub async fn run(opts: Options) -> Result<()> {
     };
     let state_dir = if opts.dry_run {
         StateDir {
-            path: cfg.state_dir.clone(),
+            path: checked.config.state_dir.clone(),
         }
     } else {
-        StateDir::open(&cfg.state_dir).context("state directory")?
+        StateDir::open(&checked.config.state_dir).context("state directory")?
     };
     if opts.reset_state && !opts.dry_run {
         state_dir.reset().context("--reset-state")?;
@@ -565,12 +602,15 @@ pub async fn run(opts: Options) -> Result<()> {
         }
         m => m.context("manifest")?,
     };
+    // FR-MARK-4: recorded names get their numbers back.
+    let recorded = manifest.as_ref().map(Manifest::bindings).unwrap_or_default();
+    let config_warnings = checked.warnings;
+    let cfg = config::resolve(Arc::new(checked.config), &recorded)
+        .map_err(|e| ConfigRefused(config::refusal_text(&opts.config, &e)))?;
     let (manifest, without_manifest) = match manifest {
         Some(m) => {
-            let conflicts = m.check(&cfg);
-            if !conflicts.is_empty() {
-                let text = conflicts.iter().map(ToString::to_string).collect::<Vec<_>>();
-                return Err(ConfigRefused(text.join("\n")).into());
+            if let Some(conflict) = m.check(&cfg) {
+                return Err(ConfigRefused(conflict.to_string()).into());
             }
             (m, false)
         }
@@ -640,6 +680,10 @@ pub async fn run(opts: Options) -> Result<()> {
         status_line: String::new(),
         notify_retry: None,
         hand_back: None,
+        config_findings: status_findings(&config_warnings),
+        file_differs_since: None,
+        file_findings: Vec::new(),
+        file_check: false,
         reload: None,
         reload_again: false,
         reload_deferred: false,
@@ -801,21 +845,14 @@ pub async fn run(opts: Options) -> Result<()> {
 }
 
 /// The event types the email queue admits: none without email (FR-MAIL-2).
-fn email_selection(cfg: &Config) -> Vec<String> {
+fn email_selection(cfg: &Resolved) -> Vec<String> {
     cfg.notify.email.as_ref().map(|e| e.events.clone()).unwrap_or_default()
 }
 
-/// The system checks of `check-config` without `--offline` (§9).
-pub async fn check_system(path: &Path, cfg: &Config) -> Result<checks::Findings> {
-    // FR-CFG-5: nothing configured runs before its ownership is verified.
-    let mut f = checks::trusted(path, cfg);
-    if !f.errors.is_empty() {
-        return Ok(f);
-    }
-    f.extend(checks::identities(cfg));
-    f.extend(checks::kernel(
-        &std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default(),
-    ));
+/// The system checks of online `check-config` (§9, FR-CFG-8) on a
+/// configuration whose trust and accounts passed.
+pub async fn check_system(cfg: &Resolved) -> Result<checks::Findings> {
+    let mut f = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
     if cfg.firewall.mode == FirewallMode::Managed {
         let v = nftctl::run(&cfg.firewall.nft_path, &["--version"], None)
             .await
@@ -833,18 +870,27 @@ pub async fn check_system(path: &Path, cfg: &Config) -> Result<checks::Findings>
         .map_err(|e| anyhow::anyhow!("dump: {e}"))?
         .system;
     f.extend(system_findings(&system, cfg).await);
+    f.extend(checks::unmanaged_family(
+        &cfg.config,
+        &system,
+        &checks::forwarding(sysctl::read),
+    ));
     for d in sysctl::differences(&sysctl::desired(cfg), sysctl::read)? {
         let what = if cfg.routing.manage_sysctls {
             "will be set to"
         } else {
             "should be"
         };
-        f.warnings.push(format!(
-            "{} is {} and {what} {}",
-            d.setting.display(),
-            d.current,
-            d.setting.value
-        ));
+        f.warning(
+            Code::SysctlDiffers,
+            Object::setting(&d.setting.display().to_string()),
+            format!(
+                "{} is {} and {what} {}",
+                d.setting.display(),
+                d.current,
+                d.setting.value
+            ),
+        );
     }
     Ok(f)
 }
@@ -852,28 +898,103 @@ pub async fn check_system(path: &Path, cfg: &Config) -> Result<checks::Findings>
 /// The checks of the observed system that startup and `check-config`
 /// share: routing, downlinks, probe targets, sysctls, networkd and the
 /// nftables ruleset.
-async fn system_findings(system: &System, cfg: &Config) -> checks::Findings {
+async fn system_findings(system: &System, cfg: &Resolved) -> checks::Findings {
     let families: Vec<Family> = Family::ALL.into_iter().filter(|f| cfg.manages(*f)).collect();
     let mut f = checks::routing(system, Layout::of(cfg), cfg.routing.route_protocol, &families);
     f.extend(checks::downlinks(system, cfg));
-    f.errors.extend(checks::targets(&checks::local_addresses(system), cfg));
+    f.extend(checks::targets(&checks::local_addresses(system), cfg));
     f.extend(checks::accept_ra(cfg, sysctl::read));
     if checks::networkd_running() {
         f.extend(checks::networkd(Path::new("/")));
     }
     match nftctl::ruleset(&cfg.firewall.nft_path).await {
         Ok(r) => f.extend(checks::ruleset(&r, cfg)),
-        Err(e) => f.warnings.push(format!("cannot inspect the nftables ruleset: {e}")),
+        Err(e) => f.notes.push(format!("cannot inspect the nftables ruleset: {e}")),
     }
     f
 }
 
-fn report(f: &checks::Findings) -> Result<()> {
-    for w in &f.warnings {
-        warn!("{w}");
+/// The findings of a configuration's validation that the status shows
+/// (FR-API-8's S).
+fn status_findings(warnings: &[Diagnostic]) -> Vec<Finding> {
+    let since = events::rfc3339(std::time::SystemTime::now());
+    warnings
+        .iter()
+        .filter(|w| w.code.meta().appears.status)
+        .filter_map(|w| w.status_finding(&since))
+        .collect()
+}
+
+/// FR-CFG-18 and FR-CFG-7: the findings about the configuration file at
+/// `path` as it is on disk, against the running configuration's digest;
+/// `changed`: it has differed for at least [`FILE_CHANGED_AFTER`].
+fn file_findings(path: &str, running: &str, c: &worker::ConfigFile, changed: bool, since: &str) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut add = |code, severity, summary: String, detail: String| {
+        findings.extend(logged(Finding::new(
+            code,
+            severity,
+            Object::daemon(),
+            summary,
+            detail,
+            since.to_owned(),
+        )));
+    };
+    if changed {
+        match &c.state {
+            worker::FileState::Valid(_) => add(
+                Code::ConfigNotReloaded,
+                Severity::Info,
+                format!("{path} changed and was not reloaded"),
+                format!(
+                    "Check the edited configuration with polywan check-config, then apply it with polywan reload. Why: {path} changed after PolyWAN loaded it; the next start, a reboot included, reads it as it is now."
+                ),
+            ),
+            worker::FileState::Invalid { problem, .. } => add(
+                Code::ConfigFileInvalid,
+                Severity::Warning,
+                format!("{path} is invalid: the next start would fail"),
+                format!(
+                    "Fix {path} ({problem}), or restore the running version, before the next start: PolyWAN keeps running with the configuration it loaded, but would not start with the file as it is."
+                ),
+            ),
+            worker::FileState::Unreadable(why) => add(
+                Code::ConfigFileInvalid,
+                Severity::Warning,
+                format!("{path} cannot be read: the next start would fail"),
+                format!(
+                    "Restore {path} ({why}) before the next start: PolyWAN keeps running with the configuration it loaded, but would not start without the file."
+                ),
+            ),
+        }
     }
-    if !f.errors.is_empty() {
-        bail!("{}", f.errors.join("\n"));
+    if c.default_digest.as_deref().is_some_and(|d| d != running) {
+        let default = config::DEFAULT_PATH;
+        add(
+            Code::DefaultConfigDiffers,
+            Severity::Warning,
+            format!("{default} differs from the running configuration {path}"),
+            format!(
+                "Run PolyWAN with --config {default} or make {default} the file it runs. Why: this daemon runs {path}, while the next start of the packaged service and the systemd generator read {default}."
+            ),
+        );
+    }
+    findings
+}
+
+/// How long the file on disk may differ from the running configuration
+/// before the status says so (FR-CFG-18).
+const FILE_CHANGED_AFTER: Duration = Duration::from_secs(60);
+
+fn report(f: &checks::Findings) -> Result<()> {
+    for w in f.items.iter().filter(|d| !d.is_error()) {
+        warn!("{} {w}", w.code.as_str());
+    }
+    for n in &f.notes {
+        warn!("{n}");
+    }
+    if f.has_errors() {
+        bail!("{}", f.errors().join("\n"));
     }
     Ok(())
 }
@@ -1015,10 +1136,10 @@ impl Daemon {
         match listing {
             Ok(r) => {
                 let found = checks::flowtables(r, &self.cfg);
-                if found.is_empty() {
+                if !found.has_errors() {
                     self.recover("flow_offload");
                 } else {
-                    for e in &found {
+                    for e in found.errors() {
                         error!("{e}");
                     }
                     self.degrade("flow_offload");
@@ -1408,8 +1529,8 @@ impl Daemon {
         match action {
             Action::Drain { uplink, force } => self.start_drain(&uplink, true, force, reply),
             Action::Undrain { uplink } => self.start_drain(&uplink, false, false, reply),
-            Action::Reload => {
-                self.command = Some(Active::Reloading { reply });
+            Action::Reload { if_digest } => {
+                self.command = Some(Active::Reloading { reply, if_digest });
                 self.start_reload();
             }
             Action::Forget { uplink } => self.start_forget(uplink, reply),
@@ -1726,6 +1847,12 @@ impl Daemon {
                 })
                 .collect(),
             active,
+            findings: self
+                .config_findings
+                .iter()
+                .chain(&self.file_findings)
+                .cloned()
+                .collect(),
         }
     }
 
@@ -2401,7 +2528,53 @@ impl Daemon {
         self.dirty = true;
     }
 
+    /// FR-CFG-18 and FR-CFG-7: the configuration file as it is on disk,
+    /// against the running configuration.
+    fn config_file_checked(&mut self, c: worker::ConfigFile) {
+        self.file_check = false;
+        if self.reload.is_some() {
+            return;
+        }
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let changed = if c.state.digest() == Some(self.cfg.digest.as_str()) {
+            self.file_differs_since = None;
+            false
+        } else {
+            self.file_differs_since.get_or_insert_with(Instant::now).elapsed() >= FILE_CHANGED_AFTER
+        };
+        let path = self.config_path.display().to_string();
+        let mut findings = file_findings(&path, &self.cfg.digest, &c, changed, &since);
+        // FR-CFG-13, on the system as observed.
+        let unmanaged = checks::unmanaged_family(&self.cfg.config, &self.system, &c.forwarding);
+        findings.extend(unmanaged.items.iter().filter_map(|d| d.status_finding(&since)));
+        // A finding keeps its first time while it lasts.
+        for f in &mut findings {
+            if let Some(old) = self
+                .file_findings
+                .iter()
+                .find(|o| o.code() == f.code() && o.object() == f.object())
+            {
+                *f = old.clone();
+            }
+        }
+        if findings != self.file_findings {
+            for f in findings.iter().filter(|f| !self.file_findings.contains(f)) {
+                warn!("{} {}", f.code().as_str(), f.summary());
+            }
+            self.file_findings = findings;
+            self.status_dirty = true;
+        }
+    }
+
     async fn full_reconciliation(&mut self) {
+        if self.reload.is_none() && !std::mem::replace(&mut self.file_check, true) {
+            let default = PathBuf::from(config::DEFAULT_PATH);
+            self.lanes.check_config_file(
+                self.config_path.clone(),
+                self.cfg.digest.clone(),
+                (self.config_path != default).then_some(default),
+            );
+        }
         match observer::resync(&self.dumper, &self.scope, &self.system).await {
             Ok(v) => {
                 self.system = v.system;
@@ -2454,43 +2627,40 @@ impl Daemon {
             return;
         }
         let seq = self.next_seq();
+        let if_digest = match &self.command {
+            Some(Active::Reloading { if_digest, .. }) => if_digest.clone(),
+            _ => None,
+        };
         let context = worker::ReloadContext {
             structural: self.cfg.structural(),
             state_dir: self.cfg.state_dir.clone(),
             nft_path: self.cfg.firewall.nft_path.clone(),
             local_addresses: checks::local_addresses(&self.system),
+            bindings: self.manifest.bindings(),
+            if_digest,
         };
         self.lanes.validate_reload(seq, self.config_path.clone(), context);
         self.reload = Some(ReloadPhase::Validating(seq));
     }
 
-    fn reload_failed(&mut self, errors: &[String]) {
-        for e in errors {
-            error!("reload_failed: {e}");
+    fn reload_failed(&mut self, digest: Option<String>, errors: Vec<Diagnostic>) {
+        for e in &errors {
+            error!("reload_failed: {} {e}", e.code.as_str());
         }
         // A reload requested through the control socket gets the
-        // diagnostics (FR-API-3, IMPL-11), unless another reload follows.
+        // findings (FR-API-3, FR-CFG-8, IMPL-11), unless another reload
+        // follows.
         if !self.reload_again
-            && let Some(Active::Reloading { reply }) = self.command.take_if(|c| matches!(c, Active::Reloading { .. }))
+            && let Some(Active::Reloading { reply, .. }) =
+                self.command.take_if(|c| matches!(c, Active::Reloading { .. }))
         {
-            // Package 2 gives each refusal its own code; until then every
-            // validation error is `config_invalid`.
             let findings = errors
                 .iter()
-                .filter_map(|e| {
-                    logged(CheckFinding::new(
-                        Channel::Reload,
-                        Code::ConfigInvalid,
-                        CheckSeverity::Error,
-                        Object::daemon(),
-                        "the configuration was not reloaded; the running configuration is kept",
-                        e.clone(),
-                    ))
-                })
+                .filter_map(|e| e.finding(Channel::Reload, &self.config_path))
                 .collect();
             let answer = ReloadAnswer {
                 result: ReloadResult::Rejected,
-                digest: None,
+                digest,
                 findings,
                 generation: None,
             };
@@ -2521,29 +2691,44 @@ impl Daemon {
         if let Some(listing) = &outcome.running_flowtables {
             self.record_flowtables(listing);
         }
-        let (new, endpoints) = match outcome.result {
-            Ok((new, endpoints)) => (Arc::new(*new), endpoints),
-            Err(errors) => return self.reload_failed(&errors),
+        let digest = outcome.digest;
+        let v = match outcome.result {
+            Ok(v) => v,
+            Err(errors) => return self.reload_failed(digest, errors),
+        };
+        for w in &v.warnings {
+            warn!("{} {w}", w.code.as_str());
+        }
+        let checked = ReloadMeta {
+            digest,
+            warnings: v.warnings,
         };
         // FR-API-1, FR-MET-1: the listeners are prepared before the commit.
         let Some(api) = self.api.clone() else {
-            return self.reload_failed(&["the API is not running".to_owned()]);
+            let e = Diagnostic::invalid(None, "", "the API is not running");
+            return self.reload_failed(checked.digest, vec![e]);
         };
         let seq = self.next_seq();
-        self.lanes.prepare_api(seq, api, endpoints);
-        self.reload = Some(ReloadPhase::Preparing { seq, config: new });
+        self.lanes.prepare_api(seq, api, v.endpoints);
+        self.reload = Some(ReloadPhase::Preparing {
+            seq,
+            config: Arc::new(*v.config),
+            checked,
+        });
     }
 
     /// The API listeners are prepared: the manifest binding follows.
     fn api_prepared(&mut self, seq: u64, result: std::result::Result<(), String>) {
-        let Some(ReloadPhase::Preparing { config: new, .. }) = self
+        let Some(ReloadPhase::Preparing {
+            config: new, checked, ..
+        }) = self
             .reload
             .take_if(|r| matches!(r, ReloadPhase::Preparing { seq: s, .. } if *s == seq))
         else {
             return;
         };
         if let Err(e) = result {
-            return self.reload_failed(&[e]);
+            return self.reload_failed(checked.digest, vec![Diagnostic::listener_failed(e)]);
         }
         let drained: BTreeSet<UplinkId> = self
             .drained
@@ -2565,11 +2750,15 @@ impl Daemon {
                     seq,
                     config: new,
                     drained,
+                    checked,
                 })
             }
             Err(Lost::Full) => {
                 self.api_command(crate::api::Command::Rollback);
-                self.reload_failed(&["the persistence queue is full".to_owned()])
+                {
+                    let e = Diagnostic::invalid(None, "", "the persistence queue is full");
+                    self.reload_failed(checked.digest, vec![e])
+                }
             }
             Err(Lost::Closed) => self.lost(),
         }
@@ -2585,7 +2774,12 @@ impl Daemon {
 
     /// The manifest and the drain intent are written: the reload commits.
     fn reload_bound(&mut self, seq: u64, result: std::result::Result<(), Vec<String>>) {
-        let Some(ReloadPhase::Binding { config, drained, .. }) = self
+        let Some(ReloadPhase::Binding {
+            config,
+            drained,
+            checked,
+            ..
+        }) = self
             .reload
             .take_if(|r| matches!(r, ReloadPhase::Binding { seq: s, .. } if *s == seq))
         else {
@@ -2593,9 +2787,13 @@ impl Daemon {
         };
         if let Err(errors) = result {
             self.api_command(crate::api::Command::Rollback);
-            return self.reload_failed(&errors);
+            let errors = errors.into_iter().map(|e| Diagnostic::invalid(None, "", e)).collect();
+            return self.reload_failed(checked.digest, errors);
         }
         self.api_command(crate::api::Command::Commit);
+        self.config_findings = status_findings(&checked.warnings);
+        self.file_differs_since = None;
+        self.file_findings.clear();
         let new = Arc::unwrap_or_clone(config);
         self.drained = drained;
         self.cfg = new;
@@ -2638,13 +2836,22 @@ impl Daemon {
         ));
         // Committed: the API's reload completes when applied.
         if !self.reload_again
-            && let Some(Active::Reloading { reply }) = self.command.take_if(|c| matches!(c, Active::Reloading { .. }))
+            && let Some(Active::Reloading { reply, .. }) =
+                self.command.take_if(|c| matches!(c, Active::Reloading { .. }))
         {
+            let findings = checked
+                .warnings
+                .iter()
+                .filter_map(|w| w.finding(Channel::Reload, &self.config_path))
+                .collect();
             self.command = Some(Active::Applying {
                 target: None,
                 since: Instant::now(),
                 step: "respond reload",
-                answer: Pending::Reload,
+                answer: Pending::Reload {
+                    digest: checked.digest,
+                    findings,
+                },
                 reply,
             });
         }
@@ -2681,6 +2888,7 @@ impl Daemon {
                 self.handed_back(seq, result);
             }
             Done::Reload(outcome) => self.reload_validated(outcome),
+            Done::ConfigFile(c) => self.config_file_checked(c),
             Done::ApiPrepared { seq, result } => self.api_prepared(seq, result),
             Done::Drained { seq, result } => self.drained(seq, result),
             Done::Forgotten { seq, result, manifest } => {
@@ -2818,7 +3026,7 @@ impl Daemon {
         drop(self.io.take());
         self.write_checkpoint_now();
         if self.cfg.routing.on_shutdown == OnShutdown::Cleanup {
-            crate::cleanup::run(&self.cfg, &self.state_dir).await?;
+            crate::cleanup::run(&self.cfg.config, &self.state_dir).await?;
         }
         Ok(())
     }
@@ -2943,7 +3151,13 @@ mod tests {
             errno: Some(22),
         };
         let body = |a: Answer| serde_json::from_slice::<serde_json::Value>(&a.body).unwrap();
-        let reload = body(Pending::Reload.answer(None, vec![step.clone()]));
+        let reload = body(
+            Pending::Reload {
+                digest: None,
+                findings: Vec::new(),
+            }
+            .answer(None, vec![step.clone()]),
+        );
         assert_eq!(reload["result"], "partial");
         crate::doc::testing::expect_code(&reload, Code::ApplyFailed);
         let drain = body(
@@ -2957,10 +3171,60 @@ mod tests {
             (drain["result"].as_str(), drain["failed_steps"][0]["errno"].as_i64()),
             (Some("partial"), Some(22))
         );
-        let applied = body(Pending::Reload.answer(Some(4), Vec::new()));
+        let applied = body(
+            Pending::Reload {
+                digest: None,
+                findings: Vec::new(),
+            }
+            .answer(Some(4), Vec::new()),
+        );
         assert_eq!(
             (applied["result"].as_str(), applied["generation"].as_u64()),
             (Some("applied"), Some(4))
         );
+    }
+
+    /// FR-CFG-18 and FR-CFG-7: a file changed but not reloaded, an invalid
+    /// or missing one, and a different file at the default path.
+    #[test]
+    fn the_file_on_disk_is_compared_with_the_running_configuration() {
+        let file = |state| worker::ConfigFile {
+            state,
+            default_digest: None,
+            forwarding: Vec::new(),
+        };
+        let codes = |f: Vec<Finding>| serde_json::to_value(f).unwrap();
+        let p = "/etc/polywan/config.toml";
+        let valid = file(worker::FileState::Valid("b".into()));
+        assert!(file_findings(p, "a", &valid, false, "t").is_empty(), "not yet 60 s");
+        crate::doc::testing::expect_code(
+            &codes(file_findings(p, "a", &valid, true, "t")),
+            Code::ConfigNotReloaded,
+        );
+        let invalid = file(worker::FileState::Invalid {
+            digest: "b".into(),
+            problem: "line 12: unknown key `prioriy`".into(),
+        });
+        let f = file_findings(p, "a", &invalid, true, "t");
+        crate::doc::testing::expect_code(&codes(f.clone()), Code::ConfigFileInvalid);
+        assert!(
+            serde_json::to_value(&f).unwrap()[0]["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with(
+                    "Fix /etc/polywan/config.toml (line 12: unknown key `prioriy`), or restore the running version"
+                )
+        );
+        let missing = file(worker::FileState::Unreadable("No such file or directory".into()));
+        crate::doc::testing::expect_code(
+            &codes(file_findings(p, "a", &missing, true, "t")),
+            Code::ConfigFileInvalid,
+        );
+        let mut other = file(worker::FileState::Valid("a".into()));
+        other.default_digest = Some("c".into());
+        let f = file_findings("/srv/polywan.toml", "a", &other, false, "t");
+        crate::doc::testing::expect_code(&codes(f), Code::DefaultConfigDiffers);
+        other.default_digest = Some("a".into());
+        assert!(file_findings("/srv/polywan.toml", "a", &other, false, "t").is_empty());
     }
 }

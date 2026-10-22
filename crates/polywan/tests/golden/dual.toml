@@ -1,7 +1,8 @@
+[routing]
+fwmark_mask = 0x00ff0000
 [[downlink]]
 interface = "lan"
 [[uplink]]
-id = 1
 name = "a"
 interface = "wana"
 priority = 1
@@ -9,7 +10,6 @@ priority = 1
 [uplink.ipv6]
 nat = "masquerade"
 [[uplink]]
-id = 2
 name = "b"
 interface = "wanb"
 priority = 1
@@ -19,7 +19,6 @@ nat = "none"
 source = "2001:db8:1::1"
 nat = "snat"
 [[uplink]]
-id = 3
 name = "c"
 interface = "ppp0"
 [uplink.ipv6]

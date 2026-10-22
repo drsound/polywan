@@ -21,7 +21,6 @@ Satellite and mobile links have higher and more variable latency than fixed line
 
 ```toml
 [[uplink]]
-id = 2
 name = "starlink"
 description = "Starlink, backup"
 interface = "wan1"
@@ -49,7 +48,6 @@ A mobile uplink with a data cap is best kept in a worse priority group, used onl
 interface = "lan0"
 
 [[uplink]]
-id = 1
 name = "fiber"
 interface = "wan0"
 priority = 1
@@ -61,7 +59,6 @@ nat = "masquerade"
 nat = "masquerade"
 
 [[uplink]]
-id = 2
 name = "fwa5g"
 description = "5G, metered"
 interface = "wan1"

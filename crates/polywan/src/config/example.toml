@@ -10,16 +10,15 @@ all_down_policy = "ready"
 # table_base = 1000
 # rule_priority_base = 1000
 # route_protocol = 249
-# fwmark_mask = 0x00ff0000
+# fwmark_mask = 0xff000000
 
 # Internal networks whose traffic is routed through the uplinks.
 [[downlink]]
 interface = "lan0"
 
-# Each uplink has a stable id (1-63) that must never be reused for another
-# uplink; lower priority numbers are preferred, weights split new connections.
+# Each uplink is named by its name; lower priority numbers are preferred,
+# weights split new connections.
 [[uplink]]
-id = 1
 name = "fiber"
 description = "Fiber 1 Gbps (provider A)"
 interface = "wan0"
@@ -36,7 +35,6 @@ nat = "masquerade"
 nat = "masquerade"
 
 [[uplink]]
-id = 2
 name = "fwa5g"
 description = "5G FWA (provider B, CGNAT)"
 interface = "wan1"

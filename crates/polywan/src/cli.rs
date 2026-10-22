@@ -9,8 +9,11 @@ use hyper::{Method, StatusCode};
 use serde_json::Value;
 
 use crate::api::{self, client};
+use crate::config::{Config, Diagnostic, Resolved, resolve};
 use crate::doc::Document;
-use crate::doc::answer::{FollowNotice, NoticeKind};
+use crate::doc::answer::{CheckAnswer, FollowNotice, NoticeKind, ReloadAnswer};
+use crate::doc::{Channel, CheckFinding, CheckResult, ReloadResult};
+use std::sync::Arc;
 
 /// `println!` for the CLI's output: a closed standard output (`polywan
 /// status | head -1`) ends the process quietly with the status of a
@@ -40,21 +43,157 @@ pub fn write_stdout(args: std::fmt::Arguments<'_>, newline: bool) {
     }
 }
 
-/// Reads and validates a configuration file, for the commands that need it.
-pub fn load(path: &Path) -> Result<crate::config::Config> {
-    crate::config::load(path).map_err(|e| anyhow::anyhow!("{e}"))
+/// Reads and validates a configuration file offline, for the commands that
+/// need it.
+pub fn load(path: &Path) -> Result<Config> {
+    crate::config::load(path)
+        .map(|c| c.config)
+        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// [`load`] for the offline commands that act as root on what the
 /// configuration names (`cleanup`, `forget-uplink`): the configuration,
 /// the state directory and nft_path trusted as at startup (FR-CFG-5).
-pub fn load_trusted(path: &Path) -> Result<crate::config::Config> {
+pub fn load_trusted(path: &Path) -> Result<Config> {
     let cfg = load(path)?;
     let trust = crate::checks::trusted(path, &cfg);
-    if let Some(e) = trust.errors.first() {
+    if let Some(e) = trust.errors().first() {
         bail!("{e}");
     }
     Ok(cfg)
+}
+
+/// The bindings recorded in the configuration's state directory, read
+/// only (FR-MARK-4); none without a manifest.
+fn recorded_bindings(cfg: &Config) -> Result<Vec<crate::config::Binding>> {
+    let dir = crate::state::StateDir {
+        path: cfg.state_dir.clone(),
+    };
+    Ok(dir.manifest()?.map(|m| m.bindings()).unwrap_or_default())
+}
+
+/// [`load`], resolved against the bindings of the state directory, so
+/// that the numbers are those the daemon uses (`export-nft`).
+pub fn load_resolved(path: &Path) -> Result<Resolved> {
+    let cfg = load(path)?;
+    let recorded = recorded_bindings(&cfg)?;
+    resolve(Arc::new(cfg), &recorded).map_err(|e| anyhow::anyhow!("{}", crate::config::refusal_text(path, &e)))
+}
+
+/// A configuration that `check-config` rejected: its output says why, and
+/// the command exits with status 1 (§9).
+#[derive(Debug)]
+pub struct Rejected;
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the configuration was rejected")
+    }
+}
+
+impl std::error::Error for Rejected {}
+
+/// `check-config` (§9, FR-CFG-8): the file's validation and, without
+/// `offline`, the trust of what it names, the accounts, the compatibility
+/// with the state directory and the system checks, changing nothing.
+/// Prints the result; a rejected configuration is [`Rejected`].
+pub async fn check_config(path: &Path, offline: bool, json: bool) -> Result<()> {
+    let (digest, diagnostics) = check_candidate(path, offline).await?;
+    let accepted = !diagnostics.iter().any(Diagnostic::is_error);
+    if json {
+        let answer = check_answer(path, digest, &diagnostics);
+        crate::say!("{}", String::from_utf8_lossy(&answer.to_json()));
+    } else {
+        print_grouped(&diagnostics);
+        crate::say!("{}: {}", path.display(), if accepted { "valid" } else { "invalid" });
+    }
+    if accepted { Ok(()) } else { Err(Rejected.into()) }
+}
+
+/// The JSON output of `check-config` (FR-CFG-8).
+fn check_answer(path: &Path, digest: Option<String>, diagnostics: &[Diagnostic]) -> CheckAnswer {
+    let findings: Vec<CheckFinding> = diagnostics
+        .iter()
+        .filter_map(|d| d.finding(Channel::CheckConfig, path))
+        .collect();
+    CheckAnswer {
+        result: if diagnostics.iter().any(Diagnostic::is_error) {
+            CheckResult::Rejected
+        } else {
+            CheckResult::Accepted
+        },
+        digest,
+        findings,
+    }
+}
+
+/// The human output of `check-config` (§9): grouped by code, each with its
+/// message.
+fn print_grouped(diagnostics: &[Diagnostic]) {
+    let mut codes: Vec<_> = diagnostics.iter().map(|d| (d.severity, d.code)).collect();
+    codes.sort();
+    codes.dedup();
+    for (severity, code) in codes {
+        crate::say!("{} {}:", severity.as_str(), code.as_str());
+        for d in diagnostics.iter().filter(|d| d.code == code && d.severity == severity) {
+            crate::say!("  {d}");
+        }
+    }
+}
+
+/// The digest of the bytes captured, if any, and every diagnostic of the
+/// candidate (FR-CFG-8): the steps of a reload, the compatibility with the
+/// state directory instead of the running configuration, and online the
+/// system checks.
+async fn check_candidate(path: &Path, offline: bool) -> Result<(Option<String>, Vec<Diagnostic>)> {
+    if offline {
+        return Ok(match crate::config::capture(path) {
+            Err(e) => (None, vec![Diagnostic::invalid(None, "", format!("cannot read: {e}"))]),
+            Ok(c) => (
+                Some(c.digest.clone()),
+                crate::config::check(&c).map_or_else(|d| d, |c| c.warnings),
+            ),
+        });
+    }
+    // The state directory, read only, never created (FR-CFG-8): its
+    // structural settings and the bindings that resolution gives back.
+    let mut manifest = None;
+    let state = |cfg: &Config| {
+        let m = crate::state::StateDir {
+            path: cfg.state_dir.clone(),
+        }
+        .manifest()
+        .map_err(|e| {
+            vec![Diagnostic::error(
+                crate::doc::Code::StateUnrecognised,
+                crate::doc::Object::daemon(),
+                "state_dir",
+                format!("the manifest cannot be used: {e} (IMPL-6)"),
+            )]
+        })?;
+        let bindings = m.as_ref().map(crate::state::Manifest::bindings).unwrap_or_default();
+        manifest = m;
+        Ok(bindings)
+    };
+    let (digest, validated) = crate::worker::validate_file(path, None, state, None, &[]);
+    let (resolved, mut out) = match validated {
+        Ok(v) => v,
+        Err(d) => return Ok((digest, d)),
+    };
+    if let Some(conflict) = manifest.as_ref().and_then(|m| m.check(&resolved)) {
+        out.push(Diagnostic::error(
+            crate::doc::Code::ManifestConflict,
+            crate::doc::Object::setting("routing"),
+            "routing",
+            conflict.to_string(),
+        ));
+    }
+    let system = crate::daemon::check_system(&resolved).await?;
+    out.extend(system.items);
+    for n in system.notes {
+        tracing::warn!("{n}");
+    }
+    Ok((digest, out))
 }
 
 /// The server's message in an error response (FR-API-3).
@@ -320,20 +459,42 @@ pub async fn drain(socket: &Path, name: &str, drain: bool, force: bool) -> Resul
     Ok(())
 }
 
-/// `reload` (FR-API-3): the validation errors, or the applied generation.
-pub async fn reload(socket: &Path) -> Result<()> {
-    let (status, v) = match post(socket, "/v1/reload", None, api::DEADLINE).await {
+/// `reload` (FR-API-3, FR-CFG-8, FR-CFG-9): the findings, or the applied
+/// generation; with `if_digest`, only if the file still has that digest;
+/// with `json`, FR-CFG-8's object.
+pub async fn reload(socket: &Path, if_digest: Option<&str>, json: bool) -> Result<()> {
+    let body = if_digest.map(|d| serde_json::json!({ "if_digest": d }).to_string());
+    let (status, v) = match post(socket, "/v1/reload", body, api::DEADLINE).await {
         Ok(answer) => answer,
         // A reload that changes the control socket's path or access closes
         // this connection when it commits, before the answer (IMPL-10).
-        Err(client::Error::Exchange(e)) => bail!(
-            "{}: no answer ({e}): the outcome of the reload is unknown; a change of the control socket's path or access closes the connection that requested it, and `polywan events` shows config_reloaded or reload_failed",
-            socket.display()
-        ),
+        Err(client::Error::Exchange(e)) => {
+            if json {
+                let unknown = ReloadAnswer {
+                    result: ReloadResult::Unknown,
+                    digest: None,
+                    findings: Vec::new(),
+                    generation: None,
+                };
+                crate::say!("{}", String::from_utf8_lossy(&unknown.to_json()));
+            }
+            bail!(
+                "{}: no answer ({e}): the outcome of the reload is unknown; a change of the control socket's path or access closes the connection that requested it, and `polywan events` shows config_reloaded or reload_failed",
+                socket.display()
+            )
+        }
         Err(e) => return Err(e).with_context(|| socket.display().to_string()),
     };
     if status != StatusCode::OK && v.get("result").is_none() {
         bail!("reload: {status}: {}", error_text(&v));
+    }
+    if json {
+        // FR-CFG-8: the daemon's object as it is.
+        crate::say!("{v}");
+        if v["result"] != "applied" {
+            bail!("reload: {}", v["result"].as_str().unwrap_or("unknown"));
+        }
+        return Ok(());
     }
     // FR-CFG-8: `rejected` with the findings that refused it, `partial`
     // with the failed steps.
@@ -491,4 +652,60 @@ pub async fn notify_test_offline(path: &Path, lock: &Path) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     print_reports(&reports)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::Code;
+    use crate::doc::testing::expect_code;
+
+    fn candidate(name: &str, text: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("polywan-cli-{}-{name}", std::process::id()));
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+
+    /// AS-58 (offline part of the `--json` output): a rejected and an
+    /// accepted candidate, each with the digest of the bytes read and its
+    /// findings with file, line and key (FR-CFG-8).
+    #[tokio::test]
+    async fn as58_check_config_json_has_result_digest_and_findings() {
+        let bad = candidate(
+            "bad.toml",
+            "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\nprioriy = 1\n[uplink.ipv4]\n",
+        );
+        let (digest, d) = check_candidate(&bad, true).await.unwrap();
+        assert_eq!(digest, Some(crate::config::digest(&std::fs::read(&bad).unwrap())));
+        let v = serde_json::to_value(check_answer(&bad, digest, &d)).unwrap();
+        assert_eq!(v["result"], "rejected");
+        expect_code(&v, Code::ConfigInvalid);
+        let f = &v["findings"][0];
+        assert_eq!(
+            (f["severity"].as_str(), f["key"].as_str()),
+            (Some("error"), Some("prioriy"))
+        );
+        assert_eq!(f["line"].as_u64(), Some(4), "{f}");
+        assert_eq!(f["file"].as_str(), bad.to_str());
+        // Accepted with a warning: no line has a priority (FR-CFG-14).
+        let good = candidate(
+            "good.toml",
+            "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
+        );
+        let (digest, d) = check_candidate(&good, true).await.unwrap();
+        let v = serde_json::to_value(check_answer(&good, digest.clone(), &d)).unwrap();
+        assert_eq!(v["result"], "accepted");
+        assert_eq!(v["digest"].as_str(), digest.as_deref());
+        expect_code(&v, Code::NoDefaultLines);
+        assert_eq!(v["findings"][0]["severity"], "warning");
+        // A file that cannot be read has no digest.
+        let (digest, d) = check_candidate(Path::new("/nonexistent/polywan.toml"), true)
+            .await
+            .unwrap();
+        assert_eq!(digest, None);
+        assert!(d[0].is_error());
+        for p in [bad, good] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }

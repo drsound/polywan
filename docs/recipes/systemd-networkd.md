@@ -75,7 +75,6 @@ LAN hosts then get IPv6 addresses from the ULA prefix, which PolyWAN masquerades
 interface = "lan0"
 
 [[uplink]]
-id = 1
 name = "fiber"
 interface = "wan0"
 priority = 1
@@ -88,7 +87,6 @@ nat = "masquerade"
 nat = "masquerade"
 
 [[uplink]]
-id = 2
 name = "cable"
 interface = "wan1"
 priority = 1

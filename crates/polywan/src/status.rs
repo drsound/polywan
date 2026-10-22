@@ -24,6 +24,9 @@ pub struct Status {
     pub paths: Vec<PathStatus>,
     /// The active set of each managed family, by uplink name.
     pub active: BTreeMap<&'static str, Vec<String>>,
+    /// The active findings (FR-API-6, FR-API-7); package 17 completes the
+    /// section (bounds, incidents, the order of degraded findings).
+    pub findings: Vec<crate::doc::Finding>,
 }
 
 impl Status {

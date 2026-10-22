@@ -23,8 +23,14 @@ pub struct Config {
     #[cfg_attr(feature = "schema", schemars(with = "Option<Health>"))]
     pub health: Option<Spanned<Health>>,
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<Strategy>"))]
+    pub strategy: Vec<Spanned<Strategy>>,
+    #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(with = "Vec<Policy>"))]
     pub policy: Vec<Spanned<Policy>>,
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<Overlay>"))]
+    pub overlay: Vec<Spanned<Overlay>>,
     #[cfg_attr(feature = "schema", schemars(with = "Option<Notify>"))]
     pub notify: Option<Spanned<Notify>>,
     #[cfg_attr(feature = "schema", schemars(with = "Option<Api>"))]
@@ -35,7 +41,7 @@ pub struct Config {
     pub state_dir: Option<Spanned<PathBuf>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Routing {
@@ -46,6 +52,12 @@ pub struct Routing {
     pub all_down_policy: Option<AllDownPolicy>,
     pub discovery_tables: Option<Vec<TableRef>>,
     pub manage_sysctls: Option<bool>,
+    pub arp_interfaces: Option<ArpInterfaces>,
+    pub multipath_hash: Option<MultipathHash>,
+    pub flow_offload: Option<FlowOffload>,
+    pub udp_recovery: Option<bool>,
+    pub overlay_kill_switch: Option<bool>,
+    pub overlay_kill_switch_allow_local_network: Option<bool>,
     pub reconcile_interval: Option<String>,
     pub on_shutdown: Option<OnShutdown>,
 }
@@ -56,6 +68,34 @@ pub struct Routing {
 pub enum AllDownPolicy {
     Ready,
     Keep,
+}
+
+/// Where the ARP settings of §4.6 are written.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum ArpInterfaces {
+    Uplinks,
+    All,
+}
+
+/// What spreads new connections over a multipath route's members (§4.6).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum MultipathHash {
+    Addresses,
+    Layer4,
+}
+
+/// `routing.flow_offload` (§4.8).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum FlowOffload {
+    Auto,
+    On,
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -74,7 +114,7 @@ pub enum TableRef {
     Name(String),
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Firewall {
@@ -95,23 +135,26 @@ pub enum FirewallMode {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Downlink {
-    pub interface: String,
+    pub interface: Option<String>,
+    pub permanent_mac: Option<String>,
+    pub offload: Option<bool>,
 }
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Uplink {
-    pub id: i64,
     pub name: String,
     pub description: Option<String>,
-    pub interface: String,
+    pub interface: Option<String>,
+    pub permanent_mac: Option<String>,
     pub priority: Option<i64>,
     pub weight: Option<i64>,
     #[cfg_attr(feature = "schema", schemars(with = "Option<Path>"))]
     pub ipv4: Option<Spanned<Path>>,
     #[cfg_attr(feature = "schema", schemars(with = "Option<Path>"))]
     pub ipv6: Option<Spanned<Path>>,
+    pub offload: Option<bool>,
     #[cfg_attr(feature = "schema", schemars(with = "Option<Health>"))]
     pub health: Option<Spanned<Health>>,
 }
@@ -140,6 +183,7 @@ pub enum Nat {
 #[serde(deny_unknown_fields)]
 pub struct Health {
     pub interval: Option<String>,
+    pub standby_interval: Option<String>,
     pub timeout: Option<String>,
     pub attempts: Option<i64>,
     pub required_reachable: Option<i64>,
@@ -171,16 +215,51 @@ pub struct Quality {
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
+pub struct Strategy {
+    pub name: String,
+    pub tiers: Vec<Vec<String>>,
+    pub last_resort: Option<LastResort>,
+}
+
+/// What a strategy's new connections get while no tier has a healthy
+/// candidate (§4.4).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum LastResort {
+    Default,
+    Block,
+    Ready,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub name: String,
-    pub family: PolicyFamily,
+    pub scope: Option<Scope>,
+    pub family: Option<PolicyFamily>,
     pub input_interface: Option<String>,
     pub source: Option<String>,
     pub destination: Option<String>,
     pub protocol: Option<Protocol>,
     pub destination_port: Option<PortSpec>,
-    pub uplink: String,
+    pub user: Option<UserRef>,
+    pub unit: Option<String>,
+    pub application: Option<String>,
+    pub launcher: Option<String>,
+    pub uplink: Option<String>,
+    pub strategy: Option<String>,
     pub fallback: Option<Fallback>,
+}
+
+/// `policy[].scope` (§4.5).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    Forwarded,
+    Local,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -191,7 +270,7 @@ pub enum PolicyFamily {
     Ipv6,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
@@ -210,12 +289,29 @@ pub enum PortSpec {
     Range(String),
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+/// `policy[].user`: a user name (a string) or a numeric uid (an integer).
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(untagged)]
+pub enum UserRef {
+    Uid(i64),
+    Name(String),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Fallback {
     Balance,
     Block,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Overlay {
+    pub interface: String,
+    pub bootstrap_dns: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -251,7 +347,7 @@ pub struct Hook {
     pub timeout: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Api {

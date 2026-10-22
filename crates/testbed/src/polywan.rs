@@ -31,7 +31,6 @@ pub fn daemon_bin() -> Result<PathBuf> {
 #[derive(Clone, Debug)]
 pub struct UplinkSpec {
     pub uplink: Uplink,
-    pub id: u8,
     pub priority: Option<u16>,
     pub weight: u16,
     /// The `nat` of the IPv6 section; `None` leaves it out.
@@ -44,10 +43,9 @@ pub struct UplinkSpec {
 impl UplinkSpec {
     /// Priority 1, weight 1, and IPv6 paths that masquerade: IPv6 has no
     /// NAT default (FR-NAT-1) and the LAN prefix is routed by no provider.
-    pub fn new(uplink: Uplink, id: u8) -> UplinkSpec {
+    pub fn new(uplink: Uplink) -> UplinkSpec {
         UplinkSpec {
             uplink,
-            id,
             priority: Some(1),
             weight: 1,
             ipv6_nat: Some("masquerade"),
@@ -115,12 +113,14 @@ impl HealthSpec {
 }
 
 /// The `fwmark_mask` the scenarios run with: `POLYWAN_TEST_FWMARK_MASK` (for
-/// example `0xff`, `0x00ff0000`, `0xff000000`, AS-43), the default otherwise.
+/// example `0xff`, `0x00ff0000`, `0xff000000`, AS-43), the default
+/// (`0xff000000`) otherwise. [`config`] writes the key only for a mask that
+/// is not the default.
 pub fn mask() -> u32 {
     std::env::var("POLYWAN_TEST_FWMARK_MASK")
         .ok()
         .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
-        .unwrap_or(0x00ff_0000)
+        .unwrap_or(0xff00_0000)
 }
 
 /// A field value placed in the PolyWAN field of the mark (FR-MARK-3).
@@ -159,7 +159,7 @@ pub fn dual(uplinks: &[UplinkSpec]) -> String {
 pub fn config(uplinks: &[UplinkSpec], families: &[Family], health: &HealthSpec, routing: &str, extra: &str) -> String {
     let mut s = String::new();
     let mut routing = routing.to_owned();
-    if mask() != 0x00ff_0000 {
+    if mask() != 0xff00_0000 {
         routing = format!("fwmark_mask = {:#x}\n{routing}", mask());
     }
     if !routing.is_empty() {
@@ -169,8 +169,7 @@ pub fn config(uplinks: &[UplinkSpec], families: &[Family], health: &HealthSpec, 
     for u in uplinks {
         let _ = writeln!(
             s,
-            "[[uplink]]\nid = {}\nname = \"{}\"\ninterface = \"{}\"",
-            u.id,
+            "[[uplink]]\nname = \"{}\"\ninterface = \"{}\"",
             u.uplink.to_string().to_lowercase(),
             u.uplink.l3_iface()
         );

@@ -89,7 +89,7 @@ impl ObjectName {
         if name.len() <= NAME_BYTES {
             return name.into();
         }
-        let suffix = format!("~{}", &crate::config::digest(name)[..8]);
+        let suffix = format!("~{}", &crate::config::digest(name.as_bytes())[..8]);
         let keep = boundary(name, NAME_BYTES - suffix.len());
         format!("{}{suffix}", &name[..keep]).into()
     }

@@ -1,0 +1,467 @@
+//! The configuration resolved against bindings (FR-MARK-4, FR-CFG-17): the
+//! numbers allocated to the names of the validated [`Config`].
+//!
+//! Provisional (impl-2.1 package 2, design note D2 and D3): the bindings
+//! are an in-memory input, which the daemon fills from the 2.0 manifest's
+//! uplink bindings; package 3 adds the write-ahead persistence of every
+//! kind. The resolved form keeps the 2.0 shapes (`uplinks[].id`,
+//! `policies` one per family with an uplink id) that the 2.0 planner,
+//! generator and state code read, and refuses what they cannot do yet
+//! rather than ignoring it; packages 5 to 12 lift those refusals.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use ipnet::IpNet;
+
+use super::{
+    Api, Config, Diagnostic, Fallback, Firewall, Health, Identity, Notify, PathSettings, Protocol, Routing, Scope,
+    SelectionRef, Structural,
+};
+use crate::doc::{Code, Object, ObjectKind};
+use crate::model::{Family, GroupKey, NumberKind, SelectionKey, UplinkId};
+
+/// The kinds of keys a number is bound to (FR-MARK-4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BindingKind {
+    Uplink,
+    Overlay,
+    Selection,
+    Group,
+}
+
+impl BindingKind {
+    /// The kind of number it holds: uplinks and overlays share path ids.
+    pub fn numbers(self) -> NumberKind {
+        match self {
+            BindingKind::Uplink | BindingKind::Overlay => NumberKind::Path,
+            BindingKind::Selection => NumberKind::Selection,
+            BindingKind::Group => NumberKind::Group,
+        }
+    }
+
+    /// The word of `polywan forget KIND NAME`.
+    pub fn word(self) -> &'static str {
+        match self {
+            BindingKind::Uplink => "uplink",
+            BindingKind::Overlay => "overlay",
+            BindingKind::Selection => "selection",
+            BindingKind::Group => "group",
+        }
+    }
+
+    fn object(self) -> ObjectKind {
+        match self {
+            BindingKind::Uplink => ObjectKind::Uplink,
+            BindingKind::Overlay => ObjectKind::Overlay,
+            BindingKind::Selection => ObjectKind::Selection,
+            BindingKind::Group => ObjectKind::Group,
+        }
+    }
+}
+
+/// A number bound to a key: an uplink's name, an overlay's interface, a
+/// selection's or a group's key as FR-MARK-4 writes it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Binding {
+    pub kind: BindingKind,
+    pub key: String,
+    pub number: u8,
+}
+
+/// The bindings recorded before this resolution, in use or reserved.
+pub type Bindings = [Binding];
+
+/// An uplink with its path id, in the 2.0 shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedUplink {
+    pub id: UplinkId,
+    pub name: String,
+    pub description: String,
+    /// The interface name (identities by permanent address are refused
+    /// until discovery follows them, package 12).
+    pub interface: String,
+    pub priority: Option<u16>,
+    pub weight: u16,
+    pub ipv4: Option<PathSettings>,
+    pub ipv6: Option<PathSettings>,
+    pub offload: bool,
+    pub health: Health,
+}
+
+impl ResolvedUplink {
+    pub fn path(&self, family: Family) -> Option<&PathSettings> {
+        match family {
+            Family::V4 => self.ipv4.as_ref(),
+            Family::V6 => self.ipv6.as_ref(),
+        }
+    }
+
+    pub fn families(&self) -> impl Iterator<Item = Family> + '_ {
+        Family::ALL.into_iter().filter(|f| self.path(*f).is_some())
+    }
+}
+
+/// A forwarded policy for one family over one uplink, in the 2.0 shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedPolicy {
+    pub name: String,
+    pub family: Family,
+    /// `None`: any downlink.
+    pub input_interface: Option<String>,
+    pub source: Option<IpNet>,
+    pub destination: Option<IpNet>,
+    pub protocol: Option<Protocol>,
+    pub destination_port: Option<(u16, u16)>,
+    pub uplink: UplinkId,
+    pub fallback: Fallback,
+}
+
+/// The configuration resolved against bindings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolved {
+    pub routing: Routing,
+    pub firewall: Firewall,
+    /// Downlink interface names.
+    pub downlinks: Vec<String>,
+    pub uplinks: Vec<ResolvedUplink>,
+    pub policies: Vec<ResolvedPolicy>,
+    pub notify: Notify,
+    pub api: Api,
+    pub metrics_listen: Option<SocketAddr>,
+    pub state_dir: PathBuf,
+    /// SHA-256 of the bytes captured (FR-CFG-7).
+    pub digest: String,
+    /// Every number this configuration uses, by key.
+    pub bindings: Vec<Binding>,
+    /// The validated configuration it was resolved from.
+    pub config: Arc<Config>,
+}
+
+impl Resolved {
+    pub fn structural(&self) -> Structural {
+        self.config.structural()
+    }
+
+    /// Whether at least one uplink enables the family (§4.3).
+    pub fn manages(&self, family: Family) -> bool {
+        self.config.manages(family)
+    }
+
+    pub fn uplink(&self, id: UplinkId) -> Option<&ResolvedUplink> {
+        self.uplinks.iter().find(|u| u.id == id)
+    }
+
+    /// The number bound to a key of this configuration.
+    pub fn number(&self, kind: BindingKind, key: &str) -> Option<u8> {
+        self.bindings
+            .iter()
+            .find(|b| b.kind == kind && b.key == key)
+            .map(|b| b.number)
+    }
+}
+
+/// Allocates numbers for the configuration's keys (FR-MARK-4, FR-CFG-17):
+/// a recorded key gets its number back; a new key the lowest number of its
+/// kind that is neither recorded nor allocated, uplinks first, then
+/// overlays, in the order of their blocks, and selections and groups in
+/// the order in which policies first name them.
+fn allocate(config: &Config, recorded: &Bindings) -> Result<Vec<Binding>, Vec<Diagnostic>> {
+    let keys: Vec<(BindingKind, String)> = config
+        .uplinks
+        .iter()
+        .map(|u| (BindingKind::Uplink, u.name.clone()))
+        .chain(
+            config
+                .overlays
+                .iter()
+                .map(|o| (BindingKind::Overlay, o.interface.clone())),
+        )
+        .chain(
+            config
+                .selections()
+                .iter()
+                .map(|s| (BindingKind::Selection, SelectionKey::to_string(s))),
+        )
+        .chain(
+            config
+                .groups()
+                .iter()
+                .map(|g| (BindingKind::Group, GroupKey::to_string(g))),
+        )
+        .collect();
+    let mut out: Vec<Binding> = Vec::new();
+    let mut errors = Vec::new();
+    let mut full: Vec<NumberKind> = Vec::new();
+    for (kind, key) in &keys {
+        if let Some(b) = recorded.iter().find(|b| b.kind == *kind && b.key == *key) {
+            out.push(b.clone());
+            continue;
+        }
+        let numbers = kind.numbers();
+        let taken = |n: u8| {
+            recorded
+                .iter()
+                .chain(out.iter())
+                .any(|b| b.kind.numbers() == numbers && b.number == n)
+        };
+        match (1..=numbers.max()).find(|n| !taken(*n)) {
+            Some(number) => out.push(Binding {
+                kind: *kind,
+                key: key.clone(),
+                number,
+            }),
+            None if !full.contains(&numbers) => {
+                full.push(numbers);
+                errors.push(capacity(*kind, numbers, recorded, &keys));
+            }
+            None => {}
+        }
+    }
+    if errors.is_empty() { Ok(out) } else { Err(errors) }
+}
+
+/// `config_capacity` for a limit reached through reserved numbers: the
+/// message names the reserved keys and the command that releases each.
+fn capacity(kind: BindingKind, numbers: NumberKind, recorded: &Bindings, keys: &[(BindingKind, String)]) -> Diagnostic {
+    let reserved: Vec<String> = recorded
+        .iter()
+        .filter(|b| b.kind.numbers() == numbers && !keys.iter().any(|(k, n)| *k == b.kind && *n == b.key))
+        .map(|b| format!("{} (polywan forget {} {})", b.key, b.kind.word(), b.key))
+        .collect();
+    let what = match numbers {
+        NumberKind::Path => "path ids (uplinks and overlays)",
+        NumberKind::Selection => "selection numbers",
+        NumberKind::Group => "group numbers",
+    };
+    Diagnostic::error(
+        Code::ConfigCapacity,
+        Object::new(kind.object(), kind.word()),
+        kind.word(),
+        format!(
+            "every one of the {} {what} is taken, {} of them reserved by keys no longer in the configuration: release those you no longer need with: {} (FR-CFG-17)",
+            numbers.max(),
+            reserved.len(),
+            reserved.join(", ")
+        ),
+    )
+}
+
+/// A feature the 2.0 runtime cannot apply yet (design note D3).
+fn pending(key: &str, what: &str, package: u8) -> Diagnostic {
+    Diagnostic::invalid(
+        None,
+        key,
+        format!("{what} is not implemented yet in this development build (implementation package {package})"),
+    )
+}
+
+/// Resolves a validated configuration against the recorded bindings.
+pub fn resolve(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec<Diagnostic>> {
+    let c = &*config;
+    let mut errors = Vec::new();
+    if c.host_mode() {
+        errors.push(pending(
+            "downlink",
+            "host mode (a configuration without [[downlink]])",
+            5,
+        ));
+    }
+    if !c.overlays.is_empty() {
+        errors.push(pending("overlay", "[[overlay]]", 9));
+    }
+    if c.routing.overlay_kill_switch {
+        errors.push(pending("routing.overlay_kill_switch", "the kill switch", 9));
+    }
+    let mac = |i: &Identity| matches!(i, Identity::PermanentMac(_));
+    if c.uplinks.iter().any(|u| mac(&u.identity)) || c.downlinks.iter().any(|d| mac(&d.identity)) {
+        errors.push(pending("permanent_mac", "identifying a device by permanent_mac", 12));
+    }
+    let bindings = match allocate(c, recorded) {
+        Ok(b) => b,
+        Err(e) => {
+            errors.extend(e);
+            Vec::new()
+        }
+    };
+    let id_of = |name: &str| {
+        bindings
+            .iter()
+            .find(|b| b.kind == BindingKind::Uplink && b.key == name)
+            .and_then(|b| UplinkId::new(b.number))
+    };
+    let uplinks: Vec<ResolvedUplink> = c
+        .uplinks
+        .iter()
+        .filter_map(|u| {
+            Some(ResolvedUplink {
+                id: id_of(&u.name)?,
+                name: u.name.clone(),
+                description: u.description.clone(),
+                interface: u.identity.interface()?.to_owned(),
+                priority: u.priority,
+                weight: u.weight,
+                ipv4: u.ipv4.clone(),
+                ipv6: u.ipv6.clone(),
+                offload: u.offload,
+                health: u.health.clone(),
+            })
+        })
+        .collect();
+    let mut policies = Vec::new();
+    for (i, p) in c.policies.iter().enumerate() {
+        let key = format!("policy[{i}]");
+        if p.scope == Scope::Local {
+            errors.push(pending(&key, "a local policy (scope = \"local\")", 5));
+            continue;
+        }
+        let (name, fallback) = match &p.selection {
+            SelectionRef::Uplink { name, fallback } => (name, *fallback),
+            SelectionRef::Strategy(_) => {
+                errors.push(pending(&key, "a policy naming a strategy", 5));
+                continue;
+            }
+        };
+        let (Some(u), Some(uplink)) = (c.uplink_named(name), id_of(name)) else {
+            continue;
+        };
+        for family in Family::ALL.into_iter().filter(|f| c.manages(*f) && p.applies_to(*f)) {
+            if u.path(family).is_some() {
+                policies.push(ResolvedPolicy {
+                    name: p.name.clone(),
+                    family,
+                    input_interface: p
+                        .input_interface
+                        .as_ref()
+                        .and_then(|d| d.interface().map(str::to_owned)),
+                    source: p.source,
+                    destination: p.destination,
+                    protocol: p.protocol,
+                    destination_port: p.destination_port,
+                    uplink,
+                    fallback,
+                });
+            } else if fallback == Fallback::Block {
+                errors.push(pending(
+                    &key,
+                    &format!("a terminal policy over {family}, which its uplink does not enable,"),
+                    5,
+                ));
+            }
+            // A falling-through policy in a family its uplink does not
+            // enable hands its connections to the default stage: no rule.
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(Resolved {
+        routing: c.routing.clone(),
+        firewall: c.firewall.clone(),
+        downlinks: c
+            .downlinks
+            .iter()
+            .filter_map(|d| d.identity.interface().map(str::to_owned))
+            .collect(),
+        uplinks,
+        policies,
+        notify: c.notify.clone(),
+        api: c.api.clone(),
+        metrics_listen: c.metrics_listen,
+        state_dir: c.state_dir.clone(),
+        digest: c.digest.clone(),
+        bindings,
+        config,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::parse;
+
+    const TWO: &str = "[[downlink]]\ninterface = \"lan\"\n\
+        [[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n\
+        [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\npriority = 1\n[uplink.ipv4]\n";
+
+    fn ids(r: &Resolved) -> Vec<(String, u8)> {
+        r.uplinks.iter().map(|u| (u.name.clone(), u.id.get())).collect()
+    }
+
+    fn bound(kind: BindingKind, key: &str, number: u8) -> Binding {
+        Binding {
+            kind,
+            key: key.into(),
+            number,
+        }
+    }
+
+    #[test]
+    fn as19_ids_follow_bindings_not_order() {
+        let c = Arc::new(parse(TWO).unwrap());
+        let fresh = resolve(Arc::clone(&c), &[]).unwrap();
+        assert_eq!(ids(&fresh), [("a".into(), 1), ("b".into(), 2)]);
+        // The same file gives the same ids on a fresh state directory.
+        assert_eq!(ids(&resolve(c, &[]).unwrap()), ids(&fresh));
+        // Reordered, with a removed uplink still reserved: no id moves, a
+        // new name gets the lowest free one.
+        let text = TWO.replace("name = \"a\"", "name = \"c\"").replace("wana", "ppp0");
+        let c = Arc::new(parse(&text).unwrap());
+        let recorded = [bound(BindingKind::Uplink, "a", 1), bound(BindingKind::Uplink, "b", 2)];
+        assert_eq!(ids(&resolve(c, &recorded).unwrap()), [("c".into(), 3), ("b".into(), 2)]);
+    }
+
+    #[test]
+    fn as55_reserved_numbers_name_their_forget_commands() {
+        let c = Arc::new(parse(TWO).unwrap());
+        let recorded: Vec<Binding> = (1..=62)
+            .map(|n| bound(BindingKind::Uplink, &format!("old{n}"), n))
+            .chain([bound(BindingKind::Uplink, "a", 63)])
+            .collect();
+        let e = resolve(c, &recorded).unwrap_err();
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].code, Code::ConfigCapacity);
+        assert!(e[0].message.contains("polywan forget uplink old1"), "{}", e[0].message);
+        assert!(!e[0].message.contains("forget uplink a "), "{}", e[0].message);
+    }
+
+    #[test]
+    fn selections_share_a_number_per_uplink() {
+        let text = format!(
+            "{TWO}[[policy]]\nname = \"p\"\nsource = \"10.0.0.0/8\"\nuplink = \"a\"\n\
+             [[policy]]\nname = \"q\"\ndestination = \"10.0.0.0/8\"\nuplink = \"a\"\nfallback = \"block\"\n"
+        );
+        let r = resolve(Arc::new(parse(&text).unwrap()), &[]).unwrap();
+        assert_eq!(r.number(BindingKind::Selection, "uplink:a"), Some(1));
+        assert_eq!(
+            r.bindings.iter().filter(|b| b.kind == BindingKind::Selection).count(),
+            1
+        );
+        assert_eq!(r.policies.len(), 2);
+    }
+
+    #[test]
+    fn policies_without_family_expand_over_the_uplinks_families() {
+        let text = TWO.replace(
+            "name = \"b\"\ninterface = \"wanb\"\npriority = 1\n[uplink.ipv4]\n",
+            "name = \"b\"\ninterface = \"wanb\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n",
+        ) + "[[policy]]\nname = \"all\"\nprotocol = \"tcp\"\nuplink = \"b\"\n\
+             [[policy]]\nname = \"fall\"\nprotocol = \"tcp\"\nuplink = \"a\"\n";
+        let r = resolve(Arc::new(parse(&text).unwrap()), &[]).unwrap();
+        let got: Vec<(&str, Family)> = r.policies.iter().map(|p| (p.name.as_str(), p.family)).collect();
+        // `fall` falls through in IPv6, which a does not enable: no rule.
+        assert_eq!(got, [("all", Family::V4), ("all", Family::V6), ("fall", Family::V4)]);
+        let terminal = text.replace("uplink = \"a\"\n", "uplink = \"a\"\nfallback = \"block\"\n");
+        assert!(resolve(Arc::new(parse(&terminal).unwrap()), &[]).is_err());
+    }
+
+    #[test]
+    fn features_of_later_packages_are_refused_for_now() {
+        let host = "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n";
+        let e = resolve(Arc::new(parse(host).unwrap()), &[]).unwrap_err();
+        assert!(e[0].message.contains("not implemented yet"), "{}", e[0].message);
+        let mac = TWO.replace("interface = \"wana\"", "permanent_mac = \"02:00:00:00:00:01\"");
+        assert!(resolve(Arc::new(parse(&mac).unwrap()), &[]).is_err());
+    }
+}

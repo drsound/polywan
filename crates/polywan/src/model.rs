@@ -67,6 +67,63 @@ impl fmt::Display for UplinkId {
     }
 }
 
+/// A selection's key (FR-MARK-4): a strategy, written as its name, or the
+/// single-tier selection of a policy's `uplink = "NAME"`, written
+/// `uplink:NAME`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SelectionKey {
+    Strategy(String),
+    Uplink(String),
+}
+
+impl fmt::Display for SelectionKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SelectionKey::Strategy(name) => f.write_str(name),
+            SelectionKey::Uplink(name) => write!(f, "uplink:{name}"),
+        }
+    }
+}
+
+/// A group's key (FR-CFG-15, FR-MARK-4): `unit:NAME`, `application:ID` or
+/// `launcher:NAME`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GroupKey {
+    Unit(String),
+    Application(String),
+    Launcher(String),
+}
+
+impl fmt::Display for GroupKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GroupKey::Unit(n) => write!(f, "unit:{n}"),
+            GroupKey::Application(n) => write!(f, "application:{n}"),
+            GroupKey::Launcher(n) => write!(f, "launcher:{n}"),
+        }
+    }
+}
+
+/// The kinds of numbers PolyWAN allocates (FR-MARK-4, FR-CFG-17): path ids
+/// shared by uplinks and overlays, selection numbers, group numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum NumberKind {
+    Path,
+    Selection,
+    Group,
+}
+
+impl NumberKind {
+    /// The highest number of the kind (FR-MARK-2): 63 path ids, 31
+    /// selections, 31 groups; numbering starts at 1.
+    pub fn max(self) -> u8 {
+        match self {
+            NumberKind::Path => UplinkId::MAX,
+            NumberKind::Selection | NumberKind::Group => 31,
+        }
+    }
+}
+
 /// A (uplink, family) pair (SPEC.md §2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PathKey {
@@ -120,7 +177,8 @@ pub struct FwMask {
 }
 
 impl FwMask {
-    pub const DEFAULT: FwMask = FwMask { shift: 16 };
+    /// `0xff000000` (§11.2, FR-MARK-1).
+    pub const DEFAULT: FwMask = FwMask { shift: 24 };
 
     /// Accepts a mask of exactly 8 contiguous bits.
     pub fn new(mask: u32) -> Option<FwMask> {
@@ -164,7 +222,8 @@ mod tests {
 
     #[test]
     fn mask_needs_eight_contiguous_bits() {
-        assert_eq!(FwMask::new(0x00ff_0000), Some(FwMask::DEFAULT));
+        assert_eq!(FwMask::new(0xff00_0000), Some(FwMask::DEFAULT));
+        assert_eq!(FwMask::new(0x00ff_0000).map(FwMask::shift), Some(16));
         assert_eq!(FwMask::new(0xff).map(FwMask::shift), Some(0));
         assert_eq!(FwMask::new(0xff00_0000).map(FwMask::shift), Some(24));
         for bad in [0, 0x7f, 0x1ff, 0x00ff_0100, 0xf0f0, 0xffff] {
@@ -174,7 +233,7 @@ mod tests {
 
     #[test]
     fn encoding_follows_the_spec_examples() {
-        let m = FwMask::DEFAULT;
+        let m = FwMask::new(0x00ff_0000).unwrap();
         let one = UplinkId::new(1).unwrap();
         // FR-MARK-3: the probe value of uplink 1 is 0x00410000/0x00ff0000.
         assert_eq!(m.encode(FieldValue::probe(one)), 0x0041_0000);

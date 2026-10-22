@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use crate::config::{AutoOr, Config, PathSettings, Uplink};
+use crate::config::{AutoOr, PathSettings, Resolved, ResolvedUplink};
 use crate::health::Reason;
 use crate::model::{Family, PathKey};
 use crate::netlink::NexthopMessage;
@@ -33,7 +33,7 @@ pub struct Discovered {
 }
 
 /// Discovers every configured path.
-pub fn discover(config: &Config, system: &System, own_protocol: u8) -> BTreeMap<PathKey, Discovered> {
+pub fn discover(config: &Resolved, system: &System, own_protocol: u8) -> BTreeMap<PathKey, Discovered> {
     let mut out = BTreeMap::new();
     for u in &config.uplinks {
         for family in u.families() {
@@ -62,15 +62,15 @@ pub fn discover(config: &Config, system: &System, own_protocol: u8) -> BTreeMap<
     out
 }
 
-fn usable(a: &ObservedAddress) -> bool {
+pub(crate) fn usable(a: &ObservedAddress) -> bool {
     a.global() && !a.tentative() && !a.dad_failed()
 }
 
 fn discover_path(
-    config: &Config,
+    config: &Resolved,
     system: &System,
     own_protocol: u8,
-    u: &Uplink,
+    u: &ResolvedUplink,
     family: Family,
     p: &PathSettings,
 ) -> Discovered {
@@ -200,7 +200,7 @@ pub(crate) fn contains(net: IpAddr, len: u8, a: IpAddr) -> bool {
 /// FR-DISC-3: the best default route of the discovery tables that uses the
 /// interface.
 fn auto_gateway(
-    config: &Config,
+    config: &Resolved,
     system: &System,
     own_protocol: u8,
     family: Family,
@@ -243,7 +243,7 @@ fn candidates(
 /// Whether a default route through a nexthop group uses the interface: by
 /// the group's members, which the kernel also reports as resolved next hops
 /// unless `nexthop_compat_mode` is 0.
-fn group_routes(config: &Config, system: &System, own_protocol: u8, family: Family, ifindex: u32) -> bool {
+fn group_routes(config: &Resolved, system: &System, own_protocol: u8, family: Family, ifindex: u32) -> bool {
     let now = std::time::Instant::now();
     config.routing.discovery_tables.iter().any(|t| {
         candidates(system, own_protocol, family, *t, now).any(|r| {

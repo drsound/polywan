@@ -1275,6 +1275,67 @@
       ],
       "type": "string"
     },
+    "Feature": {
+      "description": "The features a reduced finding can name (FR-API-6 `features`).",
+      "enum": [
+        "offload",
+        "udp_recovery",
+        "kill_switch",
+        "overlays",
+        "groups",
+        "notifications"
+      ],
+      "type": "string"
+    },
+    "Finding": {
+      "description": "A finding at runtime, as the status and the events publish it.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "detail": {
+          "$ref": "#/$defs/Bounded4096"
+        },
+        "feature": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Feature"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "object": {
+          "$ref": "#/$defs/Object"
+        },
+        "related": {
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "type": "array"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "since": {
+          "description": "RFC 3339, UTC.",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/Bounded256"
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "object",
+        "summary",
+        "detail",
+        "since"
+      ],
+      "type": "object"
+    },
     "FindingChange": {
       "description": "A finding that changed, in a state event about several (FR-EV-2):\nits previous and current severity, `None` while it is not active.",
       "properties": {
@@ -1989,6 +2050,13 @@
         "config_digest": {
           "type": "string"
         },
+        "findings": {
+          "description": "The active findings (FR-API-6, FR-API-7); package 17 completes the\nsection (bounds, incidents, the order of degraded findings).",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "type": "array"
+        },
         "generation": {
           "$ref": "#/$defs/Generations"
         },
@@ -2041,6 +2109,7 @@
         "uplinks",
         "paths",
         "active",
+        "findings",
         "uptime_seconds"
       ],
       "type": "object"

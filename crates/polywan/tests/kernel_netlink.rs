@@ -17,6 +17,11 @@ use polywan::plan::{self, Input, PathInput, ReadyPath};
 mod common;
 use common::private_netns;
 
+/// The validated and resolved configuration (ids in configuration order).
+fn resolved(text: &str) -> config::Resolved {
+    config::resolve(std::sync::Arc::new(config::parse(text).unwrap()), &[]).unwrap()
+}
+
 fn ip(args: &str) {
     let ok = Command::new("ip")
         .args(args.split_whitespace())
@@ -61,14 +66,12 @@ fn ifindex(name: &str) -> u32 {
 const CONFIG: &str = r#"[[downlink]]
 interface = "lan"
 [[uplink]]
-id = 1
 name = "a"
 interface = "d1"
 priority = 1
 weight = 3
 [uplink.ipv4]
 [[uplink]]
-id = 2
 name = "b"
 interface = "d2"
 priority = 1
@@ -101,7 +104,7 @@ async fn routes(c: &Client, f: Family, table: u32) -> Vec<ObservedRoute> {
 async fn planned_layout_is_installed_dumped_and_removed() {
     private_netns();
     let (d1, d2) = topology();
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = resolved(CONFIG);
     let id = |n| UplinkId::new(n).unwrap();
     let path = |ifindex, gw: [u8; 4], src: [u8; 4]| PathInput {
         ready: Some(ReadyPath {

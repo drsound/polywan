@@ -21,7 +21,8 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
 use crate::checks;
-use crate::config::{self, Config, Structural};
+use crate::config::{self, Diagnostic, Resolved, Structural};
+use crate::doc::{Code, Object};
 use crate::model::Family;
 use crate::nftctl;
 use crate::state::{Checkpoint, DrainState, Manifest, StateDir};
@@ -128,7 +129,7 @@ pub enum PersistJob {
     /// uplinks write-ahead and prunes the drain intent (FR-SEL-3).
     Bind {
         seq: u64,
-        config: Arc<Config>,
+        config: Arc<Resolved>,
         drain: Option<DrainState>,
     },
     /// Restores the settings of families no longer managed (FR-REC-9).
@@ -189,6 +190,8 @@ pub enum Done {
         manifest: Manifest,
     },
     Reload(ReloadOutcome),
+    /// The configuration file as it is on disk (FR-CFG-18, FR-CFG-7).
+    ConfigFile(ConfigFile),
     /// The API listeners of a reloaded configuration are bound (FR-API-1).
     ApiPrepared {
         seq: u64,
@@ -196,12 +199,22 @@ pub enum Done {
     },
 }
 
-/// A validated reload, or why it was rejected; the flowtable inspection
-/// of the running configuration either way (FR-CT-2).
+/// A validated reload, or the findings that rejected it; the digest of the
+/// bytes captured, if any (FR-CFG-7, FR-CFG-8), and the flowtable
+/// inspection of the running configuration either way (FR-CT-2).
 pub struct ReloadOutcome {
     pub seq: u64,
-    pub result: Result<(Box<Config>, Vec<crate::api::Endpoint>), Vec<String>>,
+    pub digest: Option<String>,
+    pub result: Result<Validated, Vec<Diagnostic>>,
     pub running_flowtables: Option<Result<Value, String>>,
+}
+
+/// A reloaded configuration that passed validation.
+pub struct Validated {
+    pub config: Box<Resolved>,
+    pub endpoints: Vec<crate::api::Endpoint>,
+    /// The warnings and information that accept it (FR-CFG-8).
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Senders of the lanes.
@@ -274,6 +287,18 @@ impl Lanes {
         });
     }
 
+    /// Reads the configuration file as it is on disk (FR-CFG-18); its
+    /// offline validation only when its digest differs from `running`.
+    pub fn check_config_file(&self, path: PathBuf, running: String, default: Option<PathBuf>) {
+        let done = self.done.clone();
+        self.handle.spawn(async move {
+            let checked = tokio::task::spawn_blocking(move || config_file(&path, &running, default.as_deref())).await;
+            if let Ok(c) = checked {
+                let _ = done.send(Done::ConfigFile(c)).await;
+            }
+        });
+    }
+
     /// Validates a reload on the I/O runtime: reading and checking the file,
     /// the trust of the binaries and the accounts, the inspection of the
     /// flowtables against the running and the proposed configuration.
@@ -286,6 +311,68 @@ impl Lanes {
     }
 }
 
+/// The configuration file on disk, compared with the running one at a full
+/// reconciliation (FR-CFG-18), and the file at the default path when the
+/// daemon runs another one (FR-CFG-7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigFile {
+    pub state: FileState,
+    /// The digest of the file at the default path; `None` when it is the
+    /// running file's path or cannot be read.
+    pub default_digest: Option<String>,
+    /// The families whose forwarding the kernel has on (FR-CFG-13).
+    pub forwarding: Vec<Family>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileState {
+    /// Valid offline, with the digest of its bytes.
+    Valid(String),
+    /// Invalid offline: its digest and the first problem (`line 12:
+    /// unknown key ...`).
+    Invalid { digest: String, problem: String },
+    /// Missing or unreadable: why.
+    Unreadable(String),
+}
+
+impl FileState {
+    pub fn digest(&self) -> Option<&str> {
+        match self {
+            FileState::Valid(d) | FileState::Invalid { digest: d, .. } => Some(d),
+            FileState::Unreadable(_) => None,
+        }
+    }
+}
+
+/// Reads the configuration file and, when its digest differs from the
+/// running configuration's, validates it offline (FR-CFG-18).
+pub fn config_file(path: &std::path::Path, running: &str, default: Option<&std::path::Path>) -> ConfigFile {
+    let state = match config::capture(path) {
+        Err(e) => FileState::Unreadable(e.to_string()),
+        Ok(c) if c.digest == running => FileState::Valid(c.digest),
+        Ok(c) => match config::check(&c) {
+            Ok(_) => FileState::Valid(c.digest),
+            Err(d) => FileState::Invalid {
+                digest: c.digest,
+                problem: d
+                    .iter()
+                    .find(|d| d.is_error())
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+            },
+        },
+    };
+    let default_digest = default
+        .filter(|d| *d != path)
+        .and_then(|d| config::capture(d).ok())
+        .map(|c| c.digest);
+    ConfigFile {
+        state,
+        default_digest,
+        forwarding: checks::forwarding(sysctl::read),
+    }
+}
+
 /// What reload validation needs of the running configuration.
 pub struct ReloadContext {
     pub structural: Structural,
@@ -293,50 +380,155 @@ pub struct ReloadContext {
     pub nft_path: PathBuf,
     /// The router's addresses when the reload was requested (FR-PROBE-2).
     pub local_addresses: Vec<checks::LocalAddress>,
+    /// The bindings recorded in the manifest (FR-MARK-4).
+    pub bindings: Vec<config::Binding>,
+    /// The digest the requester read; the reload is refused when the bytes
+    /// captured differ (FR-CFG-9).
+    pub if_digest: Option<String>,
+}
+
+/// A configuration resolved with its warnings, or the findings that refuse
+/// it.
+pub type Validation = Result<(Resolved, Vec<Diagnostic>), Vec<Diagnostic>>;
+
+/// The validation steps of a reload and of online `check-config` that
+/// need no observed system: the capture, the condition, the file's own
+/// rules, the reload rules against the running configuration, trust and
+/// accounts (and, with `inherited`, the descriptors hooks would inherit),
+/// and the resolution against the bindings that `state` gives for the
+/// validated configuration (FR-CFG-3 to FR-CFG-9).
+pub fn validate_file(
+    path: &std::path::Path,
+    running: Option<(&Structural, &std::path::Path)>,
+    state: impl FnOnce(&config::Config) -> Result<Vec<config::Binding>, Vec<Diagnostic>>,
+    if_digest: Option<&str>,
+    inherited: &[i32],
+) -> (Option<String>, Validation) {
+    let capture = match config::capture(path) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                None,
+                Err(vec![Diagnostic::invalid(None, "", format!("cannot read: {e}"))]),
+            );
+        }
+    };
+    let digest = Some(capture.digest.clone());
+    // FR-CFG-9: before anything else, so that nothing of the reload happens.
+    if let Some(wanted) = if_digest
+        && !wanted.eq_ignore_ascii_case(&capture.digest)
+    {
+        let d = Diagnostic::error(
+            Code::DigestMismatch,
+            Object::daemon(),
+            "",
+            format!(
+                "the file changed since it was read (its digest is now {}): read it again, then reload with the new digest (FR-CFG-9)",
+                capture.digest
+            ),
+        );
+        return (digest, Err(vec![d]));
+    }
+    let checked = match config::check(&capture) {
+        Ok(c) => c,
+        Err(d) => return (digest, Err(d)),
+    };
+    if let Some((structural, state_dir)) = running {
+        let mut refused: Vec<Diagnostic> = structural
+            .changes(&checked.config.structural())
+            .into_iter()
+            .map(|key| {
+                Diagnostic::error(
+                    Code::ManifestConflict,
+                    Object::setting(key),
+                    key,
+                    "a structural setting cannot change on reload: stop PolyWAN, run `polywan cleanup`, then start with the new setting (FR-CFG-4)",
+                )
+            })
+            .collect();
+        // The state directory holds the bindings and the sysctl baselines.
+        if checked.config.state_dir != state_dir {
+            refused.push(Diagnostic::invalid(
+                None,
+                "state_dir",
+                "state_dir cannot change on reload; stop, move the state directory, then start (FR-CFG-4)",
+            ));
+        }
+        if !refused.is_empty() {
+            return (digest, Err(refused));
+        }
+    }
+    // FR-CFG-5: nothing configured runs before its ownership is verified.
+    let runnable = checks::runnable(path, &checked.config, inherited);
+    let mut errors = runnable.refused.items;
+    errors.extend(runnable.failed.into_iter().map(|m| Diagnostic::invalid(None, "", m)));
+    if errors.iter().any(Diagnostic::is_error) {
+        return (digest, Err(errors));
+    }
+    let bindings = match state(&checked.config) {
+        Ok(b) => b,
+        Err(e) => return (digest, Err(e)),
+    };
+    match config::resolve(Arc::new(checked.config), &bindings) {
+        Ok(r) => (digest, Ok((r, checked.warnings))),
+        Err(e) => (digest, Err(e)),
+    }
 }
 
 async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> ReloadOutcome {
-    let reject = |errors: Vec<String>, running_flowtables| ReloadOutcome {
+    let path_owned = path.to_owned();
+    let ReloadContext {
+        structural,
+        state_dir,
+        nft_path,
+        local_addresses,
+        bindings,
+        if_digest,
+    } = running;
+    let loaded = tokio::task::spawn_blocking(move || {
+        let (digest, result) = validate_file(
+            &path_owned,
+            Some((&structural, &state_dir)),
+            |_| Ok(bindings),
+            if_digest.as_deref(),
+            &crate::subprocess::inherited_descriptors(),
+        );
+        let result = result.and_then(|(new, warnings)| {
+            let targets = checks::targets(&local_addresses, &new);
+            if targets.has_errors() {
+                return Err(targets.items);
+            }
+            let endpoints = crate::api::endpoints(&new).map_err(|e| vec![Diagnostic::listener_failed(e)])?;
+            Ok((new, endpoints, warnings))
+        });
+        (digest, result)
+    })
+    .await;
+    let (digest, loaded) = match loaded {
+        Ok(l) => l,
+        Err(e) => (
+            None,
+            Err(vec![Diagnostic::invalid(
+                None,
+                "",
+                format!("validation task failed: {e}"),
+            )]),
+        ),
+    };
+    let reject = |errors: Vec<Diagnostic>, running_flowtables| ReloadOutcome {
         seq,
+        digest: digest.clone(),
         result: Err(errors),
         running_flowtables,
     };
-    let path_owned = path.to_owned();
-    let loaded = tokio::task::spawn_blocking(move || {
-        let new = config::load(&path_owned).map_err(|e| vec![e.to_string()])?;
-        if new.structural() != running.structural {
-            return Err(vec![
-                "structural settings cannot change on reload (FR-CFG-4)".to_owned(),
-            ]);
-        }
-        // The state directory holds the bindings and the sysctl baselines.
-        if new.state_dir != running.state_dir {
-            return Err(vec![
-                "state_dir cannot change on reload; stop, move the state directory, then start".to_owned(),
-            ]);
-        }
-        // FR-CFG-5: nothing configured runs before its ownership is verified.
-        let errors = checks::runnable(&path_owned, &new, &crate::subprocess::inherited_descriptors()).errors();
-        if !errors.is_empty() {
-            return Err(errors);
-        }
-        let errors = checks::targets(&running.local_addresses, &new);
-        if !errors.is_empty() {
-            return Err(errors);
-        }
-        let endpoints = crate::api::endpoints(&new).map_err(|e| vec![e])?;
-        Ok((new, endpoints))
-    })
-    .await;
-    let (new, endpoints) = match loaded {
-        Ok(Ok(c)) => c,
-        Ok(Err(e)) => return reject(e, None),
-        Err(e) => return reject(vec![format!("validation task failed: {e}")], None),
+    let (new, endpoints, warnings) = match loaded {
+        Ok(c) => c,
+        Err(e) => return reject(e, None),
     };
     // FR-CT-2: inspect against the running configuration, and refuse a
     // proposed configuration that would match.
-    let listing = nftctl::flowtables(&running.nft_path).await;
-    let proposed = if new.firewall.nft_path == running.nft_path {
+    let listing = nftctl::flowtables(&nft_path).await;
+    let proposed = if new.firewall.nft_path == nft_path {
         listing.clone()
     } else {
         nftctl::flowtables(&new.firewall.nft_path).await
@@ -344,15 +536,29 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
     match proposed {
         Ok(r) => {
             let found = checks::flowtables(&r, &new);
-            if !found.is_empty() {
-                return reject(found, Some(listing));
+            if found.has_errors() {
+                return reject(found.items, Some(listing));
             }
         }
-        Err(e) => return reject(vec![format!("cannot inspect the flowtables: {e}")], Some(listing)),
+        Err(e) => {
+            return reject(
+                vec![Diagnostic::invalid(
+                    None,
+                    "",
+                    format!("cannot inspect the flowtables: {e}"),
+                )],
+                Some(listing),
+            );
+        }
     }
     ReloadOutcome {
         seq,
-        result: Ok((Box::new(new), endpoints)),
+        digest,
+        result: Ok(Validated {
+            config: Box::new(new),
+            endpoints,
+            warnings,
+        }),
         running_flowtables: Some(listing),
     }
 }
@@ -611,4 +817,83 @@ fn apply_sysctls(
         info!("set {} = {} (was {})", d.setting.display(), d.setting.value, d.current);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str, text: &[u8]) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("polywan-worker-{}-{name}", std::process::id()));
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+
+    /// FR-CFG-18: the file on disk as a full reconciliation reads it:
+    /// valid with its digest, invalid with its first problem, or missing.
+    #[test]
+    fn the_file_on_disk_is_read_and_validated_offline() {
+        let text = b"[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n";
+        let valid = file("valid.toml", text);
+        let c = config_file(&valid, "", None);
+        assert_eq!(c.state, FileState::Valid(config::digest(text)));
+        assert_eq!(c.default_digest, None);
+        let invalid = file("invalid.toml", b"[[uplink]]\nname = \"a\"\nprioriy = 1\n");
+        match config_file(&invalid, "", Some(&valid)).state {
+            FileState::Invalid { problem, .. } => {
+                assert!(problem.starts_with("line 3: prioriy: unknown key"), "{problem}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            config_file(&invalid, "", Some(&valid)).default_digest,
+            Some(config::digest(text)),
+            "the default path's file differs from the running one"
+        );
+        // The running configuration's file is not validated again.
+        let digest = config::digest(&std::fs::read(&invalid).unwrap());
+        assert_eq!(config_file(&invalid, &digest, None).state, FileState::Valid(digest));
+        let missing = std::env::temp_dir().join("polywan-worker-missing.toml");
+        assert!(matches!(
+            config_file(&missing, "", None).state,
+            FileState::Unreadable(_)
+        ));
+        for p in [valid, invalid] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// FR-CFG-4: the structural settings a reload changes, by key.
+    #[test]
+    fn structural_changes_name_their_keys() {
+        let a = config::resolved(
+            "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n",
+        );
+        let mut b = a.structural();
+        b.table_base = 2000;
+        assert_eq!(a.structural().changes(&b), ["routing.table_base"]);
+        assert!(b.changes(&b).is_empty());
+    }
+
+    /// FR-CFG-9 (AS-58): a stale `if_digest` refuses the reload before
+    /// anything else, the file's own validation included, with
+    /// `digest_mismatch` and the digest of the bytes captured.
+    #[test]
+    fn as58_a_stale_digest_refuses_the_reload_first() {
+        let p = file("stale.toml", b"x = 1\n");
+        let (digest, r) = validate_file(&p, None, |_| Ok(Vec::new()), Some(&"0".repeat(64)), &[]);
+        assert_eq!(digest, Some(config::digest(b"x = 1\n")));
+        let e = r.err().unwrap();
+        assert_eq!(e.len(), 1, "{e:?}");
+        let findings: Vec<_> = e
+            .iter()
+            .filter_map(|d| d.finding(crate::doc::Channel::Reload, &p))
+            .collect();
+        crate::doc::testing::expect_code(&serde_json::to_value(findings).unwrap(), Code::DigestMismatch);
+        // The current digest passes the condition: the file's own problems
+        // follow.
+        let (_, r) = validate_file(&p, None, |_| Ok(Vec::new()), digest.as_deref(), &[]);
+        assert_eq!(r.err().unwrap()[0].code, Code::ConfigInvalid);
+        let _ = std::fs::remove_file(p);
+    }
 }

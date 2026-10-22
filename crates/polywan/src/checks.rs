@@ -10,24 +10,64 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::config::{AutoOr, Config};
+use crate::config::{AutoOr, Config, Diagnostic, Resolved};
 use crate::discover;
+use crate::doc::{CheckSeverity, Code, Object, ObjectKind};
 use crate::model::Family;
 use crate::netlink::msg::{ObservedAction, TABLE_MAIN};
 use crate::nftctl;
 use crate::plan::Layout;
 use crate::system::System;
 
+/// What the checks found, each with its code of FR-API-8 (FR-CFG-8):
+/// errors refuse startup, `reload` and `check-config`; the others are
+/// warnings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Findings {
-    pub errors: Vec<String>,
-    pub warnings: Vec<String>,
+    pub items: Vec<Diagnostic>,
+    /// Lines for the log only: conditions without a code of their own.
+    pub notes: Vec<String>,
 }
 
 impl Findings {
     pub fn extend(&mut self, other: Findings) {
-        self.errors.extend(other.errors);
-        self.warnings.extend(other.warnings);
+        self.items.extend(other.items);
+        self.notes.extend(other.notes);
+    }
+
+    fn push(&mut self, code: Code, severity: CheckSeverity, object: Object, message: String) {
+        self.items.push(Diagnostic::new(code, severity, object, "", message));
+    }
+
+    pub fn error(&mut self, code: Code, object: Object, message: String) {
+        self.push(code, CheckSeverity::Error, object, message);
+    }
+
+    pub fn warning(&mut self, code: Code, object: Object, message: String) {
+        self.push(code, CheckSeverity::Warning, object, message);
+    }
+
+    pub fn has_errors(&self) -> bool {
+        self.items.iter().any(Diagnostic::is_error)
+    }
+
+    /// The messages of the errors.
+    pub fn errors(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|d| d.is_error())
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// The messages of the warnings and of the notes.
+    pub fn warnings(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|d| !d.is_error())
+            .map(ToString::to_string)
+            .chain(self.notes.iter().cloned())
+            .collect()
     }
 }
 
@@ -45,9 +85,11 @@ pub fn kernel(osrelease: &str) -> Findings {
     let mut f = Findings::default();
     match version(osrelease) {
         Some((ma, mi, _)) if (ma, mi) >= (6, 1) => {}
-        _ => f.errors.push(format!(
-            "Linux {osrelease} is not supported: Linux 6.1 or later is required (PLAT-1)"
-        )),
+        _ => f.error(
+            Code::PlatformUnsupported,
+            Object::daemon(),
+            format!("Linux {osrelease} is not supported: Linux 6.1 or later is required (PLAT-1)"),
+        ),
     }
     f
 }
@@ -61,10 +103,14 @@ pub fn nftables(version_output: &str) -> Findings {
         .and_then(|w| version(&w[1..]));
     match v {
         Some(v) if v >= (1, 0, 6) => {}
-        _ => f.errors.push(format!(
-            "nftables {:?} is not supported: 1.0.6 or later is required for the managed firewall mode (PLAT-2)",
-            version_output.trim()
-        )),
+        _ => f.error(
+            Code::PlatformUnsupported,
+            Object::daemon(),
+            format!(
+                "nftables {:?} is not supported: 1.0.6 or later is required for the managed firewall mode (PLAT-2)",
+                version_output.trim()
+            ),
+        ),
     }
     f
 }
@@ -76,13 +122,13 @@ pub fn nftables(version_output: &str) -> Findings {
 /// [`crate::subprocess::inherited_descriptors`]).
 pub fn runnable(config_path: &Path, config: &Config, inherited: &[i32]) -> Runnable {
     let mut r = Runnable {
-        refused: trusted(config_path, config).errors,
+        refused: trusted(config_path, config),
         failed: Vec::new(),
     };
-    if r.refused.is_empty() {
+    if !r.refused.has_errors() {
         (r.refused, r.failed) = accounts(config);
     }
-    if r.refused.is_empty() && r.failed.is_empty() {
+    if !r.refused.has_errors() && r.failed.is_empty() {
         r.failed = crate::subprocess::descriptor_errors(config, inherited);
     }
     r
@@ -94,13 +140,13 @@ pub fn runnable(config_path: &Path, config: &Config, inherited: &[i32]) -> Runna
 /// inherited descriptors).
 #[derive(Debug, Default)]
 pub struct Runnable {
-    pub refused: Vec<String>,
+    pub refused: Findings,
     pub failed: Vec<String>,
 }
 
 impl Runnable {
     pub fn errors(self) -> Vec<String> {
-        let mut v = self.refused;
+        let mut v = self.refused.errors();
         v.extend(self.failed);
         v
     }
@@ -131,9 +177,12 @@ fn state_directory(path: &Path) -> Findings {
         existing = parent;
     }
     let mut f = ownership(existing, "state_dir");
-    if f.errors.is_empty() && existing == path && !fs::metadata(path).is_ok_and(|m| m.is_dir()) {
-        f.errors
-            .push(format!("state_dir: {} is not a directory", path.display()));
+    if !f.has_errors() && existing == path && !fs::metadata(path).is_ok_and(|m| m.is_dir()) {
+        f.error(
+            Code::UntrustedPath,
+            Object::setting("state_dir"),
+            format!("state_dir: {} is not a directory", path.display()),
+        );
     }
     f
 }
@@ -143,62 +192,96 @@ fn state_directory(path: &Path) -> Findings {
 /// every execution.
 pub fn executable(path: &Path, what: &str) -> Findings {
     let mut f = ownership(path, what);
-    if f.errors.is_empty() {
-        match fs::metadata(path) {
-            Ok(m) if !m.is_file() => f
-                .errors
-                .push(format!("{what}: {} is not a regular file (FR-CFG-5)", path.display())),
-            Ok(m) if m.mode() & 0o111 == 0 => f
-                .errors
-                .push(format!("{what}: {} is not executable (FR-CFG-5)", path.display())),
-            Ok(_) => {}
-            Err(e) => f.errors.push(format!("{what}: {}: {e}", path.display())),
+    if !f.has_errors() {
+        let problem = match fs::metadata(path) {
+            Ok(m) if !m.is_file() => Some(format!("{what}: {} is not a regular file (FR-CFG-5)", path.display())),
+            Ok(m) if m.mode() & 0o111 == 0 => Some(format!("{what}: {} is not executable (FR-CFG-5)", path.display())),
+            Ok(_) => None,
+            Err(e) => Some(format!("{what}: {}: {e}", path.display())),
+        };
+        if let Some(m) = problem {
+            f.error(Code::UntrustedPath, Object::setting(what), m);
         }
     }
     f
 }
 
 /// §11.2: the groups of the API sockets and, with hooks, the hook user
-/// exist in the account databases.
+/// exist in the account databases; the users that local policies name by
+/// name exist (FR-CFG-15).
 pub fn identities(config: &Config) -> Findings {
-    let (mut errors, failed) = accounts(config);
-    errors.extend(failed);
-    Findings {
-        errors,
-        warnings: Vec::new(),
+    let (mut f, failed) = accounts(config);
+    for message in failed {
+        f.error(Code::AccountInvalid, Object::daemon(), message);
     }
+    f
 }
 
 /// [`identities`], absent or prohibited accounts apart from failed lookups.
-fn accounts(config: &Config) -> (Vec<String>, Vec<String>) {
-    let (mut refused, mut failed) = (Vec::new(), Vec::new());
-    let mut group = |name: &str, key: &str| match crate::identity::group(name) {
-        Ok(Some(_)) => {}
-        Ok(None) => refused.push(format!("{key}: group {name:?} does not exist")),
-        Err(e) => failed.push(format!("{key}: cannot look up group {name:?}: {e}")),
-    };
-    group(&config.api.group, "api.group");
+fn accounts(config: &Config) -> (Findings, Vec<String>) {
+    let (mut refused, mut failed) = (Findings::default(), Vec::new());
+    // The account if it exists; a refusal if it does not, a failure if the
+    // lookup failed.
+    fn found<T>(
+        r: std::io::Result<Option<T>>,
+        key: &str,
+        missing: String,
+        refused: &mut Findings,
+        failed: &mut Vec<String>,
+    ) -> Option<T> {
+        match r {
+            Ok(Some(a)) => Some(a),
+            Ok(None) => {
+                refused.error(Code::AccountInvalid, Object::setting(key), format!("{key}: {missing}"));
+                None
+            }
+            Err(e) => {
+                failed.push(format!("{key}: cannot look up the account: {e}"));
+                None
+            }
+        }
+    }
+    let mut groups = vec![("api.group", &config.api.group)];
     if config.api.status_socket.is_some()
         && let Some(g) = &config.api.status_group
     {
-        group(g, "api.status_group");
+        groups.push(("api.status_group", g));
+    }
+    for (key, name) in groups {
+        let r = crate::identity::group(name);
+        found(
+            r,
+            key,
+            format!("group {name:?} does not exist"),
+            &mut refused,
+            &mut failed,
+        );
     }
     if !config.notify.hooks.is_empty() {
-        match crate::identity::user(&config.notify.hook_user) {
-            Ok(Some(u)) if u.uid == 0 => refused.push(format!(
-                "notify.hook_user: {}",
-                crate::hooks::uid_zero(&config.notify.hook_user)
-            )),
-            Ok(Some(u)) if u.gid == 0 => refused.push(format!(
-                "notify.hook_user: {}",
-                crate::hooks::gid_zero(&config.notify.hook_user)
-            )),
-            Ok(Some(_)) => {}
-            Ok(None) => refused.push(format!(
-                "notify.hook_user: user {:?} does not exist",
-                config.notify.hook_user
-            )),
-            Err(e) => failed.push(format!("notify.hook_user: cannot look up the user: {e}")),
+        let (key, user) = ("notify.hook_user", &config.notify.hook_user);
+        let missing = format!("user {user:?} does not exist");
+        if let Some(u) = found(crate::identity::user(user), key, missing, &mut refused, &mut failed) {
+            let prohibited = if u.uid == 0 {
+                Some(crate::hooks::uid_zero(user))
+            } else if u.gid == 0 {
+                Some(crate::hooks::gid_zero(user))
+            } else {
+                None
+            };
+            if let Some(why) = prohibited {
+                refused.error(Code::AccountInvalid, Object::setting(key), format!("{key}: {why}"));
+            }
+        }
+    }
+    // FR-CFG-15: a user name is resolved at startup, each reload and online
+    // `check-config`; a numeric uid is accepted as it is.
+    for (i, p) in config.policies.iter().enumerate() {
+        if let Some(crate::config::Who::User(crate::config::User::Name(name))) = &p.who {
+            let key = format!("policy[{i}].user");
+            let missing = format!(
+                "user {name:?} does not exist: write an existing user's name, or its numeric uid as an integer (FR-CFG-15)"
+            );
+            found(crate::identity::user(name), &key, missing, &mut refused, &mut failed);
         }
     }
     (refused, failed)
@@ -222,22 +305,36 @@ pub fn ownership(path: &Path, what: &str) -> Findings {
     }) {
         Ok(t) => t,
         Err(e) => {
-            f.errors.push(format!("{what}: {}: {e}", path.display()));
+            f.error(
+                Code::UntrustedPath,
+                Object::setting(what),
+                format!("{what}: {}: {e}", path.display()),
+            );
             return f;
         }
     };
     for cur in traversed {
         match fs::metadata(&cur) {
-            Ok(m) if m.uid() != 0 => f
-                .errors
-                .push(format!("{what}: {} is not owned by root (FR-CFG-5)", cur.display())),
-            Ok(m) if m.mode() & 0o022 != 0 => f.errors.push(format!(
-                "{what}: {} is writable by group or others (mode {:o}, FR-CFG-5)",
-                cur.display(),
-                m.mode() & 0o7777
-            )),
+            Ok(m) if m.uid() != 0 => f.error(
+                Code::UntrustedPath,
+                Object::setting(what),
+                format!("{what}: {} is not owned by root (FR-CFG-5)", cur.display()),
+            ),
+            Ok(m) if m.mode() & 0o022 != 0 => f.error(
+                Code::UntrustedPath,
+                Object::setting(what),
+                format!(
+                    "{what}: {} is writable by group or others (mode {:o}, FR-CFG-5)",
+                    cur.display(),
+                    m.mode() & 0o7777
+                ),
+            ),
             Ok(_) => {}
-            Err(e) => f.errors.push(format!("{what}: {}: {e}", cur.display())),
+            Err(e) => f.error(
+                Code::UntrustedPath,
+                Object::setting(what),
+                format!("{what}: {}: {e}", cur.display()),
+            ),
         }
     }
     f
@@ -304,7 +401,7 @@ pub fn adoptable(system: &System, layout: Layout, protocol: u8) -> Findings {
             .filter(|r| r.family == family && r.protocol == protocol && layout.priorities().contains(&r.priority))
         {
             if !crate::reconcile::has_role(layout, r) {
-                f.errors.push(format!(
+                f.error(Code::StateUnrecognised, Object::daemon(), format!(
                     "{family}: PolyWAN's rule at priority {} does not match this configuration (another fwmark_mask or table_base installed it?) and there is no manifest to clean it up with: run `cleanup` with this configuration, then start (IMPL-6)",
                     r.priority
                 ));
@@ -328,13 +425,15 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[crate:
                         suppress_prefixlen: None,
                     }
         }) {
-            f.errors.push(format!(
-                "{family}: the local-table rule at priority 0 is missing (FR-ROUTE-6)"
-            ));
+            f.error(
+                Code::LocalRuleMissing,
+                Object::new(ObjectKind::Rule, &format!("{family} priority 0")),
+                format!("{family}: the local-table rule at priority 0 is missing (FR-ROUTE-6)"),
+            );
         }
         for r in &rules {
             if layout.priorities().contains(&r.priority) && r.protocol != protocol && !r.l3mdev {
-                f.errors.push(format!(
+                f.error(Code::ForeignRuleInRange, Object::new(ObjectKind::Rule, &format!("{family} priority {}", r.priority)), format!(
                     "{family}: a rule at priority {} with protocol {} collides with PolyWAN's priority range {}–{} (FR-ROUTE-6)",
                     r.priority,
                     r.protocol,
@@ -347,7 +446,7 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[crate:
                 } else {
                     ""
                 };
-                f.warnings.push(format!(
+                f.warning(Code::ForeignRuleBeforeRange, Object::new(ObjectKind::Rule, &format!("{family} priority {}", r.priority)), format!(
                     "{family}: the rule at priority {} precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches{what}",
                     r.priority
                 ));
@@ -359,7 +458,7 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[crate:
             .filter(|r| r.family == *family && layout.tables().contains(&r.table))
         {
             if r.protocol != protocol {
-                f.errors.push(format!(
+                f.error(Code::ForeignRouteInRange, Object::new(ObjectKind::Route, &format!("{family} table {}", r.table)), format!(
                     "{family}: table {} contains a route with protocol {} that PolyWAN did not install (FR-ROUTE-6)",
                     r.table, r.protocol
                 ));
@@ -386,7 +485,7 @@ fn accept_ra_one(interface: &str, polywan_enables_forwarding: bool) -> String {
 /// on interfaces with `accept_ra = 1`, so an IPv6 path with `gateway =
 /// "auto"` there would never get its default route. `read` reads a key
 /// below `/proc/sys`; absent interfaces are skipped.
-pub fn accept_ra(config: &Config, read: impl Fn(&str) -> std::io::Result<String>) -> Findings {
+pub fn accept_ra(config: &Resolved, read: impl Fn(&str) -> std::io::Result<String>) -> Findings {
     let mut f = Findings::default();
     for u in &config.uplinks {
         if !u.path(Family::V6).is_some_and(|p| p.gateway == AutoOr::Auto) {
@@ -401,11 +500,15 @@ pub fn accept_ra(config: &Config, read: impl Fn(&str) -> std::io::Result<String>
         }
         let enabled = read(&format!("net/ipv6/conf/{}/forwarding", u.interface)).is_ok_and(|v| v == "1");
         if config.routing.manage_sysctls || enabled {
-            f.warnings.push(format!(
-                "uplink {}: the IPv6 path with gateway = \"auto\" would get no default route: {} (FR-SYS-3)",
-                u.name,
-                accept_ra_one(&u.interface, !enabled)
-            ));
+            f.warning(
+                Code::AcceptRaDisabled,
+                Object::path(&u.name, Family::V6),
+                format!(
+                    "uplink {}: the IPv6 path with gateway = \"auto\" would get no default route: {} (FR-SYS-3)",
+                    u.name,
+                    accept_ra_one(&u.interface, !enabled)
+                ),
+            );
         }
     }
     f
@@ -452,14 +555,15 @@ pub fn local_addresses(system: &System) -> Vec<LocalAddress> {
 /// answered by the router itself, and one inside a downlink's network
 /// would test the LAN rather than the internet. Checked against the
 /// addresses present when the configuration is validated.
-pub fn targets(locals: &[LocalAddress], config: &Config) -> Vec<String> {
-    let mut errors = Vec::new();
+pub fn targets(locals: &[LocalAddress], config: &Resolved) -> Findings {
+    let mut errors = Findings::default();
     for u in &config.uplinks {
         for family in u.families() {
             for t in u.health.targets(family) {
                 let a = t.addr();
+                let object = || Object::path(&u.name, family);
                 if let Some(l) = locals.iter().find(|l| l.address == a) {
-                    errors.push(format!(
+                    errors.error(Code::ProbeTargetLocal, object(), format!(
                         "uplink {}: the {family} probe target {t} is an address of the router ({}): the router would answer its probes itself (FR-PROBE-2)",
                         u.name, l.interface
                     ));
@@ -467,7 +571,7 @@ pub fn targets(locals: &[LocalAddress], config: &Config) -> Vec<String> {
                     .iter()
                     .find(|l| config.downlinks.contains(&l.interface) && discover::contains(l.address, l.prefix_len, a))
                 {
-                    errors.push(format!(
+                    errors.error(Code::ProbeTargetLocal, object(), format!(
                         "uplink {}: the {family} probe target {t} is inside {}/{}, the network of downlink {}: its probes would test the LAN, not the internet (FR-PROBE-2)",
                         u.name,
                         network(l.address, l.prefix_len),
@@ -482,11 +586,11 @@ pub fn targets(locals: &[LocalAddress], config: &Config) -> Vec<String> {
 }
 
 /// FR-DISC-8: connected prefixes of the downlinks must be in main.
-pub fn downlinks(system: &System, config: &Config) -> Findings {
+pub fn downlinks(system: &System, config: &Resolved) -> Findings {
     let mut f = Findings::default();
     for d in &config.downlinks {
         let Some(link) = system.link_by_name(d) else {
-            f.warnings.push(format!("downlink {d}: the interface does not exist"));
+            f.notes.push(format!("downlink {d}: the interface does not exist"));
             continue;
         };
         for a in system
@@ -499,7 +603,7 @@ pub fn downlinks(system: &System, config: &Config) -> Findings {
                 r.destination == Some((net, a.prefix_len)) && r.nexthops.iter().any(|h| h.ifindex == link.index)
             });
             if !covered && a.prefix_len < if a.address.is_ipv4() { 32 } else { 128 } {
-                f.warnings.push(format!(
+                f.warning(Code::DownlinkPrefixMissing, Object::new(ObjectKind::Downlink, d), format!(
                     "downlink {d}: the prefix {net}/{} is not in the main table; replies towards it would follow a path table to a provider (FR-DISC-8)",
                     a.prefix_len
                 ));
@@ -533,15 +637,15 @@ fn network(a: IpAddr, len: u8) -> IpAddr {
 /// Flowtables whose device selectors match a configured uplink or downlink
 /// (FR-CT-2): by name, also for interfaces that do not exist, a trailing `*`
 /// treated as a possible prefix selector. Software and hardware offload
-/// alike. Returns the diagnostics.
-pub fn flowtables(ruleset: &Value, config: &Config) -> Vec<String> {
+/// alike.
+pub fn flowtables(ruleset: &Value, config: &Resolved) -> Findings {
     let interfaces = config
         .uplinks
         .iter()
         .map(|u| (u.interface.as_str(), "uplink"))
         .chain(config.downlinks.iter().map(|d| (d.as_str(), "downlink")));
     let interfaces: Vec<(&str, &str)> = interfaces.collect();
-    let mut v = Vec::new();
+    let mut v = Findings::default();
     for (ft, selector) in nftctl::flowtable_devices(ruleset) {
         for (name, role) in &interfaces {
             let matches = match selector.strip_suffix('*') {
@@ -549,7 +653,7 @@ pub fn flowtables(ruleset: &Value, config: &Config) -> Vec<String> {
                 None => selector == *name,
             };
             if matches {
-                v.push(format!(
+                v.error(Code::ForeignFlowtable, Object::new(ObjectKind::Flowtable, &ft), format!(
                     "flowtable {ft}: device selector {selector:?} matches the {role} {name}; flow offload between downlinks and uplinks bypasses PolyWAN's marking and is not supported (FR-CT-2)"
                 ));
             }
@@ -559,16 +663,18 @@ pub fn flowtables(ruleset: &Value, config: &Config) -> Vec<String> {
 }
 
 /// FR-CT-1, FR-CT-2, FR-NAT-4 from the JSON ruleset.
-pub fn ruleset(ruleset: &Value, config: &Config) -> Findings {
+pub fn ruleset(ruleset: &Value, config: &Resolved) -> Findings {
     let mut f = Findings::default();
-    f.errors.extend(flowtables(ruleset, config));
+    f.extend(flowtables(ruleset, config));
     for c in nftctl::notrack_chains(ruleset) {
-        f.warnings.push(format!(
-            "chain {c} contains notrack statements: untracked data traffic is not pinned (FR-CT-1)"
-        ));
+        f.warning(
+            Code::NotrackRules,
+            Object::new(ObjectKind::Rule, &c),
+            format!("chain {c} contains notrack statements: untracked data traffic is not pinned (FR-CT-1)"),
+        );
     }
     for c in nftctl::source_nat_chains(ruleset) {
-        f.warnings.push(format!(
+        f.warning(Code::ForeignNat, Object::new(ObjectKind::Rule, &c), format!(
             "chain {c} performs source NAT; if it applies to uplink interfaces, set nat = \"none\" on those paths (FR-NAT-4)"
         ));
     }
@@ -638,7 +744,7 @@ pub fn networkd(root: &Path) -> Findings {
     for key in ["ManageForeignRoutingPolicyRules", "ManageForeignRoutes"] {
         // Both default to yes.
         if s.get(key).and_then(|v| parse_bool(v)).unwrap_or(true) {
-            f.errors.push(format!(
+            f.error(Code::NetworkdManagesForeign, Object::setting(key), format!(
                 "systemd-networkd is active with {key} enabled: it deletes PolyWAN's rules and routes on link reconfiguration and restart. Set {key}=no in [Network] of a drop-in such as /etc/systemd/networkd.conf.d/polywan.conf and restart systemd-networkd (FR-COEX-1)"
             ));
         }
@@ -688,6 +794,61 @@ fn real_uid(status: &str) -> Option<u32> {
 /// capabilities, no `CAP_SYS_PTRACE`).
 fn netns_identity(proc: &Path) -> Option<u64> {
     fs::metadata(proc.join("net/dev")).ok().map(|m| m.ino())
+}
+
+/// FR-CFG-13: a terminal forwarded policy without `family`, whose
+/// selectors do not fix a family, cannot keep the connections of a family
+/// PolyWAN does not manage off the lines; reported while the kill switch is
+/// off, the kernel forwards that family (`forwarding`) and a declared
+/// uplink holds global addresses or a default route of it.
+pub fn unmanaged_family(cfg: &Config, system: &System, forwarding: &[Family]) -> Findings {
+    let mut f = Findings::default();
+    if cfg.routing.overlay_kill_switch {
+        return f;
+    }
+    for &family in forwarding.iter().filter(|fam| !cfg.manages(**fam)) {
+        let holder = cfg.uplinks.iter().find(|u| {
+            let Some(link) = u.identity.interface().and_then(|n| system.link_by_name(n)) else {
+                return false;
+            };
+            system
+                .addresses
+                .values()
+                .any(|a| a.index == link.index && a.family == family && discover::usable(a))
+                || system
+                    .routes_in(family, TABLE_MAIN)
+                    .any(|r| r.destination.is_none() && r.nexthops.iter().any(|h| h.ifindex == link.index))
+        });
+        let Some(u) = holder else { continue };
+        for p in cfg
+            .policies
+            .iter()
+            .filter(|p| p.scope == crate::config::Scope::Forwarded && p.family.is_none() && cfg.terminal(p))
+        {
+            f.warning(
+                Code::TerminalPolicyUnmanagedFamily,
+                Object::new(ObjectKind::Policy, &p.name),
+                format!(
+                    "policy {:?}: enable {family} on the policy's lines (an [uplink.{family}] section), or turn off {family} forwarding. Why: PolyWAN does not route {family}, so the policy cannot keep the devices' {family} connections off line {} (FR-CFG-13)",
+                    p.name, u.name
+                ),
+            );
+        }
+    }
+    f
+}
+
+/// The families whose forwarding the kernel has on (FR-CFG-13). `read`
+/// reads a key below `/proc/sys`.
+pub fn forwarding(read: impl Fn(&str) -> std::io::Result<String>) -> Vec<Family> {
+    [
+        (Family::V4, "net/ipv4/ip_forward"),
+        (Family::V6, "net/ipv6/conf/all/forwarding"),
+    ]
+    .into_iter()
+    .filter(|(_, key)| read(key).is_ok_and(|v| v.trim() == "1"))
+    .map(|(f, _)| f)
+    .collect()
 }
 
 #[cfg(test)]
@@ -748,11 +909,11 @@ mod tests {
     #[test]
     fn hooks_never_run_with_uid_0() {
         let mut cfg = crate::config::parse(
-            "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nid = 1\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n[[notify.hook]]\ncommand = [\"/bin/true\"]\n",
+            "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n[[notify.hook]]\ncommand = [\"/bin/true\"]\n",
         )
         .unwrap();
         cfg.notify.hook_user = "root".into();
-        let errors = identities(&cfg).errors;
+        let errors = identities(&cfg).errors();
         assert!(errors.iter().any(|e| e.contains("UID 0")), "{errors:?}");
     }
 
@@ -760,7 +921,7 @@ mod tests {
     fn a_relative_path_is_checked_where_it_is_read() {
         // `etc/passwd` from the crate directory, not the trusted /etc/passwd.
         assert!(!Path::new("etc/passwd").exists());
-        assert!(!ownership(Path::new("etc/passwd"), "configuration").errors.is_empty());
+        assert!(!ownership(Path::new("etc/passwd"), "configuration").errors().is_empty());
     }
 
     #[test]
@@ -786,30 +947,29 @@ mod tests {
                 &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(r, 249)),
             );
         }
-        assert!(adoptable(&s, layout, 249).errors.is_empty());
+        assert!(adoptable(&s, layout, 249).errors().is_empty());
         let other_mask = Layout {
             mask: crate::model::FwMask::new(0xff).unwrap(),
             ..layout
         };
-        assert!(!adoptable(&s, other_mask, 249).errors.is_empty());
+        assert!(!adoptable(&s, other_mask, 249).errors().is_empty());
         let other_tables = Layout {
             table_base: 2000,
             ..layout
         };
-        assert!(!adoptable(&s, other_tables, 249).errors.is_empty());
+        assert!(!adoptable(&s, other_tables, 249).errors().is_empty());
     }
 
     #[test]
     fn probe_targets_are_neither_local_nor_in_a_downlink_network() {
-        let cfg = crate::config::parse(
+        let cfg = crate::config::resolved(
             "[[downlink]]\ninterface = \"lan\"\n\
-             [[uplink]]\nid = 1\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n\
+             [[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n\
              [uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n\
              [uplink.health.ipv4]\ntargets = [\"icmp:198.51.100.7\", \"tcp:192.0.2.9:443\", \"icmp:1.1.1.1\"]\n\
-             [[uplink]]\nid = 2\nname = \"b\"\ninterface = \"wanb\"\npriority = 1\n\
+             [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\npriority = 1\n\
              [uplink.ipv4]\n",
-        )
-        .unwrap();
+        );
         let local = |a: &str, len, i: &str| LocalAddress {
             address: a.parse().unwrap(),
             prefix_len: len,
@@ -820,7 +980,7 @@ mod tests {
             local("198.51.100.1", 24, "lan"),
             local("2001:db8:1::1", 64, "lan"),
         ];
-        let errors = targets(&locals, &cfg);
+        let errors = targets(&locals, &cfg).errors();
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert!(
             errors[0].contains("icmp:198.51.100.7")
@@ -830,25 +990,25 @@ mod tests {
         // Uplink b's default targets, and a's IPv6 ones, are neither.
         locals.push(local("1.1.1.0", 24, "dmz"));
         assert_eq!(
-            targets(&locals, &cfg).len(),
+            targets(&locals, &cfg).errors().len(),
             2,
             "a network of an interface that is no downlink"
         );
         locals.push(local("2606:4700:4700::1111", 128, "lo"));
-        let errors = targets(&locals, &cfg);
+        let errors = targets(&locals, &cfg).errors();
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors[2].contains("ipv6 probe target icmp:2606:4700:4700::1111"));
-        assert!(targets(&[], &cfg).is_empty());
+        assert!(!targets(&[], &cfg).has_errors());
     }
 
     #[test]
     fn versions() {
-        assert!(kernel("6.1.0-53-amd64").errors.is_empty());
-        assert!(kernel("7.1.13+deb13-amd64").errors.is_empty());
-        assert!(!kernel("5.15.0-100-generic").errors.is_empty());
-        assert!(nftables("nftables v1.0.6 (Lester Gooch #5)\n").errors.is_empty());
-        assert!(!nftables("nftables v1.0.5 (Lester Gooch #4)").errors.is_empty());
-        assert!(nftables("nftables v1.1.7 (Commodore Bullmoose #8)").errors.is_empty());
+        assert!(kernel("6.1.0-53-amd64").errors().is_empty());
+        assert!(kernel("7.1.13+deb13-amd64").errors().is_empty());
+        assert!(!kernel("5.15.0-100-generic").errors().is_empty());
+        assert!(nftables("nftables v1.0.6 (Lester Gooch #5)\n").errors().is_empty());
+        assert!(!nftables("nftables v1.0.5 (Lester Gooch #4)").errors().is_empty());
+        assert!(nftables("nftables v1.1.7 (Commodore Bullmoose #8)").errors().is_empty());
     }
 
     #[test]
@@ -861,24 +1021,24 @@ mod tests {
             fs::write(p, t).unwrap();
         };
         // Defaults: both enabled.
-        assert_eq!(networkd(&root).errors.len(), 2);
+        assert_eq!(networkd(&root).errors().len(), 2);
         w("usr/lib/systemd/networkd.conf", "[Network]\n#ManageForeignRoutes=yes\n");
         w(
             "etc/systemd/networkd.conf.d/50-polywan.conf",
             "[Network]\nManageForeignRoutingPolicyRules=no\nManageForeignRoutes=no\n",
         );
-        assert!(networkd(&root).errors.is_empty());
+        assert!(networkd(&root).errors().is_empty());
         // A later drop-in re-enables one; a same-named file in /usr/lib is hidden.
         w(
             "usr/lib/systemd/networkd.conf.d/50-polywan.conf",
             "[Network]\nManageForeignRoutes=yes\n",
         );
-        assert!(networkd(&root).errors.is_empty());
+        assert!(networkd(&root).errors().is_empty());
         w(
             "run/systemd/networkd.conf.d/90-other.conf",
             "[Network]\nManageForeignRoutes=yes\n",
         );
-        let e = networkd(&root).errors;
+        let e = networkd(&root).errors();
         assert_eq!(e.len(), 1);
         assert!(e[0].contains("ManageForeignRoutes enabled"));
         fs::remove_dir_all(&root).unwrap();
@@ -886,20 +1046,19 @@ mod tests {
 
     #[test]
     fn flowtables_on_uplinks_are_refused() {
-        let cfg = crate::config::parse(
-            "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nid = 1\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
-        )
-        .unwrap();
+        let cfg = crate::config::resolved(
+            "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
+        );
         let r: Value = serde_json::from_str(
             r#"{"nftables":[{"flowtable":{"family":"inet","table":"f","name":"ft","dev":["lan","wana"]}}]}"#,
         )
         .unwrap();
-        assert_eq!(ruleset(&r, &cfg).errors.len(), 2, "uplink and downlink");
+        assert_eq!(ruleset(&r, &cfg).errors().len(), 2, "uplink and downlink");
         let r: Value = serde_json::from_str(
             r#"{"nftables":[{"flowtable":{"family":"inet","table":"f","name":"ft","dev":"wan*"}},{"flowtable":{"family":"ip","table":"g","name":"other","dev":"eth9"}}]}"#,
         )
         .unwrap();
-        let e = flowtables(&r, &cfg);
+        let e = flowtables(&r, &cfg).errors();
         assert_eq!(
             e.len(),
             1,
@@ -910,8 +1069,8 @@ mod tests {
 
     #[test]
     fn accept_ra_one_with_forwarding_is_reported() {
-        let text = "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nid = 1\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv6]\nnat = \"masquerade\"\n[[uplink]]\nid = 2\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv6]\nnat = \"masquerade\"\ngateway = \"fe80::1\"\n";
-        let cfg = crate::config::parse(text).unwrap();
+        let text = "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv6]\nnat = \"masquerade\"\n[[uplink]]\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv6]\nnat = \"masquerade\"\ngateway = \"fe80::1\"\n";
+        let cfg = crate::config::resolved(text);
         let values = |accept_ra: &'static str, forwarding: &'static str| {
             move |k: &str| -> std::io::Result<String> {
                 match k {
@@ -923,14 +1082,16 @@ mod tests {
         };
         // Only the automatic gateway is concerned; PolyWAN enables forwarding.
         let f = accept_ra(&cfg, values("1", "0"));
-        assert_eq!(f.warnings.len(), 1, "{f:?}");
-        assert!(f.warnings[0].contains("wana has accept_ra = 1") && f.warnings[0].contains("which PolyWAN enables"));
-        assert!(accept_ra(&cfg, values("2", "1")).warnings.is_empty());
-        assert!(accept_ra(&cfg, values("0", "1")).warnings.is_empty());
+        assert_eq!(f.warnings().len(), 1, "{f:?}");
+        assert!(
+            f.warnings()[0].contains("wana has accept_ra = 1") && f.warnings()[0].contains("which PolyWAN enables")
+        );
+        assert!(accept_ra(&cfg, values("2", "1")).warnings().is_empty());
+        assert!(accept_ra(&cfg, values("0", "1")).warnings().is_empty());
         let mut unmanaged = cfg.clone();
         unmanaged.routing.manage_sysctls = false;
-        assert!(accept_ra(&unmanaged, values("1", "0")).warnings.is_empty());
-        assert_eq!(accept_ra(&unmanaged, values("1", "1")).warnings.len(), 1);
+        assert!(accept_ra(&unmanaged, values("1", "0")).warnings().is_empty());
+        assert_eq!(accept_ra(&unmanaged, values("1", "1")).warnings().len(), 1);
     }
 
     #[test]

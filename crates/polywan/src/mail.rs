@@ -549,8 +549,8 @@ impl std::fmt::Display for Before {
 pub async fn attempt(m: &Message, email: &Email, deadline: Duration) -> Result<subprocess::Outcome, Before> {
     let input = render(m, email, hostname().as_deref()).map_err(Before::Unbuildable)?;
     let trust = crate::checks::executable(&email.sendmail, "notify.email.sendmail");
-    if !trust.errors.is_empty() {
-        return Err(Before::Untrusted(trust.errors.join("; ")));
+    if trust.has_errors() {
+        return Err(Before::Untrusted(trust.errors().join("; ")));
     }
     Ok(subprocess::run(&spec(email, input, deadline)).await)
 }

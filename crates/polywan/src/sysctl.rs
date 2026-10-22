@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use crate::config::Config;
+use crate::config::Resolved;
 use crate::model::Family;
 use crate::state::Manifest;
 
@@ -58,7 +58,7 @@ fn per_interface(family: Family, interface: &str, name: &str, value: &'static st
 }
 
 /// FR-SYS-1, FR-SYS-2, FR-SYS-4 (FR-ROUTE-5), for the managed families.
-pub fn desired(config: &Config) -> Vec<Setting> {
+pub fn desired(config: &Resolved) -> Vec<Setting> {
     let mut v = Vec::new();
     let v4 = config.manages(Family::V4);
     let v6 = config.manages(Family::V6);
@@ -240,7 +240,7 @@ pub fn hand_back(
 
 /// Families whose settings are recorded but that the configuration no
 /// longer manages.
-pub fn departed(manifest: &Manifest, config: &Config) -> Vec<Family> {
+pub fn departed(manifest: &Manifest, config: &Resolved) -> Vec<Family> {
     Family::ALL
         .into_iter()
         .filter(|f| !config.manages(*f) && manifest.sysctl_set.keys().any(|k| family_of(k) == Some(*f)))
@@ -296,7 +296,6 @@ mod tests {
     const CONFIG: &str = r#"[[downlink]]
 interface = "lan"
 [[uplink]]
-id = 1
 name = "a"
 interface = "wan0.100"
 [uplink.ipv4]
@@ -304,7 +303,7 @@ interface = "wan0.100"
 
     #[test]
     fn ipv4_only_configurations_change_no_ipv6_setting() {
-        let cfg = config::parse(CONFIG).unwrap();
+        let cfg = config::resolved(CONFIG);
         let d = desired(&cfg);
         assert!(d.iter().all(|s| s.family == Some(Family::V4)));
         let keys: Vec<&str> = d.iter().map(|s| s.key.as_str()).collect();
@@ -316,7 +315,7 @@ interface = "wan0.100"
 
     #[test]
     fn differences_skip_absent_interfaces_and_baselines_are_kept() {
-        let cfg = config::parse(CONFIG).unwrap();
+        let cfg = config::resolved(CONFIG);
         let values: HashMap<&str, &str> = [
             ("net/ipv4/ip_forward", "0"),
             ("net/ipv4/fib_multipath_hash_policy", "1"),
@@ -342,7 +341,7 @@ interface = "wan0.100"
 
     #[test]
     fn restore_reports_read_and_write_failures_but_not_vanished_interfaces() {
-        let cfg = config::parse(CONFIG).unwrap();
+        let cfg = config::resolved(CONFIG);
         let mut m = Manifest::new(&cfg);
         m.record_sysctl("net/ipv4/ip_forward", "0", "1");
         m.record_sysctl("net/ipv4/conf/gone/rp_filter", "2", "0");
@@ -379,7 +378,7 @@ interface = "wan0.100"
     #[test]
     fn hand_back_restores_only_untouched_settings_of_the_family() {
         use std::cell::RefCell;
-        let cfg = config::parse(CONFIG).unwrap();
+        let cfg = config::resolved(CONFIG);
         let mut m = Manifest::new(&cfg);
         m.record_sysctl("net/ipv4/ip_forward", "0", "1");
         m.record_sysctl("net/ipv6/conf/all/forwarding", "0", "1");

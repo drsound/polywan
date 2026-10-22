@@ -14,13 +14,11 @@ discovery_tables = ["main", 200]
 [[downlink]]
 interface = "lan"
 [[uplink]]
-id = 1
 name = "a"
 interface = "wana"
 priority = 1
 [uplink.ipv4]
 [[uplink]]
-id = 2
 name = "c"
 interface = "ppp0"
 priority = 1
@@ -132,13 +130,13 @@ fn key(id: u8) -> PathKey {
     }
 }
 
-fn run(cfg: &Config, s: &System) -> BTreeMap<PathKey, Discovered> {
+fn run(cfg: &Resolved, s: &System) -> BTreeMap<PathKey, Discovered> {
     discover(cfg, s, 249)
 }
 
 #[test]
 fn ethernet_and_point_to_point_paths_are_ready() {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let d = run(&cfg, &system());
     let a = d[&key(1)].ready.unwrap();
     // Permanent before dynamic, primary before secondary, then lowest.
@@ -156,7 +154,7 @@ fn ethernet_and_point_to_point_paths_are_ready() {
 
 #[test]
 fn readiness_reasons() {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let mut s = system();
     s.links.get_mut(&5).unwrap().lower_up = false;
     assert_eq!(run(&cfg, &s)[&key(1)].ready, Err(Reason::CarrierLost));
@@ -193,7 +191,7 @@ fn readiness_reasons() {
 
 #[test]
 fn dead_and_linkdown_members_and_own_routes_are_ignored() {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let mut s = system();
     for r in s.routes.values_mut() {
         if r.table == 200 {
@@ -211,7 +209,7 @@ fn dead_and_linkdown_members_and_own_routes_are_ignored() {
 
 #[test]
 fn multipath_defaults_and_nexthop_objects() {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let mut s = system();
     s.routes.retain(|_, r| !r.is_default());
     let r = default_route(254, 50, &[(7, [10, 0, 0, 1]), (5, [192, 0, 2, 33])]);
@@ -263,7 +261,7 @@ fn multipath_defaults_and_nexthop_objects() {
 
 #[test]
 fn nexthop_groups_are_never_used() {
-    let cfg = config::parse(CONFIG_V6).unwrap();
+    let cfg = config::resolved(CONFIG_V6);
     let mut s = system6();
     s.routes.retain(|_, r| !r.is_default());
     // `default nhid 20` over the members 10 (wana) and 11 (wanb), as the
@@ -330,16 +328,15 @@ fn static_gateway_needs_a_connected_route_or_onlink() {
         "[uplink.ipv4]\n[[uplink]]",
         "[uplink.ipv4]\ngateway = \"198.18.0.1\"\n[[uplink]]",
     );
-    let cfg = config::parse(&text).unwrap();
+    let cfg = config::resolved(&text);
     assert_eq!(run(&cfg, &system())[&key(1)].ready, Err(Reason::GatewayLost));
-    let cfg = config::parse(&text.replace(
+    let cfg = config::resolved(&text.replace(
         "gateway = \"198.18.0.1\"",
         "gateway = \"198.18.0.1\"\ngateway_onlink = true",
-    ))
-    .unwrap();
+    ));
     let r = run(&cfg, &system())[&key(1)].ready.unwrap();
     assert_eq!((r.gateway, r.onlink), (Some(v4([198, 18, 0, 1])), true));
-    let cfg = config::parse(&text.replace("198.18.0.1", "192.0.2.5")).unwrap();
+    let cfg = config::resolved(&text.replace("198.18.0.1", "192.0.2.5"));
     assert_eq!(
         run(&cfg, &system())[&key(1)].ready.unwrap().gateway,
         Some(v4([192, 0, 2, 5]))
@@ -352,7 +349,7 @@ fn static_source_on_another_interface_and_conflicts() {
         "[uplink.ipv4]\n[[uplink]]",
         "[uplink.ipv4]\nsource = \"198.51.100.1\"\nnat = \"snat\"\n[[uplink]]",
     );
-    let cfg = config::parse(&text).unwrap();
+    let cfg = config::resolved(&text);
     let d = run(&cfg, &system());
     assert_eq!(d[&key(1)].ready.unwrap().source, v4([198, 51, 100, 1]));
     assert!(d[&key(1)].local_addresses.contains(&v4([198, 51, 100, 1])));
@@ -361,7 +358,7 @@ fn static_source_on_another_interface_and_conflicts() {
     let mut s = system();
     let dup = addr(9, [192, 0, 2, 2], AddressFlags::Permanent);
     s.addresses.insert((9, dup.address), dup);
-    let d = run(&config::parse(CONFIG).unwrap(), &s);
+    let d = run(&config::resolved(CONFIG), &s);
     assert_eq!(d[&key(1)].ready, Err(Reason::AddressConflict));
     assert_eq!(d[&key(2)].ready, Err(Reason::AddressConflict));
 }
@@ -369,21 +366,18 @@ fn static_source_on_another_interface_and_conflicts() {
 const CONFIG_V6: &str = r#"[[downlink]]
 interface = "lan"
 [[uplink]]
-id = 1
 name = "a"
 interface = "wana"
 priority = 1
 [uplink.ipv6]
 nat = "masquerade"
 [[uplink]]
-id = 2
 name = "b"
 interface = "wanb"
 priority = 1
 [uplink.ipv6]
 nat = "masquerade"
 [[uplink]]
-id = 3
 name = "c"
 interface = "ppp0"
 priority = 1
@@ -454,7 +448,7 @@ fn system6() -> System {
 
 #[test]
 fn identical_link_local_gateways_on_two_uplinks_are_distinct() {
-    let cfg = config::parse(CONFIG_V6).unwrap();
+    let cfg = config::resolved(CONFIG_V6);
     let d = run(&cfg, &system6());
     let a = d[&key6(1)].ready.unwrap();
     let b = d[&key6(2)].ready.unwrap();
@@ -467,7 +461,7 @@ fn identical_link_local_gateways_on_two_uplinks_are_distinct() {
 
 #[test]
 fn ipv6_sources_exclude_temporary_deprecated_and_tentative_addresses() {
-    let cfg = config::parse(CONFIG_V6).unwrap();
+    let cfg = config::resolved(CONFIG_V6);
     let mut s = system6();
     // IFA_F_TEMPORARY shares its bit with IFA_F_SECONDARY (S3).
     for a in [
@@ -505,7 +499,7 @@ fn ipv6_sources_exclude_temporary_deprecated_and_tentative_addresses() {
 
 #[test]
 fn ipv6_router_preference_breaks_metric_ties() {
-    let cfg = config::parse(CONFIG_V6).unwrap();
+    let cfg = config::resolved(CONFIG_V6);
     let mut s = system6();
     s.insert_route(&scope(), ra_route(5, "fe80::2", 1024, 1));
     s.insert_route(&scope(), ra_route(5, "fe80::3", 1024, -1));
@@ -517,7 +511,7 @@ fn ipv6_router_preference_breaks_metric_ties() {
 
 #[test]
 fn ipv6_point_to_point_paths_need_a_gateway() {
-    let cfg = config::parse(CONFIG_V6).unwrap();
+    let cfg = config::resolved(CONFIG_V6);
     let mut s = system6();
     assert_eq!(run(&cfg, &s)[&key6(3)].ready, Err(Reason::AddressLost));
     // No Router Advertisement: neither address nor gateway (FR-SYS-3).
@@ -540,7 +534,7 @@ fn ipv6_point_to_point_paths_need_a_gateway() {
 #[test]
 fn static_link_local_gateway_uses_the_interface_s_connected_route() {
     let text = CONFIG_V6.replacen("nat = \"masquerade\"", "nat = \"masquerade\"\ngateway = \"fe80::1\"", 1);
-    let cfg = config::parse(&text).unwrap();
+    let cfg = config::resolved(&text);
     let mut s = system6();
     s.routes.retain(|_, r| !r.is_default());
     assert_eq!(run(&cfg, &s)[&key6(1)].ready, Err(Reason::GatewayLost));
@@ -559,7 +553,7 @@ fn static_link_local_gateway_uses_the_interface_s_connected_route() {
 
 #[test]
 fn expired_router_advertisement_routes_are_not_used() {
-    let cfg = config::parse(CONFIG_V6).unwrap();
+    let cfg = config::resolved(CONFIG_V6);
     let mut s = system6();
     let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
     for r in s.routes.values_mut().filter(|r| r.nexthops[0].ifindex == 5) {

@@ -530,7 +530,7 @@ static CODE_META: [CodeMeta; 121] = [
         runtime: &[],
         check_config: &[CheckSeverity::Error],
         reload: &[CheckSeverity::Error],
-        objects: &[ObjectKind::Uplink, ObjectKind::Overlay, ObjectKind::Selection, ObjectKind::Group],
+        objects: &[ObjectKind::Uplink, ObjectKind::Overlay, ObjectKind::Selection, ObjectKind::Group, ObjectKind::Policy],
         appears: Where { status: false, check_config: true, startup_log: true, reload: false },
         lifecycle: None,
         feature: None,

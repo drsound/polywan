@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use polywan::config::{self, Config};
+use polywan::config::{self, Resolved};
 use polywan::discover;
 use polywan::model::Family;
 use polywan::netlink::Client;
@@ -23,6 +23,11 @@ use polywan::system::Scope;
 mod common;
 use common::{private_netns, sh};
 
+/// The validated and resolved configuration (ids in configuration order).
+fn resolved(text: &str) -> config::Resolved {
+    config::resolve(std::sync::Arc::new(config::parse(text).unwrap()), &[]).unwrap()
+}
+
 fn nft_path() -> PathBuf {
     ["/usr/local/sbin/nft", "/usr/sbin/nft", "/sbin/nft"]
         .into_iter()
@@ -34,7 +39,6 @@ fn nft_path() -> PathBuf {
 const DUAL: &str = r#"[[downlink]]
 interface = "lan"
 [[uplink]]
-id = 1
 name = "a"
 interface = "d1"
 priority = 1
@@ -42,7 +46,6 @@ priority = 1
 [uplink.ipv6]
 nat = "masquerade"
 [[uplink]]
-id = 2
 name = "b"
 interface = "d2"
 priority = 1
@@ -77,7 +80,7 @@ fn topology() {
 /// One reconciliation as the daemon performs it after startup: discovery,
 /// cold-start health (every ready path up), selection, plan, ordered diff,
 /// execution, then the settings of departed families (FR-REC-9 step 4).
-async fn converge(cfg: &Config, dir: &StateDir, manifest: &mut Manifest, nft_pending: bool) -> usize {
+async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_pending: bool) -> usize {
     let layout = Layout::of(cfg);
     let scope = Scope {
         polywan_tables: vec![layout.tables()],
@@ -181,7 +184,7 @@ async fn ipv6_is_handed_back_and_ipv4_left_alone() {
     private_netns();
     topology();
     let dir = StateDir::open(Path::new(&format!("/tmp/polywan-handoff-test-{}", std::process::id()))).unwrap();
-    let dual = config::parse(DUAL).unwrap();
+    let dual = resolved(DUAL);
     let mut manifest = Manifest::new(&dual);
     // A foreign rule and route that must survive.
     sh("ip rule add priority 900 from 203.0.113.9 lookup 77 && ip route add 198.18.9.0/24 dev lan table 77");
@@ -202,8 +205,8 @@ async fn ipv6_is_handed_back_and_ipv4_left_alone() {
     // The administrator changes one IPv6 setting PolyWAN set: it is left alone.
     sh("sysctl -qw net.ipv6.conf.d2.ignore_routes_with_linkdown=0");
 
-    let v4_only = config::parse(&DUAL.replace("[uplink.ipv6]\nnat = \"masquerade\"\n", "")).unwrap();
-    assert!(manifest.check(&v4_only).is_empty());
+    let v4_only = resolved(&DUAL.replace("[uplink.ipv6]\nnat = \"masquerade\"\n", ""));
+    assert!(manifest.check(&v4_only).is_none());
     converge(&v4_only, &dir, &mut manifest, true).await;
 
     assert_eq!(

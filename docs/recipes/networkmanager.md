@@ -40,7 +40,6 @@ Do not use `ipv4.method shared` for the LAN: NetworkManager then translates the 
 interface = "lan0"
 
 [[uplink]]
-id = 1
 name = "fiber"
 interface = "wan0"
 priority = 1
@@ -52,7 +51,6 @@ nat = "masquerade"
 nat = "masquerade"
 
 [[uplink]]
-id = 2
 name = "lte"
 interface = "wan1"
 priority = 2

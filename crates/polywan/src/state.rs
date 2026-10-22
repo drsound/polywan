@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, FirewallMode, Structural};
+use crate::config::{FirewallMode, Resolved, Structural};
 use crate::doc::ErrorCode;
 use crate::model::{Family, FwMask, UplinkId};
 
@@ -260,54 +260,27 @@ pub struct Manifest {
     pub sysctl_set: BTreeMap<String, String>,
 }
 
-/// A configuration that conflicts with the manifest.
+/// A configuration that conflicts with the manifest: its structural
+/// settings differ (FR-CFG-4). Identities cannot conflict: the resolver
+/// gives every recorded name its number back (FR-MARK-4).
 #[derive(Debug, PartialEq, Eq)]
-pub enum ManifestConflict {
-    Structure {
-        recorded: RecordedStructure,
-        configured: RecordedStructure,
-    },
-    IdReused {
-        id: u8,
-        recorded: String,
-        configured: String,
-    },
-    IdChanged {
-        name: String,
-        recorded: u8,
-        configured: u8,
-    },
+pub struct ManifestConflict {
+    pub recorded: RecordedStructure,
+    pub configured: RecordedStructure,
 }
 
 impl std::fmt::Display for ManifestConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ManifestConflict::Structure { recorded, configured } => write!(
-                f,
-                "structural settings differ from the installed ones ({recorded:?} installed, {configured:?} configured): run `polywan cleanup`, which removes the installed artifacts as well, then start with the new settings (FR-CFG-4, IMPL-7)"
-            ),
-            ManifestConflict::IdReused {
-                id,
-                recorded,
-                configured,
-            } => write!(
-                f,
-                "uplink id {id} is bound to {recorded:?}; it cannot be reused for {configured:?} until `polywan forget-uplink {recorded}` (FR-MARK-4)"
-            ),
-            ManifestConflict::IdChanged {
-                name,
-                recorded,
-                configured,
-            } => write!(
-                f,
-                "uplink {name:?} has id {recorded}; changing it to {configured} is not allowed while the old binding is recorded (FR-MARK-4)"
-            ),
-        }
+        let ManifestConflict { recorded, configured } = self;
+        write!(
+            f,
+            "structural settings differ from the installed ones ({recorded:?} installed, {configured:?} configured): run `polywan cleanup`, which removes the installed artifacts as well, then start with the new settings (FR-CFG-4, IMPL-7)"
+        )
     }
 }
 
 impl Manifest {
-    pub fn new(config: &Config) -> Manifest {
+    pub fn new(config: &Resolved) -> Manifest {
         let s = config.structural();
         let mut m = Manifest {
             version: VERSION,
@@ -324,39 +297,31 @@ impl Manifest {
         m
     }
 
-    /// Checks the configuration against the recorded structure and bindings.
-    pub fn check(&self, config: &Config) -> Vec<ManifestConflict> {
-        let mut v = Vec::new();
+    /// Checks the configuration against the recorded structure.
+    pub fn check(&self, config: &Resolved) -> Option<ManifestConflict> {
         let configured: RecordedStructure = config.structural().into();
-        if configured != self.structure {
-            v.push(ManifestConflict::Structure {
-                recorded: self.structure,
-                configured,
-            });
-        }
-        for u in &config.uplinks {
-            for b in &self.uplinks {
-                if b.id == u.id.get() && b.name != u.name {
-                    v.push(ManifestConflict::IdReused {
-                        id: b.id,
-                        recorded: b.name.clone(),
-                        configured: u.name.clone(),
-                    });
-                } else if b.name == u.name && b.id != u.id.get() {
-                    v.push(ManifestConflict::IdChanged {
-                        name: u.name.clone(),
-                        recorded: b.id,
-                        configured: u.id.get(),
-                    });
-                }
-            }
-        }
-        v
+        (configured != self.structure).then_some(ManifestConflict {
+            recorded: self.structure,
+            configured,
+        })
+    }
+
+    /// The recorded bindings, configured and removed, which a resolution
+    /// gives back to their names (FR-MARK-4).
+    pub fn bindings(&self) -> Vec<crate::config::Binding> {
+        self.uplinks
+            .iter()
+            .map(|b| crate::config::Binding {
+                kind: crate::config::BindingKind::Uplink,
+                key: b.name.clone(),
+                number: b.id,
+            })
+            .collect()
     }
 
     /// Records the bindings of the configuration (call after `check`):
     /// configured uplinks are bound, the others are marked removed.
-    pub fn bind(&mut self, config: &Config) {
+    pub fn bind(&mut self, config: &Resolved) {
         for b in &mut self.uplinks {
             b.removed = !config.uplinks.iter().any(|u| u.id.get() == b.id);
         }
@@ -539,12 +504,10 @@ mod tests {
     const CONFIG: &str = r#"[[downlink]]
 interface = "lan"
 [[uplink]]
-id = 1
 name = "a"
 interface = "wana"
 [uplink.ipv4]
 [[uplink]]
-id = 2
 name = "b"
 interface = "wanb"
 [uplink.ipv4]
@@ -563,7 +526,7 @@ interface = "wanb"
     #[test]
     fn files_round_trip_atomically() {
         let dir = StateDir::open(&tempdir()).unwrap();
-        let cfg = config::parse(CONFIG).unwrap();
+        let cfg = config::resolved(CONFIG);
         assert_eq!(dir.manifest().unwrap(), None);
         let mut m = Manifest::new(&cfg);
         m.record_sysctl("net/ipv4/ip_forward", "0", "1");
@@ -640,56 +603,61 @@ interface = "wanb"
         fs::write(dir.path.join(CHECKPOINT), "not json").unwrap();
         assert!(matches!(dir.checkpoint(), Err(StateError::Corrupt { .. })));
         // A manifest whose sysctl key leaves /proc/sys/net.
-        let mut m = Manifest::new(&config::parse(CONFIG).unwrap());
+        let mut m = Manifest::new(&config::resolved(CONFIG));
         m.record_sysctl("/etc/passwd", "root::0:0::/root:/bin/sh", "x");
         dir.write_manifest(&m).unwrap();
         assert!(matches!(dir.manifest(), Err(StateError::Corrupt { .. })));
         fs::remove_dir_all(&dir.path).unwrap();
     }
 
+    /// The id the resolved configuration gives to an uplink name.
+    fn id_of(cfg: &Resolved, name: &str) -> u8 {
+        cfg.uplinks.iter().find(|u| u.name == name).unwrap().id.get()
+    }
+
+    fn resolve_with(text: &str, m: &Manifest) -> Resolved {
+        config::resolve(std::sync::Arc::new(config::parse(text).unwrap()), &m.bindings()).unwrap()
+    }
+
     #[test]
     fn bindings_follow_fr_mark_4() {
-        let cfg = config::parse(CONFIG).unwrap();
+        let cfg = config::resolved(CONFIG);
         let mut m = Manifest::new(&cfg);
-        assert!(m.check(&cfg).is_empty());
-        // Reusing id 2 for another name, and changing a's id.
-        let other = config::parse(
-            &CONFIG
-                .replace("name = \"b\"", "name = \"c\"")
-                .replace("id = 1", "id = 3"),
-        )
-        .unwrap();
-        let c = m.check(&other);
-        assert!(c.contains(&ManifestConflict::IdReused {
-            id: 2,
-            recorded: "b".into(),
-            configured: "c".into()
-        }));
-        assert!(c.contains(&ManifestConflict::IdChanged {
-            name: "a".into(),
-            recorded: 1,
-            configured: 3
-        }));
+        assert!(m.check(&cfg).is_none());
+        // A renamed uplink is a new key: recorded names keep their ids, the
+        // new name gets an id that is not recorded.
+        let renamed_text = CONFIG.replace("name = \"b\"", "name = \"c\"");
+        let renamed = resolve_with(&renamed_text, &m);
+        assert_eq!(id_of(&renamed, "a"), 1);
+        assert_eq!(id_of(&renamed, "c"), 3, "ids 1 and 2 are recorded");
+        assert!(m.check(&renamed).is_none(), "identities cannot conflict");
+        // Swapped names keep their recorded ids wherever they are listed.
+        let swapped_text = format!(
+            "[[downlink]]\ninterface = \"lan\"\n{}{}",
+            "[[uplink]]\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv4]\n",
+            "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n"
+        );
+        let swapped = resolve_with(&swapped_text, &m);
+        assert_eq!((id_of(&swapped, "a"), id_of(&swapped, "b")), (1, 2));
         // Removing b keeps its id reserved until forget.
-        let only_a = config::parse(&CONFIG[..CONFIG.find("[[uplink]]\nid = 2").unwrap()]).unwrap();
-        assert!(m.check(&only_a).is_empty());
+        let only_a = config::resolved(&CONFIG[..CONFIG.find("[[uplink]]\nname = \"b\"").unwrap()]);
+        assert!(m.check(&only_a).is_none());
         m.bind(&only_a);
         assert!(m.uplinks.iter().any(|b| b.name == "b" && b.removed));
         assert!(m.forget("a").is_err(), "a is configured");
+        let reserved = resolve_with(&renamed_text, &m);
+        assert_eq!(id_of(&reserved, "c"), 3, "b's id 2 is still reserved");
         assert_eq!(m.forget("b").unwrap().get(), 2);
-        assert!(
-            m.check(&other)
-                .iter()
-                .all(|c| !matches!(c, ManifestConflict::IdReused { .. }))
-        );
+        let freed = resolve_with(&renamed_text, &m);
+        assert_eq!(id_of(&freed, "c"), 2, "the forgotten id is free again");
         // Structural changes are refused.
-        let moved = config::parse(&format!("[routing]\ntable_base = 2000\n{}", CONFIG)).unwrap();
-        assert!(matches!(m.check(&moved)[0], ManifestConflict::Structure { .. }));
+        let moved = config::resolved(&format!("[routing]\ntable_base = 2000\n{}", CONFIG));
+        assert!(matches!(m.check(&moved), Some(ManifestConflict { .. })));
     }
 
     #[test]
     fn checkpoint_validity() {
-        let s: RecordedStructure = config::parse(CONFIG).unwrap().structural().into();
+        let s: RecordedStructure = config::resolved(CONFIG).structural().into();
         let c = Checkpoint {
             version: VERSION,
             boot_id: "b1".into(),

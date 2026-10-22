@@ -48,9 +48,13 @@ pub enum Command {
         /// The configuration file.
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH)]
         config: PathBuf,
-        /// Only validate the file.
+        /// Only validate the file: syntax and values, without ownership
+        /// checks, the state directory or the system.
         #[arg(long)]
         offline: bool,
+        /// Print the result as one JSON object.
+        #[arg(long)]
+        json: bool,
     },
     /// Print the commented example configuration that the packages install.
     GenerateConfig,
@@ -118,6 +122,13 @@ pub enum Command {
         /// The control socket.
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_API_SOCKET)]
         socket: PathBuf,
+        /// Reload only if the file's SHA-256 digest is still HEX (the
+        /// digest that check-config printed for the file this program wrote).
+        #[arg(long, value_name = "HEX")]
+        if_digest: Option<String>,
+        /// Print the result as one JSON object.
+        #[arg(long)]
+        json: bool,
     },
     /// Test every configured notification channel through the daemon;
     /// --offline tests them here, as root, outside the service's sandbox.

@@ -57,7 +57,6 @@ The PPPoE line as a third uplink, the last resort, next to two Ethernet uplinks:
 interface = "lan0"
 
 [[uplink]]
-id = 1
 name = "fiber"
 interface = "wan0"
 priority = 1
@@ -69,7 +68,6 @@ nat = "masquerade"
 nat = "masquerade"
 
 [[uplink]]
-id = 2
 name = "cable"
 interface = "wan1"
 priority = 1
@@ -81,7 +79,6 @@ nat = "masquerade"
 nat = "masquerade"
 
 [[uplink]]
-id = 3
 name = "dsl"
 interface = "ppp0"
 priority = 2

@@ -681,7 +681,7 @@ fn fr_disc_6_static_source_and_ipv6_nat_choices() -> Result<()> {
     r.ip(&format!("addr del {b}/64 dev wanb"))?;
     route_lan_via(Uplink::B, "2001:db8:fff0:b::2")?;
     let snat = polywan::family(
-        &[polywan::UplinkSpec::new(Uplink::B, 2)
+        &[polywan::UplinkSpec::new(Uplink::B)
             .ipv6_nat(Some("snat"))
             .path(Family::V6, &format!("source = \"{}\"", plan::LAN_ROUTER_V6))],
         Family::V6,
@@ -689,7 +689,7 @@ fn fr_disc_6_static_source_and_ipv6_nat_choices() -> Result<()> {
     let mut f = t.start_polywan(&snat)?;
     f.wait_installed(&t)?;
     wait_members(&t, Family::V6, &["wanb"], Duration::from_secs(10))?;
-    assert!(path_route(&t, Family::V6, 1002)?.contains(&format!("src {}", plan::LAN_ROUTER_V6)));
+    assert!(path_route(&t, Family::V6, 1001)?.contains(&format!("src {}", plan::LAN_ROUTER_V6)));
     t.reset_counters()?;
     let c = t.connect_many(Node::Client, Family::V6, 10, 50, false)?;
     assert!(
@@ -705,7 +705,7 @@ fn fr_disc_6_static_source_and_ipv6_nat_choices() -> Result<()> {
     // `nat = "none"` on A, whose provider now routes the LAN prefix.
     route_lan_via(Uplink::A, "2001:db8:fff0:a::2")?;
     let none = polywan::family(
-        &[polywan::UplinkSpec::new(Uplink::A, 1).ipv6_nat(Some("none"))],
+        &[polywan::UplinkSpec::new(Uplink::A).ipv6_nat(Some("none"))],
         Family::V6,
     );
     f.write_config(&none)?;

@@ -120,7 +120,7 @@ per_family!(as02_weights_three_to_one);
 /// AS-02: weights 3:1; the first uplink gets 70–80% of new connections.
 fn as02_weights_three_to_one(fam: Family) -> Result<()> {
     let t = build();
-    let ups = [UplinkSpec::new(Uplink::A, 1).weight(3), UplinkSpec::new(Uplink::B, 2)];
+    let ups = [UplinkSpec::new(Uplink::A).weight(3), UplinkSpec::new(Uplink::B)];
     let f = t.start_polywan(&polywan::family(&ups, fam))?;
     f.wait_installed(&t)?;
     split(&t, fam, 750, 50)
@@ -180,9 +180,9 @@ per_family!(as08_priority_groups_fail_over_and_back);
 fn as08_priority_groups_fail_over_and_back(fam: Family) -> Result<()> {
     let t = build();
     let ups = [
-        UplinkSpec::new(Uplink::A, 1),
-        UplinkSpec::new(Uplink::B, 2),
-        UplinkSpec::new(Uplink::C, 3).priority(Some(2)),
+        UplinkSpec::new(Uplink::A),
+        UplinkSpec::new(Uplink::B),
+        UplinkSpec::new(Uplink::C).priority(Some(2)),
     ];
     let f = t.start_polywan(&polywan::family(&ups, fam))?;
     f.wait_installed(&t)?;
@@ -205,9 +205,9 @@ per_family!(as13_all_probes_failing_keeps_the_best_group);
 fn as13_all_probes_failing_keeps_the_best_group(fam: Family) -> Result<()> {
     let t = build();
     let ups = [
-        UplinkSpec::new(Uplink::A, 1),
-        UplinkSpec::new(Uplink::B, 2),
-        UplinkSpec::new(Uplink::C, 3).priority(Some(2)),
+        UplinkSpec::new(Uplink::A),
+        UplinkSpec::new(Uplink::B),
+        UplinkSpec::new(Uplink::C).priority(Some(2)),
     ];
     let f = t.start_polywan(&polywan::config(
         &ups,
@@ -248,10 +248,7 @@ fn as20_invalid_reload_keeps_the_running_configuration(fam: Family) -> Result<()
         Family::V6 => (
             stack(
                 fam,
-                &[
-                    UplinkSpec::new(Uplink::A, 1).ipv6_nat(None),
-                    UplinkSpec::new(Uplink::B, 2),
-                ],
+                &[UplinkSpec::new(Uplink::A).ipv6_nat(None), UplinkSpec::new(Uplink::B)],
             ),
             "must be set explicitly for IPv6",
         ),
@@ -423,10 +420,7 @@ per_family!(as29_probes_leave_through_their_path);
 /// by a main route through another uplink, leave through the path (INV-6).
 fn as29_probes_leave_through_their_path(fam: Family) -> Result<()> {
     let t = build();
-    let ups = [
-        UplinkSpec::new(Uplink::A, 1).priority(None),
-        UplinkSpec::new(Uplink::B, 2),
-    ];
+    let ups = [UplinkSpec::new(Uplink::A).priority(None), UplinkSpec::new(Uplink::B)];
     let f = t.start_polywan(&polywan::family(&ups, fam))?;
     f.wait_installed(&t)?;
     assert_eq!(balancing_members(&t, fam)?, ["wanb"]);
@@ -474,7 +468,7 @@ fn as29_probes_leave_through_their_path(fam: Family) -> Result<()> {
 fn as33_collisions_and_flowtables() -> Result<()> {
     let t = build();
     let only_a = polywan::config(
-        &[UplinkSpec::new(Uplink::A, 1)],
+        &[UplinkSpec::new(Uplink::A)],
         &[Family::V4],
         &HealthSpec::fast(),
         "reconcile_interval = \"10s\"",
@@ -691,7 +685,7 @@ fn as33_flowtable_inspection_and_external_mode() -> Result<()> {
     r.sh(&flowtable("unrelated", "ftx"))?;
     let only_a = |extra: &str| {
         polywan::config(
-            &[UplinkSpec::new(Uplink::A, 1)],
+            &[UplinkSpec::new(Uplink::A)],
             &[Family::V4],
             &HealthSpec::fast(),
             "reconcile_interval = \"10s\"",
@@ -804,9 +798,9 @@ per_family!(as09_inbound_replies_leave_through_the_arrival_uplink);
 fn as09_inbound_replies_leave_through_the_arrival_uplink(fam: Family) -> Result<()> {
     let t = build();
     let ups = [
-        UplinkSpec::new(Uplink::A, 1),
-        UplinkSpec::new(Uplink::B, 2),
-        UplinkSpec::new(Uplink::C, 3).priority(Some(2)),
+        UplinkSpec::new(Uplink::A),
+        UplinkSpec::new(Uplink::B),
+        UplinkSpec::new(Uplink::C).priority(Some(2)),
     ];
     let f = t.start_polywan(&polywan::family(&ups, fam))?;
     f.wait_installed(&t)?;
@@ -1075,7 +1069,7 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
     std::thread::sleep(Duration::from_millis(500));
     // C added first in the file, A removed, B unchanged.
     f.write_config(&polywan::family(
-        &[UplinkSpec::new(Uplink::C, 3), UplinkSpec::new(Uplink::B, 2)],
+        &[UplinkSpec::new(Uplink::C), UplinkSpec::new(Uplink::B)],
         fam,
     ))?;
     f.reload()?;
@@ -1084,13 +1078,13 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
     wait_members(&t, fam, &["ppp0", "wanb"], Duration::from_secs(20))?;
     std::thread::sleep(Duration::from_secs(1));
     flows_on_continuous(flows, &[Uplink::B])?;
-    // Id 1 belonged to A: reusing it for another name is refused.
-    let reuse = [UplinkSpec::new(Uplink::A, 1), UplinkSpec::new(Uplink::B, 2)];
+    // 2.1: ids are allocated (FR-MARK-4); package 3 rewrites the rest of this scenario.
+    // A renamed uplink is a new key with a new id: the reload is accepted.
+    let reuse = [UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B)];
     let text = polywan::family(&reuse, fam).replace("name = \"a\"", "name = \"fiber\"");
     f.write_config(&text)?;
     f.reload()?;
-    f.wait_log(&t, "reload_failed", 1, Duration::from_secs(5))?;
-    assert!(f.log().contains("forget-uplink a"), "{}", f.log());
+    f.wait_log(&t, "config_reloaded", 2, Duration::from_secs(5))?;
     f.stop()?;
     let out = f.cli_config(&["forget-uplink", "a"])?;
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -1154,8 +1148,8 @@ fn as41_downlink_prefix_and_off_subnet_gateway(fam: Family) -> Result<()> {
     t.ns(Node::IspA).ip(&format!("addr add {gw}/{host} dev wan"))?;
     let off = |onlink: bool| {
         let extra = if onlink { "gateway_onlink = true\n" } else { "" };
-        let a = UplinkSpec::new(Uplink::A, 1).path(fam, &format!("gateway = \"{gw}\"\n{extra}"));
-        polywan::family(&[a, UplinkSpec::new(Uplink::B, 2)], fam)
+        let a = UplinkSpec::new(Uplink::A).path(fam, &format!("gateway = \"{gw}\"\n{extra}"));
+        polywan::family(&[a, UplinkSpec::new(Uplink::B)], fam)
     };
     let f = t.start_polywan(&off(false))?;
     f.wait_installed(&t)?;
@@ -1183,8 +1177,8 @@ per_family!(as42_router_reply_from_a_secondary_address);
 fn as42_router_reply_from_a_secondary_address(fam: Family) -> Result<()> {
     let t = build();
     let ups = [
-        UplinkSpec::new(Uplink::A, 1).priority(None),
-        UplinkSpec::new(Uplink::B, 2).priority(None),
+        UplinkSpec::new(Uplink::A).priority(None),
+        UplinkSpec::new(Uplink::B).priority(None),
     ];
     let (secondary, len) = match fam {
         Family::V4 => ("192.0.2.250", 24),
@@ -1440,10 +1434,10 @@ fn as30_replies_with_an_empty_active_set(fam: Family) -> Result<()> {
     // route stays: it drops what it carries, so it masks no error).
     let (gwa, gwb) = (gateway(&t, fam, Uplink::A)?, gateway(&t, fam, Uplink::B)?);
     let ups = [
-        UplinkSpec::new(Uplink::A, 1)
+        UplinkSpec::new(Uplink::A)
             .priority(None)
             .path(fam, &format!("gateway = \"{gwa}\"")),
-        UplinkSpec::new(Uplink::B, 2)
+        UplinkSpec::new(Uplink::B)
             .priority(None)
             .path(fam, &format!("gateway = \"{gwb}\"")),
     ];
@@ -1563,9 +1557,9 @@ per_family!(as37_removed_uplink_connections_are_rejected_not_moved);
 fn as37_removed_uplink_connections_are_rejected_not_moved(fam: Family) -> Result<()> {
     let t = build();
     let ups = [
-        UplinkSpec::new(Uplink::C, 3),
-        UplinkSpec::new(Uplink::A, 1).priority(Some(2)),
-        UplinkSpec::new(Uplink::B, 2).priority(Some(2)),
+        UplinkSpec::new(Uplink::C),
+        UplinkSpec::new(Uplink::A).priority(Some(2)),
+        UplinkSpec::new(Uplink::B).priority(Some(2)),
     ];
     let f = t.start_polywan(&polywan::family(&ups, fam))?;
     f.wait_installed(&t)?;
@@ -1584,7 +1578,7 @@ fn as37_removed_uplink_connections_are_rejected_not_moved(fam: Family) -> Result
     f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(5))?;
     t.wait_for("C's path route withdrawn", Duration::from_secs(5), || {
-        Ok(path_route(&t, fam, 1003)?.is_empty())
+        Ok(path_route(&t, fam, 1001)?.is_empty())
     })?;
     // The connection keeps trying (retransmissions arrive from the LAN), and
     // none of its packets leaves, not even through C.
@@ -1937,9 +1931,9 @@ fn as23_external_firewall_mode(fam: Family) -> Result<()> {
     // C in a second priority group: inbound connections also arrive on an
     // uplink outside the active set (AS-09).
     let ups = [
-        UplinkSpec::new(Uplink::A, 1),
-        UplinkSpec::new(Uplink::B, 2),
-        UplinkSpec::new(Uplink::C, 3).priority(Some(2)),
+        UplinkSpec::new(Uplink::A),
+        UplinkSpec::new(Uplink::B),
+        UplinkSpec::new(Uplink::C).priority(Some(2)),
     ];
     let config = polywan::config(
         &ups,
@@ -2135,9 +2129,9 @@ per_family!(as31_path_mtu_discovery_through_pppoe_and_a_provider_bottleneck);
 fn as31_path_mtu_discovery_through_pppoe_and_a_provider_bottleneck(fam: Family) -> Result<()> {
     let t = build();
     let c_first = [
-        UplinkSpec::new(Uplink::C, 3),
-        UplinkSpec::new(Uplink::A, 1).priority(Some(2)),
-        UplinkSpec::new(Uplink::B, 2).priority(Some(2)),
+        UplinkSpec::new(Uplink::C),
+        UplinkSpec::new(Uplink::A).priority(Some(2)),
+        UplinkSpec::new(Uplink::B).priority(Some(2)),
     ];
     let f = t.start_polywan(&polywan::family(&c_first, fam))?;
     f.wait_installed(&t)?;
@@ -2155,9 +2149,9 @@ fn as31_path_mtu_discovery_through_pppoe_and_a_provider_bottleneck(fam: Family) 
     // customers advertises a full-size MSS, so the client's segments are too
     // big and provider A answers with "fragmentation needed".
     let a_first = [
-        UplinkSpec::new(Uplink::A, 1),
-        UplinkSpec::new(Uplink::B, 2).priority(Some(2)),
-        UplinkSpec::new(Uplink::C, 3).priority(Some(2)),
+        UplinkSpec::new(Uplink::A),
+        UplinkSpec::new(Uplink::B).priority(Some(2)),
+        UplinkSpec::new(Uplink::C).priority(Some(2)),
     ];
     f.write_config(&polywan::family(&a_first, fam))?;
     f.reload()?;
@@ -2651,9 +2645,9 @@ fn as27_a_failing_interface_setting_does_not_hold_back_failover() -> Result<()> 
 fn as27_an_added_uplink_gets_its_settings_during_another_backoff() -> Result<()> {
     let t = build();
     let (a, b, c) = (
-        UplinkSpec::new(Uplink::A, 1),
-        UplinkSpec::new(Uplink::B, 2),
-        UplinkSpec::new(Uplink::C, 3),
+        UplinkSpec::new(Uplink::A),
+        UplinkSpec::new(Uplink::B),
+        UplinkSpec::new(Uplink::C),
     );
     let mut f = t.prepare_polywan(&polywan::ipv4(&[a.clone(), c.clone()]))?;
     let faults = Faults::new(&mut f);

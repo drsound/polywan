@@ -101,9 +101,6 @@ fn impl10_configuration_exit_status() -> Result<()> {
     let routing = "table_base = 2000\n";
     f.write_config(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), routing, ""))?;
     refused(&f.run_refused(&[])?, 78, "structural settings differ")?;
-    let swapped = [UplinkSpec::new(Uplink::A, 2), UplinkSpec::new(Uplink::B, 1)];
-    f.write_config(&polywan::ipv4(&swapped))?;
-    refused(&f.run_refused(&[])?, 78, "FR-MARK-4")?;
     // Corrupt state files fail startup with 1 (IMPL-6).
     f.write_config(&config)?;
     let drain = f.state.join("drain.json");
@@ -622,10 +619,10 @@ fn dist3_recipe_reverse_path_filter() -> Result<()> {
     let (gwa, gwb) = (gateway(&t, fam, Uplink::A)?, gateway(&t, fam, Uplink::B)?);
     let ups = |priority: Option<u16>| {
         [
-            UplinkSpec::new(Uplink::A, 1)
+            UplinkSpec::new(Uplink::A)
                 .priority(priority)
                 .path(fam, &format!("gateway = \"{gwa}\"")),
-            UplinkSpec::new(Uplink::B, 2)
+            UplinkSpec::new(Uplink::B)
                 .priority(priority)
                 .path(fam, &format!("gateway = \"{gwb}\"")),
         ]

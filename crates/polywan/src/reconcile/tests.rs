@@ -1,7 +1,7 @@
 use std::net::IpAddr;
 
 use super::*;
-use crate::config::{self, Config};
+use crate::config::{self, Resolved};
 use crate::model::PathKey;
 use crate::plan::{self, Input, PathInput, ReadyPath};
 use crate::system::Scope;
@@ -9,13 +9,11 @@ use crate::system::Scope;
 const CONFIG: &str = r#"[[downlink]]
 interface = "lan"
 [[uplink]]
-id = 1
 name = "a"
 interface = "wana"
 priority = 1
 [uplink.ipv4]
 [[uplink]]
-id = 2
 name = "b"
 interface = "wanb"
 priority = 1
@@ -55,7 +53,7 @@ fn input(ids: &[u8]) -> Input {
     i
 }
 
-fn scope(cfg: &Config) -> Scope {
+fn scope(cfg: &Resolved) -> Scope {
     Scope {
         polywan_tables: vec![Layout::of(cfg).tables()],
         discovery_tables: vec![254],
@@ -63,7 +61,7 @@ fn scope(cfg: &Config) -> Scope {
 }
 
 /// Applies the netlink operations to the view, as a successful execution would.
-fn apply(system: &mut System, cfg: &Config, ops: &[Op]) {
+fn apply(system: &mut System, cfg: &Resolved, ops: &[Op]) {
     for op in ops {
         if !matches!(op, Op::ApplyNft) {
             let (m, _, _) = netlink_op(op, 249);
@@ -72,7 +70,7 @@ fn apply(system: &mut System, cfg: &Config, ops: &[Op]) {
     }
 }
 
-fn diff_for(system: &System, cfg: &Config, before: &Desired, desired: &Desired, nft_pending: bool) -> Vec<Op> {
+fn diff_for(system: &System, cfg: &Resolved, before: &Desired, desired: &Desired, nft_pending: bool) -> Vec<Op> {
     diff(
         system,
         &DiffInput {
@@ -106,7 +104,7 @@ fn position(v: &[String], s: &str) -> usize {
 
 #[test]
 fn cold_installation_follows_fr_rec_1() {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let desired = plan::plan(&cfg, &input(&[1, 2]));
     let ops = diff_for(&System::default(), &cfg, &desired, &desired, true);
     let v = rule_kinds(&ops);
@@ -147,7 +145,7 @@ fn cold_installation_follows_fr_rec_1() {
 
 #[test]
 fn teardown_withdraws_every_route_after_the_rules() {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let desired = plan::plan(&cfg, &input(&[1, 2]));
     let install = diff_for(&System::default(), &cfg, &desired, &desired, true);
     let mut s = System::default();
@@ -173,18 +171,17 @@ fn teardown_withdraws_every_route_after_the_rules() {
 /// share once; objects of another protocol in both ranges stay.
 #[test]
 fn teardown_covers_the_union_of_layouts_and_keeps_other_protocols() {
-    let installed = config::parse(CONFIG).unwrap();
-    let configured = config::parse(&format!(
+    let installed = config::resolved(CONFIG);
+    let configured = config::resolved(&format!(
         "[routing]\ntable_base = 1100\nrule_priority_base = 1300\nroute_protocol = 250\n{CONFIG}"
-    ))
-    .unwrap();
+    ));
     let layouts = [(Layout::of(&installed), 249), (Layout::of(&configured), 250)];
     let scope = Scope {
         polywan_tables: layouts.iter().map(|(l, _)| l.tables()).collect(),
         discovery_tables: Vec::new(),
     };
     let mut s = System::default();
-    let mut install = |cfg: &Config, protocol: u8, table: Option<u32>, priority: Option<u32>| {
+    let mut install = |cfg: &Resolved, protocol: u8, table: Option<u32>, priority: Option<u32>| {
         let desired = plan::plan(cfg, &input(&[1, 2]));
         for r in desired.routes.values() {
             let r = Route {
@@ -223,7 +220,7 @@ fn teardown_covers_the_union_of_layouts_and_keeps_other_protocols() {
     finals.sort();
     assert_eq!(finals, ["-1699", "-1999"], "both final guards first: {v:?}");
     // Each route with its layout's protocol.
-    let tables = |cfg: &Config, protocol: u8| {
+    let tables = |cfg: &Resolved, protocol: u8| {
         plan::plan(cfg, &input(&[1, 2]))
             .routes
             .into_keys()
@@ -267,8 +264,8 @@ fn teardown_covers_the_union_of_layouts_and_keeps_other_protocols() {
 /// other layout.
 #[test]
 fn teardown_orders_overlapping_layouts_by_each_rules_own_role() {
-    let installed = config::parse(CONFIG).unwrap();
-    let configured = config::parse(&format!("[routing]\nrule_priority_base = 700\n{CONFIG}")).unwrap();
+    let installed = config::resolved(CONFIG);
+    let configured = config::resolved(&format!("[routing]\nrule_priority_base = 700\n{CONFIG}"));
     let layouts = [(Layout::of(&installed), 249), (Layout::of(&configured), 249)];
     let mut s = System::default();
     let mut desired_rules = Vec::new();
@@ -311,11 +308,12 @@ fn teardown_orders_overlapping_layouts_by_each_rules_own_role() {
 
 #[test]
 fn a_replaced_only_uplink_leaves_the_balancing_route_before_its_assignments() {
-    let block = |n: u8, name: &str| {
-        format!("[[uplink]]\nid = {n}\nname = \"{name}\"\ninterface = \"wan{name}\"\npriority = 1\n[uplink.ipv4]\n")
-    };
-    let only_a = config::parse(&CONFIG.replace(&block(2, "b"), "")).unwrap();
-    let only_b = config::parse(&CONFIG.replace(&block(1, "a"), "")).unwrap();
+    let block =
+        |name: &str| format!("[[uplink]]\nname = \"{name}\"\ninterface = \"wan{name}\"\npriority = 1\n[uplink.ipv4]\n");
+    let full = config::resolved(CONFIG);
+    // B keeps its id 2 when A is removed: the manifest remembers it.
+    let only_a = config::resolved_after(&CONFIG.replace(&block("b"), ""), &full);
+    let only_b = config::resolved_after(&CONFIG.replace(&block("a"), ""), &full);
     let a = plan::plan(&only_a, &input(&[1]));
     let install = diff_for(&System::default(), &only_a, &a, &a, true);
     let mut s = System::default();
@@ -336,9 +334,9 @@ fn a_replaced_only_uplink_leaves_the_balancing_route_before_its_assignments() {
 
 #[test]
 fn an_added_uplink_joins_the_balancing_route_after_its_assignments() {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let mut s = System::default();
-    let only_a = config::parse(&CONFIG[..CONFIG.find("[[uplink]]\nid = 2").unwrap()]).unwrap();
+    let only_a = config::resolved(&CONFIG[..CONFIG.find("[[uplink]]\nname = \"b\"").unwrap()]);
     let one = plan::plan(&only_a, &input(&[1]));
     apply(
         &mut s,
@@ -360,7 +358,7 @@ fn an_added_uplink_joins_the_balancing_route_after_its_assignments() {
 
 #[test]
 fn a_path_no_longer_ready_loses_its_route_before_the_nftables_step() {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let mut s = System::default();
     let two = plan::plan(&cfg, &input(&[1, 2]));
     apply(&mut s, &cfg, &diff_for(&System::default(), &cfg, &two, &two, false));
@@ -374,11 +372,11 @@ fn a_path_no_longer_ready_loses_its_route_before_the_nftables_step() {
 
 #[test]
 fn a_removed_uplink_loses_rules_in_increasing_precedence_then_routes() {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let mut s = System::default();
     let two = plan::plan(&cfg, &input(&[1, 2]));
     apply(&mut s, &cfg, &diff_for(&System::default(), &cfg, &two, &two, false));
-    let only_a = config::parse(&CONFIG[..CONFIG.find("[[uplink]]\nid = 2").unwrap()]).unwrap();
+    let only_a = config::resolved(&CONFIG[..CONFIG.find("[[uplink]]\nname = \"b\"").unwrap()]);
     let one = plan::plan(&only_a, &input(&[1]));
     let v = rule_kinds(&diff_for(&s, &only_a, &one, &one, true));
     // Balancing route first (B excluded), nftables without B's assignments,
@@ -400,7 +398,7 @@ fn a_removed_uplink_loses_rules_in_increasing_precedence_then_routes() {
 
 #[test]
 fn an_address_change_adds_new_rules_before_removing_old_ones() {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let mut s = System::default();
     let old = plan::plan(&cfg, &input(&[1, 2]));
     apply(&mut s, &cfg, &diff_for(&System::default(), &cfg, &old, &old, false));
@@ -438,7 +436,7 @@ fn an_address_change_adds_new_rules_before_removing_old_ones() {
 
 #[test]
 fn foreign_rules_and_routes_are_never_touched() {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let mut s = System::default();
     let desired = plan::plan(&cfg, &input(&[1]));
     apply(
@@ -487,7 +485,6 @@ fn classification_by_offset() {
 const DUAL: &str = r#"[[downlink]]
 interface = "lan"
 [[uplink]]
-id = 1
 name = "a"
 interface = "wana"
 priority = 1
@@ -495,7 +492,6 @@ priority = 1
 [uplink.ipv6]
 nat = "masquerade"
 [[uplink]]
-id = 2
 name = "b"
 interface = "wanb"
 priority = 1
@@ -532,7 +528,7 @@ fn dual_input() -> Input {
 
 #[test]
 fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
-    let dual = config::parse(DUAL).unwrap();
+    let dual = config::resolved(DUAL);
     let before = plan::plan(&dual, &dual_input());
     let mut s = System::default();
     let install = diff(
@@ -547,7 +543,7 @@ fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
         },
     );
     apply(&mut s, &dual, &install);
-    let v4_only = config::parse(&DUAL.replace("[uplink.ipv6]\nnat = \"masquerade\"\n", "")).unwrap();
+    let v4_only = config::resolved(&DUAL.replace("[uplink.ipv6]\nnat = \"masquerade\"\n", ""));
     assert!(!v4_only.manages(Family::V6));
     let mut i = dual_input();
     i.paths.retain(|k, _| k.family == Family::V4);

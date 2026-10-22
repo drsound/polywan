@@ -37,7 +37,7 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
         layouts.push((installed, m.structure.route_protocol));
         managed |= m.structure.firewall_mode == Mode::Managed;
     }
-    layouts.push((Layout::of(cfg), cfg.routing.route_protocol));
+    layouts.push((Layout::of_routing(&cfg.routing), cfg.routing.route_protocol));
     if managed {
         test_hooks::step("remove the nftables table").map_err(|e| anyhow!(e))?;
         nftctl::apply(&cfg.firewall.nft_path, &nft::removal())

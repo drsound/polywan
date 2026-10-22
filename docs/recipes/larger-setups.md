@@ -14,7 +14,6 @@ interface = "dmz0"
 
 # Two fixed lines share the traffic, roughly 2 to 1.
 [[uplink]]
-id = 1
 name = "fiber"
 description = "Fiber 1 Gbps (provider A)"
 interface = "wan0"
@@ -28,7 +27,6 @@ nat = "masquerade"
 nat = "masquerade"
 
 [[uplink]]
-id = 2
 name = "cable"
 description = "Cable 500 Mbps (provider B)"
 interface = "wan1"
@@ -44,7 +42,6 @@ nat = "masquerade"
 # A metered 5G line, used only when both fixed lines fail; slower to
 # declare down, since short interruptions are normal on it.
 [[uplink]]
-id = 3
 name = "fwa5g"
 description = "5G, metered (provider C)"
 interface = "wan2"
@@ -60,7 +57,6 @@ fall = 3
 # A static address for the mail server, reserved to policies and inbound
 # traffic: no priority, so ordinary connections never use it.
 [[uplink]]
-id = 4
 name = "business"
 description = "Business line with static addresses (provider D)"
 interface = "wan3"

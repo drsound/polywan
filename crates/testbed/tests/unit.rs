@@ -311,10 +311,7 @@ fn as34_unit_states_reload_and_stop() -> Result<()> {
             "[firewall]\nnft_path = \"{}\"\n{api}[[notify.hook]]\ncommand = [\"/bin/sh\", \"-c\", {script:?}]\nevents = [\"uplink_drained\"]\ntimeout = \"120s\"\n",
             wrapper.display()
         );
-        let uplinks = [
-            UplinkSpec::new(Uplink::A, 1),
-            UplinkSpec::new(Uplink::B, 2).weight(weight),
-        ];
+        let uplinks = [UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B).weight(weight)];
         polywan::config(
             &uplinks,
             &[Family::V4],

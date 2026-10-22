@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use crate::config::Config;
+use crate::config::Resolved;
 use crate::model::{Family, FieldValue, FwMask, PathKey, UplinkId};
 
 /// What a rule does.
@@ -130,11 +130,17 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn of(config: &Config) -> Layout {
+    pub fn of(config: &Resolved) -> Layout {
+        Layout::of_routing(&config.routing)
+    }
+
+    /// The layout of a configuration's routing settings, which need no
+    /// resolution (cleanup).
+    pub fn of_routing(routing: &crate::config::Routing) -> Layout {
         Layout {
-            table_base: config.routing.table_base,
-            priority_base: config.routing.rule_priority_base,
-            mask: config.routing.fwmark_mask,
+            table_base: routing.table_base,
+            priority_base: routing.rule_priority_base,
+            mask: routing.fwmark_mask,
         }
     }
 
@@ -303,14 +309,15 @@ pub fn without(input: &Input, paths: &BTreeSet<PathKey>) -> Input {
 }
 
 /// Computes the desired artifacts.
-pub fn plan(config: &Config, input: &Input) -> Desired {
+pub fn plan(config: &Resolved, input: &Input) -> Desired {
     let layout = Layout::of(config);
     let mut desired = Desired::default();
     for family in Family::ALL {
         if !config.manages(family) {
             continue;
         }
-        let uplinks: Vec<&crate::config::Uplink> = config.uplinks.iter().filter(|u| u.path(family).is_some()).collect();
+        let uplinks: Vec<&crate::config::ResolvedUplink> =
+            config.uplinks.iter().filter(|u| u.path(family).is_some()).collect();
         let ids: Vec<UplinkId> = uplinks.iter().map(|u| u.id).collect();
         desired.rules.extend(layout.static_rules(family, &ids));
         let mut members = Vec::new();
@@ -376,26 +383,25 @@ mod tests {
     use super::*;
     use crate::config;
 
-    fn two_uplinks() -> Config {
-        config::parse(
-            r#"[[downlink]]
+    fn two_uplinks() -> Resolved {
+        config::resolved(
+            r#"[routing]
+fwmark_mask = 0x00ff0000
+[[downlink]]
 interface = "lan"
 [[uplink]]
-id = 1
 name = "a"
 interface = "wana"
 priority = 1
 weight = 3
 [uplink.ipv4]
 [[uplink]]
-id = 2
 name = "b"
 interface = "wanb"
 priority = 1
 [uplink.ipv4]
 "#,
         )
-        .unwrap()
     }
 
     fn id(n: u8) -> UplinkId {

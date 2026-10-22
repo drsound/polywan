@@ -3,9 +3,8 @@
 //! equal to the committed file, valid against the 2020-12 meta-schema, its
 //! enumerations equal in both directions to the registries generated from
 //! SPEC.md, and the documentation's examples valid against it. Also the
-//! configuration keys the parser accepts against §11.2 (impl-2.1 plan,
-//! principle 3: an unknown key fails, a missing one is reported until the
-//! configuration's package closes).
+//! configuration keys the parser accepts against §11.2, equal in both
+//! directions (impl-2.1 plan, principle 3).
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -15,10 +14,6 @@ use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
 pub const OUTPUT: &str = "docs/api/schema.json";
-
-/// Keys the 2.0 parser still accepts that 2.1 removed; package 2 removes
-/// them from the parser.
-const REMOVED_KEYS: &[&str] = &["uplink[].id"];
 
 pub fn run(root: &Path, check: bool) -> anyhow::Result<()> {
     let schema = polywan::doc::document::schema();
@@ -259,22 +254,13 @@ fn config_keys() -> Vec<String> {
         // A table the SPEC does not list is fine when the SPEC lists keys
         // inside it (`routing`, `health.quality`).
         let inside = spec.iter().any(|s| s.starts_with(&format!("{k}.")));
-        if !spec.contains(k) && !inside && !REMOVED_KEYS.contains(&k.as_str()) {
+        if !spec.contains(k) && !inside {
             failures.push(format!("configuration key {k} is accepted but not in SPEC.md §11.2"));
         }
     }
-    let missing: Vec<&String> = spec.difference(&parsed).collect();
-    let removed: Vec<&&str> = REMOVED_KEYS.iter().filter(|k| parsed.contains(**k)).collect();
-    // Report mode until package 2 closes (impl-2.1 plan, principle 3).
-    println!(
-        "configuration keys (report until package 2 closes): {} of §11.2 not parsed yet{}; removed in 2.1 but still accepted: {removed:?}",
-        missing.len(),
-        if missing.is_empty() {
-            String::new()
-        } else {
-            format!(" {missing:?}")
-        }
-    );
+    for k in spec.difference(&parsed) {
+        failures.push(format!("configuration key {k} of SPEC.md §11.2 is not parsed"));
+    }
     failures
 }
 

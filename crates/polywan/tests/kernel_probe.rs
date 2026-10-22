@@ -76,7 +76,7 @@ fn spec(family: Family, targets: &[&str], run_to_completion: bool) -> Spec {
         interface: "p0".into(),
         ifindex: 0,
         source,
-        mark: FwMask::DEFAULT.encode(FieldValue::probe(id)),
+        mark: FwMask::new(0x00ff_0000).unwrap().encode(FieldValue::probe(id)),
         targets: targets
             .iter()
             .map(|t| polywan::config::parse_target(t).unwrap())

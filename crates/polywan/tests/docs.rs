@@ -143,7 +143,7 @@ fn fields(path: &[&str], array: bool) -> Option<Vec<String>> {
         Ok(_) => return None,
         Err(diags) => diags.into_iter().map(|d| d.message).collect::<Vec<_>>().join("\n"),
     };
-    let expected = message.strip_prefix(&format!("unknown field `{PROBE}`, expected "))?;
+    let expected = message.strip_prefix(&format!("unknown key `{PROBE}`, expected "))?;
     Some(expected.split('`').skip(1).step_by(2).map(str::to_owned).collect())
 }
 

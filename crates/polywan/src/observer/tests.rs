@@ -196,19 +196,17 @@ async fn baseline() -> System {
 const CONFIG: &str = r#"[[downlink]]
 interface = "lan"
 [[uplink]]
-id = 1
 name = "a"
 interface = "wana"
 [uplink.ipv4]
 [[uplink]]
-id = 2
 name = "b"
 interface = "wanb"
 [uplink.ipv4]
 "#;
 
 fn gateway(s: &System, id: u8) -> Option<IpAddr> {
-    let cfg = config::parse(CONFIG).unwrap();
+    let cfg = config::resolved(CONFIG);
     let d = discover::discover(&cfg, s, 249);
     d[&PathKey {
         uplink: UplinkId::new(id).unwrap(),

@@ -94,6 +94,8 @@ $ polywan events
 
 A failed reload never rolls back what was already applied. Structural settings and `state_dir` cannot change on reload.
 
+`polywan reload --if-digest HEX` reloads only if the file the daemon reads still has the SHA-256 digest `HEX`; otherwise the reload is rejected before anything happens, with the finding `digest_mismatch` (see [programs that edit the configuration](configuration.md#programs-that-edit-the-configuration)). `polywan reload --json` prints the daemon's answer as one JSON object: `result` (`"applied"`, `"partial"`, `"rejected"` or `"unknown"`), `digest` (the SHA-256 of the bytes the daemon read, when it read any), `findings` and, once applied, `generation`. The body of `POST /v1/reload` may be `{"if_digest": "HEX"}`.
+
 ### forget-uplink
 
 A removed uplink keeps its id reserved, in the state directory, so that no other uplink can take the id while connections that carry it in their conntrack mark may still exist: until they end, their packets are rejected by PolyWAN's rules, never routed through another uplink. `polywan forget-uplink NAME` releases the reservation, once the uplink is no longer in the configuration. Before it, let those connections expire or delete them; with the default `fwmark_mask`, for the id 3:
@@ -172,7 +174,8 @@ Status and event requests are served from snapshots and never wait for the routi
       "statistics": { "samples": 48, "loss": 0.0, "rtt_seconds": 0.0081, "jitter_seconds": 0.0004 }
     }
   ],
-  "active": { "ipv4": ["fiber"], "ipv6": [] }
+  "active": { "ipv4": ["fiber"], "ipv6": [] },
+  "findings": []
 }
 ```
 

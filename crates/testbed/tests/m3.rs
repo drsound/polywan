@@ -59,7 +59,7 @@ fn as20_invalid_email_settings_are_refused() -> Result<()> {
                 "admin@example.com",
                 "host = \"smtp.example.com\"\nport = 587\n",
             ),
-            "unknown field `host`",
+            "unknown key `host`",
         ),
         (
             email("Router <router@example.com>", "admin@example.com", ""),
@@ -1120,8 +1120,8 @@ fn api_reload_and_forget() -> Result<()> {
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
     let before = f.status()?["generation"]["applied"].as_u64().unwrap_or(0);
     let out = f.reload_with(&polywan::ipv4(&[
-        polywan::UplinkSpec::new(Uplink::A, 1).weight(3),
-        polywan::UplinkSpec::new(Uplink::B, 2),
+        polywan::UplinkSpec::new(Uplink::A).weight(3),
+        polywan::UplinkSpec::new(Uplink::B),
     ]))?;
     let text = polywan::output_text(&out);
     assert!(text.contains("configuration reloaded"), "{text}");
@@ -1147,12 +1147,9 @@ fn api_reload_and_forget() -> Result<()> {
     f.reload_with(&polywan::ipv4(&ab()[1..]))?;
     let reuse = polywan::ipv4(&ab()).replace("name = \"a\"", "name = \"fiber\"");
     f.write_config(&reuse)?;
-    let out = f.reload_cli()?;
-    assert!(
-        !out.status.success() && polywan::output_text(&out).contains("forget-uplink a"),
-        "{}",
-        polywan::output_text(&out)
-    );
+    // 2.1: ids are allocated (FR-MARK-4); package 3 rewrites the rest of this scenario.
+    // A renamed uplink is a new key with a new id: the reload succeeds.
+    succeeded(f.reload_cli()?)?;
     succeeded(f.cli_config(&["forget-uplink", "a", "--socket", &socket])?)?;
     succeeded(f.reload_cli()?)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(15))?;

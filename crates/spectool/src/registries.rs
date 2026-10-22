@@ -134,11 +134,12 @@ const SEVERITY_CELLS: &[(&str, &str, Words, Words, Words)] = &[
 /// Object cells of FR-API-8 that name no kind of FR-API-7: (code, cell,
 /// kinds; none for any object).
 const OBJECT_CELLS: &[(&str, &str, &[&str])] = &[
-    // The numbered kinds whose identities can run out (FR-CFG-17).
+    // The kinds whose limits FR-CFG-17 states: the numbered kinds, whose
+    // identities can run out, and the local policies (39).
     (
         "config_capacity",
         "the kind, naming the reserved keys and their `forget` commands",
-        &["uplink", "overlay", "selection", "group"],
+        &["uplink", "overlay", "selection", "group", "policy"],
     ),
     ("apply_failed", "the failed steps", &[]),
 ];

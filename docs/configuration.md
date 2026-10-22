@@ -15,7 +15,22 @@ Every key can change on reload except:
 
 - the **structural settings** `routing.fwmark_mask`, `routing.table_base`, `routing.rule_priority_base`, `routing.route_protocol` and `firewall.mode`: they define the objects PolyWAN owns, and are recorded in the state directory. To change one, stop the daemon, run `polywan cleanup` (which removes everything with the recorded settings), change the file and start again. This interrupts routing through PolyWAN, and established connections break.
 - `state_dir`: see [state directory](#state-directory).
-- an uplink's `id` and `name` pair, which identifies its connections: see [uplinks](#uplinks).
+
+`polywan check-config --config PATH` validates a candidate file as completely as the next reload would, without changing anything: it allocates no number, writes nothing in the state directory and touches neither the kernel nor systemd. With `--json` it prints one object: `result` (`"accepted"` or `"rejected"`), `digest` (the SHA-256 of the bytes it read) and `findings`, each with its `code`, `severity` (`error`, `warning` or `info`), `object`, `summary`, `detail` and, where they apply, `file`, `line` and `key`. It exits with status 1 when a finding is an error.
+
+### Programs that edit the configuration
+
+The file is the only source of the configuration: the API has no operation that changes it. A program that edits it (a desktop companion, a provisioning tool) follows this protocol, so that two cooperating writers never lose each other's changes and PolyWAN applies exactly the file the program wrote:
+
+1. Take the advisory lock `/run/polywan/config.lock` (an exclusive `flock`), shared by every cooperating writer; it is not the daemon's instance lock. Hold it until the reload's result.
+2. Read the file and its digest (`polywan check-config --json` prints it, or compute the SHA-256 of the bytes). Change only the keys the program manages, keep the comments, and write policies as `[[policy]]` tables.
+3. Write the candidate into a new file in the same directory as the file `/etc/polywan/config.toml` resolves to (when the default path is a symbolic link, the link is kept and its target is replaced), owned by root and not writable by group or others, and flush it to disk.
+4. Validate it with `polywan check-config --config CANDIDATE`.
+5. Rename the candidate over the file only if the file's digest is still the one read in step 2, then flush the directory.
+6. Run `polywan reload --if-digest DIGEST --json` with the candidate's digest: the daemon refuses the reload, before doing anything, when the file it reads has another digest (`digest_mismatch`), so that it never applies a file the program did not write.
+7. Show the result as applied, partially applied, rejected or unknown; never roll back blindly over the file, which someone may have edited since.
+
+The protocol does not protect against editors that do not take the lock.
 
 Changes of the API sockets and of the metrics listener are prepared before the new configuration is accepted (a socket that cannot be created rejects the reload) and close the connections of the endpoints they change. For changes of the control socket, restart instead of reloading (see [API](api.md#reload)).
 
@@ -28,7 +43,6 @@ interface = "lan0"
 
 # The main line.
 [[uplink]]
-id = 1
 name = "fiber"
 interface = "wan0"
 priority = 1
@@ -39,7 +53,6 @@ nat = "masquerade"
 
 # The backup line, used only when the main line fails.
 [[uplink]]
-id = 2
 name = "lte"
 interface = "wwan0"
 priority = 2
@@ -65,7 +78,13 @@ How the tables nest: each `[[uplink]]` (double brackets) starts a new uplink, an
 | `routing.table_base` | `1000` | 1 to 4294967103, the 192 tables from it excluding 253–255; structural |
 | `routing.rule_priority_base` | `1000` | 1 to 31066 (the 700 priorities from it end below 32766, the main table's rule); structural |
 | `routing.route_protocol` | `249` | 5 to 255; structural |
-| `routing.fwmark_mask` | `0x00ff0000` | exactly 8 contiguous bits; structural |
+| `routing.fwmark_mask` | `0xff000000` | exactly 8 contiguous bits; structural; disjoint from `0x00ff0000` with a Tailscale overlay |
+| `routing.arp_interfaces` | `"uplinks"` | `"uplinks"`, `"all"`: where the ARP settings are written, on each uplink interface or through `net.ipv4.conf.all` |
+| `routing.multipath_hash` | `"addresses"` | `"addresses"`, `"layer4"`: what spreads new connections over the members of a multipath route |
+| `routing.flow_offload` | `"auto"` | `"auto"`, `"on"`, `"off"`; `"on"` needs `firewall.mode = "managed"` |
+| `routing.udp_recovery` | `true` | ends the forwarded UDP flows of a failed line so that they resume through another |
+| `routing.overlay_kill_switch` | `false` | needs at least one `[[overlay]]` |
+| `routing.overlay_kill_switch_allow_local_network` | `false` | lets the kill switch pass traffic to the private local networks of the lines, never DNS; needs `firewall.mode = "managed"` |
 
 `all_down_policy` decides what happens when no candidate uplink of a family passes its health checks: `"ready"` uses the uplinks of the best priority group that are ready anyway (if every check fails at once, the probes may be the problem), `"keep"` keeps the previous active set, restricted to the uplinks still ready. See [the active set](how-it-works.md#the-active-set).
 
@@ -103,15 +122,22 @@ interface = "dmz0"
 
 | Key | Default | Values |
 |---|---|---|
-| `downlink.interface` | required | an interface name, not used by an uplink |
+| `downlink.interface` | | an interface name |
+| `downlink.permanent_mac` | | the device's permanent hardware address; exactly one of `interface` and `permanent_mac` |
+| `downlink.offload` | `true` | `false`: the interface's traffic is never accelerated |
 
-At least one downlink is required. Downlinks are the interfaces whose traffic PolyWAN routes through the uplinks and translates (NAT), and where policies apply. Their networks must be routed by the main table, as the operating system does for addresses configured normally; `check-config` warns when a downlink's prefix is not there. Interfaces that are neither uplinks nor downlinks (a VPN, a management network) are left alone: traffic towards them is routed by the main table.
+Downlinks are the interfaces whose traffic PolyWAN routes through the uplinks and translates (NAT), and where policies apply. Their networks must be routed by the main table, as the operating system does for addresses configured normally; `check-config` warns when a downlink's prefix is not there. Interfaces that are neither uplinks nor downlinks (a VPN, a management network) are left alone: traffic towards them is routed by the main table.
+
+### Host mode
+
+A configuration without `[[downlink]]` is in **host mode**: PolyWAN routes only the machine's own connections (a laptop, a desktop, a server) and never changes IP forwarding. Every policy is then a local one (`scope = "local"`); a forwarded policy is refused, since it could match nothing, and `nat` is not set on the uplinks (IPv6 needs none). `flow_offload` and `udp_recovery` have no effect: `polywan status` shows flow offload inactive with the reason, and `flow_offload = "on"` gets a warning.
+
+Containers and virtual machines on the machine reach the internet through bridges whose traffic their engine or hypervisor forwards and translates. In host mode PolyWAN routes that traffic like the machine's own: it is balanced over the lines, keeps the line it started on, and is kept off the lines by the kill switch. This works when the engine's or hypervisor's NAT covers the line or VPN the traffic leaves through, or when the VPN routes the bridge's network. To write forwarded policies for a bridge, to let PolyWAN translate its traffic, or for UDP recovery and flow offload of its flows, declare the bridge as a `[[downlink]]`, which takes the configuration out of host mode. Bridges that an engine re-creates under changing names (Docker Compose's `br-…`) cannot be declared by name.
 
 ## Uplinks
 
 ```toml
 [[uplink]]
-id = 1
 name = "fiber"
 description = "Fiber 1 Gbps (provider A)"
 interface = "wan0"
@@ -127,16 +153,17 @@ nat = "masquerade"
 
 | Key | Default | Values |
 |---|---|---|
-| `uplink.id` | required | 1 to 63, unique |
 | `uplink.name` | required | 1 to 32 characters among `a-z 0-9 _ -`, unique |
 | `uplink.description` | the name | free text, for messages |
-| `uplink.interface` | required | an interface name, unique among uplinks and downlinks |
+| `uplink.interface` | | an interface name, unique among uplinks, downlinks and overlays |
+| `uplink.permanent_mac` | | the device's permanent hardware address, unique; exactly one of `interface` and `permanent_mac` |
+| `uplink.offload` | `true` | `false`: the interface's traffic is never accelerated |
 | `uplink.priority` | none | 1 to 1000; lower numbers are preferred; absent: never used for new connections |
 | `uplink.weight` | `1` | 1 to 256 |
 | `uplink.ipv4`, `uplink.ipv6` | absent | a table per family the uplink carries; at least one |
 | `uplink.health` | absent | overrides of the [health](#health) settings for this uplink |
 
-**Identity.** `id` and `name` identify the uplink for good: the id is stored in the marks of its connections, and PolyWAN records the pair in its state directory. A configuration that gives an existing name another id, or an existing id to another name, refuses startup (exit status 78) and reloads. When an uplink is removed from the configuration, its id stays reserved, because connections that still carry it are rejected rather than routed elsewhere; after they are gone, `polywan forget-uplink NAME` releases the id (see [forget-uplink](api.md#forget-uplink)). Renaming an uplink is removing it and adding a new one with another id. Changing its `interface`, `priority`, `weight` or family tables is a normal reload.
+**Identity.** The `name` identifies the uplink for good. PolyWAN gives each uplink a number of its own (its id, stored in the marks of its connections) and records it in its state directory: new uplinks are numbered in the order of their blocks, and reordering the blocks never changes a number. When an uplink is removed from the configuration, its id stays reserved, because connections that still carry it are rejected rather than routed elsewhere; it comes back if the uplink returns under the same name, and `polywan forget uplink NAME` releases it (see [forget-uplink](api.md#forget-uplink)). Renaming an uplink is removing it and adding a new one with another id. Changing its `interface`, `priority`, `weight` or family tables is a normal reload.
 
 **Priority and weight.** New connections use the healthy uplinks of the best priority group, spread by weight: with weights 10 and 3, about 10 of every 13 new connections go to the first. Weights split connections, not traffic: one large download stays on the uplink it started on. An uplink without `priority` is never used for new outgoing connections, but inbound connections, its probes, policies that name it and traffic of the router bound to its address keep working: use it for an uplink reserved to inbound services or to policies.
 
@@ -182,7 +209,8 @@ targets = ["icmp:2606:4700:4700::1111", "icmp:2001:4860:4860::8888", "icmp:2620:
 
 | Key | Default | Values |
 |---|---|---|
-| `health.interval` | `"5s"` | 1 s to 5 min |
+| `health.interval` | `"5s"` | 1 s to 5 min; the probing interval of lines in use |
+| `health.standby_interval` | `"60s"` | from `interval` to 1 h, compared on each uplink's effective values; the probing interval of lines not needed at the moment |
 | `health.timeout` | `"1s"` | greater than zero; `timeout × attempts` shorter than `interval` |
 | `health.attempts` | `2` | 1 to 5 |
 | `health.required_reachable` | `2` | 1 to the number of distinct target addresses |
@@ -206,7 +234,6 @@ Every `interval`, each ready path runs a round: all its targets are probed at on
 
 ```toml
 [[uplink]]
-id = 3
 name = "satellite"
 interface = "wan2"
 priority = 2
@@ -245,16 +272,53 @@ fallback = "block"
 | Key | Default | Values |
 |---|---|---|
 | `policy.name` | required | unique |
-| `policy.family` | required | `"ipv4"`, `"ipv6"`; the uplink must carry it |
-| `policy.input_interface` | any downlink | a downlink |
-| `policy.source` | any | an address or prefix of the family |
-| `policy.destination` | any | an address or prefix of the family |
+| `policy.scope` | `"forwarded"` | `"forwarded"`: connections forwarded from downlinks; `"local"`: the machine's own connections |
+| `policy.family` | both, or the family the selectors imply | `"ipv4"`, `"ipv6"`; at least one uplink of the selection must carry it |
+| `policy.input_interface` | any downlink | a downlink, written as its `interface` or `permanent_mac`; forwarded only |
+| `policy.source` | any | an address or prefix; forwarded only |
+| `policy.destination` | any | an address or prefix |
 | `policy.protocol` | any | `"tcp"`, `"udp"`, `"sctp"`, `"icmp"` (IPv4), `"icmpv6"` (IPv6) |
 | `policy.destination_port` | any | a port 1–65535 or a range `"A-B"`; only with `tcp`, `udp` or `sctp` |
-| `policy.uplink` | required | an uplink name |
-| `policy.fallback` | `"balance"` | `"balance"`, `"block"` |
+| `policy.user` | | local only: a user name, or a numeric uid |
+| `policy.unit` | | local only: a system service (`NAME.service`, `NAME@INSTANCE.service`) or a slice (`NAME.slice`) |
+| `policy.application` | | local only: an application id, as `polywan applications` lists it |
+| `policy.launcher` | | local only: a launcher group, 1 to 32 characters among `a-z 0-9 _ -`; programs started with `polywan launch NAME -- PROGRAM` |
+| `policy.uplink` | | an uplink name; exactly one of `uplink` and `strategy` |
+| `policy.strategy` | | a strategy name |
+| `policy.fallback` | `"balance"` | `"balance"`, `"block"`; only with `uplink` |
+
+A local policy has exactly one of `user`, `unit`, `application` and `launcher`; at most 39 policies are local.
 
 A policy sends new forwarded connections that match all of its conditions through `uplink`; policies are evaluated in order, and the first that matches wins. While the uplink is not healthy or is drained, `fallback = "balance"` spreads the matching connections over the active set and `"block"` rejects them. Policies do not apply to traffic of the router itself, nor to destinations routed by the main table (local networks, VPNs). See [policies](how-it-works.md#policies).
+
+## Strategies
+
+```toml
+[[strategy]]
+name = "voice"
+tiers = [["fiber"], ["fwa5g"]]
+last_resort = "block"
+```
+
+| Key | Default | Values |
+|---|---|---|
+| `strategy.name` | required | 1 to 32 characters among `a-z 0-9 _ -`, unique among strategies |
+| `strategy.tiers` | required | a list of tiers, each a non-empty list of uplink names; each uplink at most once |
+| `strategy.last_resort` | `"default"` | `"default"`, `"block"`, `"ready"`: what new connections get while no tier has a healthy line |
+
+A strategy ranks lines for the traffic of the policies that name it: the tiers are tried in order, and the lines inside a tier share the traffic by weight. A strategy no policy names is accepted with a warning and installs nothing.
+
+## Overlays
+
+```toml
+[[overlay]]
+interface = "wg0"
+```
+
+| Key | Default | Values |
+|---|---|---|
+| `overlay.interface` | required | a WireGuard or Tailscale interface, not an uplink's or a downlink's; at most 16 overlays |
+| `overlay.bootstrap_dns` | `false` | needs `firewall.mode = "managed"`; without effect while the kill switch is off |
 
 ## notify
 

@@ -2,7 +2,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -51,13 +50,14 @@ fn main() -> ExitCode {
                 })
                 .await
             }
-            Command::CheckConfig { config, offline } => check_config(&config, offline).await,
+            // §9: status 1 when a finding has severity `error`.
+            Command::CheckConfig { config, offline, json } => polywan::cli::check_config(&config, offline, json).await,
             Command::GenerateConfig => {
                 polywan::cli::write_stdout(format_args!("{}", config::EXAMPLE), false);
                 Ok(())
             }
             Command::ExportNft { config } => {
-                let cfg = polywan::cli::load(&config)?;
+                let cfg = polywan::cli::load_resolved(&config)?;
                 polywan::cli::write_stdout(format_args!("{}", nft::ruleset(&cfg)), false);
                 Ok(())
             }
@@ -72,7 +72,11 @@ fn main() -> ExitCode {
             Command::ForgetUplink { name, socket, config } => {
                 polywan::cli::forget(&socket, &name, &config, &cli.lock).await
             }
-            Command::Reload { socket } => polywan::cli::reload(&socket).await,
+            Command::Reload {
+                socket,
+                if_digest,
+                json,
+            } => polywan::cli::reload(&socket, if_digest.as_deref(), json).await,
             Command::NotifyTest {
                 socket,
                 offline,
@@ -92,6 +96,8 @@ fn main() -> ExitCode {
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        // Already reported by the command's output.
+        Err(e) if e.downcast_ref::<polywan::cli::Rejected>().is_some() => ExitCode::FAILURE,
         Err(e) => {
             error!("{e:#}");
             // §9: only `run` refuses a configuration with its own status.
@@ -102,19 +108,4 @@ fn main() -> ExitCode {
             }
         }
     }
-}
-
-async fn check_config(path: &Path, offline: bool) -> anyhow::Result<()> {
-    let cfg = polywan::cli::load(path)?;
-    if !offline {
-        let f = daemon::check_system(path, &cfg).await?;
-        for w in &f.warnings {
-            tracing::warn!("{w}");
-        }
-        if !f.errors.is_empty() {
-            anyhow::bail!("{}", f.errors.join("\n"));
-        }
-    }
-    polywan::say!("{}: valid", path.display());
-    Ok(())
 }
