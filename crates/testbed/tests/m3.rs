@@ -503,7 +503,7 @@ fn as06_deterministic_loss_violates_the_loss_gate(fam: Family) -> Result<()> {
     f.wait_event(
         gated,
         "path_state_changed",
-        &change("up -> down (degraded)"),
+        &change("up -> down (quality_degraded)"),
         1,
         Duration::from_secs(20),
     )?;
@@ -585,7 +585,7 @@ fn as39_quality_gates_with_unequal_target_rtts(fam: Family) -> Result<()> {
     f.wait_event(
         gated,
         "path_state_changed",
-        &format!("uplink a {fam}: up -> down (degraded)"),
+        &format!("uplink a {fam}: up -> down (quality_degraded)"),
         1,
         Duration::from_secs(10),
     )?;

@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/polywan", "crates/testbed", "crates/xtask"]
+members = ["crates/polywan", "crates/spectool", "crates/testbed", "crates/xtask"]
 # Spike crates are standalone experiments (spikes/README.md).
 exclude = ["spikes"]
 
 [workspace.package]
-version = "2.0.0"
+version = "2.1.0-dev"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -17,7 +17,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-nix = { version = "0.30", features = ["socket", "uio", "net"] }
+nix = { version = "=0.30.1", features = ["socket", "uio", "net"] }
 ipnet = "2"
 toml = "1"
 

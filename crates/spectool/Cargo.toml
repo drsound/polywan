@@ -1,0 +1,20 @@
+[package]
+name = "spectool"
+description = "Checks of PolyWAN against SPEC.md: the registries generated from its tables, the dependency policy, the coverage of its scenarios and codes"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# No dependency on the daemon: the registries are regenerated even when a
+# change of SPEC.md leaves the daemon's code behind them.
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

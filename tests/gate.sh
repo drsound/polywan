@@ -1,0 +1,174 @@
+#!/bin/sh
+# The quality gates of SPEC.md §14.4, one job per CI job: the workflows
+# (ci.yml, build.yml) prepare the runner and call this script, and a local
+# run calls the same jobs on test machines, so that both execute the same
+# commands.
+#
+# Usage:
+#   tests/gate.sh checks
+#   tests/gate.sh deny
+#   tests/gate.sh golden-nft [--root DIR]
+#   tests/gate.sh netns-current [RUN-SUITE-ARGS...] [-- TEST-ARGS...]
+#   tests/gate.sh netns-minimum (--vm ROOTFS | --host) [RUN-SUITE-ARGS...] [-- TEST-ARGS...]
+#   tests/gate.sh release TARGET [OUTDIR]
+#
+# checks: formatting, clippy without and with every feature, the unit and
+# golden tests, the specification checks (`cargo spec`: the registries
+# equal to SPEC.md's tables, the dependency policy of IMPL-2, the coverage
+# reports; `cargo xtask schema --check`: the JSON Schema of FR-API-5), the
+# unit file's verification and the crate as crates.io would receive it. The unit file's verification installs
+# the debug binary as /usr/bin/polywan: run it on a disposable machine.
+# deny: licenses and security advisories.
+# golden-nft: `nft --check` of every golden ruleset with this machine's nft,
+# or with the nft of the root filesystem DIR (chroot), for example the
+# Debian 12 image of the minimum environment (nftables 1.0.6).
+# netns-current: the namespace suite on this host, then the scenarios under
+# the packaged unit (AS-34) with the same binaries, also when the first
+# part failed. netns-minimum: the suite in a virtme-ng machine booted with
+# the kernel of ROOTFS (CI), or on this host when it is the minimum
+# environment itself (Linux 6.1, nftables 1.0.6). Arguments other than
+# --vm and --host go to tests/vm/run-suite.sh (--bindir DIR runs binaries
+# built elsewhere).
+# release: the static release build of TARGET (PLAT-3), its checks, the
+# Debian package with lintian, and on amd64 the package's lifecycle; the
+# binary and the package are left in OUTDIR (default target/dist).
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo"
+sudo=
+[ "$(id -u)" = 0 ] || sudo=sudo
+export RUSTFLAGS="${RUSTFLAGS:--D warnings}"
+
+job=${1:?usage: tests/gate.sh JOB [ARGS...]}
+shift
+
+step() { echo "== gate $job: $*"; }
+
+case $job in
+  checks)
+    step "fmt"
+    cargo fmt --all --check
+    step "clippy"
+    cargo clippy --workspace --all-targets -- -D warnings
+    step "clippy, all features"
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
+    step "tests"
+    cargo test --workspace
+    step "registries"
+    cargo spec registries --check
+    step "dependency policy"
+    cargo spec deps
+    step "unit file"
+    # systemd-analyze checks that ExecStart= names an executable.
+    $sudo install -m 0755 "${CARGO_TARGET_DIR:-target}/debug/polywan" /usr/bin/polywan
+    systemd-analyze verify --man=no packaging/polywan.service
+    step "crate as crates.io would receive it"
+    cargo publish -p polywan --locked --dry-run
+    ;;
+
+  deny)
+    step "licenses and advisories"
+    cargo deny check
+    ;;
+
+  golden-nft)
+    root=
+    if [ "${1:-}" = --root ]; then root=${2:?--root needs a directory}; shift 2; fi
+    for f in crates/polywan/tests/golden/*.nft; do
+      step "nft --check $(basename "$f")"
+      if [ -n "$root" ]; then
+        $sudo cp "$f" "$root/tmp/golden.nft"
+        $sudo unshare -n chroot "$root" nft --check -f /tmp/golden.nft
+        $sudo rm -f "$root/tmp/golden.nft"
+      else
+        $sudo unshare -n nft --check -f "$f"
+      fi
+    done
+    ;;
+
+  netns-current)
+    step "namespace suite"
+    failed=0
+    tests/vm/run-suite.sh --host "$@" || failed=1
+    # The binaries of the run above (or those --bindir named), also when
+    # it failed.
+    bindir=${CARGO_TARGET_DIR:-target}/netns-suite
+    prev=
+    for a in "$@"; do
+      [ "$prev" = --bindir ] && bindir=$a
+      prev=$a
+    done
+    step "scenarios under the packaged unit (AS-34)"
+    tests/vm/run-suite.sh --host --bindir "$bindir" --unit "$@" || failed=1
+    [ $failed = 0 ]
+    ;;
+
+  netns-minimum)
+    step "namespace suite, minimum environment"
+    case ${1:-} in
+      --vm) tests/vm/run-suite.sh "$@" ;;
+      --host)
+        case $(uname -r) in
+          6.1.*) ;;
+          *) echo "netns-minimum --host needs Linux 6.1, not $(uname -r)" >&2; exit 1 ;;
+        esac
+        tests/vm/run-suite.sh "$@"
+        ;;
+      *) echo "netns-minimum needs --vm ROOTFS or --host" >&2; exit 2 ;;
+    esac
+    ;;
+
+  release)
+    target=${1:?release needs a target}
+    out=${2:-target/dist}
+    case $target in
+      x86_64-unknown-linux-musl) arch=amd64 run= ;;
+      aarch64-unknown-linux-musl) arch=arm64 run=qemu-aarch64 ;;
+      armv7-unknown-linux-musleabihf) arch=armhf run=qemu-arm ;;
+      *) echo "not a PLAT-3 target: $target" >&2; exit 2 ;;
+    esac
+    # The arm binaries run under qemu-user: enough for the command line,
+    # not for seccomp or capabilities.
+    bin=${CARGO_TARGET_DIR:-target}/$target/release/polywan
+    step "build"
+    cargo build --release --locked --target "$target" -p polywan \
+      --config "target.$target.linker=\"rust-lld\""
+    file "$bin"
+    file "$bin" | grep -Eq 'statically linked|static-pie linked'
+    step "binary"
+    # Without the test hooks: --version marks a build with them, and their
+    # environment variables are only named by their code (AS-86).
+    version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+    test "$($run "$bin" --version)" = "polywan $version"
+    if grep -aq POLYWAN_TEST_ "$bin"; then
+      echo "$bin contains the test hooks" >&2
+      exit 1
+    fi
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    $run "$bin" generate-config >"$tmp/example.toml"
+    $run "$bin" check-config --offline --config "$tmp/example.toml"
+    step "Debian package"
+    rm -rf "$out/deb-$arch"
+    packaging/deb/build.sh "$arch" "$bin" "$out/deb-$arch"
+    lintian --fail-on error,warning "$out/deb-$arch"/*.deb
+    # The example the package installs must be the text that its binary's
+    # generate-config prints.
+    dpkg-deb -x "$out/deb-$arch"/*.deb "$tmp/root"
+    $run "$tmp/root/usr/bin/polywan" generate-config | cmp - "$tmp/root/usr/share/doc/polywan/examples/config.toml"
+    cp "$bin" "$out/polywan-$target"
+    if [ "$arch" = amd64 ]; then
+      # Install, upgrade, removal and purge (DIST-1); the daemon runs in a
+      # network namespace of its own.
+      step "package lifecycle"
+      $sudo tests/package/lifecycle.sh "$out/deb-$arch"/*.deb
+    fi
+    ;;
+
+  *)
+    echo "unknown job: $job" >&2
+    exit 2
+    ;;
+esac
+echo "== gate $job: passed"

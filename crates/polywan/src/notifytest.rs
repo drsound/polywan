@@ -103,12 +103,9 @@ pub fn event(instance: &str) -> Event {
         seq: 0,
         instance: instance.to_owned(),
         timestamp: crate::events::rfc3339(std::time::SystemTime::now()),
-        kind: "notify_test",
+        body: crate::events::EventBody::NotifyTest {},
         uplink: None,
         family: None,
-        old: None,
-        new: None,
-        reason: None,
         message: "notification test".into(),
         test: true,
     }
@@ -342,7 +339,7 @@ mod tests {
         assert!(body.lines().any(|l| l == "."), "a lone dot");
         assert!(!body.is_ascii(), "non-ASCII text");
         let e = event("abc");
-        assert_eq!((e.kind, e.test, e.seq), ("notify_test", true, 0));
+        assert_eq!((e.kind(), e.test, e.seq), ("notify_test", true, 0));
         assert_eq!(serde_json::to_value(&e).unwrap()["test"], true);
     }
 

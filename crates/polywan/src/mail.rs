@@ -101,7 +101,7 @@ impl Kind {
 /// One line of a batch: time, type, uplink and family, message; control
 /// characters escaped (a message never adds lines).
 pub fn change_line(e: &Event) -> String {
-    let mut s = format!("{} {}", e.timestamp, e.kind);
+    let mut s = format!("{} {}", e.timestamp, e.kind());
     for part in [e.uplink.as_deref(), e.family].into_iter().flatten() {
         s.push(' ');
         s.push_str(part);

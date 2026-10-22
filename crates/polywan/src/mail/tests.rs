@@ -15,12 +15,13 @@ fn event(message: &str) -> Event {
         seq: 1,
         instance: "i".into(),
         timestamp: "2026-10-05T01:02:03.456Z".into(),
-        kind: "path_state_changed",
+        body: crate::events::EventBody::PathStateChanged {
+            old: crate::doc::HealthState::Up,
+            new: crate::doc::HealthState::Down,
+            reason: crate::doc::TransitionReason::ProbeFailed,
+        },
         uplink: Some("a".into()),
         family: Some("ipv4"),
-        old: None,
-        new: None,
-        reason: None,
         message: message.into(),
         test: false,
     }

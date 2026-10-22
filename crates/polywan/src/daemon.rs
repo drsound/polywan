@@ -19,7 +19,8 @@ use crate::api::{Action, Answer, Order};
 use crate::checks;
 use crate::config::{self, Config, FirewallMode, OnShutdown};
 use crate::discover::{self, Discovered};
-use crate::events::{self, Bus, NewEvent};
+use crate::doc::{HealthState, RepairedKind, StepKind};
+use crate::events::{self, Bus, EventBody, NewEvent};
 use crate::health::{self, Hysteresis, Machine, Reason, Round};
 use crate::model::{Family, FieldValue, PathKey, UplinkId};
 use crate::netlink::{Client, Message, Notification, Subscription, groups};
@@ -383,32 +384,49 @@ fn state_name(s: health::State) -> &'static str {
 /// `path_state_changed` (FR-EV-1, FR-HEALTH-4).
 fn path_event(uplink: &str, family: Family, t: health::Transition) -> NewEvent {
     let (from, to) = (state_name(t.from), state_name(t.to));
+    let state = |s| match s {
+        health::State::Up => HealthState::Up,
+        health::State::Down => HealthState::Down,
+    };
     NewEvent::new(
-        "path_state_changed",
+        EventBody::PathStateChanged {
+            old: state(t.from),
+            new: state(t.to),
+            reason: t.reason.into(),
+        },
         format!("uplink {uplink} {family}: {from} -> {to} ({})", t.reason),
     )
     .path(uplink, family.key())
-    .change(from, to)
-    .reason(t.reason.as_str())
 }
 
-/// `path_address_changed` or `path_gateway_changed`.
+/// `path_address_changed` (the source) or `path_gateway_changed`.
 fn change_event(
-    kind: &'static str,
-    what: &str,
+    gateway: bool,
     uplink: &str,
     family: Family,
     old: Option<std::net::IpAddr>,
     new: Option<std::net::IpAddr>,
 ) -> NewEvent {
     let text = |a: Option<std::net::IpAddr>| a.map_or_else(|| "none".to_owned(), |a| a.to_string());
-    let value = |a: Option<std::net::IpAddr>| a.map_or(serde_json::Value::Null, |a| a.to_string().into());
-    NewEvent::new(
-        kind,
-        format!("uplink {uplink} {family}: {what} {} -> {}", text(old), text(new)),
-    )
-    .path(uplink, family.key())
-    .change(value(old), value(new))
+    let value = |a: Option<std::net::IpAddr>| a.map(|a| a.to_string());
+    let (body, what) = if gateway {
+        let (old, new, reason) = (value(old), value(new), None);
+        (EventBody::PathGatewayChanged { old, new, reason }, "gateway")
+    } else {
+        (EventBody::PathAddressChanged { old: value(old), new: value(new) }, "source")
+    };
+    NewEvent::new(body, format!("uplink {uplink} {family}: {what} {} -> {}", text(old), text(new)))
+        .path(uplink, family.key())
+}
+
+/// The kind of a repaired artifact, as the metrics count it.
+fn repaired_kind(kind: &str) -> RepairedKind {
+    match kind {
+        "route" => RepairedKind::Route,
+        "rule" => RepairedKind::Rule,
+        "sysctl" => RepairedKind::Sysctl,
+        _ => RepairedKind::Nftables,
+    }
 }
 
 /// `apply_failed` (FR-REC-5): the operation, its kind, the errno and the
@@ -421,7 +439,19 @@ fn failure_event(op: &str, kind: FailureKind, errno: Option<i32>, extack: Option
     if let Some(x) = extack {
         message += &format!(": {x}");
     }
-    NewEvent::new("apply_failed", message).reason(kind.as_str())
+    let kind = match kind {
+        FailureKind::Route => StepKind::Route,
+        FailureKind::Rule => StepKind::Rule,
+        FailureKind::Nftables => StepKind::Nftables,
+        FailureKind::Sysctl => StepKind::Sysctl,
+    };
+    let body = EventBody::ApplyFailed {
+        kind,
+        operation: Some(op.to_owned()),
+        errno,
+        extack: extack.map(str::to_owned),
+    };
+    NewEvent::new(body, message)
 }
 
 /// `run`: startup (FR-REC-1, FR-REC-8, IMPL-6) and the event loop.
@@ -703,7 +733,7 @@ pub async fn run(opts: Options) -> Result<()> {
         env!("CARGO_PKG_VERSION")
     );
     d.pending_events.push(NewEvent::new(
-        "daemon_started",
+        EventBody::daemon_started(),
         format!("polywan {} started", env!("CARGO_PKG_VERSION")),
     ));
     if d.cfg.firewall.mode == FirewallMode::External {
@@ -899,9 +929,12 @@ impl Daemon {
         if self.degraded.insert(reason) && was_ok {
             warn!(reason, "status_degraded");
             self.pending_events.push(
-                NewEvent::new("status_degraded", format!("status degraded ({reason})"))
-                    .change("ok", "degraded")
-                    .reason(reason),
+                NewEvent::new(
+                    EventBody::StatusDegraded {
+                        new: vec![reason.to_owned()],
+                    },
+                    format!("status degraded ({reason})"),
+                ),
             );
         }
         self.status_dirty = true;
@@ -913,9 +946,10 @@ impl Daemon {
         if self.degraded.remove(reason) && self.degraded.is_empty() {
             info!(reason, "status_recovered");
             self.pending_events.push(
-                NewEvent::new("status_recovered", format!("status ok ({reason} cleared)"))
-                    .change("degraded", "ok")
-                    .reason(reason),
+                NewEvent::new(
+                    EventBody::StatusRecovered { new: Vec::new() },
+                    format!("status ok ({reason} cleared)"),
+                ),
             );
         }
         self.status_dirty = true;
@@ -1466,16 +1500,16 @@ impl Daemon {
             ));
             return self.intent_written();
         }
-        let (kind, verb) = if drain {
+        let (body, verb) = if drain {
             self.drained.insert(uplink);
-            ("uplink_drained", "drained")
+            (EventBody::UplinkDrained { force: None }, "drained")
         } else {
             self.drained.remove(&uplink);
-            ("uplink_undrained", "undrained")
+            (EventBody::UplinkUndrained {}, "undrained")
         };
-        info!(uplink = %name, "{kind}");
+        info!(uplink = %name, "{}", body.type_str());
         self.pending_events
-            .push(NewEvent::new(kind, format!("uplink {name} {verb}")).uplink(&name));
+            .push(NewEvent::new(body, format!("uplink {name} {verb}")).uplink(&name));
         self.dirty = true;
         self.command = Some(Active::Applying {
             target: None,
@@ -1731,8 +1765,7 @@ impl Daemon {
                     let (old, new) = (was.map(|r| r.source), now.map(|r| r.source));
                     if old != new {
                         self.pending_events.push(change_event(
-                            "path_address_changed",
-                            "source",
+                            false,
                             &u.name,
                             key.family,
                             old,
@@ -1742,8 +1775,7 @@ impl Daemon {
                     let (old, new) = (was.and_then(|r| r.gateway), now.and_then(|r| r.gateway));
                     if old != new {
                         self.pending_events.push(change_event(
-                            "path_gateway_changed",
-                            "gateway",
+                            true,
                             &u.name,
                             key.family,
                             old,
@@ -1801,11 +1833,13 @@ impl Daemon {
                 let (old, new) = (names(&previous), names(&set));
                 self.pending_events.push(
                     NewEvent::new(
-                        "active_set_changed",
+                        EventBody::ActiveSetChanged {
+                            old: old.clone(),
+                            new: new.clone(),
+                        },
                         format!("{family} active set: [{}] -> [{}]", old.join(", "), new.join(", ")),
                     )
-                    .family(family.key())
-                    .change(old, new),
+                    .family(family.key()),
                 );
                 self.active.insert(family, set.clone());
                 self.write_checkpoint();
@@ -2179,10 +2213,12 @@ impl Daemon {
                 crate::metrics::Totals::count(&mut self.totals().repairs, kind);
                 self.pending_events.push(
                     NewEvent::new(
-                        "artifact_repaired",
+                        EventBody::ArtifactRepaired {
+                            kind: repaired_kind(kind),
+                            artifact: None,
+                        },
                         format!("PolyWAN's {kind} removed by a third party are restored"),
-                    )
-                    .reason(kind),
+                    ),
                 );
             }
             if self.applied_ops > 0 {
@@ -2410,7 +2446,7 @@ impl Daemon {
         }
         // Diagnostics stay in the log (FR-API-2, IMPL-11).
         self.pending_events.push(NewEvent::new(
-            "reload_failed",
+            EventBody::reload_failed(),
             "the configuration was not reloaded; the running configuration is kept",
         ));
         self.end_reload();
@@ -2545,7 +2581,7 @@ impl Daemon {
         self.notify_config.send_replace(Arc::new(self.cfg.notify.clone()));
         info!("config_reloaded");
         self.pending_events
-            .push(NewEvent::new("config_reloaded", "the configuration was reloaded"));
+            .push(NewEvent::new(EventBody::config_reloaded(), "the configuration was reloaded"));
         // Committed: the API's reload completes when applied.
         if !self.reload_again
             && let Some(Active::Reloading { reply }) = self.command.take_if(|c| matches!(c, Active::Reloading { .. }))
@@ -2700,7 +2736,7 @@ impl Daemon {
         }
         info!("daemon_stopping");
         self.pending_events
-            .push(NewEvent::new("daemon_stopping", "polywan is stopping"));
+            .push(NewEvent::new(EventBody::daemon_stopping(), "polywan is stopping"));
         if let Some(n) = self.notifier.as_mut() {
             n.stopping();
         }

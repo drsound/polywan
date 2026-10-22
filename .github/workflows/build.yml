@@ -37,11 +37,6 @@ jobs:
           - target: armv7-unknown-linux-musleabihf
             arch: armhf
             qemu: qemu-arm
-    env:
-      BIN: target/${{ matrix.target }}/release/polywan
-      # The arm binaries run under qemu-user: enough for the command line,
-      # not for seccomp or capabilities (the Raspberry Pi measurement, M4).
-      RUN: ${{ matrix.qemu }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # branch stable
@@ -57,43 +52,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends lintian \
             ${{ matrix.qemu && 'qemu-user' || '' }} ${{ matrix.arch == 'amd64' && 'mmdebstrap nftables' || '' }}
-      - name: Build
-        run: |
-          cargo build --release --locked --target ${{ matrix.target }} -p polywan \
-            --config 'target.${{ matrix.target }}.linker="rust-lld"'
-          file "$BIN"
-          file "$BIN" | grep -Eq 'statically linked|static-pie linked'
-      - name: Check the binary
-        # Without the test hooks: --version marks a build with them, and
-        # their environment variables are only named by their code.
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          test "$($RUN "$BIN" --version)" = "polywan $version"
-          if grep -aq POLYWAN_TEST_ "$BIN"; then
-            echo "::error::$BIN contains the test hooks"
-            exit 1
-          fi
-          $RUN "$BIN" generate-config >"$RUNNER_TEMP/example.toml"
-          $RUN "$BIN" check-config --offline --config "$RUNNER_TEMP/example.toml"
-      - name: Debian package
-        # The example the package installs must be the text that its
-        # binary's generate-config prints.
-        run: |
-          packaging/deb/build.sh ${{ matrix.arch }} "$BIN" target/deb
-          lintian --fail-on error,warning target/deb/*.deb
-          dpkg-deb -x target/deb/*.deb target/deb/root
-          cmp <($RUN target/deb/root/usr/bin/polywan generate-config) target/deb/root/usr/share/doc/polywan/examples/config.toml
-      - name: Package lifecycle
-        # Install, upgrade, removal and purge on the runner (DIST-1); the
-        # daemon runs in a network namespace of its own.
-        if: matrix.arch == 'amd64'
-        run: sudo tests/package/lifecycle.sh target/deb/*.deb
+      # The static build, its checks, the Debian package and, on amd64,
+      # the package lifecycle (DIST-1).
+      - run: tests/gate.sh release ${{ matrix.target }} target/dist
       - name: Collect the release files
         # The toolchain and the sources are recorded with the release.
         run: |
           mkdir dist
-          cp "$BIN" dist/polywan-${{ matrix.target }}
-          cp target/deb/*.deb dist/
+          cp target/dist/polywan-${{ matrix.target }} dist/
+          cp target/dist/deb-${{ matrix.arch }}/*.deb dist/
           {
             echo "target: ${{ matrix.target }}"
             echo "commit: $GITHUB_SHA ($GITHUB_REF)"

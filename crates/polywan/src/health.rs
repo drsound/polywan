@@ -27,7 +27,7 @@ impl Reason {
     pub fn as_str(self) -> &'static str {
         match self {
             Reason::ProbeFailed => "probe_failed",
-            Reason::Degraded => "degraded",
+            Reason::Degraded => "quality_degraded",
             Reason::CarrierLost => "carrier_lost",
             Reason::InterfaceRemoved => "interface_removed",
             Reason::AddressLost => "address_lost",
@@ -36,6 +36,24 @@ impl Reason {
             Reason::RouteInstallFailed => "route_install_failed",
             Reason::ProbesRecovered => "probes_recovered",
             Reason::Startup => "startup",
+        }
+    }
+}
+
+impl From<Reason> for crate::doc::TransitionReason {
+    fn from(r: Reason) -> crate::doc::TransitionReason {
+        use crate::doc::TransitionReason as T;
+        match r {
+            Reason::ProbeFailed => T::ProbeFailed,
+            Reason::Degraded => T::QualityDegraded,
+            Reason::CarrierLost => T::CarrierLost,
+            Reason::InterfaceRemoved => T::InterfaceRemoved,
+            Reason::AddressLost => T::AddressLost,
+            Reason::AddressConflict => T::AddressConflict,
+            Reason::GatewayLost => T::GatewayLost,
+            Reason::RouteInstallFailed => T::RouteInstallFailed,
+            Reason::ProbesRecovered => T::ProbesRecovered,
+            Reason::Startup => T::Startup,
         }
     }
 }

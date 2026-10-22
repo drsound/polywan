@@ -16,6 +16,7 @@ pub mod cleanup;
 pub mod cli;
 pub mod config;
 pub mod daemon;
+pub mod doc;
 pub mod discover;
 pub mod duration;
 pub mod events;

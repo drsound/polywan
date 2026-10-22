@@ -14,57 +14,59 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use serde_json::Value;
 use tokio::sync::{mpsc, watch};
+
+pub use crate::doc::event::EventBody;
 
 /// Bounds of the ring and of one response (FR-API-2).
 pub const RING_EVENTS: usize = 1000;
 pub const RING_BYTES: usize = 4 << 20;
 
-/// One event (FR-EV-2). Messages and reasons are built from selected
-/// operational fields, never from error chains (FR-API-2).
+/// One event (FR-EV-2): its type and contents are the typed [`EventBody`]
+/// (FR-EV-1). Messages and reasons are built from selected operational
+/// fields, never from error chains (FR-API-2).
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Event {
     pub seq: u64,
     pub instance: String,
     /// RFC 3339, UTC, milliseconds.
     pub timestamp: String,
-    #[serde(rename = "type")]
-    pub kind: &'static str,
+    #[serde(flatten)]
+    pub body: EventBody,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uplink: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub family: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub old: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub new: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
     pub message: String,
     /// The synthetic event of a notification test (FR-MAIL-4).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub test: bool,
 }
 
+impl Event {
+    /// The `type` word.
+    pub fn kind(&self) -> &'static str {
+        self.body.type_str()
+    }
+}
+
 /// What an emitter provides; the bus adds the rest.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct NewEvent {
-    pub kind: &'static str,
+    pub body: EventBody,
     pub uplink: Option<String>,
     pub family: Option<&'static str>,
-    pub old: Option<Value>,
-    pub new: Option<Value>,
-    pub reason: Option<String>,
     pub message: String,
 }
 
 impl NewEvent {
-    pub fn new(kind: &'static str, message: impl Into<String>) -> NewEvent {
+    pub fn new(body: EventBody, message: impl Into<String>) -> NewEvent {
         NewEvent {
-            kind,
+            body,
+            uplink: None,
+            family: None,
             message: message.into(),
-            ..NewEvent::default()
         }
     }
 
@@ -84,16 +86,6 @@ impl NewEvent {
         self
     }
 
-    pub fn change(mut self, old: impl Into<Value>, new: impl Into<Value>) -> NewEvent {
-        self.old = Some(old.into());
-        self.new = Some(new.into());
-        self
-    }
-
-    pub fn reason(mut self, reason: impl Into<String>) -> NewEvent {
-        self.reason = Some(reason.into());
-        self
-    }
 }
 
 /// A notifier's queue (FR-EV-3): at most `capacity` events and
@@ -198,12 +190,9 @@ impl Bus {
             seq: self.seq,
             instance: self.instance.clone(),
             timestamp: rfc3339(SystemTime::now()),
-            kind: new.kind,
+            body: new.body,
             uplink: new.uplink,
             family: new.family,
-            old: new.old,
-            new: new.new,
-            reason: new.reason,
             message: new.message,
             test: false,
         });
@@ -214,7 +203,7 @@ impl Bus {
             .unwrap_or_else(|e| e.into_inner())
             .push(event.seq, json);
         for n in &mut self.notifiers {
-            if n.select.as_ref().is_some_and(|t| !t.iter().any(|k| k == event.kind)) {
+            if n.select.as_ref().is_some_and(|t| !t.iter().any(|k| k == event.kind())) {
                 continue;
             }
             // Counted before sending: the receiver subtracts what it takes.
@@ -350,7 +339,10 @@ pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
 mod tests {
     use std::time::Duration;
 
+    use serde_json::Value;
+
     use super::*;
+    use crate::doc::{HealthState, TransitionReason};
 
     #[test]
     fn timestamps_are_rfc3339_utc() {
@@ -366,21 +358,26 @@ mod tests {
         let mut bus = Bus::new("abc".into());
         let mut rx = bus.add_notifier("email", 1, usize::MAX);
         let e = bus.emit(
-            NewEvent::new("path_state_changed", "uplink a ipv4: up -> down (carrier_lost)")
-                .path("a", "ipv4")
-                .change("up", "down")
-                .reason("carrier_lost"),
+            NewEvent::new(
+                EventBody::PathStateChanged {
+                    old: HealthState::Up,
+                    new: HealthState::Down,
+                    reason: TransitionReason::CarrierLost,
+                },
+                "uplink a ipv4: up -> down (carrier_lost)",
+            )
+            .path("a", "ipv4"),
         );
         assert_eq!((e.seq, e.instance.as_str()), (1, "abc"));
         let json: Value =
             serde_json::from_str(&bus.ring().lock().unwrap().page(None, None, 10, RING_BYTES).events[0]).unwrap();
         assert_eq!(json["type"], "path_state_changed");
-        assert_eq!(json["old"], "up");
+        assert_eq!((&json["old"], &json["reason"]), (&Value::from("up"), &Value::from("carrier_lost")));
         assert_eq!(json["family"], "ipv4");
         assert!(json.get("test").is_none());
         // The notifier's queue holds one event: the second is dropped and
         // counted, routing never waits.
-        bus.emit(NewEvent::new("daemon_stopping", "stopping"));
+        bus.emit(NewEvent::new(EventBody::daemon_stopping(), "stopping"));
         assert_eq!(bus.dropped(), [("email", 1)]);
         assert_eq!(rx.try_recv().unwrap().seq, 1);
         assert_eq!(*bus.subscribe().borrow(), 2);
@@ -391,18 +388,18 @@ mod tests {
         let mut bus = Bus::new("abc".into());
         let mut rx = bus.add_notifier("email", 10, 400);
         bus.select("email", Some(vec!["daemon_started".into()]));
-        bus.emit(NewEvent::new("config_reloaded", "not selected"));
-        bus.emit(NewEvent::new("daemon_started", "x".repeat(100)));
+        bus.emit(NewEvent::new(EventBody::config_reloaded(), "not selected"));
+        bus.emit(NewEvent::new(EventBody::daemon_started(), "x".repeat(100)));
         // Selected, but beyond the 400 bytes with the first one: dropped.
-        bus.emit(NewEvent::new("daemon_started", "x".repeat(200)));
+        bus.emit(NewEvent::new(EventBody::daemon_started(), "x".repeat(200)));
         assert_eq!(bus.dropped(), [("email", 1)]);
         assert_eq!(rx.try_recv().unwrap().seq, 2);
         assert!(rx.try_recv().is_none());
         // Taken events free their bytes.
-        bus.emit(NewEvent::new("daemon_started", "x".repeat(200)));
+        bus.emit(NewEvent::new(EventBody::daemon_started(), "x".repeat(200)));
         assert_eq!(rx.try_recv().unwrap().seq, 4);
         bus.select("email", None);
-        bus.emit(NewEvent::new("config_reloaded", "every type"));
+        bus.emit(NewEvent::new(EventBody::config_reloaded(), "every type"));
         assert_eq!(rx.try_recv().unwrap().seq, 5);
     }
 

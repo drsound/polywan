@@ -31,12 +31,12 @@ pub fn environment(e: &Event) -> Vec<(String, String)> {
         Some(other) => other.to_string(),
     };
     vec![
-        ("POLYWAN_EVENT".into(), e.kind.to_owned()),
+        ("POLYWAN_EVENT".into(), e.kind().to_owned()),
         ("POLYWAN_UPLINK".into(), e.uplink.clone().unwrap_or_default()),
         ("POLYWAN_FAMILY".into(), e.family.unwrap_or_default().to_owned()),
-        ("POLYWAN_OLD".into(), text(&e.old)),
-        ("POLYWAN_NEW".into(), text(&e.new)),
-        ("POLYWAN_REASON".into(), e.reason.clone().unwrap_or_default()),
+        ("POLYWAN_OLD".into(), text(&e.body.field("old"))),
+        ("POLYWAN_NEW".into(), text(&e.body.field("new"))),
+        ("POLYWAN_REASON".into(), text(&e.body.field("reason"))),
     ]
 }
 
@@ -119,7 +119,7 @@ pub async fn notifier(
     let mut user: Option<(String, (u32, u32))> = None;
     while let Some(event) = events.recv().await {
         let notify = Arc::clone(&config.borrow_and_update());
-        let wanted: Vec<&Hook> = notify.hooks.iter().filter(|h| selects(h, event.kind)).collect();
+        let wanted: Vec<&Hook> = notify.hooks.iter().filter(|h| selects(h, event.kind())).collect();
         if wanted.is_empty() {
             continue;
         }
@@ -142,7 +142,7 @@ pub async fn notifier(
             let Ok(permit) = Arc::clone(&slots).acquire_owned().await else {
                 return;
             };
-            let kind = event.kind;
+            let kind = event.kind();
             let failures = Arc::clone(&failures);
             tokio::spawn(async move {
                 if !run_logged(spec, kind).await.success() {
@@ -165,12 +165,12 @@ mod tests {
             seq: 3,
             instance: "i".into(),
             timestamp: "t".into(),
-            kind: "active_set_changed",
+            body: crate::events::EventBody::ActiveSetChanged {
+                old: vec!["a".into(), "b".into()],
+                new: vec!["a".into()],
+            },
             uplink: None,
             family: Some("ipv4"),
-            old: Some(serde_json::json!(["a", "b"])),
-            new: Some(serde_json::json!(["a"])),
-            reason: None,
             message: "m".into(),
             test: false,
         }

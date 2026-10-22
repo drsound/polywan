@@ -1,4 +1,5 @@
-# Quality gates of SPEC.md §14.4.
+# Quality gates of SPEC.md §14.4. The jobs prepare the runner and call
+# tests/gate.sh, which a local run calls with the same jobs.
 # Actions are pinned by commit, as in release.yml.
 name: CI
 
@@ -29,17 +30,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace
-      - name: Verify the unit file
-        # systemd-analyze checks that ExecStart= names an executable.
-        run: |
-          sudo install -m 0755 target/debug/polywan /usr/bin/polywan
-          systemd-analyze verify --man=no packaging/polywan.service
-      - name: The crate as crates.io would receive it
-        run: cargo publish -p polywan --locked --dry-run
+      # fmt, clippy, tests, the specification and dependency checks, the
+      # unit file, the crate as crates.io would receive it.
+      - run: tests/gate.sh checks
 
   deny:
     name: cargo deny
@@ -93,14 +86,12 @@ jobs:
           fi
           sudo install -o root -g root -m 0755 ~/.cache/polywan-nftables/sbin/nft /usr/local/sbin/nft
       - run: uname -r && sudo nft --version
-      - run: tests/vm/run-suite.sh --host
+      - run: tests/gate.sh golden-nft
+      # The suite, then the scenarios under the packaged unit (AS-34).
+      - run: tests/gate.sh netns-current
         env:
           # The scenarios wait more than they compute.
           POLYWAN_PARALLEL_MASKS: 1
-      - name: The scenarios under the packaged unit (AS-34)
-        # With the binaries of the step above, also when it failed.
-        if: ${{ !cancelled() }}
-        run: tests/vm/run-suite.sh --host --bindir target/netns-suite --unit
 
   netns-minimum:
     name: namespace suite (Linux 6.1, nftables 1.0.6)
@@ -124,7 +115,8 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Build the Debian 12 root filesystem
         run: sudo tests/vm/build-rootfs.sh "$RUNNER_TEMP/rootfs-bookworm"
-      - run: tests/vm/run-suite.sh --vm "$RUNNER_TEMP/rootfs-bookworm"
+      - run: tests/gate.sh golden-nft --root "$RUNNER_TEMP/rootfs-bookworm"
+      - run: tests/gate.sh netns-minimum --vm "$RUNNER_TEMP/rootfs-bookworm"
         env:
           # The M1 scenarios run three times (AS-43); use the runner's cores.
           VM_CPUS: 4
