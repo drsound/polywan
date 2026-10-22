@@ -1,11 +1,12 @@
 //! Checks of PolyWAN against SPEC.md, run by the gates (tests/gate.sh):
 //! the registries generated from its tables (§14.4), the dependency policy
-//! (IMPL-2). It does not depend on the daemon, so that the registries can
+//! (IMPL-2), the coverage of its scenarios, codes and metrics. It does not depend on the daemon, so that the registries can
 //! be regenerated whatever state the daemon's code is in. Never part of a
 //! release binary.
 
 #![forbid(unsafe_code)]
 
+mod coverage;
 mod deps;
 mod registries;
 mod spec;
@@ -26,6 +27,12 @@ enum Task {
     },
     /// Check the dependency policy of IMPL-2.
     Deps,
+    /// Report the scenarios and codes no test covers and the metrics not
+    /// produced yet; with --enforce, fail on them (§14.4).
+    Coverage {
+        #[arg(long)]
+        enforce: bool,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -49,6 +56,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
         Task::Deps => deps::check(&root()),
+        Task::Coverage { enforce } => coverage::run(&root(), enforce),
     }
 }
 

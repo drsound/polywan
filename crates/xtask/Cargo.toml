@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Build-time tools of PolyWAN: the man page and the shell completions"
+description = "Build-time tools of PolyWAN: the man page, the shell completions, the third-party notices and the JSON Schema of the API"
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -15,7 +15,12 @@ clap.workspace = true
 clap_complete = "4"
 serde_json.workspace = true
 roff = "1"
-polywan = { path = "../polywan" }
+# The documents' types with their schema (SPEC.md §14.4, IMPL-2): only here,
+# never in a release build of the daemon.
+polywan = { path = "../polywan", features = ["schema"] }
+# Validation of the schema and of the documentation's examples, offline:
+# no remote references, no TLS (pre-1.0, pinned exactly).
+jsonschema = { version = "=0.60.0", default-features = false }
 
 [lints]
 workspace = true

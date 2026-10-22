@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use serde_json::value::RawValue;
 use tokio::sync::{mpsc, watch};
 
 pub use crate::doc::event::EventBody;
@@ -85,7 +86,6 @@ impl NewEvent {
         self.family = Some(family);
         self
     }
-
 }
 
 /// A notifier's queue (FR-EV-3): at most `capacity` events and
@@ -196,12 +196,12 @@ impl Bus {
             message: new.message,
             test: false,
         });
-        let json: Arc<str> = serde_json::to_string(&*event).unwrap_or_default().into();
-        let size = json.len();
+        let stored = StoredEvent::new(&event);
+        let size = stored.len();
         self.ring
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(event.seq, json);
+            .push(event.seq, stored);
         for n in &mut self.notifiers {
             if n.select.as_ref().is_some_and(|t| !t.iter().any(|k| k == event.kind())) {
                 continue;
@@ -219,22 +219,74 @@ impl Bus {
     }
 }
 
+/// An event as the ring stores it: serialised once, and only from an
+/// [`Event`], so that the events page publishes nothing but events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredEvent(Arc<str>);
+
+impl StoredEvent {
+    pub fn new(event: &Event) -> StoredEvent {
+        StoredEvent(serde_json::to_string(event).unwrap_or_default().into())
+    }
+
+    /// Ring tests only: a stored event of any content.
+    #[cfg(test)]
+    fn raw(json: String) -> StoredEvent {
+        StoredEvent(json.into())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Serialize for StoredEvent {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let raw: &RawValue = serde_json::from_str(&self.0).map_err(serde::ser::Error::custom)?;
+        raw.serialize(s)
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for StoredEvent {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        Event::schema_name()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        Event::schema_id()
+    }
+
+    fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        Event::json_schema(g)
+    }
+}
+
 /// The in-memory history: at most [`RING_EVENTS`] events and
 /// [`RING_BYTES`] of serialised data, the oldest evicted first.
 pub struct Ring {
     instance: String,
-    events: VecDeque<(u64, Arc<str>)>,
+    events: VecDeque<(u64, StoredEvent)>,
     bytes: usize,
 }
 
-/// One response of `GET /v1/events`.
-#[derive(Debug, PartialEq)]
-pub struct Page {
+/// One response of `GET /v1/events` (FR-API-2).
+#[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct EventsPage {
     pub instance: String,
     pub reset: bool,
     pub truncated: bool,
-    /// Serialised events, oldest first.
-    pub events: Vec<Arc<str>>,
+    /// Oldest first.
+    pub events: Vec<StoredEvent>,
 }
 
 impl Ring {
@@ -246,7 +298,7 @@ impl Ring {
         }
     }
 
-    fn push(&mut self, seq: u64, json: Arc<str>) {
+    fn push(&mut self, seq: u64, json: StoredEvent) {
         self.bytes += json.len();
         self.events.push_back((seq, json));
         while self.events.len() > RING_EVENTS || self.bytes > RING_BYTES {
@@ -265,7 +317,7 @@ impl Ring {
     /// `max_bytes`. Another instance, or an `after` beyond the latest
     /// event, resets the cursor to the start of the history; history
     /// evicted since `after` is reported as truncated (FR-API-2).
-    pub fn page(&self, instance: Option<&str>, after: Option<u64>, limit: usize, max_bytes: usize) -> Page {
+    pub fn page(&self, instance: Option<&str>, after: Option<u64>, limit: usize, max_bytes: usize) -> EventsPage {
         let latest = self.latest();
         let reset = instance.is_some_and(|i| i != self.instance) || after.is_some_and(|a| a > latest);
         let after = if reset { None } else { after };
@@ -283,9 +335,9 @@ impl Ring {
                 break;
             }
             bytes += json.len();
-            events.push(Arc::clone(json));
+            events.push(json.clone());
         }
-        Page {
+        EventsPage {
             instance: self.instance.clone(),
             reset,
             truncated,
@@ -370,9 +422,13 @@ mod tests {
         );
         assert_eq!((e.seq, e.instance.as_str()), (1, "abc"));
         let json: Value =
-            serde_json::from_str(&bus.ring().lock().unwrap().page(None, None, 10, RING_BYTES).events[0]).unwrap();
+            serde_json::from_str(bus.ring().lock().unwrap().page(None, None, 10, RING_BYTES).events[0].as_str())
+                .unwrap();
         assert_eq!(json["type"], "path_state_changed");
-        assert_eq!((&json["old"], &json["reason"]), (&Value::from("up"), &Value::from("carrier_lost")));
+        assert_eq!(
+            (&json["old"], &json["reason"]),
+            (&Value::from("up"), &Value::from("carrier_lost"))
+        );
         assert_eq!(json["family"], "ipv4");
         assert!(json.get("test").is_none());
         // The notifier's queue holds one event: the second is dropped and
@@ -406,7 +462,7 @@ mod tests {
     fn ring_of(n: u64, size: usize) -> Ring {
         let mut r = Ring::new("i1".into());
         for seq in 1..=n {
-            r.push(seq, "x".repeat(size).into());
+            r.push(seq, StoredEvent::raw("x".repeat(size)));
         }
         r
     }

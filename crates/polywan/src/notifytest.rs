@@ -24,6 +24,7 @@ use crate::subprocess::{self, End};
 
 /// How a channel's test ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Succeeded,
@@ -32,8 +33,17 @@ pub enum Outcome {
     NotStarted,
 }
 
+/// The answer of `POST /v1/notify-test` (FR-MAIL-4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "NotifyTestAnswer"))]
+pub struct Answer {
+    pub channels: Vec<Report>,
+}
+
 /// One channel's report (FR-MAIL-4): control socket only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Report {
     /// `email` or `hook`.
     pub channel: String,

@@ -1,0 +1,125 @@
+//! The answers of the write endpoints (SPEC.md FR-API-3), the JSON output
+//! of `check-config` and `reload` (FR-CFG-8) and the error body of every
+//! refusal or failure. Their words are the registry's types.
+
+use serde::Serialize;
+
+use super::text::Bounded;
+use super::{
+    CheckFinding, CheckResult, ErrorCode, ForgetResult, LaunchResult, ReloadResult, StepKind, UnattachedReason,
+    WriteResult,
+};
+
+/// The bound of an error's message, in bytes.
+pub const MESSAGE_BYTES: usize = 1024;
+
+/// `{"error": {"code": CODE, "message": TEXT}}` (FR-API-3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ErrorBody {
+    pub error: ErrorDetail,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ErrorDetail {
+    pub code: ErrorCode,
+    pub message: Bounded<MESSAGE_BYTES>,
+}
+
+impl ErrorBody {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> ErrorBody {
+        ErrorBody {
+            error: ErrorDetail {
+                code,
+                message: Bounded::new(message),
+            },
+        }
+    }
+}
+
+/// A step that failed while a command was being applied (FR-REC-5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FailedStep {
+    pub kind: StepKind,
+    pub operation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub errno: Option<i32>,
+}
+
+/// The answer of a drain or an undrain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DrainAnswer {
+    pub result: WriteResult,
+    pub uplink: String,
+    pub drained: bool,
+    /// The generation that includes it, once applied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed_steps: Vec<FailedStep>,
+}
+
+/// The answer of `forget`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ForgetAnswer {
+    pub result: ForgetResult,
+    pub name: String,
+    /// The number released, or kept reserved while incomplete.
+    pub number: u32,
+}
+
+/// The answer of `launch` and `attach` (FR-API-3); a refusal is an
+/// [`ErrorBody`] whose code is the reason.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LaunchAnswer {
+    pub result: LaunchResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<UnattachedReason>,
+}
+
+/// `check-config --json` (FR-CFG-8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct CheckAnswer {
+    pub result: CheckResult,
+    /// The SHA-256 of the bytes captured; absent without a capture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    pub findings: Vec<CheckFinding>,
+}
+
+/// `reload`'s answer and `reload --json` (FR-CFG-8, FR-API-3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReloadAnswer {
+    pub result: ReloadResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    pub findings: Vec<CheckFinding>,
+    /// The generation that includes it, once applied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+}
+
+/// What `polywan events --follow --json` prints between events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    /// The daemon restarted: events from the start of its history.
+    Reset,
+    /// Events were evicted before they could be read.
+    Truncated,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FollowNotice {
+    pub notice: NoticeKind,
+    pub instance: String,
+}

@@ -9,6 +9,8 @@ use hyper::{Method, StatusCode};
 use serde_json::Value;
 
 use crate::api::{self, client};
+use crate::doc::Document;
+use crate::doc::answer::{FollowNotice, NoticeKind};
 
 /// `println!` for the CLI's output: a closed standard output (`polywan
 /// status | head -1`) ends the process quietly with the status of a
@@ -55,9 +57,27 @@ pub fn load_trusted(path: &Path) -> Result<crate::config::Config> {
     Ok(cfg)
 }
 
-/// The server's message in an error response.
+/// The server's message in an error response (FR-API-3).
 fn error_text(v: &Value) -> &str {
-    v.get("error").and_then(Value::as_str).unwrap_or("request failed")
+    v["error"]["message"].as_str().unwrap_or("request failed")
+}
+
+/// The failed steps of a `partial` answer, for a message.
+fn failed_steps(steps: &Value) -> String {
+    let steps: Vec<String> = steps
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| {
+            let errno = s["errno"].as_i64().map(|e| format!(" (errno {e})")).unwrap_or_default();
+            format!(
+                "{} {}{errno}",
+                s["kind"].as_str().unwrap_or("?"),
+                s["operation"].as_str().unwrap_or("?")
+            )
+        })
+        .collect();
+    steps.join("; ")
 }
 
 /// `GET` on a socket, as JSON; any status but 200 is an error with the
@@ -228,18 +248,25 @@ pub async fn events(socket: &Path, follow: bool, json: bool) -> Result<()> {
             Err(e) => return Err(e),
         };
         waiting = false;
-        let notice = |kind: &str, text: &str| {
+        let notice = |notice: NoticeKind, text: &str| {
             if json {
-                crate::say!("{}", serde_json::json!({"notice": kind, "instance": page["instance"]}));
+                let instance = page["instance"].as_str().unwrap_or_default().to_owned();
+                crate::say!(
+                    "{}",
+                    String::from_utf8_lossy(&FollowNotice { notice, instance }.to_json())
+                );
             } else {
                 crate::say!("({text})");
             }
         };
         if instance.is_some() && page["reset"].as_bool() == Some(true) {
-            notice("reset", "the daemon restarted: events from the start of its history");
+            notice(
+                NoticeKind::Reset,
+                "the daemon restarted: events from the start of its history",
+            );
         }
         if page["truncated"].as_bool() == Some(true) {
-            notice("truncated", "older events were evicted from the history");
+            notice(NoticeKind::Truncated, "older events were evicted from the history");
         }
         instance = page["instance"].as_str().map(str::to_owned);
         let events = page["events"].as_array().cloned().unwrap_or_default();
@@ -281,11 +308,15 @@ pub async fn drain(socket: &Path, name: &str, drain: bool, force: bool) -> Resul
         .await
         .with_context(|| socket.display().to_string())?;
     if status != StatusCode::OK {
-        let steps = v
-            .get("failed_steps")
-            .map(|s| format!(" (failed steps: {s})"))
-            .unwrap_or_default();
-        bail!("{action} {name}: {status}: {}{steps}", error_text(&v));
+        bail!("{action} {name}: {status}: {}", error_text(&v));
+    }
+    if v["result"] != "applied" {
+        // FR-REC-5: recorded, not fully applied; PolyWAN keeps retrying.
+        bail!(
+            "{action} {name}: {}: failed steps: {}",
+            v["result"].as_str().unwrap_or("unknown"),
+            failed_steps(&v["failed_steps"])
+        );
     }
     crate::say!(
         "uplink {name} {}, applied in generation {}",
@@ -307,13 +338,20 @@ pub async fn reload(socket: &Path) -> Result<()> {
         ),
         Err(e) => return Err(e).with_context(|| socket.display().to_string()),
     };
-    if status != StatusCode::OK {
-        let mut message = format!("reload: {status}: {}", error_text(&v));
-        for e in v.get("errors").and_then(Value::as_array).into_iter().flatten() {
-            message += &format!("\n{}", e.as_str().unwrap_or_default());
-        }
-        if let Some(steps) = v.get("failed_steps") {
-            message += &format!("\nfailed steps: {steps}");
+    if status != StatusCode::OK && v.get("result").is_none() {
+        bail!("reload: {status}: {}", error_text(&v));
+    }
+    // FR-CFG-8: `rejected` with the findings that refused it, `partial`
+    // with the failed steps.
+    if v["result"] != "applied" {
+        let mut message = format!("reload: {}", v["result"].as_str().unwrap_or("unknown"));
+        for f in v["findings"].as_array().into_iter().flatten() {
+            message += &format!(
+                "\n{} ({}): {}",
+                f["summary"].as_str().unwrap_or_default(),
+                f["code"].as_str().unwrap_or_default(),
+                f["detail"].as_str().unwrap_or_default()
+            );
         }
         bail!("{message}");
     }
@@ -333,7 +371,7 @@ pub async fn forget(socket: &Path, name: &str, config: &Path, lock: &Path) -> Re
             if status != StatusCode::OK {
                 bail!("forget {name}: {status}: {}", error_text(&v));
             }
-            crate::say!("uplink {name:?} forgotten; id {} can be reused", v["id"]);
+            crate::say!("uplink {name:?} forgotten; id {} can be reused", v["number"]);
             Ok(())
         }
         Err(client::Error::Connect(e))
@@ -361,7 +399,7 @@ fn forget_offline(path: &Path, name: &str, lock: &Path) -> Result<()> {
     if cfg.uplinks.iter().any(|u| u.name == name) {
         bail!("uplink {name:?} is still in the configuration; remove it first");
     }
-    let id = m.forget(name).map_err(|e| anyhow::anyhow!(e))?;
+    let id = m.forget(name).map_err(|(_, e)| anyhow::anyhow!(e))?;
     dir.write_manifest(&m)?;
     crate::say!("uplink {name:?} forgotten; id {id} can be reused");
     Ok(())

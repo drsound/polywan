@@ -19,7 +19,11 @@ use crate::api::{Action, Answer, Order};
 use crate::checks;
 use crate::config::{self, Config, FirewallMode, OnShutdown};
 use crate::discover::{self, Discovered};
-use crate::doc::{HealthState, RepairedKind, StepKind};
+use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer};
+use crate::doc::{
+    Channel, CheckFinding, CheckSeverity, Code, ErrorCode, ForgetResult, HealthState, Object, ObjectKind, ReloadResult,
+    RepairedKind, StepKind, WriteResult,
+};
 use crate::events::{self, Bus, EventBody, NewEvent};
 use crate::health::{self, Hysteresis, Machine, Reason, Round};
 use crate::model::{Family, FieldValue, PathKey, UplinkId};
@@ -182,9 +186,66 @@ enum Active {
         since: Instant,
         /// The test hook step before the answer (AS-46).
         step: &'static str,
-        answer: serde_json::Value,
+        answer: Pending,
         reply: oneshot::Sender<Answer>,
     },
+}
+
+/// What an applied command answers (FR-API-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pending {
+    Drain { uplink: String, drained: bool },
+    Reload,
+}
+
+impl Pending {
+    /// The answer once applied in `generation`, or with the steps that
+    /// failed: `partial`, status 200 (FR-API-3, FR-REC-5).
+    fn answer(self, generation: Option<u64>, failed: Vec<FailedStep>) -> Answer {
+        let partial = !failed.is_empty();
+        match self {
+            Pending::Drain { uplink, drained } => Answer::json(
+                StatusCode::OK,
+                &DrainAnswer {
+                    result: if partial {
+                        WriteResult::Partial
+                    } else {
+                        WriteResult::Applied
+                    },
+                    uplink,
+                    drained,
+                    generation,
+                    failed_steps: failed,
+                },
+            ),
+            Pending::Reload => {
+                let findings = failed
+                    .iter()
+                    .map(|f| {
+                        CheckFinding::new(
+                            Channel::FailedStep,
+                            Code::ApplyFailed,
+                            CheckSeverity::Error,
+                            Object::new(ObjectKind::Artifact, f.kind.as_str()),
+                            format!("{} failed", f.operation),
+                            f.errno.map_or_else(String::new, |e| format!("errno {e}")),
+                        )
+                    })
+                    .collect();
+                let answer = ReloadAnswer {
+                    result: if partial {
+                        ReloadResult::Partial
+                    } else {
+                        ReloadResult::Applied
+                    },
+                    digest: None,
+                    findings,
+                    generation,
+                };
+                Answer::json(StatusCode::OK, &answer)
+            }
+        }
+    }
 }
 
 /// How long a command waits for its application before it answers that
@@ -413,10 +474,29 @@ fn change_event(
         let (old, new, reason) = (value(old), value(new), None);
         (EventBody::PathGatewayChanged { old, new, reason }, "gateway")
     } else {
-        (EventBody::PathAddressChanged { old: value(old), new: value(new) }, "source")
+        (
+            EventBody::PathAddressChanged {
+                old: value(old),
+                new: value(new),
+            },
+            "source",
+        )
     };
-    NewEvent::new(body, format!("uplink {uplink} {family}: {what} {} -> {}", text(old), text(new)))
-        .path(uplink, family.key())
+    NewEvent::new(
+        body,
+        format!("uplink {uplink} {family}: {what} {} -> {}", text(old), text(new)),
+    )
+    .path(uplink, family.key())
+}
+
+/// The kind of a failed step (FR-REC-5).
+fn step_kind(kind: FailureKind) -> StepKind {
+    match kind {
+        FailureKind::Route => StepKind::Route,
+        FailureKind::Rule => StepKind::Rule,
+        FailureKind::Nftables => StepKind::Nftables,
+        FailureKind::Sysctl => StepKind::Sysctl,
+    }
 }
 
 /// The kind of a repaired artifact, as the metrics count it.
@@ -439,14 +519,8 @@ fn failure_event(op: &str, kind: FailureKind, errno: Option<i32>, extack: Option
     if let Some(x) = extack {
         message += &format!(": {x}");
     }
-    let kind = match kind {
-        FailureKind::Route => StepKind::Route,
-        FailureKind::Rule => StepKind::Rule,
-        FailureKind::Nftables => StepKind::Nftables,
-        FailureKind::Sysctl => StepKind::Sysctl,
-    };
     let body = EventBody::ApplyFailed {
-        kind,
+        kind: step_kind(kind),
         operation: Some(op.to_owned()),
         errno,
         extack: extack.map(str::to_owned),
@@ -928,14 +1002,12 @@ impl Daemon {
         let was_ok = self.degraded.is_empty();
         if self.degraded.insert(reason) && was_ok {
             warn!(reason, "status_degraded");
-            self.pending_events.push(
-                NewEvent::new(
-                    EventBody::StatusDegraded {
-                        new: vec![reason.to_owned()],
-                    },
-                    format!("status degraded ({reason})"),
-                ),
-            );
+            self.pending_events.push(NewEvent::new(
+                EventBody::StatusDegraded {
+                    new: vec![reason.to_owned()],
+                },
+                format!("status degraded ({reason})"),
+            ));
         }
         self.status_dirty = true;
     }
@@ -945,12 +1017,10 @@ impl Daemon {
     fn recover(&mut self, reason: &'static str) {
         if self.degraded.remove(reason) && self.degraded.is_empty() {
             info!(reason, "status_recovered");
-            self.pending_events.push(
-                NewEvent::new(
-                    EventBody::StatusRecovered { new: Vec::new() },
-                    format!("status ok ({reason} cleared)"),
-                ),
-            );
+            self.pending_events.push(NewEvent::new(
+                EventBody::StatusRecovered { new: Vec::new() },
+                format!("status ok ({reason} cleared)"),
+            ));
         }
         self.status_dirty = true;
     }
@@ -1389,7 +1459,7 @@ impl Daemon {
     fn start_drain(&mut self, name: &str, drain: bool, force: bool, reply: oneshot::Sender<Answer>) {
         let Some(u) = self.cfg.uplinks.iter().find(|u| u.name == name) else {
             let _ = reply.send(Answer::error(
-                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
                 format!("no uplink is named {name:?}"),
             ));
             return;
@@ -1399,7 +1469,7 @@ impl Daemon {
             for family in Family::ALL {
                 if self.candidates(family) == [id] {
                     let _ = reply.send(Answer::error(
-                        StatusCode::CONFLICT,
+                        ErrorCode::LastCandidate,
                         format!("{name} is the last {family} candidate; draining it needs force (FR-SEL-4)"),
                     ));
                     return;
@@ -1428,10 +1498,7 @@ impl Daemon {
                 })
             }
             Err(Lost::Full) => {
-                let _ = reply.send(Answer::error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "the state directory is busy",
-                ));
+                let _ = reply.send(Answer::error(ErrorCode::Busy, "the state directory is busy; not taken"));
             }
             Err(Lost::Closed) => self.lost(),
         }
@@ -1441,7 +1508,7 @@ impl Daemon {
     fn start_forget(&mut self, uplink: String, reply: oneshot::Sender<Answer>) {
         if self.cfg.uplinks.iter().any(|u| u.name == uplink) {
             let _ = reply.send(Answer::error(
-                StatusCode::CONFLICT,
+                ErrorCode::InUse,
                 format!("uplink {uplink:?} is still in the configuration; remove it and reload first"),
             ));
             return;
@@ -1453,16 +1520,13 @@ impl Daemon {
         }) {
             Ok(()) => self.command = Some(Active::Forgetting { seq, uplink, reply }),
             Err(Lost::Full) => {
-                let _ = reply.send(Answer::error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "the state directory is busy",
-                ));
+                let _ = reply.send(Answer::error(ErrorCode::Busy, "the state directory is busy; not taken"));
             }
             Err(Lost::Closed) => self.lost(),
         }
     }
 
-    fn forgotten(&mut self, seq: u64, result: std::result::Result<u8, String>) {
+    fn forgotten(&mut self, seq: u64, result: std::result::Result<u8, (ErrorCode, String)>) {
         let Some(Active::Forgetting { uplink, reply, .. }) = self
             .command
             .take_if(|c| matches!(c, Active::Forgetting { seq: s, .. } if *s == seq))
@@ -1472,9 +1536,14 @@ impl Daemon {
         let answer = match result {
             Ok(id) => {
                 info!(uplink = %uplink, id, "uplink forgotten");
-                Answer::new(StatusCode::OK, serde_json::json!({ "uplink": uplink, "id": id }))
+                let answer = ForgetAnswer {
+                    result: ForgetResult::Released,
+                    name: uplink,
+                    number: id.into(),
+                };
+                Answer::json(StatusCode::OK, &answer)
             }
-            Err(e) => Answer::error(StatusCode::CONFLICT, e),
+            Err((code, e)) => Answer::error(code, e),
         };
         let _ = reply.send(answer);
         self.intent_written();
@@ -1495,7 +1564,7 @@ impl Daemon {
         if let Err(e) = result {
             error!(uplink = %name, "drain state not written: {e}");
             let _ = reply.send(Answer::error(
-                StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorCode::Internal,
                 "the drain state could not be written; nothing changed",
             ));
             return self.intent_written();
@@ -1515,7 +1584,10 @@ impl Daemon {
             target: None,
             since: Instant::now(),
             step: if drain { "respond drain" } else { "respond undrain" },
-            answer: serde_json::json!({ "uplink": name, "drained": drain }),
+            answer: Pending::Drain {
+                uplink: name.clone(),
+                drained: drain,
+            },
             reply,
         });
         self.intent_written();
@@ -1544,16 +1616,14 @@ impl Daemon {
         let answer = if applied {
             // AS-46: a crash can be injected right before the answer.
             let _ = crate::test_hooks::step(step);
-            let mut body = answer;
-            body["generation"] = target.unwrap_or_default().into();
-            Answer::new(StatusCode::OK, body)
+            answer.answer(Some(target.unwrap_or_default()), Vec::new())
         } else {
-            Answer::new(
-                StatusCode::ACCEPTED,
-                serde_json::json!({
-                    "error": "not yet applied; PolyWAN keeps applying it",
-                    "generation": target,
-                }),
+            Answer::error(
+                ErrorCode::Busy,
+                format!(
+                    "taken, not yet applied (generation {}); PolyWAN keeps applying it",
+                    target.unwrap_or_default()
+                ),
             )
         };
         let _ = reply.send(answer);
@@ -1764,23 +1834,13 @@ impl Daemon {
                     let now = raw.ready.as_ref().ok();
                     let (old, new) = (was.map(|r| r.source), now.map(|r| r.source));
                     if old != new {
-                        self.pending_events.push(change_event(
-                            false,
-                            &u.name,
-                            key.family,
-                            old,
-                            new,
-                        ));
+                        self.pending_events
+                            .push(change_event(false, &u.name, key.family, old, new));
                     }
                     let (old, new) = (was.and_then(|r| r.gateway), now.and_then(|r| r.gateway));
                     if old != new {
-                        self.pending_events.push(change_event(
-                            true,
-                            &u.name,
-                            key.family,
-                            old,
-                            new,
-                        ));
+                        self.pending_events
+                            .push(change_event(true, &u.name, key.family, old, new));
                     }
                 }
             }
@@ -2211,15 +2271,13 @@ impl Daemon {
             }
             for kind in std::mem::take(&mut self.repairs) {
                 crate::metrics::Totals::count(&mut self.totals().repairs, kind);
-                self.pending_events.push(
-                    NewEvent::new(
-                        EventBody::ArtifactRepaired {
-                            kind: repaired_kind(kind),
-                            artifact: None,
-                        },
-                        format!("PolyWAN's {kind} removed by a third party are restored"),
-                    ),
-                );
+                self.pending_events.push(NewEvent::new(
+                    EventBody::ArtifactRepaired {
+                        kind: repaired_kind(kind),
+                        artifact: None,
+                    },
+                    format!("PolyWAN's {kind} removed by a third party are restored"),
+                ));
             }
             if self.applied_ops > 0 {
                 info!(
@@ -2326,14 +2384,15 @@ impl Daemon {
             .push(failure_event(&f.op, f.kind, f.errno, f.extack.as_deref()));
         self.degrade("apply_failed");
         // FR-REC-5: a command not yet applied reports the failed step.
-        if let Some(Active::Applying { reply, .. }) = self.command.take_if(|c| matches!(c, Active::Applying { .. })) {
-            let _ = reply.send(Answer::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                serde_json::json!({
-                    "error": "not applied: a step failed; PolyWAN keeps retrying",
-                    "failed_steps": [{ "operation": f.op, "kind": f.kind.as_str(), "errno": f.errno }],
-                }),
-            ));
+        if let Some(Active::Applying { answer, reply, .. }) =
+            self.command.take_if(|c| matches!(c, Active::Applying { .. }))
+        {
+            let step = FailedStep {
+                kind: step_kind(f.kind),
+                operation: f.op.clone(),
+                errno: f.errno,
+            };
+            let _ = reply.send(answer.answer(None, vec![step]));
         }
         if let Some((family, table)) = f.route {
             // The view follows a route mutation only when it succeeds, but
@@ -2436,13 +2495,28 @@ impl Daemon {
         if !self.reload_again
             && let Some(Active::Reloading { reply }) = self.command.take_if(|c| matches!(c, Active::Reloading { .. }))
         {
-            let _ = reply.send(Answer::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                serde_json::json!({
-                    "error": "the configuration was not reloaded; the running configuration is kept",
-                    "errors": errors,
-                }),
-            ));
+            // Package 2 gives each refusal its own code; until then every
+            // validation error is `config_invalid`.
+            let findings = errors
+                .iter()
+                .map(|e| {
+                    CheckFinding::new(
+                        Channel::Reload,
+                        Code::ConfigInvalid,
+                        CheckSeverity::Error,
+                        Object::daemon(),
+                        "the configuration was not reloaded; the running configuration is kept",
+                        e.clone(),
+                    )
+                })
+                .collect();
+            let answer = ReloadAnswer {
+                result: ReloadResult::Rejected,
+                digest: None,
+                findings,
+                generation: None,
+            };
+            let _ = reply.send(Answer::json(StatusCode::CONFLICT, &answer));
         }
         // Diagnostics stay in the log (FR-API-2, IMPL-11).
         self.pending_events.push(NewEvent::new(
@@ -2580,8 +2654,10 @@ impl Daemon {
         self.bus.select("email", Some(email_selection(&self.cfg)));
         self.notify_config.send_replace(Arc::new(self.cfg.notify.clone()));
         info!("config_reloaded");
-        self.pending_events
-            .push(NewEvent::new(EventBody::config_reloaded(), "the configuration was reloaded"));
+        self.pending_events.push(NewEvent::new(
+            EventBody::config_reloaded(),
+            "the configuration was reloaded",
+        ));
         // Committed: the API's reload completes when applied.
         if !self.reload_again
             && let Some(Active::Reloading { reply }) = self.command.take_if(|c| matches!(c, Active::Reloading { .. }))
@@ -2590,7 +2666,7 @@ impl Daemon {
                 target: None,
                 since: Instant::now(),
                 step: "respond reload",
-                answer: serde_json::json!({ "reloaded": true }),
+                answer: Pending::Reload,
                 reply,
             });
         }

@@ -14,6 +14,8 @@ authors.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+# Token streams of the test code, without a compiler (the coverage scan).
+proc-macro2 = { version = "1", default-features = false }
 serde_json.workspace = true
 
 [lints]

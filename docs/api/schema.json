@@ -1,0 +1,2037 @@
+{
+  "$defs": {
+    "AttachmentFailure": {
+      "description": "Values of `AttachmentFailure` (SPEC.md).",
+      "enum": [
+        "kernel_error",
+        "group_conflict",
+        "capacity"
+      ],
+      "type": "string"
+    },
+    "BootstrapWindowReason": {
+      "description": "Values of `BootstrapWindowReason` (SPEC.md).",
+      "enum": [
+        "complete",
+        "expired",
+        "config",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "Bounded1024": {
+      "description": "Text of at most `N` bytes: a summary, a detail, a message. Longer text\nis cut at a character boundary and ends with [`CUT`].",
+      "type": "string",
+      "x-polywan-max-bytes": 1024
+    },
+    "Bounded256": {
+      "description": "Text of at most `N` bytes: a summary, a detail, a message. Longer text\nis cut at a character boundary and ends with [`CUT`].",
+      "type": "string",
+      "x-polywan-max-bytes": 256
+    },
+    "Bounded4096": {
+      "description": "Text of at most `N` bytes: a summary, a detail, a message. Longer text\nis cut at a character boundary and ends with [`CUT`].",
+      "type": "string",
+      "x-polywan-max-bytes": 4096
+    },
+    "CheckAnswer": {
+      "description": "`check-config --json` (FR-CFG-8).",
+      "properties": {
+        "digest": {
+          "description": "The SHA-256 of the bytes captured; absent without a capture.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/CheckFinding"
+          },
+          "type": "array"
+        },
+        "result": {
+          "$ref": "#/$defs/CheckResult"
+        }
+      },
+      "required": [
+        "result",
+        "findings"
+      ],
+      "type": "object"
+    },
+    "CheckFinding": {
+      "description": "A finding of `check-config` or `reload`'s answer (FR-CFG-8).",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "detail": {
+          "$ref": "#/$defs/Bounded4096"
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "object": {
+          "$ref": "#/$defs/Object"
+        },
+        "related": {
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "type": "array"
+        },
+        "severity": {
+          "$ref": "#/$defs/CheckSeverity"
+        },
+        "summary": {
+          "$ref": "#/$defs/Bounded256"
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "object",
+        "summary",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "CheckResult": {
+      "description": "Values of `CheckResult` (SPEC.md).",
+      "enum": [
+        "accepted",
+        "rejected"
+      ],
+      "type": "string"
+    },
+    "CheckSeverity": {
+      "description": "A finding's severity in `check-config` and in `reload`'s answer\n(FR-API-7, FR-CFG-8).",
+      "enum": [
+        "error",
+        "warning",
+        "info"
+      ],
+      "type": "string"
+    },
+    "Code": {
+      "description": "A finding code (FR-API-8).",
+      "enum": [
+        "config_invalid",
+        "config_capacity",
+        "untrusted_path",
+        "account_invalid",
+        "manifest_conflict",
+        "state_unrecognised",
+        "platform_unsupported",
+        "networkd_manages_foreign",
+        "local_rule_missing",
+        "overlay_type_unsupported",
+        "service_ordering_cycle",
+        "digest_mismatch",
+        "listener_failed",
+        "apply_failed",
+        "policy_transition",
+        "ownership_conflict",
+        "external_ruleset_missing",
+        "foreign_rule_in_range",
+        "foreign_route_in_range",
+        "foreign_rule_after_guard",
+        "foreign_rule_before_range",
+        "default_config_differs",
+        "forget_incomplete",
+        "health_checkpoint_ignored",
+        "config_not_reloaded",
+        "config_file_invalid",
+        "forwarding_blocked",
+        "conntrack_zone_unsupported",
+        "identity_conflict",
+        "identity_hint_inherited_address",
+        "identity_hint_replaced_device",
+        "gateway_hidden_by_vpn",
+        "ra_observation_unavailable",
+        "gateway_nexthop_group",
+        "ipv6_gateway_missing",
+        "accept_ra_disabled",
+        "sysctl_differs",
+        "downlink_prefix_missing",
+        "probe_target_local",
+        "notrack_rules",
+        "foreign_nat",
+        "ping_unanswered",
+        "portal_detected",
+        "clat_unsupported",
+        "provider_resolver_unpinned",
+        "overlay_not_derived",
+        "overlay_mtu_missing",
+        "policy_bypasses_overlay",
+        "vpn_default_in_use",
+        "vpn_default_not_chosen",
+        "vpn_default_not_copied",
+        "vpn_default_blocked",
+        "unused_default_route",
+        "unused_short_route",
+        "borrowed_source_address",
+        "foreign_mark_socket",
+        "foreign_mark_writer",
+        "wireguard_mark_in_field",
+        "strategy_unused",
+        "no_default_lines",
+        "family_not_enabled",
+        "line_family_unused",
+        "uid0_policy",
+        "terminal_policy_lost_destinations",
+        "terminal_policy_unmanaged_family",
+        "policy_destination_shadowed",
+        "kill_switch_compromised",
+        "external_ruleset_mismatch",
+        "kill_switch_unmanaged_family",
+        "unmanaged_egress_interface",
+        "wireguard_endpoint_name",
+        "tailscale_not_connected",
+        "bootstrap_record_missing",
+        "connectivity_check_blocked",
+        "overlay_not_connecting",
+        "kill_switch_setting_inactive",
+        "local_network_blocked",
+        "local_network_not_covered",
+        "local_network_dns_blocked",
+        "foreign_flowtable",
+        "flowtable_inspection_failed",
+        "offload_removal_failed",
+        "offload_foreign_routing",
+        "offload_established_rule",
+        "offload_nfqueue",
+        "offload_tc_mark_filter",
+        "offload_chain_priority",
+        "offload_iptables_legacy",
+        "offload_conntrack_zone",
+        "offload_bridge_filter",
+        "offload_retirement_storm",
+        "offload_retirement_failed",
+        "offload_resync",
+        "offload_fwmark_rule",
+        "offload_mark_write",
+        "offload_inspection_incomplete",
+        "offload_evidence_pressure",
+        "offload_inactive",
+        "flow_offload_ignored",
+        "udp_unlabelled_flows",
+        "sip_helper",
+        "foreign_label_writer",
+        "groups_unavailable",
+        "group_conflict",
+        "handshake_mismatch",
+        "groups_check_incomplete",
+        "service_unattached",
+        "service_kept_from_starting",
+        "service_attached_in_place",
+        "coverage_unknown",
+        "unknown_service",
+        "group_attachment_failed",
+        "foreign_bpf_pin",
+        "scope_watch_limit",
+        "launch_not_followed",
+        "launch_not_followable",
+        "unmatched_scope",
+        "email_failing",
+        "hook_user_invalid",
+        "email_state_not_persisted",
+        "email_state_unreadable"
+      ],
+      "type": "string"
+    },
+    "DrainAnswer": {
+      "description": "The answer of a drain or an undrain.",
+      "properties": {
+        "drained": {
+          "type": "boolean"
+        },
+        "failed_steps": {
+          "items": {
+            "$ref": "#/$defs/FailedStep"
+          },
+          "type": "array"
+        },
+        "generation": {
+          "description": "The generation that includes it, once applied.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/WriteResult"
+        },
+        "uplink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "uplink",
+        "drained"
+      ],
+      "type": "object"
+    },
+    "ErrorBody": {
+      "description": "`{\"error\": {\"code\": CODE, \"message\": TEXT}}` (FR-API-3).",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorDetail"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "type": "object"
+    },
+    "ErrorCode": {
+      "description": "Values of `ErrorCode` (SPEC.md).",
+      "enum": [
+        "last_candidate",
+        "uplink_drained",
+        "window_open",
+        "kill_switch_external",
+        "invalid_duration",
+        "in_use",
+        "udp_recovery_off",
+        "labels_missing",
+        "groups_unavailable",
+        "group_conflict",
+        "unknown_launcher",
+        "not_registered",
+        "peer_mismatch",
+        "invalid_scope",
+        "system_service",
+        "not_permitted",
+        "no_user_manager",
+        "manager_unreachable",
+        "target_changed",
+        "attachment_failed",
+        "invalid_body",
+        "invalid_query",
+        "not_found",
+        "method_not_allowed",
+        "too_large",
+        "test_running",
+        "not_admitted",
+        "busy",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "ErrorDetail": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "$ref": "#/$defs/Bounded1024"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Event": {
+      "description": "One event (FR-EV-2): its type and contents are the typed [`EventBody`]\n(FR-EV-1). Messages and reasons are built from selected operational\nfields, never from error chains (FR-API-2).",
+      "oneOf": [
+        {
+          "properties": {
+            "detail": {
+              "description": "The signal's name or the exit status, with `signal` or `exit`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "digest": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PreviousRun"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "start": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StartKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "daemon_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "on_shutdown": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OnShutdown"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "signal": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "daemon_stopping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "new": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "old": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReloadOutcome"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "config_reloaded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "codes": {
+              "items": {
+                "$ref": "#/$defs/Code"
+              },
+              "type": "array"
+            },
+            "digest": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "reload_failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "new": {
+              "$ref": "#/$defs/HealthState"
+            },
+            "old": {
+              "$ref": "#/$defs/HealthState"
+            },
+            "reason": {
+              "$ref": "#/$defs/TransitionReason"
+            },
+            "type": {
+              "const": "path_state_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "old",
+            "new",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "new": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Readiness"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "old": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Readiness"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "path_link_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Old and new sources (`null` for none).",
+          "properties": {
+            "new": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "old": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "path_address_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "old",
+            "new"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Old and new gateways (`null` for device-only).",
+          "properties": {
+            "new": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "old": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GatewayReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "path_gateway_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "old",
+            "new"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "new": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "old": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "active_set_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "old",
+            "new"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "force": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "uplink_drained",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "uplink_undrained",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "$ref": "#/$defs/RepairedKind"
+            },
+            "type": {
+              "const": "artifact_repaired",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "errno": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "extack": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "$ref": "#/$defs/StepKind"
+            },
+            "operation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "apply_failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`new`: the degradation reasons at the transition.",
+          "properties": {
+            "new": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "status_degraded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "new"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "new": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "status_recovered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "new"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "new": true,
+            "old": true,
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SelectionReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "selection_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "new": true,
+            "old": true,
+            "type": {
+              "const": "overlay_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "new": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/VpnDefaultState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "old": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/VpnDefaultState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "vpn_default_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "changes": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "new": true,
+            "old": true,
+            "type": {
+              "const": "detection_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "changes": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "new": true,
+            "old": true,
+            "type": {
+              "const": "offload_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "counts": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RecoveryCounts"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "udp_flows_recovered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "counts": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResetCounts"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "udp_flows_reset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "port": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "kill_switch_blocked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "end": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "new": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WindowState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BootstrapWindowReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "bootstrap_window_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "end": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "previous_end": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PortalStartReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "portal_login_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PortalEndReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "portal_login_ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "start": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "outage_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "end": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "start": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "outage_ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "cgroup": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "errno": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AttachmentFailure"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "group_attachment_failed",
+              "type": "string"
+            },
+            "unit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "launcher": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "scope": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "launch_not_followed",
+              "type": "string"
+            },
+            "uid": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "family": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instance": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "test": {
+          "description": "The synthetic event of a notification test (FR-MAIL-4).",
+          "type": "boolean"
+        },
+        "timestamp": {
+          "description": "RFC 3339, UTC, milliseconds.",
+          "type": "string"
+        },
+        "uplink": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "seq",
+        "instance",
+        "timestamp",
+        "message"
+      ],
+      "type": "object"
+    },
+    "EventsPage": {
+      "description": "One response of `GET /v1/events` (FR-API-2).",
+      "properties": {
+        "events": {
+          "description": "Oldest first.",
+          "items": {
+            "$ref": "#/$defs/Event"
+          },
+          "type": "array"
+        },
+        "instance": {
+          "type": "string"
+        },
+        "reset": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "instance",
+        "reset",
+        "truncated",
+        "events"
+      ],
+      "type": "object"
+    },
+    "FailedStep": {
+      "description": "A step that failed while a command was being applied (FR-REC-5).",
+      "properties": {
+        "errno": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/StepKind"
+        },
+        "operation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "operation"
+      ],
+      "type": "object"
+    },
+    "Family": {
+      "description": "Address family.",
+      "enum": [
+        "ipv4",
+        "ipv6"
+      ],
+      "type": "string"
+    },
+    "FollowNotice": {
+      "properties": {
+        "instance": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/$defs/NoticeKind"
+        }
+      },
+      "required": [
+        "notice",
+        "instance"
+      ],
+      "type": "object"
+    },
+    "ForgetAnswer": {
+      "description": "The answer of `forget`.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "number": {
+          "description": "The number released, or kept reserved while incomplete.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": {
+          "$ref": "#/$defs/ForgetResult"
+        }
+      },
+      "required": [
+        "result",
+        "name",
+        "number"
+      ],
+      "type": "object"
+    },
+    "ForgetResult": {
+      "description": "Values of `ForgetResult` (SPEC.md).",
+      "enum": [
+        "released",
+        "incomplete"
+      ],
+      "type": "string"
+    },
+    "GatewayReason": {
+      "description": "Values of `GatewayReason` (SPEC.md).",
+      "enum": [
+        "gateway_retained"
+      ],
+      "type": "string"
+    },
+    "Generations": {
+      "properties": {
+        "applied": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "desired": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "desired",
+        "applied"
+      ],
+      "type": "object"
+    },
+    "HealthState": {
+      "description": "Values of `HealthState` (SPEC.md).",
+      "enum": [
+        "up",
+        "down"
+      ],
+      "type": "string"
+    },
+    "LaunchAnswer": {
+      "description": "The answer of `launch` and `attach` (FR-API-3); a refusal is an\n[`ErrorBody`] whose code is the reason.",
+      "properties": {
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnattachedReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/LaunchResult"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object"
+    },
+    "LaunchResult": {
+      "description": "Values of `LaunchResult` (SPEC.md).",
+      "enum": [
+        "attached",
+        "unattached",
+        "refused"
+      ],
+      "type": "string"
+    },
+    "NoticeKind": {
+      "description": "What `polywan events --follow --json` prints between events.",
+      "oneOf": [
+        {
+          "const": "reset",
+          "description": "The daemon restarted: events from the start of its history.",
+          "type": "string"
+        },
+        {
+          "const": "truncated",
+          "description": "Events were evicted before they could be read.",
+          "type": "string"
+        }
+      ]
+    },
+    "NotifyTestAnswer": {
+      "description": "The answer of `POST /v1/notify-test` (FR-MAIL-4).",
+      "properties": {
+        "channels": {
+          "items": {
+            "$ref": "#/$defs/Report"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "channels"
+      ],
+      "type": "object"
+    },
+    "Object": {
+      "description": "What a finding or an event concerns (FR-API-7, FR-EV-2).",
+      "properties": {
+        "family": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Family"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/ObjectKind"
+        },
+        "name": {
+          "$ref": "#/$defs/ObjectName"
+        },
+        "uplink": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ObjectKind": {
+      "description": "The kinds of object a finding or an event concerns (FR-API-7).",
+      "enum": [
+        "daemon",
+        "uplink",
+        "downlink",
+        "overlay",
+        "strategy",
+        "group",
+        "policy",
+        "path",
+        "selection",
+        "family",
+        "device",
+        "interface",
+        "service",
+        "scope",
+        "launch",
+        "route",
+        "rule",
+        "flowtable",
+        "socket",
+        "destination",
+        "setting",
+        "artifact",
+        "offload"
+      ],
+      "type": "string"
+    },
+    "ObjectName": {
+      "description": "An object's name as published (FR-API-7): names distinguish every\nobject observed at the same time, so a name longer than the bound keeps\nits start and gains `~` and the first 8 hexadecimal digits of the\nSHA-256 of the whole name; two names cut alike stay distinct. The full\nname stays with the producer, which identifies objects by it.",
+      "type": "string",
+      "x-polywan-max-bytes": 128
+    },
+    "OnShutdown": {
+      "description": "Values of `OnShutdown` (SPEC.md).",
+      "enum": [
+        "keep",
+        "cleanup"
+      ],
+      "type": "string"
+    },
+    "Outcome": {
+      "description": "How a channel's test ended.",
+      "enum": [
+        "succeeded",
+        "failed",
+        "timed_out",
+        "not_started"
+      ],
+      "type": "string"
+    },
+    "PathStatus": {
+      "properties": {
+        "addresses": {
+          "items": {
+            "format": "ip",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "family": {
+          "type": "string"
+        },
+        "gateway": {
+          "format": "ip",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "since": {
+          "description": "Since when the path is in its state (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "source": {
+          "format": "ip",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`up` or `down`.",
+          "type": "string"
+        },
+        "statistics": {
+          "$ref": "#/$defs/Statistics",
+          "description": "Of the samples of the quality window (FR-PROBE-5); `None` without\nthe inputs a statistic needs."
+        },
+        "uplink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uplink",
+        "family",
+        "state",
+        "ready",
+        "reason",
+        "since",
+        "addresses",
+        "statistics"
+      ],
+      "type": "object"
+    },
+    "PortalEndReason": {
+      "description": "Values of `PortalEndReason` (SPEC.md).",
+      "enum": [
+        "expired",
+        "ended",
+        "drained",
+        "config",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "PortalStartReason": {
+      "description": "Values of `PortalStartReason` (SPEC.md).",
+      "enum": [
+        "started",
+        "extended"
+      ],
+      "type": "string"
+    },
+    "PreviousRun": {
+      "description": "Values of `PreviousRun` (SPEC.md).",
+      "enum": [
+        "clean",
+        "watchdog",
+        "signal",
+        "exit",
+        "unclean",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "Readiness": {
+      "description": "A path's readiness, with the reason when it is not ready (FR-HEALTH-4).",
+      "properties": {
+        "ready": {
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadinessReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ready"
+      ],
+      "type": "object"
+    },
+    "ReadinessReason": {
+      "description": "Values of `ReadinessReason` (SPEC.md).",
+      "enum": [
+        "carrier_lost",
+        "interface_removed",
+        "identity_conflict",
+        "address_lost",
+        "address_conflict",
+        "gateway_lost",
+        "route_install_failed"
+      ],
+      "type": "string"
+    },
+    "RecoveryCounts": {
+      "description": "The counts of an evaluation of UDP recovery (FR-UDP-4).",
+      "properties": {
+        "deleted": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ended": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "examined": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refused": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "examined",
+        "deleted",
+        "ended",
+        "refused",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "ReloadAnswer": {
+      "description": "`reload`'s answer and `reload --json` (FR-CFG-8, FR-API-3).",
+      "properties": {
+        "digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/CheckFinding"
+          },
+          "type": "array"
+        },
+        "generation": {
+          "description": "The generation that includes it, once applied.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/ReloadResult"
+        }
+      },
+      "required": [
+        "result",
+        "findings"
+      ],
+      "type": "object"
+    },
+    "ReloadOutcome": {
+      "description": "Values of `ReloadOutcome` (SPEC.md).",
+      "enum": [
+        "applied",
+        "partial"
+      ],
+      "type": "string"
+    },
+    "ReloadResult": {
+      "description": "Values of `ReloadResult` (SPEC.md).",
+      "enum": [
+        "applied",
+        "partial",
+        "rejected",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "RepairedKind": {
+      "description": "Values of `RepairedKind` (SPEC.md).",
+      "enum": [
+        "route",
+        "rule",
+        "nftables",
+        "sysctl"
+      ],
+      "type": "string"
+    },
+    "Report": {
+      "description": "One channel's report (FR-MAIL-4): control socket only.",
+      "properties": {
+        "channel": {
+          "description": "`email` or `hook`.",
+          "type": "string"
+        },
+        "error": {
+          "description": "Why it failed before or around the process (trust, spawn, input).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_status": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/Outcome"
+        },
+        "program": {
+          "description": "A hook's program.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signal": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stderr": {
+          "default": "",
+          "description": "Standard error, at most 64 KiB, as text.",
+          "type": "string"
+        },
+        "stderr_truncated": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "channel",
+        "outcome",
+        "stderr",
+        "stderr_truncated"
+      ],
+      "type": "object"
+    },
+    "ResetCounts": {
+      "description": "The counts of a reset (FR-UDP-6).",
+      "properties": {
+        "deleted": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ended": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "excluded": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refused": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "selected": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "selected",
+        "deleted",
+        "ended",
+        "refused",
+        "excluded",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "SelectionReason": {
+      "description": "Values of `SelectionReason` (SPEC.md).",
+      "enum": [
+        "healthy",
+        "last_resort_ready",
+        "empty"
+      ],
+      "type": "string"
+    },
+    "StartKind": {
+      "description": "Values of `StartKind` (SPEC.md).",
+      "enum": [
+        "cold",
+        "adopted",
+        "repaired"
+      ],
+      "type": "string"
+    },
+    "Statistics": {
+      "properties": {
+        "jitter_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "loss": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "rtt_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "samples": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "samples",
+        "loss",
+        "rtt_seconds",
+        "jitter_seconds"
+      ],
+      "type": "object"
+    },
+    "StatusDocument": {
+      "description": "The status document (FR-API-6): the published snapshot and the uptime.",
+      "properties": {
+        "active": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "The active set of each managed family, by uplink name.",
+          "type": "object"
+        },
+        "config_digest": {
+          "type": "string"
+        },
+        "generation": {
+          "$ref": "#/$defs/Generations"
+        },
+        "instance": {
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "$ref": "#/$defs/PathStatus"
+          },
+          "type": "array"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "started": {
+          "description": "When the daemon started (RFC 3339, UTC); the API adds the uptime.",
+          "type": "string"
+        },
+        "status": {
+          "description": "`ok` or `degraded`.",
+          "type": "string"
+        },
+        "uplinks": {
+          "items": {
+            "$ref": "#/$defs/UplinkStatus"
+          },
+          "type": "array"
+        },
+        "uptime_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "instance",
+        "started",
+        "config_digest",
+        "generation",
+        "status",
+        "reasons",
+        "uplinks",
+        "paths",
+        "active",
+        "uptime_seconds"
+      ],
+      "type": "object"
+    },
+    "StepKind": {
+      "description": "Values of `StepKind` (SPEC.md).",
+      "enum": [
+        "route",
+        "rule",
+        "nftables",
+        "sysctl",
+        "systemd"
+      ],
+      "type": "string"
+    },
+    "TransitionReason": {
+      "description": "Values of `TransitionReason` (SPEC.md).",
+      "enum": [
+        "probe_failed",
+        "quality_degraded",
+        "carrier_lost",
+        "interface_removed",
+        "address_lost",
+        "address_conflict",
+        "gateway_lost",
+        "identity_conflict",
+        "route_install_failed",
+        "probes_recovered",
+        "carrier_restored",
+        "startup"
+      ],
+      "type": "string"
+    },
+    "UnattachedReason": {
+      "description": "Values of `UnattachedReason` (SPEC.md).",
+      "enum": [
+        "groups_unavailable",
+        "not_reloaded",
+        "group_conflict",
+        "manager_unreachable"
+      ],
+      "type": "string"
+    },
+    "UplinkStatus": {
+      "properties": {
+        "drained": {
+          "type": "boolean"
+        },
+        "id": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interface": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "id",
+        "interface",
+        "drained"
+      ],
+      "type": "object"
+    },
+    "VpnDefaultState": {
+      "description": "Values of `VpnDefaultState` (SPEC.md).",
+      "enum": [
+        "in_use",
+        "none",
+        "not_used"
+      ],
+      "type": "string"
+    },
+    "WindowState": {
+      "description": "Values of `WindowState` (SPEC.md).",
+      "enum": [
+        "open",
+        "closed"
+      ],
+      "type": "string"
+    },
+    "WriteResult": {
+      "description": "Values of `WriteResult` (SPEC.md).",
+      "enum": [
+        "applied",
+        "partial"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://github.com/drsound/polywan/docs/api/schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PolyWAN API v1 and command line JSON documents (SPEC.md FR-API-5)"
+}

@@ -7,24 +7,36 @@ use serde::Deserialize;
 use toml::Spanned;
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Routing>"))]
     pub routing: Option<Spanned<Routing>>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Firewall>"))]
     pub firewall: Option<Spanned<Firewall>>,
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<Downlink>"))]
     pub downlink: Vec<Spanned<Downlink>>,
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<Uplink>"))]
     pub uplink: Vec<Spanned<Uplink>>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Health>"))]
     pub health: Option<Spanned<Health>>,
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<Policy>"))]
     pub policy: Vec<Spanned<Policy>>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Notify>"))]
     pub notify: Option<Spanned<Notify>>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Api>"))]
     pub api: Option<Spanned<Api>>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Metrics>"))]
     pub metrics: Option<Spanned<Metrics>>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<PathBuf>"))]
     pub state_dir: Option<Spanned<PathBuf>>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Routing {
     pub table_base: Option<i64>,
@@ -39,6 +51,7 @@ pub struct Routing {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum AllDownPolicy {
     Ready,
@@ -46,6 +59,7 @@ pub enum AllDownPolicy {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum OnShutdown {
     Keep,
@@ -53,6 +67,7 @@ pub enum OnShutdown {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum TableRef {
     Id(i64),
@@ -60,6 +75,7 @@ pub enum TableRef {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Firewall {
     pub mode: Option<FirewallMode>,
@@ -68,6 +84,7 @@ pub struct Firewall {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum FirewallMode {
     Managed,
@@ -75,12 +92,14 @@ pub enum FirewallMode {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Downlink {
     pub interface: String,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Uplink {
     pub id: i64,
@@ -89,12 +108,16 @@ pub struct Uplink {
     pub interface: String,
     pub priority: Option<i64>,
     pub weight: Option<i64>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Path>"))]
     pub ipv4: Option<Spanned<Path>>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Path>"))]
     pub ipv6: Option<Spanned<Path>>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Health>"))]
     pub health: Option<Spanned<Health>>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Path {
     pub source: Option<String>,
@@ -104,6 +127,7 @@ pub struct Path {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Nat {
     Masquerade,
@@ -112,6 +136,7 @@ pub enum Nat {
 }
 
 #[derive(Clone, Default, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Health {
     pub interval: Option<String>,
@@ -128,12 +153,14 @@ pub struct Health {
 }
 
 #[derive(Clone, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Targets {
     pub targets: Vec<String>,
 }
 
 #[derive(Clone, Default, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Quality {
     pub max_rtt: Option<String>,
@@ -142,6 +169,7 @@ pub struct Quality {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub name: String,
@@ -156,6 +184,7 @@ pub struct Policy {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum PolicyFamily {
     Ipv4,
@@ -163,6 +192,7 @@ pub enum PolicyFamily {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     Tcp,
@@ -173,6 +203,7 @@ pub enum Protocol {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum PortSpec {
     Port(i64),
@@ -180,6 +211,7 @@ pub enum PortSpec {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Fallback {
     Balance,
@@ -187,16 +219,20 @@ pub enum Fallback {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Notify {
     pub coalesce: Option<String>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Email>"))]
     pub email: Option<Spanned<Email>>,
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<Hook>"))]
     pub hook: Vec<Spanned<Hook>>,
     pub hook_user: Option<String>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Email {
     pub from: String,
@@ -207,6 +243,7 @@ pub struct Email {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Hook {
     pub command: Vec<String>,
@@ -215,6 +252,7 @@ pub struct Hook {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Api {
     pub socket: Option<PathBuf>,
@@ -224,6 +262,7 @@ pub struct Api {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Metrics {
     pub listen: Option<String>,

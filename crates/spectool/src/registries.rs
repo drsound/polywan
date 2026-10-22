@@ -47,7 +47,14 @@ const OBJECT_KINDS: [&str; 23] = [
     "offload",
 ];
 
-const FEATURES: [&str; 6] = ["offload", "udp_recovery", "kill_switch", "overlays", "groups", "notifications"];
+const FEATURES: [&str; 6] = [
+    "offload",
+    "udp_recovery",
+    "kill_switch",
+    "overlays",
+    "groups",
+    "notifications",
+];
 
 /// Severity words.
 type Words = &'static [&'static str];
@@ -122,7 +129,11 @@ const OBJECT_CELLS: &[(&str, &str, &[&str])] = &[
 const EVENT_OBJECT_CELLS: &[(&str, &str, &[&str])] = &[
     ("apply_failed", "the step's object", &[]),
     ("detection_changed", "the finding's object", &[]),
-    ("udp_flows_reset", "uplink, or daemon for every uplink", &["uplink", "daemon"]),
+    (
+        "udp_flows_reset",
+        "uplink, or daemon for every uplink",
+        &["uplink", "daemon"],
+    ),
 ];
 
 /// Where an event's reasons come from.
@@ -323,7 +334,12 @@ const ANSWERS: &[(&str, &[&str])] = &[
     ("LaunchResult", &["attached", "unattached", "refused"]),
     (
         "UnattachedReason",
-        &["groups_unavailable", "not_reloaded", "group_conflict", "manager_unreachable"],
+        &[
+            "groups_unavailable",
+            "not_reloaded",
+            "group_conflict",
+            "manager_unreachable",
+        ],
     ),
     (
         "ErrorCode",
@@ -349,7 +365,13 @@ const ANSWERS: &[(&str, &[&str])] = &[
             "target_changed",
             "attachment_failed",
             "invalid_body",
+            "invalid_query",
             "not_found",
+            "method_not_allowed",
+            "too_large",
+            "test_running",
+            "not_admitted",
+            "busy",
             "internal",
         ],
     ),
@@ -481,34 +503,46 @@ fn parse_codes(s: &Spec) -> anyhow::Result<Vec<CodeRow>> {
                 .collect();
             ensure!(rest.is_empty(), "{code}: unexpected Where cell {wh:?}");
             let sev = &r[c_sev];
-            let (runtime, check_config, reload) =
-                if let Some(o) = SEVERITY_CELLS.iter().find(|o| o.0 == code) {
-                    ensure!(o.1 == sev, "{code}: severity cell changed to {sev:?}; update SEVERITY_CELLS");
-                    used_severity.insert(code.to_owned());
-                    (strings(o.2), strings(o.3), strings(o.4))
-                } else {
-                    let (first, second) = match sev.split_once("; ") {
-                        Some((a, b)) => (a, Some(b)),
-                        None => (sev.as_str(), None),
-                    };
-                    ensure!(
-                        SEVERITIES.contains(&first) && second.is_none_or(|b| b == "error"),
-                        "{code}: severity cell {sev:?} needs an entry in SEVERITY_CELLS"
-                    );
-                    let mapped = second.unwrap_or_else(|| check_severity(first)).to_owned();
-                    let runtime = if first == "error" { vec![] } else { vec![first.to_owned()] };
-                    let cc = if check { vec![mapped.clone()] } else { vec![] };
-                    let rl = if check || in_reload { vec![mapped] } else { vec![] };
-                    (runtime, cc, rl)
+            let (runtime, check_config, reload) = if let Some(o) = SEVERITY_CELLS.iter().find(|o| o.0 == code) {
+                ensure!(
+                    o.1 == sev,
+                    "{code}: severity cell changed to {sev:?}; update SEVERITY_CELLS"
+                );
+                used_severity.insert(code.to_owned());
+                (strings(o.2), strings(o.3), strings(o.4))
+            } else {
+                let (first, second) = match sev.split_once("; ") {
+                    Some((a, b)) => (a, Some(b)),
+                    None => (sev.as_str(), None),
                 };
+                ensure!(
+                    SEVERITIES.contains(&first) && second.is_none_or(|b| b == "error"),
+                    "{code}: severity cell {sev:?} needs an entry in SEVERITY_CELLS"
+                );
+                let mapped = second.unwrap_or_else(|| check_severity(first)).to_owned();
+                let runtime = if first == "error" {
+                    vec![]
+                } else {
+                    vec![first.to_owned()]
+                };
+                let cc = if check { vec![mapped.clone()] } else { vec![] };
+                let rl = if check || in_reload { vec![mapped] } else { vec![] };
+                (runtime, cc, rl)
+            };
             let obj = &r[c_obj];
             let objects = if let Some(o) = OBJECT_CELLS.iter().find(|o| o.0 == code) {
-                ensure!(o.1 == obj, "{code}: object cell changed to {obj:?}; update OBJECT_CELLS");
+                ensure!(
+                    o.1 == obj,
+                    "{code}: object cell changed to {obj:?}; update OBJECT_CELLS"
+                );
                 used_object.insert(code.to_owned());
                 strings(o.2)
             } else {
                 let k = leading_kinds(obj);
-                ensure!(!k.is_empty(), "{code}: object cell {obj:?} names no kind; add it to OBJECT_CELLS");
+                ensure!(
+                    !k.is_empty(),
+                    "{code}: object cell {obj:?} names no kind; add it to OBJECT_CELLS"
+                );
                 k
             };
             let lifecycle = match c_life.map(|c| r[c].as_str()) {
@@ -518,9 +552,13 @@ fn parse_codes(s: &Spec) -> anyhow::Result<Vec<CodeRow>> {
             };
             let feature = feature.as_ref().and_then(|(f, only)| {
                 let applies = only.is_empty()
-                    || only
-                        .iter()
-                        .any(|o| if o.ends_with('_') { code.starts_with(o.as_str()) } else { o == code });
+                    || only.iter().any(|o| {
+                        if o.ends_with('_') {
+                            code.starts_with(o.as_str())
+                        } else {
+                            o == code
+                        }
+                    });
                 applies.then(|| f.clone())
             });
             rows.push(CodeRow {
@@ -540,7 +578,11 @@ fn parse_codes(s: &Spec) -> anyhow::Result<Vec<CodeRow>> {
         }
     }
     for o in SEVERITY_CELLS {
-        ensure!(used_severity.contains(o.0), "SEVERITY_CELLS names {}, not in FR-API-8", o.0);
+        ensure!(
+            used_severity.contains(o.0),
+            "SEVERITY_CELLS names {}, not in FR-API-8",
+            o.0
+        );
     }
     for o in OBJECT_CELLS {
         ensure!(used_object.contains(o.0), "OBJECT_CELLS names {}, not in FR-API-8", o.0);
@@ -561,7 +603,11 @@ fn table_feature(table: &Table) -> anyhow::Result<Option<(String, Vec<String>)>>
         return Ok(None);
     };
     let (name, tail) = after.split_once('`').context("unterminated feature name")?;
-    ensure!(FEATURES.contains(&name), "unknown feature {name:?} in {:?}", table.caption);
+    ensure!(
+        FEATURES.contains(&name),
+        "unknown feature {name:?} in {:?}",
+        table.caption
+    );
     let only = match tail.strip_prefix(" for ") {
         Some(list) => {
             let list = list.split(')').next().unwrap_or_default();
@@ -580,7 +626,11 @@ fn single_tick(cell: &str) -> anyhow::Result<&str> {
 }
 
 fn words_of(text: &str) -> BTreeSet<String> {
-    spec::ticks(text).into_iter().filter_map(spec::word).map(str::to_owned).collect()
+    spec::ticks(text)
+        .into_iter()
+        .filter_map(spec::word)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Compares the words found with those classified, both ways.
@@ -656,13 +706,20 @@ fn parse_events(s: &Spec, enums: &mut BTreeMap<String, Vec<String>>) -> anyhow::
         for (name, words) in class.values {
             classified.extend(words.iter().map(|w| (*w).to_owned()));
             if let Some(prev) = enums.insert((*name).to_owned(), strings(words)) {
-                ensure!(prev == strings(words), "enumeration {name} classified twice differently");
+                ensure!(
+                    prev == strings(words),
+                    "enumeration {name} classified twice differently"
+                );
             }
         }
         same_words(&format!("FR-EV-1 {types:?}"), &words_of(&r[c_cont]), &classified)?;
         let objects = match EVENT_OBJECT_CELLS.iter().find(|o| types.contains(&o.0)) {
             Some(o) => {
-                ensure!(o.1 == r[c_obj], "{}: object cell changed; update EVENT_OBJECT_CELLS", o.0);
+                ensure!(
+                    o.1 == r[c_obj],
+                    "{}: object cell changed; update EVENT_OBJECT_CELLS",
+                    o.0
+                );
                 strings(o.2)
             }
             None => {
@@ -707,7 +764,11 @@ fn parse_metrics(s: &Spec) -> anyhow::Result<Vec<Metric>> {
         .map(|(_, r)| spec::ticks(r.split(';').next().unwrap_or_default()))
         .context("§10: no values for `family`")?;
     let tables = spec::tables(&section)?;
-    ensure!(tables.len() == 2, "§10 has {} tables, expected gauges and counters", tables.len());
+    ensure!(
+        tables.len() == 2,
+        "§10 has {} tables, expected gauges and counters",
+        tables.len()
+    );
     let mut out = Vec::new();
     for (table, kind) in tables.iter().zip(["Gauge", "Counter"]) {
         let (c_name, c_meaning) = (table.column("Metric")?, table.column("Meaning")?);
@@ -752,7 +813,16 @@ fn parse_metrics(s: &Spec) -> anyhow::Result<Vec<Metric>> {
     // and the registries' codes and severities.
     for m in &out {
         for l in &m.labels {
-            let free = ["uplink", "selection", "overlay", "group", "target", "code", "severity", "version"];
+            let free = [
+                "uplink",
+                "selection",
+                "overlay",
+                "group",
+                "target",
+                "code",
+                "severity",
+                "version",
+            ];
             ensure!(
                 free.contains(&l.as_str()) || m.values.iter().any(|(v, _)| v == l),
                 "{}: label {l} has no values",
@@ -812,7 +882,10 @@ fn parse_keys(s: &Spec) -> anyhow::Result<Vec<String>> {
         // `notify.hook[]`: its keys are named in the constraints.
         if first == "notify.hook[]" {
             let sub = ["command", "events", "timeout"];
-            let named: Vec<&str> = spec::ticks(&r[c_cons]).into_iter().filter(|w| sub.contains(w)).collect();
+            let named: Vec<&str> = spec::ticks(&r[c_cons])
+                .into_iter()
+                .filter(|w| sub.contains(w))
+                .collect();
             ensure!(named == sub, "§11.2 `notify.hook[]`: keys {named:?}, expected {sub:?}");
             keys.extend(sub.iter().map(|k| format!("notify.hook[].{k}")));
         }
@@ -835,7 +908,11 @@ impl Registries {
         let types: BTreeSet<&str> = events.iter().map(|e| e.name.as_str()).collect();
         for c in &codes {
             if let Some(l) = &c.lifecycle {
-                ensure!(types.contains(l.as_str()), "{}: lifecycle event {l} is not in FR-EV-1", c.code);
+                ensure!(
+                    types.contains(l.as_str()),
+                    "{}: lifecycle event {l} is not in FR-EV-1",
+                    c.code
+                );
             }
         }
         Ok(Registries {
@@ -857,6 +934,11 @@ impl Registries {
         out
     }
 
+    /// The metric names of §10.
+    pub fn metric_names(&self) -> Vec<String> {
+        self.metrics.iter().map(|m| m.name.clone()).collect()
+    }
+
     pub fn render(&self) -> String {
         let mut o = String::new();
         o += "// @generated by `cargo spec registries` from SPEC.md; do not edit.\n";
@@ -872,7 +954,11 @@ impl Registries {
             let _ = writeln!(o, "    // {}", c.code);
             o += "    CodeMeta {\n";
             let _ = writeln!(o, "        runtime: &[{}],", variants("Severity", &c.runtime));
-            let _ = writeln!(o, "        check_config: &[{}],", variants("CheckSeverity", &c.check_config));
+            let _ = writeln!(
+                o,
+                "        check_config: &[{}],",
+                variants("CheckSeverity", &c.check_config)
+            );
             let _ = writeln!(o, "        reload: &[{}],", variants("CheckSeverity", &c.reload));
             let _ = writeln!(o, "        objects: &[{}],", variants("ObjectKind", &c.objects));
             let _ = writeln!(
@@ -883,12 +969,16 @@ impl Registries {
             let _ = writeln!(
                 o,
                 "        lifecycle: {},",
-                c.lifecycle.as_ref().map_or("None".into(), |l| format!("Some(EventType::{})", camel(l)))
+                c.lifecycle
+                    .as_ref()
+                    .map_or("None".into(), |l| format!("Some(EventType::{})", camel(l)))
             );
             let _ = writeln!(
                 o,
                 "        feature: {},",
-                c.feature.as_ref().map_or("None".into(), |f| format!("Some(Feature::{})", camel(f)))
+                c.feature
+                    .as_ref()
+                    .map_or("None".into(), |f| format!("Some(Feature::{})", camel(f)))
             );
             let _ = writeln!(o, "        defined_by: &[{}],", quoted(&c.defined_by));
             o += "    },\n";
@@ -935,7 +1025,11 @@ impl Registries {
             let _ = writeln!(o, "        name: {:?},", m.name);
             let _ = writeln!(o, "        kind: MetricKind::{},", m.kind);
             let _ = writeln!(o, "        labels: &[{}],", quoted(&m.labels));
-            let vals: Vec<String> = m.values.iter().map(|(l, v)| format!("({l:?}, &[{}])", quoted(v))).collect();
+            let vals: Vec<String> = m
+                .values
+                .iter()
+                .map(|(l, v)| format!("({l:?}, &[{}])", quoted(v)))
+                .collect();
             let _ = writeln!(o, "        values: &[{}],", vals.join(", "));
             o += "    },\n";
         }
@@ -973,17 +1067,22 @@ fn render_enum(o: &mut String, name: &str, doc: &str, words: &[&str]) {
     o.push_str("        }\n    }\n}\n\n");
 }
 
-fn camel(word: &str) -> String {
+pub fn camel(word: &str) -> String {
     word.split('_')
         .map(|p| {
             let mut c = p.chars();
-            c.next().map_or(String::new(), |f| f.to_ascii_uppercase().to_string() + c.as_str())
+            c.next()
+                .map_or(String::new(), |f| f.to_ascii_uppercase().to_string() + c.as_str())
         })
         .collect()
 }
 
 fn variants(ty: &str, words: &[String]) -> String {
-    words.iter().map(|w| format!("{ty}::{}", camel(w))).collect::<Vec<_>>().join(", ")
+    words
+        .iter()
+        .map(|w| format!("{ty}::{}", camel(w)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn quoted(words: &[String]) -> String {
@@ -1011,11 +1110,19 @@ mod tests {
     #[test]
     fn label_values_skip_explanations() {
         assert_eq!(
-            label_values("result", "entries, `result` = `deleted`, `ended` (ended meanwhile), `refused` (accelerated, PLAT-6) or `failed`").unwrap(),
+            label_values(
+                "result",
+                "entries, `result` = `deleted`, `ended` (ended meanwhile), `refused` (accelerated, PLAT-6) or `failed`"
+            )
+            .unwrap(),
             ["deleted", "ended", "refused", "failed"]
         );
         assert_eq!(
-            label_values("channel", "attempts, `channel` = `email` or `hooks`; notification tests excluded").unwrap(),
+            label_values(
+                "channel",
+                "attempts, `channel` = `email` or `hooks`; notification tests excluded"
+            )
+            .unwrap(),
             ["email", "hooks"]
         );
     }

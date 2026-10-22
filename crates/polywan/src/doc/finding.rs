@@ -90,7 +90,11 @@ impl Finding {
         let severity = if meta.runtime.contains(&severity) {
             severity
         } else {
-            error!(code = code.as_str(), ?severity, "internal: severity not in the code's row");
+            error!(
+                code = code.as_str(),
+                ?severity,
+                "internal: severity not in the code's row"
+            );
             meta.runtime.first().copied().unwrap_or(Severity::Warning)
         };
         if !meta.objects.is_empty() && !meta.objects.contains(&object.kind) {
@@ -182,7 +186,12 @@ impl CheckFinding {
         let severity = if allowed.contains(&severity) {
             severity
         } else {
-            error!(code = code.as_str(), ?channel, ?severity, "internal: severity not in the code's row");
+            error!(
+                code = code.as_str(),
+                ?channel,
+                ?severity,
+                "internal: severity not in the code's row"
+            );
             allowed.first().copied().unwrap_or(CheckSeverity::Error)
         };
         if !meta.objects.is_empty() && !meta.objects.contains(&object.kind) {
@@ -231,19 +240,47 @@ mod tests {
     fn severities_follow_the_registry() {
         // handshake_mismatch: a warning in check-config, an error in reload.
         let o = Object::new(ObjectKind::Service, "app.service");
-        let c = CheckFinding::new(Channel::CheckConfig, Code::HandshakeMismatch, CheckSeverity::Error, o.clone(), "s", "d");
+        let c = CheckFinding::new(
+            Channel::CheckConfig,
+            Code::HandshakeMismatch,
+            CheckSeverity::Error,
+            o.clone(),
+            "s",
+            "d",
+        );
         assert_eq!(c.severity(), CheckSeverity::Warning);
-        let r = CheckFinding::new(Channel::Reload, Code::HandshakeMismatch, CheckSeverity::Error, o, "s", "d");
+        let r = CheckFinding::new(
+            Channel::Reload,
+            Code::HandshakeMismatch,
+            CheckSeverity::Error,
+            o,
+            "s",
+            "d",
+        );
         assert_eq!(r.severity(), CheckSeverity::Error);
         // A check-only code has no runtime severity: clamped, still published.
-        let f = Finding::new(Code::ConfigInvalid, Severity::Info, Object::daemon(), "s", "d", String::new());
+        let f = Finding::new(
+            Code::ConfigInvalid,
+            Severity::Info,
+            Object::daemon(),
+            "s",
+            "d",
+            String::new(),
+        );
         assert_eq!(f.severity(), Severity::Warning);
     }
 
     #[test]
     fn features_only_for_degraded_and_warning() {
         let o = Object::new(ObjectKind::Offload, "offload");
-        let w = Finding::new(Code::OffloadResync, Severity::Warning, o.clone(), "s", "d", String::new());
+        let w = Finding::new(
+            Code::OffloadResync,
+            Severity::Warning,
+            o.clone(),
+            "s",
+            "d",
+            String::new(),
+        );
         assert_eq!(w.feature, Some(Feature::Offload));
         let i = Finding::new(Code::OffloadInactive, Severity::Info, o, "s", "d", String::new());
         assert_eq!(i.feature, None);
@@ -257,15 +294,26 @@ mod tests {
                 !m.runtime.is_empty() || !m.check_config.is_empty() || !m.reload.is_empty(),
                 "{code:?} appears nowhere"
             );
-            assert_eq!(m.lifecycle.is_some(), m.appears.status, "{code:?}: lifecycle event without status");
+            assert_eq!(
+                m.lifecycle.is_some(),
+                m.appears.status,
+                "{code:?}: lifecycle event without status"
+            );
             assert!(m.appears.check_config == !m.check_config.is_empty(), "{code:?}");
         }
     }
 
     #[test]
     fn related_codes_exclude_the_code() {
-        let f = Finding::new(Code::OverlayNotDerived, Severity::Degraded, Object::new(ObjectKind::Overlay, "wg0"), "s", "d", String::new())
-            .related([Code::OverlayNotDerived, Code::ForeignRuleAfterGuard]);
+        let f = Finding::new(
+            Code::OverlayNotDerived,
+            Severity::Degraded,
+            Object::new(ObjectKind::Overlay, "wg0"),
+            "s",
+            "d",
+            String::new(),
+        )
+        .related([Code::OverlayNotDerived, Code::ForeignRuleAfterGuard]);
         assert_eq!(f.related, [Code::ForeignRuleAfterGuard]);
     }
 }

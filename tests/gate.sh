@@ -59,6 +59,10 @@ case $job in
     cargo spec registries --check
     step "dependency policy"
     cargo spec deps
+    step "JSON Schema of the API"
+    cargo xtask schema --check
+    step "coverage of scenarios, codes and metrics (report)"
+    cargo spec coverage
     step "unit file"
     # systemd-analyze checks that ExecStart= names an executable.
     $sudo install -m 0755 "${CARGO_TARGET_DIR:-target}/debug/polywan" /usr/bin/polywan
@@ -145,6 +149,14 @@ case $job in
       echo "$bin contains the test hooks" >&2
       exit 1
     fi
+    # The schema's crates are build-time tools (IMPL-2): not in the
+    # release build's dependency graph.
+    for c in schemars jsonschema; do
+      if cargo tree --locked -p polywan --target "$target" -e normal,build -i "$c" >/dev/null 2>&1; then
+        echo "$c is in the release build's dependency graph" >&2
+        exit 1
+      fi
+    done
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     $run "$bin" generate-config >"$tmp/example.toml"

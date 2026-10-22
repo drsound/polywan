@@ -50,8 +50,10 @@ netlink-sys = { version = "=0.9.0", features = ["tokio_socket"] }
 # in PolyWAN (IMPL-2).
 nix = { workspace = true, features = ["user", "signal", "fs", "process"] }
 schemars = { version = "1.2", optional = true, default-features = false, features = ["derive", "std"] }
-serde.workspace = true
-serde_json.workspace = true
+# The status snapshot is shared (rc); stored events are published as
+# they were serialised (raw_value).
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "=0.10.9"
 socket2 = { version = "=0.6.5", features = ["all"] }
 tokio = { version = "1.53", features = ["rt", "rt-multi-thread", "macros", "time", "sync", "net", "process", "signal", "io-util"] }

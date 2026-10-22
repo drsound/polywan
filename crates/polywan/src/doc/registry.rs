@@ -2192,14 +2192,26 @@ pub enum ErrorCode {
     AttachmentFailed,
     #[serde(rename = "invalid_body")]
     InvalidBody,
+    #[serde(rename = "invalid_query")]
+    InvalidQuery,
     #[serde(rename = "not_found")]
     NotFound,
+    #[serde(rename = "method_not_allowed")]
+    MethodNotAllowed,
+    #[serde(rename = "too_large")]
+    TooLarge,
+    #[serde(rename = "test_running")]
+    TestRunning,
+    #[serde(rename = "not_admitted")]
+    NotAdmitted,
+    #[serde(rename = "busy")]
+    Busy,
     #[serde(rename = "internal")]
     Internal,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 23] = [
+    pub const ALL: [ErrorCode; 29] = [
         ErrorCode::LastCandidate,
         ErrorCode::UplinkDrained,
         ErrorCode::WindowOpen,
@@ -2221,7 +2233,13 @@ impl ErrorCode {
         ErrorCode::TargetChanged,
         ErrorCode::AttachmentFailed,
         ErrorCode::InvalidBody,
+        ErrorCode::InvalidQuery,
         ErrorCode::NotFound,
+        ErrorCode::MethodNotAllowed,
+        ErrorCode::TooLarge,
+        ErrorCode::TestRunning,
+        ErrorCode::NotAdmitted,
+        ErrorCode::Busy,
         ErrorCode::Internal,
     ];
 
@@ -2249,7 +2267,13 @@ impl ErrorCode {
             ErrorCode::TargetChanged => "target_changed",
             ErrorCode::AttachmentFailed => "attachment_failed",
             ErrorCode::InvalidBody => "invalid_body",
+            ErrorCode::InvalidQuery => "invalid_query",
             ErrorCode::NotFound => "not_found",
+            ErrorCode::MethodNotAllowed => "method_not_allowed",
+            ErrorCode::TooLarge => "too_large",
+            ErrorCode::TestRunning => "test_running",
+            ErrorCode::NotAdmitted => "not_admitted",
+            ErrorCode::Busy => "busy",
             ErrorCode::Internal => "internal",
         }
     }
@@ -2898,7 +2922,7 @@ pub const ENUMERATIONS: &[(&str, &[&str])] = &[
     ("CheckResult", &["accepted", "rejected"]),
     ("CheckSeverity", &["error", "warning", "info"]),
     ("Code", &["config_invalid", "config_capacity", "untrusted_path", "account_invalid", "manifest_conflict", "state_unrecognised", "platform_unsupported", "networkd_manages_foreign", "local_rule_missing", "overlay_type_unsupported", "service_ordering_cycle", "digest_mismatch", "listener_failed", "apply_failed", "policy_transition", "ownership_conflict", "external_ruleset_missing", "foreign_rule_in_range", "foreign_route_in_range", "foreign_rule_after_guard", "foreign_rule_before_range", "default_config_differs", "forget_incomplete", "health_checkpoint_ignored", "config_not_reloaded", "config_file_invalid", "forwarding_blocked", "conntrack_zone_unsupported", "identity_conflict", "identity_hint_inherited_address", "identity_hint_replaced_device", "gateway_hidden_by_vpn", "ra_observation_unavailable", "gateway_nexthop_group", "ipv6_gateway_missing", "accept_ra_disabled", "sysctl_differs", "downlink_prefix_missing", "probe_target_local", "notrack_rules", "foreign_nat", "ping_unanswered", "portal_detected", "clat_unsupported", "provider_resolver_unpinned", "overlay_not_derived", "overlay_mtu_missing", "policy_bypasses_overlay", "vpn_default_in_use", "vpn_default_not_chosen", "vpn_default_not_copied", "vpn_default_blocked", "unused_default_route", "unused_short_route", "borrowed_source_address", "foreign_mark_socket", "foreign_mark_writer", "wireguard_mark_in_field", "strategy_unused", "no_default_lines", "family_not_enabled", "line_family_unused", "uid0_policy", "terminal_policy_lost_destinations", "terminal_policy_unmanaged_family", "policy_destination_shadowed", "kill_switch_compromised", "external_ruleset_mismatch", "kill_switch_unmanaged_family", "unmanaged_egress_interface", "wireguard_endpoint_name", "tailscale_not_connected", "bootstrap_record_missing", "connectivity_check_blocked", "overlay_not_connecting", "kill_switch_setting_inactive", "local_network_blocked", "local_network_not_covered", "local_network_dns_blocked", "foreign_flowtable", "flowtable_inspection_failed", "offload_removal_failed", "offload_foreign_routing", "offload_established_rule", "offload_nfqueue", "offload_tc_mark_filter", "offload_chain_priority", "offload_iptables_legacy", "offload_conntrack_zone", "offload_bridge_filter", "offload_retirement_storm", "offload_retirement_failed", "offload_resync", "offload_fwmark_rule", "offload_mark_write", "offload_inspection_incomplete", "offload_evidence_pressure", "offload_inactive", "flow_offload_ignored", "udp_unlabelled_flows", "sip_helper", "foreign_label_writer", "groups_unavailable", "group_conflict", "handshake_mismatch", "groups_check_incomplete", "service_unattached", "service_kept_from_starting", "service_attached_in_place", "coverage_unknown", "unknown_service", "group_attachment_failed", "foreign_bpf_pin", "scope_watch_limit", "launch_not_followed", "launch_not_followable", "unmatched_scope", "email_failing", "hook_user_invalid", "email_state_not_persisted", "email_state_unreadable"]),
-    ("ErrorCode", &["last_candidate", "uplink_drained", "window_open", "kill_switch_external", "invalid_duration", "in_use", "udp_recovery_off", "labels_missing", "groups_unavailable", "group_conflict", "unknown_launcher", "not_registered", "peer_mismatch", "invalid_scope", "system_service", "not_permitted", "no_user_manager", "manager_unreachable", "target_changed", "attachment_failed", "invalid_body", "not_found", "internal"]),
+    ("ErrorCode", &["last_candidate", "uplink_drained", "window_open", "kill_switch_external", "invalid_duration", "in_use", "udp_recovery_off", "labels_missing", "groups_unavailable", "group_conflict", "unknown_launcher", "not_registered", "peer_mismatch", "invalid_scope", "system_service", "not_permitted", "no_user_manager", "manager_unreachable", "target_changed", "attachment_failed", "invalid_body", "invalid_query", "not_found", "method_not_allowed", "too_large", "test_running", "not_admitted", "busy", "internal"]),
     ("EventType", &["daemon_started", "daemon_stopping", "config_reloaded", "reload_failed", "path_state_changed", "path_link_changed", "path_address_changed", "path_gateway_changed", "active_set_changed", "uplink_drained", "uplink_undrained", "artifact_repaired", "apply_failed", "status_degraded", "status_recovered", "selection_changed", "overlay_changed", "vpn_default_changed", "detection_changed", "offload_changed", "udp_flows_recovered", "udp_flows_reset", "kill_switch_blocked", "bootstrap_window_changed", "portal_login_started", "portal_login_ended", "outage_started", "outage_ended", "group_attachment_failed", "launch_not_followed"]),
     ("ForgetResult", &["released", "incomplete"]),
     ("GatewayReason", &["gateway_retained"]),

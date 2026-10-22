@@ -145,7 +145,7 @@ Status and event requests are served from snapshots and never wait for the routi
 
 ### GET /v1/status
 
-```json
+```json polywan:StatusDocument
 {
   "version": "2.0.0",
   "instance": "6f1d0c2b9a8e4f3d2c1b0a9f8e7d6c5b",
@@ -238,7 +238,7 @@ Query parameters, all optional:
 | `limit` | at most this many events (1 to 1000, default 1000) |
 | `wait` | if no event is newer than `after`, wait up to this many seconds (at most 60) for one |
 
-```json
+```json polywan:EventsPage
 {
   "instance": "6f1d0c2b9a8e4f3d2c1b0a9f8e7d6c5b",
   "reset": false,

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, FirewallMode, Structural};
+use crate::doc::ErrorCode;
 use crate::model::{Family, FwMask, UplinkId};
 
 pub const MANIFEST: &str = "manifest.json";
@@ -376,20 +377,22 @@ impl Manifest {
             .collect();
     }
 
-    /// `forget-uplink NAME`: refused while the uplink is configured.
-    pub fn forget(&mut self, name: &str) -> Result<UplinkId, String> {
+    /// `forget-uplink NAME`: refused while the uplink is configured; the
+    /// error carries its code (FR-API-3).
+    pub fn forget(&mut self, name: &str) -> Result<UplinkId, (ErrorCode, String)> {
         let pos = self
             .uplinks
             .iter()
             .position(|b| b.name == name)
-            .ok_or_else(|| format!("no uplink {name:?} is recorded"))?;
+            .ok_or_else(|| (ErrorCode::NotFound, format!("no uplink {name:?} is recorded")))?;
         if !self.uplinks[pos].removed {
-            return Err(format!(
-                "uplink {name:?} is still configured; remove it from the configuration first"
+            return Err((
+                ErrorCode::InUse,
+                format!("uplink {name:?} is still configured; remove it from the configuration first"),
             ));
         }
         let b = self.uplinks.remove(pos);
-        UplinkId::new(b.id).ok_or_else(|| format!("invalid recorded id {}", b.id))
+        UplinkId::new(b.id).ok_or_else(|| (ErrorCode::Internal, format!("invalid recorded id {}", b.id)))
     }
 
     /// Records the baseline of a sysctl the first time PolyWAN changes it.

@@ -9,9 +9,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    AttachmentFailure, BootstrapWindowReason, EventType, GatewayReason, HealthState, OnShutdown,
-    PortalEndReason, PortalStartReason, PreviousRun, ReadinessReason, ReloadOutcome, RepairedKind,
-    SelectionReason, StartKind, StepKind, TransitionReason, VpnDefaultState, WindowState,
+    AttachmentFailure, BootstrapWindowReason, EventType, GatewayReason, HealthState, OnShutdown, PortalEndReason,
+    PortalStartReason, PreviousRun, ReadinessReason, ReloadOutcome, RepairedKind, SelectionReason, StartKind, StepKind,
+    TransitionReason, VpnDefaultState, WindowState,
 };
 
 /// A path's readiness, with the reason when it is not ready (FR-HEALTH-4).
@@ -94,7 +94,10 @@ pub enum EventBody {
         new: Option<Readiness>,
     },
     /// Old and new sources (`null` for none).
-    PathAddressChanged { old: Option<String>, new: Option<String> },
+    PathAddressChanged {
+        old: Option<String>,
+        new: Option<String>,
+    },
     /// Old and new gateways (`null` for device-only).
     PathGatewayChanged {
         old: Option<String>,
@@ -102,7 +105,10 @@ pub enum EventBody {
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<GatewayReason>,
     },
-    ActiveSetChanged { old: Vec<String>, new: Vec<String> },
+    ActiveSetChanged {
+        old: Vec<String>,
+        new: Vec<String>,
+    },
     UplinkDrained {
         #[serde(skip_serializing_if = "Option::is_none")]
         force: Option<bool>,
@@ -123,8 +129,12 @@ pub enum EventBody {
         extack: Option<String>,
     },
     /// `new`: the degradation reasons at the transition.
-    StatusDegraded { new: Vec<String> },
-    StatusRecovered { new: Vec<String> },
+    StatusDegraded {
+        new: Vec<String>,
+    },
+    StatusRecovered {
+        new: Vec<String>,
+    },
     SelectionChanged {
         #[serde(skip_serializing_if = "Option::is_none")]
         old: Option<Value>,

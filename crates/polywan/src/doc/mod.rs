@@ -8,13 +8,19 @@
 //! Schema of FR-API-5 is generated from these types by `cargo xtask schema`
 //! (feature `schema`, never in release builds).
 
+pub mod answer;
+pub mod document;
 pub mod event;
 pub mod finding;
+// Generated: formatted by its generator, not by rustfmt.
+#[rustfmt::skip]
 pub mod registry;
+pub mod testing;
 pub mod text;
 
 use serde::Serialize;
 
+pub use document::Document;
 pub use finding::{Channel, CheckFinding, Finding, Object};
 pub use registry::*;
 pub use text::{Bounded, ObjectName};

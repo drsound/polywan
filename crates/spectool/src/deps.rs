@@ -58,10 +58,7 @@ const NO_DEFAULTS: &[(&str, &[&str])] = &[
 ];
 
 /// Features IMPL-2 requires.
-const REQUIRED_FEATURES: &[(&str, &[&str])] = &[
-    ("socket2", &["all"]),
-    ("nix", &["user", "signal", "fs", "process"]),
-];
+const REQUIRED_FEATURES: &[(&str, &[&str])] = &[("socket2", &["all"]), ("nix", &["user", "signal", "fs", "process"])];
 
 /// Dependencies that only build-time features may enable.
 const OPTIONAL: &[&str] = &["schemars"];
@@ -94,17 +91,24 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
                 continue;
             }
             if pre_1_0(req) && !(req.starts_with('=') && req.matches('.').count() == 2) {
-                failures.push(format!("{pname}: {kind} dependency {name} {req:?} is pre-1.0: pin it exactly (=x.y.z)"));
+                failures.push(format!(
+                    "{pname}: {kind} dependency {name} {req:?} is pre-1.0: pin it exactly (=x.y.z)"
+                ));
             }
             if pname != "polywan" || kind != "normal" {
                 continue;
             }
             if !NAMED.contains(&name) && !AUXILIARY.iter().any(|(a, _)| *a == name) {
-                failures.push(format!("polywan: {name} is neither named by IMPL-2 nor an auxiliary crate"));
+                failures.push(format!(
+                    "polywan: {name} is neither named by IMPL-2 nor an auxiliary crate"
+                ));
             }
             let optional = d["optional"].as_bool().unwrap_or(false);
             if OPTIONAL.contains(&name) != optional {
-                failures.push(format!("polywan: {name} must{} be optional", if optional { " not" } else { "" }));
+                failures.push(format!(
+                    "polywan: {name} must{} be optional",
+                    if optional { " not" } else { "" }
+                ));
             }
             let features: BTreeSet<&str> = d["features"]
                 .as_array()
@@ -116,7 +120,9 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
                 }
                 let extra: Vec<_> = features.iter().filter(|f| !allowed.contains(f)).collect();
                 if !extra.is_empty() {
-                    failures.push(format!("polywan: {name} has features {extra:?} that IMPL-2 does not give it"));
+                    failures.push(format!(
+                        "polywan: {name} has features {extra:?} that IMPL-2 does not give it"
+                    ));
                 }
             }
             if let Some((_, required)) = REQUIRED_FEATURES.iter().find(|(n, _)| *n == name) {

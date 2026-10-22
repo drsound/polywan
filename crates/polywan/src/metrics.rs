@@ -236,7 +236,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             "channel",
             [
                 ("email", failures.email.load(Ordering::Relaxed)),
-                ("hook", failures.hook.load(Ordering::Relaxed)),
+                ("hooks", failures.hook.load(Ordering::Relaxed)),
             ],
         ),
     );
@@ -320,16 +320,67 @@ mod tests {
             "polywan_apply_failures_total{kind=\"rule\"} 0",
             "polywan_events_dropped_total{notifier=\"email\"} 5",
             "polywan_notifications_failed_total{channel=\"email\"} 1",
-            "polywan_notifications_failed_total{channel=\"hook\"} 0",
+            "polywan_notifications_failed_total{channel=\"hooks\"} 0",
             "# TYPE polywan_path_transitions_total counter",
             "# TYPE polywan_path_jitter_seconds gauge",
             "# TYPE polywan_artifact_repairs_total counter",
         ] {
             assert!(text.lines().any(|l| l == line), "{line}\n{text}");
         }
+        registry_lines(&text);
         // A statistic without its inputs is absent, not zero.
         assert!(!text.contains("polywan_path_rtt_seconds{uplink=\"a\""));
         assert!(!text.contains("polywan_path_jitter_seconds{"));
         assert!(!text.contains("to=\"up\""));
+    }
+
+    /// Every line follows FR-MET-2's registry (crates/polywan/src/doc/
+    /// registry.rs): a metric of §10, of its declared type, with its labels
+    /// in order and an enumerated label's values among those §10 lists.
+    fn registry_lines(text: &str) {
+        use crate::doc::{METRICS, MetricKind};
+        let meta = |name: &str| {
+            METRICS
+                .iter()
+                .find(|m| m.name == name)
+                .unwrap_or_else(|| panic!("{name} is not a metric of §10"))
+        };
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("# TYPE ") {
+                let (name, kind) = rest.split_once(' ').unwrap();
+                let want = match meta(name).kind {
+                    MetricKind::Gauge => "gauge",
+                    MetricKind::Counter => "counter",
+                };
+                assert_eq!(kind, want, "{line}");
+                continue;
+            }
+            if line.starts_with('#') || line.is_empty() {
+                continue;
+            }
+            let series = line.rsplit_once(' ').unwrap().0;
+            let (name, labels) = match series.split_once('{') {
+                Some((n, l)) => (n, l.trim_end_matches('}')),
+                None => (series, ""),
+            };
+            let m = meta(name);
+            let pairs: Vec<(&str, &str)> = if labels.is_empty() {
+                Vec::new()
+            } else {
+                // Values here hold no `",`: split on the separators.
+                labels
+                    .split("\",")
+                    .map(|p| p.split_once("=\"").unwrap())
+                    .map(|(k, v)| (k, v.trim_end_matches('"')))
+                    .collect()
+            };
+            let names: Vec<&str> = pairs.iter().map(|(k, _)| *k).collect();
+            assert_eq!(names, m.labels, "{line}");
+            for (k, v) in pairs {
+                if let Some((_, values)) = m.values.iter().find(|(l, _)| *l == k) {
+                    assert!(values.contains(&v), "{line}: {k}={v:?} is not a value of §10");
+                }
+            }
+        }
     }
 }

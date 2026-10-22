@@ -112,7 +112,10 @@ mod tests {
         if text.len() <= N {
             assert_eq!(s.0, text);
         } else {
-            assert!(s.0.ends_with(CUT) && text.starts_with(s.0.trim_end_matches(CUT)), "{s:?}");
+            assert!(
+                s.0.ends_with(CUT) && text.starts_with(s.0.trim_end_matches(CUT)),
+                "{s:?}"
+            );
         }
     }
 
@@ -121,7 +124,12 @@ mod tests {
     #[test]
     fn multibyte_text_is_cut_at_a_character_boundary() {
         // "é" is 2 bytes, "€" 3, "𝄞" 4: lengths around the bounds below.
-        for text in ["é".repeat(5), "€".repeat(4), "𝄞".repeat(3), format!("a{}", "𝄞".repeat(2))] {
+        for text in [
+            "é".repeat(5),
+            "€".repeat(4),
+            "𝄞".repeat(3),
+            format!("a{}", "𝄞".repeat(2)),
+        ] {
             check::<6>(&text);
             check::<7>(&text);
             check::<8>(&text);

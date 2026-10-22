@@ -185,7 +185,7 @@ pub enum Done {
     /// The id released, or why not; the lane's manifest either way.
     Forgotten {
         seq: u64,
-        result: Result<u8, String>,
+        result: Result<u8, (crate::doc::ErrorCode, String)>,
         manifest: Manifest,
     },
     Reload(ReloadOutcome),
@@ -533,7 +533,7 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             let result = released.forget(&uplink).and_then(|id| {
                 dir.write_manifest(&released)
                     .map(|()| id.get())
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| (crate::doc::ErrorCode::Internal, e.to_string()))
             });
             if result.is_ok() {
                 manifest = released;

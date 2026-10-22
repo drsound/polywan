@@ -3,6 +3,17 @@
 //! other component.
 
 mod raw;
+
+/// The schema of the keys the parser accepts (`cargo xtask schema`
+/// compares them with SPEC.md §11.2).
+#[cfg(feature = "schema")]
+pub fn raw_schema() -> serde_json::Value {
+    schemars::generate::SchemaSettings::draft2020_12()
+        .for_deserialize()
+        .into_generator()
+        .into_root_schema_for::<raw::Config>()
+        .to_value()
+}
 mod validate;
 
 use std::fmt;

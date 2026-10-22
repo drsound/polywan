@@ -29,6 +29,8 @@ use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{error, info, warn};
 
+use crate::doc::answer::ErrorBody;
+use crate::doc::{Document, ErrorCode};
 use crate::events::{self, Ring};
 use crate::status::Status;
 use socket::{Access, Published, Record};
@@ -151,20 +153,58 @@ pub enum Action {
     Reload,
 }
 
-/// The State task's answer to a command.
+/// The State task's answer to a command: a document of FR-API-5,
+/// serialised.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
     pub code: StatusCode,
-    pub body: serde_json::Value,
+    pub body: Vec<u8>,
 }
 
 impl Answer {
-    pub fn new(code: StatusCode, body: serde_json::Value) -> Answer {
-        Answer { code, body }
+    pub fn json<T: Document>(code: StatusCode, document: &T) -> Answer {
+        Answer {
+            code,
+            body: document.to_json(),
+        }
     }
 
-    pub fn error(code: StatusCode, message: impl Into<String>) -> Answer {
-        Answer::new(code, serde_json::json!({ "error": message.into() }))
+    /// A refusal or a failure, with the status of its code (FR-API-3).
+    pub fn error(code: ErrorCode, message: impl Into<String>) -> Answer {
+        Answer::json(status_of(code), &ErrorBody::new(code, message))
+    }
+}
+
+/// The HTTP status of an error code (FR-API-3).
+pub fn status_of(code: ErrorCode) -> StatusCode {
+    use ErrorCode as E;
+    match code {
+        E::InvalidBody | E::InvalidDuration | E::InvalidQuery => StatusCode::BAD_REQUEST,
+        E::NotFound => StatusCode::NOT_FOUND,
+        E::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+        E::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        E::TestRunning => StatusCode::TOO_MANY_REQUESTS,
+        E::NotAdmitted | E::Busy => StatusCode::SERVICE_UNAVAILABLE,
+        E::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        E::LastCandidate
+        | E::UplinkDrained
+        | E::WindowOpen
+        | E::KillSwitchExternal
+        | E::InUse
+        | E::UdpRecoveryOff
+        | E::LabelsMissing
+        | E::GroupsUnavailable
+        | E::GroupConflict
+        | E::UnknownLauncher
+        | E::NotRegistered
+        | E::PeerMismatch
+        | E::InvalidScope
+        | E::SystemService
+        | E::NotPermitted
+        | E::NoUserManager
+        | E::ManagerUnreachable
+        | E::TargetChanged
+        | E::AttachmentFailed => StatusCode::CONFLICT,
     }
 }
 
@@ -601,8 +641,12 @@ fn reply(code: StatusCode, body: impl Into<Bytes>) -> Reply {
     r
 }
 
-fn error(code: StatusCode, message: &str) -> Reply {
-    reply(code, serde_json::json!({ "error": message }).to_string())
+fn error(code: ErrorCode, message: &str) -> Reply {
+    reply(status_of(code), ErrorBody::new(code, message).to_json())
+}
+
+fn document<T: Document>(code: StatusCode, document: &T) -> Reply {
+    reply(code, document.to_json())
 }
 
 /// A command on an uplink (FR-API-3).
@@ -664,14 +708,14 @@ impl Route {
 
 async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &watch::Sender<Instant>) -> Reply {
     let Some(route) = Route::parse(req.uri().path()) else {
-        return error(StatusCode::NOT_FOUND, "not found");
+        return error(ErrorCode::NotFound, "not found");
     };
     let (roles, method) = route.rule();
     if !roles.contains(&role) {
-        return error(StatusCode::NOT_FOUND, "not found");
+        return error(ErrorCode::NotFound, "not found");
     }
     if req.method() != method {
-        return error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+        return error(ErrorCode::MethodNotAllowed, "method not allowed");
     }
     let query = req.uri().query().unwrap_or("").to_owned();
     // A write endpoint's body is read within its bound.
@@ -701,32 +745,29 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
 }
 
 /// The body of a write endpoint, within its bound; `force` for a drain.
-async fn read_body(req: Request<Incoming>, route: &Route) -> Result<bool, (StatusCode, String)> {
+async fn read_body(req: Request<Incoming>, route: &Route) -> Result<bool, (ErrorCode, String)> {
     use http_body_util::{BodyExt, Limited};
 
     let body = match Limited::new(req.into_body(), BODY_BYTES).collect().await {
         Ok(b) => b.to_bytes(),
-        Err(_) => return Err((StatusCode::PAYLOAD_TOO_LARGE, "request body too large".to_owned())),
+        Err(_) => return Err((ErrorCode::TooLarge, "request body too large".to_owned())),
     };
-    parse_body(route, &body).map_err(|e| (StatusCode::BAD_REQUEST, e))
+    parse_body(route, &body).map_err(|e| (ErrorCode::InvalidBody, e))
 }
 
 /// A command goes to the State task, the answer comes back before the
 /// deadline.
 async fn command(action: Action, shared: &Shared) -> Reply {
-    let (reply, answer) = oneshot::channel();
-    if shared.orders.try_send(Order { action, reply }).is_err() {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "too many commands in progress");
+    let (tx, answer) = oneshot::channel();
+    if shared.orders.try_send(Order { action, reply: tx }).is_err() {
+        return error(ErrorCode::Busy, "too many commands in progress; not taken");
     }
     // The State task answers within the deadline; the margin leaves time
     // for the response write.
     match tokio::time::timeout(DEADLINE - Duration::from_secs(1), answer).await {
-        Ok(Ok(a)) => reply_json(a.code, &a.body),
-        Ok(Err(_)) => error(StatusCode::SERVICE_UNAVAILABLE, "the daemon is stopping"),
-        Err(_) => error(
-            StatusCode::GATEWAY_TIMEOUT,
-            "no answer in time; the command may still complete",
-        ),
+        Ok(Ok(a)) => reply(a.code, a.body),
+        Ok(Err(_)) => error(ErrorCode::Busy, "the daemon is stopping"),
+        Err(_) => error(ErrorCode::Busy, "no answer in time; the command may still complete"),
     }
 }
 
@@ -739,7 +780,7 @@ async fn notify_test(shared: &Shared, deadline: &watch::Sender<Instant>) -> Repl
 
     let tester = Arc::clone(&shared.tester);
     let Ok(running) = tester.begin() else {
-        return error(StatusCode::TOO_MANY_REQUESTS, "a notification test is running");
+        return error(ErrorCode::TestRunning, "a notification test is running");
     };
     let _ = deadline.send(Instant::now() + tester.budget() + DEADLINE);
     let task = tokio::spawn(async move {
@@ -750,18 +791,11 @@ async fn notify_test(shared: &Shared, deadline: &watch::Sender<Instant>) -> Repl
     let r = task.await;
     let _ = deadline.send(Instant::now() + DEADLINE);
     match r {
-        Ok(Ok(reports)) => reply_json(StatusCode::OK, &serde_json::json!({ "channels": reports })),
-        Ok(Err(Refusal::Busy)) => error(StatusCode::TOO_MANY_REQUESTS, "a notification test is running"),
-        Ok(Err(Refusal::Unavailable)) => error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the email notifier cannot take a test now",
-        ),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "the test did not complete"),
+        Ok(Ok(channels)) => document(StatusCode::OK, &crate::notifytest::Answer { channels }),
+        Ok(Err(Refusal::Busy)) => error(ErrorCode::TestRunning, "a notification test is running"),
+        Ok(Err(Refusal::Unavailable)) => error(ErrorCode::NotAdmitted, "the email notifier cannot take a test now"),
+        Err(_) => error(ErrorCode::Internal, "the test did not complete"),
     }
-}
-
-fn reply_json(code: StatusCode, body: &serde_json::Value) -> Reply {
-    reply(code, body.to_string())
 }
 
 /// The body of a write endpoint: only a drain takes one, `{"force": bool}`;
@@ -797,23 +831,25 @@ fn metrics(shared: &Shared) -> Reply {
     r
 }
 
+/// The status document (FR-API-6): the published snapshot and the uptime.
 #[derive(Serialize)]
-struct StatusReply<'a> {
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "StatusDocument"))]
+pub struct StatusReply {
     #[serde(flatten)]
-    status: &'a Status,
+    status: Arc<Status>,
     uptime_seconds: u64,
 }
 
-fn status(shared: &Shared) -> Reply {
-    let s = Arc::clone(&shared.status.borrow());
-    let body = serde_json::to_vec(&StatusReply {
-        status: &s,
-        uptime_seconds: shared.started.elapsed().as_secs(),
-    });
-    match body {
-        Ok(b) => reply(StatusCode::OK, b),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "status unavailable"),
+impl StatusReply {
+    pub fn new(status: Arc<Status>, uptime_seconds: u64) -> StatusReply {
+        StatusReply { status, uptime_seconds }
     }
+}
+
+fn status(shared: &Shared) -> Reply {
+    let reply = StatusReply::new(Arc::clone(&shared.status.borrow()), shared.started.elapsed().as_secs());
+    document(StatusCode::OK, &reply)
 }
 
 /// Query parameters of `GET /v1/events`.
@@ -852,7 +888,7 @@ fn parse_events_query(query: &str) -> Result<EventsQuery, String> {
 async fn events(query: &str, shared: &Shared, deadline: &watch::Sender<Instant>) -> Reply {
     let q = match parse_events_query(query) {
         Ok(q) => q,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e),
+        Err(e) => return error(ErrorCode::InvalidQuery, &e),
     };
     let page = |q: &EventsQuery| {
         shared.ring.lock().unwrap_or_else(|e| e.into_inner()).page(
@@ -871,19 +907,7 @@ async fn events(query: &str, shared: &Shared, deadline: &watch::Sender<Instant>)
         let _ = tokio::time::timeout(q.wait, latest.wait_for(|s| *s > after)).await;
         p = page(&q);
     }
-    let mut body = String::with_capacity(64 + p.events.iter().map(|e| e.len() + 1).sum::<usize>());
-    body += &format!(
-        "{{\"instance\":\"{}\",\"reset\":{},\"truncated\":{},\"events\":[",
-        p.instance, p.reset, p.truncated
-    );
-    for (i, e) in p.events.iter().enumerate() {
-        if i > 0 {
-            body.push(',');
-        }
-        body += e;
-    }
-    body += "]}";
-    reply(StatusCode::OK, body)
+    document(StatusCode::OK, &p)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use std::net::IpAddr;
 use serde::Serialize;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Status {
     pub version: &'static str,
     pub instance: String,
@@ -43,12 +44,14 @@ impl Status {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Generations {
     pub desired: u64,
     pub applied: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct UplinkStatus {
     pub name: String,
     pub id: u8,
@@ -57,6 +60,7 @@ pub struct UplinkStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PathStatus {
     pub uplink: String,
     pub family: &'static str,
@@ -77,6 +81,7 @@ pub struct PathStatus {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Statistics {
     pub samples: usize,
     pub loss: Option<f64>,

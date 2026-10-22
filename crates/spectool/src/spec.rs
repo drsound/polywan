@@ -39,6 +39,10 @@ impl Spec {
         Spec { text: text.to_owned() }
     }
 
+    pub fn lines(&self) -> std::str::Lines<'_> {
+        self.text.lines()
+    }
+
     /// Requirement `id`: its first line and the lines that continue it
     /// (indented, blank, or table rows), without the list indentation.
     pub fn requirement(&self, id: &str) -> anyhow::Result<String> {
@@ -114,7 +118,12 @@ pub fn tables(block: &str) -> anyhow::Result<Vec<Table>> {
             while i < lines.len() && lines[i].trim().starts_with('|') {
                 let row = cells(lines[i]);
                 if row.len() != header.len() {
-                    bail!("row of {} cells in a table of {} columns: {}", row.len(), header.len(), lines[i]);
+                    bail!(
+                        "row of {} cells in a table of {} columns: {}",
+                        row.len(),
+                        header.len(),
+                        lines[i]
+                    );
                 }
                 rows.push(row);
                 i += 1;
@@ -233,6 +242,9 @@ text
         assert_eq!(without_parentheses("`a` (x (y) `)`) `b`"), "`a`  `b`");
         assert_eq!(word("\"rejected\""), Some("rejected"));
         assert_eq!(word("attach --pid"), None);
-        assert_eq!(citations("FR-ROUTE-6, §4.7; IMPL-12."), ["FR-ROUTE-6", "§4.7", "IMPL-12"]);
+        assert_eq!(
+            citations("FR-ROUTE-6, §4.7; IMPL-12."),
+            ["FR-ROUTE-6", "§4.7", "IMPL-12"]
+        );
     }
 }

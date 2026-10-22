@@ -4,6 +4,7 @@
 //! of a release binary.
 
 mod licenses;
+mod schema;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,13 @@ enum Task {
     Completions { dir: PathBuf },
     /// Write the third-party notices of the release binaries into DIR.
     Licenses { dir: PathBuf },
+    /// Generate the JSON Schema of the API into docs/api/schema.json and
+    /// check it (§14.4); with --check, also fail if the committed one
+    /// differs.
+    Schema {
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -40,6 +48,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Task::Licenses { dir } => licenses::write(&dir),
+        Task::Schema { check } => schema::run(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), check),
     }
 }
 
