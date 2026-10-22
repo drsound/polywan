@@ -132,6 +132,35 @@ impl Drop for Flow {
     }
 }
 
+/// The arguments of the `connect` agent.
+fn connect_args(
+    dsts: &[String],
+    count: usize,
+    udp: bool,
+    timeout: Duration,
+    binding: &crate::agent::Binding,
+) -> Vec<String> {
+    let mut args = vec![
+        "agent".to_owned(),
+        "connect".into(),
+        "--count".into(),
+        count.to_string(),
+        "--timeout-ms".into(),
+        timeout.as_millis().to_string(),
+    ];
+    if udp {
+        args.push("--udp".into());
+    }
+    if let Some(a) = binding.source {
+        args.extend(["--bind".to_owned(), a.to_string()]);
+    }
+    if let Some(d) = &binding.device {
+        args.extend(["--device".to_owned(), d.clone()]);
+    }
+    args.extend(dsts.iter().cloned());
+    args
+}
+
 impl Topology {
     /// Opens `count` TCP (or UDP) connections from `node` to `destinations`
     /// distinct test servers, cycling over them, and reports each one.
@@ -174,26 +203,39 @@ impl Topology {
         timeout: Duration,
         binding: &crate::agent::Binding,
     ) -> Result<Vec<ConnResult>> {
-        let mut args = vec![
-            "agent".to_owned(),
-            "connect".into(),
-            "--count".into(),
-            count.to_string(),
-            "--timeout-ms".into(),
-            timeout.as_millis().to_string(),
-        ];
-        if udp {
-            args.push("--udp".into());
-        }
-        if let Some(a) = binding.source {
-            args.extend(["--bind".to_owned(), a.to_string()]);
-        }
-        if let Some(d) = &binding.device {
-            args.extend(["--device".to_owned(), d.clone()]);
-        }
-        args.extend(dsts.iter().cloned());
+        let args = connect_args(dsts, count, udp, timeout, binding);
         let out = self.ns(node).run(&self.agent_bin().to_string_lossy(), &args)?;
         serde_json::from_str(&out).context("parsing connect agent output")
+    }
+
+    /// Like [`Topology::connect_bound`], run as a local user in its cgroup
+    /// ([`Topology::command_as`]). The agent is the public copy
+    /// ([`Topology::public_agent`]): the original may sit under `/root`,
+    /// which other users cannot enter.
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_as(
+        &self,
+        node: Node,
+        local: &crate::local::Local,
+        dsts: &[String],
+        count: usize,
+        udp: bool,
+        timeout: Duration,
+        binding: &crate::agent::Binding,
+    ) -> Result<Vec<ConnResult>> {
+        let agent = self.public_agent()?;
+        let mut c = self.command_as(node, local, &agent.to_string_lossy())?;
+        c.args(connect_args(dsts, count, udp, timeout, binding))
+            .stdin(Stdio::null());
+        let out = c.output().context("spawning the connect agent")?;
+        anyhow::ensure!(
+            out.status.success(),
+            "connect agent as uid {} failed ({}): {}",
+            local.uid,
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        serde_json::from_slice(&out.stdout).context("parsing connect agent output")
     }
 
     /// Transfers `bytes` bytes to a test server and back (`agent bulk`).

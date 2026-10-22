@@ -12,6 +12,11 @@
 //!                              client
 //! ```
 //!
+//! With [`Downlink::Bridge`] the router's `lan` is a bridge with two ports,
+//! one to `client` and one to a `container` namespace; with
+//! [`Downlink::None`] (host mode, [`Options::host`]) the router is the host
+//! itself: no `lan`, no client.
+//!
 //! The router gets its uplink configuration the way an operating system
 //! would: DHCPv4 leases through `udhcpc`, IPv6 addresses and default routes
 //! from Router Advertisements (kernel SLAAC, `accept_ra = 2`, also over the
@@ -69,6 +74,39 @@ pub struct Options {
     pub lan_delay: Option<Duration>,
     /// Keep namespaces and files when the topology is dropped (debugging).
     pub keep: bool,
+    /// What the router's downlink looks like. [`Downlink::Veth`] is the
+    /// 2.0 topology.
+    pub downlink: Downlink,
+    /// The IPv6 leak sink: a dummy device `leak6` with a metric-1 IPv6
+    /// default route on the router, which catches any packet that reaches
+    /// the main table's default route. Without it the providers' Router
+    /// Advertisement defaults are the main table's IPv6 defaults, which tests
+    /// that capture on the provider side, or that look at a tunnel's default
+    /// route at a worse metric, need.
+    pub ipv6_leak_sink: bool,
+}
+
+/// The router's downlink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Downlink {
+    /// A veth pair `lan` to the client namespace.
+    Veth,
+    /// A bridge `lan` on the router with two ports: one to the client
+    /// namespace and one to the `container` namespace.
+    Bridge,
+    /// Host mode: no `lan`, no client namespace.
+    None,
+}
+
+impl Options {
+    /// Host mode: the router namespace stands for a host that is not a
+    /// router (no downlink, no forwarding).
+    pub fn host() -> Options {
+        Options {
+            downlink: Downlink::None,
+            ..Options::default()
+        }
+    }
 }
 
 impl Default for Options {
@@ -87,6 +125,8 @@ impl Default for Options {
             icmp_ratelimit: false,
             lan_delay: Some(Duration::from_millis(1)),
             keep: std::env::var_os("POLYWAN_TESTBED_KEEP").is_some_and(|v| v == "1"),
+            downlink: Downlink::Veth,
+            ipv6_leak_sink: true,
         }
     }
 }
@@ -247,8 +287,33 @@ impl Topology {
         self.ns(Node::Router)
     }
 
+    /// The router namespace under its host-mode name: with
+    /// [`Options::host`] it stands for the host under test.
+    pub fn host(&self) -> Ns {
+        self.router()
+    }
+
     pub fn client(&self) -> Ns {
         self.ns(Node::Client)
+    }
+
+    /// The container namespace of the bridge downlink.
+    pub fn container(&self) -> Ns {
+        self.ns(Node::Container)
+    }
+
+    /// The nodes this run creates: the internet, the providers and the
+    /// router always; the client unless the downlink is [`Downlink::None`];
+    /// the container with [`Downlink::Bridge`].
+    pub fn nodes(&self) -> Vec<Node> {
+        let mut nodes = vec![Node::Inet, Node::IspA, Node::IspB, Node::IspC, Node::Router];
+        if self.opts.downlink != Downlink::None {
+            nodes.push(Node::Client);
+        }
+        if self.opts.downlink == Downlink::Bridge {
+            nodes.push(Node::Container);
+        }
+        nodes
     }
 
     pub fn inet(&self) -> Ns {
@@ -317,7 +382,7 @@ impl Topology {
             // Best effort: the module may be built in, or loaded already.
             let _ = netns::host("modprobe", [m]);
         }
-        for node in Node::ALL {
+        for node in self.nodes() {
             netns::host("ip", ["netns", "add", self.ns(node).name()])?;
         }
         self.sysctls()?;
@@ -340,39 +405,54 @@ impl Topology {
     }
 
     fn sysctls(&self) -> Result<()> {
-        for node in Node::ALL {
-            let ns = self.ns(node);
-            ns.ip("link set lo up")?;
-            let fwd = if matches!(node, Node::Client) { "0" } else { "1" };
+        for node in self.nodes() {
+            self.node_sysctls(node)?;
+        }
+        Ok(())
+    }
+
+    /// The settings of one node's namespace, also applied to a node created
+    /// later ([`Topology::add_bridge_downlink`]). The client and the
+    /// container do not forward; the router does unless in host mode.
+    fn node_sysctls(&self, node: Node) -> Result<()> {
+        let ns = self.ns(node);
+        ns.ip("link set lo up")?;
+        let forward = match node {
+            Node::Client | Node::Container => false,
+            // A host under test is not a router; a scenario that needs it
+            // forwarding sets the sysctls itself (AS-52).
+            Node::Router => self.opts.downlink != Downlink::None,
+            _ => true,
+        };
+        let fwd = if forward { "1" } else { "0" };
+        ns.sysctl(&[
+            &format!("net.ipv4.ip_forward={fwd}"),
+            &format!("net.ipv6.conf.all.forwarding={fwd}"),
+        ])?;
+        if !self.opts.icmp_ratelimit {
+            ns.sysctl(&["net.ipv4.icmp_ratelimit=0", "net.ipv6.icmp.ratelimit=0"])?;
+            // Per-namespace only on recent kernels.
+            let _ = ns.sysctl(&["net.ipv4.icmp_msgs_per_sec=1000000", "net.ipv4.icmp_msgs_burst=1000000"]);
+        }
+        if node == Node::Router {
+            let rp = self.opts.router_default_rp_filter;
             ns.sysctl(&[
-                &format!("net.ipv4.ip_forward={fwd}"),
-                &format!("net.ipv6.conf.all.forwarding={fwd}"),
+                "net.ipv4.conf.all.rp_filter=0",
+                &format!("net.ipv4.conf.default.rp_filter={rp}"),
             ])?;
-            if !self.opts.icmp_ratelimit {
-                ns.sysctl(&["net.ipv4.icmp_ratelimit=0", "net.ipv6.icmp.ratelimit=0"])?;
-                // Per-namespace only on recent kernels.
-                let _ = ns.sysctl(&["net.ipv4.icmp_msgs_per_sec=1000000", "net.ipv4.icmp_msgs_burst=1000000"]);
-            }
-            if node == Node::Router {
-                let rp = self.opts.router_default_rp_filter;
-                ns.sysctl(&[
-                    "net.ipv4.conf.all.rp_filter=0",
-                    &format!("net.ipv4.conf.default.rp_filter={rp}"),
-                ])?;
-            } else {
-                // Only the router performs duplicate address detection: it
-                // keeps the other nodes quick to start.
-                ns.sysctl(&[
-                    "net.ipv6.conf.all.keep_addr_on_down=1",
-                    "net.ipv6.conf.default.keep_addr_on_down=1",
-                    "net.ipv4.ip_nonlocal_bind=1",
-                    "net.ipv6.ip_nonlocal_bind=1",
-                    "net.ipv6.conf.all.accept_dad=0",
-                    "net.ipv6.conf.default.accept_dad=0",
-                    "net.ipv4.conf.all.rp_filter=0",
-                    "net.ipv4.conf.default.rp_filter=0",
-                ])?;
-            }
+        } else {
+            // Only the router performs duplicate address detection: it
+            // keeps the other nodes quick to start.
+            ns.sysctl(&[
+                "net.ipv6.conf.all.keep_addr_on_down=1",
+                "net.ipv6.conf.default.keep_addr_on_down=1",
+                "net.ipv4.ip_nonlocal_bind=1",
+                "net.ipv6.ip_nonlocal_bind=1",
+                "net.ipv6.conf.all.accept_dad=0",
+                "net.ipv6.conf.default.accept_dad=0",
+                "net.ipv4.conf.all.rp_filter=0",
+                "net.ipv4.conf.default.rp_filter=0",
+            ])?;
         }
         Ok(())
     }
@@ -407,7 +487,9 @@ impl Topology {
             self.veth(Node::Inet, "isp-c", Node::IspC, "core")?;
             self.veth(Node::Router, "wanc", Node::IspC, "wan")?;
         }
-        self.veth(Node::Router, "lan", Node::Client, "lan")?;
+        if self.opts.downlink == Downlink::Veth {
+            self.veth(Node::Router, "lan", Node::Client, "lan")?;
+        }
         Ok(())
     }
 
@@ -625,12 +707,30 @@ exec dnsmasq {common} \
     }
 
     fn lan(&self) -> Result<()> {
+        match self.opts.downlink {
+            Downlink::None => Ok(()),
+            Downlink::Veth => {
+                self.router_lan_addresses()?;
+                self.lan_host(Node::Client, "lan", plan::LAN_CLIENT_V4, plan::LAN_CLIENT_V6)
+            }
+            Downlink::Bridge => self.add_bridge_downlink(),
+        }
+    }
+
+    /// The router's LAN addresses on `lan` (the veth end or the bridge).
+    fn router_lan_addresses(&self) -> Result<()> {
         let r = self.router();
         r.ip(&format!("addr add {}/24 dev lan", plan::LAN_ROUTER_V4))?;
         r.ip(&format!("addr add {}/64 dev lan nodad", plan::LAN_ROUTER_V6))?;
-        let c = self.client();
-        c.ip(&format!("addr add {}/24 dev lan", plan::LAN_CLIENT_V4))?;
-        c.ip(&format!("addr add {}/64 dev lan nodad", plan::LAN_CLIENT_V6))?;
+        Ok(())
+    }
+
+    /// Addresses, default routes via the router and the egress delay of a
+    /// LAN host (the client's `lan`, the container's `eth0`).
+    fn lan_host(&self, node: Node, ifc: &str, v4: std::net::Ipv4Addr, v6: std::net::Ipv6Addr) -> Result<()> {
+        let c = self.ns(node);
+        c.ip(&format!("addr add {v4}/24 dev {ifc}"))?;
+        c.ip(&format!("addr add {v6}/64 dev {ifc} nodad"))?;
         c.ip(&format!("route add default via {}", plan::LAN_ROUTER_V4))?;
         c.ip(&format!("-6 route add default via {}", plan::LAN_ROUTER_V6))?;
         if let Some(d) = self.opts.lan_delay {
@@ -640,13 +740,91 @@ exec dnsmasq {common} \
                     "qdisc",
                     "add",
                     "dev",
-                    "lan",
+                    ifc,
                     "root",
                     "netem",
                     "delay",
                     &format!("{}us", d.as_micros()),
                 ],
             )?;
+        }
+        Ok(())
+    }
+
+    /// Whether the namespace of a node exists.
+    fn ns_exists(&self, node: Node) -> Result<bool> {
+        Ok(Path::new("/run/netns").join(self.ns(node).name()).exists())
+    }
+
+    /// Adds the bridge downlink at run time (a reload that adds a bridge, a
+    /// Docker-like bridge on a host): the bridge `lan` with the router's LAN
+    /// addresses and a port to the container namespace, created if absent,
+    /// and to the client namespace when it exists. Fails when the router
+    /// already has a `lan`. Returns once the container reaches the router.
+    pub fn add_bridge_downlink(&self) -> Result<()> {
+        let r = self.router();
+        if iface_exists(&r, "lan")? {
+            bail!("the router already has a lan interface");
+        }
+        if !self.ns_exists(Node::Container)? {
+            netns::host("ip", ["netns", "add", self.container().name()])?;
+            self.node_sysctls(Node::Container)?;
+        }
+        let with_client = self.ns_exists(Node::Client)?;
+        // STP off, so that the ports forward at once; snooping off, so that
+        // neighbour discovery and MLD flood deterministically.
+        r.ip("link add lan type bridge stp_state 0 mcast_snooping 0")?;
+        r.ip("link set lan up")?;
+        self.router_lan_addresses()?;
+        self.veth(Node::Router, "lan-ctr", Node::Container, "eth0")?;
+        r.ip("link set lan-ctr master lan")?;
+        self.lan_host(Node::Container, "eth0", plan::LAN_CONTAINER_V4, plan::LAN_CONTAINER_V6)?;
+        if with_client {
+            self.veth(Node::Router, "lan-client", Node::Client, "lan")?;
+            r.ip("link set lan-client master lan")?;
+            self.lan_host(Node::Client, "lan", plan::LAN_CLIENT_V4, plan::LAN_CLIENT_V6)?;
+        }
+        let c = self.container();
+        self.wait_for(
+            "the container to reach the router on the bridge",
+            Duration::from_secs(5),
+            || {
+                let v4 = plan::LAN_ROUTER_V4.to_string();
+                if !c
+                    .output("ping", ["-n", "-c", "1", "-W", "1", v4.as_str()])?
+                    .status
+                    .success()
+                {
+                    return Ok(false);
+                }
+                if self.opts.ipv6 {
+                    let v6 = plan::LAN_ROUTER_V6.to_string();
+                    return Ok(c
+                        .output("ping", ["-n", "-c", "1", "-W", "1", v6.as_str()])?
+                        .status
+                        .success());
+                }
+                Ok(true)
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Removes the bridge downlink: the bridge and its ports (absent ones
+    /// are ignored), then the container namespace with its processes.
+    pub fn remove_bridge_downlink(&self) -> Result<()> {
+        let r = self.router();
+        for ifc in ["lan", "lan-ctr", "lan-client"] {
+            // Absent is fine; the output is not needed.
+            let _ = r.output("ip", ["link", "del", ifc])?;
+        }
+        if self.ns_exists(Node::Container)? {
+            kill_processes(&[self.container()]);
+            netns::host("ip", ["netns", "del", self.container().name()])?;
+        }
+        let etc = self.netns_etc(Node::Container);
+        if etc.exists() {
+            let _ = fs::remove_dir_all(etc);
         }
         Ok(())
     }
@@ -761,7 +939,8 @@ exec dnsmasq {common} \
     /// - `<uplink><family>` (for example `a4`, `c4`, `b6`): packets leaving
     ///   through each uplink, by family.
     fn observability(&self) -> Result<()> {
-        if self.opts.ipv6 {
+        let sink = self.opts.ipv6 && self.opts.ipv6_leak_sink;
+        if sink {
             let r = self.router();
             r.ip("link add leak6 type dummy")?;
             // No Router Solicitations from it (it inherits accept_ra = 2,
@@ -785,7 +964,9 @@ exec dnsmasq {common} \
         rules.push_str("  chain post {\n    type filter hook postrouting priority 400; policy accept;\n");
         // Multicast never takes the main table's default route; the
         // device's own control traffic (DAD, MLD) is not a leak.
-        rules.push_str("    oifname \"leak6\" meta nfproto ipv6 ip6 daddr != ff00::/8 counter name \"leak6\"\n");
+        if sink {
+            rules.push_str("    oifname \"leak6\" meta nfproto ipv6 ip6 daddr != ff00::/8 counter name \"leak6\"\n");
+        }
         for u in Uplink::ALL {
             for f in Family::ALL {
                 let proto = if f == Family::V4 { "ipv4" } else { "ipv6" };
@@ -800,13 +981,19 @@ exec dnsmasq {common} \
         self.router().nft(&rules)
     }
 
-    /// Resolves the neighbours between client and router in both directions,
-    /// so that the first test packets are not queued behind address resolution.
+    /// Resolves the neighbours between the LAN hosts (client, container) and
+    /// the router in both directions, so that the first test packets are not
+    /// queued behind address resolution.
     fn warm_up(&self) -> Result<()> {
-        let c = self.client();
-        c.run("ping", ["-n", "-c", "1", "-W", "2", &plan::LAN_ROUTER_V4.to_string()])?;
-        if self.opts.ipv6 {
-            c.run("ping", ["-n", "-c", "1", "-W", "2", &plan::LAN_ROUTER_V6.to_string()])?;
+        for node in self.nodes() {
+            if !matches!(node, Node::Client | Node::Container) {
+                continue;
+            }
+            let c = self.ns(node);
+            c.run("ping", ["-n", "-c", "1", "-W", "2", &plan::LAN_ROUTER_V4.to_string()])?;
+            if self.opts.ipv6 {
+                c.run("ping", ["-n", "-c", "1", "-W", "2", &plan::LAN_ROUTER_V6.to_string()])?;
+            }
         }
         Ok(())
     }
@@ -1036,7 +1223,7 @@ pub fn counter_name(uplink: Uplink, family: Family) -> String {
     }
 }
 
-fn iface_exists(ns: &Ns, ifc: &str) -> Result<bool> {
+pub(crate) fn iface_exists(ns: &Ns, ifc: &str) -> Result<bool> {
     Ok(ns.output("ip", ["link", "show", "dev", ifc])?.status.success())
 }
 
@@ -1055,14 +1242,11 @@ pub fn runs() -> Result<Vec<String>> {
     Ok(ids)
 }
 
-/// Destroys a run: kills its processes, deletes its namespaces, removes its files.
-pub fn destroy(run_id: &str, work_root: &Path) -> Result<()> {
-    let pre = prefix(run_id);
-    let names: Vec<String> = netns::list()?.into_iter().filter(|n| n.starts_with(&pre)).collect();
-    let spaces: Vec<Ns> = names.iter().map(Ns::new).collect();
+/// Terminates, then kills, every process of the namespaces.
+fn kill_processes(spaces: &[Ns]) {
     for signal in ["-TERM", "-KILL"] {
         let mut any = false;
-        for ns in &spaces {
+        for ns in spaces {
             let pids = ns.pids().unwrap_or_default();
             for pid in pids {
                 any = true;
@@ -1073,7 +1257,19 @@ pub fn destroy(run_id: &str, work_root: &Path) -> Result<()> {
             sleep(Duration::from_millis(500));
         }
     }
+}
+
+/// Destroys a run: kills its processes, deletes its namespaces, removes its files.
+pub fn destroy(run_id: &str, work_root: &Path) -> Result<()> {
+    let pre = prefix(run_id);
+    let names: Vec<String> = netns::list()?.into_iter().filter(|n| n.starts_with(&pre)).collect();
+    let spaces: Vec<Ns> = names.iter().map(Ns::new).collect();
+    kill_processes(&spaces);
     let mut errors = Vec::new();
+    // The processes are gone: the control groups of `local.rs` can be removed.
+    if let Err(e) = crate::local::teardown_cgroups(run_id, &work_root.join(run_id)) {
+        errors.push(format!("{e:#}"));
+    }
     for ns in &spaces {
         if let Err(e) = netns::host("ip", ["netns", "del", ns.name()]) {
             errors.push(format!("{e:#}"));
@@ -1105,6 +1301,13 @@ pub fn destroy(run_id: &str, work_root: &Path) -> Result<()> {
 /// 0755 (less under a stricter umask): never writable by others, not even
 /// for a moment, and no descriptor to an earlier file reaches it.
 pub(crate) fn write_executable(p: &Path, text: &str) -> Result<()> {
+    write_new(p, text, 0o755)
+}
+
+/// Writes `text` to `p` as a new file created with `mode` (less under a
+/// stricter umask), removing an earlier file first: no descriptor to an
+/// earlier file reaches it and it is never more open than `mode`.
+pub(crate) fn write_new(p: &Path, text: &str, mode: u32) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     match fs::remove_file(p) {
@@ -1116,7 +1319,7 @@ pub(crate) fn write_executable(p: &Path, text: &str) -> Result<()> {
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o755)
+        .mode(mode)
         .open(p)
         .with_context(|| format!("creating {}", p.display()))?;
     f.write_all(text.as_bytes())?;

@@ -77,7 +77,7 @@ impl Topology {
     /// A copy of an installed program in the run's executable directory:
     /// the distributions confine kea-dhcp6 and dhclient by their paths
     /// (AppArmor), which keeps them out of the run directory.
-    fn unconfined(&self, program: &str) -> Result<PathBuf> {
+    pub(crate) fn unconfined(&self, program: &str) -> Result<PathBuf> {
         let src = which(program)?;
         if src.is_empty() {
             bail!("{program} is not installed");

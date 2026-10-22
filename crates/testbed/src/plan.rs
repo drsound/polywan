@@ -13,6 +13,11 @@
 //! | provider B customer link (DHCPv4, CGNAT, SLAAC) | 100.64.0.0/24, public 198.18.0.6 | 2001:db8:b:ffff::/64 (routed /48) |
 //! | provider C (PPPoE) | 203.0.113.1 → 203.0.113.10–19 | link-local `fe80::1` → `fe80::2`, SLAAC in 2001:db8:c:ffff::/64 (routed /48) |
 //! | LAN | 198.51.100.0/24 | 2001:db8:1::/64 |
+//! | LAN client (.10) and container (.20, bridge downlink) | 198.51.100.10, 198.51.100.20 | 2001:db8:1::10, 2001:db8:1::20 |
+//! | WireGuard endpoint n (1–9), UDP 51819 + n | 198.18.200.n | 2001:db8:ff01::n |
+//! | WireGuard tunnel n (server .1, router .2) | 198.18.(10+n).0/24 | 2001:db8:fff1:n::/64 |
+//! | OpenVPN endpoint n (1–9), UDP 1193 + n | 198.18.200.(100+n) | 2001:db8:ff01::(0x100+n) |
+//! | OpenVPN tunnel n (server .1, client from the pool) | 198.18.(20+n).0/24 | 2001:db8:fff2:n::/64 |
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -64,16 +69,19 @@ pub enum Node {
     IspC,
     Router,
     Client,
+    /// A container-like host on the LAN bridge (bridge downlink only).
+    Container,
 }
 
 impl Node {
-    pub const ALL: [Node; 6] = [
+    pub const ALL: [Node; 7] = [
         Node::Inet,
         Node::IspA,
         Node::IspB,
         Node::IspC,
         Node::Router,
         Node::Client,
+        Node::Container,
     ];
 
     /// Suffix of the namespace name.
@@ -85,6 +93,7 @@ impl Node {
             Node::IspC => "ispc",
             Node::Router => "router",
             Node::Client => "client",
+            Node::Container => "container",
         }
     }
 }
@@ -93,10 +102,9 @@ impl FromStr for Node {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> anyhow::Result<Node> {
-        Node::ALL
-            .into_iter()
-            .find(|n| n.short() == s)
-            .ok_or_else(|| anyhow::anyhow!("unknown node {s:?} (expected inet, ispa, ispb, ispc, router or client)"))
+        Node::ALL.into_iter().find(|n| n.short() == s).ok_or_else(|| {
+            anyhow::anyhow!("unknown node {s:?} (expected inet, ispa, ispb, ispc, router, client or container)")
+        })
     }
 }
 
@@ -298,10 +306,141 @@ pub const LAN_ROUTER_V4: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
 pub const LAN_CLIENT_V4: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 10);
 pub const LAN_ROUTER_V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 1);
 pub const LAN_CLIENT_V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0x10);
+/// The container namespace on the LAN bridge (bridge downlink).
+pub const LAN_CONTAINER_V4: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 20);
+pub const LAN_CONTAINER_V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0x20);
 
 /// Realm attached to every operating-system default route of the router, so
 /// that packets routed by them can be counted (IPv4 leak detection).
 pub const OS_ROUTE_REALM: u32 = 99;
+
+/// UDP port of the first WireGuard server; the `n`-th listens on
+/// [`wg_port`]. WireGuard binds the wildcard address, so two servers of
+/// the internet node cannot share a port even with distinct endpoints.
+pub const WG_PORT: u16 = 51820;
+/// UDP port of the first OpenVPN server (one dual-stack wildcard socket
+/// each, as for WireGuard); the `n`-th listens on [`ovpn_port`].
+pub const OVPN_PORT: u16 = 1194;
+
+/// UDP port of the `n`-th WireGuard server.
+pub fn wg_port(n: u8) -> u16 {
+    WG_PORT + u16::from(instance(n)) - 1
+}
+
+/// UDP port of the `n`-th OpenVPN server.
+pub fn ovpn_port(n: u8) -> u16 {
+    OVPN_PORT + u16::from(instance(n)) - 1
+}
+
+/// Checks an instance index; a bad one is a mistake in the scenario.
+fn instance(n: u8) -> u8 {
+    assert!((1..=9).contains(&n), "VPN instance {n} out of range 1..=9");
+    n
+}
+
+fn v4(c: u8, d: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(198, 18, c, d))
+}
+
+fn v6(third: u16, fourth: u16, last: u16) -> IpAddr {
+    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, third, fourth, 0, 0, 0, last))
+}
+
+/// Address of the `n`-th WireGuard server, on the internet node.
+pub fn wg_endpoint(n: u8, f: Family) -> IpAddr {
+    let n = instance(n);
+    match f {
+        Family::V4 => v4(200, n),
+        Family::V6 => v6(0xff01, 0, u16::from(n)),
+    }
+}
+
+/// The tunnel network of the `n`-th WireGuard server (a /24 and a /64).
+pub fn wg_tunnel(n: u8, f: Family) -> Prefix {
+    let n = instance(n);
+    match f {
+        Family::V4 => Prefix {
+            addr: v4(10 + n, 0),
+            len: 24,
+        },
+        Family::V6 => Prefix {
+            addr: v6(0xfff1, u16::from(n), 0),
+            len: 64,
+        },
+    }
+}
+
+/// The server's address inside the `n`-th WireGuard tunnel.
+pub fn wg_server_addr(n: u8, f: Family) -> IpAddr {
+    host_in(wg_tunnel(n, f), 1)
+}
+
+/// The router's address inside the `n`-th WireGuard tunnel.
+pub fn wg_router_addr(n: u8, f: Family) -> IpAddr {
+    host_in(wg_tunnel(n, f), 2)
+}
+
+/// Address of the `n`-th OpenVPN server, on the internet node.
+pub fn ovpn_endpoint(n: u8, f: Family) -> IpAddr {
+    let n = instance(n);
+    match f {
+        Family::V4 => v4(200, 100 + n),
+        Family::V6 => v6(0xff01, 0, 0x100 + u16::from(n)),
+    }
+}
+
+/// The tunnel network of the `n`-th OpenVPN server (a /24 and a /64).
+pub fn ovpn_tunnel(n: u8, f: Family) -> Prefix {
+    let n = instance(n);
+    match f {
+        Family::V4 => Prefix {
+            addr: v4(20 + n, 0),
+            len: 24,
+        },
+        Family::V6 => Prefix {
+            addr: v6(0xfff2, u16::from(n), 0),
+            len: 64,
+        },
+    }
+}
+
+/// The server's address inside the `n`-th OpenVPN tunnel; the client's comes
+/// from the server's pool.
+pub fn ovpn_server_addr(n: u8, f: Family) -> IpAddr {
+    host_in(ovpn_tunnel(n, f), 1)
+}
+
+/// The address `host` of a prefix whose host part is zero.
+pub fn host_in(prefix: Prefix, host: u8) -> IpAddr {
+    match prefix.addr {
+        IpAddr::V4(a) => IpAddr::V4(Ipv4Addr::from(u32::from(a) | u32::from(host))),
+        IpAddr::V6(a) => IpAddr::V6(Ipv6Addr::from(u128::from(a) | u128::from(host))),
+    }
+}
+
+/// A VPN tunnel of the plan, by kind and instance index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tunnel {
+    Wireguard(u8),
+    Openvpn(u8),
+}
+
+/// The tunnel whose network contains `src`, as the test servers see the
+/// source of traffic that left the router through a VPN.
+pub fn tunnel_of(src: IpAddr) -> Option<Tunnel> {
+    let src = canonical(src);
+    (1..=9).find_map(|n| {
+        Family::ALL.into_iter().find_map(|f| {
+            if wg_tunnel(n, f).contains(src) {
+                Some(Tunnel::Wireguard(n))
+            } else if ovpn_tunnel(n, f).contains(src) {
+                Some(Tunnel::Openvpn(n))
+            } else {
+                None
+            }
+        })
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -336,5 +475,32 @@ mod tests {
         }
         assert_eq!("b".parse::<Uplink>().unwrap(), Uplink::B);
         assert_eq!(servers(Family::V6, 50).len(), 50);
+    }
+
+    #[test]
+    fn vpn_addresses() {
+        let a = |s: &str| -> IpAddr { s.parse().unwrap() };
+        assert_eq!(wg_endpoint(3, Family::V4), a("198.18.200.3"));
+        assert_eq!(wg_endpoint(3, Family::V6), a("2001:db8:ff01::3"));
+        assert_eq!(ovpn_endpoint(2, Family::V4), a("198.18.200.102"));
+        assert_eq!(ovpn_endpoint(2, Family::V6), a("2001:db8:ff01::102"));
+        assert_eq!(wg_tunnel(1, Family::V4).to_string(), "198.18.11.0/24");
+        assert_eq!(wg_tunnel(4, Family::V6).to_string(), "2001:db8:fff1:4::/64");
+        assert_eq!(wg_server_addr(1, Family::V4), a("198.18.11.1"));
+        assert_eq!(wg_router_addr(1, Family::V6), a("2001:db8:fff1:1::2"));
+        assert_eq!(ovpn_tunnel(2, Family::V4).to_string(), "198.18.22.0/24");
+        assert_eq!(ovpn_server_addr(2, Family::V6), a("2001:db8:fff2:2::1"));
+    }
+
+    #[test]
+    fn tunnel_attribution() {
+        let a = |s: &str| -> IpAddr { s.parse().unwrap() };
+        assert_eq!(tunnel_of(a("198.18.11.2")), Some(Tunnel::Wireguard(1)));
+        assert_eq!(tunnel_of(a("::ffff:198.18.12.2")), Some(Tunnel::Wireguard(2)));
+        assert_eq!(tunnel_of(a("2001:db8:fff1:3::2")), Some(Tunnel::Wireguard(3)));
+        assert_eq!(tunnel_of(a("198.18.21.77")), Some(Tunnel::Openvpn(1)));
+        assert_eq!(tunnel_of(a("2001:db8:fff2:9::1000")), Some(Tunnel::Openvpn(9)));
+        assert_eq!(tunnel_of(a("198.18.0.6")), None);
+        assert_eq!(tunnel_of(a("192.0.2.5")), None);
     }
 }

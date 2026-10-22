@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use testbed::{Node, Options, Topology, agent, topology};
+use testbed::{Downlink, Node, Options, Topology, agent, topology};
 
 #[derive(Parser)]
 #[command(
@@ -39,6 +39,17 @@ enum Command {
         /// Working directory root (default /var/lib/polywan-testbed or POLYWAN_TESTBED_DIR).
         #[arg(long)]
         work_root: Option<PathBuf>,
+        /// Host mode: the router namespace stands for a host that is not a
+        /// router (no LAN, no client, no forwarding).
+        #[arg(long, conflicts_with = "bridge")]
+        host_mode: bool,
+        /// Bridge downlink: `lan` is a bridge with a client port and a
+        /// container namespace.
+        #[arg(long)]
+        bridge: bool,
+        /// Do not install the IPv6 leak sink (device leak6 and its default route).
+        #[arg(long)]
+        no_leak_sink: bool,
     },
     /// Destroy one run, or every run with --all.
     Down {
@@ -50,7 +61,7 @@ enum Command {
     },
     /// List the runs present on this host.
     List,
-    /// Run a command in a node of a run (inet, ispa, ispb, ispc, router, client).
+    /// Run a command in a node of a run (inet, ispa, ispb, ispc, router, client, container).
     Exec {
         run_id: String,
         node: Node,
@@ -161,6 +172,17 @@ enum AgentCommand {
     /// The test SMTP server of AS-34 (`testbed::smtp`): its certificate,
     /// key and password in DIR, its events appended to DIR/events.
     Smtp { dir: PathBuf },
+    /// Frames of the given interfaces (every one when none is given) as
+    /// JSON lines in OUT (`testbed::capture`); `sync` on standard input is
+    /// answered by `synced DROPS` once every earlier frame is written.
+    Capture {
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long = "iface")]
+        ifaces: Vec<String>,
+        #[arg(long, default_value = "in")]
+        direction: testbed::capture::Direction,
+    },
     UdpSend {
         #[arg(long)]
         src_port: u16,
@@ -193,13 +215,19 @@ fn run(cli: Cli) -> Result<()> {
             no_ipv6,
             no_pppoe,
             work_root: root,
+            host_mode,
+            bridge,
+            no_leak_sink,
         } => {
+            let base = if host_mode { Options::host() } else { Options::default() };
             let opts = Options {
                 run_id,
                 ipv6: !no_ipv6,
                 pppoe: !no_pppoe,
                 work_root: work_root(root),
-                ..Options::default()
+                downlink: if bridge { Downlink::Bridge } else { base.downlink },
+                ipv6_leak_sink: !no_leak_sink,
+                ..base
             };
             let topo = Topology::build(opts)?;
             let dir = topo.dir().display().to_string();
@@ -320,6 +348,7 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{code}\n{text}");
             }
             AgentCommand::Smtp { dir } => testbed::smtp::serve(&dir)?,
+            AgentCommand::Capture { out, ifaces, direction } => testbed::capture::agent(&out, &ifaces, direction)?,
             AgentCommand::UdpSend {
                 src_port,
                 count,

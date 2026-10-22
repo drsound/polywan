@@ -23,11 +23,20 @@ fn options() -> Options {
 }
 
 fn build() -> Topology {
+    build_with(Options::default())
+}
+
+/// `opts` with this build's agent.
+fn build_with(opts: Options) -> Topology {
     assert!(
         testbed::is_root(),
         "these tests need root: sudo -E cargo test -p testbed -- --ignored"
     );
-    Topology::build(options()).unwrap_or_else(|e| panic!("{e:#}"))
+    Topology::build(Options {
+        agent_bin: options().agent_bin,
+        ..opts
+    })
+    .unwrap_or_else(|e| panic!("{e:#}"))
 }
 
 /// Ping from the router bound to the uplink's interface, as a probe would.
@@ -318,5 +327,467 @@ fn unreachable_is_detected() -> Result<()> {
         t.router().ip(&format!("{} rule del pref 80", f.flag()))?;
         assert_eq!(t.ping(Node::Client, plan::server(f, 1))?, PingOutcome::Reply);
     }
+    Ok(())
+}
+
+/// The packets of `uplink`, then the others.
+fn by_uplink(
+    all: &[(Uplink, testbed::capture::Packet)],
+    uplink: Uplink,
+) -> (Vec<testbed::capture::Packet>, Vec<testbed::capture::Packet>) {
+    let (mine, others): (Vec<_>, Vec<_>) = all.iter().cloned().partition(|(u, _)| *u == uplink);
+    (
+        mine.into_iter().map(|(_, p)| p).collect(),
+        others.into_iter().map(|(_, p)| p).collect(),
+    )
+}
+
+/// The UDP datagrams to the sink of test server `n` in `packets`.
+fn to_sink(packets: &[testbed::capture::Packet], fam: Family, n: u8) -> usize {
+    packets
+        .iter()
+        .filter(|p| p.is_udp() && p.dst == Some(plan::server(fam, n)) && p.dport == Some(plan::UDP_SINK_PORT))
+        .count()
+}
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn egress_capture_sees_and_attributes_traffic() -> Result<()> {
+    use testbed::capture::{Direction, Kind, listing};
+
+    let t = build();
+    let mut egress = t.capture_uplinks()?;
+    let mut wana = t.capture(Node::Router, &["wana"], Direction::Out)?;
+    let gap = Duration::from_millis(5);
+    // Uplink, family, test server, datagrams.
+    let cases = [
+        (Uplink::A, Family::V4, 11, 5),
+        (Uplink::B, Family::V6, 12, 4),
+        (Uplink::C, Family::V4, 13, 3),
+    ];
+    for (u, fam, n, count) in cases {
+        steer_lan(&t, u)?;
+        t.udp_send(Node::Client, plan::server(fam, n), 40000 + u16::from(n), count, gap)?;
+    }
+    // Every datagram is seen once, on the provider of its uplink only, and
+    // provider C's arrive inside PPPoE frames.
+    let all = egress.packets()?;
+    for (u, fam, n, count) in cases {
+        let (mine, others) = by_uplink(&all, u);
+        assert_eq!(to_sink(&mine, fam, n), count as usize, "{u}: {}", listing(&mine));
+        assert_eq!(
+            to_sink(&others, fam, n),
+            0,
+            "server {n} seen beside {u}: {}",
+            listing(&others)
+        );
+        let seen: Vec<_> = mine.iter().filter(|p| p.dst == Some(plan::server(fam, n))).collect();
+        assert!(
+            seen.iter()
+                .all(|p| p.family() == Some(fam) && !p.out && p.iface == "wan" && !p.is_plumbing())
+        );
+        assert!(
+            seen.iter().all(|p| plan::attribute(p.src.unwrap()) == Some(u)),
+            "{u} sources"
+        );
+    }
+    assert_eq!(to_sink(&wana.packets()?, Family::V4, 11), 5, "router-side egress");
+    // pppd sends an LCP echo request every second.
+    let c = egress.uplink(Uplink::C).context("C's capture")?;
+    t.wait_for("an LCP echo request on C", Duration::from_secs(3), || {
+        Ok(c.packets()?.iter().any(|p| p.kind == Kind::PppControl))
+    })?;
+
+    // Plumbing: address resolution after a neighbour flush, and an ICMP
+    // echo that is not plumbing.
+    let mark = egress.mark()?;
+    t.router().ip("neigh flush dev wana")?;
+    assert!(router_ping(&t, Uplink::A, IpAddr::V4(plan::PROBE_TARGETS_V4[0]))?);
+    let (a, _) = by_uplink(&egress.since(&mark)?, Uplink::A);
+    assert!(
+        a.iter().any(|p| p.kind == Kind::Arp && p.is_plumbing()),
+        "{}",
+        listing(&a)
+    );
+    assert!(
+        a.iter().any(|p| p.icmp_type == Some(8)
+            && !p.is_plumbing()
+            && p.dst == Some(IpAddr::V4(plan::PROBE_TARGETS_V4[0]))),
+        "{}",
+        listing(&a)
+    );
+
+    // A frame held back in the router is not there at once, and is after
+    // the delay: absence checks wait for the slowest frame.
+    t.router()
+        .run("tc", ["qdisc", "add", "dev", "wanb", "root", "netem", "delay", "400ms"])?;
+    steer_lan(&t, Uplink::B)?;
+    let mark = egress.mark()?;
+    t.udp_send(Node::Client, plan::server(Family::V4, 14), 40100, 1, gap)?;
+    let soon = egress.since(&mark)?;
+    assert_eq!(
+        soon.iter()
+            .filter(|(_, p)| p.dst == Some(plan::server(Family::V4, 14)))
+            .count(),
+        0
+    );
+    std::thread::sleep(Duration::from_millis(800));
+    let (b, _) = by_uplink(&egress.since(&mark)?, Uplink::B);
+    assert_eq!(to_sink(&b, Family::V4, 14), 1, "{}", listing(&b));
+    t.router().run("tc", ["qdisc", "del", "dev", "wanb", "root"])?;
+    assert!(wana.finish()?.len() >= 5);
+    Ok(())
+}
+
+/// Packets of `all` that are not plumbing and go to a test server: what
+/// must never appear on an uplink while a tunnel carries that traffic.
+fn server_traffic(all: &[(Uplink, testbed::capture::Packet)]) -> Vec<testbed::capture::Packet> {
+    let servers: [plan::Prefix; 2] = [plan::SERVERS_V4.parse().unwrap(), plan::SERVERS_V6.parse().unwrap()];
+    all.iter()
+        .filter(|(_, p)| !p.is_plumbing() && servers.iter().any(|s| p.to(s)))
+        .map(|(_, p)| p.clone())
+        .collect()
+}
+
+/// Steers the router's own traffic to the test servers into `table`.
+fn steer_servers(t: &Topology, pref: u32, table: u32) -> Result<()> {
+    t.router()
+        .ip(&format!("rule add pref {pref} to {} lookup {table}", plan::SERVERS_V4))?;
+    t.router().ip(&format!(
+        "-6 rule add pref {pref} to {} lookup {table}",
+        plan::SERVERS_V6
+    ))?;
+    Ok(())
+}
+
+/// Removes what [`steer_servers`] installed.
+fn unsteer_servers(t: &Topology, pref: u32) -> Result<()> {
+    for f in Family::ALL {
+        t.router().ip(&format!("{} rule del pref {pref}", f.flag()))?;
+    }
+    Ok(())
+}
+
+/// Connections from the router to test servers, each attributed to `tunnel`.
+fn through_tunnel(t: &Topology, tunnel: plan::Tunnel) -> Result<()> {
+    for f in Family::ALL {
+        let r = t.connect_many(Node::Router, f, 3, 3, false)?;
+        for c in &r {
+            assert_eq!(c.outcome, Outcome::Ok, "{f} {tunnel:?}: {r:?}");
+            assert_eq!(
+                c.observed.map(|o| plan::tunnel_of(o.ip())),
+                Some(Some(tunnel)),
+                "{f}: {r:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn wireguard_peers_carry_router_traffic() -> Result<()> {
+    use testbed::vpn::WgClient;
+
+    let t = build_with(Options {
+        ipv6_leak_sink: false,
+        ..Options::default()
+    });
+    let mut egress = t.capture_uplinks()?;
+    // Two servers at once (distinct ports), reached over IPv4 and IPv6.
+    for (n, endpoint, ifname, table) in [(1, Family::V4, "wg0", 100), (2, Family::V6, "wg1", 101)] {
+        let peer = t.start_wireguard_peer(n)?;
+        t.wireguard_client(
+            &peer,
+            &WgClient {
+                ifname: ifname.to_owned(),
+                endpoint,
+                fwmark: Some(0x51820 + u32::from(n)),
+                table: Some(table),
+                keepalive: Some(1),
+                ..WgClient::default()
+            },
+        )?;
+        t.wait_wireguard_handshake(ifname, Duration::from_secs(10))?;
+        steer_servers(&t, 95 - u32::from(n), table)?;
+        through_tunnel(&t, plan::Tunnel::Wireguard(n))?;
+        unsteer_servers(&t, 95 - u32::from(n))?;
+        // The transport alone is on the uplinks, to the server's port.
+        let all = egress.packets()?;
+        let inner = server_traffic(&all);
+        assert!(
+            inner.is_empty(),
+            "inner traffic on an uplink: {}",
+            testbed::capture::listing(&inner)
+        );
+        let transport = all
+            .iter()
+            .filter(|(_, p)| p.is_udp() && p.dst == Some(plan::wg_endpoint(n, endpoint)))
+            .collect::<Vec<_>>();
+        assert!(!transport.is_empty(), "no WireGuard transport for server {n}");
+        assert!(transport.iter().all(|(_, p)| p.dport == Some(plan::wg_port(n))));
+    }
+    Ok(())
+}
+
+/// Whether OpenVPN can use the kernel's data channel offload here
+/// (Linux 6.16's `ovpn` device and OpenVPN 2.7).
+fn dco_available() -> bool {
+    netns::host("modprobe", ["ovpn"]).is_ok()
+        // `openvpn --version` exits with status 1.
+        && std::process::Command::new("openvpn")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.stdout.starts_with(b"OpenVPN 2.") && !o.stdout.starts_with(b"OpenVPN 2.6"))
+}
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn openvpn_servers_carry_router_traffic() -> Result<()> {
+    use testbed::vpn::{OvpnClient, OvpnPki, OvpnRoutes};
+
+    let mut t = build_with(Options {
+        ipv6_leak_sink: false,
+        ..Options::default()
+    });
+    let pki = OvpnPki::new()?;
+    let mut egress = t.capture_uplinks()?;
+
+    // Routes left to the scenario: a table of its own.
+    let s1 = t.start_openvpn_server(1, &pki)?;
+    let c1 = t.openvpn_client(&s1, &pki, &OvpnClient::default())?;
+    for f in Family::ALL {
+        t.router()
+            .ip(&format!("{} route replace default dev vpn0 table 102", f.flag()))?;
+    }
+    steer_servers(&t, 95, 102)?;
+    through_tunnel(&t, plan::Tunnel::Openvpn(1))?;
+    unsteer_servers(&t, 95)?;
+    drop(c1);
+
+    // A full tunnel over IPv6 (`def1`): its split routes in the main table
+    // take the router's traffic with no rule at all.
+    let s2 = t.start_openvpn_server(2, &pki)?;
+    let _c2 = t.openvpn_client(
+        &s2,
+        &pki,
+        &OvpnClient {
+            ifname: "vpn1".to_owned(),
+            endpoint: Family::V6,
+            routes: OvpnRoutes::Def1,
+            ..OvpnClient::default()
+        },
+    )?;
+    let main4 = t.router().ip("route show table main")?;
+    assert!(main4.contains("0.0.0.0/1") && main4.contains("128.0.0.0/1"), "{main4}");
+    let main6 = t.router().ip("-6 route show table main")?;
+    assert!(main6.contains("2000::/4") && main6.contains("dev vpn1"), "{main6}");
+    through_tunnel(&t, plan::Tunnel::Openvpn(2))?;
+
+    let all = egress.packets()?;
+    let inner = server_traffic(&all);
+    assert!(
+        inner.is_empty(),
+        "inner traffic on an uplink: {}",
+        testbed::capture::listing(&inner)
+    );
+    for (n, f) in [(1, Family::V4), (2, Family::V6)] {
+        assert!(
+            all.iter().any(|(_, p)| p.is_udp()
+                && p.dst == Some(plan::ovpn_endpoint(n, f))
+                && p.dport == Some(plan::ovpn_port(n))),
+            "no OpenVPN transport for server {n}"
+        );
+    }
+
+    // The kernel's data channel offload (the `ovpn` device), where the
+    // kernel and OpenVPN have it.
+    let dco = dco_available();
+    if dco {
+        let s3 = t.start_openvpn_server(3, &pki)?;
+        let _c3 = t.openvpn_client(
+            &s3,
+            &pki,
+            &OvpnClient {
+                ifname: "vpn2".to_owned(),
+                dco: true,
+                ..OvpnClient::default()
+            },
+        )?;
+        let link = t.router().ip("-d link show dev vpn2")?;
+        assert!(link.contains("ovpn"), "{link}");
+    } else {
+        eprintln!("no kernel data channel offload for OpenVPN here: its case is skipped");
+    }
+    drop(egress);
+    let id = t.run_id().to_owned();
+    t.teardown()?;
+    let left: Vec<String> = netns::list()?
+        .into_iter()
+        .filter(|n| n.starts_with(&topology::prefix(&id)))
+        .collect();
+    assert!(left.is_empty(), "namespaces left behind: {left:?}");
+    Ok(())
+}
+
+/// The control group of a process, relative to the cgroup2 mount.
+fn cgroup_of(pid: u32) -> Result<String> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
+    Ok(text
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .context("no cgroup2 entry")?
+        .to_owned())
+}
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn host_mode_runs_local_users_in_their_cgroups_and_tears_down() -> Result<()> {
+    use testbed::Local;
+
+    let mut t = build_with(Options::host());
+    let h = t.host();
+    assert!(
+        h.output("ip", ["link", "show", "dev", "lan"])?.status.code() != Some(0),
+        "no downlink"
+    );
+    assert!(!netns::list()?.contains(&t.client().name().to_owned()), "no client");
+    for k in ["net.ipv4.ip_forward", "net.ipv6.conf.all.forwarding"] {
+        assert_eq!(h.sysctl_get(k)?, "0", "{k}");
+    }
+    for u in t.uplinks() {
+        for f in t.families(u) {
+            assert!(t.os_default_route(u, f)?.is_some(), "{u} {f} default route");
+        }
+    }
+
+    // A user's process in a session scope and a service's, each in its
+    // own control group, with that user's identity.
+    let user = Local {
+        uid: 1000,
+        gid: 1000,
+        cgroup: Some("user.slice/user-1000.slice/session-1.scope".to_owned()),
+    };
+    let service = Local {
+        uid: 0,
+        gid: 0,
+        cgroup: Some("system.slice/example.service".to_owned()),
+    };
+    let log = t.dir().join("local.log");
+    let mut sleepers = Vec::new();
+    for l in [&user, &service] {
+        let child = t.spawn_as(Node::Router, l, "sleep", &["60"], &log)?;
+        // The shell has exec'd `ip netns exec`, which exec'd setpriv, then sleep.
+        t.wait_for("the local process to start", Duration::from_secs(5), || {
+            Ok(std::fs::read_to_string(format!("/proc/{}/comm", child.id()))?.trim() == "sleep")
+        })?;
+        let cg = cgroup_of(child.id())?;
+        assert!(cg.ends_with(l.cgroup.as_deref().unwrap()), "{cg}");
+        let status = std::fs::read_to_string(format!("/proc/{}/status", child.id()))?;
+        let uid = status
+            .lines()
+            .find(|x| x.starts_with("Uid:"))
+            .unwrap_or_default()
+            .to_owned();
+        assert_eq!(uid.split_whitespace().nth(1), Some(l.uid.to_string().as_str()), "{uid}");
+        assert!(t.host().pids()?.contains(&child.id()), "in the host's namespace");
+        sleepers.push(child);
+    }
+
+    // Steered by user: the uid's connections leave through B, root's through A.
+    for f in Family::ALL {
+        h.ip(&format!("{} rule add pref 90 uidrange 1000-1000 lookup 90", f.flag()))?;
+        let gw = t.os_default_route(Uplink::B, f)?.context("B default route")?;
+        let via = gw.map(|g| format!("via {g} ")).unwrap_or_default();
+        h.ip(&format!("{} route replace default {via}dev wanb table 90", f.flag()))?;
+        let dsts: Vec<String> = plan::servers(f, 3)
+            .into_iter()
+            .map(|a| std::net::SocketAddr::new(a, plan::TCP_PORT).to_string())
+            .collect();
+        let r = t.connect_as(
+            Node::Router,
+            &user,
+            &dsts,
+            3,
+            false,
+            Duration::from_secs(2),
+            &Default::default(),
+        )?;
+        assert_eq!(tally(&r).get(&Some(Uplink::B)).copied(), Some(3), "{f} as 1000: {r:?}");
+        let r = t.connect_as(
+            Node::Router,
+            &service,
+            &dsts,
+            3,
+            false,
+            Duration::from_secs(2),
+            &Default::default(),
+        )?;
+        assert!(r.iter().all(|c| c.uplink() != Some(Uplink::B)), "{f} as root: {r:?}");
+    }
+
+    // A Docker-like bridge added at run time, then removed.
+    t.add_bridge_downlink()?;
+    assert!(netns::list()?.contains(&t.container().name().to_owned()));
+    for f in Family::ALL {
+        let dst = if f == Family::V4 {
+            plan::LAN_CONTAINER_V4.to_string()
+        } else {
+            plan::LAN_CONTAINER_V6.to_string()
+        };
+        assert!(
+            h.output("ping", ["-n", "-c", "1", "-W", "2", &dst])?.status.success(),
+            "{f}"
+        );
+    }
+    t.remove_bridge_downlink()?;
+    assert!(!netns::list()?.contains(&t.container().name().to_owned()));
+    assert!(h.output("ip", ["link", "show", "dev", "lan"])?.status.code() != Some(0));
+
+    let id = t.run_id().to_owned();
+    let cgroups = t.cgroup("")?;
+    t.teardown()?;
+    assert!(!cgroups.exists(), "{} left behind", cgroups.display());
+    for mut child in sleepers {
+        assert!(child.try_wait()?.is_some(), "local process {} left behind", child.id());
+    }
+    let left: Vec<String> = netns::list()?
+        .into_iter()
+        .filter(|n| n.starts_with(&topology::prefix(&id)))
+        .collect();
+    assert!(left.is_empty(), "namespaces left behind: {left:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn bridge_downlink_carries_client_and_container() -> Result<()> {
+    let t = build_with(Options {
+        downlink: testbed::Downlink::Bridge,
+        ..Options::default()
+    });
+    let link = t.router().ip("-d link show dev lan")?;
+    assert!(link.contains("bridge"), "{link}");
+    steer_lan(&t, Uplink::A)?;
+    for node in [Node::Client, Node::Container] {
+        for f in Family::ALL {
+            let r = t.connect_many(node, f, 5, 10, false)?;
+            assert_eq!(
+                tally(&r).get(&Some(Uplink::A)).copied(),
+                Some(10),
+                "{node:?} {f}: {r:?}"
+            );
+        }
+    }
+    // The two LAN hosts reach each other through the bridge, not the router.
+    let c = t.client();
+    assert!(
+        c.output(
+            "ping",
+            ["-n", "-c", "1", "-W", "2", &plan::LAN_CONTAINER_V4.to_string()]
+        )?
+        .status
+        .success()
+    );
     Ok(())
 }

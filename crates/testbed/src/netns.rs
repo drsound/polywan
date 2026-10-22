@@ -127,18 +127,9 @@ impl Ns {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let out = File::options()
-            .create(true)
-            .append(true)
-            .open(log)
-            .with_context(|| format!("opening {}", log.display()))?;
-        let err = out.try_clone()?;
         let mut c = self.command(program);
-        c.args(args)
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
-            .stdout(out)
-            .stderr(err);
+        c.args(args).envs(env.iter().map(|(k, v)| (k, v)));
+        logged(&mut c, log)?;
         c.spawn()
             .with_context(|| format!("spawning {program} in {}", self.name))
     }
@@ -148,6 +139,18 @@ impl Ns {
         let out = host("ip", ["netns", "pids", &self.name])?;
         Ok(out.split_whitespace().filter_map(|p| p.parse().ok()).collect())
     }
+}
+
+/// Gives a command no standard input and appends its standard output and
+/// error to `log`.
+pub fn logged(c: &mut Command, log: &Path) -> Result<()> {
+    let out = File::options()
+        .create(true)
+        .append(true)
+        .open(log)
+        .with_context(|| format!("opening {}", log.display()))?;
+    c.stdin(Stdio::null()).stderr(out.try_clone()?).stdout(out);
+    Ok(())
 }
 
 /// Whether a process has ended. A zombie counts as ended: a daemon that

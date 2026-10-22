@@ -318,24 +318,31 @@ pub struct Pki {
 
 impl Pki {
     pub fn new(name: &str) -> Result<Pki> {
-        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
-        let mut ca = CertificateParams::new(Vec::<String>::new())?;
-        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca.distinguished_name.push(DnType::CommonName, name);
-        let ca_key = KeyPair::generate()?;
-        let ca_cert = ca.self_signed(&ca_key)?;
-        let issuer = Issuer::new(ca, ca_key);
+        use rcgen::{CertificateParams, DnType, KeyPair};
+        let (ca, issuer) = authority(name)?;
         let mut leaf = CertificateParams::new(vec![HOST.to_owned()])?;
         leaf.distinguished_name.push(DnType::CommonName, HOST);
         leaf.use_authority_key_identifier_extension = true;
         let key = KeyPair::generate()?;
         let cert = leaf.signed_by(&key, &issuer)?;
         Ok(Pki {
-            ca: ca_cert.pem(),
+            ca,
             cert: cert.pem(),
             key: key.serialize_pem(),
         })
     }
+}
+
+/// A test certificate authority named `name`: its certificate (PEM) and
+/// the issuer that signs the leaves (the SMTP server's, the VPN's).
+pub(crate) fn authority(name: &str) -> Result<(String, rcgen::Issuer<'static, rcgen::KeyPair>)> {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+    let mut ca = CertificateParams::new(Vec::<String>::new())?;
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.distinguished_name.push(DnType::CommonName, name);
+    let key = KeyPair::generate()?;
+    let cert = ca.self_signed(&key)?;
+    Ok((cert.pem(), Issuer::new(ca, key)))
 }
 
 /// The server of a run, killed when dropped.
