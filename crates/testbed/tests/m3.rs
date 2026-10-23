@@ -166,8 +166,10 @@ fn impl6_unreadable_state_and_drain_pruning() -> Result<()> {
     std::fs::set_permissions(&f.state, std::fs::Permissions::from_mode(0o700))?;
     let drain = f.state.join("drain.json");
     let checkpoint = f.state.join("health.json");
-    std::fs::write(&drain, "{")?;
-    std::fs::write(&checkpoint, "{")?;
+    // A corrupt drain state (this release's header, a body that does not
+    // decode) refuses the start (IMPL-6).
+    std::fs::write(&drain, "polywan drain 2 1\n{")?;
+    std::fs::write(&checkpoint, "polywan health 2 1\n{")?;
     f.start(&t)?;
     f.wait_exit(&t, Duration::from_secs(5))?;
     assert!(
@@ -175,14 +177,27 @@ fn impl6_unreadable_state_and_drain_pruning() -> Result<()> {
         "{}",
         f.log()
     );
-    // A drained, plus a name no longer configured.
-    std::fs::write(&drain, "{\"version\": 1, \"drained\": [\"a\", \"gone\"]}\n")?;
+    // One of another format (2.0's, without a header) is discarded, naming
+    // the uplinks that were drained (IMPL-5).
+    std::fs::write(&drain, "{\"version\": 1, \"drained\": [\"b\"]}\n")?;
     f.start(&t)?;
     f.wait_installed(&t)?;
-    assert!(f.log().contains("health checkpoint ignored"), "{}", f.log());
+    assert!(
+        f.log().contains("drain state discarded") && f.log().contains("(b were drained)"),
+        "{}",
+        f.log()
+    );
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::HealthCheckpointIgnored);
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
+    f.stop()?;
+    // A drained, plus a name no longer configured.
+    std::fs::write(&drain, "polywan drain 2 1\n{\"drained\": [\"a\", \"gone\"]}\n")?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
     wait_members(&t, Family::V4, &["wanb"], Duration::from_secs(10))?;
     let names = |p: &std::path::Path| -> Result<Vec<String>> {
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p)?)?;
+        let text = std::fs::read_to_string(p)?;
+        let v: serde_json::Value = serde_json::from_str(text.split_once('\n').context("header")?.1)?;
         Ok(v["drained"]
             .as_array()
             .map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect())
@@ -1109,8 +1124,8 @@ fn a_reload_signal_keeps_a_drain_being_written() -> Result<()> {
 /// FR-API-3, FR-MARK-4, FR-CFG-3: `reload` through the control socket
 /// reports success with the applied generation, or the validation errors
 /// (only to the client and the log: the public `reload_failed` event has a
-/// fixed message); `forget-uplink` through the control socket is refused
-/// while the uplink is configured, then releases its id for another name.
+/// fixed message); `forget KIND NAME` through the control socket for
+/// each kind's refusals, a released selection and a pending uplink.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn api_reload_and_forget() -> Result<()> {
@@ -1136,23 +1151,44 @@ fn api_reload_and_forget() -> Result<()> {
         !f.events()?.iter().any(|(_, _, l)| l.contains("bogus_key")),
         "no configuration excerpt in events"
     );
-    // forget-uplink: refused while configured, then through the socket.
+    // forget KIND NAME through the control socket (FR-API-3, FR-MARK-4):
+    // refused while in use, `not_found` for an unknown key, a selection
+    // released once no policy names it, an uplink's clear pending.
     let socket = f.control_socket().display().to_string();
-    let out = f.cli_config(&["forget-uplink", "a", "--socket", &socket])?;
-    assert!(
-        !out.status.success() && polywan::output_text(&out).contains("still in the configuration"),
-        "{}",
-        polywan::output_text(&out)
+    let forget = |kind: &str, name: &str| f.cli_config(&["forget", kind, name, "--json", "--socket", &socket]);
+    let policy = "[[policy]]\nname = \"p\"\ndestination = \"198.18.0.0/15\"\nuplink = \"a\"\n";
+    succeeded(f.reload_with(&format!("{}{policy}", polywan::ipv4(&ab())))?)?;
+    for (kind, name, code) in [
+        ("uplink", "a", "in_use"),
+        ("selection", "uplink:a", "in_use"),
+        ("overlay", "wg0", "not_found"),
+        ("group", "unit:x.service", "not_found"),
+    ] {
+        let out = forget(kind, name)?;
+        let text = polywan::output_text(&out);
+        assert!(!out.status.success() && text.contains(code), "{kind} {name}: {text}");
+    }
+    succeeded(f.reload_with(&polywan::ipv4(&ab()[1..]))?)?;
+    let out = succeeded(forget("selection", "uplink:a")?)?;
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(
+        (answer["result"].as_str(), answer["kind"].as_str(), answer["number"].as_u64()),
+        (Some("released"), Some("selection"), Some(1))
     );
-    f.reload_with(&polywan::ipv4(&ab()[1..]))?;
+    let out = forget("uplink", "a")?;
+    assert_eq!(out.status.code(), Some(1), "{}", polywan::output_text(&out));
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(answer["result"], "incomplete", "{answer}");
+    assert!(answer["reason"].as_str().is_some_and(|r| !r.is_empty()), "{answer}");
+    // A renamed uplink is a new key with a new id while a's stays reserved.
     let reuse = polywan::ipv4(&ab()).replace("name = \"a\"", "name = \"fiber\"");
-    f.write_config(&reuse)?;
-    // 2.1: ids are allocated (FR-MARK-4); package 3 rewrites the rest of this scenario.
-    // A renamed uplink is a new key with a new id: the reload succeeds.
-    succeeded(f.reload_cli()?)?;
-    succeeded(f.cli_config(&["forget-uplink", "a", "--socket", &socket])?)?;
-    succeeded(f.reload_cli()?)?;
+    succeeded(f.reload_with(&reuse)?)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(15))?;
+    let fiber = f.status()?["uplinks"]
+        .as_array()
+        .and_then(|u| u.iter().find(|u| u["name"] == "fiber").map(|u| u["id"].as_u64()))
+        .flatten();
+    assert_eq!(fiber, Some(3), "ids 1 (a, pending) and 2 (b) are taken");
     Ok(())
 }
 

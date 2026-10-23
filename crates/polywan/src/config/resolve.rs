@@ -1,10 +1,9 @@
 //! The configuration resolved against bindings (FR-MARK-4, FR-CFG-17): the
 //! numbers allocated to the names of the validated [`Config`].
 //!
-//! Provisional (impl-2.1 package 2, design note D2 and D3): the bindings
-//! are an in-memory input, which the daemon fills from the 2.0 manifest's
-//! uplink bindings; package 3 adds the write-ahead persistence of every
-//! kind. The resolved form keeps the 2.0 shapes (`uplinks[].id`,
+//! The resolution is pure: the bindings come from the manifest, which
+//! records the new ones before any artifact uses them (write-ahead,
+//! `state::Manifest::bind`). The resolved form keeps the 2.0 shapes (`uplinks[].id`,
 //! `policies` one per family with an uplink id) that the 2.0 planner,
 //! generator and state code read, and refuses what they cannot do yet
 //! rather than ignoring it; packages 5 to 12 lift those refusals.
@@ -22,8 +21,11 @@ use super::{
 use crate::doc::{Code, Object, ObjectKind};
 use crate::model::{Family, GroupKey, NumberKind, SelectionKey, UplinkId};
 
-/// The kinds of keys a number is bound to (FR-MARK-4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// The kinds of keys a number is bound to (FR-MARK-4), with the words of
+/// `polywan forget KIND NAME` and the manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
 pub enum BindingKind {
     Uplink,
     Overlay,
@@ -51,6 +53,18 @@ impl BindingKind {
         }
     }
 
+    pub const ALL: [BindingKind; 4] = [
+        BindingKind::Uplink,
+        BindingKind::Overlay,
+        BindingKind::Selection,
+        BindingKind::Group,
+    ];
+
+    /// The kind `polywan forget` names by its word.
+    pub fn from_word(word: &str) -> Option<BindingKind> {
+        BindingKind::ALL.into_iter().find(|k| k.word() == word)
+    }
+
     fn object(self) -> ObjectKind {
         match self {
             BindingKind::Uplink => ObjectKind::Uplink,
@@ -63,7 +77,8 @@ impl BindingKind {
 
 /// A number bound to a key: an uplink's name, an overlay's interface, a
 /// selection's or a group's key as FR-MARK-4 writes it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Binding {
     pub kind: BindingKind,
     pub key: String,
@@ -168,29 +183,7 @@ impl Resolved {
 /// overlays, in the order of their blocks, and selections and groups in
 /// the order in which policies first name them.
 fn allocate(config: &Config, recorded: &Bindings) -> Result<Vec<Binding>, Vec<Diagnostic>> {
-    let keys: Vec<(BindingKind, String)> = config
-        .uplinks
-        .iter()
-        .map(|u| (BindingKind::Uplink, u.name.clone()))
-        .chain(
-            config
-                .overlays
-                .iter()
-                .map(|o| (BindingKind::Overlay, o.interface.clone())),
-        )
-        .chain(
-            config
-                .selections()
-                .iter()
-                .map(|s| (BindingKind::Selection, SelectionKey::to_string(s))),
-        )
-        .chain(
-            config
-                .groups()
-                .iter()
-                .map(|g| (BindingKind::Group, GroupKey::to_string(g))),
-        )
-        .collect();
+    let keys = config.binding_keys();
     let mut out: Vec<Binding> = Vec::new();
     let mut errors = Vec::new();
     let mut full: Vec<NumberKind> = Vec::new();
@@ -246,6 +239,25 @@ fn capacity(kind: BindingKind, numbers: NumberKind, recorded: &Bindings, keys: &
             reserved.join(", ")
         ),
     )
+}
+
+impl Config {
+    /// The keys this configuration uses, in allocation order (FR-CFG-10,
+    /// FR-CFG-17): uplinks, overlays, then the selections and the groups
+    /// that policies name. A recorded key outside them is reserved.
+    pub fn binding_keys(&self) -> Vec<(BindingKind, String)> {
+        self.uplinks
+            .iter()
+            .map(|u| (BindingKind::Uplink, u.name.clone()))
+            .chain(self.overlays.iter().map(|o| (BindingKind::Overlay, o.interface.clone())))
+            .chain(
+                self.selections()
+                    .iter()
+                    .map(|s| (BindingKind::Selection, SelectionKey::to_string(s))),
+            )
+            .chain(self.groups().iter().map(|g| (BindingKind::Group, GroupKey::to_string(g))))
+            .collect()
+    }
 }
 
 /// A feature the 2.0 runtime cannot apply yet (design note D3).

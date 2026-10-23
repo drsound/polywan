@@ -169,8 +169,10 @@ pub enum Action {
     Undrain {
         uplink: String,
     },
+    /// `POST /v1/forget` (FR-MARK-4).
     Forget {
-        uplink: String,
+        kind: crate::config::BindingKind,
+        name: String,
     },
     /// `if_digest`: reload only if the bytes captured have this digest
     /// (FR-CFG-9).
@@ -688,7 +690,6 @@ fn document<T: Document>(code: StatusCode, document: &T) -> Reply {
 enum Op {
     Drain,
     Undrain,
-    Forget,
 }
 
 /// The endpoints of the API and of the metrics.
@@ -699,6 +700,7 @@ enum Route {
     Metrics,
     Reload,
     NotifyTest,
+    Forget,
     Uplink { name: String, op: Op },
 }
 
@@ -710,12 +712,12 @@ impl Route {
             "/metrics" => Route::Metrics,
             "/v1/reload" => Route::Reload,
             "/v1/notify-test" => Route::NotifyTest,
+            "/v1/forget" => Route::Forget,
             _ => {
                 let (name, op) = path.strip_prefix("/v1/uplinks/")?.split_once('/')?;
                 let op = match op {
                     "drain" => Op::Drain,
                     "undrain" => Op::Undrain,
-                    "forget" => Op::Forget,
                     _ => return None,
                 };
                 if name.is_empty() {
@@ -735,7 +737,9 @@ impl Route {
         match self {
             Route::Status | Route::Events => (&[Role::Control, Role::Status], Method::GET),
             Route::Metrics => (&[Role::Metrics], Method::GET),
-            Route::Reload | Route::NotifyTest | Route::Uplink { .. } => (&[Role::Control], Method::POST),
+            Route::Reload | Route::NotifyTest | Route::Forget | Route::Uplink { .. } => {
+                (&[Role::Control], Method::POST)
+            }
         }
     }
 }
@@ -770,6 +774,10 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
             let if_digest = body.if_digest;
             command(Action::Reload { if_digest }, shared).await
         }
+        Route::Forget => match body.forget {
+            Some((kind, name)) => command(Action::Forget { kind, name }, shared).await,
+            None => error(ErrorCode::InvalidBody, "body: {\"kind\": KIND, \"name\": NAME} is required"),
+        },
         Route::Uplink { name: uplink, op } => {
             let action = match op {
                 Op::Drain => Action::Drain {
@@ -777,7 +785,6 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
                     force: body.force,
                 },
                 Op::Undrain => Action::Undrain { uplink },
-                Op::Forget => Action::Forget { uplink },
             };
             command(action, shared).await
         }
@@ -850,9 +857,10 @@ async fn notify_test(shared: &Shared, deadline: &watch::Sender<Instant>) -> Repl
 struct Body {
     force: bool,
     if_digest: Option<String>,
+    forget: Option<(crate::config::BindingKind, String)>,
 }
 
-/// The body of a write endpoint: only a drain and a reload take one;
+/// The body of a write endpoint: only a drain, a reload and a forget take one;
 /// whitespace is no body.
 fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
     #[derive(serde::Deserialize)]
@@ -865,6 +873,12 @@ fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
     #[serde(deny_unknown_fields)]
     struct ReloadBody {
         if_digest: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ForgetBody {
+        kind: crate::config::BindingKind,
+        name: String,
     }
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(Body::default());
@@ -886,6 +900,16 @@ fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
             }
             Ok(Body {
                 if_digest: b.if_digest.map(|d| d.to_ascii_lowercase()),
+                ..Body::default()
+            })
+        }
+        Route::Forget => {
+            let b: ForgetBody = serde_json::from_slice(body).map_err(|e| format!("body: {e}"))?;
+            if b.name.is_empty() || b.name.len() > 256 {
+                return Err("name: from 1 to 256 bytes".to_owned());
+            }
+            Ok(Body {
+                forget: Some((b.kind, b.name)),
                 ..Body::default()
             })
         }
@@ -996,7 +1020,8 @@ mod tests {
         assert!(control("/v1/reload"));
         assert!(control("/v1/notify-test"));
         assert!(control("/v1/uplinks/a/drain"));
-        assert!(control("/v1/uplinks/fiber/forget"));
+        assert!(control("/v1/forget"));
+        assert!(!control("/v1/uplinks/fiber/forget"), "FR-API-3: forget takes its kind in the body");
         assert!(!control("/v1/uplinks//drain"));
         assert!(!control("/v1/uplinks/a/delete"));
         assert!(!control("/v1/uplinks/a/b/drain"));
@@ -1037,6 +1062,20 @@ mod tests {
         assert_eq!(b.if_digest, Some("ab".repeat(32)));
         assert!(parse_body(&Route::Reload, br#"{"if_digest": "abc"}"#).is_err());
         assert!(parse_body(&Route::Reload, br#"{"force": true}"#).is_err());
+        let forget = parse_body(&Route::Forget, br#"{"kind": "selection", "name": "uplink:a"}"#).unwrap();
+        assert_eq!(
+            forget.forget,
+            Some((crate::config::BindingKind::Selection, "uplink:a".to_owned()))
+        );
+        for bad in [
+            &br#"{"kind": "path", "name": "a"}"#[..],
+            br#"{"kind": "uplink"}"#,
+            br#"{"kind": "uplink", "name": ""}"#,
+            br#"{"kind": "uplink", "name": "a", "force": true}"#,
+        ] {
+            assert!(parse_body(&Route::Forget, bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
+        assert_eq!(parse_body(&Route::Forget, b"").unwrap().forget, None, "refused by the handler");
         assert!(parse_body(&Route::NotifyTest, br#"{"force": true}"#).is_err());
     }
 

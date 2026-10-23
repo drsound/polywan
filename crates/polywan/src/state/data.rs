@@ -1,0 +1,318 @@
+//! The data files of the state and runtime directories (SPEC.md IMPL-5):
+//! never converted, one of another format being discarded with one log
+//! line. Their readers and writers belong to the packages of their
+//! features; this module holds their representations.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::path::Path;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use super::file::{self, Kind, Problem, StateError};
+use super::manifest::RecordedStructure;
+
+/// A data file as read.
+#[derive(Debug)]
+pub enum Data<T> {
+    Missing,
+    Found(T),
+    /// Of another format than this release's, or without this release's
+    /// header (IMPL-5): to be discarded, with one log line naming it.
+    Discarded(StateError),
+}
+
+/// Reads a data file of `kind`. Errors: it cannot be read, is not
+/// trusted (a symbolic link, another owner, a permissive mode, too long),
+/// or its body does not decode (corrupt).
+pub fn read<T: DeserializeOwned>(path: &Path, kind: Kind) -> Result<Data<T>, StateError> {
+    match file::read_current(path, kind) {
+        Ok(None) => Ok(Data::Missing),
+        Ok(Some(v)) => Ok(Data::Found(v)),
+        Err(
+            e @ StateError {
+                problem: Problem::Foreign(_) | Problem::Format(_),
+                ..
+            },
+        ) => Ok(Data::Discarded(e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Persisted drain intent (FR-SEL-3), by uplink name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrainState {
+    pub drained: Vec<String>,
+}
+
+impl DrainState {
+    pub fn of(drained: impl IntoIterator<Item = String>) -> DrainState {
+        DrainState {
+            drained: drained.into_iter().collect(),
+        }
+    }
+
+    /// The names a discarded drain file still shows, when it does: its body
+    /// read as JSON with a `drained` list of strings, whatever its format
+    /// (IMPL-5: the warning names those that were drained "when the file
+    /// can still be read").
+    pub fn names_in(path: &Path) -> Vec<String> {
+        let Ok(text) = std::fs::read(path) else {
+            return Vec::new();
+        };
+        let body = text
+            .iter()
+            .position(|b| *b == b'\n')
+            .filter(|_| text.starts_with(b"polywan "))
+            .map_or(&text[..], |end| &text[end + 1..]);
+        serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| {
+                v["drained"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect())
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// The health checkpoint (IMPL-5). Its two validity decisions (health
+/// restoration, gateway retention) are FR-HEALTH-1's and FR-DISC-3's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoint {
+    pub boot_id: String,
+    /// `CLOCK_BOOTTIME` in milliseconds when written.
+    pub boottime_ms: u64,
+    pub config_digest: String,
+    pub structure: RecordedStructure,
+    pub paths: Vec<PathCheckpoint>,
+    pub active_v4: Vec<u8>,
+    pub active_v6: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathCheckpoint {
+    pub uplink: u8,
+    pub family: String,
+    pub ifindex: Option<u32>,
+    pub source: Option<IpAddr>,
+    pub gateway: Option<IpAddr>,
+    pub up: bool,
+    pub since_ms: u64,
+    pub passes: u8,
+    pub failures: u8,
+    /// The path's last gateway (FR-DISC-3), carried across a restart
+    /// within the same boot.
+    pub last_gateway: Option<LastGateway>,
+}
+
+/// A path's last discovered gateway with what retention checks
+/// (FR-DISC-3): its reachability basis, the source address and prefix it
+/// was learnt with, and a Router Advertisement gateway's expiry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LastGateway {
+    pub address: IpAddr,
+    pub basis: Reachability,
+    /// The path's source address with its prefix length.
+    pub source: Prefix,
+    /// For a gateway learnt from a Router Advertisement: the absolute end
+    /// of its validity on `CLOCK_BOOTTIME`, in milliseconds.
+    pub ra_expiry_boottime_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reachability {
+    /// A connected route covering the gateway.
+    Connected { prefix: Prefix },
+    /// The link-local scope of an IPv6 gateway.
+    LinkLocal,
+}
+
+/// An address with a prefix length (`ipnet`'s serialisation is not
+/// enabled).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prefix {
+    pub address: IpAddr,
+    pub len: u8,
+}
+
+/// Maximum age of a usable checkpoint (FR-HEALTH-1).
+pub const CHECKPOINT_MAX_AGE_MS: u64 = 10 * 60 * 1000;
+
+impl Checkpoint {
+    /// Valid: same boot, younger than 10 minutes, same structural settings.
+    pub fn valid(&self, boot_id: &str, now_ms: u64, structure: &RecordedStructure) -> bool {
+        self.boot_id == boot_id
+            && now_ms >= self.boottime_ms
+            && now_ms - self.boottime_ms < CHECKPOINT_MAX_AGE_MS
+            && self.structure == *structure
+    }
+}
+
+/// The window record (FR-KS-10): the last opening of each overlay's
+/// bootstrap window, by interface, with the boot it happened in. Created
+/// empty before the first manifest; read and written by the bootstrap
+/// window's code.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowRecord {
+    pub boot_id: String,
+    /// `CLOCK_BOOTTIME` milliseconds of the last opening, by overlay
+    /// interface.
+    pub opened: BTreeMap<String, u64>,
+}
+
+/// The run record (IMPL-5, IMPL-12), written by the daemon and completed
+/// by `remove-offload`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunRecord {
+    pub state: RunState,
+    pub boot_id: String,
+    /// RFC 3339, UTC.
+    pub started: String,
+    /// The service manager's `INVOCATION_ID`, absent outside systemd.
+    pub invocation_id: Option<String>,
+    /// `SERVICE_RESULT`, `EXIT_CODE` and `EXIT_STATUS`, added by
+    /// `remove-offload` after the daemon's exit.
+    pub service_result: Option<String>,
+    pub exit_code: Option<String>,
+    pub exit_status: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunState {
+    Running,
+    Stopped,
+}
+
+/// The runtime record of the state directory a run uses (IMPL-5), in the
+/// runtime directory: online `check-config` compares a candidate's
+/// `state_dir` with it while the daemon runs (FR-CFG-4, FR-CFG-8), and
+/// `remove-offload` finds the run record through it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateDirRecord {
+    pub state_dir: std::path::PathBuf,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("polywan-data-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn other_formats_are_discarded_and_bad_bodies_corrupt() {
+        let d = dir("classes");
+        let p = d.join("drain.json");
+        let write = |text: &str| {
+            std::fs::write(&p, text).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        assert!(matches!(read::<DrainState>(&p, Kind::Drain), Ok(Data::Missing)));
+        file::write(&p, Kind::Drain, &DrainState::of(["a".to_owned()])).unwrap();
+        assert!(matches!(read::<DrainState>(&p, Kind::Drain), Ok(Data::Found(d)) if d.drained == ["a"]));
+        for discarded in [
+            "{\"version\": 1, \"drained\": [\"a\", \"b\"]}\n",
+            "polywan drain 2 9\n{\"drained\": [\"a\", \"b\"]}",
+            "polywan health 2 1\n{}",
+            "polywan drain 3 1\n{}",
+        ] {
+            write(discarded);
+            assert!(
+                matches!(read::<DrainState>(&p, Kind::Drain), Ok(Data::Discarded(_))),
+                "{discarded:?}"
+            );
+        }
+        write("polywan drain 2 9\n{\"drained\": [\"a\", \"b\"]}");
+        assert_eq!(DrainState::names_in(&p), ["a", "b"], "named when still readable");
+        write("{\"version\": 1, \"drained\": [\"c\"]}\n");
+        assert_eq!(DrainState::names_in(&p), ["c"]);
+        write("polywan drain 2 1\n{");
+        assert!(matches!(
+            read::<DrainState>(&p, Kind::Drain),
+            Err(StateError {
+                problem: Problem::Corrupt(_),
+                ..
+            })
+        ));
+        assert!(DrainState::names_in(&p).is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_validity() {
+        let s = RecordedStructure {
+            fwmark_mask: 0xff00_0000,
+            table_base: 1000,
+            rule_priority_base: 1000,
+            route_protocol: 249,
+            firewall_mode: super::super::Mode::Managed,
+        };
+        let c = Checkpoint {
+            boot_id: "b1".into(),
+            boottime_ms: 1_000_000,
+            config_digest: String::new(),
+            structure: s,
+            paths: Vec::new(),
+            active_v4: vec![1],
+            active_v6: Vec::new(),
+        };
+        assert!(c.valid("b1", 1_000_000 + 599_999, &s));
+        assert!(!c.valid("b1", 1_000_000 + 600_000, &s), "10 minutes old");
+        assert!(!c.valid("b2", 1_000_001, &s), "another boot");
+        let mut other = s;
+        other.table_base = 2000;
+        assert!(!c.valid("b1", 1_000_001, &other));
+    }
+
+    #[test]
+    fn the_new_checkpoint_fields_round_trip() {
+        let p = PathCheckpoint {
+            uplink: 1,
+            family: "ipv6".into(),
+            ifindex: Some(3),
+            source: Some("2001:db8::2".parse().unwrap()),
+            gateway: Some("fe80::1".parse().unwrap()),
+            up: true,
+            since_ms: 5,
+            passes: 1,
+            failures: 0,
+            last_gateway: Some(LastGateway {
+                address: "fe80::1".parse().unwrap(),
+                basis: Reachability::LinkLocal,
+                source: Prefix {
+                    address: "2001:db8::2".parse().unwrap(),
+                    len: 64,
+                },
+                ra_expiry_boottime_ms: Some(1_800_000),
+            }),
+        };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["last_gateway"]["basis"], "link_local");
+        assert_eq!(serde_json::from_value::<PathCheckpoint>(v).unwrap(), p);
+        let connected = Reachability::Connected {
+            prefix: Prefix {
+                address: "192.0.2.0".parse().unwrap(),
+                len: 24,
+            },
+        };
+        let v = serde_json::to_value(connected).unwrap();
+        assert_eq!(v["connected"]["prefix"]["len"], 24);
+    }
+}

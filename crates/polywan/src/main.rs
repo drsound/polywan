@@ -51,7 +51,9 @@ fn main() -> ExitCode {
                 .await
             }
             // §9: status 1 when a finding has severity `error`.
-            Command::CheckConfig { config, offline, json } => polywan::cli::check_config(&config, offline, json).await,
+            Command::CheckConfig { config, offline, json } => {
+                polywan::cli::check_config(&config, offline, json, &cli.lock).await
+            }
             Command::GenerateConfig => {
                 polywan::cli::write_stdout(format_args!("{}", config::EXAMPLE), false);
                 Ok(())
@@ -69,9 +71,13 @@ fn main() -> ExitCode {
                 };
                 cleanup::run(&cfg, &dir).await
             }
-            Command::ForgetUplink { name, socket, config } => {
-                polywan::cli::forget(&socket, &name, &config, &cli.lock).await
-            }
+            Command::Forget {
+                kind,
+                name,
+                json,
+                socket,
+                config,
+            } => polywan::cli::forget(&socket, &kind, &name, json, &config, &cli.lock).await,
             Command::Reload {
                 socket,
                 if_digest,

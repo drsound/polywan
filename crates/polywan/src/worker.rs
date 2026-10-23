@@ -12,7 +12,7 @@
 //! administrative job and only the latest of them.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -25,7 +25,9 @@ use crate::config::{self, Diagnostic, Resolved, Structural};
 use crate::doc::{Code, Object};
 use crate::model::Family;
 use crate::nftctl;
-use crate::state::{Checkpoint, DrainState, Manifest, StateDir};
+use crate::config::{BindingKind, Config};
+use crate::doc::{ErrorCode, ForgetResult};
+use crate::state::{self, Checkpoint, DrainState, Forgotten, Manifest, StateDir};
 use crate::sysctl::{self, Setting};
 
 /// The I/O thread and its runtime.
@@ -136,8 +138,13 @@ pub enum PersistJob {
     HandBack { seq: u64, families: Vec<Family> },
     /// The drain intent, durably before it is applied (FR-SEL-3).
     Drain { seq: u64, state: DrainState },
-    /// Releases the id binding of a removed uplink (FR-MARK-4).
-    Forget { seq: u64, uplink: String },
+    /// `forget KIND NAME` against the running configuration (FR-MARK-4).
+    Forget {
+        seq: u64,
+        kind: BindingKind,
+        name: String,
+        config: Arc<Config>,
+    },
     /// A health checkpoint; only the latest waiting one is written.
     Checkpoint(Box<Checkpoint>),
     /// Logs the FR-SYS-3 warning about a missing IPv6 gateway, with the
@@ -183,10 +190,10 @@ pub enum Done {
         seq: u64,
         result: Result<(), String>,
     },
-    /// The id released, or why not; the lane's manifest either way.
+    /// What `forget` did, or why not; the lane's manifest either way.
     Forgotten {
         seq: u64,
-        result: Result<u8, (crate::doc::ErrorCode, String)>,
+        result: Result<ForgetOutcome, (ErrorCode, String)>,
         manifest: Manifest,
     },
     Reload(ReloadOutcome),
@@ -676,12 +683,11 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
                 );
             }
             let mut bound = manifest.clone();
-            bound.bind(&config);
-            if let Err(e) = dir.write_manifest(&bound) {
+            if let Err(e) = bound.bind(&config).map_err(|e| e.to_string()).and_then(|()| dir.write_manifest(&bound).map_err(|e| e.to_string())) {
                 return (
                     Some(Done::Bound {
                         seq,
-                        result: Err(vec![e.to_string()]),
+                        result: Err(vec![e]),
                         manifest: manifest.clone(),
                     }),
                     manifest,
@@ -741,16 +747,13 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
                 .and_then(|()| dir.write_drain(&state).map_err(|e| e.to_string()));
             (Some(Done::Drained { seq, result }), manifest)
         }
-        PersistJob::Forget { seq, uplink } => {
-            let mut released = manifest.clone();
-            let result = released.forget(&uplink).and_then(|id| {
-                dir.write_manifest(&released)
-                    .map(|()| id.get())
-                    .map_err(|e| (crate::doc::ErrorCode::Internal, e.to_string()))
-            });
-            if result.is_ok() {
-                manifest = released;
-            }
+        PersistJob::Forget {
+            seq,
+            kind,
+            name,
+            config,
+        } => {
+            let result = forget(dir, &mut manifest, kind, &name, &config, Path::new(state::PIN_DIR));
             let report = Done::Forgotten {
                 seq,
                 result,
@@ -777,6 +780,75 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             (None, manifest)
         }
     }
+}
+
+/// What `forget` answers (FR-API-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForgetOutcome {
+    pub result: ForgetResult,
+    pub number: u8,
+    /// Why it is `incomplete`.
+    pub reason: Option<String>,
+}
+
+/// `forget KIND NAME` (FR-MARK-4), online in the persistence lane and
+/// offline under the instance lock: eligibility from the configuration's
+/// keys (no resolution, so that a capacity refusal never prevents the
+/// forget that resolves it), then the manifest written before the answer.
+/// An uplink's label clear is recorded durably and stays pending, its id
+/// reserved, until the clear completes (implementation package 10); a
+/// group is released only once no pinned link of it remains (§12: until
+/// package 14 removes them, only when none exists). `manifest` changes
+/// only when the write succeeded.
+pub fn forget(
+    dir: &StateDir,
+    manifest: &mut Manifest,
+    kind: BindingKind,
+    name: &str,
+    config: &Config,
+    pins: &Path,
+) -> Result<ForgetOutcome, (ErrorCode, String)> {
+    let internal = |e: String| (ErrorCode::Internal, e);
+    let mut changed = manifest.clone();
+    let now = crate::events::rfc3339(std::time::SystemTime::now());
+    let outcome = changed.forget(kind, name, config, &now)?;
+    if kind == BindingKind::Group
+        && let Forgotten::Released { number } = outcome
+        && state::pins_exist(pins).map_err(|e| internal(format!("{}: {e}", pins.display())))?
+    {
+        return Ok(ForgetOutcome {
+            result: ForgetResult::Incomplete,
+            number,
+            reason: Some(format!(
+                "pinned group links remain under {}, which this development build cannot remove (implementation package 14); the number stays reserved",
+                pins.display()
+            )),
+        });
+    }
+    if changed != *manifest {
+        crate::test_hooks::step("forget: write the manifest").map_err(|e| internal(e.to_string()))?;
+        dir.write_manifest(&changed).map_err(|e| internal(e.to_string()))?;
+        *manifest = changed;
+    }
+    Ok(match outcome {
+        Forgotten::Released { number } => ForgetOutcome {
+            result: ForgetResult::Released,
+            number,
+            reason: None,
+        },
+        Forgotten::Pending { number } => {
+            // The clear follows the durable record: a crash here leaves it
+            // pending and the id reserved (AS-76's interruption).
+            crate::test_hooks::step("forget: clear labels").map_err(|e| internal(e.to_string()))?;
+            ForgetOutcome {
+                result: ForgetResult::Incomplete,
+                number,
+                reason: Some(
+                    "the uplink's conntrack label bit must be cleared before its id is released, which this development build cannot do yet (implementation package 10); the clear stays pending and the id reserved".into(),
+                ),
+            }
+        }
+    })
 }
 
 /// The settings of one scope: baselines recorded and written before the

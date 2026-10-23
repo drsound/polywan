@@ -250,10 +250,13 @@ When a reload removes the last uplink of a family, PolyWAN hands that family bac
 
 ## The state directory
 
-`/var/lib/polywan` (`state_dir`, mode 0700) holds three files, each written atomically:
+`/var/lib/polywan` (`state_dir`, mode 0700) holds these files, each written atomically and starting with a line that names its kind and format:
 
-- the **manifest**: the structural settings, the ranges and the protocol PolyWAN owns, the bindings between uplink ids and names (including ids of removed uplinks, reserved until `polywan forget-uplink NAME`), and the original values of the sysctls it changed. It is written before the objects it describes are created, and removed by a successful cleanup.
+- the **manifest**: the structural settings, the ranges and the protocol PolyWAN owns, every number PolyWAN gave out with what it belongs to (uplinks and overlays share the path ids 1 to 63, selections and groups have 1 to 31 each; numbers of keys no longer configured stay reserved until `polywan forget`), each uplink's last `nat` setting per family, the label clears that `forget uplink` still has to complete, and the original values of the sysctls it changed. It is written before the objects it describes are created, and removed by a successful cleanup.
+- the **window record**: when each overlay's bootstrap window last opened.
 - the **drain state**: which uplinks are drained.
 - the **health checkpoint**: the state of every path, written at every transition and at least every 30 s, used for warm starts.
 
-The structural settings (`fwmark_mask`, `table_base`, `rule_priority_base`, `route_protocol`, `firewall.mode`) and the uplink identities in the manifest cannot change while it exists: a configuration that differs is refused at startup and on reload, and the change needs `polywan cleanup` first. An uplink id identifies connections in their marks, which is why it must never be reused for another uplink while connections that carry it may exist.
+The structural settings (`fwmark_mask`, `table_base`, `rule_priority_base`, `route_protocol`, `firewall.mode`) in the manifest cannot change while it exists: a configuration that differs is refused at startup and on reload, and the change needs `polywan cleanup` first. A number identifies connections in their marks, and a group's sockets in theirs, which is why it is never given to another key while connections or sockets that carry it may exist: see [forget](api.md#forget).
+
+While the daemon runs, `/run/polywan/state-dir` records the state directory it uses, so that `polywan check-config` can refuse a candidate configuration that moves it.

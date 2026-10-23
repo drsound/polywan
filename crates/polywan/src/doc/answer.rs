@@ -67,9 +67,13 @@ pub struct DrainAnswer {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ForgetAnswer {
     pub result: ForgetResult,
+    pub kind: crate::config::BindingKind,
     pub name: String,
     /// The number released, or kept reserved while incomplete.
     pub number: u32,
+    /// Why the forget is `incomplete` (FR-MARK-4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// The answer of `launch` and `attach` (FR-API-3); a refusal is an

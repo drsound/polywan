@@ -194,7 +194,7 @@ fn synopsis(c: &clap::Command) -> Vec<roff::Inline> {
 const DESCRIPTION: &[&str] = &[
     "PolyWAN runs on a Linux router with several internet uplinks. It balances new outgoing connections across the healthy uplinks of the preferred priority group with the kernel's hash-based multipath routing, keeps every connection on the uplink it started on with connection marks and policy routing, and answers inbound connections through the uplink they arrived on. It probes the internet through every uplink, for IPv4 and IPv6 independently, and can apply policies that route selected traffic through a chosen uplink. Uplinks may use static, DHCP, SLAAC or PPP addressing; PolyWAN discovers their addresses and gateways and coexists with the default routes of the operating system.",
     "The daemon (polywan run) manages routing rules and routes in its own ranges, the sysctls it needs, and, in the managed firewall mode, its own nftables table. It normally runs as the systemd service polywan.service, which waits for its readiness and reloads it with systemctl reload polywan. The configuration is /etc/polywan/config.toml; the packages install a commented example, which polywan generate-config also prints.",
-    "The other commands talk to the running daemon through its API sockets, or act offline while it is stopped. status and events use the status socket, readable by every local user unless api.status_group restricts it; drain, undrain, reload, notify-test and forget-uplink use the control socket, which root and the members of the polywan group (api.group) can use: membership of that group grants full control. The commands never read the configuration to find a socket; --socket selects another path.",
+    "The other commands talk to the running daemon through its API sockets, or act offline while it is stopped. status and events use the status socket, readable by every local user unless api.status_group restricts it; drain, undrain, reload, notify-test and forget use the control socket, which root and the members of the polywan group (api.group) can use: membership of that group grants full control. The commands never read the configuration to find a socket; --socket selects another path.",
 ];
 
 const SECTIONS: &[(&str, &[(&str, &str)])] = &[
@@ -211,7 +211,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "/var/lib/polywan",
-                "The state directory (state_dir): the manifest of the installed artifacts, the drain state and the health checkpoints; mode 0700.",
+                "The state directory (state_dir): the manifest of the installed artifacts and of the numbers given to uplinks, overlays, selections and groups, the window record, the drain state and the health checkpoint; mode 0700.",
             ),
             (
                 "/run/polywan/api.sock",
@@ -223,7 +223,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "/run/polywan/lock",
-                "The instance lock, held by the daemon and by the offline commands (cleanup, notify-test --offline, forget-uplink without a running daemon).",
+                "The instance lock, held by the daemon and by the offline commands (cleanup, notify-test --offline, forget without a running daemon).",
             ),
         ],
     ),

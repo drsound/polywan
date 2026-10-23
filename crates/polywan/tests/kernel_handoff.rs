@@ -161,7 +161,7 @@ async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_p
         let h = sysctl::hand_back(manifest, f, sysctl::read, sysctl::write);
         assert!(h.failed.is_empty(), "{:?}", h.failed);
     }
-    manifest.bind(cfg);
+    manifest.bind(cfg).unwrap();
     dir.write_manifest(manifest).unwrap();
     for d in diffs {
         sysctl::write(&d.setting.key, d.setting.value).unwrap();
@@ -250,10 +250,9 @@ async fn ipv6_is_handed_back_and_ipv4_left_alone() {
         "foreign route kept"
     );
     let m = dir.manifest().unwrap().unwrap();
-    assert_eq!(m.families, ["ipv4"]);
     assert!(m.sysctl_set.keys().all(|k| k.starts_with("net/ipv4/")));
     assert_eq!(
-        m.uplinks.iter().map(|b| b.id).collect::<Vec<_>>(),
+        m.bindings.iter().map(|b| b.number).collect::<Vec<_>>(),
         [1, 2],
         "id reservations kept"
     );

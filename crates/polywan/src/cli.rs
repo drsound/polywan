@@ -52,7 +52,7 @@ pub fn load(path: &Path) -> Result<Config> {
 }
 
 /// [`load`] for the offline commands that act as root on what the
-/// configuration names (`cleanup`, `forget-uplink`): the configuration,
+/// configuration names (`cleanup`, offline `forget`): the configuration,
 /// the state directory and nft_path trusted as at startup (FR-CFG-5).
 pub fn load_trusted(path: &Path) -> Result<Config> {
     let cfg = load(path)?;
@@ -69,7 +69,8 @@ fn recorded_bindings(cfg: &Config) -> Result<Vec<crate::config::Binding>> {
     let dir = crate::state::StateDir {
         path: cfg.state_dir.clone(),
     };
-    Ok(dir.manifest()?.map(|m| m.bindings()).unwrap_or_default())
+    let m = dir.manifest().map_err(|e| anyhow::Error::new(crate::daemon::unrecognised(&e)))?;
+    Ok(m.map(|m| m.bindings()).unwrap_or_default())
 }
 
 /// [`load`], resolved against the bindings of the state directory, so
@@ -97,8 +98,8 @@ impl std::error::Error for Rejected {}
 /// `offline`, the trust of what it names, the accounts, the compatibility
 /// with the state directory and the system checks, changing nothing.
 /// Prints the result; a rejected configuration is [`Rejected`].
-pub async fn check_config(path: &Path, offline: bool, json: bool) -> Result<()> {
-    let (digest, diagnostics) = check_candidate(path, offline).await?;
+pub async fn check_config(path: &Path, offline: bool, json: bool, lock: &Path) -> Result<()> {
+    let (digest, diagnostics) = check_candidate(path, offline, lock).await?;
     let accepted = !diagnostics.iter().any(Diagnostic::is_error);
     if json {
         let answer = check_answer(path, digest, &diagnostics);
@@ -145,7 +146,7 @@ fn print_grouped(diagnostics: &[Diagnostic]) {
 /// candidate (FR-CFG-8): the steps of a reload, the compatibility with the
 /// state directory instead of the running configuration, and online the
 /// system checks.
-async fn check_candidate(path: &Path, offline: bool) -> Result<(Option<String>, Vec<Diagnostic>)> {
+async fn check_candidate(path: &Path, offline: bool, lock: &Path) -> Result<(Option<String>, Vec<Diagnostic>)> {
     if offline {
         return Ok(match crate::config::capture(path) {
             Err(e) => (None, vec![Diagnostic::invalid(None, "", format!("cannot read: {e}"))]),
@@ -168,7 +169,7 @@ async fn check_candidate(path: &Path, offline: bool) -> Result<(Option<String>, 
                 crate::doc::Code::StateUnrecognised,
                 crate::doc::Object::daemon(),
                 "state_dir",
-                format!("the manifest cannot be used: {e} (IMPL-6)"),
+                crate::daemon::unrecognised(&e).0,
             )]
         })?;
         let bindings = m.as_ref().map(crate::state::Manifest::bindings).unwrap_or_default();
@@ -180,6 +181,11 @@ async fn check_candidate(path: &Path, offline: bool) -> Result<(Option<String>, 
         Ok(v) => v,
         Err(d) => return Ok((digest, d)),
     };
+    // FR-CFG-4's reload rule while the daemon runs: the state directory
+    // cannot change (FR-CFG-8).
+    if let Some(d) = running_state_dir(lock, &resolved.state_dir) {
+        out.push(d);
+    }
     if let Some(conflict) = manifest.as_ref().and_then(|m| m.check(&resolved)) {
         out.push(Diagnostic::error(
             crate::doc::Code::ManifestConflict,
@@ -203,6 +209,34 @@ async fn check_candidate(path: &Path, offline: bool) -> Result<(Option<String>, 
         )),
     }
     Ok((digest, out))
+}
+
+/// While the daemon runs (its instance lock is held), a candidate whose
+/// `state_dir` differs from the one the run recorded is refused as a
+/// reload refuses it; so is one that cannot be compared, since accepting
+/// it would promise what the reload refuses (FR-CFG-8).
+fn running_state_dir(lock: &Path, candidate: &Path) -> Option<Diagnostic> {
+    let refuse = |m: String| Some(Diagnostic::invalid(None, "state_dir", m));
+    match crate::state::InstanceLock::held(lock) {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(e) => return refuse(format!("whether PolyWAN runs cannot be checked ({e}), so state_dir cannot be compared with the running one")),
+    }
+    let runtime = lock.parent().unwrap_or(Path::new("/run/polywan"));
+    match crate::state::state_dir_record(runtime) {
+        Ok(Some(running)) if running == candidate => None,
+        Ok(Some(running)) => refuse(format!(
+            "state_dir cannot change while PolyWAN runs (it uses {}); to move it, stop PolyWAN, move the state directory, then start (FR-CFG-4)",
+            running.display()
+        )),
+        Ok(None) => refuse(format!(
+            "PolyWAN runs, but its record of the state directory is missing from {}, so state_dir cannot be compared with the running one; restart PolyWAN to write it",
+            runtime.display()
+        )),
+        Err(e) => refuse(format!(
+            "PolyWAN runs, but its record of the state directory cannot be read ({e}), so state_dir cannot be compared with the running one"
+        )),
+    }
 }
 
 /// The server's message in an error response (FR-API-3).
@@ -523,20 +557,23 @@ pub async fn reload(socket: &Path, if_digest: Option<&str>, json: bool) -> Resul
     Ok(())
 }
 
-/// `forget-uplink` (FR-MARK-4, §9): through the control socket while the
-/// daemon runs; offline only when no daemon listens, never after a
-/// permission or protocol failure.
-pub async fn forget(socket: &Path, name: &str, config: &Path, lock: &Path) -> Result<()> {
-    if !crate::config::valid_uplink_name(name) {
-        bail!("{name:?} is not an uplink name");
-    }
-    match post(socket, &format!("/v1/uplinks/{name}/forget"), None, api::DEADLINE).await {
+/// `forget KIND NAME` (FR-MARK-4, §9): through the control socket while
+/// the daemon runs; offline only when no daemon listens, never after a
+/// permission or protocol failure. `incomplete` exits with 1 (FR-API-3).
+pub async fn forget(socket: &Path, kind: &str, name: &str, json: bool, config: &Path, lock: &Path) -> Result<()> {
+    let kind = crate::config::BindingKind::from_word(kind).ok_or_else(|| anyhow::anyhow!("{kind:?} is not a kind"))?;
+    let body = serde_json::json!({"kind": kind, "name": name}).to_string();
+    let answer = match post(socket, "/v1/forget", Some(body), api::DEADLINE).await {
         Ok((status, v)) => {
             if status != StatusCode::OK {
-                bail!("forget {name}: {status}: {}", error_text(&v));
+                bail!(
+                    "forget {} {name}: {}: {}",
+                    kind.word(),
+                    v["error"]["code"].as_str().unwrap_or(status.as_str()),
+                    error_text(&v)
+                );
             }
-            crate::say!("uplink {name:?} forgotten; id {} can be reused", v["number"]);
-            Ok(())
+            v
         }
         Err(client::Error::Connect(e))
             if matches!(
@@ -544,29 +581,56 @@ pub async fn forget(socket: &Path, name: &str, config: &Path, lock: &Path) -> Re
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
             ) =>
         {
-            forget_offline(config, name, lock)
+            serde_json::to_value(forget_offline(config, kind, name, lock)?)?
         }
-        Err(e) => Err(anyhow::anyhow!("{}: {e} (not retried offline)", socket.display())),
+        Err(e) => return Err(anyhow::anyhow!("{}: {e} (not retried offline)", socket.display())),
+    };
+    if json {
+        crate::say!("{answer}");
+    } else if answer["result"] == "released" {
+        crate::say!("{} {name:?} forgotten; number {} can be reused", kind.word(), answer["number"]);
     }
+    if answer["result"] != "released" {
+        bail!(
+            "forget {} {name}: {}: {}",
+            kind.word(),
+            answer["result"].as_str().unwrap_or("unknown"),
+            answer["reason"].as_str().unwrap_or("")
+        );
+    }
+    Ok(())
 }
 
-/// Offline: root, the configuration and the instance lock (FR-MARK-4).
-fn forget_offline(path: &Path, name: &str, lock: &Path) -> Result<()> {
+/// Offline: root, the trusted configuration and the instance lock
+/// (FR-MARK-4, IMPL-6); the manifest must be one this release recognises.
+fn forget_offline(
+    path: &Path,
+    kind: crate::config::BindingKind,
+    name: &str,
+    lock: &Path,
+) -> Result<crate::doc::answer::ForgetAnswer> {
+    if !nix::unistd::geteuid().is_root() {
+        bail!("forget without a running daemon needs root");
+    }
     let cfg = load_trusted(path)?;
     let _lock = crate::state::InstanceLock::acquire(lock).map_err(|e| anyhow::anyhow!("{e}; stop the daemon first"))?;
     let dir = crate::state::StateDir {
         path: cfg.state_dir.clone(),
     };
     let mut m = dir
-        .manifest()?
-        .ok_or_else(|| anyhow::anyhow!("no manifest in {}", cfg.state_dir.display()))?;
-    if cfg.uplinks.iter().any(|u| u.name == name) {
-        bail!("uplink {name:?} is still in the configuration; remove it first");
-    }
-    let id = m.forget(name).map_err(|(_, e)| anyhow::anyhow!(e))?;
-    dir.write_manifest(&m)?;
-    crate::say!("uplink {name:?} forgotten; id {id} can be reused");
-    Ok(())
+        .manifest()
+        .map_err(|e| anyhow::Error::new(crate::daemon::unrecognised(&e)))?
+        .ok_or_else(|| anyhow::anyhow!("no manifest in {}: nothing is recorded", cfg.state_dir.display()))?;
+    let outcome = crate::worker::forget(
+        &dir,
+        &mut m,
+        kind,
+        name,
+        &cfg,
+        Path::new(crate::state::PIN_DIR),
+    )
+    .map_err(|(code, e)| anyhow::anyhow!("forget {} {name}: {}: {e}", kind.word(), code.as_str()))?;
+    Ok(crate::daemon::forget_answer(kind, name.to_owned(), outcome))
 }
 
 /// Prints a test's reports; an error if a channel did not succeed or none
@@ -684,7 +748,7 @@ mod tests {
             "bad.toml",
             "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\nprioriy = 1\n[uplink.ipv4]\n",
         );
-        let (digest, d) = check_candidate(&bad, true).await.unwrap();
+        let (digest, d) = check_candidate(&bad, true, Path::new("/nonexistent/lock")).await.unwrap();
         assert_eq!(digest, Some(crate::config::digest(&std::fs::read(&bad).unwrap())));
         let v = serde_json::to_value(check_answer(&bad, digest, &d)).unwrap();
         assert_eq!(v["result"], "rejected");
@@ -701,14 +765,14 @@ mod tests {
             "good.toml",
             "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
         );
-        let (digest, d) = check_candidate(&good, true).await.unwrap();
+        let (digest, d) = check_candidate(&good, true, Path::new("/nonexistent/lock")).await.unwrap();
         let v = serde_json::to_value(check_answer(&good, digest.clone(), &d)).unwrap();
         assert_eq!(v["result"], "accepted");
         assert_eq!(v["digest"].as_str(), digest.as_deref());
         expect_code(&v, Code::NoDefaultLines);
         assert_eq!(v["findings"][0]["severity"], "warning");
         // A file that cannot be read has no digest.
-        let (digest, d) = check_candidate(Path::new("/nonexistent/polywan.toml"), true)
+        let (digest, d) = check_candidate(Path::new("/nonexistent/polywan.toml"), true, Path::new("/nonexistent/lock"))
             .await
             .unwrap();
         assert_eq!(digest, None);

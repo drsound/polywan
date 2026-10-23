@@ -22,7 +22,15 @@ use crate::system::Scope;
 use crate::test_hooks;
 
 pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
-    let manifest = state_dir.manifest().context("manifest")?;
+    // IMPL-6: a manifest this release does not recognise is never used,
+    // rewritten or removed: cleanup refuses to run.
+    let manifest = state_dir.manifest().map_err(|e| {
+        anyhow!(
+            "{} the manifest is not recognised, so cleanup does not run: {e}. {}",
+            crate::doc::Code::StateUnrecognised.as_str(),
+            state::clean_start(&e.path)
+        )
+    })?;
     // IMPL-7: the union of the installed layout (the manifest's) and the
     // configured one, each with its own route protocol; teardown removes
     // what both share once.
@@ -83,11 +91,9 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
             );
         }
     }
+    // FR-REC-4: the checkpoint goes, so that the next start is cold; the
+    // drain state, the window record and the email state stay.
     test_hooks::step("remove the state files and the manifest").map_err(|e| anyhow!(e))?;
-    state_dir.reset().context("state files")?;
-    let path = state_dir.path.join(state::MANIFEST);
-    match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| path.display().to_string()),
-        _ => Ok(()),
-    }
+    state_dir.remove_checkpoint().context("health checkpoint")?;
+    state_dir.remove_manifest().context("manifest")
 }

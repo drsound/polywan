@@ -8,6 +8,8 @@ use std::net::IpAddr;
 
 use serde::Serialize;
 
+use crate::config::BindingKind;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Status {
@@ -27,6 +29,92 @@ pub struct Status {
     /// The active findings (FR-API-6, FR-API-7); package 17 completes the
     /// section (bounds, incidents, the order of degraded findings).
     pub findings: Vec<crate::doc::Finding>,
+    /// FR-API-6's `bindings` (FR-MARK-4).
+    pub bindings: Bindings,
+}
+
+/// Every binding of the manifest with whether the running configuration
+/// uses it, the counts per kind, and the pending label clears (FR-MARK-4).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Bindings {
+    pub kinds: Vec<KindBindings>,
+    pub pending_clears: Vec<PendingClear>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct KindBindings {
+    pub kind: BindingKind,
+    pub keys: Vec<KeyBinding>,
+    pub used: u32,
+    pub reserved: u32,
+    /// Free numbers of the kind's numbering: uplinks and overlays share
+    /// the path ids.
+    pub free: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct KeyBinding {
+    pub key: String,
+    pub number: u8,
+    /// Used by the running configuration; otherwise reserved until
+    /// `polywan forget`.
+    pub in_use: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PendingClear {
+    pub uplink: String,
+    pub number: u8,
+    /// When `forget uplink` first asked for it (RFC 3339, UTC).
+    pub since: String,
+}
+
+impl Bindings {
+    /// The bindings of `manifest`, in use when `config` names their key.
+    pub fn of(manifest: &crate::state::Manifest, config: &crate::config::Config) -> Bindings {
+        let used = config.binding_keys();
+        let kinds = BindingKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let keys: Vec<KeyBinding> = manifest
+                    .bindings
+                    .iter()
+                    .filter(|b| b.kind == kind)
+                    .map(|b| KeyBinding {
+                        key: b.key.clone(),
+                        number: b.number,
+                        in_use: used.iter().any(|(k, n)| *k == kind && *n == b.key),
+                    })
+                    .collect();
+                let in_use = keys.iter().filter(|k| k.in_use).count() as u32;
+                let numbers = kind.numbers();
+                let taken = manifest.bindings.iter().filter(|b| b.kind.numbers() == numbers).count() as u32;
+                KindBindings {
+                    kind,
+                    used: in_use,
+                    reserved: keys.len() as u32 - in_use,
+                    free: u32::from(numbers.max()).saturating_sub(taken),
+                    keys,
+                }
+            })
+            .collect();
+        Bindings {
+            kinds,
+            pending_clears: manifest
+                .pending_clears
+                .iter()
+                .map(|p| PendingClear {
+                    uplink: p.key.clone(),
+                    number: p.number,
+                    since: p.since.clone(),
+                })
+                .collect(),
+        }
+    }
 }
 
 impl Status {
@@ -106,6 +194,43 @@ impl From<&crate::quality::Stats> for Statistics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn as19_bindings_show_every_key_with_counts() {
+        let two = "[[downlink]]\ninterface = \"lan\"\n\
+            [[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n\
+            [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv4]\n";
+        let mut m = crate::state::Manifest::new(&crate::config::resolved(two));
+        let only_b = crate::config::resolved(&two.replace("name = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n[[uplink]]\n", ""));
+        m.bind(&only_b).unwrap();
+        m.forget(BindingKind::Uplink, "a", &only_b.config, "t").unwrap();
+        let b = Bindings::of(&m, &only_b.config);
+        let uplinks = &b.kinds[0];
+        assert_eq!(uplinks.kind, BindingKind::Uplink);
+        assert_eq!(
+            (uplinks.used, uplinks.reserved, uplinks.free),
+            (1, 1, 61),
+            "{uplinks:?}"
+        );
+        assert_eq!(
+            uplinks.keys,
+            [
+                KeyBinding {
+                    key: "a".into(),
+                    number: 1,
+                    in_use: false
+                },
+                KeyBinding {
+                    key: "b".into(),
+                    number: 2,
+                    in_use: true
+                }
+            ]
+        );
+        assert_eq!(b.kinds[1].free, 61, "overlays share the path ids");
+        assert_eq!(b.kinds[2].free, 31);
+        assert_eq!(b.pending_clears[0].uplink, "a");
+    }
 
     #[test]
     fn summaries_name_the_status_its_reasons_and_the_active_sets() {

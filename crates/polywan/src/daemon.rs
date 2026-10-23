@@ -22,7 +22,7 @@ use crate::discover::{self, Discovered};
 use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer};
 use crate::doc::finding::logged;
 use crate::doc::{
-    Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Finding, ForgetResult, HealthState, Object, ObjectKind,
+    Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Finding, HealthState, Object, ObjectKind,
     ReloadResult, RepairedKind, Severity, StepKind, WriteResult,
 };
 use crate::events::{self, Bus, EventBody, NewEvent};
@@ -38,7 +38,7 @@ use crate::quality;
 use crate::reconcile::{self, DiffInput, Failure, FailureKind, Op};
 use crate::sdnotify;
 use crate::select::{self, Candidate};
-use crate::state::{self, Checkpoint, InstanceLock, Manifest, PathCheckpoint, StateDir};
+use crate::state::{self, Checkpoint, Data, InstanceLock, Manifest, PathCheckpoint, StateDir};
 use crate::status::{self, Status};
 use crate::sysctl;
 use crate::system::{Change, Scope, System};
@@ -178,10 +178,11 @@ enum Active {
         /// The digest the client read (FR-CFG-9).
         if_digest: Option<String>,
     },
-    /// The binding of a removed uplink is being released (FR-MARK-4).
+    /// `forget KIND NAME` in the persistence lane (FR-MARK-4).
     Forgetting {
         seq: u64,
-        uplink: String,
+        kind: config::BindingKind,
+        name: String,
         reply: oneshot::Sender<Answer>,
     },
     /// Applied when the applied generation reaches `target`, which the pass
@@ -590,43 +591,45 @@ pub async fn run(opts: Options) -> Result<()> {
     } else {
         StateDir::open(&checked.config.state_dir).context("state directory")?
     };
+    // IMPL-6: the manifest is classified before anything else of the state
+    // directory is touched; one this release does not recognise is never
+    // interpreted, adopted, rewritten or removed, `--reset-state`
+    // included.
+    let manifest = state_dir.manifest().map_err(|e| unrecognised(&e))?;
     if opts.reset_state && !opts.dry_run {
         state_dir.reset().context("--reset-state")?;
     }
-    // IMPL-6: a reset discards a corrupt or unknown-version manifest, never
-    // one that reads; the write-ahead below replaces it.
-    let manifest = match state_dir.manifest() {
-        Err(e @ state::StateError::Corrupt { .. }) if opts.reset_state && !opts.dry_run => {
-            warn!("--reset-state: unreadable manifest discarded ({e}); artifacts are adopted as without one");
-            None
-        }
-        m => m.context("manifest")?,
-    };
-    // FR-MARK-4: recorded names get their numbers back.
+    // FR-MARK-4: recorded keys get their numbers back.
     let recorded = manifest.as_ref().map(Manifest::bindings).unwrap_or_default();
     let config_warnings = checked.warnings;
     let cfg = config::resolve(Arc::new(checked.config), &recorded)
         .map_err(|e| ConfigRefused(config::refusal_text(&opts.config, &e)))?;
-    let (manifest, without_manifest) = match manifest {
-        Some(m) => {
-            if let Some(conflict) = m.check(&cfg) {
-                return Err(ConfigRefused(conflict.to_string()).into());
-            }
-            (m, false)
-        }
-        None => (Manifest::new(&cfg), true),
-    };
-    // IMPL-6: unreadable drain intent refuses startup before any mutation;
+    if let Some(conflict) = manifest.as_ref().and_then(|m| m.check(&cfg)) {
+        return Err(ConfigRefused(conflict.to_string()).into());
+    }
+    // IMPL-6: a corrupt drain state refuses startup before any mutation
+    // (`--reset-state` discards it), one of another format is discarded;
     // FR-SEL-3: the intent of uplinks no longer configured is dropped
     // durably before routing changes.
-    let mut drain = state_dir
-        .drain()
-        .map_err(|e| anyhow::anyhow!("drain state: {e} (`run --reset-state` discards it)"))?;
+    let drain_path = state_dir.file(state::DRAIN);
+    let (mut drain, mut rewrite_drain) = match state_dir.drain() {
+        Ok(Data::Found(d)) => (d, false),
+        Ok(Data::Missing) => (state::DrainState::default(), false),
+        Ok(Data::Discarded(e)) => {
+            let names = state::DrainState::names_in(&drain_path);
+            let were = if names.is_empty() {
+                String::new()
+            } else {
+                format!(" ({} were drained)", names.join(", "))
+            };
+            warn!("drain state discarded: {e}; every uplink starts undrained{were}");
+            (state::DrainState::default(), true)
+        }
+        Err(e) => bail!("drain state: {e} (`run --reset-state` discards it)"),
+    };
     let recorded = drain.drained.len();
     drain.drained.retain(|n| cfg.uplinks.iter().any(|u| u.name == *n));
-    if drain.drained.len() != recorded && !opts.dry_run {
-        state_dir.write_drain(&drain).context("writing the drain state")?;
-    }
+    rewrite_drain |= drain.drained.len() != recorded;
     let drained = cfg
         .uplinks
         .iter()
@@ -648,18 +651,37 @@ pub async fn run(opts: Options) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
 
-    let mut findings = system_findings(&system, &cfg).await;
-    if without_manifest {
-        findings.extend(checks::adoptable(&system, layout, cfg.routing.route_protocol));
-    }
+    let findings = system_findings(&system, &cfg).await;
     report(&findings)?;
+    // IMPL-6: without a manifest, PolyWAN objects are never adopted: the
+    // numbers they encode cannot be bound to keys.
+    let manifest = match manifest {
+        Some(m) => m,
+        None => {
+            let orphans = orphaned(&system, layout, &cfg).await;
+            if orphans.has_errors() {
+                return Err(ConfigRefused(orphans.errors().join("\n")).into());
+            }
+            Manifest::new(&cfg)
+        }
+    };
 
     let (probe_tx, probe_rx) = mpsc::channel(256);
     let mut manifest = manifest;
     if !opts.dry_run {
+        if rewrite_drain {
+            state_dir.write_drain(&drain).context("writing the drain state")?;
+        }
         // Write-ahead (IMPL-5, FR-REC-1 step 1): before any mutation.
-        manifest.bind(&cfg);
+        manifest
+            .bind(&cfg)
+            .map_err(|e| anyhow::anyhow!("binding the configuration: {e}"))?;
         state_dir.write_manifest(&manifest).context("writing the manifest")?;
+        // The runtime record of this run's state directory (IMPL-5).
+        let runtime_dir = opts.lock.parent().unwrap_or(Path::new("/run/polywan"));
+        if let Err(e) = state::write_state_dir_record(runtime_dir, &cfg.state_dir) {
+            warn!("{e}: online check-config cannot compare state_dir with this run's");
+        }
     }
     let io = Io::start().context("starting the I/O thread")?;
     let (lanes, done_rx) = Lanes::start(&io, state_dir.clone(), manifest.clone());
@@ -844,6 +866,68 @@ pub async fn run(opts: Options) -> Result<()> {
     d.event_loop(subscription, probe_rx, done_rx, orders_rx).await
 }
 
+/// The answer of `forget` (FR-API-3), online and offline.
+pub fn forget_answer(kind: config::BindingKind, name: String, o: worker::ForgetOutcome) -> ForgetAnswer {
+    ForgetAnswer {
+        result: o.result,
+        kind,
+        name,
+        number: o.number.into(),
+        reason: o.reason,
+    }
+}
+
+/// IMPL-6: a manifest this release does not recognise stops the start with
+/// exit status 78, naming the file and the clean-start procedure.
+pub fn unrecognised(e: &state::StateError) -> ConfigRefused {
+    ConfigRefused(format!(
+        "{} the manifest is not recognised: {e}. {}",
+        Code::StateUnrecognised.as_str(),
+        state::clean_start(&e.path)
+    ))
+}
+
+/// IMPL-6 without a manifest: PolyWAN's tagged rules and routes in the
+/// configured ranges, its nftables table (in managed mode: in external
+/// mode the administrator loads it, FR-FW-2) or its pinned group links
+/// refuse the start; an inspection that fails refuses it too, never
+/// counting as absence.
+async fn orphaned(system: &crate::system::System, layout: Layout, cfg: &Resolved) -> checks::Findings {
+    let mut f = checks::orphans(system, layout, cfg.routing.route_protocol);
+    let mut refuse = |what: String| {
+        f.error(
+            Code::StateUnrecognised,
+            Object::daemon(),
+            format!("{what}. {}", state::clean_start_without_manifest()),
+        )
+    };
+    if cfg.firewall.mode == FirewallMode::Managed {
+        match nftctl::table(&cfg.firewall.nft_path).await {
+            Ok(None) => {}
+            Ok(Some(_)) => refuse(format!(
+                "there is no manifest, but the table inet {} exists: it is never adopted without the manifest",
+                nft::TABLE
+            )),
+            Err(e) => refuse(format!(
+                "there is no manifest, and whether the table inet {} exists cannot be checked: {e}",
+                nft::TABLE
+            )),
+        }
+    }
+    match state::pins_exist(Path::new(state::PIN_DIR)) {
+        Ok(false) => {}
+        Ok(true) => refuse(format!(
+            "there is no manifest, but pinned group links exist under {}",
+            state::PIN_DIR
+        )),
+        Err(e) => refuse(format!(
+            "there is no manifest, and {} cannot be listed: {e}",
+            state::PIN_DIR
+        )),
+    }
+    f
+}
+
 /// The event types the email queue admits: none without email (FR-MAIL-2).
 fn email_selection(cfg: &Resolved) -> Vec<String> {
     cfg.notify.email.as_ref().map(|e| e.events.clone()).unwrap_or_default()
@@ -873,7 +957,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
         .system;
     f.extend(system_findings(&system, cfg).await);
     if without_manifest {
-        f.extend(checks::adoptable(&system, layout, cfg.routing.route_protocol));
+        f.extend(orphaned(&system, layout, cfg).await);
     }
     // The flowtable inspection of a reload, which refuses when it fails;
     // its findings once, also when the ruleset's inspection above failed.
@@ -1063,10 +1147,13 @@ impl Daemon {
     fn load_checkpoint(&mut self) {
         let structure: state::RecordedStructure = self.cfg.structural().into();
         let checkpoint = match self.state_dir.checkpoint() {
-            Ok(Some(c)) if c.valid(&self.boot_id, now_ms(), &structure) => Some(c),
-            Ok(_) => None,
-            Err(e) => {
-                warn!("health checkpoint ignored: {e}");
+            Ok(Data::Found(c)) if c.valid(&self.boot_id, now_ms(), &structure) => Some(c),
+            Ok(Data::Found(_) | Data::Missing) => None,
+            Ok(Data::Discarded(e)) | Err(e) => {
+                warn!(
+                    "{} the health checkpoint is ignored ({e}): every path starts cold",
+                    Code::HealthCheckpointIgnored.as_str()
+                );
                 None
             }
         };
@@ -1513,7 +1600,6 @@ impl Daemon {
 
     fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
-            version: 1,
             boot_id: self.boot_id.clone(),
             boottime_ms: now_ms(),
             config_digest: self.cfg.digest.clone(),
@@ -1534,6 +1620,9 @@ impl Daemon {
                         since_ms: p.since_ms,
                         passes: snap.passes,
                         failures: snap.failures,
+                        // Gateway retention's producer is FR-DISC-3's
+                        // (implementation package 12).
+                        last_gateway: None,
                     }
                 })
                 .collect(),
@@ -1568,7 +1657,7 @@ impl Daemon {
                 self.command = Some(Active::Reloading { reply, if_digest });
                 self.start_reload();
             }
-            Action::Forget { uplink } => self.start_forget(uplink, reply),
+            Action::Forget { kind, name } => self.start_forget(kind, name, reply),
         }
     }
 
@@ -1645,21 +1734,17 @@ impl Daemon {
         }
     }
 
-    /// FR-MARK-4: releases the binding of an uplink no longer configured.
-    fn start_forget(&mut self, uplink: String, reply: oneshot::Sender<Answer>) {
-        if self.cfg.uplinks.iter().any(|u| u.name == uplink) {
-            let _ = reply.send(Answer::error(
-                ErrorCode::InUse,
-                format!("uplink {uplink:?} is still in the configuration; remove it and reload first"),
-            ));
-            return;
-        }
+    /// FR-MARK-4: `forget KIND NAME`, decided against the running
+    /// configuration in the persistence lane, which owns the manifest.
+    fn start_forget(&mut self, kind: config::BindingKind, name: String, reply: oneshot::Sender<Answer>) {
         let seq = self.next_seq();
         match self.lanes.persist(PersistJob::Forget {
             seq,
-            uplink: uplink.clone(),
+            kind,
+            name: name.clone(),
+            config: Arc::clone(&self.cfg.config),
         }) {
-            Ok(()) => self.command = Some(Active::Forgetting { seq, uplink, reply }),
+            Ok(()) => self.command = Some(Active::Forgetting { seq, kind, name, reply }),
             Err(Lost::Full) => {
                 let _ = reply.send(Answer::error(ErrorCode::Busy, "the state directory is busy; not taken"));
             }
@@ -1667,26 +1752,23 @@ impl Daemon {
         }
     }
 
-    fn forgotten(&mut self, seq: u64, result: std::result::Result<u8, (ErrorCode, String)>) {
-        let Some(Active::Forgetting { uplink, reply, .. }) = self
+    fn forgotten(&mut self, seq: u64, result: std::result::Result<worker::ForgetOutcome, (ErrorCode, String)>) {
+        let Some(Active::Forgetting { kind, name, reply, .. }) = self
             .command
             .take_if(|c| matches!(c, Active::Forgetting { seq: s, .. } if *s == seq))
         else {
             return;
         };
         let answer = match result {
-            Ok(id) => {
-                info!(uplink = %uplink, id, "uplink forgotten");
-                let answer = ForgetAnswer {
-                    result: ForgetResult::Released,
-                    name: uplink,
-                    number: id.into(),
-                };
-                Answer::json(StatusCode::OK, &answer)
+            Ok(o) => {
+                info!(kind = kind.word(), name = %name, number = o.number, result = o.result.as_str(), reason = o.reason.as_deref().unwrap_or(""), "forget");
+                Answer::json(StatusCode::OK, &forget_answer(kind, name, o))
             }
             Err((code, e)) => Answer::error(code, e),
         };
         let _ = reply.send(answer);
+        // A pending clear is a finding of the status (FR-MARK-4).
+        self.status_dirty = true;
         self.intent_written();
     }
 
@@ -1887,7 +1969,21 @@ impl Daemon {
                 .iter()
                 .chain(&self.file_findings)
                 .cloned()
+                .chain(self.manifest.pending_clears.iter().filter_map(|p| {
+                    logged(Finding::new(
+                        Code::ForgetIncomplete,
+                        Severity::Warning,
+                        Object::uplink(&p.key),
+                        format!("forget uplink {} is incomplete", p.key),
+                        format!(
+                            "Run polywan forget uplink {} again later. Why: its id {} is released only once its conntrack label bit is cleared on every connection, which has not completed; the id stays reserved meanwhile.",
+                            p.key, p.number
+                        ),
+                        p.since.clone(),
+                    ))
+                }))
                 .collect(),
+            bindings: status::Bindings::of(&self.manifest, &self.cfg.config),
         }
     }
 
@@ -2907,6 +3003,7 @@ impl Daemon {
             }
             Done::Bound { seq, result, manifest } => {
                 self.manifest = manifest;
+                self.status_dirty = true;
                 self.reload_bound(seq, result);
             }
             Done::HandedBack { seq, result, manifest } => {

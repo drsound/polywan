@@ -26,9 +26,9 @@ use common::*;
 /// state directory, refused by the offline commands too), a
 /// configured account is absent or prohibited, or the configuration
 /// conflicts with the manifest's structural settings or uplink identities;
-/// with 1 for other startup failures (a held instance lock, corrupt drain
-/// state or manifest, an unsupported nftables). `--reset-state` discards a
-/// corrupt manifest (IMPL-6).
+/// with 1 for other startup failures (a held instance lock, a corrupt
+/// drain state, an unsupported nftables). The manifest cases are AS-47's
+/// below.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn impl10_configuration_exit_status() -> Result<()> {
@@ -62,7 +62,7 @@ fn impl10_configuration_exit_status() -> Result<()> {
     std::fs::create_dir_all(&f.state)?;
     std::fs::set_permissions(&f.state, std::fs::Permissions::from_mode(0o777))?;
     refused(&f.run_refused(&[])?, 78, "state_dir")?;
-    for command in [&["cleanup"][..], &["forget-uplink", "gone"]] {
+    for command in [&["cleanup"][..], &["forget", "uplink", "gone"]] {
         let out = f.cli_config(command)?;
         let text = polywan::output_text(&out);
         assert!(
@@ -97,30 +97,99 @@ fn impl10_configuration_exit_status() -> Result<()> {
     f.wait_installed(&t)?;
     refused(&f.run_refused(&[])?, 1, "instance lock")?;
     f.stop()?;
-    // Conflicts with the manifest: structure, then identities.
+    // A conflict with the manifest's structural settings (identities
+    // cannot conflict: recorded keys get their numbers back, FR-MARK-4).
     let routing = "table_base = 2000\n";
     f.write_config(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), routing, ""))?;
     refused(&f.run_refused(&[])?, 78, "structural settings differ")?;
-    // Corrupt state files fail startup with 1 (IMPL-6).
+    // A corrupt drain state fails startup with 1 (IMPL-6) unless
+    // `--reset-state`, which discards it.
     f.write_config(&config)?;
     let drain = f.state.join("drain.json");
-    std::fs::write(&drain, "{")?;
+    std::fs::write(&drain, "polywan drain 2 1\n{")?;
+    std::fs::set_permissions(&drain, std::fs::Permissions::from_mode(0o600))?;
     refused(&f.run_refused(&[])?, 1, "drain state:")?;
     std::fs::remove_file(&drain)?;
-    let manifest = f.state.join("manifest.json");
-    let valid = std::fs::read(&manifest)?;
-    std::fs::write(&manifest, "{\"version\": 7}\n")?;
-    refused(&f.run_refused(&[])?, 1, "unknown state file version 7")?;
-    // `--reset-state` discards it; the artifacts are adopted as without a
-    // manifest, which is written again.
-    f.start_with(&t, &["--reset-state"])?;
+    Ok(())
+}
+
+/// AS-47, the manifest cases (IMPL-5, IMPL-6): a manifest of another major
+/// version (2.0's, without a header), of a later format of this major
+/// version, a corrupt one, each with and without `--reset-state`, stop the
+/// startup with 78 and the clean-start procedure, are left as they are,
+/// and make `cleanup` refuse; a missing manifest with tagged objects, or
+/// with only the `inet polywan` table, stops the startup only, and
+/// `cleanup` without a manifest removes the tagged objects and the table.
+/// Pending: an earlier format lacking a later addition (none exists while
+/// the major version has one manifest format), pinned group links
+/// (implementation package 14), the partial-artifact cases of 2.1's
+/// objects (packages 5 to 9).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as47_unrecognised_and_missing_manifests() -> Result<()> {
+    let t = build();
+    let config = polywan::ipv4(&ab());
+    let mut f = t.start_polywan(&config)?;
     f.wait_installed(&t)?;
-    assert!(f.log().contains("unreadable manifest discarded"), "{}", f.log());
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&manifest)?)?["uplinks"],
-        serde_json::from_slice::<serde_json::Value>(&valid)?["uplinks"]
-    );
+    f.stop()?;
+    let manifest = f.state.join("manifest.json");
+    let valid = std::fs::read_to_string(&manifest)?;
+    let body = valid.split_once('\n').context("header")?.1.to_owned();
+    let drain = f.state.join("drain.json");
+    for (text, why) in [
+        ("{\"version\": 1, \"uplinks\": [{\"id\": 1, \"name\": \"a\", \"removed\": false}]}\n".to_owned(), "no PolyWAN header"),
+        (format!("polywan manifest 2 {}\n{body}", 99), "format 99"),
+        ("polywan manifest 2 1\n{\"structure\": ".to_owned(), "corrupt"),
+    ] {
+        std::fs::write(&manifest, &text)?;
+        std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600))?;
+        for options in [&[][..], &["--reset-state"]] {
+            std::fs::write(&drain, "polywan drain 2 1\n{\"drained\": []}\n")?;
+            std::fs::set_permissions(&drain, std::fs::Permissions::from_mode(0o600))?;
+            let out = f.run_refused(options)?;
+            refused(&out, 78, "state_unrecognised")?;
+            refused(&out, 78, why)?;
+            refused(&out, 78, "move ")?;
+            assert_eq!(std::fs::read_to_string(&manifest)?, text, "{options:?}: never rewritten");
+            assert!(drain.exists(), "{options:?}: the validations precede --reset-state's discard");
+        }
+        let out = f.cli_config(&["cleanup"])?;
+        assert!(
+            !out.status.success() && polywan::output_text(&out).contains("state_unrecognised"),
+            "{}",
+            polywan::output_text(&out)
+        );
+        assert_eq!(std::fs::read_to_string(&manifest)?, text, "cleanup leaves it");
+        assert!(tagged(&t, "249")? > 0, "cleanup removed nothing");
+    }
+    // Missing, with the tagged objects and the table: startup only.
+    std::fs::remove_file(&manifest)?;
+    for options in [&[][..], &["--reset-state"]] {
+        refused(&f.run_refused(options)?, 78, "tagged with route_protocol 249")?;
+    }
+    // Missing, with only the table: a cleanup in external mode, without a
+    // manifest, removes the rules and routes and leaves the table.
+    let r = t.router();
+    f.write_config(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "",
+        "[firewall]\nmode = \"external\"\n",
+    ))?;
+    polywan::succeeded(f.cli_config(&["cleanup"])?)?;
+    f.write_config(&config)?;
+    assert_eq!(tagged(&t, "249")?, 0);
+    assert!(r.sh("nft list table inet polywan").is_ok());
+    refused(&f.run_refused(&[])?, 78, "the table inet polywan exists")?;
+    // `cleanup` without a manifest removes the table; then a cold start.
+    polywan::succeeded(f.cli_config(&["cleanup"])?)?;
+    assert!(r.sh("nft list table inet polywan").is_err(), "the table is removed");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
+    assert!(std::fs::read_to_string(&manifest)?.starts_with("polywan manifest 2 1\n"));
     f.stop()?;
     Ok(())
 }

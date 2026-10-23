@@ -1025,6 +1025,11 @@ fn as20_state_dir_moves_only_while_stopped() -> Result<()> {
     let new = f.dir.join("moved-state");
     f.state = new.clone();
     f.write_config(&polywan::ipv4(&ab()))?;
+    // AS-58: online check-config refuses the change while the daemon runs,
+    // as the reload does (FR-CFG-4, FR-CFG-8).
+    let out = f.cli_config(&["check-config"])?;
+    let text = polywan::output_text(&out);
+    assert!(!out.status.success() && text.contains("state_dir cannot change while PolyWAN runs"), "{text}");
     f.reload()?;
     f.wait_log(&t, "reload_failed", 1, Duration::from_secs(5))?;
     assert!(f.log().contains("state_dir cannot change on reload"), "{}", f.log());
@@ -1057,14 +1062,24 @@ fn as20_state_dir_moves_only_while_stopped() -> Result<()> {
 
 per_family!(as19_reload_adds_removes_reorders_and_protects_ids);
 
-/// AS-19: a reload adding, removing and reordering uplinks leaves the
-/// connections of unchanged uplinks alone; reusing the id of a removed
-/// uplink is refused until `forget-uplink`.
+/// AS-19 (FR-MARK-4): a reload adding, removing and reordering uplinks
+/// leaves the connections of unchanged uplinks alone and moves no id; a
+/// removed name keeps its id reserved and gets it back when re-added, a
+/// renamed uplink gets a new id; each id is persisted before any artifact
+/// uses it (the manifest records it while every reconciliation step is
+/// made to fail); `status` shows every binding; `forget uplink` records
+/// its label clear and stays `incomplete`, the id reserved, until the
+/// clear exists (implementation package 10); a fresh state directory
+/// started twice with the same file gives the same ids. Pending here:
+/// overlays among the blocks reordered (package 9).
 fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()> {
     let t = build();
-    let mut f = t.start_polywan(&polywan::family(&ab(), fam))?;
+    let mut f = t.prepare_polywan(&polywan::family(&ab(), fam))?;
+    let faults = Faults::new(&mut f);
+    f.start(&t)?;
     f.wait_installed(&t)?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    assert_eq!(uplink_bindings(&f)?, [("a".into(), 1, true), ("b".into(), 2, true)]);
     let flows = start_flows(&t, fam, 20, 20)?;
     std::thread::sleep(Duration::from_millis(500));
     // C added first in the file, A removed, B unchanged.
@@ -1078,20 +1093,162 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
     wait_members(&t, fam, &["ppp0", "wanb"], Duration::from_secs(20))?;
     std::thread::sleep(Duration::from_secs(1));
     flows_on_continuous(flows, &[Uplink::B])?;
-    // 2.1: ids are allocated (FR-MARK-4); package 3 rewrites the rest of this scenario.
-    // A renamed uplink is a new key with a new id: the reload is accepted.
-    let reuse = [UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B)];
-    let text = polywan::family(&reuse, fam).replace("name = \"a\"", "name = \"fiber\"");
-    f.write_config(&text)?;
+    assert_eq!(
+        uplink_bindings(&f)?,
+        [("a".into(), 1, false), ("b".into(), 2, true), ("c".into(), 3, true)],
+        "a's id stays reserved, c takes the lowest free one"
+    );
+
+    // Persisted before use: with every reconciliation step failing, the
+    // renamed uplink's id is in the manifest and nothing of it is installed.
+    faults.arm(0)?;
+    let renamed = polywan::family(&[UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B)], fam)
+        .replace("name = \"a\"", "name = \"fiber\"");
+    f.write_config(&renamed)?;
     f.reload()?;
     f.wait_log(&t, "config_reloaded", 2, Duration::from_secs(5))?;
-    f.stop()?;
-    let out = f.cli_config(&["forget-uplink", "a"])?;
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        manifest_bindings(&f)?.contains(&("uplink".into(), "fiber".into(), 4)),
+        "a renamed uplink is a new key with a new id, persisted"
+    );
+    let pinned = format!("{} rule show pref 1204", fam.flag());
+    assert_eq!(t.router().ip(&pinned)?.trim(), "", "no artifact uses id 4 yet");
+    faults.disarm()?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(70))?;
+    assert!(!t.router().ip(&pinned)?.trim().is_empty(), "installed after the manifest");
+
+    // The removed name re-added gets its id back; the others stay reserved.
+    f.write_config(&polywan::family(&ab(), fam))?;
+    f.reload()?;
+    f.wait_log(&t, "config_reloaded", 3, Duration::from_secs(5))?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(20))?;
+    assert_eq!(
+        uplink_bindings(&f)?,
+        [
+            ("a".into(), 1, true),
+            ("b".into(), 2, true),
+            ("c".into(), 3, false),
+            ("fiber".into(), 4, false)
+        ]
+    );
+
+    // forget: refused while configured; for a removed uplink the clear is
+    // recorded and pending, the id reserved.
+    let socket = f.control_socket().display().to_string();
+    let out = f.cli_config(&["forget", "uplink", "a", "--socket", &socket])?;
+    assert!(
+        !out.status.success() && polywan::output_text(&out).contains("in_use"),
+        "{}",
+        polywan::output_text(&out)
+    );
+    let out = f.cli_config(&["forget", "uplink", "c", "--json", "--socket", &socket])?;
+    assert_eq!(out.status.code(), Some(1), "incomplete exits with 1: {}", polywan::output_text(&out));
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!((answer["result"].as_str(), answer["number"].as_u64()), (Some("incomplete"), Some(3)));
+    let status = f.status()?;
+    ::polywan::doc::testing::expect_code(&status, ::polywan::doc::Code::ForgetIncomplete);
+    assert_eq!(status["bindings"]["pending_clears"][0]["uplink"], "c");
+    assert!(uplink_bindings(&f)?.contains(&("c".into(), 3, false)), "still reserved");
+
+    // A fresh state directory, twice, with the same file: the same ids.
+    let reordered = [UplinkSpec::new(Uplink::B), UplinkSpec::new(Uplink::A)];
+    for _ in 0..2 {
+        f.stop()?;
+        polywan::succeeded(f.cli_config(&["cleanup"])?)?;
+        f.write_config(&polywan::family(&reordered, fam))?;
+        f.start(&t)?;
+        f.wait_installed(&t)?;
+        assert_eq!(uplink_bindings(&f)?, [("b".into(), 1, true), ("a".into(), 2, true)]);
+    }
+    Ok(())
+}
+
+/// AS-19 and FR-MARK-4: `forget uplink` records its label clear in the
+/// manifest before anything else; a crash right after that record (at the
+/// clear's step) leaves the clear pending and the id reserved across the
+/// restart, `status` shows `forget_incomplete`, a repeated `forget uplink`
+/// reports `incomplete` again, and a new uplink never takes the id. The
+/// clear itself and the release are implementation package 10's (AS-76).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as19_forget_uplink_stays_pending_across_a_crash() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
+    let faults = Faults::new(&mut f);
     f.start(&t)?;
     f.wait_installed(&t)?;
-    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    polywan::succeeded(f.reload_with(&polywan::ipv4(&ab()[1..]))?)?;
+    std::fs::write(&faults.path, "crash:forget: clear labels")?;
+    let socket = f.control_socket().display().to_string();
+    let out = f.cli_config(&["forget", "uplink", "a", "--socket", &socket])?;
+    assert!(!out.status.success(), "{}", polywan::output_text(&out));
+    f.wait_exit(&t, Duration::from_secs(10))?;
+    faults.disarm()?;
+    let text = std::fs::read_to_string(f.state.join("manifest.json"))?;
+    let manifest: serde_json::Value = serde_json::from_str(text.split_once('\n').context("header")?.1)?;
+    assert_eq!(manifest["pending_clears"][0]["key"], "a", "recorded before the crash");
+    assert!(manifest_bindings(&f)?.contains(&("uplink".into(), "a".into(), 1)));
+    // Restarted with a new uplink: the id stays reserved.
+    f.write_config(&polywan::ipv4(&[UplinkSpec::new(Uplink::B), UplinkSpec::new(Uplink::C)]))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    assert_eq!(
+        uplink_bindings(&f)?,
+        [("a".into(), 1, false), ("b".into(), 2, true), ("c".into(), 3, true)]
+    );
+    let status = f.status()?;
+    ::polywan::doc::testing::expect_code(&status, ::polywan::doc::Code::ForgetIncomplete);
+    let out = f.cli_config(&["forget", "uplink", "a", "--json", "--socket", &socket])?;
+    assert_eq!(out.status.code(), Some(1), "{}", polywan::output_text(&out));
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!((answer["result"].as_str(), answer["number"].as_u64()), (Some("incomplete"), Some(1)));
+    f.stop()?;
+    // Offline too.
+    let out = f.cli_config(&["forget", "uplink", "a", "--json", "--socket", &socket])?;
+    assert_eq!(out.status.code(), Some(1), "{}", polywan::output_text(&out));
     Ok(())
+}
+
+/// The uplink bindings `status` shows: key, number, in use.
+fn uplink_bindings(f: &polywan::Polywan) -> Result<Vec<(String, u64, bool)>> {
+    let status = f.status()?;
+    let kinds = status["bindings"]["kinds"].as_array().context("bindings")?;
+    let uplinks = kinds.iter().find(|k| k["kind"] == "uplink").context("uplink bindings")?;
+    let mut v: Vec<(String, u64, bool)> = uplinks["keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|b| {
+            (
+                b["key"].as_str().unwrap_or_default().to_owned(),
+                b["number"].as_u64().unwrap_or(0),
+                b["in_use"] == true,
+            )
+        })
+        .collect();
+    v.sort_by_key(|b| b.1);
+    Ok(v)
+}
+
+/// The bindings recorded in the manifest: kind, key, number. The file is
+/// a header line and a JSON body (IMPL-5).
+fn manifest_bindings(f: &polywan::Polywan) -> Result<Vec<(String, String, u64)>> {
+    let text = std::fs::read_to_string(f.state.join("manifest.json"))?;
+    let (header, body) = text.split_once('\n').context("the manifest's header")?;
+    anyhow::ensure!(header.starts_with("polywan manifest 2 "), "{header}");
+    let v: serde_json::Value = serde_json::from_str(body)?;
+    Ok(v["bindings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|b| {
+            (
+                b["kind"].as_str().unwrap_or_default().to_owned(),
+                b["key"].as_str().unwrap_or_default().to_owned(),
+                b["number"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect())
 }
 
 per_family!(as32_conntrack_flush);
@@ -1631,7 +1788,8 @@ fn as38_warm_restart_and_cold_start_after_reboot(fam: Family) -> Result<()> {
     wait_members(&t, fam, &["wanb"], Duration::from_secs(10))?;
     let checkpoint = f.dir.join("state/health.json");
     let stamp = |p: &std::path::Path| -> Result<u64> {
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p)?)?;
+        let text = std::fs::read_to_string(p)?;
+        let v: serde_json::Value = serde_json::from_str(text.split_once('\n').context("header")?.1)?;
         Ok(v["boottime_ms"].as_u64().unwrap_or(0))
     };
     let first = stamp(&checkpoint)?;

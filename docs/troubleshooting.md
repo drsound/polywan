@@ -19,7 +19,8 @@ What PolyWAN installed can be read with `ip rule show`, `ip -6 rule show`, `ip r
 - The file, a directory above it, `state_dir`, `firewall.nft_path` or `notify.email.sendmail` is not owned by root or is writable by group or others: fix ownership and mode (`chown root:root`, `chmod go-w`), also of the targets of symbolic links.
 - A group (`api.group`, `api.status_group`) or the hook user does not exist, or `notify.hook_user` has UID 0 or primary group GID 0. The `polywan` group comes with the package; from the static binary it must be created (see [installation](installation.md)). Accounts must be local (see [users and groups](api.md#users-and-groups)).
 - The configuration changes a structural setting (`fwmark_mask`, `table_base`, `rule_priority_base`, `route_protocol`, `firewall.mode`) against what is installed: run `polywan cleanup`, which removes the installed objects with the recorded settings, then start.
-- The configuration reuses the id of an uplink for another name, or changes an uplink's id: give the uplink its old id back, or, if the old uplink is gone for good, run `polywan forget-uplink OLDNAME` (see [forget-uplink](api.md#forget-uplink)).
+- The manifest in the state directory cannot be used (`state_unrecognised`): it cannot be read, is corrupt, was written by another major version of PolyWAN, or by a later release (a downgrade). PolyWAN never uses, changes or removes it, and `--reset-state` does not either; `polywan cleanup` refuses to run with it. To start clean, move the file out of the state directory, run `polywan cleanup` (without a manifest it removes PolyWAN's tagged rules and routes in the configured ranges, the `inet polywan` table and PolyWAN's pinned group links; it cannot remove objects in other ranges or with another route protocol, nor restore system settings, which a reboot clears), then start. After moving the state directory (see [state_dir](configuration.md)), move it back instead.
+- The manifest is missing, but PolyWAN's rules or routes are in the configured ranges, or the `inet polywan` table or PolyWAN's pinned group links exist: they are never adopted without the manifest that records which uplink each number belongs to. Run `polywan cleanup`, then start.
 
 **Exit status 1**: other failures that end startup. The common ones:
 
@@ -28,9 +29,8 @@ What PolyWAN installed can be read with `ip rule show`, `ip -6 rule show`, `ip r
 - A collision: a rule in PolyWAN's priority range, or a route in its table range, that another tool installed. Move PolyWAN's range (`rule_priority_base`, `table_base`) or the other tool's.
 - A flowtable that covers a configured uplink or downlink.
 - A probe target that is an address of the router, or inside the network of a downlink.
-- PolyWAN rules that do not match the configuration, left by an earlier installation whose manifest is gone: run `polywan cleanup` with the current configuration, as the message says, then start.
-- The instance lock is held: another `polywan run`, or a `cleanup`, `forget-uplink` or `notify-test --offline`, is running.
-- A state file in `/var/lib/polywan` is corrupt or of an unknown version, for example after a downgrade. `polywan run --reset-state` discards the drain state and the health checkpoints, and a corrupt manifest; see [upgrades and downgrades](installation.md#upgrades-and-downgrades).
+- The instance lock is held: another `polywan run`, or a `cleanup`, an offline `forget` or `notify-test --offline`, is running.
+- The drain state in `/var/lib/polywan` is corrupt. `polywan run --reset-state` discards the drain state and the health checkpoint, never the manifest; see [upgrades and downgrades](installation.md#upgrades-and-downgrades).
 - A socket path is occupied by something PolyWAN cannot identify as its own: remove it by hand.
 
 ## No internet for the LAN

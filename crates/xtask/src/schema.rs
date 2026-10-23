@@ -356,8 +356,17 @@ mod tests {
             }),
             doc(&ForgetAnswer {
                 result: ForgetResult::Released,
+                kind: polywan::config::BindingKind::Uplink,
                 name: "old".into(),
                 number: 3,
+                reason: None,
+            }),
+            doc(&ForgetAnswer {
+                result: ForgetResult::Incomplete,
+                kind: polywan::config::BindingKind::Uplink,
+                name: "old".into(),
+                number: 3,
+                reason: Some("the label clear is pending".into()),
             }),
             doc(&LaunchAnswer {
                 result: LaunchResult::Unattached,

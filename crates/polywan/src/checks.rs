@@ -388,25 +388,31 @@ fn traversed(path: &Path, link: impl Fn(&Path) -> std::io::Result<Option<PathBuf
     Ok(out)
 }
 
-/// IMPL-6 without a manifest: PolyWAN-tagged rules in the configured range are
-/// adopted only if this configuration's layout produces them (same marks,
-/// masks and tables); a different `fwmark_mask` or `table_base` installed
-/// them otherwise.
-pub fn adoptable(system: &System, layout: Layout, protocol: u8) -> Findings {
+/// IMPL-6 without a manifest: rules and routes tagged with the route
+/// protocol in the configured ranges, of either family whatever the
+/// configuration manages, are never adopted (the numbers they encode
+/// cannot be bound to keys without the manifest), and refuse the start.
+pub fn orphans(system: &System, layout: Layout, protocol: u8) -> Findings {
     let mut f = Findings::default();
-    for family in Family::ALL {
-        for r in system
-            .rules
-            .iter()
-            .filter(|r| r.family == family && r.protocol == protocol && layout.priorities().contains(&r.priority))
-        {
-            if !crate::reconcile::has_role(layout, r) {
-                f.error(Code::StateUnrecognised, Object::daemon(), format!(
-                    "{family}: PolyWAN's rule at priority {} does not match this configuration (another fwmark_mask or table_base installed it?) and there is no manifest to clean it up with: run `cleanup` with this configuration, then start (IMPL-6)",
-                    r.priority
-                ));
-            }
-        }
+    let rules = system
+        .rules
+        .iter()
+        .filter(|r| r.protocol == protocol && layout.priorities().contains(&r.priority))
+        .count();
+    let routes = system
+        .routes
+        .values()
+        .filter(|r| r.protocol == protocol && layout.tables().contains(&r.table))
+        .count();
+    if rules + routes > 0 {
+        f.error(
+            Code::StateUnrecognised,
+            Object::daemon(),
+            format!(
+                "there is no manifest, but {rules} rules and {routes} routes tagged with route_protocol {protocol} exist in PolyWAN's ranges: they are never adopted without the manifest that binds their numbers. {}",
+                crate::state::clean_start_without_manifest()
+            ),
+        );
     }
     f
 }
@@ -925,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn adoption_without_a_manifest_needs_the_same_layout() {
+    fn as47_tagged_objects_without_a_manifest_are_never_adopted() {
         use netlink_packet_route::RouteNetlinkMessage;
 
         let layout = Layout {
@@ -934,30 +940,23 @@ mod tests {
             mask: crate::model::FwMask::DEFAULT,
         };
         let id = UplinkId::new(2).unwrap();
-        let mut rules = layout.static_rules(Family::V4, &[id]);
-        rules.extend(layout.source_rules(Family::V4, id, "192.0.2.2".parse().unwrap()));
         let scope = crate::system::Scope {
             polywan_tables: vec![layout.tables()],
             discovery_tables: Vec::new(),
         };
         let mut s = System::default();
-        for r in &rules {
+        assert!(orphans(&s, layout, 249).errors().is_empty(), "nothing: a cold start");
+        for r in layout.static_rules(Family::V6, &[id]) {
             s.apply(
                 &scope,
-                &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(r, 249)),
+                &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&r, 250)),
             );
         }
-        assert!(adoptable(&s, layout, 249).errors().is_empty());
-        let other_mask = Layout {
-            mask: crate::model::FwMask::new(0xff).unwrap(),
-            ..layout
-        };
-        assert!(!adoptable(&s, other_mask, 249).errors().is_empty());
-        let other_tables = Layout {
-            table_base: 2000,
-            ..layout
-        };
-        assert!(!adoptable(&s, other_tables, 249).errors().is_empty());
+        assert!(orphans(&s, layout, 249).errors().is_empty(), "another protocol is not PolyWAN's");
+        assert!(
+            !orphans(&s, layout, 250).errors().is_empty(),
+            "the same layout, IPv6 only: refused all the same"
+        );
     }
 
     #[test]

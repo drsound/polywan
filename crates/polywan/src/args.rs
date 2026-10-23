@@ -143,12 +143,21 @@ pub enum Command {
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH, requires = "offline")]
         config: PathBuf,
     },
-    /// Release the persisted id binding of a removed uplink: through the
-    /// control socket while the daemon runs, offline otherwise.
-    ForgetUplink {
-        /// The removed uplink's name.
+    /// Release the persisted number of a removed uplink, overlay, selection
+    /// or group: through the control socket while the daemon runs, offline
+    /// otherwise.
+    Forget {
+        /// What is forgotten: uplink, overlay, selection or group.
+        #[arg(value_name = "KIND", value_parser = ["uplink", "overlay", "selection", "group"])]
+        kind: String,
+        /// Its name as the status shows it (an overlay's interface, a
+        /// selection's strategy or `uplink:NAME`, a group's `unit:NAME`,
+        /// `application:ID` or `launcher:NAME`).
         #[arg(value_name = "NAME")]
         name: String,
+        /// Print the answer as one JSON object.
+        #[arg(long)]
+        json: bool,
         /// The control socket.
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_API_SOCKET)]
         socket: PathBuf,

@@ -44,7 +44,7 @@ Commands that talk to the daemon never read the configuration, so they work for 
 | `polywan drain NAME [--force]`, `polywan undrain NAME` | control socket | membership of `api.group` |
 | `polywan reload` | control socket | membership of `api.group` |
 | `polywan notify-test` | control socket | membership of `api.group` |
-| `polywan forget-uplink NAME` | control socket, or offline | membership of `api.group`, or root offline |
+| `polywan forget KIND NAME [--json]` | control socket, or offline | membership of `api.group`, or root offline |
 
 `--socket PATH` selects another socket, for example the control socket when the status socket is disabled, or the sockets of a configuration with non-default paths. Commands exit with status 0 on success, 1 on failure and 2 on a usage error; output meant for scripts goes to standard output and diagnostics to standard error. `polywan run` additionally exits with status 78 when the configuration refuses startup (see [installation](installation.md)).
 
@@ -96,15 +96,20 @@ A failed reload never rolls back what was already applied. Structural settings a
 
 `polywan reload --if-digest HEX` reloads only if the file the daemon reads still has the SHA-256 digest `HEX`; otherwise the reload is rejected before anything happens, with the finding `digest_mismatch` (see [programs that edit the configuration](configuration.md#programs-that-edit-the-configuration)). `polywan reload --json` prints the daemon's answer as one JSON object: `result` (`"applied"`, `"partial"`, `"rejected"` or `"unknown"`), `digest` (the SHA-256 of the bytes the daemon read, when it read any), `findings` and, once applied, `generation`. The body of `POST /v1/reload` may be `{"if_digest": "HEX"}`.
 
-### forget-uplink
+### forget
 
-A removed uplink keeps its id reserved, in the state directory, so that no other uplink can take the id while connections that carry it in their conntrack mark may still exist: until they end, their packets are rejected by PolyWAN's rules, never routed through another uplink. `polywan forget-uplink NAME` releases the reservation, once the uplink is no longer in the configuration. Before it, let those connections expire or delete them; with the default `fwmark_mask`, for the id 3:
+PolyWAN numbers what it routes by: uplinks and overlays share the path ids 1 to 63, selections (each strategy a policy names, and each uplink named by a policy's `uplink`) and groups have the numbers 1 to 31 each. A number belongs to its key for good: an uplink's `name`, an overlay's `interface`, a selection's strategy name or `uplink:NAME`, a group's `unit:NAME`, `application:ID` or `launcher:NAME`. When a key leaves the configuration, or no policy names a selection or a group any more, its number stays reserved, and comes back to the key if it returns. `polywan forget KIND NAME` (KIND `uplink`, `overlay`, `selection` or `group`; NAME as `polywan status --details` shows it) releases a reserved number, so that a later key can take it. It is refused (`in_use`) while the key is in use, and answers `not_found` for a key that has no number.
 
-```sh
-conntrack -D --mark 0x00030000/0x00ff0000
-```
+What still carries the number after a forget:
 
-While the daemon runs, the command goes through the control socket. When the socket is absent or refuses connections, it works offline: as root, with the configuration (`--config`) and the instance lock. A permission error or a broken answer from a running daemon is reported, never retried offline.
+- connections of a removed uplink or overlay keep its id in their conntrack mark. Until they end, PolyWAN rejects their packets rather than routing them elsewhere; after `forget`, they would follow the id's next owner. Let them expire, or delete them first; with the default `fwmark_mask`, for the id 3: `conntrack -D --mark 0x03000000/0xff000000`;
+- sockets of a removed group keep its value until they close, and after `forget` would follow the number's next group; `forget group` says when the kernel still shows such sockets.
+
+`forget uplink` also clears the uplink's label bit on every connection before releasing its id. Until that clear has completed, the answer is `incomplete` with the reason, the command exits with status 1, the id stays reserved, and `polywan status` shows `forget_incomplete`; the clear is retried at each full reconciliation and by running the command again, also after a crash or a restart.
+
+`polywan status --details` lists every number with its key, whether it is in use or reserved, the counts of used, reserved and free numbers of each kind, and the pending clears. Your own nftables or traffic-control rules that match PolyWAN's marks need the encoded values: the number shifted into the bits of `fwmark_mask` (with the default mask, id 3 is `0x03000000/0xff000000`).
+
+While the daemon runs, the command goes through the control socket (`POST /v1/forget` with `{"kind": KIND, "name": NAME}`; `--json` prints the answer: `result` `released` or `incomplete`, `kind`, `name`, `number` and, when incomplete, `reason`). When the socket is absent or refuses connections, it works offline: as root, with the configuration (`--config`) and the instance lock. A permission error or a broken answer from a running daemon is reported, never retried offline.
 
 ### notify-test
 
@@ -127,7 +132,7 @@ The host name in the URL is ignored. The API is versioned: everything under `/v1
 | `GET /v1/events` | both | the event history, optionally waiting for new events |
 | `POST /v1/uplinks/NAME/drain` | control | drain an uplink |
 | `POST /v1/uplinks/NAME/undrain` | control | undrain an uplink |
-| `POST /v1/uplinks/NAME/forget` | control | release the id of a removed uplink |
+| `POST /v1/forget` | control | release the number of a removed uplink, overlay, selection or group |
 | `POST /v1/reload` | control | reload the configuration |
 | `POST /v1/notify-test` | control | test the notification channels |
 
