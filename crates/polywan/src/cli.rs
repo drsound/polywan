@@ -230,25 +230,32 @@ enum Running {
 /// [`Running`], from the instance lock and the run's record.
 fn running_state_dir(lock: &Path) -> Running {
     let refuse = |m: String| Running::Uncompared(Diagnostic::invalid(None, "state_dir", m));
-    match crate::state::InstanceLock::held(lock) {
-        Ok(false) => return Running::No,
-        Ok(true) => {}
+    let holder = match crate::state::InstanceLock::holder(lock) {
+        Ok(None) => return Running::No,
+        Ok(Some(pid)) => pid,
         Err(e) => {
             return refuse(format!(
                 "whether PolyWAN runs cannot be checked ({e}), so state_dir cannot be compared with the running one"
             ));
         }
-    }
+    };
+    // The record is the running daemon's only when its process holds the
+    // lock: `cleanup` and the offline commands hold it too.
     let runtime = crate::state::runtime_dir(lock);
+    let uncompared = |why: String| {
+        refuse(format!(
+            "Run check-config again once the command holding the instance lock (process {holder}) has ended; if that process is PolyWAN, restart it. Why: {why}, so state_dir cannot be compared with the running one"
+        ))
+    };
     match crate::state::state_dir_record(runtime) {
-        Ok(Some(running)) => Running::At(running),
-        Ok(None) => refuse(format!(
-            "PolyWAN runs, but its record of the state directory is missing from {}, so state_dir cannot be compared with the running one; restart PolyWAN to write it",
-            runtime.display()
+        Ok(Some(r)) if r.pid == holder => Running::At(r.state_dir),
+        Ok(Some(r)) => uncompared(format!(
+            "the record of the state directory in {} is process {}'s",
+            runtime.display(),
+            r.pid
         )),
-        Err(e) => refuse(format!(
-            "PolyWAN runs, but its record of the state directory cannot be read ({e}), so state_dir cannot be compared with the running one"
-        )),
+        Ok(None) => uncompared(format!("no record of the state directory is in {}", runtime.display())),
+        Err(e) => uncompared(format!("the record of the state directory cannot be read ({e})")),
     }
 }
 

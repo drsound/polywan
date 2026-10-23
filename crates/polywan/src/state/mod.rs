@@ -138,7 +138,7 @@ pub fn clean_start(path: &Path) -> String {
 /// The rest of the procedure, which is the whole of it when the manifest
 /// is missing (IMPL-6).
 pub fn clean_start_without_manifest() -> &'static str {
-    "run `polywan cleanup`, which without a manifest removes PolyWAN's tagged rules and routes in the configured ranges, the `inet polywan` table and PolyWAN's pinned group links (it cannot remove objects of other ranges or with another route protocol, left by a configuration whose structural settings differed, nor restore sysctls; a reboot clears all of these); then start PolyWAN (IMPL-6)"
+    "run `polywan cleanup`, which without a manifest removes PolyWAN's tagged rules and routes in the configured ranges, the `inet polywan` table (in managed firewall mode) and PolyWAN's pinned group links (it cannot remove objects of other ranges or with another route protocol, left by a configuration whose structural settings differed, nor restore sysctls; a reboot clears all of these); then start PolyWAN (IMPL-6)"
 }
 
 /// The runtime directory: the instance lock's (IMPL-10).
@@ -151,6 +151,7 @@ pub fn runtime_dir(lock: &Path) -> &Path {
 pub fn write_state_dir_record(runtime_dir: &Path, state_dir: &Path) -> Result<(), StateError> {
     let record = StateDirRecord {
         state_dir: state_dir.to_owned(),
+        pid: std::process::id(),
     };
     file::write(&runtime_dir.join(STATE_DIR_RECORD), Kind::StateDir, &record)
 }
@@ -160,10 +161,9 @@ pub fn remove_state_dir_record(runtime_dir: &Path) -> Result<(), StateError> {
     file::remove(&runtime_dir.join(STATE_DIR_RECORD))
 }
 
-/// The state directory the running daemon recorded.
-pub fn state_dir_record(runtime_dir: &Path) -> Result<Option<PathBuf>, StateError> {
-    let record: Option<StateDirRecord> = file::read_current(&runtime_dir.join(STATE_DIR_RECORD), Kind::StateDir)?;
-    Ok(record.map(|r| r.state_dir))
+/// The state directory a daemon recorded, with its process.
+pub fn state_dir_record(runtime_dir: &Path) -> Result<Option<StateDirRecord>, StateError> {
+    file::read_current(&runtime_dir.join(STATE_DIR_RECORD), Kind::StateDir)
 }
 
 /// Whether a group program's link is pinned (§12): any entry under
@@ -241,33 +241,36 @@ impl InstanceLock {
         }
     }
 
-    /// Whether another process holds the lock, without taking it (taking
-    /// it even for an instant would make a daemon starting meanwhile fail):
-    /// from `/proc/locks`, which lists every `flock` with its device and
-    /// inode. A missing lock file is not held.
-    pub fn held(path: &Path) -> io::Result<bool> {
+    /// The process holding the lock, if any, without taking it (taking it
+    /// even for an instant would make a daemon starting meanwhile fail):
+    /// from `/proc/locks`, which lists every `flock` with the process that
+    /// took it, its device and inode. A missing lock file is not held.
+    pub fn holder(path: &Path) -> io::Result<Option<u32>> {
         use std::os::unix::fs::MetadataExt;
         let m = match fs::symlink_metadata(path) {
             Ok(m) => m,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        Ok(flock_held(&fs::read_to_string("/proc/locks")?, m.dev(), m.ino()))
+        Ok(flock_holder(&fs::read_to_string("/proc/locks")?, m.dev(), m.ino()))
     }
 }
 
-/// Whether `/proc/locks` shows a granted `flock` on the inode: lines such
-/// as `1: FLOCK  ADVISORY  WRITE 1234 fd:01:5678 0 EOF` (the device as
-/// hexadecimal major and minor, `fs/locks.c`); waiters (`->`) do not count.
-fn flock_held(locks: &str, dev: u64, ino: u64) -> bool {
+/// The process of a granted `flock` on the inode in `/proc/locks`: lines
+/// such as `1: FLOCK  ADVISORY  WRITE 1234 fd:01:5678 0 EOF` (the process,
+/// then the device as hexadecimal major and minor, `fs/locks.c`); waiters
+/// (`->`) hold nothing.
+fn flock_holder(locks: &str, dev: u64, ino: u64) -> Option<u32> {
     let wanted = format!(
         "{:02x}:{:02x}:{ino}",
         nix::sys::stat::major(dev),
         nix::sys::stat::minor(dev)
     );
-    locks.lines().any(|l| {
+    locks.lines().find_map(|l| {
         let f: Vec<&str> = l.split_whitespace().collect();
-        f.get(1) == Some(&"FLOCK") && f.get(5) == Some(&wanted.as_str())
+        (f.get(1) == Some(&"FLOCK") && f.get(5) == Some(&wanted.as_str()))
+            .then(|| f.get(4)?.parse().ok())
+            .flatten()
     })
 }
 
@@ -409,7 +412,13 @@ interface = "wanb"
         fs::create_dir_all(&dir).unwrap();
         assert_eq!(state_dir_record(&dir).unwrap(), None);
         write_state_dir_record(&dir, Path::new("/var/lib/polywan")).unwrap();
-        assert_eq!(state_dir_record(&dir).unwrap(), Some(PathBuf::from("/var/lib/polywan")));
+        assert_eq!(
+            state_dir_record(&dir).unwrap(),
+            Some(StateDirRecord {
+                state_dir: PathBuf::from("/var/lib/polywan"),
+                pid: std::process::id(),
+            })
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -418,7 +427,7 @@ interface = "wanb"
         let dir = tempdir();
         fs::create_dir_all(&dir).unwrap();
         let p = dir.join("lock");
-        assert!(!InstanceLock::held(&p).unwrap(), "no file, not held");
+        assert_eq!(InstanceLock::holder(&p).unwrap(), None, "no file, not held");
         let held = InstanceLock::acquire(&p).unwrap();
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
@@ -426,12 +435,12 @@ interface = "wanb"
             InstanceLock::acquire(&p).err().map(|e| e.kind()),
             Some(io::ErrorKind::WouldBlock)
         );
-        assert!(InstanceLock::held(&p).unwrap());
+        assert_eq!(InstanceLock::holder(&p).unwrap(), Some(std::process::id()));
         drop(held);
         // A child forked meanwhile by another test shares the descriptor
         // until its exec closes it, keeping the flock for that moment.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while InstanceLock::held(&p).unwrap() {
+        while InstanceLock::holder(&p).unwrap().is_some() {
             assert!(std::time::Instant::now() < deadline, "still held after its release");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -453,10 +462,14 @@ interface = "wanb"
         let locks = "1: POSIX  ADVISORY  WRITE 10 fd:01:42 0 EOF\n\
                      2: FLOCK  ADVISORY  WRITE 11 fd:01:43 0 EOF\n\
                      2: -> FLOCK  ADVISORY  WRITE 12 fd:01:44 0 EOF\n";
-        assert!(flock_held(locks, dev, 43));
-        assert!(!flock_held(locks, dev, 42), "a POSIX lock is not the instance lock");
-        assert!(!flock_held(locks, dev, 44), "a waiter holds nothing");
-        assert!(!flock_held(locks, nix::sys::stat::makedev(0xfd, 2), 43));
+        assert_eq!(flock_holder(locks, dev, 43), Some(11));
+        assert_eq!(
+            flock_holder(locks, dev, 42),
+            None,
+            "a POSIX lock is not the instance lock"
+        );
+        assert_eq!(flock_holder(locks, dev, 44), None, "a waiter holds nothing");
+        assert_eq!(flock_holder(locks, nix::sys::stat::makedev(0xfd, 2), 43), None);
     }
 
     #[test]

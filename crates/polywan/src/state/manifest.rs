@@ -383,6 +383,19 @@ impl Manifest {
         Ok(Forgotten::Released { number })
     }
 
+    /// Releases an uplink's id once its label clear has completed (FR-MARK-4,
+    /// implementation package 10): the binding, its `nat` history and its
+    /// pending clear go in the same change, which [`Manifest::validate`]
+    /// requires (one without the others is corrupt).
+    pub fn release_uplink(&mut self, key: &str) -> Option<u8> {
+        let number = self.number(BindingKind::Uplink, key)?;
+        self.bindings
+            .retain(|b| !(b.kind == BindingKind::Uplink && b.key == key));
+        self.nat.remove(key);
+        self.pending_clears.retain(|p| p.key != key);
+        Some(number)
+    }
+
     /// Records the baseline of a sysctl the first time PolyWAN changes it.
     pub fn record_sysctl(&mut self, key: &str, previous: &str, set: &str) {
         self.sysctl_baseline
@@ -544,6 +557,28 @@ interface = "wanb"
             Ok(Forgotten::Released { number: 1 })
         );
         assert_eq!(m.number(BindingKind::Selection, "uplink:a"), None);
+    }
+
+    /// Fable PK3-F3: the release package 10 makes after the label clear
+    /// leaves a manifest that validates and decodes.
+    #[test]
+    fn a_released_uplink_leaves_a_valid_manifest() {
+        let mut m = Manifest::new(&config::resolved(CONFIG));
+        let only_b = CONFIG.replacen("[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n", "", 1);
+        let only_b = resolve_with(&only_b, &m);
+        m.bind(&only_b).unwrap();
+        assert_eq!(
+            m.forget(BindingKind::Uplink, "a", &only_b.config, "t"),
+            Ok(Forgotten::Pending { number: 1 })
+        );
+        assert_eq!(m.release_uplink("a"), Some(1));
+        m.validate().unwrap();
+        let framed = Framed {
+            format: Kind::Manifest.format(),
+            body: serde_json::to_vec(&m).unwrap(),
+        };
+        assert_eq!(Manifest::decode(Path::new("/x/manifest.json"), &framed).unwrap(), m);
+        assert_eq!(m.release_uplink("a"), None);
     }
 
     #[test]

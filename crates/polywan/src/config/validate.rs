@@ -940,9 +940,15 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
     };
     let targets_v4 = targets(cx, Family::V4);
     let targets_v6 = targets(cx, Family::V6);
+    // The family with the fewest targets bounds the samples a window holds.
     let max_targets = families
         .iter()
-        .map(|f| distinct_addresses(if *f == Family::V4 { &targets_v4 } else { &targets_v6 }))
+        .map(|f| {
+            (
+                distinct_addresses(if *f == Family::V4 { &targets_v4 } else { &targets_v6 }),
+                *f,
+            )
+        })
         .min();
     let required_reachable = cx.int::<u8>(h.required_reachable, 2, 1..=255, span, &k("required_reachable"));
     for f in families {
@@ -976,7 +982,7 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
     let quality_min_samples = cx.int::<u16>(h.quality_min_samples, 10, 1..=10_000, span, &k("quality_min_samples"));
     // FR-PROBE-5: with a loss gate the window must be able to hold the
     // samples; its capacity uses the smallest target list.
-    if let Some(n) = max_targets
+    if let Some((n, family)) = max_targets
         && quality.max_loss.is_some()
     {
         let capacity = n * usize::from(quality_window);
@@ -984,7 +990,9 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
             cx.err(
                 span,
                 k("quality_min_samples"),
-                format!("{quality_min_samples} exceeds targets × quality_window ({capacity}) (FR-PROBE-5)"),
+                format!(
+                    "{quality_min_samples} exceeds the {n} distinct {family} targets × quality_window ({capacity}), which a loss gate needs (FR-PROBE-5)"
+                ),
             );
         }
     }

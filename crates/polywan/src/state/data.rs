@@ -198,6 +198,9 @@ pub enum RunState {
 #[serde(deny_unknown_fields)]
 pub struct StateDirRecord {
     pub state_dir: std::path::PathBuf,
+    /// The daemon's process, which holds the instance lock: a record whose
+    /// process does not hold it is not the running daemon's.
+    pub pid: u32,
 }
 
 #[cfg(test)]
