@@ -526,7 +526,8 @@ async fn external_comparison_finds_stale_tables() {
     let loaded = resolved(&format!("{base}{web}{dns}"));
     // An administrator's own rules and chains are no difference.
     install(&nft::generate(&loaded, &Snapshot::from_config(&loaded)));
-    nft("add rule inet polywan prerouting meta mark 0x1 counter\nadd chain inet polywan mine\nadd rule inet polywan mine counter\n")
+    nft("add rule inet polywan prerouting meta mark 0x1 counter\nadd rule inet polywan prerouting meta skuid 1000 counter\n\
+         add chain inet polywan mine\nadd rule inet polywan mine counter\n")
         .unwrap();
     let listing = nftctl::table(&nft_path()).await.unwrap().unwrap();
     let snap = Snapshot::from_config(&loaded);
@@ -577,6 +578,14 @@ async fn external_comparison_finds_stale_tables() {
             listed: 2
         },
         "{found:?}"
+    );
+    // A downlink renamed after the export: the policies' interface set.
+    let renamed = format!("{}{web}{dns}", base.replace("pk6lan", "pk6lan2"));
+    assert_eq!(
+        compare(&loaded, &resolved(&renamed)).await,
+        [Mismatch::Policies {
+            policy: Some("web".into())
+        }]
     );
     // The policies reordered.
     assert_eq!(

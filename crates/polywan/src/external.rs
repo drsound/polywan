@@ -164,13 +164,14 @@ struct Canon {
 }
 
 impl Canon {
-    /// Equal but for the comment, an explicit family that the listing
-    /// left out (nft drops a dependency it considers implied) counting as
-    /// the same.
+    /// Equal but for the comment. nft lists `reject with tcp reset`
+    /// without its rule's `meta nfproto`, which the kernel still compares:
+    /// for that verdict only, a family the listing leaves out counts as the
+    /// same (an edit that removed it cannot be told apart).
     fn same(&self, listed: &Canon) -> bool {
         let mut a = self.clone();
         let mut b = listed.clone();
-        if b.nfproto.is_none() {
+        if b.nfproto.is_none() && a.verdict.as_deref() == Some("reject tcp") {
             a.nfproto = None;
         }
         a.comment = None;
@@ -178,9 +179,19 @@ impl Canon {
         a == b
     }
 
+    /// The family that addresses or an ICMP protocol imply: nft leaves
+    /// out an explicit `meta nfproto` they make a dependency of.
     fn imply_family(&mut self) {
         if let Some((a, _)) = self.saddr.iter().chain(&self.daddr).next() {
             self.nfproto = Some(Family::of(*a));
+        }
+        let only = |p: &str| self.l4.as_ref().is_some_and(|l| l.len() == 1 && l.contains(p));
+        if self.nfproto.is_none() {
+            if only("icmp") {
+                self.nfproto = Some(Family::V4);
+            } else if only("ipv6-icmp") {
+                self.nfproto = Some(Family::V6);
+            }
         }
     }
 
@@ -200,10 +211,12 @@ impl Canon {
     }
 
     /// A local policy's filter rule: it matches a uid, or the field with
-    /// the values a `user` or a group policy sees.
+    /// the values a `user` or a group policy sees, and labels or ends with
+    /// a verdict (an administrator's accounting rule does neither).
     fn local_policy(&self, mask: FwMask) -> bool {
         let groups = (mask.encode(FieldValue::raw(0xa0)), mask.encode(FieldValue::raw(0xbf)));
-        self.skuid.is_some()
+        let acts = self.verdict.is_some() || !self.labels.is_empty();
+        acts && (self.skuid.is_some()
             || self.mark.as_ref().is_some_and(|t| {
                 t.mask == mask.mask()
                     && !t.negated
@@ -212,7 +225,7 @@ impl Canon {
                     && t.values
                         .iter()
                         .all(|(a, b)| (*a == 0 && *b == 0) || (groups.0 <= *a && *b <= groups.1))
-            })
+            }))
     }
 }
 
@@ -375,6 +388,23 @@ fn hook_word(h: Hook) -> &'static str {
     }
 }
 
+/// Replaces each named interface set in `c`'s interface matches with its
+/// members, so that a set holding other names than the derivation's
+/// differs (a downlink renamed after the export).
+fn expand(c: &mut Canon, sets: &BTreeMap<String, BTreeSet<String>>) {
+    for names in [c.iif.as_mut(), c.oif.as_mut()].into_iter().flatten() {
+        *names = names
+            .iter()
+            .map(
+                |n| match n.strip_prefix('@').and_then(|s| sets.get(s).map(|m| (s, m))) {
+                    Some((s, members)) => format!("@{s}={}", members.iter().cloned().collect::<Vec<_>>().join(",")),
+                    None => n.clone(),
+                },
+            )
+            .collect();
+    }
+}
+
 /// A table's chains as the comparisons read them: base chains with their
 /// hook, priority and type, and every chain's rules.
 struct Chains {
@@ -384,11 +414,31 @@ struct Chains {
 
 impl Chains {
     fn of_table(t: &Table) -> Chains {
+        let sets: BTreeMap<String, BTreeSet<String>> = t
+            .sets
+            .iter()
+            .filter(|s| s.kind == nft::SetKind::Ifname)
+            .map(|s| {
+                let names = s
+                    .elements
+                    .iter()
+                    .filter_map(|e| match e {
+                        nft::Element::Name(n) => Some(n.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                (s.name.clone(), names)
+            })
+            .collect();
         let rules = |c: &Chain| {
             c.lines
                 .iter()
                 .filter_map(|l| match l {
-                    Line::Rule(r) => Some(expected(r)),
+                    Line::Rule(r) => {
+                        let mut c = expected(r);
+                        expand(&mut c, &sets);
+                        Some(c)
+                    }
                     Line::Note(_) => None,
                 })
                 .collect()
@@ -417,6 +467,24 @@ impl Chains {
     }
 
     fn of_listing(structure: &Value, mask: FwMask) -> Chains {
+        let objects = || {
+            structure
+                .get("nftables")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        };
+        let sets: BTreeMap<String, BTreeSet<String>> = objects()
+            .filter_map(|o| o.get("set"))
+            .filter(|s| s["type"] == "ifname")
+            .filter_map(|s| {
+                let names = match s.get("elem") {
+                    None => BTreeSet::new(),
+                    Some(e) => strings(&serde_json::json!({ "set": e })).or_else(|| strings(e))?,
+                };
+                Some((s["name"].as_str()?.to_owned(), names))
+            })
+            .collect();
         let mut base = Vec::new();
         let mut rules: BTreeMap<String, Vec<Canon>> = BTreeMap::new();
         for o in structure
@@ -440,6 +508,7 @@ impl Chains {
                 let expr = r["expr"].as_array().map_or(&[][..], Vec::as_slice);
                 let mut canon = listed(expr, mask);
                 canon.comment = r["comment"].as_str().map(str::to_owned);
+                expand(&mut canon, &sets);
                 rules
                     .entry(r["chain"].as_str().unwrap_or_default().to_owned())
                     .or_default()

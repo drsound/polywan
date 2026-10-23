@@ -714,10 +714,18 @@ pub fn writers(ruleset: &Value, config: &Resolved) -> Findings {
         ));
     }
     let field = config.routing.fwmark_mask.mask();
+    // An example writer of one byte outside the field.
+    let own: u32 = if field & 0x0000_ff00 == 0 {
+        0x0000_ff00
+    } else {
+        0x0000_00ff
+    };
+    let value = 0x1212_1212 & own;
     for (c, what) in nftscan::mark_writers(ruleset, field) {
+        let key = if what == "packet" { "meta mark" } else { "ct mark" };
         f.warning(Code::ForeignMarkWriter, Object::new(ObjectKind::Rule, &c), format!(
-            "make chain {c} keep the bits {field:#010x} of the {what} mark when it writes it (for example \"meta mark set meta mark & {:#010x} | VALUE\"), or move PolyWAN's bits with fwmark_mask. Why: PolyWAN records each connection's line in those bits, and a rule that overwrites them can send connections through the wrong line (FR-ROUTE-10)",
-            !field
+            "make chain {c} keep the bits {field:#010x} of the {what} mark when it writes it, changing only its own bits (for example \"{key} set {key} & {:#010x} | {value:#010x}\", which changes only the bits {own:#010x}), or move PolyWAN's bits with fwmark_mask. Why: PolyWAN records each connection's line in those bits, and a rule that overwrites them can send connections through the wrong line (FR-ROUTE-10)",
+            !own
         ));
     }
     f

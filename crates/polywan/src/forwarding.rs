@@ -134,10 +134,9 @@ impl Watch {
                 t.blocked_since.get_or_insert(now);
             }
             let blocked = passed && t.blocked_since.is_some_and(|since| now - since >= WINDOW_MS);
-            if !up(key.1) {
-                t.raised = false;
-                t.leaving_since = None;
-            } else if blocked {
+            // Raised only while a path of the family is up; once raised, it
+            // clears only when connections leave again.
+            if blocked && up(key.1) {
                 t.raised = true;
                 t.leaving_since = None;
             } else if t.raised && left_grew {
@@ -178,7 +177,7 @@ pub fn texts(downlink: &str, family: Family, chains: &ForwardChains) -> (String,
         .collect();
     let docker = chains.docker.contains(&family);
     let mut d = format!(
-        "Check the forwarding rules for {downlink}: new {fam} connections from {downlink} reached PolyWAN but none left the router. "
+        "Check the forwarding rules for {downlink}: new connections from {downlink} reached PolyWAN but none left the router. "
     );
     if drops.is_empty() {
         d.push_str(&format!(
@@ -323,6 +322,13 @@ mod tests {
             down.read(i * 10_000, &BTreeMap::from([((0, Family::V4), c)]), |_| false);
         }
         assert_eq!(down.raised().count(), 0, "no path of the family up");
+        // Once raised, losing the paths does not clear it (PK6-R6).
+        let mut w = Watch::default();
+        w.read(0, &reading(0, 0), |_| true);
+        let (t, c) = run(&mut w, 0, 7, Counts::default(), 3, false);
+        assert_eq!(w.raised().count(), 1);
+        w.read(t + 10_000, &reading(c.seen + 3, c.left), |_| false);
+        assert_eq!(w.raised().count(), 1);
         // A replacement after 50 s: the new baseline, then 60 s more.
         let mut w = Watch::default();
         let (t, _) = run(&mut w, 0, 6, Counts::default(), 3, false);
@@ -353,7 +359,7 @@ mod tests {
         );
         assert_eq!(
             d,
-            "Check the forwarding rules for br-lan: new IPv4 connections from br-lan reached PolyWAN but none left the router. The FORWARD chain of table filter drops by default (Docker sets this when it enables forwarding itself): allow br-lan's traffic there, for example in Docker's DOCKER-USER chain; Docker's ip-forward-no-drop setting prevents the change at Docker's next start. Why: PolyWAN routes this traffic but never accepts it on behalf of the administrator."
+            "Check the forwarding rules for br-lan: new connections from br-lan reached PolyWAN but none left the router. The FORWARD chain of table filter drops by default (Docker sets this when it enables forwarding itself): allow br-lan's traffic there, for example in Docker's DOCKER-USER chain; Docker's ip-forward-no-drop setting prevents the change at Docker's next start. Why: PolyWAN routes this traffic but never accepts it on behalf of the administrator."
         );
         let plain = ForwardChains {
             drop: vec![filter],

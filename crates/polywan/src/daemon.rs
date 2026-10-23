@@ -281,6 +281,10 @@ struct NftFlight {
     /// The operations of the pass that started it, for the retry of a
     /// failure (FR-REC-5).
     attempt: String,
+    /// A table replacement (`Change::Replace`), which resets the counters
+    /// and gives the structural baseline; an element transaction does
+    /// neither (design D10).
+    replace: bool,
 }
 
 /// A reload in progress: validated on the I/O runtime, then bound in the
@@ -1421,6 +1425,8 @@ impl Daemon {
     /// External mode's comparison of the loaded table with the derivation
     /// (FR-FW-2, FR-KS-8, design D11).
     fn compare_external(&mut self, l: &nftctl::Listing) {
+        // Package 9 gives the snapshot the derived transports (the export
+        // writes them); until then no overlay is configured here.
         let snapshot = nft::Snapshot::from_config(&self.cfg);
         let transports = nftctl::element_drift(&self.nft_table, &l.elements, now_ms())
             .iter()
@@ -2990,6 +2996,7 @@ impl Daemon {
                                 table,
                                 configured,
                                 attempt,
+                                replace: true,
                             })
                         }
                         Err(Lost::Full) => self.dirty = true,
@@ -3019,9 +3026,12 @@ impl Daemon {
                 // became meanwhile: the next pass compares against it.
                 self.nft_applied = Some((flight.table, flight.configured));
                 self.nft_missing = false;
-                // A replacement resets the counters (FR-FW-7).
-                self.forward_watch.restart();
-                self.nft_listing = listing;
+                if flight.replace {
+                    // A replacement resets the counters (FR-FW-7, FR-KS-6).
+                    self.forward_watch.restart();
+                    self.rejections.restart();
+                    self.nft_listing = listing;
+                }
                 self.applied_ops += 1;
             }
             Err(error) => self.failed(

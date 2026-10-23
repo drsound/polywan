@@ -251,6 +251,14 @@ pub struct Rejections {
 pub const REJECTED_WITHIN_MS: u64 = 600_000;
 
 impl Rejections {
+    /// A table replacement resets the counters: the next reading counts
+    /// from zero (the times already recorded stay).
+    pub fn restart(&mut self) {
+        for v in self.last.values_mut() {
+            *v = 0;
+        }
+    }
+
     /// A reading of PolyWAN's counters at `now` (milliseconds); a value
     /// lower than the previous one is a replaced table's.
     pub fn read(&mut self, now: u64, packets: &BTreeMap<String, u64>) {
@@ -305,8 +313,20 @@ fn overlap(a: &IpNet, b: &IpNet) -> bool {
 pub fn lost_destinations(cfg: &Resolved, system: &System) -> Findings {
     let mut f = Findings::default();
     let routes = main_routes(system);
-    for p in cfg.local_policies.iter().filter(|p| p.terminal) {
+    for (i, p) in cfg.local_policies.iter().enumerate().filter(|(_, p)| p.terminal) {
         let inside = members(cfg, p);
+        // An earlier policy of the same programs that sends the destination
+        // through that line (the remedy) is reached first.
+        let earlier = |net: &IpNet, u: UplinkId| {
+            cfg.local_policies[..i].iter().any(|q| {
+                q.family == p.family
+                    && q.who == p.who
+                    && q.protocol.is_none()
+                    && q.destination_port.is_none()
+                    && q.destination.is_none_or(|d| d.contains(net))
+                    && members(cfg, q).contains(&u)
+            })
+        };
         let mut by: BTreeMap<&str, Vec<IpNet>> = BTreeMap::new();
         for (net, names) in &routes {
             if Family::of(net.addr()) != p.family || !bypasses(net) || p.destination.is_some_and(|d| !overlap(&d, net))
@@ -317,7 +337,7 @@ pub fn lost_destinations(cfg: &Resolved, system: &System) -> Findings {
                 if let Some(u) = cfg
                     .uplinks
                     .iter()
-                    .find(|u| u.interface == *n && !inside.contains(&u.id))
+                    .find(|u| u.interface == *n && !inside.contains(&u.id) && !earlier(net, u.id))
                 {
                     let v = by.entry(u.name.as_str()).or_default();
                     if !v.contains(net) {
@@ -557,6 +577,15 @@ mod tests {
             lost.items[0].message.contains("reach 192.168.100.0/24 through b"),
             "{lost:?}"
         );
+        // The remedy: an earlier policy for that destination through b.
+        let remedied = config::resolved_lifting(
+            &text.replace(
+                "[[policy]]\nname = \"backups\"",
+                "[[policy]]\nname = \"modem\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\ndestination = \"192.168.100.0/24\"\nuplink = \"b\"\n[[policy]]\nname = \"backups\"",
+            ),
+            LIFT,
+        );
+        assert!(lost_destinations(&remedied, &s).items.is_empty());
         let sh = shadowed(&cfg, &s);
         assert_eq!(sh.items.len(), 1, "{sh:?}");
         assert_eq!(sh.items[0].object.name.as_str(), "nas");

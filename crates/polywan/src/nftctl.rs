@@ -212,6 +212,18 @@ fn interval(net: &IpNet) -> (u128, u128) {
     }
 }
 
+/// A listed window element: its family and its timeout in seconds, `None`
+/// for a permanent element.
+fn window_element(v: &Value) -> Option<(String, Option<u64>)> {
+    match v.get("elem") {
+        Some(e) => Some((
+            e.get("val")?.as_str()?.to_owned(),
+            e.get("timeout").and_then(Value::as_u64),
+        )),
+        None => Some((v.as_str()?.to_owned(), None)),
+    }
+}
+
 fn canonical(v: &Value) -> Option<Canonical> {
     if let Some(inner) = v.get("elem") {
         return canonical(inner.get("val").unwrap_or(inner));
@@ -265,23 +277,35 @@ pub fn element_drift(desired: &nft::Table, listed: &BTreeMap<String, Vec<Value>>
         };
         let same = match set.kind {
             nft::SetKind::Window => {
-                let listed: BTreeSet<&Canonical> = got.iter().collect();
-                let word = |f: Family| Canonical::Word(f.key().to_owned());
-                let any: BTreeSet<Canonical> = set
+                // A window element is its family and its timeout; only the
+                // remaining time (`expires`) changes as it runs. An element
+                // without the desired timeout (a permanent one, a longer
+                // window) is drift (PK6-F2).
+                let listed: Option<Vec<(String, Option<u64>)>> = listed
+                    .get(&set.name)
+                    .map_or(Some(Vec::new()), |l| l.iter().map(window_element).collect());
+                let desired: Vec<(Family, u64, u64)> = set
                     .elements
                     .iter()
                     .filter_map(|e| match e {
-                        nft::Element::Window { family, .. } => Some(word(*family)),
+                        nft::Element::Window {
+                            family,
+                            timeout_ms,
+                            deadline_ms,
+                        } => Some((*family, *timeout_ms, *deadline_ms)),
                         _ => None,
                     })
                     .collect();
-                let live = set.elements.iter().filter_map(|e| match e {
-                    nft::Element::Window {
-                        family, deadline_ms, ..
-                    } if *deadline_ms > now_ms => Some(word(*family)),
-                    _ => None,
-                });
-                listed.iter().all(|c| any.contains(*c)) && live.into_iter().all(|c| listed.contains(&c))
+                let matches = |(word, timeout): &(String, Option<u64>), (f, t, _): &(Family, u64, u64)| {
+                    word == f.key() && timeout.is_some_and(|s| (s * 1000).abs_diff(*t) < 1000)
+                };
+                listed.is_some_and(|listed| {
+                    listed.iter().all(|l| desired.iter().any(|d| matches(l, d)))
+                        && desired
+                            .iter()
+                            .filter(|(_, _, deadline)| *deadline > now_ms)
+                            .all(|d| listed.iter().any(|l| matches(l, d)))
+                })
             }
             nft::SetKind::Addresses(_) => {
                 let want = merged(
@@ -477,6 +501,19 @@ mod tests {
             r#""portal_2":[{"elem":{"val":"ipv4","timeout":60}}]"#,
         );
         assert_eq!(element_drift(&t, &listed(&opened), 1000), ["portal_2"]);
+        // A window replaced by a permanent element or a longer one (PK6-R1).
+        let permanent = ok.replace(r#"{"elem":{"val":"ipv4","timeout":120,"expires":3}}"#, r#""ipv4""#);
+        assert_eq!(element_drift(&t, &listed(&permanent), 1000), ["portal_1"]);
+        let longer = ok.replace(
+            r#""timeout":120,"expires":3}},{"elem":{"val":"ipv6""#,
+            r#""timeout":600,"expires":3}},{"elem":{"val":"ipv6""#,
+        );
+        assert_eq!(element_drift(&t, &listed(&longer), 1000), ["portal_1"]);
+        assert_eq!(
+            element_drift(&t, &listed(&permanent), 6000),
+            ["portal_1"],
+            "also past the deadline"
+        );
         let missing = ok.replace("[51820]", "[]");
         assert_eq!(element_drift(&t, &listed(&missing), 1000), ["transport_00ffffff"]);
         let wider = ok.replace(r#""addr":"192.168.1.0","len":24"#, r#""addr":"192.168.0.0","len":23"#);
