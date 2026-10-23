@@ -226,6 +226,7 @@ The marking described above, and the NAT, live in one nftables table, `inet poly
 | `prerouting` | filter, prerouting, −150 | restores the uplink id of known connections; assigns it to new connections arriving on an uplink or an overlay; applies forwarded policies to new connections from the downlinks, with their connection labels |
 | `output` | route, output, −150 | restores the uplink id for the router's own packets, so that the restored mark triggers a new routing decision |
 | `output_filter` | filter, output, 0 | only with a terminal local policy or the kill switch: the local policies' filter (`local_policies`) and the kill switch's output stage |
+| `forward_count` | filter, forward, −150 | only with downlinks: counts the new connections each downlink forwards, before your own forward chains |
 | `forward_filter` | filter, forward, 0 | only with the kill switch: its forward stage |
 | `postrouting` | filter, postrouting, −150 | assigns new outgoing connections the uplink or the overlay they actually left through |
 | `ks_final` | filter, postrouting, 0 | only with the kill switch: its final stage |

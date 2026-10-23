@@ -3,7 +3,8 @@
 //! (FR-POL-6); the kill switch's output and forward stages with their
 //! exceptions (FR-KS-2, FR-KS-3); windows keeping their remaining time
 //! across replacements (FR-KS-7); the portal window's labels on unclaimed
-//! UDP (FR-KS-4, FR-UDP-2); the readiness barrier reading the generated
+//! UDP (FR-KS-4, FR-UDP-2); FR-FW-7's counts in the forward hook; the
+//! readiness barrier reading the generated
 //! assignments. Run as root under `unshare -n` (see kernel_netlink.rs).
 //! The tests of this file share one namespace: each uses its own interfaces
 //! and replaces PolyWAN's table.
@@ -447,6 +448,48 @@ fn portal_window_labels_unclaimed_forwarded_udp() {
     assert_eq!(counters("polywan")["fw_ks_0_ipv4"], 1);
     assert_eq!(counters("polywan")["fw_seen_0_ipv4"], 2);
     assert_eq!(counters("polywan")["fw_left_0_ipv4"], 1);
+    sh("ip route del 203.0.113.0/24");
+}
+
+/// FR-FW-7 (§4.7 step 4.1): new forwarded connections are counted in the
+/// forward hook before other firewalls, so a connection the router
+/// redirects to itself (a DNS redirect to a local resolver) is neither
+/// seen nor left, and one a foreign forward chain drops is seen and never
+/// leaves.
+#[test]
+#[ignore = "needs root in a private network namespace"]
+fn forwarded_counts_leave_out_redirected_connections() {
+    private_netns();
+    dummy("kr7", "10.73.3.2/24");
+    let client = Client::start();
+    sh("sysctl -qw net.ipv4.conf.all.forwarding=1");
+    sh("ip route replace 203.0.113.0/24 via 10.73.3.1 dev kr7 onlink");
+    let cfg = resolved(
+        "[[downlink]]\ninterface = \"krlan\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"kr7\"\npriority = 1\n[uplink.ipv4]\n",
+    );
+    install(&nft::generate(&cfg, &Snapshot::from_config(&cfg)));
+    nft("add table ip pk6redir\ndelete table ip pk6redir\n\
+         table ip pk6redir {\nchain pre {\ntype nat hook prerouting priority -100;\nudp dport 53 redirect\n}\n}\n")
+    .unwrap();
+    let seen_left = || {
+        let c = counters("polywan");
+        (c["fw_seen_0_ipv4"], c["fw_left_0_ipv4"])
+    };
+    client.udp("203.0.113.5:53");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(seen_left(), (0, 0), "redirected to the router");
+    client.udp("203.0.113.5:5000");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(seen_left(), (1, 1), "forwarded");
+    // Docker's FORWARD chain with policy drop.
+    nft("add table ip pk6drop\ndelete table ip pk6drop\n\
+         table ip pk6drop {\nchain FORWARD {\ntype filter hook forward priority 0; policy drop;\n}\n}\n")
+    .unwrap();
+    client.udp("203.0.113.5:5001");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(seen_left(), (2, 1), "dropped by another firewall");
+    nft("delete table ip pk6drop\ndelete table ip pk6redir\n").unwrap();
     sh("ip route del 203.0.113.0/24");
 }
 

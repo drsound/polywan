@@ -27,9 +27,6 @@ table inet polywan {
 		# Only tracked unicast traffic is marked (§4.8).
 		ct state untracked return
 		meta pkttype != host return
-		# New forwarded connections seen, before the restorations (FR-FW-7).
-		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv4 counter name fw_seen_0_ipv4
-		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv6 counter name fw_seen_0_ipv6
 		# Restore the path value of the connection, for every path id (FR-MARK-3).
 		ct mark & 0x00ff0000 == 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return
 		ct mark & 0x00ff0000 == 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return
@@ -181,14 +178,21 @@ table inet polywan {
 		ct mark & 0x00ff0000 == 0x003f0000 meta mark set meta mark & 0xff00ffff | 0x003f0000 return
 	}
 
+	chain forward_count {
+		comment "FR-FW-7: new forwarded connections from each downlink, before other firewalls"
+		type filter hook forward priority -150; policy accept;
+		iifname "lan" ct state new meta nfproto ipv4 counter name fw_seen_0_ipv4
+		iifname "lan" ct state new meta nfproto ipv6 counter name fw_seen_0_ipv6
+	}
+
 	chain postrouting {
 		comment "§4.7 step 6: outgoing connections get the path they actually left through"
 		type filter hook postrouting priority -150; policy accept;
 		meta mark & 0x00c00000 == 0x00400000 return
 		ct state untracked return
 		# New forwarded connections that reached postrouting (FR-FW-7).
-		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv4 counter name fw_left_0_ipv4
-		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv6 counter name fw_left_0_ipv6
+		iifname "lan" ct state new meta nfproto ipv4 counter name fw_left_0_ipv4
+		iifname "lan" ct state new meta nfproto ipv6 counter name fw_left_0_ipv6
 		# Only unicast traffic is marked (§4.8).
 		ip daddr { 224.0.0.0/4, 255.255.255.255 } return
 		ip6 daddr ff00::/8 return

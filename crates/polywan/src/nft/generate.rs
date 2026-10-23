@@ -236,14 +236,13 @@ impl<'a> Gen<'a> {
     }
 
     /// FR-FW-7's counters of downlink `k` in family `f`: first packets of
-    /// new connections to a forwarded destination (never the router's own
-    /// addresses, never non-unicast ones).
+    /// new forwarded connections, the same match in the forward hook, in
+    /// postrouting and in the kill switch's forward stage.
     fn forwarded_count(&self, k: usize, name: &str, f: Family, which: &str) -> Line {
         Line::Rule(
             Rule::new(vec![
                 Match::Iif(Ifaces::One(name.into())),
                 Match::CtState(CtState::New),
-                Match::FibDaddr(vec![AddrType::Unicast]),
                 Match::NfProto(f),
             ])
             .set(Statement::Count(format!("fw_{which}_{k}_{f}"))),
@@ -264,12 +263,6 @@ impl<'a> Gen<'a> {
         l.push(Line::Note("Only tracked unicast traffic is marked (§4.8)."));
         l.push(Self::untracked_skip());
         l.push(Line::Rule(Rule::new(vec![Match::NotPktTypeHost]).returns()));
-        if !self.downlinks.is_empty() {
-            l.push(Line::Note(
-                "New forwarded connections seen, before the restorations (FR-FW-7).",
-            ));
-            self.forwarded_counts(&mut l, "seen");
-        }
         self.restorations(&mut l);
         l.push(Line::Note(
             "Multicast and broadcast that the packet type misses (tunnels deliver",
@@ -894,6 +887,27 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// §4.7 step 4.1: FR-FW-7's count of new forwarded connections, before
+    /// the filter chains of other software; connections the router
+    /// redirects to itself or its routing rejects never reach it.
+    fn forward_count(&self) -> Option<Chain> {
+        if self.downlinks.is_empty() {
+            return None;
+        }
+        let mut l = Vec::new();
+        self.forwarded_counts(&mut l, "seen");
+        Some(Chain {
+            name: "forward_count",
+            purpose: "FR-FW-7: new forwarded connections from each downlink, before other firewalls".into(),
+            base: Some(Base {
+                kind: ChainType::Filter,
+                hook: Hook::Forward,
+                priority: MARK_PRIORITY,
+            }),
+            lines: l,
+        })
+    }
+
     fn jump_chain(name: &'static str, purpose: &str, hook: Hook, target: &'static str) -> Chain {
         Chain {
             name,
@@ -1099,6 +1113,7 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
     let g = Gen::new(config, snapshot);
     let mut chains = vec![g.prerouting(), g.output()];
     chains.extend(g.output_filter());
+    chains.extend(g.forward_count());
     if g.kill_switch {
         chains.push(Gen::jump_chain(
             "forward_filter",
