@@ -498,3 +498,71 @@ pub fn state_body(path: &std::path::Path, kind: &str) -> Result<serde_json::Valu
     );
     Ok(serde_json::from_str(body)?)
 }
+
+/// The daemon's failure-injection control file (`POLYWAN_TEST_FAULTS`, a test
+/// hook of the `test-hooks` build): armed with n, the next n steps of the
+/// reconciler or of cleanup succeed and the following ones fail until it is
+/// disarmed; the steps are listed in `<file>.steps`.
+pub struct Faults {
+    path: PathBuf,
+}
+
+impl Faults {
+    pub fn new(f: &mut polywan::Polywan) -> Faults {
+        let path = f.dir.join("faults");
+        f.set_env("POLYWAN_TEST_FAULTS", &path.display().to_string());
+        Faults { path }
+    }
+
+    pub fn steps_path(&self) -> PathBuf {
+        let mut p = self.path.clone().into_os_string();
+        p.push(".steps");
+        PathBuf::from(p)
+    }
+
+    pub fn arm(&self, n: usize) -> Result<()> {
+        let _ = std::fs::remove_file(self.steps_path());
+        std::fs::write(&self.path, n.to_string())?;
+        Ok(())
+    }
+
+    /// Fails every step whose name contains `text`, until disarmed.
+    pub fn arm_matching(&self, text: &str) -> Result<()> {
+        let _ = std::fs::remove_file(self.steps_path());
+        std::fs::write(&self.path, format!("match:{text}"))?;
+        Ok(())
+    }
+
+    /// Like [`Faults::arm_matching`], and a failing route replacement also
+    /// removes the route: the empty-table outcome of an IPv6 multipath
+    /// replacement that fails after the first insertion (FR-ROUTE-2).
+    pub fn arm_empty(&self, text: &str) -> Result<()> {
+        let _ = std::fs::remove_file(self.steps_path());
+        std::fs::write(&self.path, format!("empty:{text}"))?;
+        Ok(())
+    }
+
+    /// Aborts the daemon at the first step whose name contains `text`.
+    pub fn arm_crash(&self, text: &str) -> Result<()> {
+        let _ = std::fs::remove_file(self.steps_path());
+        std::fs::write(&self.path, format!("crash:{text}"))?;
+        Ok(())
+    }
+
+    pub fn disarm(&self) -> Result<()> {
+        let _ = std::fs::remove_file(&self.path);
+        Ok(())
+    }
+
+    pub fn steps(&self) -> Vec<String> {
+        std::fs::read_to_string(self.steps_path())
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub fn injected(&self) -> bool {
+        self.steps().iter().any(|l| l.ends_with(" failed"))
+    }
+}

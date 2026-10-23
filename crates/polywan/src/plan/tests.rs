@@ -159,8 +159,12 @@ fn layout_h_renders_every_producer_slot() {
             (Some("128.0.0.0/1".parse().unwrap()), tun),
         ],
     );
-    i.transition_guard = true;
-    let d = plan(&cfg, &i);
+    let mut d = plan(&cfg, &i);
+    // The transition guard, which the State adds while local policy rules
+    // change (FR-REC-3).
+    for f in Family::ALL.into_iter().filter(|f| cfg.manages(*f)) {
+        d.rules.insert(Layout::of(&cfg).transition_guard(f));
+    }
     golden(
         "router-producers.layout",
         &layout_text(&d),

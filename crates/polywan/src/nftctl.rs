@@ -18,6 +18,63 @@ use crate::nft::{self, TABLE};
 
 pub const DEADLINE: Duration = Duration::from_secs(10);
 
+/// How long the pid of an `nft` child stays recognised as PolyWAN's after
+/// its start: longer than [`DEADLINE`], so that every transaction it
+/// committed is attributed to it (FR-OFL-5, design note 7 D10).
+const OWN_FOR: Duration = Duration::from_secs(60);
+
+/// The pids of PolyWAN's recent `nft` children, with their start.
+static OWN: std::sync::Mutex<Vec<(u32, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// Records an `nft` child before it can commit anything: it reads its
+/// transaction from the standard input written after this.
+fn own(pid: u32) {
+    let now = std::time::Instant::now();
+    if let Ok(mut v) = OWN.lock() {
+        v.retain(|(_, t)| now.duration_since(*t) < OWN_FOR);
+        v.push((pid, now));
+    }
+}
+
+/// Where PolyWAN's ended `nft` children go (the Observer, PK7-D15).
+static RETIRE: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<u32>> = std::sync::OnceLock::new();
+
+/// The ended `nft` children, from now on: the Observer forwards their
+/// transactions, then the State forgets them ([`retire`]). Without a
+/// receiver (the CLI) they are forgotten after [`OWN_FOR`].
+pub fn retirements() -> tokio::sync::mpsc::UnboundedReceiver<u32> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = RETIRE.set(tx);
+    rx
+}
+
+/// Forgets an ended `nft` child, whose transactions were attributed.
+pub fn retire(pid: u32) {
+    if let Ok(mut v) = OWN.lock() {
+        v.retain(|(p, _)| *p != pid);
+    }
+}
+
+/// Whether a transaction committed by the process `pid` (initial pid
+/// namespace) through the netlink port `port` (assigned from the process
+/// id in its own pid namespace, which is the id PolyWAN knows its children
+/// by when it runs in a container) is one of PolyWAN's recent `nft`
+/// children's (FR-OFL-5, FR-KS-8). A child is forgotten once its
+/// transaction is observed, so that a later process with a reused id is
+/// never taken for it (PK7-D15).
+pub fn is_own(port: u32, pid: u32) -> bool {
+    let now = std::time::Instant::now();
+    let Ok(mut v) = OWN.lock() else { return false };
+    v.retain(|(_, t)| now.duration_since(*t) < OWN_FOR);
+    match v.iter().position(|(p, _)| *p == pid || *p == port) {
+        Some(i) => {
+            v.remove(i);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Runs `nft` with arguments and optional standard input; returns stdout.
 /// The binary's trust is verified right before each execution (FR-CFG-5).
 pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
@@ -35,6 +92,10 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", nft.display()))?;
+    let child_pid = child.id();
+    if let Some(pid) = child_pid {
+        own(pid);
+    }
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
@@ -60,7 +121,11 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
         let status = child.wait().await.map_err(|e| format!("waiting for nft: {e}"))?;
         Ok::<_, String>((status, out, err.data))
     };
-    match tokio::time::timeout(DEADLINE, work).await {
+    let outcome = tokio::time::timeout(DEADLINE, work).await;
+    if let (Some(pid), Some(tx)) = (child_pid, RETIRE.get()) {
+        let _ = tx.send(pid);
+    }
+    match outcome {
         Err(_) => Err(format!("nft did not finish within {} s", DEADLINE.as_secs())),
         Ok(Err(e)) => Err(e),
         Ok(Ok((status, out, err))) if status.success() => {

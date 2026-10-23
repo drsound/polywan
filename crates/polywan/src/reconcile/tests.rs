@@ -80,6 +80,9 @@ fn diff_for(system: &System, cfg: &Resolved, before: &Desired, desired: &Desired
             before_nft: before,
             desired,
             nft_pending,
+            phase: Phase::Active,
+            managed: true,
+            elements: &BTreeSet::new(),
         },
     )
 }
@@ -175,6 +178,9 @@ fn teardown_withdraws_every_route_after_the_rules() {
         before_nft: &empty,
         desired: &empty,
         nft_pending: false,
+        phase: Phase::Active,
+        managed: true,
+        elements: &BTreeSet::new(),
     };
     let v = rule_kinds(&diff(&s, &handoff));
     assert!(position(&v, "-route 1000") < position(&v, "-1699"), "{v:?}");
@@ -609,6 +615,9 @@ fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
             before_nft: &before,
             desired: &before,
             nft_pending: true,
+            phase: Phase::Active,
+            managed: true,
+            elements: &BTreeSet::new(),
         },
     );
     apply(&mut s, &dual, &install);
@@ -627,6 +636,9 @@ fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
             before_nft: &after,
             desired: &after,
             nft_pending: true,
+            phase: Phase::Active,
+            managed: true,
+            elements: &BTreeSet::new(),
         },
     );
     // Nothing of IPv4 is touched.
@@ -638,13 +650,15 @@ fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
         Op::ApplyNft => None,
     };
     assert!(ops.iter().all(|o| family(o) != Some(Family::V4)), "{ops:?}");
-    // (1) balancing and selection tables, (2) nftables, (3) rules, then path
-    // tables. The rules go after the nftables step, their tables already
-    // empty; FR-REC-9 removes the default stage's lookups before it, which
-    // matters once overlays exist: package 7 owns the handback's order.
+    // (1) balancing and selection tables, (2) the default stage's portal,
+    // VPN default and balancing rules, (3) nftables, (4) the other rules,
+    // then path tables (FR-REC-9).
     let v = rule_kinds(&ops);
     let nft = position(&v, "nft");
-    assert!(position(&v, "-route 1000") < nft, "{v:?}");
+    assert!(position(&v, "-route 1000") < position(&v, "-1579"), "{v:?}");
+    for step2 in ["-1579", "-1600", "-1602"] {
+        assert!(position(&v, step2) < nft, "{step2} before the table: {v:?}");
+    }
     assert!(nft < position(&v, "-1699"));
     assert!(
         position(&v, "-1064") < position(&v, "-route 1001"),
@@ -665,7 +679,321 @@ fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
             before_nft: &after,
             desired: &after,
             nft_pending: false,
+            phase: Phase::Active,
+            managed: true,
+            elements: &BTreeSet::new(),
         },
     );
     assert!(again.is_empty(), "converged: {again:?}");
+}
+
+// ------------------------------------------------- design note 7, D3 to D6
+
+/// A router with two uplinks and local `user` policies (FR-POL-4).
+fn local_config(policies: &[(&str, u32, &str)]) -> Resolved {
+    let mut text = CONFIG.to_owned();
+    for (name, uid, uplink) in policies {
+        text += &format!(
+            "[[policy]]\nname = \"{name}\"\nscope = \"local\"\nuser = {uid}\nuplink = \"{uplink}\"\nfallback = \"block\"\n"
+        );
+    }
+    config::resolved(&text)
+}
+
+fn diff_in(
+    system: &System,
+    cfg: &Resolved,
+    desired: &Desired,
+    phase: Phase,
+    managed: bool,
+    nft_pending: bool,
+    elements: &BTreeSet<(u32, u32)>,
+) -> Vec<Op> {
+    diff(
+        system,
+        &DiffInput {
+            layout: Layout::of(cfg),
+            protocol: 249,
+            families: &[Family::V4],
+            before_nft: desired,
+            desired,
+            nft_pending,
+            phase,
+            managed,
+            elements,
+        },
+    )
+}
+
+/// The desired state of `cfg` with the guard the State adds (FR-REC-3).
+fn guarded(system: &System, cfg: &Resolved, phase: Phase) -> Desired {
+    let mut i = input(&[1, 2]);
+    i.interfaces = Input::configured_interfaces(cfg);
+    let mut d = plan::plan(cfg, &i);
+    for f in guarded_families(system, Layout::of(cfg), 249, &d, phase, &BTreeSet::new()) {
+        d.rules.insert(Layout::of(cfg).transition_guard(f));
+    }
+    d
+}
+
+/// The view after a cold installation of `cfg`.
+fn installed(cfg: &Resolved) -> System {
+    let d = guarded(&System::default(), cfg, Phase::Installing);
+    let mut s = System::default();
+    let ops = diff_in(&s, cfg, &d, Phase::Installing, true, true, &BTreeSet::new());
+    apply(&mut s, cfg, &ops);
+    s
+}
+
+/// FR-REC-1: at a cold installation the local policy pairs are step 5's,
+/// before the final guard and the table, each second rule before its
+/// lookup rule, and no transition guard.
+#[test]
+fn cold_installation_installs_local_policies_before_the_table() {
+    let cfg = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
+    let d = guarded(&System::default(), &cfg, Phase::Installing);
+    let v = rule_kinds(&diff_in(
+        &System::default(),
+        &cfg,
+        &d,
+        Phase::Installing,
+        true,
+        true,
+        &BTreeSet::new(),
+    ));
+    assert!(!v.iter().any(|x| x == "+TransitionGuard"), "{v:?}");
+    assert!(position(&v, "+LocalPolicyEnd(1)") < position(&v, "+LocalPolicyLookup(1)"));
+    assert!(position(&v, "+LocalPolicyLookup(1)") < position(&v, "+FinalGuard"));
+    assert_eq!(v.last().unwrap(), "nft");
+}
+
+/// FR-REC-3: a policy appended at the end needs no guard; its rules follow
+/// the replacement that adds its filter, the second rule first.
+#[test]
+fn an_appended_local_policy_follows_the_table_without_the_guard() {
+    let before = local_config(&[("a", 34, "a")]);
+    let s = installed(&before);
+    let after = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
+    let d = guarded(&s, &after, Phase::Active);
+    assert!(!d.rules.iter().any(|r| r.kind == RuleKind::TransitionGuard));
+    let v = rule_kinds(&diff_in(&s, &after, &d, Phase::Active, true, true, &BTreeSet::new()));
+    let nft = position(&v, "nft");
+    assert!(nft < position(&v, "+LocalPolicyEnd(1)"), "{v:?}");
+    assert!(position(&v, "+LocalPolicyEnd(1)") < position(&v, "+LocalPolicyLookup(1)"));
+    // External mode: no table, no deferral.
+    let v = rule_kinds(&diff_in(&s, &after, &d, Phase::Active, false, false, &BTreeSet::new()));
+    // (The selection of b's policy comes first, FR-REC-3.)
+    assert_eq!(
+        v,
+        [
+            "+SelectionLookup(Number(2))",
+            "+LocalPolicyEnd(1)",
+            "+LocalPolicyLookup(1)"
+        ]
+    );
+}
+
+/// FR-REC-3: removing the last policy needs no guard; its rules go before
+/// the replacement that removes its filter, the lookup rule first.
+#[test]
+fn a_trailing_local_policy_is_removed_before_the_table() {
+    let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
+    let s = installed(&before);
+    let after = local_config(&[("a", 34, "a")]);
+    let d = guarded(&s, &after, Phase::Active);
+    assert!(!d.rules.iter().any(|r| r.kind == RuleKind::TransitionGuard));
+    let v = rule_kinds(&diff_in(&s, &after, &d, Phase::Active, true, true, &BTreeSet::new()));
+    // The lookup rule before its second rule; the selection that only b
+    // used goes after the table (FR-REC-3).
+    assert_eq!(v, ["-1502", "-1503", "nft", "-1402"]);
+}
+
+/// FR-REC-3: a rewrite installs the guard first, replaces the table, then
+/// changes the policy rules, and removes the guard only once they are
+/// consistent; the guard stays through every intermediate state, a
+/// restart included, though the remaining change then reads as an append.
+#[test]
+fn a_local_policy_rewrite_is_guarded_until_consistent() {
+    let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
+    let mut s = installed(&before);
+    // A policy inserted first: every slot changes.
+    let after = local_config(&[("z", 36, "b"), ("a", 34, "a"), ("b", 35, "b")]);
+    let d = guarded(&s, &after, Phase::Active);
+    assert!(d.rules.iter().any(|r| r.kind == RuleKind::TransitionGuard));
+    let ops = diff_in(&s, &after, &d, Phase::Active, true, true, &BTreeSet::new());
+    let v = rule_kinds(&ops);
+    let nft = position(&v, "nft");
+    assert!(position(&v, "+TransitionGuard") < nft, "{v:?}");
+    assert!(
+        v[..nft]
+            .iter()
+            .all(|x| !x.contains("LocalPolicy") && !x.starts_with("-15")),
+        "{v:?}"
+    );
+    // Up to the table, then the table applied.
+    let at = ops.iter().position(|o| matches!(o, Op::ApplyNft)).unwrap();
+    apply(&mut s, &after, &ops[..at]);
+    let d = guarded(&s, &after, Phase::Active);
+    let ops = diff_in(&s, &after, &d, Phase::Active, true, false, &BTreeSet::new());
+    // The deletions only (as if the additions failed): still guarded.
+    let deletes: Vec<Op> = ops.iter().filter(|o| matches!(o, Op::DeleteRule(_))).cloned().collect();
+    let mut partial = s.clone();
+    apply(&mut partial, &after, &deletes);
+    assert!(
+        guarded(&partial, &after, Phase::Active)
+            .rules
+            .iter()
+            .any(|r| r.kind == RuleKind::TransitionGuard),
+        "a prefix of the new policies with the guard observed stays guarded"
+    );
+    // Everything applied: the guard goes, last.
+    apply(&mut s, &after, &ops);
+    let d = guarded(&s, &after, Phase::Active);
+    assert!(!d.rules.iter().any(|r| r.kind == RuleKind::TransitionGuard));
+    let v = rule_kinds(&diff_in(&s, &after, &d, Phase::Active, true, false, &BTreeSet::new()));
+    assert_eq!(v, ["-1468"]);
+}
+
+/// The overlay inputs of the next tests: a WireGuard overlay (id 6) whose
+/// transport is `0xca6c/0xff00ffff`, routed through table 51820.
+const TRANSPORT: (u32, u32) = (0x0000_ca6c, 0xff00_ffff);
+
+fn with_overlay(cfg: &Resolved, derived: bool) -> Desired {
+    let mut i = input(&[1, 2]);
+    i.interfaces = Input::configured_interfaces(cfg);
+    i.overlays = vec![plan::OverlayInput {
+        id: id(6),
+        derived: derived.then_some(Derivation {
+            transport: TRANSPORT,
+            table: 51820,
+        }),
+    }];
+    plan::plan(cfg, &i)
+}
+
+/// FR-REC-2: a derived overlay's rules wait for its transport's set
+/// element; then the escapes precede its pinned rule and lookups.
+#[test]
+fn a_derived_overlay_follows_its_element_then_its_escapes() {
+    let cfg = config::resolved(CONFIG);
+    let s = installed(&cfg);
+    let d = with_overlay(&cfg, true);
+    let v = rule_kinds(&diff_in(&s, &cfg, &d, Phase::Active, true, true, &BTreeSet::new()));
+    assert_eq!(v, ["nft"], "only the element first: {v:?}");
+    let v = rule_kinds(&diff_in(&s, &cfg, &d, Phase::Active, true, false, &[TRANSPORT].into()));
+    let pinned = position(&v, "+PinnedLookup(UplinkId(6))");
+    for e in ["+BypassEscape", "+LocalEscape", "+DefaultEscape"] {
+        assert!(position(&v, e) < pinned, "{e} before the pinned rule: {v:?}");
+    }
+    assert!(pinned < position(&v, "+OverlayDefault(0)"));
+    // A repair or a partial adoption never opens the gate; external mode
+    // has no element to wait for.
+    assert_eq!(
+        rule_kinds(&diff_in(&s, &cfg, &d, Phase::Repairing, true, true, &BTreeSet::new())),
+        ["nft"]
+    );
+    assert!(diff_in(&s, &cfg, &d, Phase::Active, false, false, &BTreeSet::new()).len() > 3);
+}
+
+/// FR-REC-2: a lost overlay's lookups and pinned rule go first, then its
+/// escapes, all before the table; the element stays while an escape is
+/// observed.
+#[test]
+fn a_lost_overlay_loses_lookups_then_escapes_then_its_element() {
+    let cfg = config::resolved(CONFIG);
+    let mut s = installed(&cfg);
+    let d = with_overlay(&cfg, true);
+    let ops = diff_in(&s, &cfg, &d, Phase::Active, true, false, &[TRANSPORT].into());
+    apply(&mut s, &cfg, &ops);
+    let layout = Layout::of(&cfg);
+    assert_eq!(escaped_transports(&s, layout, 249), [TRANSPORT].into());
+    let lost = with_overlay(&cfg, false);
+    let ops = diff_in(&s, &cfg, &lost, Phase::Active, true, true, &[TRANSPORT].into());
+    let v = rule_kinds(&ops);
+    let nft = position(&v, "nft");
+    let escapes = ["-1101", "-1467", "-1580"].map(|e| position(&v, e));
+    for l in ["-1105", "-1206", "-1584"] {
+        assert!(
+            escapes.iter().all(|e| position(&v, l) < *e),
+            "{l} before the escapes: {v:?}"
+        );
+    }
+    assert!(escapes.iter().all(|e| *e < nft), "{v:?}");
+    apply(&mut s, &cfg, &ops);
+    assert!(escaped_transports(&s, layout, 249).is_empty());
+}
+
+/// FR-REC-8: in a partial state the missing landing comes first, before
+/// the deletions and lookup rules of the configuration's change, which
+/// keep their runtime order (PK7-D18).
+#[test]
+fn a_partial_state_installs_its_missing_landing_first() {
+    let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
+    let mut s = installed(&before);
+    let after = local_config(&[("a", 34, "a")]);
+    let landing = s
+        .rules
+        .iter()
+        .position(|r| Layout::of(&before).kind(r.priority) == Some(RuleKind::DefaultLanding))
+        .unwrap();
+    s.rules.remove(landing);
+    let d = guarded(&s, &after, Phase::Repairing);
+    let v = rule_kinds(&diff_in(&s, &after, &d, Phase::Repairing, true, true, &BTreeSet::new()));
+    assert_eq!(v, ["+DefaultLanding", "-1502", "-1503", "nft", "-1402"], "{v:?}");
+}
+
+/// FR-REC-2, AS-79's order: when an uplink's interface changes name, the
+/// rule for its interface-bound lookups under the new name is added before
+/// the old one is removed, and the table is replaced between them.
+#[test]
+fn a_renamed_interface_gets_its_new_rule_before_the_old_one_goes() {
+    let before = config::resolved(CONFIG);
+    let s = installed(&before);
+    let after = config::resolved(&CONFIG.replace("\"wana\"", "\"wana2\""));
+    let mut i = input(&[1, 2]);
+    i.interfaces = Input::configured_interfaces(&after);
+    let d = plan::plan(&after, &i);
+    let ops = diff_in(&s, &after, &d, Phase::Active, true, true, &BTreeSet::new());
+    let v = rule_kinds(&ops);
+    let add = position(&v, "+InterfaceLookup");
+    let nft = position(&v, "nft");
+    let del = v.iter().position(|x| x == "-1466").expect("the old rule removed");
+    assert!(add < nft && nft < del, "{v:?}");
+}
+
+/// PK7-D16: a guard a third party deleted in the middle of a rewrite comes
+/// back by the State's intent, although the rest then reads as an append.
+#[test]
+fn a_deleted_guard_comes_back_by_intent() {
+    let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
+    let mut s = installed(&before);
+    let after = local_config(&[("z", 36, "b"), ("a", 34, "a"), ("b", 35, "b")]);
+    let d = guarded(&s, &after, Phase::Active);
+    let ops = diff_in(&s, &after, &d, Phase::Active, true, false, &BTreeSet::new());
+    // The guard, the table (applied), then only the deletions.
+    let done: Vec<Op> = ops
+        .into_iter()
+        .filter(|o| match o {
+            Op::AddRule(r) => r.kind == RuleKind::TransitionGuard,
+            o => matches!(o, Op::DeleteRule(_)),
+        })
+        .collect();
+    apply(&mut s, &after, &done);
+    let layout = Layout::of(&after);
+    s.rules
+        .retain(|r| layout.kind(r.priority) != Some(RuleKind::TransitionGuard));
+    let plain = plan::plan(&after, &{
+        let mut i = input(&[1, 2]);
+        i.interfaces = Input::configured_interfaces(&after);
+        i
+    });
+    let none = BTreeSet::new();
+    assert!(
+        guarded_families(&s, layout, 249, &plain, Phase::Active, &none).is_empty(),
+        "without the intent the rest reads as an append"
+    );
+    assert_eq!(
+        guarded_families(&s, layout, 249, &plain, Phase::Active, &[Family::V4].into()),
+        [Family::V4].into()
+    );
 }

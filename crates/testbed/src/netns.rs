@@ -100,6 +100,12 @@ impl Ns {
         Ok(self.run("sysctl", ["-n", key])?.trim().to_owned())
     }
 
+    /// Sets a sysctl inside the namespace.
+    pub fn sysctl_set(&self, key: &str, value: &str) -> Result<()> {
+        self.run("sysctl", ["-qw", &format!("{key}={value}")])?;
+        Ok(())
+    }
+
     /// The packets of a named nftables counter in the namespace.
     pub fn counter(&self, family: &str, table: &str, name: &str) -> Result<u64> {
         let out = self.run("nft", ["-j", "list", "counter", family, table, name])?;

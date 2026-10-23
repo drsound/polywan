@@ -38,7 +38,7 @@ const GOLDENS: [(&str, &str); 7] = [
 ];
 
 const LIFT: Lift = Lift {
-    local: true,
+    groups: true,
     overlays: true,
 };
 

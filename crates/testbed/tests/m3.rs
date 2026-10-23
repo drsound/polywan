@@ -2410,3 +2410,208 @@ fn as51_floods_and_slow_clients() -> Result<()> {
     );
     Ok(())
 }
+
+per_family!(as78_local_policy_rewrites_route_as_before_or_after);
+
+/// AS-78 (local policies; the other 2.1 objects close with their packages):
+/// reloads that rewrite the local policies under continuous local traffic
+/// of two users. While the transition guard holds, every new connection of
+/// a user leaves through the uplink the previous or the new configuration
+/// gives it, or is rejected; never through C, which neither gives them
+/// (FR-REC-3). A policy appended or removed at the end needs no guard. A
+/// failed step keeps the guard with reason `policy_transition`; the
+/// failure's end removes it.
+fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()> {
+    let t = build();
+    let policy = |name: &str, uid: u32, uplink: &str| {
+        format!(
+            "[[policy]]\nname = \"{name}\"\nscope = \"local\"\nuser = {uid}\nuplink = \"{uplink}\"\nfallback = \"block\"\n"
+        )
+    };
+    let config =
+        |policies: &[String]| polywan::config(&abc(), stack_families(fam), &HealthSpec::fast(), "", &policies.concat());
+    let before = config(&[policy("u1", 1001, "a"), policy("u2", 1002, "b")]);
+    // A policy inserted first and the two others swapped: every slot changes.
+    let after = config(&[
+        policy("u3", 1003, "b"),
+        policy("u2", 1002, "a"),
+        policy("u1", 1001, "b"),
+    ]);
+    let mut f = t.prepare_polywan(&before)?;
+    let faults = Faults::new(&mut f);
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let dsts: Vec<String> = testbed::plan::servers(fam, 3)
+        .into_iter()
+        .map(|a| std::net::SocketAddr::new(a, TCP_PORT).to_string())
+        .collect();
+    let user = |uid: u32| testbed::Local {
+        uid,
+        gid: uid,
+        cgroup: None,
+    };
+    let local = |uid: u32| {
+        t.connect_as(
+            Node::Router,
+            &user(uid),
+            &dsts,
+            3,
+            false,
+            Duration::from_secs(2),
+            &Default::default(),
+        )
+    };
+    assert!(
+        local(1001)?.iter().all(|c| c.uplink() == Some(Uplink::A)),
+        "u1 on A before"
+    );
+    assert!(
+        local(1002)?.iter().all(|c| c.uplink() == Some(Uplink::B)),
+        "u2 on B before"
+    );
+
+    // The rewrite under continuous traffic of both users.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let seen = std::thread::scope(|s| -> Result<Vec<(u32, testbed::traffic::ConnResult)>> {
+        let loops: Vec<_> = [1001u32, 1002]
+            .into_iter()
+            .map(|uid| {
+                let (stop, local) = (&stop, &local);
+                s.spawn(move || -> Result<Vec<(u32, testbed::traffic::ConnResult)>> {
+                    let mut v = Vec::new();
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        v.extend(local(uid)?.into_iter().map(|c| (uid, c)));
+                    }
+                    Ok(v)
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(500));
+        let reloaded = f.reload_with(&after);
+        std::thread::sleep(Duration::from_millis(500));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        reloaded?;
+        let mut all = Vec::new();
+        for l in loops {
+            all.extend(l.join().map_err(|_| anyhow::anyhow!("traffic thread panicked"))??);
+        }
+        Ok(all)
+    })?;
+    assert!(!seen.is_empty());
+    for (uid, c) in &seen {
+        match c.outcome {
+            Outcome::Ok => assert!(
+                matches!(c.uplink(), Some(Uplink::A | Uplink::B)),
+                "uid {uid} left through {:?}: {c:?}",
+                c.uplink()
+            ),
+            // Rejected: by the guard (ENETUNREACH), or an IPv6 retry through
+            // the selected source's uplink by FR-POL-6's filter (TCP reset).
+            Outcome::Unreachable | Outcome::Refused => {}
+            other => panic!("uid {uid}: {other:?}: {c:?}"),
+        }
+    }
+    let steps = faults.steps();
+    assert!(
+        steps.iter().any(|s| s.contains("(TransitionGuard)")),
+        "guarded: {steps:?}"
+    );
+    assert!(
+        local(1001)?.iter().all(|c| c.uplink() == Some(Uplink::B)),
+        "u1 on B after"
+    );
+    assert!(
+        local(1002)?.iter().all(|c| c.uplink() == Some(Uplink::A)),
+        "u2 on A after"
+    );
+    assert!(
+        local(1003)?.iter().all(|c| c.uplink() == Some(Uplink::B)),
+        "u3 on B after"
+    );
+    assert!(
+        !polywan_rules(&t, fam)?
+            .iter()
+            .any(|r| r.starts_with(&format!("{}:", 1468))),
+        "the guard is gone"
+    );
+
+    // Appended at the end, then removed: no guard.
+    let appended = config(&[
+        policy("u3", 1003, "b"),
+        policy("u2", 1002, "a"),
+        policy("u1", 1001, "b"),
+        policy("u4", 1004, "c"),
+    ]);
+    faults.disarm()?;
+    let _ = std::fs::remove_file(faults.steps_path());
+    f.reload_with(&appended)?;
+    assert!(local(1004)?.iter().all(|c| c.uplink() == Some(Uplink::C)), "u4 on C");
+    f.reload_with(&after)?;
+    let steps = faults.steps();
+    assert!(
+        !steps.iter().any(|s| s.contains("(TransitionGuard)")),
+        "no guard: {steps:?}"
+    );
+
+    // A failure during a rewrite keeps the guard, degraded with
+    // `policy_transition`; its end completes the rewrite.
+    faults.arm_matching("(LocalPolicyLookup(0))")?;
+    f.write_config(&before)?;
+    f.reload()?;
+    f.wait_status(&t, "policy_transition", Duration::from_secs(15), |s| {
+        s["reasons"].to_string().contains("policy_transition")
+    })?;
+    assert!(
+        polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1468:")),
+        "guard kept"
+    );
+    // Rejected, or (IPv6) retried through the selected source's uplink,
+    // which the new filter allows only within u1's tier, A.
+    let r = local(1001)?;
+    assert!(
+        r.iter().all(|c| match c.outcome {
+            Outcome::Unreachable | Outcome::Refused => true,
+            Outcome::Ok => fam == Family::V6 && c.uplink() == Some(Uplink::A),
+            _ => false,
+        }),
+        "rejected under the guard: {r:?}"
+    );
+    faults.disarm()?;
+    t.wait_for("the rewrite to complete", Duration::from_secs(15), || {
+        Ok(!polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1468:")))
+    })?;
+    assert!(
+        local(1001)?.iter().all(|c| c.uplink() == Some(Uplink::A)),
+        "u1 on A again"
+    );
+    t.wait_for("the reason to clear", Duration::from_secs(5), || {
+        Ok(!f.status()?["reasons"].to_string().contains("policy_transition"))
+    })?;
+
+    // A crash in the middle of a rewrite, after the guard and before the
+    // last policy's rules: the restart keeps the guard and resumes the
+    // rewrite (FR-REC-8, design note 7 D4).
+    faults.arm_crash("(LocalPolicyLookup(1))")?;
+    f.write_config(&after)?;
+    f.reload()?;
+    f.wait_exit(&t, Duration::from_secs(10))?;
+    assert!(
+        polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1468:")),
+        "guard left by the crash"
+    );
+    faults.disarm()?;
+    f.start(&t)?;
+    t.wait_for("the resumed rewrite", Duration::from_secs(15), || {
+        Ok(!polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1468:")))
+    })?;
+    assert!(
+        local(1001)?.iter().all(|c| c.uplink() == Some(Uplink::B)),
+        "u1 on B after the restart"
+    );
+    assert!(
+        local(1003)?.iter().all(|c| c.uplink() == Some(Uplink::B)),
+        "u3 on B after the restart"
+    );
+    f.stop()?;
+    Ok(())
+}

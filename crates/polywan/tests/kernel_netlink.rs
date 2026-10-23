@@ -215,7 +215,6 @@ fn full_input(cfg: &config::Resolved, d1: u32, d2: u32) -> Input {
             (Some("128.0.0.0/1".parse().unwrap()), tun),
         ],
     );
-    input.transition_guard = true;
     input
 }
 
@@ -227,7 +226,12 @@ async fn planned_layout_is_installed_dumped_and_removed() {
     let cfg = resolved(CONFIG);
     let input = full_input(&cfg, d1, d2);
     let mut desired = plan::plan(&cfg, &input);
-    // Local policies, refused at resolution until package 7: their rules,
+    // The transition guard, which the State adds while local policy rules
+    // change (FR-REC-3).
+    for f in Family::ALL {
+        desired.rules.insert(plan::Layout::of(&cfg).transition_guard(f));
+    }
+    // Local policies: their rules,
     // a user's with every what selector, a group's, and users' `to` a whole
     // family (planned without a destination selector).
     let layout = plan::Layout::of(&cfg);
@@ -533,7 +537,7 @@ async fn nexthop_objects_are_dumped_and_notified() {
     ip("nexthop del id 10");
     let mut seen = Vec::new();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    while let Ok(Some(n)) = tokio::time::timeout_at(deadline, sub.next()).await {
+    while let Ok(Ok(n)) = tokio::time::timeout_at(deadline, sub.next()).await {
         if let Notification::Message { message, .. } = n {
             match message {
                 Message::NewNexthop(m) if m.id == 10 => seen.push(format!("new {:?}", m.gateway)),
@@ -547,4 +551,85 @@ async fn nexthop_objects_are_dumped_and_notified() {
     assert!(seen.contains(&format!("new {:?}", Some(ll9))), "{seen:?}");
     assert_eq!(seen.last().map(String::as_str), Some("del"), "{seen:?}");
     ip("nexthop flush");
+}
+
+/// Design note 7 D2's observation fence: once a mutation is acknowledged,
+/// its notification is already queued on the subscribed socket, and so is
+/// that of a deletion made after the acknowledgement: draining the socket
+/// before handing the completion on shows both, in order.
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn the_fence_sees_a_mutation_and_a_later_deletion() {
+    use polywan::netlink::{Notification, Subscription, groups, nftables};
+    private_netns();
+    topology();
+    let mut sub = Subscription::new(&groups::ALL, 1 << 20).unwrap();
+    let c = Client::new().unwrap();
+    let layout = plan::Layout::of(&resolved(CONFIG));
+    let rule = layout
+        .static_rules(Family::V4)
+        .into_iter()
+        .find(|r| r.priority % 1000 == 699)
+        .unwrap();
+    for round in 0..50 {
+        c.mutate(
+            RouteNetlinkMessage::NewRule(msg::rule_message(&rule, 249)),
+            Mutation::Create,
+        )
+        .await
+        .unwrap();
+        // A third party's deletion right after the acknowledgement.
+        ip(&format!("rule del pref {} protocol 249", rule.priority));
+        let seen: Vec<&'static str> = sub
+            .drain(usize::MAX)
+            .unwrap()
+            .0
+            .into_iter()
+            .filter_map(|n| match n {
+                Notification::Message {
+                    message: polywan::netlink::Message::Route(RouteNetlinkMessage::NewRule(_)),
+                    port,
+                    ..
+                } if port == c.port() => Some("new"),
+                Notification::Message {
+                    message: polywan::netlink::Message::Route(RouteNetlinkMessage::DelRule(_)),
+                    ..
+                } => Some("del"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seen, ["new", "del"], "round {round}");
+    }
+    // nf_tables: a transaction of `nft` is attributed to its process.
+    let mut nft = nftables::Subscription::new(1 << 20).unwrap();
+    let child = Command::new("nft")
+        .args(["add", "table", "inet", "fence_test"])
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    assert!(child.wait_with_output().unwrap().status.success());
+    let e = tokio::time::timeout(std::time::Duration::from_secs(2), nft.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let nftables::Event::Transaction {
+        port,
+        pid: committed,
+        tables,
+    } = e
+    else {
+        panic!("{e:?}")
+    };
+    assert_eq!(committed, pid, "the committing process");
+    assert_eq!(port, pid, "the port id from the process id");
+    assert_eq!(
+        tables,
+        [nftables::Table {
+            family: nftables::INET,
+            name: "fence_test".into()
+        }]
+    );
+    let _ = Command::new("nft")
+        .args(["delete", "table", "inet", "fence_test"])
+        .status();
 }

@@ -40,6 +40,10 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
     }
     layouts.push((Layout::of_routing(&cfg.routing), cfg.routing.route_protocol));
     if managed {
+        // FR-KS-7: protection ends with the table.
+        if cfg.routing.overlay_kill_switch {
+            info!("removing the kill switch's filter: nothing is protected from now on");
+        }
         test_hooks::step("remove the nftables table").map_err(|e| anyhow!(e))?;
         nftctl::apply(&cfg.firewall.nft_path, &nft::removal())
             .await

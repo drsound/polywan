@@ -30,13 +30,14 @@ use crate::events::{self, Bus, EventBody, NewEvent};
 use crate::external;
 use crate::forwarding;
 use crate::health::{self, Hysteresis, Machine, Reason, Round};
+use crate::inbox::Item;
 use crate::model::{Family, FieldValue, Number, PathKey, SelectionKey, UplinkId};
-use crate::netlink::{Client, Message, Notification, Subscription, groups};
+use crate::netlink::{Client, Message, Notification, Subscription, groups, msg};
 use crate::nft;
 use crate::nftctl;
 use crate::nftscan;
 use crate::observer;
-use crate::plan::{self, Input, Layout, PathInput};
+use crate::plan::{self, Input, Layout, PathInput, RuleKind};
 use crate::probe;
 use crate::quality;
 use crate::reconcile::{self, DiffInput, Failure, FailureKind, Op};
@@ -113,23 +114,6 @@ fn gateway_warning() -> Duration {
     crate::test_hooks::gateway_warning(GATEWAY_WARNING)
 }
 
-/// Queued netlink notifications handled before the pass they lead to, a
-/// bound that keeps the other events of the loop served.
-const NOTIFICATION_BATCH: usize = 1000;
-
-/// `first` and the items `queued` yields, at most `limit` in all, ending
-/// with the first one that `ends` the batch; no item is taken beyond them.
-fn batch<T>(first: T, mut queued: impl FnMut() -> Option<T>, limit: usize, ends: impl Fn(&T) -> bool) -> Vec<T> {
-    let mut items = vec![first];
-    while items.len() < limit
-        && !items.last().is_some_and(&ends)
-        && let Some(n) = queued()
-    {
-        items.push(n);
-    }
-    items
-}
-
 /// A path's mark assignment in the nftables table: the path and the
 /// interface its rules match.
 type Assignment = (PathKey, String);
@@ -149,14 +133,22 @@ fn unassigned(configured: &BTreeSet<Assignment>, known: Option<&BTreeSet<Assignm
 struct Retry {
     at: Instant,
     backoff: Duration,
-    /// What failed: the pending sysctls, or the operations of the pass.
-    /// Only the same attempt waits for the backoff; a newer desired state
-    /// supersedes it at once (FR-REC-5).
-    attempt: String,
 }
 
-/// The attempt of a failed sysctl application.
+/// The backoff key of a failed application of the global sysctls.
 const SYSCTL_ATTEMPT: &str = "sysctls";
+
+/// The backoff key of a failed nftables application.
+const NFT_ATTEMPT: &str = "nftables";
+
+/// The backoff key of a failed restoration of relinquished sysctls.
+const RELINQUISH_ATTEMPT: &str = "relinquish";
+
+/// The backoff key of an operation: the operation itself, so that a newer
+/// desired state that changes it retries at once (FR-REC-5).
+fn op_key(op: &Op) -> String {
+    format!("{op:?}")
+}
 
 /// FR-COEX-4 bookkeeping for one kind of artifact.
 #[derive(Default)]
@@ -164,6 +156,33 @@ struct Ownership {
     removals: VecDeque<Instant>,
     conflict: bool,
     clean_reconciliations: u8,
+    trial: Trial,
+}
+
+/// FR-COEX-4's trial repair of a kind while its conflict is active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Trial {
+    /// Due 5 s after the last observed third-party removal of the kind.
+    Waiting(Instant),
+    /// Made; a removal of it ends the trials until the next full
+    /// reconciliation.
+    Made,
+    #[default]
+    Spent,
+}
+
+/// How long a kind in conflict goes without an observed third-party
+/// removal before its trial repair (FR-COEX-4).
+const TRIAL_AFTER: Duration = Duration::from_secs(5);
+
+/// A full reconciliation in progress (FR-COEX-4, design note 7 PK7-F9): it
+/// counts as clean once both its dump and its nftables inspection
+/// completed without a third-party removal since it began.
+#[derive(Clone, Copy, Debug)]
+struct FullRound {
+    dumped: bool,
+    inspected: bool,
+    removals: u64,
 }
 
 /// The command of the control socket in progress (FR-API-3).
@@ -278,13 +297,13 @@ struct NftFlight {
     seq: u64,
     table: Arc<nft::Table>,
     configured: BTreeSet<Assignment>,
-    /// The operations of the pass that started it, for the retry of a
-    /// failure (FR-REC-5).
-    attempt: String,
     /// A table replacement (`Change::Replace`), which resets the counters
     /// and gives the structural baseline; an element transaction does
     /// neither (design D10).
     replace: bool,
+    /// The count of third-party changes of the table when it started: a
+    /// change observed meanwhile is repaired by another replacement.
+    changes: u64,
 }
 
 /// A reload in progress: validated on the I/O runtime, then bound in the
@@ -401,6 +420,8 @@ struct Daemon {
     seq: u64,
     nft_flight: Option<NftFlight>,
     inspection: Option<u64>,
+    /// The inspection queued or in flight serves a full reconciliation.
+    inspection_full: bool,
     /// Scopes whose settings the persistence lane is applying, with the
     /// job's sequence number; a reload forgets them, so that a completion of
     /// superseded settings only updates the manifest.
@@ -423,7 +444,21 @@ struct Daemon {
     status_line: String,
     /// A notification found systemd's queue full: it is sent again then.
     notify_retry: Option<Instant>,
-    hand_back: Option<(u64, String)>,
+    /// The relinquished settings being restored (§4.6).
+    relinquish: Option<u64>,
+    /// The families whose local policy rules are being rewritten behind the
+    /// transition guard (FR-REC-3, PK7-D16).
+    guard_intent: BTreeSet<Family>,
+    /// Rule deletions the kernel answered as already done, whose rules a
+    /// re-read removes from the view (PK7-D17).
+    rules_reread: Option<Vec<crate::netlink::msg::ObservedRule>>,
+    /// A confirming read is due or in flight: no pass plans until it
+    /// completes (IMPL-4, PK7-D19).
+    confirming: bool,
+    /// The installation phase the diff follows (FR-REC-1, FR-REC-8), and
+    /// the startup's classification, for `daemon_started`.
+    phase: reconcile::Phase,
+    startup: String,
     reload: Option<ReloadPhase>,
     reload_again: bool,
     /// A SIGHUP reload waits for the command writing its intent (a drain,
@@ -468,8 +503,21 @@ struct Daemon {
     layout: Layout,
     scope: Scope,
     protocol: u8,
-    client: Client,
-    dumper: Client,
+    /// The Reconciler's inbox, and its mutation socket's port id, which
+    /// attributes PolyWAN's own changes (FR-COEX-3).
+    reconciler: mpsc::Sender<reconcile::Request>,
+    own_port: u32,
+    /// The Observer's inbox: dumps, re-reads, and the fence of the
+    /// Reconciler's completions (design note 7 D2).
+    observer: mpsc::Sender<observer::Request>,
+    /// The batch the Reconciler is executing; no pass plans while one is
+    /// in flight.
+    batch_flight: Option<u64>,
+    /// A re-read or a full resynchronisation requested from the Observer;
+    /// another overrun while one is in flight asks for one more.
+    reread_flight: bool,
+    resync_flight: bool,
+    resync_again: bool,
     system: System,
     state_dir: StateDir,
     manifest: Manifest,
@@ -491,7 +539,9 @@ struct Daemon {
     /// join the balancing and policy routes only after the replacement
     /// installs their assignments (FR-REC-3).
     nft_adopted: Option<BTreeSet<Assignment>>,
-    retry: Option<Retry>,
+    /// FR-REC-5: the backoff of each failed operation (by [`op_key`]) and
+    /// of the global sysctls, the nftables application and the handback.
+    backoffs: BTreeMap<String, Retry>,
     degraded: BTreeSet<&'static str>,
     ownership: BTreeMap<RepairedKind, Ownership>,
     /// Artifacts removed by a third party while immediate repairs of their
@@ -499,6 +549,20 @@ struct Daemon {
     /// reconciliation.
     held_rules: Vec<crate::netlink::msg::ObservedRule>,
     held_routes: BTreeSet<(Family, u32)>,
+    /// A third party changed PolyWAN's table while its kind's repairs are
+    /// suspended: replaced at the next full reconciliation or trial.
+    held_table: bool,
+    /// Third-party changes of PolyWAN's table observed so far.
+    table_changes: u64,
+    /// Third-party removals observed since the start (FR-COEX-4's clean
+    /// reconciliations), and the full reconciliation in progress.
+    removals_seen: u64,
+    full_round: Option<FullRound>,
+    /// An inspection was discarded while a transaction was in flight: one
+    /// more follows (design note 7 D10).
+    inspect_again: bool,
+    /// The kill switch's routing artifacts (design note 7 D11).
+    kill_switch_kinds: BTreeSet<RuleKind>,
     /// The next pass is part of a full reconciliation: no repair is held.
     full_pass: bool,
     /// A view was built from a dump still flagged as interrupted after its
@@ -507,6 +571,8 @@ struct Daemon {
     /// Sysctls to apply before the next routes and rules (FR-REC-3), by
     /// interface (`None`: every setting); a failure is retried (FR-REC-5).
     sysctls_pending: BTreeSet<SysctlScope>,
+    /// Scopes a full reconciliation checks again (FR-REC-6).
+    sysctls_repair: BTreeSet<SysctlScope>,
     /// Interfaces whose settings failed, and their retries, each with its
     /// own backoff (FR-REC-5). An uplink whose interface has settings
     /// pending is not ready (FR-DISC-7).
@@ -515,7 +581,7 @@ struct Daemon {
     /// The last prober generation: unique across paths, so that a round of
     /// a removed and re-added uplink's old prober is never taken as current.
     probe_generation: u64,
-    probe_tx: mpsc::Sender<probe::Report>,
+    probe_tx: mpsc::Sender<Item>,
     boot_id: String,
     dirty: bool,
     reread: BTreeSet<(Family, u32)>,
@@ -716,7 +782,9 @@ pub async fn run(opts: Options) -> Result<()> {
     // Subscribe before the first dump; notifications received meanwhile
     // stay queued and are applied after it (§12.2).
     let subscription = Subscription::new(&groups::ALL, RECEIVE_BUFFER).context("netlink subscription")?;
+    let nftables = crate::netlink::nftables::Subscription::new(RECEIVE_BUFFER).context("nftables subscription")?;
     let client = Client::new().context("netlink socket")?;
+    let own_port = client.port();
     let dumper = Client::new().context("netlink socket")?;
     let layout = Layout::of(&cfg);
     let scope = Scope {
@@ -745,8 +813,15 @@ pub async fn run(opts: Options) -> Result<()> {
         }
     };
 
-    let (probe_tx, probe_rx) = mpsc::channel(256);
+    // The State's inbox (design note 7 D2), and the Observer's and the
+    // Reconciler's.
+    let (inbox_tx, inbox) = mpsc::channel(crate::inbox::CAPACITY);
+    let (observer_tx, observer_rx) = mpsc::channel(64);
+    let (reconciler_tx, reconciler_rx) = mpsc::channel(64);
     if !opts.dry_run {
+        // IMPL-7, FR-PORTAL-2: windows left by a crash end before any other
+        // mutation (offload objects: package 11).
+        end_windows(&cfg, layout, &system, &client).await;
         if rewrite_drain {
             state_dir.write_drain(&drain).context("writing the drain state")?;
         }
@@ -771,7 +846,7 @@ pub async fn run(opts: Options) -> Result<()> {
         }
     }
     let io = Io::start().context("starting the I/O thread")?;
-    let (lanes, done_rx) = Lanes::start(&io, state_dir.clone(), manifest.clone());
+    let (lanes, lane_handles) = Lanes::start(&io, state_dir.clone(), manifest.clone(), inbox_tx.clone());
     // The notifiers and the API run on the I/O runtime too.
     let io_handle = io.handle().clone();
     let mut d = Daemon {
@@ -781,6 +856,7 @@ pub async fn run(opts: Options) -> Result<()> {
         seq: 0,
         nft_flight: None,
         inspection: None,
+        inspection_full: false,
         sysctls_flight: BTreeMap::new(),
         sysctls_applied: BTreeMap::new(),
         installing: true,
@@ -788,7 +864,12 @@ pub async fn run(opts: Options) -> Result<()> {
         attempted: false,
         status_line: String::new(),
         notify_retry: None,
-        hand_back: None,
+        relinquish: None,
+        phase: reconcile::Phase::Active,
+        guard_intent: BTreeSet::new(),
+        rules_reread: None,
+        confirming: false,
+        startup: String::new(),
         config_findings: status_findings(&config_warnings),
         file_differs_since: None,
         file_findings: Vec::new(),
@@ -825,8 +906,13 @@ pub async fn run(opts: Options) -> Result<()> {
         protocol: cfg.routing.route_protocol,
         layout,
         scope,
-        client,
-        dumper,
+        reconciler: reconciler_tx,
+        own_port,
+        observer: observer_tx.clone(),
+        batch_flight: None,
+        reread_flight: false,
+        resync_flight: false,
+        resync_again: false,
         system,
         resync_due: interrupted,
         state_dir,
@@ -845,17 +931,24 @@ pub async fn run(opts: Options) -> Result<()> {
         nft_listing: None,
         nft_missing: false,
         nft_adopted: None,
-        retry: None,
+        backoffs: BTreeMap::new(),
         degraded: BTreeSet::new(),
         ownership: BTreeMap::new(),
         held_rules: Vec::new(),
         held_routes: BTreeSet::new(),
+        held_table: false,
+        table_changes: 0,
+        removals_seen: 0,
+        full_round: None,
+        inspect_again: false,
+        kill_switch_kinds: reconcile::kill_switch_kinds(layout),
         full_pass: false,
         sysctls_pending: BTreeSet::new(),
+        sysctls_repair: BTreeSet::new(),
         sysctls_failed: BTreeMap::new(),
         sysctl_retries: BTreeMap::new(),
         probe_generation: 0,
-        probe_tx,
+        probe_tx: inbox_tx.clone(),
         boot_id: state::boot_id().unwrap_or_default(),
         dirty: true,
         reread: BTreeSet::new(),
@@ -866,6 +959,31 @@ pub async fn run(opts: Options) -> Result<()> {
     if opts.dry_run {
         return d.dry_run();
     }
+    // The Observer and the Reconciler (§12.2, design note 7 D2), supervised
+    // with the lanes (FR-REC-7).
+    let (ra_tx, ra_rx) = mpsc::unbounded_channel();
+    // A raw socket, as the ICMP probes need anyway.
+    let listener = crate::ra::spawn(ra_tx).context("listening to Router Advertisements")?;
+    let observer = tokio::spawn(observer::task::run(
+        observer::task::Observer {
+            routes: subscription,
+            nftables,
+            advertisements: ra_rx,
+            dumper,
+            retired: nftctl::retirements(),
+        },
+        observer_rx,
+        inbox_tx.clone(),
+    ));
+    let reconciler = tokio::spawn(reconcile::run(client, d.protocol, reconciler_rx, observer_tx));
+    let [nft_lane, persist_lane] = lane_handles;
+    let supervised = supervise(vec![
+        ("the observer", watch_result(observer)),
+        ("the reconciler", watch_result(reconciler)),
+        ("the router advertisement listener", watch_unit(listener)),
+        ("the nftables lane", watch_unit(nft_lane)),
+        ("the persistence lane", watch_unit(persist_lane)),
+    ]);
     d.notifier = sdnotify::Notifier::from_env().map(sdnotify::Notifications::new);
     // The API sockets (FR-API-1), served on the I/O runtime.
     let endpoints = crate::api::endpoints(&d.cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -950,6 +1068,9 @@ pub async fn run(opts: Options) -> Result<()> {
         );
     }
     let listing = nftctl::table(&d.cfg.firewall.nft_path).await;
+    // FR-REC-8: the startup classification, before any mutation.
+    let table = d.cfg.firewall.mode == FirewallMode::Managed && matches!(listing, Ok(Some(_)));
+    d.phase = d.classify(table);
     d.check_nft(listing);
     d.refresh_kill_switch();
     info!(
@@ -960,7 +1081,7 @@ pub async fn run(opts: Options) -> Result<()> {
     );
     d.pending_events.push(NewEvent::new(
         EventBody::daemon_started(),
-        format!("polywan {} started", env!("CARGO_PKG_VERSION")),
+        format!("polywan {} started: {}", env!("CARGO_PKG_VERSION"), d.startup),
     ));
     if d.cfg.firewall.mode == FirewallMode::External {
         // FR-FW-2.
@@ -973,14 +1094,98 @@ pub async fn run(opts: Options) -> Result<()> {
             "external firewall mode: marking{filter} the administrator's responsibility: load the output of polywan export-nft"
         );
     }
-    d.event_loop(subscription, probe_rx, done_rx, orders_rx).await
+    d.event_loop(inbox, orders_rx, supervised).await
+}
+
+/// An internal task's end, described (FR-REC-7).
+type Ended = std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send>>;
+
+/// The end of a task that reports an error.
+fn watch_result(h: tokio::task::JoinHandle<std::result::Result<(), String>>) -> Ended {
+    Box::pin(async move {
+        match h.await {
+            Ok(Ok(())) => "ended".to_owned(),
+            Ok(Err(e)) => format!("failed: {e}"),
+            Err(e) => format!("panicked: {e}"),
+        }
+    })
+}
+
+/// The end of a task that reports nothing.
+fn watch_unit(h: tokio::task::JoinHandle<()>) -> Ended {
+    Box::pin(async move {
+        match h.await {
+            Ok(()) => "ended".to_owned(),
+            Err(e) => format!("panicked: {e}"),
+        }
+    })
+}
+
+/// The first of `tasks` to end, named: an internal task never ends while
+/// the daemon runs (FR-REC-7).
+fn supervise(tasks: Vec<(&'static str, Ended)>) -> Ended {
+    let all = tasks
+        .into_iter()
+        .map(|(name, end)| -> Ended { Box::pin(async move { format!("{name} {}", end.await) }) });
+    Box::pin(async move { futures_util::future::select_all(all).await.0 })
+}
+
+/// Ends the portal-login and bootstrap windows (IMPL-7, FR-PORTAL-2,
+/// FR-KS-10): the elements of their sets in PolyWAN's table (managed mode
+/// only, FR-FW-2), then the portal-login table's routes. Every stop does
+/// it, whatever `on_shutdown`, and a start before any other mutation, so
+/// that no window outlives the run that opened it. Failures are logged:
+/// the kernel's timeouts end the set elements anyway (FR-KS-4).
+async fn end_windows(cfg: &Resolved, layout: Layout, system: &System, client: &Client) {
+    if cfg.firewall.mode == FirewallMode::Managed {
+        match nftctl::table(&cfg.firewall.nft_path).await {
+            Ok(Some(l)) => {
+                let flush: String = l
+                    .elements
+                    .iter()
+                    .filter(|(name, elements)| {
+                        (name.starts_with("portal_") || name.as_str() == "bootstrap") && !elements.is_empty()
+                    })
+                    .map(|(name, _)| format!("flush set inet {} {name}\n", nft::TABLE))
+                    .collect();
+                if !flush.is_empty()
+                    && let Err(e) = nftctl::apply(&cfg.firewall.nft_path, &flush).await
+                {
+                    warn!("ending the windows' set elements: {e}");
+                }
+            }
+            Ok(None) => {}
+            Err(e) => warn!("listing PolyWAN's table to end the windows: {e}"),
+        }
+    }
+    let protocol = cfg.routing.route_protocol;
+    for r in system
+        .routes
+        .values()
+        .filter(|r| r.protocol == protocol && r.table == layout.portal_table())
+    {
+        let key = msg::route_delete_key(r.key(), protocol);
+        match client
+            .mutate(RouteNetlinkMessage::DelRoute(key), crate::netlink::Mutation::Delete)
+            .await
+        {
+            Ok(()) => info!(family = %r.family, "portal-login window ended"),
+            Err(e) if e.errno == crate::netlink::ENOENT || e.errno == crate::netlink::ESRCH => {}
+            Err(e) => warn!("ending the portal-login window's route: {e}"),
+        }
+    }
 }
 
 /// The table of a configuration on the system as observed (FR-FW-5): the
 /// configured names until package 12 follows `permanent_mac`, the runtime
 /// sets' elements from package 9.
 fn nft_table(cfg: &Resolved) -> Arc<nft::Table> {
-    Arc::new(nft::generate(cfg, &nft::Snapshot::from_config(cfg)))
+    let mut snapshot = nft::Snapshot::from_config(cfg);
+    // A scenario's local networks, until package 9 derives them.
+    for (id, family, net) in crate::test_hooks::local_networks() {
+        snapshot.local_networks.entry((id, family)).or_default().push(net);
+    }
+    Arc::new(nft::generate(cfg, &snapshot))
 }
 
 /// IMPL-6: a manifest this release does not recognise stops the start with
@@ -1265,6 +1470,61 @@ fn report(f: &checks::Findings) -> Result<()> {
 }
 
 impl Daemon {
+    /// FR-REC-8: classifies PolyWAN's artifacts against the layout: none
+    /// (cold installation), complete (adoption), or partial (the kinds of
+    /// every installation's static rules, or the table, missing), which
+    /// selects the diff's phase (design note 7 D12). Logged; `daemon_started`
+    /// says it too.
+    fn classify(&mut self, table: bool) -> reconcile::Phase {
+        let observed = reconcile::observed_rules(&self.system, self.layout, self.protocol);
+        let routes = self
+            .system
+            .routes
+            .values()
+            .any(|r| r.protocol == self.protocol && self.layout.tables().contains(&r.table));
+        if observed.is_empty() && !routes && !table {
+            info!("startup: no PolyWAN artifact present: cold installation");
+            self.startup = "cold installation".into();
+            return reconcile::Phase::Installing;
+        }
+        // The kinds FR-REC-8 lists (guards and landings, selection rules,
+        // local policy pairs, overlay rules, the table), from the desired
+        // rules; an uplink's own rules depend on its addresses and on
+        // whether it is new, and do not make a state partial.
+        let input = Input {
+            interfaces: Input::configured_interfaces(&self.cfg),
+            ..Input::default()
+        };
+        let desired = plan::plan(&self.cfg, &input);
+        let mut missing: BTreeSet<String> = BTreeSet::new();
+        for r in &desired.rules {
+            let per_uplink = matches!(
+                r.kind,
+                RuleKind::ProbeLookup(_)
+                    | RuleKind::PinnedLookup(_)
+                    | RuleKind::SourceLookup(_)
+                    | RuleKind::SourceGuard
+            );
+            if !per_uplink && !observed.iter().any(|o| o.is(r, self.protocol)) {
+                let kind = format!("{:?}", r.kind);
+                missing.insert(kind.split('(').next().unwrap_or(&kind).to_owned());
+            }
+        }
+        if self.cfg.firewall.mode == FirewallMode::Managed && !table {
+            missing.insert("the nftables table".into());
+        }
+        if missing.is_empty() {
+            info!("startup: PolyWAN's artifacts present: adoption");
+            self.startup = "adoption".into();
+            reconcile::Phase::Active
+        } else {
+            let missing: Vec<String> = missing.into_iter().collect();
+            warn!(missing = ?missing, "startup: PolyWAN's artifacts partly present: repairing what is missing first");
+            self.startup = format!("partial state repaired (missing: {})", missing.join(", "));
+            reconcile::Phase::Repairing
+        }
+    }
+
     fn hysteresis(&self, id: UplinkId) -> Hysteresis {
         let h = &self
             .cfg
@@ -1378,11 +1638,21 @@ impl Daemon {
                     }
                     (Some(_), None, _) => false,
                 };
+                let mut held = false;
                 if differs && self.nft_applied.is_some() {
                     warn!("the nftables table is missing or was changed by a third party; it will be replaced");
                     self.count_removal(RepairedKind::Nftables);
+                    self.table_changes += 1;
+                    let kill_switch = self.cfg.routing.overlay_kill_switch;
+                    if kill_switch {
+                        self.kill_switch_compromised();
+                    }
+                    // FR-COEX-4: held while the kind is in conflict, never
+                    // with the kill switch on (FR-KS-8).
+                    held = !kill_switch && !self.immediate_repairs(RepairedKind::Nftables);
+                    self.held_table |= held;
                 }
-                self.nft_missing = differs || self.nft_listing.is_none();
+                self.nft_missing = !held && (differs || self.nft_listing.is_none());
             }
             Err(e) => warn!("nftables listing failed: {e}"),
         }
@@ -1417,19 +1687,22 @@ impl Daemon {
         self.status_dirty = true;
     }
 
-    /// The `flow_offload` reason from a flowtable listing, against the
-    /// running configuration.
-    fn record_flowtables(&mut self, listing: &std::result::Result<serde_json::Value, String>) {
+    /// The `foreign_flowtable` reason from a flowtable listing, against the
+    /// running configuration (FR-CT-2): raised by any inspection, cleared
+    /// only by a full reconciliation's (`full`).
+    fn record_flowtables(&mut self, listing: &std::result::Result<serde_json::Value, String>, full: bool) {
         match listing {
             Ok(r) => {
                 let found = checks::flowtables(r, &self.cfg);
                 if !found.has_errors() {
-                    self.recover("flow_offload");
+                    if full {
+                        self.recover("foreign_flowtable");
+                    }
                 } else {
                     for e in found.errors() {
                         error!("{e}");
                     }
-                    self.degrade("flow_offload");
+                    self.degrade("foreign_flowtable");
                 }
             }
             // A failed inspection is reported and never clears the reason.
@@ -1605,6 +1878,7 @@ impl Daemon {
 
     fn count_removal(&mut self, kind: RepairedKind) {
         self.repairs.insert(kind);
+        self.removals_seen += 1;
         let o = self.ownership.entry(kind).or_default();
         let now = Instant::now();
         o.removals.push_back(now);
@@ -1616,18 +1890,141 @@ impl Daemon {
             o.removals.pop_front();
         }
         o.clean_reconciliations = 0;
+        o.trial = match o.trial {
+            // The trial repair was removed again: no more trials until the
+            // next full reconciliation.
+            Trial::Made | Trial::Spent => Trial::Spent,
+            Trial::Waiting(_) => Trial::Waiting(now),
+        };
         if o.removals.len() > 3 && !o.conflict {
             o.conflict = true;
-            self.degrade("ownership_conflict");
+            o.trial = Trial::Waiting(now);
             warn!(
                 kind = kind.as_str(),
                 "artifacts removed by a third party more than 3 times in 5 minutes: immediate repairs stop (FR-COEX-4)"
             );
+            self.conflict_changed(kind, true);
+        }
+    }
+
+    /// `ownership_conflict` raised or cleared for `kind` (FR-COEX-4).
+    fn conflict_changed(&mut self, kind: RepairedKind, active: bool) {
+        let state = |on: bool| serde_json::Value::from(if on { "active" } else { "ended" });
+        self.pending_events.push(
+            NewEvent::new(
+                EventBody::DetectionChanged {
+                    old: Some(state(!active)),
+                    new: Some(state(active)),
+                    changes: None,
+                },
+                format!(
+                    "ownership conflict over PolyWAN's {} {}",
+                    kind.as_str(),
+                    if active { "detected" } else { "ended" }
+                ),
+            )
+            .object(Object::new(ObjectKind::Artifact, kind.as_str()))
+            .code(Code::OwnershipConflict, Vec::new()),
+        );
+        if active {
+            self.degrade("ownership_conflict");
+        } else if self.ownership.values().all(|o| !o.conflict) {
+            self.recover("ownership_conflict");
         }
     }
 
     fn immediate_repairs(&self, kind: RepairedKind) -> bool {
         !self.ownership.get(&kind).is_some_and(|o| o.conflict)
+    }
+
+    /// Whether a removed rule is repaired at once: its kind is not in
+    /// conflict, or the rule is never held (the kill switch's artifacts
+    /// while it is on, FR-KS-8; the transition guard, design note 7 D4).
+    fn repair_rule_at_once(&self, r: &crate::netlink::msg::ObservedRule) -> bool {
+        let kind = self.layout.kind(r.priority);
+        self.immediate_repairs(RepairedKind::Rule)
+            || kind == Some(RuleKind::TransitionGuard)
+            || (self.cfg.routing.overlay_kill_switch && kind.is_some_and(|k| self.kill_switch_kinds.contains(&k)))
+    }
+
+    /// FR-COEX-4's trials that are due: the held artifacts of their kind
+    /// are let through once.
+    fn trials(&mut self) {
+        let now = Instant::now();
+        let due: Vec<RepairedKind> = self
+            .ownership
+            .iter()
+            .filter(|(_, o)| o.conflict && matches!(o.trial, Trial::Waiting(t) if now >= t + TRIAL_AFTER))
+            .map(|(k, _)| *k)
+            .collect();
+        for kind in due {
+            info!(
+                kind = kind.as_str(),
+                "trial repair during an ownership conflict (FR-COEX-4)"
+            );
+            if let Some(o) = self.ownership.get_mut(&kind) {
+                o.trial = Trial::Made;
+            }
+            match kind {
+                RepairedKind::Rule => self.held_rules.clear(),
+                RepairedKind::Route => self.held_routes.clear(),
+                RepairedKind::Nftables => {
+                    if std::mem::take(&mut self.held_table) {
+                        self.nft_missing = true;
+                    }
+                }
+                RepairedKind::Sysctl => {}
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// When the next trial repair is due.
+    fn next_trial(&self) -> Option<Instant> {
+        self.ownership
+            .values()
+            .filter(|o| o.conflict)
+            .filter_map(|o| match o.trial {
+                Trial::Waiting(t) => Some(t + TRIAL_AFTER),
+                _ => None,
+            })
+            .min()
+    }
+
+    /// The dump or the inspection of a full reconciliation completed; with
+    /// both, the round counts as clean when no third-party removal was
+    /// observed since it began (FR-COEX-4, PK7-F9).
+    fn full_round_done(&mut self, dump: bool) {
+        let Some(round) = self.full_round.as_mut() else { return };
+        if dump {
+            round.dumped = true;
+        } else {
+            round.inspected = true;
+        }
+        if !(round.dumped && round.inspected) {
+            return;
+        }
+        let clean = round.removals == self.removals_seen;
+        self.full_round = None;
+        let mut cleared = Vec::new();
+        for (kind, o) in &mut self.ownership {
+            if !o.conflict {
+                continue;
+            }
+            // A full reconciliation repairs, and allows one more trial.
+            o.trial = Trial::Waiting(Instant::now());
+            if clean {
+                o.clean_reconciliations += 1;
+                if o.clean_reconciliations >= 2 {
+                    o.conflict = false;
+                    cleared.push(*kind);
+                }
+            }
+        }
+        for kind in cleared {
+            info!(kind = kind.as_str(), "ownership conflict cleared");
+            self.conflict_changed(kind, false);
+        }
     }
 
     /// FR-DISC-3: a path whose only candidate routes use nexthop groups.
@@ -1681,7 +2078,7 @@ impl Daemon {
         if let Change::Link(i) = &change {
             debug!(ifindex = i, "link changed");
         }
-        let third_party = port != 0 && port != self.client.port();
+        let third_party = port != 0 && port != self.own_port;
         if third_party && let Some(r) = removed_rule {
             warn!(
                 kind = "rules",
@@ -1690,7 +2087,11 @@ impl Daemon {
                 "PolyWAN artifact removed by a third party"
             );
             self.count_removal(RepairedKind::Rule);
-            if !self.immediate_repairs(RepairedKind::Rule) {
+            let kind = self.layout.kind(r.priority);
+            if self.cfg.routing.overlay_kill_switch && kind.is_some_and(|k| self.kill_switch_kinds.contains(&k)) {
+                self.kill_switch_compromised();
+            }
+            if !self.repair_rule_at_once(&r) {
                 self.held_rules.push(r);
             }
         }
@@ -2277,7 +2678,7 @@ impl Daemon {
         let ready = self.attempted
             && !self.installing
             && self.nft_flight.is_none()
-            && self.hand_back.is_none()
+            && self.relinquish.is_none()
             && self.sysctls_flight.is_empty();
         let pending = n.update(ready, &self.status_line);
         self.notify_retry = pending.then(|| Instant::now() + NOTIFY_RETRY);
@@ -2682,10 +3083,14 @@ impl Daemon {
         let Some((applied, true)) = self.sysctls_applied.get(scope) else {
             return true;
         };
+        // Once a scope's settings were applied, a reload's new ARP pair
+        // (FR-SYS-5), which routing does not depend on, does not take its
+        // paths out while it is applied: only FR-SYS-2's settings do.
         let wanted = self.wanted_sysctls_of(scope).map(|j| j.0).unwrap_or_default();
         !wanted
             .iter()
             .filter(|s| family.is_none() || s.family.is_none() || s.family == family)
+            .filter(|s| !s.key.ends_with("/arp_ignore") && !s.key.ends_with("/arp_announce"))
             .all(|s| applied.contains(s))
     }
 
@@ -2761,6 +3166,7 @@ impl Daemon {
                 scope: scope.clone(),
                 settings: wanted.0.clone(),
                 manage: wanted.1,
+                repair: self.sysctls_repair.remove(&scope),
             };
             match self.lanes.persist(job) {
                 Ok(()) => {
@@ -2774,7 +3180,7 @@ impl Daemon {
     }
 
     /// A completed sysctl application (FR-REC-5, FR-DISC-7).
-    fn sysctls_done(&mut self, seq: u64, scope: SysctlScope, result: std::result::Result<(), String>) {
+    fn sysctls_done(&mut self, seq: u64, scope: SysctlScope, result: std::result::Result<Vec<String>, String>) {
         if !matches!(self.sysctls_flight.get(&scope), Some((s, _)) if *s == seq) {
             // Superseded by a reload: applied again if still wanted.
             return;
@@ -2784,9 +3190,18 @@ impl Daemon {
         };
         self.dirty = true;
         match (result, &scope) {
-            (Ok(()), _) => {
+            (Ok(repaired), _) => {
+                // FR-REC-6: a setting found changed is set again as a repair
+                // of kind `sysctl`, counted as a third party's (FR-COEX-4).
+                for key in repaired {
+                    warn!("{} was changed by a third party: set again", sysctl::dotted(&key));
+                    self.count_removal(RepairedKind::Sysctl);
+                }
                 self.sysctls_pending.remove(&scope);
                 self.sysctls_applied.insert(scope.clone(), job);
+                if scope == SysctlScope::Global {
+                    self.backoffs.remove(SYSCTL_ATTEMPT);
+                }
                 if let SysctlScope::Interface(i) = &scope {
                     self.sysctl_retries.remove(i);
                     self.sysctls_failed.remove(i);
@@ -2814,7 +3229,6 @@ impl Daemon {
                     Retry {
                         at: Instant::now() + backoff,
                         backoff,
-                        attempt: SYSCTL_ATTEMPT.to_owned(),
                     },
                 );
             }
@@ -2828,18 +3242,22 @@ impl Daemon {
         }
     }
 
-    /// One reconciliation pass.
-    async fn step(&mut self) {
+    /// Whether the attempt `key` is waiting for its backoff (FR-REC-5).
+    fn backing_off(&self, key: &str) -> bool {
+        self.backoffs.get(key).is_some_and(|r| Instant::now() < r.at)
+    }
+
+    /// One reconciliation pass (design note 7 D3): plans, diffs, and hands
+    /// the first operations to the Reconciler (a bounded batch of netlink
+    /// operations up to the nftables step) or the nftables step to its
+    /// lane. The next pass, after the completion, diffs again from what the
+    /// kernel then shows.
+    fn step(&mut self) {
         self.planned = false;
-        // A failed attempt waits for its backoff; evaluation does not.
-        let waiting = self
-            .retry
-            .as_ref()
-            .filter(|r| Instant::now() < r.at)
-            .map(|r| r.attempt.clone());
+        self.trials();
         // FR-REC-3: sysctls before the routes and rules that rely on them.
         if !self.sysctls_pending.is_empty() {
-            let global = waiting.as_deref() != Some(SYSCTL_ATTEMPT);
+            let global = !self.backing_off(SYSCTL_ATTEMPT);
             self.dispatch_sysctls(global);
         }
         if self.installing {
@@ -2856,12 +3274,44 @@ impl Daemon {
             }
         }
         self.reread_expired();
-        if !self.reread.is_empty() {
-            let tables: Vec<_> = std::mem::take(&mut self.reread).into_iter().collect();
-            debug!(?tables, "re-reading tables");
-            if let Err(e) = observer::reread(&self.dumper, &self.scope, &mut self.system, &tables).await {
-                warn!("re-reading tables: {e}");
+        // The outcome of the batch in flight is observed first. A pass may
+        // run while a dump is in flight: the dump's result, then the
+        // notifications that follow it, correct the view (design note 7 D2).
+        if self.batch_flight.is_some() {
+            return;
+        }
+        // IMPL-4 (PK7-D19): an uncertain or already-done outcome is observed
+        // before any further work: the confirming read comes first.
+        if self.confirming && !self.reread_flight && self.reread.is_empty() && self.rules_reread.is_none() {
+            self.confirming = false;
+        }
+        if !self.reread.is_empty() && !self.reread_flight {
+            let tables: Vec<observer::Reread> = std::mem::take(&mut self.reread)
+                .into_iter()
+                .map(|table| observer::Reread {
+                    table,
+                    known: self
+                        .system
+                        .routes
+                        .keys()
+                        .filter(|k| (k.0, k.1) == table)
+                        .copied()
+                        .collect(),
+                })
+                .collect();
+            debug!(tables = ?tables.iter().map(|t| t.table).collect::<Vec<_>>(), "re-reading tables");
+            let request = observer::Request::Reread {
+                scope: self.scope.clone(),
+                tables,
+            };
+            match self.observer.try_send(request) {
+                Ok(()) => self.reread_flight = true,
+                Err(mpsc::error::TrySendError::Full(_)) => self.dirty = true,
+                Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
             }
+        }
+        if self.confirming {
+            return;
         }
         let input = self.evaluate();
         let managed = self.cfg.firewall.mode == FirewallMode::Managed;
@@ -2874,7 +3324,7 @@ impl Daemon {
             && (self.nft_missing
                 || self.nft_flight.is_some()
                 || self.nft_applied.as_ref().map(|(t, _)| t) != Some(&table));
-        let new_paths = if managed {
+        let new_paths = if managed && self.phase != reconcile::Phase::Installing {
             let installed = self.nft_applied.as_ref().map(|(_, a)| a).or(self.nft_adopted.as_ref());
             // Only the assignments that the transaction in flight keeps are
             // counted on.
@@ -2886,7 +3336,20 @@ impl Daemon {
         } else {
             BTreeSet::new()
         };
-        let desired = plan::plan(&self.cfg, &input);
+        let mut desired = plan::plan(&self.cfg, &input);
+        // FR-REC-3: the transition guard while local policy rules change,
+        // kept by intent until they are consistent (PK7-D16).
+        self.guard_intent = reconcile::guarded_families(
+            &self.system,
+            self.layout,
+            self.protocol,
+            &desired,
+            self.phase,
+            &self.guard_intent,
+        );
+        for family in &self.guard_intent {
+            desired.rules.insert(self.layout.transition_guard(*family));
+        }
         if self
             .last_desired
             .as_ref()
@@ -2898,6 +3361,9 @@ impl Daemon {
         self.planned = true;
         let before = (!new_paths.is_empty()).then(|| plan::plan(&self.cfg, &plan::without(&input, &new_paths)));
         let families: Vec<Family> = Family::ALL.into_iter().filter(|f| self.cfg.manages(*f)).collect();
+        // The transport selectors whose elements the applied table holds
+        // (FR-REC-2; package 9 derives them).
+        let elements: BTreeSet<(u32, u32)> = BTreeSet::new();
         let ops = reconcile::diff(
             &self.system,
             &DiffInput {
@@ -2907,6 +3373,9 @@ impl Daemon {
                 before_nft: before.as_ref().unwrap_or(&desired),
                 desired: &desired,
                 nft_pending,
+                phase: self.phase,
+                managed,
+                elements: &elements,
             },
         );
         // FR-COEX-4: while repairs of a kind are suspended, artifacts that a
@@ -2916,7 +3385,7 @@ impl Daemon {
             self.held_rules.clear();
             self.held_routes.clear();
         }
-        let before = ops.len();
+        let count = ops.len();
         let ops: Vec<Op> = ops
             .into_iter()
             .filter(|op| match op {
@@ -2925,108 +3394,256 @@ impl Daemon {
                 _ => true,
             })
             .collect();
-        if ops.len() != before {
+        if ops.len() != count {
             debug!(
-                held = before - ops.len(),
+                held = count - ops.len(),
                 "repairs held until the next full reconciliation (FR-COEX-4)"
             );
         }
-        let attempt = format!("{ops:?}");
-        if waiting.as_ref() == Some(&attempt) {
-            self.full_pass |= full;
-            return;
+        // FR-REC-5: an operation in its backoff is skipped; a rule's also
+        // holds back what follows it (the orders make each depend on those
+        // before it), a route's only itself (routes of different tables are
+        // independent). Backoffs of operations no longer wanted are dropped.
+        let wanted: BTreeSet<String> = ops.iter().map(op_key).collect();
+        self.backoffs.retain(|k, _| {
+            wanted.contains(k) || [SYSCTL_ATTEMPT, NFT_ATTEMPT, RELINQUISH_ATTEMPT].contains(&k.as_str())
+        });
+        if !nft_pending {
+            self.backoffs.remove(NFT_ATTEMPT);
+        }
+        let mut held = false;
+        let mut runnable = Vec::new();
+        let with_table = ops.iter().any(|o| matches!(o, Op::ApplyNft));
+        let mut chain_held = false;
+        let mut route_held = false;
+        for op in ops {
+            let route = matches!(op, Op::ReplaceRoute(_) | Op::DeleteRoute { .. });
+            // A route in its backoff holds back what follows its stage
+            // (PK7-D13): the routes after it still run.
+            if route_held && !route {
+                chain_held = true;
+                break;
+            }
+            let waiting = match &op {
+                Op::ApplyNft => self.backing_off(NFT_ATTEMPT),
+                op => self.backing_off(&op_key(op)),
+            };
+            if !waiting {
+                runnable.push(op);
+                continue;
+            }
+            held = true;
+            if route {
+                route_held = true;
+            } else {
+                chain_held = !matches!(op, Op::ApplyNft);
+                break;
+            }
+        }
+        // Design note 7 D8: with the kill switch on, the repair of PolyWAN's
+        // own table (missing or altered, its configuration unchanged) does
+        // not wait for an unrelated rule's backoff: missing rules fail
+        // closed, a missing filter leaks.
+        let repair = managed
+            && self.cfg.routing.overlay_kill_switch
+            && self.nft_missing
+            && self.nft_applied.as_ref().is_some_and(|(t, _)| *t == table);
+        if chain_held && with_table && repair && !self.backing_off(NFT_ATTEMPT) {
+            runnable.push(Op::ApplyNft);
         }
         // IMPL-4: while the nftables lane applies a transaction, the
         // operations before the nftables step still run (withdrawals among
         // them); those after it wait for the application's completion.
         let ops: Vec<Op> = if self.nft_flight.is_some() {
-            ops.into_iter().take_while(|o| !matches!(o, Op::ApplyNft)).collect()
+            runnable
+                .into_iter()
+                .take_while(|o| !matches!(o, Op::ApplyNft))
+                .collect()
         } else {
-            ops
+            runnable
         };
         if ops.is_empty() {
-            if self.nft_flight.is_some() || self.hand_back.is_some() {
+            if held || self.nft_flight.is_some() || self.relinquish.is_some() {
                 return;
             }
-            // Routing and nftables no longer hold a departed family's
-            // artifacts: its settings go back last (FR-REC-9 step 4).
-            let departed = sysctl::departed(&self.manifest, &self.cfg);
-            if !departed.is_empty() && self.cfg.routing.manage_sysctls {
-                let seq = self.next_seq();
-                match self.lanes.persist(PersistJob::HandBack {
-                    seq,
-                    families: departed,
-                }) {
-                    Ok(()) => self.hand_back = Some((seq, attempt)),
-                    Err(Lost::Full) => self.dirty = true,
-                    Err(Lost::Closed) => self.lost(),
-                }
-                return;
-            }
-            if self.sysctls_pending.is_empty() {
-                self.applied_generation = self.desired_generation;
-            }
-            for kind in std::mem::take(&mut self.repairs) {
-                crate::metrics::Totals::count(&mut self.totals().repairs, kind);
-                self.pending_events.push(
-                    NewEvent::new(
-                        EventBody::ArtifactRepaired { kind, artifact: None },
-                        format!("PolyWAN's {} removed by a third party restored", kind.as_str()),
-                    )
-                    .object(Object::new(ObjectKind::Artifact, kind.as_str())),
-                );
-            }
-            if self.applied_ops > 0 {
-                info!(
-                    operations = std::mem::take(&mut self.applied_ops),
-                    generation = self.applied_generation,
-                    "applied"
-                );
-            }
-            self.attempted = true;
-            self.applied();
+            self.nothing_to_do();
             return;
         }
         for op in &ops {
             debug!("{op}");
         }
-        let count = ops.len();
-        let result = reconcile::execute(&self.client, &mut self.system, &self.scope, self.protocol, ops).await;
-        match result {
-            Ok(nft_due) => {
-                if nft_due {
-                    // The operations before it are applied: the table goes
-                    // to the nftables lane, the rest waits for it.
-                    self.applied_ops += count - 1;
-                    let seq = self.next_seq();
-                    let job = NftJob::Apply {
+        if matches!(ops[0], Op::ApplyNft) {
+            let seq = self.next_seq();
+            let job = NftJob::Apply {
+                seq,
+                nft: self.cfg.firewall.nft_path.clone(),
+                change: nft::Change::Replace(Arc::clone(&table)),
+            };
+            match self.lanes.nft(job) {
+                Ok(()) => {
+                    self.nft_flight = Some(NftFlight {
                         seq,
-                        nft: self.cfg.firewall.nft_path.clone(),
-                        change: nft::Change::Replace(Arc::clone(&table)),
-                    };
-                    match self.lanes.nft(job) {
-                        Ok(()) => {
-                            self.nft_flight = Some(NftFlight {
-                                seq,
-                                table,
-                                configured,
-                                attempt,
-                                replace: true,
-                            })
-                        }
-                        Err(Lost::Full) => self.dirty = true,
-                        Err(Lost::Closed) => self.lost(),
-                    }
-                    return;
+                        table,
+                        configured,
+                        replace: true,
+                        changes: self.table_changes,
+                    })
                 }
-                self.applied_ops += count;
-                // Routes of uplinks whose assignments were just installed
-                // and paths whose routes failed are reconsidered; the pass
-                // that finds nothing to do reports the application.
-                self.dirty = true;
+                Err(Lost::Full) => self.dirty = true,
+                Err(Lost::Closed) => self.lost(),
             }
-            Err(f) => self.failed(f, attempt),
+            return;
         }
+        let batch: Vec<Op> = ops
+            .into_iter()
+            .take_while(|o| !matches!(o, Op::ApplyNft))
+            .take(reconcile::BATCH)
+            .collect();
+        let seq = self.next_seq();
+        match self
+            .reconciler
+            .try_send(reconcile::Request::Execute(reconcile::Batch { seq, ops: batch }))
+        {
+            Ok(()) => self.batch_flight = Some(seq),
+            Err(mpsc::error::TrySendError::Full(_)) => self.dirty = true,
+            Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
+        }
+    }
+
+    /// A pass found nothing left to do: the relinquished settings go back
+    /// (§4.6, FR-REC-3, FR-REC-9 step 5), then the generation counts as
+    /// applied, the repairs are reported and the installation phase
+    /// advances.
+    fn nothing_to_do(&mut self) {
+        // Routing and nftables no longer rely on them: the settings a
+        // reload relinquished go back last, after the settings that take
+        // their place (an ARP scope's, applied at the pass's start).
+        let keys = sysctl::relinquished(&self.manifest, &self.cfg);
+        if !keys.is_empty() {
+            if self.backing_off(RELINQUISH_ATTEMPT) || !self.sysctls_pending.is_empty() {
+                return;
+            }
+            let seq = self.next_seq();
+            match self.lanes.persist(PersistJob::Relinquish { seq, keys }) {
+                Ok(()) => self.relinquish = Some(seq),
+                Err(Lost::Full) => self.dirty = true,
+                Err(Lost::Closed) => self.lost(),
+            }
+            return;
+        }
+        // FR-REC-8: a partial state's repair, or an external-mode cold
+        // installation, is complete: active operation.
+        if self.phase != reconcile::Phase::Active
+            && (self.phase == reconcile::Phase::Repairing || self.cfg.firewall.mode == FirewallMode::External)
+        {
+            info!(phase = ?self.phase, "installation complete: active operation");
+            self.phase = reconcile::Phase::Active;
+            self.dirty = true;
+            return;
+        }
+        if self.sysctls_pending.is_empty() {
+            self.applied_generation = self.desired_generation;
+        }
+        if !self.transition_guarded() {
+            self.recover("policy_transition");
+        }
+        // FR-KS-8: repaired (the kill switch's artifacts are never held).
+        if !self.nft_missing {
+            self.recover("kill_switch_compromised");
+        }
+        for kind in std::mem::take(&mut self.repairs) {
+            crate::metrics::Totals::count(&mut self.totals().repairs, kind);
+            self.pending_events.push(
+                NewEvent::new(
+                    EventBody::ArtifactRepaired { kind, artifact: None },
+                    format!("PolyWAN's {} removed by a third party restored", kind.as_str()),
+                )
+                .object(Object::new(ObjectKind::Artifact, kind.as_str())),
+            );
+        }
+        if self.applied_ops > 0 {
+            info!(
+                operations = std::mem::take(&mut self.applied_ops),
+                generation = self.applied_generation,
+                "applied"
+            );
+        }
+        self.attempted = true;
+        self.applied();
+    }
+
+    /// The Reconciler executed a batch (design note 7 D8): what succeeded
+    /// leaves its backoff, each failure is reported and backs off; the view
+    /// already shows the outcome (the observation fence).
+    fn executed(&mut self, done: reconcile::Executed) {
+        if self.batch_flight.take_if(|s| *s == done.seq).is_none() {
+            return;
+        }
+        self.dirty = true;
+        self.applied_ops += done.succeeded.len();
+        for op in &done.succeeded {
+            self.backoffs.remove(&op_key(op));
+            // FR-REC-3: the log records the transition guard's installation
+            // and removal.
+            match op {
+                Op::AddRule(r) if r.kind == RuleKind::TransitionGuard => {
+                    info!(family = %r.family, "transition guard installed: local policy rules are being replaced");
+                }
+                Op::DeleteRule(o) if self.layout.kind(o.priority) == Some(RuleKind::TransitionGuard) => {
+                    info!(family = %o.family, "transition guard removed: local policy rules are consistent");
+                    if !self.transition_guarded() {
+                        self.recover("policy_transition");
+                    }
+                }
+                _ => {}
+            }
+        }
+        // PK7-D17: what the kernel answered as already done changed nothing
+        // and was not notified: the view is read again for it.
+        let mut deleted_rules = Vec::new();
+        let added_rules = done.satisfied.iter().any(|o| matches!(o, Op::AddRule(_)));
+        for op in done.satisfied {
+            self.backoffs.remove(&op_key(&op));
+            match op {
+                Op::ReplaceRoute(r) => {
+                    self.reread.insert((r.family, r.table));
+                }
+                Op::DeleteRoute {
+                    key: (family, table, _),
+                    ..
+                } => {
+                    self.reread.insert((family, table));
+                }
+                Op::DeleteRule(o) => deleted_rules.push(o),
+                Op::AddRule(_) => {}
+                Op::ApplyNft => {}
+            }
+        }
+        if added_rules || !deleted_rules.is_empty() {
+            self.request_rules(deleted_rules);
+        }
+        let uncertain = done.failures.iter().any(|(_, f)| f.uncertain);
+        self.confirming |= added_rules || uncertain || !self.reread.is_empty() || self.rules_reread.is_some();
+        let failed = !done.failures.is_empty();
+        for (op, f) in done.failures {
+            if f.uncertain && f.kind == FailureKind::Rule {
+                // IMPL-4: the rules are observed again before dependent work.
+                self.request_rules(Vec::new());
+            }
+            self.failed(f, op_key(&op));
+        }
+        // FR-REC-3: a failure keeps the guard until the rules are
+        // consistent again, with reason `policy_transition`.
+        if failed && self.transition_guarded() {
+            self.degrade("policy_transition");
+        }
+    }
+
+    /// Whether the transition guard (B + 468) is observed in a family.
+    fn transition_guarded(&self) -> bool {
+        reconcile::observed_rules(&self.system, self.layout, self.protocol)
+            .iter()
+            .any(|o| self.layout.kind(o.priority) == Some(RuleKind::TransitionGuard))
     }
 
     /// The nftables lane applied a transaction, or failed to (FR-REC-5).
@@ -3047,33 +3664,47 @@ impl Daemon {
                     self.nft_listing = listing;
                 }
                 self.nft_applied = Some((flight.table, flight.configured));
-                self.nft_missing = false;
+                // A third party's change during the application is repaired
+                // by another one (design note 7 D10).
+                self.nft_missing = self.table_changes != flight.changes;
                 self.applied_ops += 1;
+                self.backoffs.remove(NFT_ATTEMPT);
+                if std::mem::take(&mut self.inspect_again) {
+                    let full = std::mem::take(&mut self.inspection_full);
+                    self.inspect_nft(full);
+                }
+                // FR-REC-1 step 7 done: active operation.
+                if self.phase == reconcile::Phase::Installing {
+                    info!("installation complete: active operation");
+                    self.phase = reconcile::Phase::Active;
+                }
             }
             Err(error) => self.failed(
                 Failure::new(Op::ApplyNft.to_string(), FailureKind::Nftables, error),
-                flight.attempt,
+                NFT_ATTEMPT.to_owned(),
             ),
         }
     }
 
-    /// The persistence lane handed families back (FR-REC-9 step 4).
-    fn handed_back(&mut self, seq: u64, result: std::result::Result<(), String>) {
-        let Some((_, attempt)) = self.hand_back.take_if(|(s, _)| *s == seq) else {
+    /// The persistence lane restored the relinquished settings (§4.6).
+    fn relinquished(&mut self, seq: u64, result: std::result::Result<(), String>) {
+        if self.relinquish.take_if(|s| *s == seq).is_none() {
             return;
-        };
+        }
         self.dirty = true;
-        if let Err(error) = result {
-            self.failed(
-                Failure::new("restore sysctls of a handed-back family", FailureKind::Sysctl, error),
-                attempt,
-            );
+        match result {
+            Ok(()) => {
+                self.backoffs.remove(RELINQUISH_ATTEMPT);
+            }
+            Err(error) => self.failed(
+                Failure::new("restore relinquished sysctls", FailureKind::Sysctl, error),
+                RELINQUISH_ATTEMPT.to_owned(),
+            ),
         }
     }
 
     fn applied(&mut self) {
-        let retried = self.retry.take().is_some();
-        if self.sysctls_failed.is_empty() && (retried || self.degraded.contains("apply_failed")) {
+        if self.sysctls_failed.is_empty() && self.backoffs.is_empty() && self.degraded.contains("apply_failed") {
             info!("desired state fully applied");
             self.recover("apply_failed");
         }
@@ -3115,15 +3746,17 @@ impl Daemon {
             }
         }
         // The backoff grows while the same attempt keeps failing.
-        let backoff = match &self.retry {
-            Some(r) if r.attempt == attempt => (r.backoff * 2).min(Duration::from_secs(60)),
-            _ => Duration::from_secs(1),
-        };
-        self.retry = Some(Retry {
-            at: Instant::now() + backoff,
-            backoff,
+        let backoff = self
+            .backoffs
+            .get(&attempt)
+            .map_or(Duration::from_secs(1), |r| (r.backoff * 2).min(Duration::from_secs(60)));
+        self.backoffs.insert(
             attempt,
-        });
+            Retry {
+                at: Instant::now() + backoff,
+                backoff,
+            },
+        );
         self.dirty = true;
     }
 
@@ -3158,8 +3791,10 @@ impl Daemon {
     }
 
     /// The table, the flowtables and the ruleset are listed by the nftables
-    /// lane, after any application already queued there (IMPL-4).
-    fn inspect_nft(&mut self) {
+    /// lane, after any application already queued there (IMPL-4); `full`:
+    /// for a full reconciliation (FR-CT-2, FR-COEX-4).
+    fn inspect_nft(&mut self, full: bool) {
+        self.inspection_full |= full;
         if self.inspection.is_none() {
             let seq = self.next_seq();
             let job = NftJob::Inspect {
@@ -3168,13 +3803,79 @@ impl Daemon {
             };
             match self.lanes.nft(job) {
                 Ok(()) => self.inspection = Some(seq),
-                Err(Lost::Full) => {}
+                Err(Lost::Full) => self.inspect_again = true,
                 Err(Lost::Closed) => self.lost(),
             }
         }
     }
 
-    async fn full_reconciliation(&mut self) {
+    /// FR-KS-8: a third party removed or altered an artifact the kill
+    /// switch depends on; the reason holds until the repair completes.
+    fn kill_switch_compromised(&mut self) {
+        warn!("an artifact the kill switch depends on was removed or altered by a third party: repairing it");
+        self.degrade("kill_switch_compromised");
+    }
+
+    /// A transaction on nftables (design note 7 D10): another process's
+    /// change of PolyWAN's table is repaired at once by a replacement
+    /// (FR-FW-1, FR-KS-8), or held while its kind is in conflict
+    /// (FR-COEX-4); the kernel's own changes and lost notifications lead to
+    /// an inspection or a replacement.
+    fn nftables_changed(&mut self, e: crate::netlink::nftables::Event) {
+        use crate::netlink::nftables::{Event, INET};
+        let ours = |tables: &[crate::netlink::nftables::Table]| {
+            tables.iter().any(|t| t.family == INET && t.name == nft::TABLE)
+        };
+        let managed = self.cfg.firewall.mode == FirewallMode::Managed;
+        match e {
+            Event::Transaction { port, pid, tables } if ours(&tables) && !nftctl::is_own(port, pid) => {
+                if !managed {
+                    // The administrator's table (FR-FW-2): compared again.
+                    self.inspect_nft(false);
+                    return;
+                }
+                if self.nft_applied.is_none() {
+                    // Before the first application completes: no conflict
+                    // to count, but a change during it invalidates its
+                    // listing (PK7-D20).
+                    self.table_changes += 1;
+                    return;
+                }
+                warn!(
+                    pid,
+                    "PolyWAN's nftables table was changed by another process: it is replaced"
+                );
+                self.count_removal(RepairedKind::Nftables);
+                let kill_switch = self.cfg.routing.overlay_kill_switch;
+                if kill_switch {
+                    self.kill_switch_compromised();
+                }
+                self.table_changes += 1;
+                if kill_switch || self.immediate_repairs(RepairedKind::Nftables) {
+                    self.nft_missing = true;
+                } else {
+                    self.held_table = true;
+                }
+                self.dirty = true;
+            }
+            Event::Kernel(tables) if ours(&tables) => self.inspect_nft(false),
+            // A lost change cannot be excluded: the table is replaced.
+            Event::Overrun if managed && self.nft_applied.is_none() => self.table_changes += 1,
+            Event::Overrun if managed => {
+                warn!("nftables notifications were lost (ENOBUFS): PolyWAN's table is replaced");
+                self.table_changes += 1;
+                self.nft_missing = true;
+                self.dirty = true;
+            }
+            // Other software's changes are package 11's (FR-OFL-5).
+            _ => {}
+        }
+    }
+
+    /// A full reconciliation (FR-REC-6): a resynchronisation of the view
+    /// requested from the Observer, the inspection of the nftables table,
+    /// the repair of whatever both show missing.
+    fn full_reconciliation(&mut self) {
         if self.reload.is_none() && !std::mem::replace(&mut self.file_check, true) {
             let default = PathBuf::from(config::DEFAULT_PATH);
             self.lanes.check_config_file(
@@ -3183,29 +3884,140 @@ impl Daemon {
                 (self.config_path != default).then_some(default),
             );
         }
-        match observer::resync(&self.dumper, &self.scope, &self.system).await {
-            Ok(v) => {
-                self.system = v.system;
-                self.resync_due |= v.interrupted;
-            }
-            Err(e) => warn!("full reconciliation dump failed: {e}"),
+        self.request_resync();
+        self.inspect_nft(true);
+        if self.full_round.is_none() {
+            self.full_round = Some(FullRound {
+                dumped: false,
+                inspected: false,
+                removals: self.removals_seen,
+            });
         }
-        self.inspect_nft();
-        for o in self.ownership.values_mut() {
-            if o.conflict {
-                o.clean_reconciliations += 1;
-                if o.clean_reconciliations >= 2 {
-                    o.conflict = false;
-                    info!("ownership conflict cleared");
+        // FR-REC-6: the managed settings are read again (forwarding
+        // excepted) and set where they differ.
+        if self.cfg.routing.manage_sysctls {
+            let applied: Vec<SysctlScope> = self.sysctls_applied.keys().cloned().collect();
+            for scope in applied {
+                if !self.sysctls_flight.contains_key(&scope) {
+                    self.sysctls_repair.insert(scope.clone());
+                    self.sysctls_pending.insert(scope);
                 }
             }
         }
-        if self.ownership.values().all(|o| !o.conflict) {
-            self.recover("ownership_conflict");
+        // Held repairs are made by this reconciliation.
+        if std::mem::take(&mut self.held_table) {
+            self.nft_missing = true;
         }
         self.route_failed.clear();
         self.full_pass = true;
         self.dirty = true;
+    }
+
+    /// Asks the Observer for a full resynchronisation; one more follows
+    /// the one in flight.
+    fn request_resync(&mut self) {
+        if self.resync_flight {
+            self.resync_again = true;
+            return;
+        }
+        let request = observer::Request::Resync {
+            scope: self.scope.clone(),
+            old: Box::new(self.system.clone()),
+        };
+        match self.observer.try_send(request) {
+            Ok(()) => self.resync_flight = true,
+            Err(mpsc::error::TrySendError::Full(_)) => self.resync_due = true,
+            Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
+        }
+    }
+
+    /// Asks the Observer for the rules of both families, so that rules the
+    /// kernel already had, or had already lost, show in the view
+    /// (PK7-D17); `deleted`: rules whose deletion the kernel answered with
+    /// `ENOENT`, removed from the view unless the dump shows them.
+    fn request_rules(&mut self, deleted: Vec<crate::netlink::msg::ObservedRule>) {
+        if let Some(pending) = self.rules_reread.as_mut() {
+            pending.extend(deleted);
+            return;
+        }
+        match self.observer.try_send(observer::Request::Rules) {
+            Ok(()) => self.rules_reread = Some(deleted),
+            Err(mpsc::error::TrySendError::Full(_)) => self.resync_due = true,
+            Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
+        }
+    }
+
+    /// What the Observer forwarded (design note 7 D2).
+    fn observed(&mut self, o: observer::Observed) {
+        match o {
+            observer::Observed::Notifications(all) => {
+                for n in all {
+                    match n {
+                        Notification::Message { message, port, flags } => self.notification(message, port, flags),
+                        Notification::Overrun => {
+                            warn!("netlink notifications were lost (ENOBUFS): full resynchronisation");
+                            self.full_reconciliation();
+                        }
+                    }
+                }
+            }
+            observer::Observed::Resynced(v) => {
+                self.resync_flight = false;
+                if v.is_ok() {
+                    self.full_round_done(true);
+                }
+                match v {
+                    Ok(v) => {
+                        self.system = v.system;
+                        self.resync_due |= v.interrupted;
+                    }
+                    Err(e) => warn!("full reconciliation dump failed: {e}"),
+                }
+                if std::mem::take(&mut self.resync_again) {
+                    self.request_resync();
+                }
+                self.dirty = true;
+            }
+            observer::Observed::Reread(r) => {
+                self.reread_flight = false;
+                match r {
+                    Ok(tables) => {
+                        for ((f, t), messages) in tables {
+                            self.system.replace_table(&self.scope, f, t, &messages);
+                        }
+                    }
+                    Err(e) => warn!("re-reading tables: {e}"),
+                }
+                self.dirty = true;
+            }
+            observer::Observed::Rules(r) => {
+                let deleted = self.rules_reread.take().unwrap_or_default();
+                match r {
+                    Ok(messages) => {
+                        let dumped: Vec<crate::netlink::msg::ObservedRule> = messages
+                            .iter()
+                            .filter_map(|m| match m {
+                                RouteNetlinkMessage::NewRule(r) => crate::netlink::msg::ObservedRule::parse(r),
+                                _ => None,
+                            })
+                            .collect();
+                        self.system.rules.retain(|o| {
+                            !deleted.iter().any(|d| d.message == o.message)
+                                || dumped.iter().any(|d| d.message == o.message)
+                        });
+                        for m in &messages {
+                            self.system.apply(&self.scope, m);
+                        }
+                    }
+                    Err(e) => warn!("re-reading rules: {e}"),
+                }
+                self.dirty = true;
+            }
+            observer::Observed::RouterAdvertisement(i) => self.router_advertisement(i),
+            observer::Observed::Nftables(e) => self.nftables_changed(e),
+            observer::Observed::Executed(done) => self.executed(done),
+            observer::Observed::Retired(pid) => nftctl::retire(pid),
+        }
     }
 
     /// SIGHUP: a reload starts, or follows the one in progress (FR-CFG-3).
@@ -3284,7 +4096,7 @@ impl Daemon {
             return;
         }
         if let Some(listing) = &outcome.running_flowtables {
-            self.record_flowtables(listing);
+            self.record_flowtables(listing, false);
         }
         let digest = outcome.digest;
         let mut v = match outcome.result {
@@ -3409,7 +4221,7 @@ impl Daemon {
         self.nft_table = nft_table(&self.cfg);
         // FR-FW-2: the loaded table against the new derivation at once.
         if self.cfg.firewall.mode == FirewallMode::External {
-            self.inspect_nft();
+            self.inspect_nft(false);
         }
         // Paths exist only for configured uplinks: those of removed uplinks
         // go at once, with their probers, and so do their metrics' totals
@@ -3433,9 +4245,7 @@ impl Daemon {
         if !self.cfg.routing.manage_sysctls {
             self.sysctl_retries.clear();
             self.sysctls_failed.clear();
-            if self.retry.as_ref().is_some_and(|r| r.attempt == SYSCTL_ATTEMPT) {
-                self.retry = None;
-            }
+            self.backoffs.remove(SYSCTL_ATTEMPT);
         }
         // Settings of the previous configuration still being applied are
         // forgotten: their completions only update the manifest.
@@ -3483,14 +4293,22 @@ impl Daemon {
                 ruleset,
             } => {
                 if self.inspection.take_if(|s| *s == seq).is_some() {
+                    let full = std::mem::take(&mut self.inspection_full);
                     // The lane runs its jobs in order: a listing that arrives
                     // while a transaction is in flight was taken before it,
-                    // and is discarded (design D10).
+                    // and is discarded (design D10); one more follows.
+                    let inspected = flowtables.is_ok() && table.is_ok();
                     if self.nft_flight.is_none() {
                         self.check_nft(table);
+                    } else {
+                        self.inspect_again = true;
+                        self.inspection_full |= full;
                     }
-                    self.record_flowtables(&flowtables);
+                    self.record_flowtables(&flowtables, full);
                     self.record_writers(&ruleset);
+                    if full && inspected && !self.inspect_again {
+                        self.full_round_done(false);
+                    }
                     self.dirty = true;
                 }
             }
@@ -3508,9 +4326,9 @@ impl Daemon {
                 self.set_manifest(manifest);
                 self.reload_bound(seq, result);
             }
-            Done::HandedBack { seq, result, manifest } => {
+            Done::Relinquished { seq, result, manifest } => {
                 self.set_manifest(manifest);
-                self.handed_back(seq, result);
+                self.relinquished(seq, result);
             }
             Done::Reload(outcome) => self.reload_validated(outcome),
             Done::ConfigFile(c) => self.config_file_checked(c),
@@ -3525,22 +4343,18 @@ impl Daemon {
 
     async fn event_loop(
         &mut self,
-        mut subscription: Subscription,
-        mut probe_rx: mpsc::Receiver<probe::Report>,
-        mut done_rx: mpsc::Receiver<Done>,
+        mut inbox: mpsc::Receiver<Item>,
         mut orders_rx: mpsc::Receiver<Order>,
+        mut supervised: Ended,
     ) -> Result<()> {
         let mut term = signal(SignalKind::terminate())?;
         let mut int = signal(SignalKind::interrupt())?;
         let mut hup = signal(SignalKind::hangup())?;
         let mut next_full = Instant::now() + self.cfg.routing.reconcile_interval;
-        let (ra_tx, mut ra_rx) = mpsc::unbounded_channel();
-        // A raw socket, as the ICMP probes need anyway.
-        let listener = crate::ra::spawn(ra_tx).context("listening to Router Advertisements")?;
         loop {
             if self.dirty {
                 self.dirty = false;
-                self.step().await;
+                self.step();
                 self.status_dirty = true;
                 // The generation that includes the command's change (FR-API-3).
                 if self.planned
@@ -3562,11 +4376,12 @@ impl Daemon {
                 next_full = next_full.min(Instant::now() + RESYNC_AFTER_INTERRUPTED);
             }
             let wake = self
-                .retry
-                .iter()
+                .backoffs
+                .values()
                 .chain(self.sysctl_retries.values())
                 .map(|r| r.at)
                 .chain(self.notify_retry)
+                .chain(self.next_trial())
                 .chain(self.next_expiry())
                 .chain(self.paths.values().filter_map(|p| match p.gateway_wait {
                     Some((since, false)) => Some(since + gateway_warning()),
@@ -3582,32 +4397,15 @@ impl Daemon {
             let wake_any = counters.map_or(wake, |c| c.min(wake));
             let checkpoint_due = self.last_checkpoint + Duration::from_secs(30);
             tokio::select! {
-                n = subscription.next() => {
-                    let Some(first) = n else {
-                        bail!("the netlink subscription closed");
-                    };
-                    // A burst is handled in one pass: the notifications
-                    // already queued first.
-                    let queued = batch(first, || subscription.queued(), NOTIFICATION_BATCH, |n| {
-                        matches!(n, Notification::Overrun)
-                    });
-                    for n in queued {
-                        match n {
-                            Notification::Message { message, port, flags } => self.notification(message, port, flags),
-                            Notification::Overrun => {
-                                warn!("netlink notifications were lost (ENOBUFS): full resynchronisation");
-                                self.full_reconciliation().await;
-                            }
-                        }
-                    }
-                }
-                r = probe_rx.recv() => if let Some(r) = r { self.probe_report(r) },
-                Some(o) = orders_rx.recv(), if self.command.is_none() && self.reload.is_none() => self.start_order(o),
-                d = done_rx.recv() => match d {
-                    Some(d) => self.completion(d),
-                    None => bail!("the I/O lanes stopped"),
+                i = inbox.recv() => match i {
+                    Some(Item::Observed(o)) => self.observed(o),
+                    Some(Item::Done(d)) => self.completion(d),
+                    Some(Item::Probe(r)) => self.probe_report(r),
+                    Some(Item::Token(t)) => t.ack(),
+                    None => bail!("the State's inbox closed"),
                 },
-                Some(i) = ra_rx.recv() => self.router_advertisement(i),
+                Some(o) = orders_rx.recv(), if self.command.is_none() && self.reload.is_none() => self.start_order(o),
+                ended = &mut supervised => bail!("an internal task ended unexpectedly: {ended}"),
                 _ = sleep_until(wake_any) => {
                     if counters.is_some_and(|c| Instant::now() >= c) {
                         self.read_counters();
@@ -3616,7 +4414,7 @@ impl Daemon {
                         // Only the counters were due.
                     } else if Instant::now() >= next_full {
                         next_full = Instant::now() + self.cfg.routing.reconcile_interval;
-                        self.full_reconciliation().await;
+                        self.full_reconciliation();
                     } else {
                         // An expiry, a retry or a warning: the pass handles
                         // each (an expiry by reread_expired).
@@ -3627,6 +4425,32 @@ impl Daemon {
                 _ = hup.recv() => self.start_reload(),
                 _ = term.recv() => break,
                 _ = int.recv() => break,
+            }
+        }
+        // The stop admits no pass; the batch and the table change in flight
+        // settle first, within their deadlines (design note 7 D13).
+        let deadline = Instant::now() + nftctl::DEADLINE + reconcile::MUTATION_DEADLINE;
+        while self.batch_flight.is_some() || self.nft_flight.is_some() {
+            match tokio::time::timeout_at(deadline, inbox.recv()).await {
+                Ok(Some(Item::Observed(o))) => self.observed(o),
+                Ok(Some(Item::Done(d))) => self.completion(d),
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        // IMPL-7: every stop ends the windows (and package 11 the offload
+        // objects).
+        match Client::new() {
+            Ok(c) => end_windows(&self.cfg, self.layout, &self.system, &c).await,
+            Err(e) => warn!("ending the windows: {e}"),
+        }
+        // FR-KS-7: the filter follows `on_shutdown`.
+        if self.cfg.routing.overlay_kill_switch {
+            match self.cfg.routing.on_shutdown {
+                OnShutdown::Keep => {
+                    info!("the kill switch's filter stays in place while PolyWAN is stopped, without repair")
+                }
+                OnShutdown::Cleanup => info!("cleanup removes the kill switch's filter: protection ends now"),
             }
         }
         info!("daemon_stopping");
@@ -3644,7 +4468,6 @@ impl Daemon {
                 let _ = tokio::time::timeout(crate::mail::SHUTDOWN + Duration::from_secs(1), wait).await;
             }
         }
-        listener.abort();
         for p in self.paths.values_mut() {
             if let Some((_, h)) = p.prober.take() {
                 h.abort();
@@ -3709,6 +4532,9 @@ impl Daemon {
                 before_nft: &desired,
                 desired: &desired,
                 nft_pending: self.cfg.firewall.mode == FirewallMode::Managed,
+                phase: reconcile::Phase::Installing,
+                managed: self.cfg.firewall.mode == FirewallMode::Managed,
+                elements: &BTreeSet::new(),
             },
         );
         for op in &ops {
@@ -3730,20 +4556,6 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_batch_takes_nothing_beyond_its_bound_or_its_end() {
-        let mut source = 2..=1001;
-        let items = batch(1, || source.next(), 1000, |_| false);
-        assert_eq!(items, (1..=1000).collect::<Vec<_>>());
-        assert_eq!(source.next(), Some(1001), "left for the next batch");
-        // An overrun ends its batch; what follows waits.
-        let mut source = 2..=10;
-        assert_eq!(batch(1, || source.next(), 1000, |n| *n == 5), [1, 2, 3, 4, 5]);
-        assert_eq!(source.next(), Some(6));
-        let mut empty = std::iter::empty::<u32>();
-        assert_eq!(batch(7, || empty.next(), 1000, |_| false), [7]);
-    }
 
     #[test]
     fn paths_without_their_assignment_wait_for_the_replacement() {

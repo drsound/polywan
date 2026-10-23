@@ -351,16 +351,17 @@ fn pending(key: &str, what: &str, package: u8) -> Diagnostic {
 
 /// Resolves a validated configuration against the recorded bindings.
 pub fn resolve(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec<Diagnostic>> {
-    resolve_lifting(config, recorded, Lift::default())
+    // Lifted only by a scenario's test hook (design note 7 D16).
+    resolve_lifting(config, recorded, crate::test_hooks::lift())
 }
 
 /// The refusals a test-only resolution lifts, so that the planner and the
 /// generator can be tested on features whose runtime later packages
-/// deliver: local policies (their reload orders, package 7), overlays and
-/// the kill switch (package 9).
+/// deliver: group policies (package 14), overlays and the kill switch
+/// (package 9).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Lift {
-    pub local: bool,
+    pub groups: bool,
     pub overlays: bool,
 }
 
@@ -369,7 +370,7 @@ pub struct Lift {
 #[doc(hidden)]
 pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> Result<Resolved, Vec<Diagnostic>> {
     let c = &*config;
-    let local = lift.local;
+    let groups = lift.groups;
     let mut errors = Vec::new();
     if !lift.overlays {
         if !c.overlays.is_empty() {
@@ -457,21 +458,44 @@ pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> 
         if p.scope == Scope::Local {
             let k = index;
             index += 1;
-            if !local {
-                // Their reload orders (the terminal filter around the
-                // routing rules, the transition guard, FR-REC-3) are
-                // package 7's; user names are resolved to uids there too.
-                errors.push(pending(&key, "a local policy (scope = \"local\")", 7));
-                continue;
-            }
             let who = match &p.who {
                 Some(Who::User(User::Uid(u))) => LocalWho::Uid(*u),
-                Some(_) => match p.group().and_then(group_of) {
-                    Some(g) => LocalWho::Group(g),
-                    None => {
-                        errors.push(pending(&key, "a user name in a local policy", 7));
+                // FR-CFG-15: resolved at startup, each reload and online
+                // `check-config`, where the account checks already refused
+                // an unknown name.
+                Some(Who::User(User::Name(name))) => match crate::identity::user(name) {
+                    Ok(Some(u)) => LocalWho::Uid(u.uid),
+                    Ok(None) => {
+                        errors.push(Diagnostic::invalid(
+                            None,
+                            format!("{key}.user"),
+                            format!(
+                                "user {name:?} does not exist: write an existing user's name, or its numeric uid as an integer (FR-CFG-15)"
+                            ),
+                        ));
                         continue;
                     }
+                    Err(e) => {
+                        errors.push(Diagnostic::invalid(
+                            None,
+                            format!("{key}.user"),
+                            format!("user {name:?} cannot be looked up: {e}"),
+                        ));
+                        continue;
+                    }
+                },
+                // The group programs are package 14's.
+                Some(_) if !groups => {
+                    errors.push(pending(
+                        &key,
+                        "a group in a local policy (unit, application, launcher)",
+                        14,
+                    ));
+                    continue;
+                }
+                Some(_) => match p.group().and_then(group_of) {
+                    Some(g) => LocalWho::Group(g),
+                    None => continue,
                 },
                 None => continue,
             };
@@ -650,7 +674,16 @@ mod tests {
             "host mode (FR-CFG-11)"
         );
         let local = format!("{host}[[policy]]\nname = \"backup\"\nscope = \"local\"\nuser = 34\nuplink = \"a\"\n");
-        let e = resolve(Arc::new(parse(&local).unwrap()), &[]).unwrap_err();
+        assert!(resolve(Arc::new(parse(&local).unwrap()), &[]).is_ok(), "user policies");
+        let root = local.replace("user = 34", "user = \"root\"");
+        let r = resolve(Arc::new(parse(&root).unwrap()), &[]).unwrap();
+        assert_eq!(
+            r.local_policies[0].who,
+            LocalWho::Uid(0),
+            "a user name resolved to its uid"
+        );
+        let unit = local.replace("user = 34", "unit = \"backup.service\"");
+        let e = resolve(Arc::new(parse(&unit).unwrap()), &[]).unwrap_err();
         assert!(e[0].message.contains("not implemented yet"), "{}", e[0].message);
         let mac = TWO.replace("interface = \"wana\"", "permanent_mac = \"02:00:00:00:00:01\"");
         assert!(resolve(Arc::new(parse(&mac).unwrap()), &[]).is_err());

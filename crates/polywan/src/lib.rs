@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod applied;
 pub mod args;
 pub mod checks;
 pub mod cleanup;
@@ -24,8 +25,10 @@ pub mod events;
 pub mod external;
 pub mod forwarding;
 pub mod health;
+pub mod heartbeat;
 pub mod hooks;
 pub mod identity;
+pub mod inbox;
 pub mod mail;
 pub mod metrics;
 pub mod model;

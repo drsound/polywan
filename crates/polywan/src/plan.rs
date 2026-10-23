@@ -375,9 +375,6 @@ pub struct Input {
     /// The copies of the main-table routes that form each family's VPN
     /// default (FR-ROUTE-9), in table T + 97 with metric 100.
     pub vpn_default: BTreeMap<Family, Vec<(Option<IpNet>, NextHop)>>,
-    /// The transition guard (B + 468), while local policy rules are being
-    /// replaced (FR-REC-3).
-    pub transition_guard: bool,
 }
 
 impl Input {
@@ -454,6 +451,12 @@ impl Layout {
     /// A selection table (T + 65 to T + 95).
     pub fn is_selection_table(self, table: u32) -> bool {
         (self.table_base + 65..=self.table_base + 64 + u32::from(Number::MAX)).contains(&table)
+    }
+
+    /// The selection whose table `table` is.
+    pub fn selection_of(self, table: u32) -> Option<Number> {
+        let n = table.checked_sub(self.table_base + 64)?;
+        Number::new(u8::try_from(n).ok()?)
     }
 
     /// T + 96.
@@ -796,9 +799,6 @@ pub fn plan(config: &Resolved, input: &Input) -> Desired {
             continue;
         }
         rules.extend(layout.static_rules(family));
-        if input.transition_guard {
-            rules.insert(layout.transition_guard(family));
-        }
         for u in &config.uplinks {
             if let Some(name) = input.interfaces.get(&u.id) {
                 rules.insert(layout.interface_rule(family, name));

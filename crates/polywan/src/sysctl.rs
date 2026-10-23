@@ -172,10 +172,14 @@ pub fn differences(settings: &[Setting], read: impl Fn(&str) -> io::Result<Strin
     Ok(v)
 }
 
+/// The forwarding switches, which PolyWAN turns on but never records nor
+/// restores (FR-SYS-1).
+pub const FORWARDING: [&str; 2] = ["net/ipv4/ip_forward", "net/ipv6/conf/all/forwarding"];
+
 /// Records the baselines in the manifest (to be written before applying,
-/// write-ahead) and returns the keys to write.
+/// write-ahead), forwarding excepted (FR-SYS-1).
 pub fn record(manifest: &mut Manifest, diffs: &[Difference]) {
-    for d in diffs {
+    for d in diffs.iter().filter(|d| !FORWARDING.contains(&d.setting.key.as_str())) {
         manifest.record_sysctl(&d.setting.key, &d.current, d.setting.value);
     }
 }
@@ -208,7 +212,7 @@ pub fn restore(
     v
 }
 
-/// Outcome of handing a family's settings back (FR-REC-9 step 4).
+/// Outcome of relinquishing settings (§4.6, FR-REC-3, FR-REC-9 step 5).
 #[derive(Debug, Default)]
 pub struct Handoff {
     /// Restored to the baseline.
@@ -219,57 +223,63 @@ pub struct Handoff {
     pub failed: Vec<(String, io::Error)>,
 }
 
-/// Restores the recorded settings of a family that is no longer managed,
-/// only where the current value is still the one PolyWAN set, and forgets them
-/// in the manifest; failures stay recorded for a retry.
-pub fn hand_back(
+/// Restores the recorded settings `keys` that PolyWAN no longer manages,
+/// only where the current value is still the one PolyWAN set, and forgets
+/// their baselines in the manifest; failures stay recorded for a retry
+/// (§4.6).
+pub fn relinquish(
     manifest: &mut Manifest,
-    family: Family,
+    keys: &[String],
     read: impl Fn(&str) -> io::Result<String>,
     write: impl Fn(&str, &str) -> io::Result<()>,
 ) -> Handoff {
     let mut h = Handoff::default();
-    let keys: Vec<String> = manifest
-        .sysctl_set
-        .keys()
-        .filter(|k| family_of(k) == Some(family))
-        .cloned()
-        .collect();
     for key in keys {
-        let set = manifest.sysctl_set[&key].clone();
-        let baseline = manifest.sysctl_baseline.get(&key).cloned();
-        let outcome = match read(&key) {
+        let Some(set) = manifest.sysctl_set.get(key).cloned() else {
+            continue;
+        };
+        let baseline = manifest.sysctl_baseline.get(key).cloned();
+        let outcome = match read(key) {
             // The interface is gone: nothing left to restore.
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
             Ok(current) if current != set => Ok(false),
             Ok(_) => match baseline {
-                Some(b) if b != set => write(&key, &b).map(|()| true),
+                Some(b) if b != set => write(key, &b).map(|()| true),
                 _ => Ok(true),
             },
         };
         match outcome {
             Ok(restored) => {
-                manifest.sysctl_set.remove(&key);
-                manifest.sysctl_baseline.remove(&key);
+                manifest.sysctl_set.remove(key);
+                manifest.sysctl_baseline.remove(key);
                 if restored {
-                    h.restored.push(key)
+                    h.restored.push(key.clone())
                 } else {
-                    h.released.push(key)
+                    h.released.push(key.clone())
                 }
             }
-            Err(e) => h.failed.push((key, e)),
+            Err(e) => h.failed.push((key.clone(), e)),
         }
     }
     h
 }
 
-/// Families whose settings are recorded but that the configuration no
-/// longer manages.
-pub fn departed(manifest: &Manifest, config: &Resolved) -> Vec<Family> {
-    Family::ALL
-        .into_iter()
-        .filter(|f| !config.manages(*f) && manifest.sysctl_set.keys().any(|k| family_of(k) == Some(*f)))
+/// The recorded settings that the configuration no longer manages (§4.6):
+/// all of them with `manage_sysctls = false`; otherwise those it no longer
+/// wants: an uplink's interface removed, the scope `arp_interfaces` left,
+/// a family no longer managed (FR-REC-9).
+pub fn relinquished(manifest: &Manifest, config: &Resolved) -> Vec<String> {
+    let wanted: Vec<String> = if config.routing.manage_sysctls {
+        desired(config).into_iter().map(|s| s.key).collect()
+    } else {
+        Vec::new()
+    };
+    manifest
+        .sysctl_set
+        .keys()
+        .filter(|k| !wanted.contains(k))
+        .cloned()
         .collect()
 }
 
@@ -404,7 +414,17 @@ interface = "wan0.100"
         );
         let mut m = Manifest::new(&cfg);
         record(&mut m, &d);
-        assert_eq!(m.sysctl_baseline["net/ipv4/ip_forward"], "0");
+        // FR-SYS-1: forwarding is set but never recorded, so never restored.
+        assert!(m.sysctl_baseline.is_empty() && m.sysctl_set.is_empty());
+        let rp = Difference {
+            setting: desired(&cfg)
+                .into_iter()
+                .find(|s| s.key.ends_with("rp_filter"))
+                .unwrap(),
+            current: "1".into(),
+        };
+        record(&mut m, &[rp]);
+        assert_eq!(m.sysctl_baseline.values().collect::<Vec<_>>(), ["1"]);
         assert_eq!(family_of("net/ipv6/conf/all/forwarding"), Some(Family::V6));
     }
 
@@ -445,21 +465,33 @@ interface = "wan0.100"
     }
 
     #[test]
-    fn hand_back_restores_only_untouched_settings_of_the_family() {
+    fn relinquished_settings_are_restored_only_where_still_polywans() {
         use std::cell::RefCell;
         let cfg = config::resolved(CONFIG);
         let mut m = Manifest::new(&cfg);
-        m.record_sysctl("net/ipv4/ip_forward", "0", "1");
-        m.record_sysctl("net/ipv6/conf/all/forwarding", "0", "1");
-        m.record_sysctl("net/ipv6/conf/wana/ignore_routes_with_linkdown", "0", "1");
+        // Wanted: kept. Not wanted (another family, a removed interface,
+        // the other ARP scope): relinquished.
+        m.record_sysctl("net/ipv4/conf/wan0.100/rp_filter", "1", "2");
+        m.record_sysctl("net/ipv6/conf/wan0.100/ignore_routes_with_linkdown", "0", "1");
         m.record_sysctl("net/ipv6/fib_multipath_hash_policy", "0", "1");
         m.record_sysctl("net/ipv6/conf/gone/ignore_routes_with_linkdown", "0", "1");
+        m.record_sysctl("net/ipv4/conf/all/arp_ignore", "2", "1");
+        let mut gone = relinquished(&m, &cfg);
+        gone.sort();
+        assert_eq!(
+            gone,
+            [
+                "net/ipv4/conf/all/arp_ignore",
+                "net/ipv6/conf/gone/ignore_routes_with_linkdown",
+                "net/ipv6/conf/wan0.100/ignore_routes_with_linkdown",
+                "net/ipv6/fib_multipath_hash_policy"
+            ]
+        );
         let current: RefCell<HashMap<String, String>> = RefCell::new(
             [
-                ("net/ipv4/ip_forward", "1"),
-                ("net/ipv6/conf/all/forwarding", "1"),
+                ("net/ipv4/conf/all/arp_ignore", "1"),
                 // Changed by the administrator since PolyWAN set it.
-                ("net/ipv6/conf/wana/ignore_routes_with_linkdown", "2"),
+                ("net/ipv6/conf/wan0.100/ignore_routes_with_linkdown", "2"),
                 ("net/ipv6/fib_multipath_hash_policy", "1"),
             ]
             .into_iter()
@@ -480,23 +512,31 @@ interface = "wan0.100"
             current.borrow_mut().insert(k.to_owned(), v.to_owned());
             Ok(())
         };
-        let h = hand_back(&mut m, Family::V6, read, fail_hash);
-        assert_eq!(h.restored, ["net/ipv6/conf/all/forwarding"]);
+        let h = relinquish(&mut m, &gone, read, fail_hash);
+        assert_eq!(
+            h.restored,
+            ["net/ipv4/conf/all/arp_ignore"],
+            "the stricter value comes back"
+        );
         assert_eq!(h.released.len(), 2, "administrator change and vanished interface");
         assert_eq!(h.failed.len(), 1);
-        assert_eq!(current.borrow()["net/ipv6/conf/all/forwarding"], "0");
-        assert_eq!(current.borrow()["net/ipv6/conf/wana/ignore_routes_with_linkdown"], "2");
-        // The failure stays recorded for a retry; IPv4 is untouched.
-        assert!(m.sysctl_set.contains_key("net/ipv6/fib_multipath_hash_policy"));
-        assert_eq!(m.sysctl_baseline["net/ipv4/ip_forward"], "0");
-        assert_eq!(departed(&m, &cfg), [Family::V6]);
-        // A retry that succeeds empties the family.
-        let h = hand_back(&mut m, Family::V6, read, |k: &str, v: &str| {
+        assert_eq!(current.borrow()["net/ipv4/conf/all/arp_ignore"], "2");
+        assert_eq!(
+            current.borrow()["net/ipv6/conf/wan0.100/ignore_routes_with_linkdown"],
+            "2"
+        );
+        // The failure stays recorded for a retry; the wanted key stays.
+        assert_eq!(relinquished(&m, &cfg), ["net/ipv6/fib_multipath_hash_policy"]);
+        assert!(m.sysctl_set.contains_key("net/ipv4/conf/wan0.100/rp_filter"));
+        let again = relinquished(&m, &cfg);
+        let h = relinquish(&mut m, &again, read, |k: &str, v: &str| {
             current.borrow_mut().insert(k.to_owned(), v.to_owned());
             Ok(())
         });
         assert_eq!(h.restored, ["net/ipv6/fib_multipath_hash_policy"]);
-        assert!(departed(&m, &cfg).is_empty());
-        assert_eq!(current.borrow()["net/ipv4/ip_forward"], "1");
+        assert!(relinquished(&m, &cfg).is_empty());
+        // Management turned off: every recorded setting is relinquished.
+        let off = config::resolved(&format!("[routing]\nmanage_sysctls = false\n{CONFIG}"));
+        assert_eq!(relinquished(&m, &off), ["net/ipv4/conf/wan0.100/rp_filter"]);
     }
 }

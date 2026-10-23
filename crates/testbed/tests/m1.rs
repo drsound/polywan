@@ -3,7 +3,6 @@
 //!
 //! They need root and the harness tools: `tests/vm/run-suite.sh`.
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -756,12 +755,16 @@ fn as33_flowtable_inspection_and_external_mode() -> Result<()> {
     r.sh(&flowtable("ftm", "ftx, wana"))?;
     f.wait_log(&t, "status_degraded", 1, Duration::from_secs(15))?;
     assert!(f.log().contains("flowtable inet ftm f"), "{}", f.log());
+    assert!(
+        f.status()?["reasons"].to_string().contains("foreign_flowtable"),
+        "the reason is foreign_flowtable (FR-CT-2)"
+    );
     std::fs::write(&flag, "")?;
     r.sh("nft delete table inet ftm")?;
     f.wait_log(&t, "flowtable inspection failed", 2, Duration::from_secs(25))?;
     assert!(
         !f.log().contains("status_recovered"),
-        "a failed inspection keeps flow_offload"
+        "a failed inspection keeps foreign_flowtable"
     );
     std::fs::remove_file(&flag)?;
     f.wait_log(&t, "status_recovered", 1, Duration::from_secs(15))?;
@@ -1004,6 +1007,123 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
     assert_eq!(t.leaks(fam)?, 0, "INV-3");
     inbound_via_each_uplink(&t, fam, &[Uplink::A, Uplink::B])?;
     assert_eq!(polywan_rules(&t, Family::V4)?, rules4);
+    Ok(())
+}
+
+/// AS-17 (2.1): PolyWAN's table removed or altered is replaced within 1 s
+/// of the nftables notification (FR-FW-1, design note 7 D10); during an
+/// ownership conflict, a single deletion is repaired by the trial 5 s after
+/// it, a deleted trial repair only at the next full reconciliation, a
+/// deletion every second answered by one trial after 5 s of silence
+/// (FR-COEX-4); an uplink's `rp_filter` reset by a third party is set again
+/// at the next full reconciliation as a repair of kind `sysctl`, repeated
+/// resets leading to `ownership_conflict` (FR-REC-6).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
+    let t = build();
+    let config = |interval: &str| {
+        polywan::config(
+            &ab(),
+            &[Family::V4],
+            &HealthSpec::fast(),
+            &format!("reconcile_interval = \"{interval}\""),
+            "",
+        )
+    };
+    let mut f = t.prepare_polywan(&config("60s"))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let r = t.router();
+    let table = || -> Result<String> {
+        let out = r.output("nft", ["list", "table", "inet", "polywan"])?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let installed = table()?;
+    for change in ["delete table inet polywan", "flush chain inet polywan postrouting"] {
+        let start = Instant::now();
+        r.sh(&format!("nft {change}"))?;
+        t.wait_for("the same table back", Duration::from_secs(3), || {
+            Ok(table()? == installed)
+        })
+        .with_context(|| format!("{change}: {}\n{}", table().unwrap_or_default(), f.log()))?;
+        assert!(
+            start.elapsed() <= Duration::from_secs(1),
+            "{change}: repaired after {:?}",
+            start.elapsed()
+        );
+    }
+
+    // The conflict: the fourth rule removal in five minutes.
+    let rules = polywan_rules(&t, Family::V4)?;
+    let guard = || -> Result<bool> { Ok(polywan_rules(&t, Family::V4)? == rules) };
+    for n in 1..=4 {
+        r.ip("-4 rule del pref 1699")?;
+        if n < 4 {
+            t.wait_for("the final guard back", Duration::from_secs(2), &guard)?;
+        }
+    }
+    f.wait_log(&t, "ownership_conflict", 1, Duration::from_secs(3))?;
+    let removed = Instant::now();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!guard()?, "no immediate repair during the conflict");
+    t.wait_for("the trial repair", Duration::from_secs(5), &guard)?;
+    assert!(
+        removed.elapsed() >= Duration::from_millis(4500),
+        "trial after {:?}",
+        removed.elapsed()
+    );
+    // The trial repair deleted: no further trial until the full
+    // reconciliation (60 s after the start).
+    r.ip("-4 rule del pref 1699")?;
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(!guard()?, "no second trial");
+    let trials = f.log().matches("trial repair during an ownership conflict").count();
+    assert_eq!(trials, 1, "{}", f.log());
+    t.wait_for("the full reconciliation's repair", Duration::from_secs(60), &guard)?;
+
+    // A deletion every second: one trial after 5 s of silence (the rule is
+    // already absent, so its deletions fail without notification), removed
+    // at once, then nothing until a full reconciliation.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|sc| -> Result<()> {
+        let deleter = sc.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = r.output("ip", ["-4", "rule", "del", "pref", "1699"]);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        let before = f.log().matches("trial repair during an ownership conflict").count();
+        std::thread::sleep(Duration::from_secs(12));
+        let after = f.log().matches("trial repair during an ownership conflict").count();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = deleter.join();
+        assert_eq!(after - before, 1, "one trial: {}", f.log());
+        Ok(())
+    })?;
+    f.stop()?;
+
+    // Settings: a reset found by the full reconciliation is set again;
+    // repeated resets are a conflict of kind sysctl.
+    f.write_config(&config("10s"))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    for n in 1..=4 {
+        r.sysctl_set("net.ipv4.conf.wana.rp_filter", "1")?;
+        t.wait_for("rp_filter set again", Duration::from_secs(12), || {
+            Ok(r.sysctl_get("net.ipv4.conf.wana.rp_filter")? == "2")
+        })?;
+        assert_eq!(f.log().matches("was changed by a third party: set again").count(), n);
+    }
+    f.wait_log(&t, "ownership_conflict", 1, Duration::from_secs(3))?;
+    assert!(
+        f.log()
+            .lines()
+            .any(|l| l.contains("more than 3 times") && l.contains("sysctl")),
+        "{}",
+        f.log()
+    );
+    f.stop()?;
     Ok(())
 }
 
@@ -1256,7 +1376,7 @@ fn as19_forget_uplink_stays_pending_across_a_crash() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     polywan::succeeded(f.reload_with(&polywan::ipv4(&ab()[1..]))?)?;
-    std::fs::write(&faults.path, "crash:forget: clear labels")?;
+    faults.arm_crash("forget: clear labels")?;
     let socket = f.control_socket().display().to_string();
     let out = f.cli_config(&["forget", "uplink", "a", "--socket", &socket])?;
     assert!(!out.status.success(), "{}", polywan::output_text(&out));
@@ -2530,67 +2650,6 @@ fn as44_boot_before_any_uplink_is_configured() -> Result<()> {
     Ok(())
 }
 
-/// The daemon's failure-injection control file (`POLYWAN_TEST_FAULTS`, a test
-/// hook of the `test-hooks` build): armed with n, the next n steps of the
-/// reconciler or of cleanup succeed and the following ones fail until it is
-/// disarmed; the steps are listed in `<file>.steps`.
-struct Faults {
-    path: PathBuf,
-}
-
-impl Faults {
-    fn new(f: &mut polywan::Polywan) -> Faults {
-        let path = f.dir.join("faults");
-        f.set_env("POLYWAN_TEST_FAULTS", &path.display().to_string());
-        Faults { path }
-    }
-
-    fn steps_path(&self) -> PathBuf {
-        let mut p = self.path.clone().into_os_string();
-        p.push(".steps");
-        PathBuf::from(p)
-    }
-
-    fn arm(&self, n: usize) -> Result<()> {
-        let _ = std::fs::remove_file(self.steps_path());
-        std::fs::write(&self.path, n.to_string())?;
-        Ok(())
-    }
-
-    /// Fails every step whose name contains `text`, until disarmed.
-    fn arm_matching(&self, text: &str) -> Result<()> {
-        let _ = std::fs::remove_file(self.steps_path());
-        std::fs::write(&self.path, format!("match:{text}"))?;
-        Ok(())
-    }
-
-    /// Like [`Faults::arm_matching`], and a failing route replacement also
-    /// removes the route: the empty-table outcome of an IPv6 multipath
-    /// replacement that fails after the first insertion (FR-ROUTE-2).
-    fn arm_empty(&self, text: &str) -> Result<()> {
-        let _ = std::fs::remove_file(self.steps_path());
-        std::fs::write(&self.path, format!("empty:{text}"))?;
-        Ok(())
-    }
-
-    fn disarm(&self) -> Result<()> {
-        let _ = std::fs::remove_file(&self.path);
-        Ok(())
-    }
-
-    fn steps(&self) -> Vec<String> {
-        std::fs::read_to_string(self.steps_path())
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    }
-
-    fn injected(&self) -> bool {
-        self.steps().iter().any(|l| l.ends_with(" failed"))
-    }
-}
-
 /// Counts, in table `inet t_wrong`, packets of connections assigned to a
 /// path that leave through another uplink (INV-2, INV-5).
 fn wrong_uplink_counter(t: &Topology) -> Result<()> {
@@ -3590,5 +3649,120 @@ fn as36_ipv6_update_failing_after_the_first_insertion() -> Result<()> {
         assert!(r.continuous(Duration::from_secs(1)), "pinned flow interrupted: {r:?}");
     }
     assert_eq!(t.ipv6_leaks()?, 0, "INV-3");
+    Ok(())
+}
+
+/// AS-67 (namespace part; the wrong-MAC and duplicate-address cases need
+/// two uplinks on one subnet, at the `vm` level): the ARP pair follows
+/// `arp_interfaces`, a reload between its values sets the new scope before
+/// it gives back the old one, turning `manage_sysctls` off gives every
+/// setting back, `cleanup` restores only values still PolyWAN's and brings
+/// back a stricter pre-existing value, and forwarding, turned on with a
+/// downlink, is never turned off nor recorded (FR-SYS-1, FR-SYS-5, §4.6).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as67_system_settings_follow_the_configuration() -> Result<()> {
+    let t = build();
+    let r = t.router();
+    let get = |k: &str| r.sysctl_get(k);
+    let config = |routing: &str| polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), routing, "");
+    // Before the start: forwarding off, a stricter `conf.all` value.
+    r.sysctl_set("net.ipv4.ip_forward", "0")?;
+    r.sysctl_set("net.ipv4.conf.all.arp_ignore", "2")?;
+    let mut f = t.prepare_polywan(&config(""))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let manifest = || -> Result<String> {
+        Ok(String::from_utf8_lossy(&std::fs::read(f.state.join("manifest.json"))?).into_owned())
+    };
+    assert_eq!(get("net.ipv4.ip_forward")?, "1", "turned on with a downlink");
+    assert!(!manifest()?.contains("ip_forward"), "never recorded");
+    for i in ["wana", "wanb"] {
+        assert_eq!(get(&format!("net.ipv4.conf.{i}.arp_ignore"))?, "1", "{i}");
+        assert_eq!(get(&format!("net.ipv4.conf.{i}.arp_announce"))?, "2", "{i}");
+    }
+    assert_eq!(
+        get("net.ipv4.conf.all.arp_ignore")?,
+        "2",
+        "conf.all untouched with \"uplinks\""
+    );
+
+    // To "all": conf.all is set, the interfaces' values go back.
+    f.reload_with(&config("arp_interfaces = \"all\""))?;
+    t.wait_for("the interfaces' values back", Duration::from_secs(5), || {
+        Ok(get("net.ipv4.conf.wana.arp_ignore")? == "0")
+    })?;
+    assert_eq!(get("net.ipv4.conf.all.arp_ignore")?, "1");
+    assert_eq!(get("net.ipv4.conf.all.arp_announce")?, "2");
+    // And back: the stricter value comes back to conf.all.
+    f.reload_with(&config(""))?;
+    t.wait_for("conf.all back", Duration::from_secs(5), || {
+        Ok(get("net.ipv4.conf.all.arp_ignore")? == "2")
+    })?;
+    assert_eq!(get("net.ipv4.conf.wana.arp_ignore")?, "1");
+
+    // An administrator's change is kept when PolyWAN gives a setting back.
+    r.sysctl_set("net.ipv4.conf.wanb.arp_announce", "1")?;
+    f.reload_with(&config("manage_sysctls = false"))?;
+    t.wait_for("every setting back", Duration::from_secs(5), || {
+        Ok(get("net.ipv4.conf.wana.src_valid_mark")? == "0" && get("net.ipv4.conf.wana.arp_ignore")? == "0")
+    })
+    .with_context(|| f.log())?;
+    assert_eq!(
+        get("net.ipv4.conf.wanb.arp_announce")?,
+        "1",
+        "changed since PolyWAN set it"
+    );
+    assert_eq!(get("net.ipv4.ip_forward")?, "1", "forwarding never given back");
+    f.stop()?;
+    // Without management, differences are warnings at startup, unchanged.
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    assert!(f.log().contains("manage_sysctls = false"), "{}", f.log());
+    assert_eq!(get("net.ipv4.conf.wana.arp_ignore")?, "0");
+
+    // Managed again, then a reload removing the last downlink, a stop and
+    // cleanup: forwarding stays on, the stricter conf.all value is never
+    // lowered by a cleanup that did not set it.
+    f.reload_with(&config("arp_interfaces = \"all\""))?;
+    assert_eq!(get("net.ipv4.conf.all.arp_ignore")?, "1");
+    let no_downlink = config("arp_interfaces = \"all\"").replace("[[downlink]]\ninterface = \"lan\"\n", "");
+    f.reload_with(&no_downlink)?;
+    assert_eq!(get("net.ipv4.ip_forward")?, "1");
+    f.stop()?;
+    let out = f.cli_config(&["cleanup"])?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    assert_eq!(get("net.ipv4.conf.all.arp_ignore")?, "2", "the stricter value restored");
+    assert_eq!(get("net.ipv4.ip_forward")?, "1", "forwarding left on");
+    Ok(())
+}
+
+/// IMPL-7, FR-PORTAL-2 (AS-78's lifecycle): a start removes a portal-login
+/// window that a crash left (its route in the portal-login table) after
+/// the lock and the manifest's validation and before any other mutation.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as78_a_start_ends_a_leftover_window() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.stop()?;
+    let gw = t
+        .os_default_route(Uplink::A, Family::V4)?
+        .context("A's default route")?;
+    let via = gw.map(|g| format!("via {g} ")).unwrap_or_default();
+    t.router().ip(&format!(
+        "route add default {via}dev wana table 1096 proto 249 metric 100"
+    ))?;
+    assert_ne!(path_route(&t, Family::V4, 1096)?, "");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    assert_eq!(path_route(&t, Family::V4, 1096)?, "", "the window ended");
+    let log = f.log();
+    let ended = log.find("portal-login window ended").context("logged")?;
+    let started = log.find("started").context("started")?;
+    assert!(ended < started, "before any other mutation: {log}");
+    f.stop()?;
     Ok(())
 }

@@ -1,0 +1,38 @@
+//! The State task's inbox (design note 7, D2): what the Observer forwards
+//! (notifications, dump results and the Reconciler's completions behind
+//! the notifications of their mutations), the lanes' completions and the
+//! Probers' reports, in one ordered queue.
+
+use crate::heartbeat::Token;
+use crate::observer::Observed;
+use crate::probe::Report;
+use crate::worker::Done;
+
+pub enum Item {
+    Observed(Observed),
+    Done(Done),
+    Probe(Report),
+    Token(Token),
+}
+
+impl From<Observed> for Item {
+    fn from(o: Observed) -> Item {
+        Item::Observed(o)
+    }
+}
+
+impl From<Done> for Item {
+    fn from(d: Done) -> Item {
+        Item::Done(d)
+    }
+}
+
+impl From<Report> for Item {
+    fn from(r: Report) -> Item {
+        Item::Probe(r)
+    }
+}
+
+/// The State's inbox: bounded, so that a State that falls behind slows the
+/// Observer, whose socket then overflows into a resynchronisation (§12.2).
+pub const CAPACITY: usize = 1024;

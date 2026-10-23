@@ -18,12 +18,13 @@ use std::sync::Arc;
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::checks;
 use crate::config::{self, BindingKind, Config, Diagnostic, Resolved, Structural};
 use crate::doc::answer::ForgetAnswer;
 use crate::doc::{Code, ErrorCode, ForgetResult, Object};
+use crate::inbox::Item;
 use crate::model::Family;
 use crate::nftctl;
 use crate::state::{self, Checkpoint, DrainState, Forgotten, Manifest, StateDir};
@@ -130,6 +131,9 @@ pub enum PersistJob {
         scope: SysctlScope,
         settings: Vec<Setting>,
         manage: bool,
+        /// A full reconciliation's repair (FR-REC-6): forwarding is not
+        /// read, and the settings found changed are reported.
+        repair: bool,
     },
     /// Validates a reloaded configuration against the manifest, binds its
     /// uplinks write-ahead and prunes the drain intent (FR-SEL-3).
@@ -138,8 +142,9 @@ pub enum PersistJob {
         config: Arc<Resolved>,
         drain: Option<DrainState>,
     },
-    /// Restores the settings of families no longer managed (FR-REC-9).
-    HandBack { seq: u64, families: Vec<Family> },
+    /// Restores the settings the configuration relinquished (§4.6,
+    /// FR-REC-3, FR-REC-9).
+    Relinquish { seq: u64, keys: Vec<String> },
     /// The drain intent, durably before it is applied (FR-SEL-3).
     Drain { seq: u64, state: DrainState },
     /// `forget KIND NAME` against the running configuration (FR-MARK-4).
@@ -181,7 +186,8 @@ pub enum Done {
     Sysctls {
         seq: u64,
         scope: SysctlScope,
-        result: Result<(), String>,
+        /// The settings set again, by a repair.
+        result: Result<Vec<String>, String>,
         manifest: Manifest,
     },
     /// The manifest as written, or the conflicts and errors that rejected
@@ -191,7 +197,7 @@ pub enum Done {
         result: Result<(), Vec<String>>,
         manifest: Manifest,
     },
-    HandedBack {
+    Relinquished {
         seq: u64,
         result: Result<(), String>,
         manifest: Manifest,
@@ -240,7 +246,7 @@ pub struct Lanes {
     handle: Handle,
     nft: mpsc::Sender<NftJob>,
     persist: mpsc::Sender<PersistJob>,
-    done: mpsc::Sender<Done>,
+    done: mpsc::Sender<Item>,
 }
 
 /// A job that could not be queued: the queue was full, or the lane is gone
@@ -265,15 +271,22 @@ impl<T> From<mpsc::error::TrySendError<T>> for Lost {
 const LANE_QUEUE: usize = 64;
 
 impl Lanes {
-    /// Starts both lanes on the I/O runtime; completions arrive on the
-    /// returned receiver.
-    pub fn start(io: &Io, state_dir: StateDir, manifest: Manifest) -> (Lanes, mpsc::Receiver<Done>) {
-        let (done, done_rx) = mpsc::channel(LANE_QUEUE);
+    /// Starts both lanes on the I/O runtime; completions arrive in the
+    /// State's inbox `done`. The lanes' handles let the State see one end
+    /// (FR-REC-7).
+    pub fn start(
+        io: &Io,
+        state_dir: StateDir,
+        manifest: Manifest,
+        done: mpsc::Sender<Item>,
+    ) -> (Lanes, [tokio::task::JoinHandle<()>; 2]) {
         let (nft, nft_rx) = mpsc::channel(LANE_QUEUE);
         let (persist, persist_rx) = mpsc::channel(LANE_QUEUE);
-        io.handle().spawn(nft_lane(nft_rx, done.clone()));
-        io.handle()
-            .spawn(persist_lane(persist_rx, done.clone(), state_dir, manifest));
+        let handles = [
+            io.handle().spawn(nft_lane(nft_rx, done.clone())),
+            io.handle()
+                .spawn(persist_lane(persist_rx, done.clone(), state_dir, manifest)),
+        ];
         (
             Lanes {
                 handle: io.handle().clone(),
@@ -281,7 +294,7 @@ impl Lanes {
                 persist,
                 done,
             },
-            done_rx,
+            handles,
         )
     }
 
@@ -300,7 +313,7 @@ impl Lanes {
         let done = self.done.clone();
         self.handle.spawn(async move {
             let result = api.prepare(endpoints).await;
-            let _ = done.send(Done::ApiPrepared { seq, result }).await;
+            let _ = done.send(Done::ApiPrepared { seq, result }.into()).await;
         });
     }
 
@@ -311,7 +324,7 @@ impl Lanes {
         self.handle.spawn(async move {
             let checked = tokio::task::spawn_blocking(move || config_file(&path, &running, default.as_deref())).await;
             if let Ok(c) = checked {
-                let _ = done.send(Done::ConfigFile(c)).await;
+                let _ = done.send(Done::ConfigFile(c).into()).await;
             }
         });
     }
@@ -323,7 +336,7 @@ impl Lanes {
         let done = self.done.clone();
         self.handle.spawn(async move {
             let outcome = validate(seq, &path, running).await;
-            let _ = done.send(Done::Reload(outcome)).await;
+            let _ = done.send(Done::Reload(outcome).into()).await;
         });
     }
 }
@@ -593,12 +606,18 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
     }
 }
 
-async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Done>) {
+async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
     while let Some(job) = jobs.recv().await {
         let report = match job {
             NftJob::Apply { seq, nft, change } => {
-                let text = crate::state::boottime_ms()
-                    .map_err(|e| format!("reading CLOCK_BOOTTIME: {e}"))
+                // The fault-injection step of the nftables operation (AS-27).
+                let step = match &change {
+                    crate::nft::Change::Replace(_) => crate::reconcile::Op::ApplyNft.to_string(),
+                    crate::nft::Change::Elements(..) => "apply the nftables elements".to_owned(),
+                };
+                let text = crate::test_hooks::step(step)
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| crate::state::boottime_ms().map_err(|e| format!("reading CLOCK_BOOTTIME: {e}")))
                     .and_then(|now| change.render(now));
                 let applied = match text {
                     Ok(t) => nftctl::apply(&nft, &t).await,
@@ -622,7 +641,7 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Done>) {
                 chains: if chains { Some(nftctl::chains(&nft).await) } else { None },
             },
         };
-        if done.send(report).await.is_err() {
+        if done.send(report.into()).await.is_err() {
             return;
         }
     }
@@ -630,7 +649,7 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Done>) {
 
 async fn persist_lane(
     mut jobs: mpsc::Receiver<PersistJob>,
-    done: mpsc::Sender<Done>,
+    done: mpsc::Sender<Item>,
     dir: StateDir,
     mut manifest: Manifest,
 ) {
@@ -664,13 +683,15 @@ async fn persist_lane(
                 manifest = m;
                 report
             }
+            // IMPL-8: a job that panics is a defect; the lane ends, and with
+            // it the daemon (FR-REC-7).
             Err(e) => {
-                warn!("persistence job failed: {e}");
-                continue;
+                error!("persistence job failed: {e}");
+                return;
             }
         };
         if let Some(report) = report
-            && done.send(report).await.is_err()
+            && done.send(report.into()).await.is_err()
         {
             return;
         }
@@ -685,10 +706,15 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
         PersistJob::Sysctls {
             seq,
             scope,
-            settings,
+            mut settings,
             manage,
+            repair,
         } => {
-            let result = apply_sysctls(&scope, &settings, manage, dir, &mut manifest);
+            if repair {
+                settings.retain(|s| !sysctl::FORWARDING.contains(&s.key.as_str()));
+            }
+            let result = apply_sysctls(&scope, &settings, manage, dir, &mut manifest)
+                .map(|changed| if repair { changed } else { Vec::new() });
             (
                 Some(Done::Sysctls {
                     seq,
@@ -740,22 +766,20 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
                 bound,
             )
         }
-        PersistJob::HandBack { seq, families } => {
+        PersistJob::Relinquish { seq, keys } => {
             let mut failures = Vec::new();
-            for family in families {
-                let h = sysctl::hand_back(&mut manifest, family, sysctl::read, sysctl::write);
-                for k in &h.restored {
-                    info!("restored {} (family {family} handed back)", sysctl::dotted(k));
-                }
-                for k in &h.released {
-                    info!(
-                        "{} left as it is: changed since PolyWAN set it, or gone",
-                        sysctl::dotted(k)
-                    );
-                }
-                for (k, e) in h.failed {
-                    failures.push(format!("{}: {e}", sysctl::dotted(k)));
-                }
+            let h = sysctl::relinquish(&mut manifest, &keys, sysctl::read, sysctl::write);
+            for k in &h.restored {
+                info!("restored {} (no longer managed)", sysctl::dotted(k));
+            }
+            for k in &h.released {
+                info!(
+                    "{} left as it is: changed since PolyWAN set it, or gone",
+                    sysctl::dotted(k)
+                );
+            }
+            for (k, e) in h.failed {
+                failures.push(format!("{}: {e}", sysctl::dotted(k)));
             }
             if let Err(e) = dir.write_manifest(&manifest) {
                 failures.push(format!("manifest: {e}"));
@@ -766,7 +790,7 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
                 Err(failures.join("; "))
             };
             (
-                Some(Done::HandedBack {
+                Some(Done::Relinquished {
                     seq,
                     result,
                     manifest: manifest.clone(),
@@ -880,25 +904,25 @@ pub fn forget(
 
 /// The settings of one scope: baselines recorded and written before the
 /// values (write-ahead, IMPL-5); without management, differences are
-/// warnings only (§4.6).
+/// warnings only (§4.6). Returns the keys set.
 fn apply_sysctls(
     scope: &SysctlScope,
     settings: &[Setting],
     manage: bool,
     dir: &StateDir,
     manifest: &mut Manifest,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let diffs = match sysctl::differences(settings, sysctl::read) {
         Ok(diffs) => diffs,
         // Only checked, never a prerequisite of readiness.
         Err(e) if !manage => {
             warn!("checking sysctls: {e} (manage_sysctls = false)");
-            return Ok(());
+            return Ok(Vec::new());
         }
         Err(e) => return Err(e.to_string()),
     };
     if diffs.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     if !manage {
         for d in diffs {
@@ -909,7 +933,7 @@ fn apply_sysctls(
                 d.setting.value
             );
         }
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut recorded = manifest.clone();
     sysctl::record(&mut recorded, &diffs);
@@ -918,11 +942,13 @@ fn apply_sysctls(
         *manifest = recorded;
     }
     crate::test_hooks::step(format_args!("set sysctls ({scope})")).map_err(|e| e.to_string())?;
+    let mut set = Vec::new();
     for d in diffs {
         sysctl::write(&d.setting.key, d.setting.value).map_err(|e| format!("{}: {e}", d.setting.display()))?;
         info!("set {} = {} (was {})", d.setting.display(), d.setting.value, d.current);
+        set.push(d.setting.key);
     }
-    Ok(())
+    Ok(set)
 }
 
 #[cfg(test)]

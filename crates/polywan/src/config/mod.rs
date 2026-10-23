@@ -767,13 +767,13 @@ pub(crate) fn resolved(text: &str) -> Resolved {
     resolve(std::sync::Arc::new(parse(text).expect("valid configuration")), &[]).expect("resolvable configuration")
 }
 
-/// Tests: [`resolved`] with local policies planned (until package 7).
+/// Tests: [`resolved`] with group policies planned (until package 14).
 #[cfg(test)]
 pub(crate) fn resolved_local(text: &str) -> Resolved {
     resolved_lifting(
         text,
         resolve::Lift {
-            local: true,
+            groups: true,
             overlays: false,
         },
     )

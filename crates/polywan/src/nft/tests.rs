@@ -9,7 +9,7 @@ use crate::model::{FieldValue, FwMask, Number};
 const NOW: u64 = 1_000_000;
 
 const LIFT: Lift = Lift {
-    local: true,
+    groups: true,
     overlays: true,
 };
 

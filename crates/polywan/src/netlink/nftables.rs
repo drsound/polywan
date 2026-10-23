@@ -1,0 +1,318 @@
+//! nftables ruleset notifications (SPEC.md §12.2, FR-FW-1, FR-KS-8,
+//! FR-OFL-5): a socket of the `NETLINK_NETFILTER` family subscribed to
+//! `NFNLGRP_NFTABLES`, which never sends requests (design note 7, D10).
+//!
+//! A transaction's object messages (table, chain, rule, set, element list,
+//! object, flowtable) carry the requester's port id and name their table in
+//! attribute 1; the generation message (`NFT_MSG_NEWGEN`) that ends the
+//! transaction carries the same port id and the committing process's pid
+//! (`NFTA_GEN_PROC_PID`). Grouping the objects by port id until their
+//! generation message attributes each transaction to a process, so that
+//! PolyWAN tells its own `nft` children's changes from other software's.
+//! Messages with port id 0 come from the kernel itself.
+
+use std::collections::BTreeMap;
+use std::io;
+
+use netlink_sys::{AsyncSocket, AsyncSocketExt, TokioSocket, protocols::NETLINK_NETFILTER};
+
+use super::attributes;
+
+/// `NFNLGRP_NFTABLES`.
+const GROUP: u32 = 7;
+/// `NFNL_SUBSYS_NFTABLES`.
+const SUBSYSTEM: u16 = 10;
+/// `NFT_MSG_NEWGEN`.
+const NEW_GENERATION: u16 = 15;
+/// `NFTA_GEN_PROC_PID`.
+const GEN_PROC_PID: u16 = 2;
+/// `ENOBUFS`.
+const ENOBUFS: i32 = 105;
+/// `MSG_DONTWAIT` (Linux).
+const MSG_DONTWAIT: i32 = 0x40;
+/// The netlink header and `struct nfgenmsg`.
+const HEADER: usize = 16;
+const NFGENMSG: usize = 4;
+/// Transactions whose generation message has not arrived yet, at most: an
+/// older one is dropped (its generation message was lost with an overrun).
+const OPEN: usize = 64;
+
+/// `NFPROTO_INET`, the family of PolyWAN's table.
+pub const INET: u8 = 1;
+
+/// A table some change concerned: its family (`NFPROTO_*`) and name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Table {
+    pub family: u8,
+    pub name: String,
+}
+
+/// What the socket received.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A committed transaction: the requester's port id (which the kernel
+    /// assigns from the process id in the requester's own pid namespace),
+    /// the committing process's id in the initial pid namespace, and the
+    /// tables it changed, each once.
+    Transaction { port: u32, pid: u32, tables: Vec<Table> },
+    /// Changes the kernel made itself (port id 0).
+    Kernel(Vec<Table>),
+    /// `ENOBUFS`: notifications were lost.
+    Overrun,
+}
+
+/// One message of the `nf_tables` subsystem.
+#[derive(Debug, PartialEq, Eq)]
+enum Message {
+    Object { port: u32, table: Table },
+    Generation { port: u32, pid: u32 },
+}
+
+/// The `nf_tables` messages of `datagram`, in order; other subsystems' and
+/// malformed messages are skipped.
+fn messages(datagram: &[u8]) -> Vec<Message> {
+    let mut out = Vec::new();
+    let mut off = 0;
+    while off + HEADER <= datagram.len() {
+        let word = |at: usize| {
+            u32::from_ne_bytes([
+                datagram[off + at],
+                datagram[off + at + 1],
+                datagram[off + at + 2],
+                datagram[off + at + 3],
+            ])
+        };
+        let len = word(0) as usize;
+        if len < HEADER || off + len > datagram.len() {
+            break;
+        }
+        let kind = u16::from_ne_bytes([datagram[off + 4], datagram[off + 5]]);
+        let port = word(12);
+        let message = &datagram[off..off + len];
+        off += (len + 3) & !3;
+        if kind >> 8 != SUBSYSTEM || message.len() < HEADER + NFGENMSG {
+            continue;
+        }
+        let mut attrs = attributes(message, HEADER + NFGENMSG).map_while(Result::ok);
+        if kind & 0xff == NEW_GENERATION {
+            // A big-endian u32.
+            if let Some((_, v)) = attrs.find(|(k, _)| *k == GEN_PROC_PID)
+                && let Ok(b) = <[u8; 4]>::try_from(v)
+            {
+                out.push(Message::Generation {
+                    port,
+                    pid: u32::from_be_bytes(b),
+                });
+            }
+            continue;
+        }
+        if let Some((_, v)) = attrs.find(|(k, _)| *k == 1) {
+            let name = String::from_utf8_lossy(v.split(|b| *b == 0).next().unwrap_or(&[])).into_owned();
+            out.push(Message::Object {
+                port,
+                table: Table {
+                    family: message[HEADER],
+                    name,
+                },
+            });
+        }
+    }
+    out
+}
+
+/// Groups messages into transactions by port id (see the module).
+#[derive(Debug, Default)]
+struct Transactions {
+    open: BTreeMap<u32, Vec<Table>>,
+}
+
+impl Transactions {
+    /// The events that `datagram` completes.
+    fn feed(&mut self, datagram: &[u8]) -> Vec<Event> {
+        let mut out = Vec::new();
+        let mut kernel: Vec<Table> = Vec::new();
+        for m in messages(datagram) {
+            match m {
+                Message::Object { port: 0, table } => {
+                    if !kernel.contains(&table) {
+                        kernel.push(table);
+                    }
+                }
+                Message::Object { port, table } => {
+                    if !self.open.contains_key(&port) && self.open.len() >= OPEN {
+                        self.open.pop_first();
+                    }
+                    let tables = self.open.entry(port).or_default();
+                    if !tables.contains(&table) {
+                        tables.push(table);
+                    }
+                }
+                Message::Generation { port, pid } => {
+                    if let Some(tables) = self.open.remove(&port) {
+                        out.push(Event::Transaction { port, pid, tables });
+                    }
+                }
+            }
+        }
+        if !kernel.is_empty() {
+            out.push(Event::Kernel(kernel));
+        }
+        out
+    }
+}
+
+/// The subscribed socket.
+pub struct Subscription {
+    socket: TokioSocket,
+    transactions: Transactions,
+    ready: std::collections::VecDeque<Event>,
+}
+
+impl Subscription {
+    pub fn new(receive_buffer: usize) -> io::Result<Subscription> {
+        let mut socket = TokioSocket::new(NETLINK_NETFILTER)?;
+        let s = socket.socket_mut();
+        s.bind_auto()?;
+        s.set_rx_buf_sz(receive_buffer)?;
+        s.add_membership(GROUP)?;
+        Ok(Subscription {
+            socket,
+            transactions: Transactions::default(),
+            ready: std::collections::VecDeque::new(),
+        })
+    }
+
+    /// The events already queued on the socket, without waiting.
+    pub fn drain(&mut self) -> io::Result<Vec<Event>> {
+        let mut buf = vec![0u8; 64 << 10];
+        loop {
+            match self.socket.socket_ref().recv(&mut &mut buf[..], MSG_DONTWAIT) {
+                Ok(n) => {
+                    let events = self.transactions.feed(&buf[..n]);
+                    self.ready.extend(events);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(self.ready.drain(..).collect()),
+                Err(e) if e.raw_os_error() == Some(ENOBUFS) => {
+                    self.transactions = Transactions::default();
+                    self.ready.push_back(Event::Overrun);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// The next event; an error other than `ENOBUFS` ends the
+    /// subscription. After an overrun the open transactions are forgotten.
+    pub async fn next(&mut self) -> io::Result<Event> {
+        loop {
+            if let Some(e) = self.ready.pop_front() {
+                return Ok(e);
+            }
+            match self.socket.recv_from_full().await {
+                Ok((datagram, _)) => {
+                    let events = self.transactions.feed(&datagram);
+                    self.ready.extend(events);
+                }
+                Err(e) if e.raw_os_error() == Some(ENOBUFS) => {
+                    self.transactions = Transactions::default();
+                    return Ok(Event::Overrun);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attribute(kind: u16, value: &[u8]) -> Vec<u8> {
+        let mut a = Vec::new();
+        a.extend_from_slice(&((4 + value.len()) as u16).to_ne_bytes());
+        a.extend_from_slice(&kind.to_ne_bytes());
+        a.extend_from_slice(value);
+        while !a.len().is_multiple_of(4) {
+            a.push(0);
+        }
+        a
+    }
+
+    /// One `nf_tables` message of type `msg` from port `port`.
+    fn message(msg: u16, family: u8, port: u32, attrs: &[u8]) -> Vec<u8> {
+        let len = (HEADER + NFGENMSG + attrs.len()) as u32;
+        let mut m = Vec::new();
+        m.extend_from_slice(&len.to_ne_bytes());
+        m.extend_from_slice(&((SUBSYSTEM << 8) | msg).to_ne_bytes());
+        m.extend_from_slice(&[0; 6]);
+        m.extend_from_slice(&port.to_ne_bytes());
+        m.extend_from_slice(&[family, 0, 0, 0]);
+        m.extend_from_slice(attrs);
+        m
+    }
+
+    fn object(msg: u16, family: u8, port: u32, table: &str) -> Vec<u8> {
+        message(msg, family, port, &attribute(1, &[table.as_bytes(), &[0]].concat()))
+    }
+
+    fn generation(port: u32, pid: u32) -> Vec<u8> {
+        let attrs = [
+            attribute(1, &7u32.to_be_bytes()),
+            attribute(GEN_PROC_PID, &pid.to_be_bytes()),
+            attribute(3, b"nft\0"),
+        ]
+        .concat();
+        message(NEW_GENERATION, 0, port, &attrs)
+    }
+
+    fn table(family: u8, name: &str) -> Table {
+        Table {
+            family,
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn transactions_are_attributed_to_the_committing_process() {
+        let mut t = Transactions::default();
+        // Two interleaved transactions, their generation messages in a
+        // later datagram; a kernel-initiated change.
+        let first = [
+            object(6, INET, 100, "polywan"),
+            object(14, 2, 200, "filter"),
+            object(8, INET, 100, "polywan"),
+            object(14, INET, 0, "polywan"),
+        ]
+        .concat();
+        assert_eq!(t.feed(&first), [Event::Kernel(vec![table(INET, "polywan")])]);
+        let second = [generation(200, 4242), generation(100, 31)].concat();
+        assert_eq!(
+            t.feed(&second),
+            [
+                Event::Transaction {
+                    port: 200,
+                    pid: 4242,
+                    tables: vec![table(2, "filter")]
+                },
+                Event::Transaction {
+                    port: 100,
+                    pid: 31,
+                    tables: vec![table(INET, "polywan")]
+                }
+            ]
+        );
+        assert!(t.open.is_empty());
+    }
+
+    #[test]
+    fn other_subsystems_and_truncated_messages_are_skipped() {
+        let mut other = object(6, INET, 1, "polywan");
+        other[4..6].copy_from_slice(&((1u16 << 8) | 6).to_ne_bytes());
+        assert!(messages(&other).is_empty(), "conntrack's subsystem");
+        let whole = object(0, INET, 1, "polywan");
+        assert!(messages(&whole[..whole.len() - 4]).is_empty(), "truncated");
+        assert_eq!(messages(&whole).len(), 1);
+        // A generation message names no table.
+        assert_eq!(messages(&generation(1, 9)), [Message::Generation { port: 1, pid: 9 }]);
+    }
+}

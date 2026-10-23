@@ -170,33 +170,50 @@ pub async fn resync<D: Dumper>(c: &D, scope: &Scope, old: &System) -> Result<Vie
 
 /// Re-reads tables after a link or address event of an uplink: the kernel
 /// removes IPv4 routes and changes nexthop flags without notification (S3).
-/// A route of the view missing from the re-read is removed only when a
-/// second read also lacks it; a route either read saw stays, with the
-/// attributes of the later read.
-pub async fn reread<D: Dumper>(
-    c: &D,
-    scope: &Scope,
-    system: &mut System,
-    tables: &[(Family, u32)],
-) -> Result<(), KernelError> {
-    for &(f, t) in tables {
+/// A route the view held (`known`, its keys in the table) missing from the
+/// re-read is removed only when a second read also lacks it: the second
+/// read's messages are added to the first's, so that a route either read
+/// saw stays, with the attributes of the later read. The State replaces the
+/// table in its view with the messages returned.
+pub async fn reread<D: Dumper>(c: &D, scope: &Scope, tables: &[Reread]) -> Result<Tables, KernelError> {
+    let mut out = Vec::new();
+    for r in tables {
+        let (f, t) = r.table;
         let mut messages: Vec<RouteNetlinkMessage> =
             dump(c, msg::route_dump(f, Some(t))).await?.into_routing().collect();
         // Identities, not counts: a dump can repeat one entry and omit
         // another (S3).
         let mut seen = System::default();
         seen.replace_table(scope, f, t, &messages);
-        let missing = system
-            .routes
-            .keys()
-            .any(|k| k.0 == f && k.1 == t && !seen.routes.contains_key(k));
-        if missing {
+        if r.known.iter().any(|k| !seen.routes.contains_key(k)) {
             messages.extend(dump(c, msg::route_dump(f, Some(t))).await?.into_routing());
         }
-        system.replace_table(scope, f, t, &messages);
+        out.push(((f, t), messages));
     }
-    Ok(())
+    Ok(out)
 }
+
+/// The rules of both families, as dumped (PK7-D17).
+pub async fn rules<D: Dumper>(c: &D) -> Result<Vec<RouteNetlinkMessage>, KernelError> {
+    let mut out = Vec::new();
+    for f in Family::ALL {
+        out.extend(dump(c, msg::rule_dump(f)).await?.into_routing());
+    }
+    Ok(out)
+}
+
+/// The messages of re-read tables, by table.
+pub type Tables = Vec<((Family, u32), Vec<RouteNetlinkMessage>)>;
+
+/// A table to re-read and the keys of the routes the view holds in it.
+#[derive(Clone, Debug)]
+pub struct Reread {
+    pub table: (Family, u32),
+    pub known: Vec<crate::system::RouteKey>,
+}
+
+pub mod task;
+pub use task::{Observed, Request};
 
 #[cfg(test)]
 mod tests;

@@ -79,7 +79,7 @@ fn topology() {
 
 /// One reconciliation as the daemon performs it after startup: discovery,
 /// cold-start health (every ready path up), selection, plan, ordered diff,
-/// execution, then the settings of departed families (FR-REC-9 step 4).
+/// execution, then the relinquished settings (FR-REC-9 step 5).
 async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_pending: bool) -> usize {
     let layout = Layout::of(cfg);
     let scope = Scope {
@@ -133,6 +133,9 @@ async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_p
             before_nft: &desired,
             desired: &desired,
             nft_pending,
+            phase: reconcile::Phase::Active,
+            managed: nft_pending,
+            elements: &Default::default(),
         },
     );
     let n = ops.len();
@@ -158,10 +161,9 @@ async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_p
     // Settings: record baselines write-ahead, then apply.
     let diffs = sysctl::differences(&sysctl::desired(cfg), sysctl::read).unwrap();
     sysctl::record(manifest, &diffs);
-    for f in sysctl::departed(manifest, cfg) {
-        let h = sysctl::hand_back(manifest, f, sysctl::read, sysctl::write);
-        assert!(h.failed.is_empty(), "{:?}", h.failed);
-    }
+    let keys = sysctl::relinquished(manifest, cfg);
+    let h = sysctl::relinquish(manifest, &keys, sysctl::read, sysctl::write);
+    assert!(h.failed.is_empty(), "{:?}", h.failed);
     manifest.bind(cfg).unwrap();
     dir.write_manifest(manifest).unwrap();
     for d in diffs {
@@ -233,12 +235,10 @@ async fn ipv6_is_handed_back_and_ipv4_left_alone() {
     let table = output("nft list table inet polywan");
     assert!(!table.contains("meta nfproto ipv6 "), "no IPv6 assignment or NAT left");
     assert!(table.contains("meta nfproto ipv4 iifname \"d1\""));
-    assert_eq!(read("net/ipv6/conf/all/forwarding"), "0", "restored baseline");
-    assert_eq!(
-        read("net/ipv6/conf/d1/forwarding"),
-        "0",
-        "per-interface effect of the restoration"
-    );
+    // FR-SYS-1: forwarding is never restored, also when a family is
+    // handed back.
+    assert_eq!(read("net/ipv6/conf/all/forwarding"), "1", "forwarding left on");
+    assert_eq!(read("net/ipv6/conf/d1/forwarding"), "1");
     assert_eq!(read("net/ipv6/conf/d1/ignore_routes_with_linkdown"), "0");
     assert_eq!(read("net/ipv6/conf/d2/ignore_routes_with_linkdown"), "0");
     assert_eq!(read("net/ipv4/ip_forward"), "1", "IPv4 settings kept");

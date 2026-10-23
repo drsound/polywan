@@ -127,21 +127,21 @@ pub enum Report {
 }
 
 /// Starts the prober task of a path.
-pub fn spawn(spec: Spec, tx: mpsc::Sender<Report>) -> tokio::task::JoinHandle<()> {
+pub fn spawn<T: From<Report> + Send + 'static>(spec: Spec, tx: mpsc::Sender<T>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         if let Err(error) = run(&spec, &tx).await {
             let _ = tx
-                .send(Report::Failed(StartError {
+                .send(T::from(Report::Failed(StartError {
                     path: spec.path,
                     generation: spec.generation,
                     error,
-                }))
+                })))
                 .await;
         }
     })
 }
 
-async fn run(spec: &Spec, tx: &mpsc::Sender<Report>) -> io::Result<()> {
+async fn run<T: From<Report>>(spec: &Spec, tx: &mpsc::Sender<T>) -> io::Result<()> {
     let icmp = if spec.targets.iter().any(|t| matches!(t, Target::Icmp(_))) {
         Some(Arc::new(Icmp::new(spec)?))
     } else {
@@ -156,7 +156,7 @@ async fn run(spec: &Spec, tx: &mpsc::Sender<Report>) -> io::Result<()> {
     loop {
         ticker.tick().await;
         let report = round(spec, icmp.as_deref()).await;
-        if tx.send(Report::Round(report)).await.is_err() {
+        if tx.send(T::from(Report::Round(report))).await.is_err() {
             return Ok(());
         }
     }

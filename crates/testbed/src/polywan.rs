@@ -415,7 +415,7 @@ impl Polywan {
 
     /// Waits until `/v1/status` satisfies `cond`; fails if the daemon exits.
     /// Before the daemon serves its status socket, nothing satisfies it.
-    fn wait_status(
+    pub fn wait_status(
         &self,
         t: &Topology,
         what: &str,

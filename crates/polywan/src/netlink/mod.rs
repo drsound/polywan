@@ -9,19 +9,20 @@
 
 pub mod msg;
 pub mod nexthop;
+pub mod nftables;
 
 use std::fmt;
 use std::io;
 
 use futures_channel::mpsc::UnboundedReceiver;
-use futures_util::{FutureExt, StreamExt};
+use futures_util::StreamExt;
 use netlink_packet_core::{
     NLM_F_ACK, NLM_F_CREATE, NLM_F_DUMP, NLM_F_DUMP_INTR, NLM_F_EXCL, NLM_F_REPLACE, NLM_F_REQUEST, NetlinkMessage,
     NetlinkPayload,
 };
 use netlink_packet_route::RouteNetlinkMessage;
 use netlink_proto::ConnectionHandle;
-use netlink_sys::{AsyncSocket, SocketAddr, protocols::NETLINK_ROUTE};
+use netlink_sys::{AsyncSocket, AsyncSocketExt, SocketAddr, protocols::NETLINK_ROUTE};
 
 pub use nexthop::{Message, NexthopMessage};
 
@@ -261,48 +262,98 @@ pub enum Notification {
     Overrun,
 }
 
-/// A subscribed socket that never sends requests.
+/// `MSG_DONTWAIT` (Linux).
+const MSG_DONTWAIT: i32 = 0x40;
+
+/// `ENOBUFS`: the socket's receive buffer overflowed.
+const ENOBUFS: i32 = 105;
+
+/// A subscribed socket that never sends requests. It is read directly, not
+/// through a connection task, so that [`Subscription::drain`] sees every
+/// notification the kernel has queued: a mutation's notification is queued
+/// before the requester's acknowledgement, which the observation fence of
+/// the Reconciler's completions relies on (design note 7, D2).
 pub struct Subscription {
-    rx: UnboundedReceiver<(NetlinkMessage<Message>, SocketAddr)>,
-    // Never used to send: holding it keeps the connection task alive.
-    _handle: ConnectionHandle<Message>,
+    socket: netlink_sys::TokioSocket,
+    /// Notifications of a datagram not handed out yet.
+    pending: std::collections::VecDeque<Notification>,
 }
 
 impl Subscription {
     pub fn new(groups: &[u32], receive_buffer: usize) -> io::Result<Subscription> {
-        let (mut conn, handle, rx) = netlink_proto::new_connection(NETLINK_ROUTE)?;
-        let socket = conn.socket_mut().socket_mut();
-        socket.bind_auto()?;
-        socket.set_rx_buf_sz(receive_buffer)?;
+        let mut socket = netlink_sys::TokioSocket::new(NETLINK_ROUTE)?;
+        let s = socket.socket_mut();
+        s.bind_auto()?;
+        s.set_rx_buf_sz(receive_buffer)?;
         for g in groups {
-            socket.add_membership(*g)?;
+            s.add_membership(*g)?;
         }
-        tokio::spawn(conn);
-        Ok(Subscription { rx, _handle: handle })
+        Ok(Subscription {
+            socket,
+            pending: std::collections::VecDeque::new(),
+        })
     }
 
-    /// The next notification; `None` when the socket is closed.
-    pub async fn next(&mut self) -> Option<Notification> {
+    /// The next notification; an error other than `ENOBUFS` (reported as
+    /// [`Notification::Overrun`]) ends the subscription.
+    pub async fn next(&mut self) -> io::Result<Notification> {
         loop {
-            let (m, _) = self.rx.next().await?;
-            match m.payload {
-                NetlinkPayload::InnerMessage(message) => {
-                    return Some(Notification::Message {
-                        message,
-                        port: m.header.port_number,
-                        flags: m.header.flags,
-                    });
-                }
-                NetlinkPayload::Overrun(_) => return Some(Notification::Overrun),
-                _ => continue,
+            if let Some(n) = self.pending.pop_front() {
+                return Ok(n);
+            }
+            match self.socket.recv_from_full().await {
+                Ok((datagram, _)) => self.pending.extend(decode(&datagram)),
+                Err(e) if e.raw_os_error() == Some(ENOBUFS) => return Ok(Notification::Overrun),
+                Err(e) => return Err(e),
             }
         }
     }
 
-    /// A notification already queued, without waiting.
-    pub fn queued(&mut self) -> Option<Notification> {
-        self.next().now_or_never().flatten()
+    /// Notifications already queued, in the socket or decoded, without
+    /// waiting: at least `limit` unless fewer are queued (a datagram is
+    /// decoded whole, the rest kept for the next call). The second value
+    /// says whether the socket was found empty.
+    pub fn drain(&mut self, limit: usize) -> io::Result<(Vec<Notification>, bool)> {
+        let mut buf = vec![0u8; 64 << 10];
+        loop {
+            if self.pending.len() >= limit {
+                return Ok((self.pending.drain(..).collect(), false));
+            }
+            match self.socket.socket_ref().recv(&mut &mut buf[..], MSG_DONTWAIT) {
+                Ok(n) => self.pending.extend(decode(&buf[..n])),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok((self.pending.drain(..).collect(), true)),
+                Err(e) if e.raw_os_error() == Some(ENOBUFS) => self.pending.push_back(Notification::Overrun),
+                Err(e) => return Err(e),
+            }
+        }
     }
+}
+
+/// The notifications of one datagram; a malformed message ends it (the
+/// next datagram starts afresh).
+fn decode(datagram: &[u8]) -> Vec<Notification> {
+    let mut out = Vec::new();
+    let mut off = 0;
+    while off < datagram.len() {
+        let Ok(buf) = netlink_packet_core::NetlinkBuffer::new_checked(&datagram[off..]) else {
+            break;
+        };
+        let len = buf.length() as usize;
+        if len == 0 {
+            break;
+        }
+        if let Ok(m) = NetlinkMessage::<Message>::deserialize(&datagram[off..off + len])
+            && let NetlinkPayload::InnerMessage(message) = m.payload
+        {
+            out.push(Notification::Message {
+                message,
+                port: m.header.port_number,
+                flags: m.header.flags,
+            });
+        }
+        off += (len + 3) & !3;
+    }
+    out
 }
 
 #[cfg(test)]

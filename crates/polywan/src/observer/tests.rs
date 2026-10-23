@@ -349,6 +349,15 @@ async fn a_dump_past_its_deadline_is_retried_on_a_new_socket() {
     assert_eq!(f.calls(Kind::Links), 1 + DEADLINE_RETRIES);
 }
 
+/// A re-read of `table` applied to `s`, as the State does with the
+/// Observer's answer.
+async fn reread_into<D: Dumper>(f: &D, s: &mut System, table: (Family, u32)) {
+    let known = s.routes.keys().filter(|k| (k.0, k.1) == table).copied().collect();
+    for ((family, t), messages) in reread(f, &scope(), &[Reread { table, known }]).await.unwrap() {
+        s.replace_table(&scope(), family, t, &messages);
+    }
+}
+
 #[tokio::test]
 async fn a_reread_removes_a_route_only_when_two_reads_agree() {
     let mut s = baseline().await;
@@ -360,7 +369,7 @@ async fn a_reread_removes_a_route_only_when_two_reads_agree() {
         }
         Some((v, false))
     });
-    reread(&f, &scope(), &mut s, &[(Family::V4, 254)]).await.unwrap();
+    reread_into(&f, &mut s, (Family::V4, 254)).await;
     assert_eq!(
         s.routes_in(Family::V4, 254).count(),
         3,
@@ -374,7 +383,7 @@ async fn a_reread_removes_a_route_only_when_two_reads_agree() {
         }
         Some((v, false))
     });
-    reread(&f, &scope(), &mut s, &[(Family::V4, 254)]).await.unwrap();
+    reread_into(&f, &mut s, (Family::V4, 254)).await;
     assert_eq!(s.routes_in(Family::V4, 254).count(), 1, "confirmed removal");
 }
 
@@ -391,7 +400,7 @@ async fn a_reread_confirms_by_identity_and_merges_both_reads() {
         }
         Some((v, false))
     });
-    reread(&f, &scope(), &mut s, &[(Family::V4, 254)]).await.unwrap();
+    reread_into(&f, &mut s, (Family::V4, 254)).await;
     assert_eq!(f.calls(Kind::Routes(Family::V4, Some(254))), 2, "confirmed");
     assert_eq!(s.routes_in(Family::V4, 254).count(), 3);
     // Each read omits a different route: both were seen, both stay.
@@ -403,7 +412,7 @@ async fn a_reread_confirms_by_identity_and_merges_both_reads() {
         }
         Some((v, false))
     });
-    reread(&f, &scope(), &mut s, &[(Family::V4, 254)]).await.unwrap();
+    reread_into(&f, &mut s, (Family::V4, 254)).await;
     assert_eq!(s.routes_in(Family::V4, 254).count(), 3);
     assert_eq!(gateway(&s, 2), Some("100.64.0.1".parse().unwrap()));
 }

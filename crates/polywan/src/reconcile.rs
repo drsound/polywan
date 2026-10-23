@@ -1,20 +1,30 @@
 //! Reconciler (SPEC.md §12.2): diffs the desired artifacts against the
 //! observed ones and orders the operations so that every intermediate state
-//! keeps the invariants (FR-REC-1 to FR-REC-5):
+//! keeps the invariants (FR-REC-1 to FR-REC-5, FR-REC-9; design note 7 D3):
 //!
-//! 1. routes (path tables; balancing and policy tables without uplinks whose
-//!    mark assignments are not installed yet), and the withdrawal of
-//!    balancing and policy routes that must go;
-//! 2. rule additions, guards first, then lookup rules in decreasing
+//! 1. route withdrawals, then route replacements (path tables; balancing and
+//!    policy tables without uplinks whose mark assignments are not
+//!    installed yet);
+//! 2. the deletions that precede the nftables step: a lost overlay's
+//!    lookups and pinned rule, then unused escapes; trailing local policies
+//!    removed without the transition guard; a handed-back family's default
+//!    stage;
+//! 3. rule additions, guards first, then lookup rules in decreasing
 //!    precedence, each source rule followed by its source guard, the final
-//!    guard last;
-//! 3. the nftables table, when it must change;
-//! 4. routes that include the uplinks just given mark assignments;
-//! 5. rule deletions in increasing precedence, each source guard before its
-//!    source rule, class guards last;
-//! 6. deletion of path routes.
+//!    guard last; an overlay's rules only once its transport's set element
+//!    is installed;
+//! 4. the nftables table or its runtime elements, when they must change;
+//! 5. local policy rules, which follow the table carrying their filter;
+//! 6. routes that include the uplinks just given mark assignments;
+//! 7. rule deletions in increasing precedence, each source guard before its
+//!    source rule, class guards last, the transition guard after them;
+//! 8. deletion of routes no rule looks up any more.
+//!
+//! The diff is stateless: every order follows from the observed view, the
+//! desired state, the applied table and the installation [`Phase`], so that
+//! a restart in the middle of any transition resumes it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use netlink_packet_route::RouteNetlinkMessage;
@@ -22,7 +32,7 @@ use netlink_packet_route::RouteNetlinkMessage;
 use crate::model::{Family, UplinkId};
 use crate::netlink::msg::{self, ObservedRule};
 use crate::netlink::{Client, EEXIST, ENOENT, ESRCH, KernelError, Mutation};
-use crate::plan::{Action, Derivation, Desired, Layout, Route, RouteKey, Rule, RuleKind};
+use crate::plan::{Action, Derivation, Desired, Layout, Route, RouteKey, Rule, RuleKind, Selector};
 use crate::system::System;
 
 /// One kernel or nftables operation.
@@ -135,6 +145,24 @@ fn delete(key: RouteKey, protocol: u8) -> Op {
     Op::DeleteRoute { key, protocol }
 }
 
+/// The phase of the installation (FR-REC-1, FR-REC-8, design note 7 D12),
+/// which selects the orders the diff follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Cold installation (nothing of PolyWAN was present): FR-REC-1's
+    /// literal order, local policy pairs and escapes before the table, until
+    /// the first table application (or, in external mode, the first pass
+    /// with nothing left to do).
+    Installing,
+    /// A partial state found at startup: the missing guards and landings
+    /// and the final guard first (FR-REC-8), then the runtime and
+    /// add/remove orders, until a pass has nothing to do.
+    Repairing,
+    /// Active operation: the runtime and add/remove orders (FR-REC-2,
+    /// FR-REC-3, FR-REC-9).
+    Active,
+}
+
 /// Inputs of a diff besides the desired state.
 pub struct DiffInput<'a> {
     pub layout: Layout,
@@ -145,16 +173,136 @@ pub struct DiffInput<'a> {
     pub before_nft: &'a Desired,
     pub desired: &'a Desired,
     pub nft_pending: bool,
+    pub phase: Phase,
+    /// Managed firewall mode: PolyWAN's table orders the local policies'
+    /// and the overlays' rules (FR-FW-2: none in external mode).
+    pub managed: bool,
+    /// The transport selectors whose set elements the applied table holds
+    /// (FR-REC-2: an escape follows its element).
+    pub elements: &'a BTreeSet<(u32, u32)>,
 }
 
-/// Computes the ordered operations.
-pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
-    let mut ops = Vec::new();
-    for r in d.before_nft.routes.values() {
-        if !route_present(system, d.protocol, r) {
-            ops.push(Op::ReplaceRoute(r.clone()));
+/// Whether a rule kind is one of the transport escapes (B + 101, B + 467,
+/// B + 580).
+fn is_escape(kind: RuleKind) -> bool {
+    matches!(
+        kind,
+        RuleKind::BypassEscape | RuleKind::LocalEscape | RuleKind::DefaultEscape
+    )
+}
+
+/// The local policy slot `k` of a rule kind (B + 500 + 2k, B + 501 + 2k).
+fn local_slot(kind: Option<RuleKind>) -> Option<u8> {
+    match kind? {
+        RuleKind::LocalPolicyLookup(k) | RuleKind::LocalPolicyEnd(k) => Some(k),
+        _ => None,
+    }
+}
+
+/// The transport selector an overlay rule depends on: an escape's mark, an
+/// overlay lookup's inverted mark, an overlay's pinned rule's through the
+/// table its overlay's lookups use (`tables`). `None` for the other rules.
+fn transport_of(
+    layout: Layout,
+    kind: RuleKind,
+    selector: &Selector,
+    action: Action,
+    tables: &BTreeMap<u32, (u32, u32)>,
+) -> Option<(u32, u32)> {
+    match kind {
+        k if is_escape(k) => selector.fwmark,
+        RuleKind::OverlayBypass(_) | RuleKind::OverlayDefault(_) => selector.fwmark,
+        RuleKind::PinnedLookup(_) => match action {
+            Action::Lookup(t) if !layout.is_path_table(t) => tables.get(&t).copied(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether an observed rule belongs to a derived overlay: its bypass or
+/// default lookup, or its pinned rule (which looks up a table that is not
+/// PolyWAN's).
+fn is_overlay_rule(layout: Layout, o: &ObservedRule) -> bool {
+    match layout.kind(o.priority) {
+        Some(RuleKind::OverlayBypass(_) | RuleKind::OverlayDefault(_)) => true,
+        Some(RuleKind::PinnedLookup(_)) => {
+            matches!(o.shape, Some((_, Action::Lookup(t))) if !layout.is_path_table(t))
+        }
+        _ => false,
+    }
+}
+
+/// FR-REC-3, design note 7 D4: the families whose local policy rules change
+/// in a way that needs the transition guard (B + 468). `desired` is the
+/// desired state without the guard. The guard is wanted while the observed
+/// local policy rules differ from the desired ones and either the guard is
+/// already observed (it stays through the intermediate states of a rewrite
+/// and across a restart) or the change is neither a pure append of whole
+/// policies after the last observed slot nor a pure removal of the
+/// trailing ones. `intent`: the families guarded by the previous pass, so
+/// that a guard a third party deleted in the middle of a rewrite is
+/// restored rather than the rest read as an append (PK7-D16). A cold
+/// installation installs none.
+pub fn guarded_families(
+    system: &System,
+    layout: Layout,
+    protocol: u8,
+    desired: &Desired,
+    phase: Phase,
+    intent: &BTreeSet<Family>,
+) -> BTreeSet<Family> {
+    let observed = observed_rules(system, layout, protocol);
+    let mut out = BTreeSet::new();
+    if phase == Phase::Installing {
+        return out;
+    }
+    for family in Family::ALL {
+        let o: Vec<&&ObservedRule> = observed
+            .iter()
+            .filter(|o| o.family == family && local_slot(layout.kind(o.priority)).is_some())
+            .collect();
+        let d: Vec<&Rule> = desired
+            .rules
+            .iter()
+            .filter(|r| r.family == family && local_slot(Some(r.kind)).is_some())
+            .collect();
+        let new: Vec<u8> = d
+            .iter()
+            .filter(|r| !o.iter().any(|o| o.is(r, protocol)))
+            .filter_map(|r| local_slot(Some(r.kind)))
+            .collect();
+        let gone: Vec<u8> = o
+            .iter()
+            .filter(|o| !d.iter().any(|r| o.is(r, protocol)))
+            .filter_map(|o| local_slot(layout.kind(o.priority)))
+            .collect();
+        if new.is_empty() && gone.is_empty() {
+            continue;
+        }
+        let guard = layout.transition_guard(family);
+        let guarded = intent.contains(&family) || observed.iter().any(|o| o.is(&guard, protocol));
+        let last = |slots: &mut dyn Iterator<Item = u8>| slots.max();
+        let kept_o = last(&mut o.iter().filter_map(|o| local_slot(layout.kind(o.priority))));
+        let kept_d = last(&mut d.iter().filter_map(|r| local_slot(Some(r.kind))));
+        let after = |slots: &[u8], bound: Option<u8>| slots.iter().all(|s| bound.is_none_or(|b| *s > b));
+        let append = gone.is_empty() && after(&new, kept_o);
+        let trailing = new.is_empty() && after(&gone, kept_d);
+        if guarded || !(append || trailing) {
+            out.insert(family);
         }
     }
+    out
+}
+
+/// Computes the ordered operations (design note 7 D3): route withdrawals
+/// and replacements; the deletions that precede the nftables step
+/// (FR-REC-2's lost overlays, FR-REC-3's trailing local policies, FR-REC-9's
+/// step 2); rule additions; the nftables step; the additions that follow it
+/// (local policy rules); routes of newly assigned paths; rule deletions;
+/// late route deletions.
+pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
+    let mut ops = Vec::new();
     // Routes to withdraw. A route of a table that a desired rule still
     // looks up goes first, before the nftables step that a pass may wait
     // for: a runtime withdrawal (a path no longer ready, INV-2, IMPL-4; an
@@ -166,10 +314,11 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
     // A route of a table that no desired rule looks up any more (a removed
     // uplink's path, a removed selection) goes last, after the rules and
     // the nftables rules that use it (FR-REC-3, FR-REC-4), except in a
-    // family handed back, whose paths leave the active set and every
-    // selection table first (FR-REC-9).
+    // family handed back, whose balancing and selection tables are emptied
+    // first (FR-REC-9 step 1).
     let first = |&(family, table, _): &RouteKey| {
-        let handed_back = !d.layout.is_path_table(table) && !d.families.contains(&family);
+        let handed_back = !d.families.contains(&family)
+            && (table == d.layout.balancing_table() || d.layout.is_selection_table(table));
         handed_back
             || d.desired
                 .rules
@@ -187,46 +336,164 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
             !wanted.routes.contains_key(key)
         })
         .partition(first);
-    for &key in &early {
-        ops.push(delete(key, d.protocol));
+    let mut replacements = Vec::new();
+    for r in d.before_nft.routes.values() {
+        if !route_present(system, d.protocol, r) {
+            replacements.push(Op::ReplaceRoute(r.clone()));
+        }
     }
     let observed = observed_rules(system, d.layout, d.protocol);
+    // The table each derived overlay's lookups use, and their transport.
+    let tables: BTreeMap<u32, (u32, u32)> = d
+        .desired
+        .rules
+        .iter()
+        .filter(|r| matches!(r.kind, RuleKind::OverlayBypass(_)))
+        .filter_map(|r| match r.action {
+            Action::LookupSuppress { table, .. } | Action::Lookup(table) => Some((table, r.selector.fwmark?)),
+            _ => None,
+        })
+        .collect();
+    // FR-REC-2: an overlay's escapes, pinned rule and lookups follow its
+    // selector's element, except in a cold installation, where the table
+    // arrives with the elements, and in external mode, where PolyWAN
+    // installs no element.
+    let gate_open =
+        |t: Option<(u32, u32)>| t.is_none_or(|t| !d.managed || d.phase == Phase::Installing || d.elements.contains(&t));
     let mut adds: Vec<&Rule> = d
         .desired
         .rules
         .iter()
         .filter(|r| !observed.iter().any(|o| o.is(r, d.protocol)))
+        .filter(|r| gate_open(transport_of(d.layout, r.kind, &r.selector, r.action, &tables)))
         .collect();
+    // At a runtime derivation the escapes precede the overlay's pinned rule
+    // and lookups (FR-REC-2); a cold installation keeps FR-REC-1 step 5's.
+    let rank = |k: RuleKind| match k {
+        k if is_escape(k) && d.phase != Phase::Installing => (3, 0),
+        k => install_rank(k),
+    };
     adds.sort_by_key(|r| {
         let source_order = u8::from(r.kind == RuleKind::SourceGuard);
-        (
-            install_rank(r.kind),
-            r.selector.source,
-            source_order,
-            r.family,
-            r.priority,
-        )
+        (rank(r.kind), r.selector.source, source_order, r.family, r.priority)
     });
-    ops.extend(adds.into_iter().cloned().map(Op::AddRule));
-    if d.nft_pending {
-        ops.push(Op::ApplyNft);
-    }
-    for (key, r) in &d.desired.routes {
-        if d.before_nft.routes.get(key) != Some(r) && (early.contains(key) || !route_present(system, d.protocol, r)) {
-            ops.push(Op::ReplaceRoute(r.clone()));
-        }
-    }
+    // FR-REC-3: during active operation in managed mode, local policy rules
+    // follow the nftables replacement that carries their filter and label
+    // rules.
+    let deferred = |r: &Rule| d.managed && d.phase != Phase::Installing && local_slot(Some(r.kind)).is_some();
+    let (post, adds): (Vec<&Rule>, Vec<&Rule>) = adds.into_iter().partition(|r| deferred(r));
+    let guarded: BTreeSet<Family> = d
+        .desired
+        .rules
+        .iter()
+        .filter(|r| r.kind == RuleKind::TransitionGuard)
+        .map(|r| r.family)
+        .collect();
     let mut deletes: Vec<&ObservedRule> = observed
         .into_iter()
         .filter(|o| d.families.contains(&o.family) || !d.desired.rules.iter().any(|r| r.family == o.family))
         .filter(|o| !d.desired.rules.iter().any(|r| o.is(r, d.protocol)))
         .collect();
     deletes.sort_by_key(|o| removal_key(d.layout, o));
+    // Deletions before the nftables step: a lost overlay's lookups and
+    // pinned rule, then the escapes no derived overlay uses (FR-REC-2);
+    // the trailing local policies removed without the guard (FR-REC-3); a
+    // handed-back family's overlay lookups, portal, VPN default and
+    // balancing rules (FR-REC-9 step 2).
+    let pre_table = |o: &ObservedRule| {
+        let kind = d.layout.kind(o.priority);
+        let handed_back = !d.families.contains(&o.family);
+        if handed_back {
+            return matches!(
+                kind,
+                Some(
+                    RuleKind::OverlayBypass(_)
+                        | RuleKind::OverlayDefault(_)
+                        | RuleKind::PortalLookup
+                        | RuleKind::VpnDefault
+                        | RuleKind::Balance
+                )
+            );
+        }
+        is_overlay_rule(d.layout, o)
+            || kind.is_some_and(is_escape)
+            || (d.managed && local_slot(kind).is_some() && !guarded.contains(&o.family))
+    };
+    let (early_rules, deletes): (Vec<&ObservedRule>, Vec<&ObservedRule>) =
+        deletes.into_iter().partition(|o| pre_table(o));
+    // Lookups and pinned rules first, escapes after them.
+    let (lookups, escapes): (Vec<&ObservedRule>, Vec<&ObservedRule>) = early_rules
+        .into_iter()
+        .partition(|o| !d.layout.kind(o.priority).is_some_and(is_escape));
+    ops.extend(early.iter().map(|&key| delete(key, d.protocol)));
+    ops.extend(replacements);
+    ops.extend(lookups.into_iter().chain(escapes).cloned().map(Op::DeleteRule));
+    ops.extend(adds.into_iter().cloned().map(Op::AddRule));
+    if d.nft_pending {
+        ops.push(Op::ApplyNft);
+    }
+    ops.extend(post.into_iter().cloned().map(Op::AddRule));
+    for (key, r) in &d.desired.routes {
+        if d.before_nft.routes.get(key) != Some(r) && (early.contains(key) || !route_present(system, d.protocol, r)) {
+            ops.push(Op::ReplaceRoute(r.clone()));
+        }
+    }
     ops.extend(deletes.into_iter().cloned().map(Op::DeleteRule));
     for key in late {
         ops.push(delete(key, d.protocol));
     }
+    // FR-REC-8: in a partial state the missing guards and landings, then
+    // the final guard, come first, before any deletion or lookup rule can
+    // let traffic reach them (PK7-D18); the rest follows the runtime and
+    // add/remove orders.
+    if d.phase == Phase::Repairing {
+        let first = |o: &Op| match o {
+            Op::AddRule(r) => install_rank(r.kind).0 == 0 || r.kind == RuleKind::FinalGuard,
+            _ => false,
+        };
+        let (mut front, rest): (Vec<Op>, Vec<Op>) = ops.into_iter().partition(first);
+        front.extend(rest);
+        ops = front;
+    }
     ops
+}
+
+/// The kinds of the kill switch's routing artifacts (FR-KS-8, design note 7
+/// D11): the way out of the transports, which is the only way out under the
+/// kill switch: the escapes, the foreign-mark pairs, and every landing their
+/// `goto` rules target. The others fail closed when missing (guards,
+/// lookups, pinned rules), so their removal leaks nothing.
+pub fn kill_switch_kinds(layout: Layout) -> BTreeSet<RuleKind> {
+    let roots = |k: RuleKind| {
+        is_escape(k)
+            || matches!(
+                k,
+                RuleKind::BypassLocal | RuleKind::BypassForeign | RuleKind::DefaultLocal | RuleKind::DefaultForeign
+            )
+    };
+    let mut rules = layout.static_rules(Family::V4);
+    rules.extend(layout.escape_rules(Family::V4, (1, 1)));
+    let mut kinds = BTreeSet::new();
+    for r in rules.iter().filter(|r| roots(r.kind)) {
+        kinds.insert(r.kind);
+        if let Action::Goto(p) = r.action
+            && let Some(k) = layout.kind(p)
+        {
+            kinds.insert(k);
+        }
+    }
+    kinds
+}
+
+/// The transport selectors that still have an observed escape: their set
+/// elements stay in the table until the escapes are gone (FR-REC-2, design
+/// note 7 D5).
+pub fn escaped_transports(system: &System, layout: Layout, protocol: u8) -> BTreeSet<(u32, u32)> {
+    observed_rules(system, layout, protocol)
+        .into_iter()
+        .filter(|o| layout.kind(o.priority).is_some_and(is_escape))
+        .filter_map(|o| o.shape.as_ref()?.0.fwmark)
+        .collect()
 }
 
 /// The routes of `layout`'s tables shaped like PolyWAN's, tagged with
@@ -363,6 +630,9 @@ pub struct Failure {
     pub extack: Option<String>,
     /// The route that failed, if it was a route installation (FR-DISC-7).
     pub route: Option<(Family, u32)>,
+    /// No answer within the deadline: the kernel's state is unknown until
+    /// observed (IMPL-4).
+    pub uncertain: bool,
 }
 
 impl Failure {
@@ -375,17 +645,15 @@ impl Failure {
             errno: None,
             extack: None,
             route: None,
+            uncertain: false,
         }
     }
 }
 
-/// Executes operations in order, stopping at the first failure: later
-/// operations may depend on it (FR-REC-5). It stops at the nftables step
-/// too, once its test hook has passed: the caller applies the table outside
-/// the State task (IMPL-4) and runs the operations that follow it once the
-/// application succeeded. Returns whether the nftables step was reached.
-/// Successful netlink mutations are applied to the view at once; their
-/// notifications are idempotent.
+/// Executes operations in order, stopping at the first failure (cleanup's
+/// teardown, whose steps each depend on those before, FR-REC-4); applies
+/// each successful mutation to `system`. Returns whether the nftables step
+/// was reached (teardown has none).
 pub async fn execute(
     client: &Client,
     system: &mut System,
@@ -394,58 +662,185 @@ pub async fn execute(
     ops: Vec<Op>,
 ) -> Result<bool, Failure> {
     for op in ops {
-        let kind = match &op {
-            Op::ReplaceRoute(_) | Op::DeleteRoute { .. } => FailureKind::Route,
-            Op::AddRule(_) | Op::DeleteRule(_) => FailureKind::Rule,
-            Op::ApplyNft => FailureKind::Nftables,
-        };
-        let fail = |error: String| Failure {
-            route: match &op {
-                Op::ReplaceRoute(r) => Some((r.family, r.table)),
-                _ => None,
-            },
-            ..Failure::new(op.to_string(), kind, error)
-        };
-        if let Err(e) = crate::test_hooks::step(&op) {
-            if e.removes_route
-                && let Op::ReplaceRoute(r) = &op
-            {
-                // The outcome of FR-ROUTE-2's IPv6 failure after the first
-                // insertion, which needs an allocation failure in the
-                // kernel: the old route is gone, the new one not installed.
-                // Its deletion notification is hidden from the daemon, which
-                // handles notifications only after this pass.
-                let key = msg::route_delete_key(r.key(), protocol);
-                if client
-                    .mutate(RouteNetlinkMessage::DelRoute(key), Mutation::Delete)
-                    .await
-                    .is_ok()
-                {
-                    crate::test_hooks::hide_deletion(r.family, r.table);
-                }
-            }
-            return Err(fail(e.message));
+        if matches!(op, Op::ApplyNft) {
+            return Ok(true);
         }
-        match &op {
-            Op::ApplyNft => return Ok(true),
-            _ => {
-                let (message, kind, tolerated) = netlink_op(&op, protocol);
-                match client.mutate(message.clone(), kind).await {
-                    Ok(()) => {}
-                    Err(KernelError { errno, .. }) if tolerated.contains(&errno) => {}
-                    Err(e) => {
-                        return Err(Failure {
-                            errno: Some(e.errno),
-                            extack: e.extack.clone(),
-                            ..fail(e.to_string())
-                        });
-                    }
-                }
-                system.apply(scope, &message);
-            }
-        }
+        let (message, _) = execute_op(client, &op, protocol, None).await?;
+        system.apply(scope, &message);
     }
     Ok(false)
+}
+
+/// Runs one netlink operation after its test hook, within `deadline` when
+/// given; returns the message applied and whether it changed anything
+/// (the kernel may answer that it was already done). A deadline reached is
+/// an uncertain outcome (IMPL-4).
+async fn execute_op(
+    client: &Client,
+    op: &Op,
+    protocol: u8,
+    deadline: Option<std::time::Duration>,
+) -> Result<(RouteNetlinkMessage, bool), Failure> {
+    let kind = match op {
+        Op::ReplaceRoute(_) | Op::DeleteRoute { .. } => FailureKind::Route,
+        Op::AddRule(_) | Op::DeleteRule(_) => FailureKind::Rule,
+        Op::ApplyNft => FailureKind::Nftables,
+    };
+    let fail = |error: String| Failure {
+        route: match op {
+            Op::ReplaceRoute(r) => Some((r.family, r.table)),
+            _ => None,
+        },
+        ..Failure::new(op.to_string(), kind, error)
+    };
+    if let Err(e) = crate::test_hooks::step(op) {
+        if e.removes_route
+            && let Op::ReplaceRoute(r) = op
+        {
+            // The outcome of FR-ROUTE-2's IPv6 failure after the first
+            // insertion, which needs an allocation failure in the kernel:
+            // the old route is gone, the new one not installed. Its deletion
+            // notification is hidden from the daemon.
+            let key = msg::route_delete_key(r.key(), protocol);
+            if client
+                .mutate(RouteNetlinkMessage::DelRoute(key), Mutation::Delete)
+                .await
+                .is_ok()
+            {
+                crate::test_hooks::hide_deletion(r.family, r.table);
+            }
+        }
+        return Err(fail(e.message));
+    }
+    let (message, mutation, tolerated) = netlink_op(op, protocol);
+    let result = match deadline {
+        Some(d) => match tokio::time::timeout(d, client.mutate(message.clone(), mutation)).await {
+            Ok(r) => r,
+            Err(_) => {
+                return Err(Failure {
+                    uncertain: true,
+                    ..fail(format!("no answer within {} s", d.as_secs()))
+                });
+            }
+        },
+        None => client.mutate(message.clone(), mutation).await,
+    };
+    match result {
+        Ok(()) => Ok((message, true)),
+        Err(KernelError { errno, .. }) if tolerated.contains(&errno) => Ok((message, false)),
+        Err(e) => Err(Failure {
+            errno: Some(e.errno),
+            extack: e.extack.clone(),
+            ..fail(e.to_string())
+        }),
+    }
+}
+
+/// How long the Reconciler waits for one netlink mutation (design note 7
+/// D8): reaching it means a stuck kernel.
+pub const MUTATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The operations a batch carries at most: the State plans again between
+/// batches, so that a withdrawal never waits for a long batch (IMPL-4).
+pub const BATCH: usize = 32;
+
+/// A batch of netlink operations for the Reconciler (no nftables step).
+#[derive(Debug)]
+pub struct Batch {
+    pub seq: u64,
+    pub ops: Vec<Op>,
+}
+
+/// The outcome of a batch (FR-REC-5): the operations that succeeded and
+/// the failures, in order. A failed route operation does not stop the
+/// route operations that follow it, since routes of different tables are
+/// independent, but it stops the batch at the next other operation, which
+/// may depend on it (an nftables replacement without a path's assignments
+/// follows its withdrawal, PK7-D13); a failed rule operation, or an
+/// uncertain outcome, stops it at once. The operations after the stop are
+/// not attempted (`skipped`). `satisfied`: operations the kernel answered
+/// as already done (`EEXIST`, `ENOENT`, `ESRCH`), which change nothing and
+/// so are not notified: the view is read again for them (PK7-D17).
+#[derive(Debug)]
+pub struct Executed {
+    pub seq: u64,
+    pub succeeded: Vec<Op>,
+    pub satisfied: Vec<Op>,
+    pub failures: Vec<(Op, Failure)>,
+    pub skipped: usize,
+}
+
+/// What the Reconciler's inbox takes.
+pub enum Request {
+    Execute(Batch),
+    Token(crate::heartbeat::Token),
+}
+
+/// The Reconciler task (§12.2, design note 7 D2): executes batches in
+/// order with the mutation socket, whose port id attributes PolyWAN's own
+/// changes (FR-COEX-3), and hands each completion to the Observer, which
+/// forwards it to the State behind the notifications of its mutations.
+/// Tokens queued behind a batch are acknowledged between its operations.
+pub async fn run(
+    client: Client,
+    protocol: u8,
+    mut requests: tokio::sync::mpsc::Receiver<Request>,
+    observer: tokio::sync::mpsc::Sender<crate::observer::Request>,
+) -> Result<(), String> {
+    let mut queued: std::collections::VecDeque<Batch> = std::collections::VecDeque::new();
+    loop {
+        let batch = match queued.pop_front() {
+            Some(b) => b,
+            None => match requests.recv().await {
+                Some(Request::Execute(b)) => b,
+                Some(Request::Token(t)) => {
+                    t.ack();
+                    continue;
+                }
+                None => return Ok(()),
+            },
+        };
+        let mut done = Executed {
+            seq: batch.seq,
+            succeeded: Vec::new(),
+            satisfied: Vec::new(),
+            failures: Vec::new(),
+            skipped: 0,
+        };
+        let mut route_failed = false;
+        let total = batch.ops.len();
+        for (i, op) in batch.ops.into_iter().enumerate() {
+            // Tokens are acknowledged between two operations; batches
+            // queued meanwhile wait their turn.
+            while let Ok(r) = requests.try_recv() {
+                match r {
+                    Request::Token(t) => t.ack(),
+                    Request::Execute(b) => queued.push_back(b),
+                }
+            }
+            let route = matches!(op, Op::ReplaceRoute(_) | Op::DeleteRoute { .. });
+            if route_failed && !route {
+                done.skipped = total - i;
+                break;
+            }
+            match execute_op(&client, &op, protocol, Some(MUTATION_DEADLINE)).await {
+                Ok((_, true)) => done.succeeded.push(op),
+                Ok((_, false)) => done.satisfied.push(op),
+                Err(f) => {
+                    let stops = f.uncertain || !route;
+                    route_failed |= route;
+                    done.failures.push((op, f));
+                    if stops {
+                        done.skipped = total - i - 1;
+                        break;
+                    }
+                }
+            }
+        }
+        if observer.send(crate::observer::Request::Fence(done)).await.is_err() {
+            return Ok(());
+        }
+    }
 }
 
 /// The message of an operation, its flags and the errnos that mean the
