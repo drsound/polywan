@@ -1266,9 +1266,17 @@ pub fn destroy(run_id: &str, work_root: &Path) -> Result<()> {
     let spaces: Vec<Ns> = names.iter().map(Ns::new).collect();
     kill_processes(&spaces);
     let mut errors = Vec::new();
-    // The processes are gone: the control groups of `local.rs` can be removed.
-    if let Err(e) = crate::local::teardown_cgroups(run_id, &work_root.join(run_id)) {
-        errors.push(format!("{e:#}"));
+    // The processes are gone: the control groups of `local.rs` can be
+    // removed. If they cannot, the run directory keeps their record, so
+    // that a later `down` retries.
+    let dir = work_root.join(run_id);
+    let mut keep_dir = false;
+    if dir.exists() {
+        check_work_root(work_root)?;
+        if let Err(e) = crate::local::teardown_cgroups(run_id, &dir) {
+            errors.push(format!("{e:#}"));
+            keep_dir = true;
+        }
     }
     for ns in &spaces {
         if let Err(e) = netns::host("ip", ["netns", "del", ns.name()]) {
@@ -1284,8 +1292,7 @@ pub fn destroy(run_id: &str, work_root: &Path) -> Result<()> {
     }
     let _ = fs::remove_file(format!("/run/ppp-tb-{run_id}-c.pid"));
     let _ = fs::remove_file(format!("/var/run/ppp-tb-{run_id}-c.pid"));
-    let dir = work_root.join(run_id);
-    if dir.exists() {
+    if dir.exists() && !keep_dir {
         // As at creation: whoever controls the work root chose what `dir` is.
         check_work_root(work_root)?;
         fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;

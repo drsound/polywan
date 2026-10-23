@@ -118,7 +118,7 @@ impl Topology {
 /// A WireGuard server on the internet node with one peer, the router.
 #[derive(Clone, Debug)]
 pub struct WgPeer {
-    /// Instance index, 1 to 9 (see [`crate::plan::wg_endpoint`]).
+    /// Instance index, 1 to 16 (see [`crate::plan::wg_endpoint`]).
     pub n: u8,
     pub server: WgKeys,
     pub router: WgKeys,

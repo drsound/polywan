@@ -546,7 +546,13 @@ pub fn agent(out: &Path, ifaces: &[String], direction: Direction) -> Result<()> 
         }
         if !names.contains_key(&index) {
             names = interfaces();
-            kept = wanted(&names);
+            // New devices whose names match join; a device kept earlier stays
+            // kept, renamed or not.
+            for i in wanted(&names) {
+                if !kept.contains(&i) {
+                    kept.push(i);
+                }
+            }
         }
         if !direction.keeps(outgoing) || !kept.contains(&index) {
             continue;

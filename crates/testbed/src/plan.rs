@@ -14,10 +14,10 @@
 //! | provider C (PPPoE) | 203.0.113.1 → 203.0.113.10–19 | link-local `fe80::1` → `fe80::2`, SLAAC in 2001:db8:c:ffff::/64 (routed /48) |
 //! | LAN | 198.51.100.0/24 | 2001:db8:1::/64 |
 //! | LAN client (.10) and container (.20, bridge downlink) | 198.51.100.10, 198.51.100.20 | 2001:db8:1::10, 2001:db8:1::20 |
-//! | WireGuard endpoint n (1–9), UDP 51819 + n | 198.18.200.n | 2001:db8:ff01::n |
+//! | WireGuard endpoint n (1–16), UDP 51819 + n | 198.18.200.n | 2001:db8:ff01::n |
 //! | WireGuard tunnel n (server .1, router .2) | 198.18.(10+n).0/24 | 2001:db8:fff1:n::/64 |
-//! | OpenVPN endpoint n (1–9), UDP 1193 + n | 198.18.200.(100+n) | 2001:db8:ff01::(0x100+n) |
-//! | OpenVPN tunnel n (server .1, client from the pool) | 198.18.(20+n).0/24 | 2001:db8:fff2:n::/64 |
+//! | OpenVPN endpoint n (1–16), UDP 1193 + n | 198.18.200.(100+n) | 2001:db8:ff01::(0x100+n) |
+//! | OpenVPN tunnel n (server .1, client from the pool) | 198.18.(40+n).0/24 | 2001:db8:fff2:n::/64 |
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -333,8 +333,15 @@ pub fn ovpn_port(n: u8) -> u16 {
 }
 
 /// Checks an instance index; a bad one is a mistake in the scenario.
+/// VPN servers of each kind the plan has room for: sixteen, as many as the
+/// overlays a configuration may declare (AS-64 uses the last slots).
+pub const VPN_INSTANCES: u8 = 16;
+
 fn instance(n: u8) -> u8 {
-    assert!((1..=9).contains(&n), "VPN instance {n} out of range 1..=9");
+    assert!(
+        (1..=VPN_INSTANCES).contains(&n),
+        "VPN instance {n} out of range 1..={VPN_INSTANCES}"
+    );
     n
 }
 
@@ -394,7 +401,7 @@ pub fn ovpn_tunnel(n: u8, f: Family) -> Prefix {
     let n = instance(n);
     match f {
         Family::V4 => Prefix {
-            addr: v4(20 + n, 0),
+            addr: v4(40 + n, 0),
             len: 24,
         },
         Family::V6 => Prefix {
@@ -429,7 +436,7 @@ pub enum Tunnel {
 /// source of traffic that left the router through a VPN.
 pub fn tunnel_of(src: IpAddr) -> Option<Tunnel> {
     let src = canonical(src);
-    (1..=9).find_map(|n| {
+    (1..=VPN_INSTANCES).find_map(|n| {
         Family::ALL.into_iter().find_map(|f| {
             if wg_tunnel(n, f).contains(src) {
                 Some(Tunnel::Wireguard(n))
@@ -488,7 +495,11 @@ mod tests {
         assert_eq!(wg_tunnel(4, Family::V6).to_string(), "2001:db8:fff1:4::/64");
         assert_eq!(wg_server_addr(1, Family::V4), a("198.18.11.1"));
         assert_eq!(wg_router_addr(1, Family::V6), a("2001:db8:fff1:1::2"));
-        assert_eq!(ovpn_tunnel(2, Family::V4).to_string(), "198.18.22.0/24");
+        assert_eq!(ovpn_tunnel(2, Family::V4).to_string(), "198.18.42.0/24");
+        // The sixteenth of each kind, on disjoint networks and ports.
+        assert_eq!(wg_tunnel(16, Family::V4).to_string(), "198.18.26.0/24");
+        assert_eq!(ovpn_tunnel(16, Family::V4).to_string(), "198.18.56.0/24");
+        assert_eq!((wg_port(16), ovpn_port(16)), (51835, 1209));
         assert_eq!(ovpn_server_addr(2, Family::V6), a("2001:db8:fff2:2::1"));
     }
 
@@ -498,7 +509,9 @@ mod tests {
         assert_eq!(tunnel_of(a("198.18.11.2")), Some(Tunnel::Wireguard(1)));
         assert_eq!(tunnel_of(a("::ffff:198.18.12.2")), Some(Tunnel::Wireguard(2)));
         assert_eq!(tunnel_of(a("2001:db8:fff1:3::2")), Some(Tunnel::Wireguard(3)));
-        assert_eq!(tunnel_of(a("198.18.21.77")), Some(Tunnel::Openvpn(1)));
+        assert_eq!(tunnel_of(a("198.18.41.77")), Some(Tunnel::Openvpn(1)));
+        assert_eq!(tunnel_of(a("198.18.26.2")), Some(Tunnel::Wireguard(16)));
+        assert_eq!(tunnel_of(a("2001:db8:fff2:10::5")), Some(Tunnel::Openvpn(16)));
         assert_eq!(tunnel_of(a("2001:db8:fff2:9::1000")), Some(Tunnel::Openvpn(9)));
         assert_eq!(tunnel_of(a("198.18.0.6")), None);
         assert_eq!(tunnel_of(a("192.0.2.5")), None);

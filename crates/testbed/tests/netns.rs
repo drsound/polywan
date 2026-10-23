@@ -791,3 +791,70 @@ fn bridge_downlink_carries_client_and_container() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn capture_follows_a_renamed_device() -> Result<()> {
+    use testbed::capture::Direction;
+
+    let t = build_with(Options {
+        pppoe: false,
+        ..Options::default()
+    });
+    let r = t.router();
+    let dummy = |name: &str, net: u8| -> Result<()> {
+        r.ip(&format!("link add {name} type dummy"))?;
+        r.ip(&format!("link set {name} up"))?;
+        r.ip(&format!("route add 10.99.{net}.0/24 dev {name}"))?;
+        Ok(())
+    };
+    let ping = |net: u8| r.output("ping", ["-n", "-c", "1", "-W", "1", &format!("10.99.{net}.5")]);
+    let echoes = |c: &mut testbed::capture::Capture, net: u8| -> Result<usize> {
+        let dst: IpAddr = format!("10.99.{net}.5").parse()?;
+        Ok(c.packets()?
+            .iter()
+            .filter(|p| p.dst == Some(dst) && p.icmp_type == Some(8))
+            .count())
+    };
+    dummy("cap0", 1)?;
+    let mut c = t.capture(Node::Router, &["cap0"], Direction::Out)?;
+    ping(1)?;
+    assert_eq!(echoes(&mut c, 1)?, 1);
+    // Renamed, then another device appears and sends: the capture keeps
+    // the renamed device and does not take the new one.
+    r.ip("link set cap0 down")?;
+    r.ip("link set cap0 name cap1")?;
+    r.ip("link set cap1 up")?;
+    r.ip("route replace 10.99.1.0/24 dev cap1")?;
+    dummy("cap2", 2)?;
+    ping(2)?;
+    ping(1)?;
+    assert_eq!(echoes(&mut c, 1)?, 2, "the renamed device is still captured");
+    assert_eq!(echoes(&mut c, 2)?, 0, "an unrelated device is not");
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs root"]
+fn a_cgroup_record_naming_another_cgroup_is_refused() -> Result<()> {
+    assert!(testbed::is_root(), "this test needs root");
+    let base = PathBuf::from(format!("/tmp/polywan-testbed-record-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir(&base)?;
+    let run = base.join("run");
+    std::fs::create_dir(&run)?;
+    // A directory that exists and is not this run's cgroup (a real cgroup
+    // here would be killed if the check failed).
+    let other = base.join("elsewhere");
+    std::fs::create_dir(&other)?;
+    std::fs::write(run.join("cgroup-root"), other.to_string_lossy().as_bytes())?;
+    let err = topology::destroy("run", &base).err().context("destroyed")?;
+    assert!(
+        format!("{err:#}").contains("does not name this run's cgroup"),
+        "{err:#}"
+    );
+    assert!(other.exists(), "{} removed", other.display());
+    assert!(run.join("cgroup-root").exists(), "the record is kept for a retry");
+    std::fs::remove_dir_all(&base)?;
+    Ok(())
+}

@@ -19,6 +19,7 @@
 //! kills and removes what is left of the subtree ([`teardown_cgroups`]).
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command};
 use std::thread::sleep;
@@ -28,7 +29,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::netns;
 use crate::plan::Node;
-use crate::topology::Topology;
+use crate::topology::{Topology, write_new};
 
 /// A local user and, optionally, the control group its processes join.
 #[derive(Clone, Debug)]
@@ -80,7 +81,7 @@ impl Topology {
     /// directory (`cgroup-root`), where teardown finds it.
     fn cgroup_root(&self) -> Result<PathBuf> {
         let record = self.dir().join(ROOT_RECORD);
-        if let Ok(root) = fs::read_to_string(&record) {
+        if let Some(root) = fs::read_to_string(&record).ok().filter(|r| !r.is_empty()) {
             return Ok(PathBuf::from(root));
         }
         let mount = match cgroup2_mount() {
@@ -96,6 +97,15 @@ impl Topology {
             Err(e) => return Err(e),
         };
         let unit = unit_name(self.run_id());
+        // Recorded before anything is created, so that teardown undoes a
+        // creation that fails halfway (an empty record: only the unit).
+        let direct = mount.join(&unit);
+        let pending = if systemd_is_init() {
+            PathBuf::new()
+        } else {
+            direct.clone()
+        };
+        write_new(&record, &pending.to_string_lossy(), 0o644)?;
         let root = if systemd_is_init() {
             netns::host(
                 "systemd-run",
@@ -118,11 +128,10 @@ impl Topology {
             })?;
             mount.join(group.trim_start_matches('/'))
         } else {
-            let root = mount.join(&unit);
-            fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
-            root
+            fs::create_dir_all(&direct).with_context(|| format!("creating {}", direct.display()))?;
+            direct
         };
-        fs::write(&record, root.as_os_str().as_encoded_bytes())?;
+        write_new(&record, &root.to_string_lossy(), 0o644)?;
         Ok(root)
     }
 
@@ -186,14 +195,27 @@ exec ip netns exec "$ns" setpriv --reuid="$uid" --regid="$gid" --clear-groups --
 /// namespaces' processes are killed; a run that never used a cgroup has no
 /// record and nothing is done.
 pub(crate) fn teardown_cgroups(run_id: &str, run_dir: &Path) -> Result<()> {
-    let Ok(root) = fs::read_to_string(run_dir.join(ROOT_RECORD)).map(PathBuf::from) else {
+    let record = run_dir.join(ROOT_RECORD);
+    let Ok(meta) = fs::symlink_metadata(&record) else {
         return Ok(());
     };
+    let unit = unit_name(run_id);
     if systemd_is_init() {
-        let _ = netns::host("systemctl", ["stop", &format!("{}.service", unit_name(run_id))]);
+        let _ = netns::host("systemctl", ["stop", &format!("{unit}.service")]);
     }
-    if !root.exists() {
+    let root = PathBuf::from(fs::read_to_string(&record)?);
+    if root.as_os_str().is_empty() || !root.exists() {
         return Ok(());
+    }
+    // Only the run's own cgroup is killed and removed, whatever the record
+    // says: a root-owned regular file naming a cgroup of this run's name.
+    let name = root.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if !meta.is_file() || meta.uid() != 0 || (name != unit && name != format!("{unit}.service")) {
+        bail!(
+            "{} does not name this run's cgroup: {}",
+            record.display(),
+            root.display()
+        );
     }
     let kill_file = root.join("cgroup.kill");
     if kill_file.exists() {
