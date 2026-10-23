@@ -216,12 +216,33 @@ fn matches_name(listed: &str, name: &str) -> bool {
     }
 }
 
-/// The source prefixes a rule's `ip saddr`/`ip6 saddr` matches restrict it
+/// An address interval, with its family (`true` for IPv4).
+type Interval = (bool, u128, u128);
+
+fn interval_of(n: &IpNet) -> Interval {
+    match n {
+        IpNet::V4(n) => (
+            true,
+            u128::from(u32::from(n.network())),
+            u128::from(u32::from(n.broadcast())),
+        ),
+        IpNet::V6(n) => (false, u128::from(n.network()), u128::from(n.broadcast())),
+    }
+}
+
+fn address(v: &Value) -> Option<(bool, u128)> {
+    Some(match v.as_str()?.parse::<IpAddr>().ok()? {
+        IpAddr::V4(a) => (true, u128::from(u32::from(a))),
+        IpAddr::V6(a) => (false, u128::from(a)),
+    })
+}
+
+/// The source intervals a rule's `ip saddr`/`ip6 saddr` matches restrict it
 /// to, `None` when it has no such positive match.
-fn sources(expr: &[Value]) -> Option<Vec<IpNet>> {
-    fn nets(v: &Value) -> Vec<IpNet> {
-        if let Some(s) = v.as_str() {
-            return s.parse::<IpAddr>().map(IpNet::from).into_iter().collect();
+fn sources(expr: &[Value]) -> Option<Vec<Interval>> {
+    fn intervals(v: &Value) -> Vec<Interval> {
+        if let Some((f, a)) = address(v) {
+            return vec![(f, a, a)];
         }
         if let Some(p) = v.get("prefix") {
             let net = p["addr"]
@@ -229,20 +250,22 @@ fn sources(expr: &[Value]) -> Option<Vec<IpNet>> {
                 .and_then(|a| a.parse::<IpAddr>().ok())
                 .zip(p["len"].as_u64().and_then(|l| u8::try_from(l).ok()))
                 .and_then(|(a, l)| IpNet::new(a, l).ok());
-            return net.into_iter().collect();
+            return net.map(|n| interval_of(&n.trunc())).into_iter().collect();
         }
-        if let Some(r) = v.get("range").and_then(Value::as_array) {
-            // A range counts by its first address.
-            return r.first().map(nets).unwrap_or_default();
+        if let Some([a, b]) = v.get("range").and_then(Value::as_array).map(Vec::as_slice) {
+            return match (address(a), address(b)) {
+                (Some((f, a)), Some((g, b))) if f == g => vec![(f, a, b)],
+                _ => Vec::new(),
+            };
         }
         v.get("set")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .flat_map(nets)
+            .flat_map(intervals)
             .collect()
     }
-    let found: Vec<IpNet> = expr
+    let found: Vec<Interval> = expr
         .iter()
         .filter_map(|s| s.get("match"))
         .filter(|m| matches!(m["op"].as_str(), Some("==" | "in")))
@@ -250,22 +273,25 @@ fn sources(expr: &[Value]) -> Option<Vec<IpNet>> {
             matches!(m["left"]["payload"]["protocol"].as_str(), Some("ip" | "ip6"))
                 && m["left"]["payload"]["field"] == "saddr"
         })
-        .flat_map(|m| nets(&m["right"]))
+        .flat_map(|m| intervals(&m["right"]))
         .collect();
     (!found.is_empty()).then_some(found)
 }
 
 /// Source NAT in chains of other tables that can translate the traffic
-/// PolyWAN translates (FR-NAT-2, FR-NAT-4, best effort): a `masquerade` or
-/// `snat` statement (iptables-nft's targets included) leaving through an
-/// uplink, from a downlink. A rule restricted to source networks reports
-/// only when one of them overlaps `downlinks`, the networks of the
-/// downlinks (a container engine's or a hypervisor's bridge never does);
-/// without known downlink networks it reports. Through an uplink: an output
-/// match that names it, excludes other interfaces only (firewalld's
-/// `oifname != "lo"`), or no output match. A rule for marked traffic
-/// without a source restriction (Tailscale's) is left out.
+/// PolyWAN translates (FR-NAT-2, FR-NAT-4, best effort, the owner's scope):
+/// a `masquerade` or `snat` statement (iptables-nft's targets included)
+/// leaving through an uplink, from a downlink. Through an uplink: the
+/// uplinks an output match names, less those it excludes; with exclusions
+/// only, every uplink they leave (firewalld's `oifname != "lo"`); with no
+/// output match, every interface. From a downlink: a rule restricted to
+/// source networks reports only when one overlaps `downlinks`, the networks
+/// of the downlinks (a container engine's or a hypervisor's bridge never
+/// does); without known downlink networks it reports. A rule for marked
+/// traffic with neither a source nor an output interface (Tailscale's) is
+/// left out.
 pub fn source_nat(ruleset: &Value, uplinks: &[&str], downlinks: &[IpNet]) -> Vec<(String, NatOn)> {
+    let downlinks: Vec<Interval> = downlinks.iter().map(|n| interval_of(&n.trunc())).collect();
     let mut v: Vec<(String, NatOn)> = Vec::new();
     for r in foreign(ruleset) {
         let nat = r.expr.iter().any(|s| {
@@ -278,33 +304,16 @@ pub fn source_nat(ruleset: &Value, uplinks: &[&str], downlinks: &[IpNet]) -> Vec
             continue;
         }
         let matches = || r.expr.iter().filter_map(|s| s.get("match"));
-        match sources(r.expr) {
-            Some(nets) if !downlinks.is_empty() => {
-                if !nets
-                    .iter()
-                    .any(|n| downlinks.iter().any(|d| d.contains(n) || n.contains(d)))
-                {
-                    continue;
-                }
-            }
-            Some(_) => {}
-            None => {
-                let marked = matches().any(|m| {
-                    let l = &m["left"];
-                    [
-                        &l["meta"]["key"],
-                        &l["ct"]["key"],
-                        &l["&"][0]["meta"]["key"],
-                        &l["&"][0]["ct"]["key"],
-                    ]
-                    .iter()
-                    .any(|k| **k == "mark")
-                });
-                if marked {
-                    continue;
-                }
-            }
+        // From a downlink.
+        if let Some(src) = sources(r.expr)
+            && !downlinks.is_empty()
+            && !src
+                .iter()
+                .any(|(f, a, b)| downlinks.iter().any(|(g, c, d)| f == g && a <= d && c <= b))
+        {
+            continue;
         }
+        // Through an uplink.
         let oif: Vec<&Value> = matches()
             .filter(|m| matches!(m["left"]["meta"]["key"].as_str(), Some("oifname" | "oif")))
             .collect();
@@ -316,15 +325,26 @@ pub fn source_nat(ruleset: &Value, uplinks: &[&str], downlinks: &[IpNet]) -> Vec
         };
         let (named, excluded) = (listed(true), listed(false));
         let positive = oif.iter().any(|m| matches!(m["op"].as_str(), Some("==" | "in")));
+        if oif.is_empty() && sources(r.expr).is_none() {
+            let marked = matches().any(|m| {
+                let l = &m["left"];
+                [
+                    &l["meta"]["key"],
+                    &l["ct"]["key"],
+                    &l["&"][0]["meta"]["key"],
+                    &l["&"][0]["ct"]["key"],
+                ]
+                .iter()
+                .any(|k| **k == "mark")
+            });
+            if marked {
+                continue;
+            }
+        }
         let hit: Vec<String> = uplinks
             .iter()
-            .filter(|u| {
-                if positive {
-                    named.iter().any(|n| matches_name(n, u))
-                } else {
-                    !excluded.iter().any(|n| matches_name(n, u))
-                }
-            })
+            .filter(|u| !positive || named.iter().any(|n| matches_name(n, u)))
+            .filter(|u| !excluded.iter().any(|n| matches_name(n, u)))
             .map(|u| (*u).to_owned())
             .collect();
         let on = if hit.is_empty() {
@@ -581,6 +601,30 @@ mod tests {
                     addr("daddr", r#"{"prefix":{"addr":"203.0.113.0","len":24}}"#)
                 ),
             ),
+            // An uplink named beside a mark (PK6-R18); a range across the
+            // LAN (R19); a set less an exclusion (R20).
+            (
+                "inet marked",
+                &format!(
+                    r#"[{},{{"match":{{"op":"==","left":{{"meta":{{"key":"mark"}}}},"right":1}}}},{{"masquerade":null}}]"#,
+                    oif("==", r#""wana""#)
+                ),
+            ),
+            (
+                "ip range",
+                &format!(
+                    "[{},{masq}]",
+                    addr("saddr", r#"{"range":["192.168.0.1","192.168.1.254"]}"#)
+                ),
+            ),
+            (
+                "ip less",
+                &format!(
+                    r#"[{},{},{{"masquerade":null}}]"#,
+                    oif("==", r#"{"set":["wana","wanb"]}"#),
+                    oif("!=", r#""wana""#)
+                ),
+            ),
             ("inet polywan", r#"[{"masquerade":null}]"#),
         ]);
         let downlinks: Vec<IpNet> = vec!["192.168.1.0/24".parse().unwrap()];
@@ -596,6 +640,9 @@ mod tests {
                 (place("ip many"), NatOn::Uplinks(vec!["wana".into(), "wanb".into()])),
                 (place("ip notwan"), NatOn::Uplinks(vec!["wanb".into()])),
                 (place("ip flows"), NatOn::Uplinks(vec!["wanb".into()])),
+                (place("inet marked"), NatOn::Uplinks(vec!["wana".into()])),
+                (place("ip range"), NatOn::Every),
+                (place("ip less"), NatOn::Uplinks(vec!["wanb".into()])),
             ]
         );
         // Without known downlink networks, source-restricted rules report.

@@ -328,20 +328,31 @@ pub fn lost_destinations(cfg: &Resolved, system: &System) -> Findings {
             })
         };
         let mut by: BTreeMap<&str, Vec<IpNet>> = BTreeMap::new();
-        for (net, names) in &routes {
-            if Family::of(net.addr()) != p.family || !bypasses(net) || p.destination.is_some_and(|d| !overlap(&d, net))
+        for (route, names) in &routes {
+            if Family::of(route.addr()) != p.family
+                || !bypasses(route)
+                || p.destination.is_some_and(|d| !overlap(&d, route))
             {
+                continue;
+            }
+            // What the policy loses: the route, or its own destination when
+            // the route is wider (PK6-R21).
+            let net = match p.destination {
+                Some(d) if route.contains(&d) => d,
+                _ => *route,
+            };
+            if earlier(&net) {
                 continue;
             }
             for n in names {
                 if let Some(u) = cfg
                     .uplinks
                     .iter()
-                    .find(|u| u.interface == *n && !inside.contains(&u.id) && !earlier(net))
+                    .find(|u| u.interface == *n && !inside.contains(&u.id))
                 {
                     let v = by.entry(u.name.as_str()).or_default();
-                    if !v.contains(net) {
-                        v.push(*net);
+                    if !v.contains(&net) {
+                        v.push(net);
                     }
                 }
             }
@@ -592,6 +603,20 @@ mod tests {
             LIFT,
         );
         assert!(lost_destinations(&remedied, &s).items.is_empty());
+        // A terminal policy for one modem address, an earlier policy for
+        // that address: the wider route is not lost either (PK6-R21).
+        let narrow = config::resolved_lifting(
+            &text.replace(
+                "[[policy]]\nname = \"backups\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\n",
+                "[[policy]]\nname = \"modem\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\ndestination = \"192.168.100.1/32\"\nuplink = \"b\"\n[[policy]]\nname = \"backups\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\ndestination = \"192.168.100.1/32\"\n",
+            ),
+            LIFT,
+        );
+        assert!(
+            lost_destinations(&narrow, &s).items.is_empty(),
+            "{:?}",
+            lost_destinations(&narrow, &s)
+        );
         let sh = shadowed(&cfg, &s);
         assert_eq!(sh.items.len(), 1, "{sh:?}");
         assert_eq!(sh.items[0].object.name.as_str(), "nas");
