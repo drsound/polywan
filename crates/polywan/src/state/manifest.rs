@@ -15,6 +15,7 @@ use super::file::{Framed, Kind, Problem, StateError};
 use crate::config::{Binding, BindingKind, Config, FirewallMode, Nat, Resolved, Structural};
 use crate::doc::ErrorCode;
 use crate::model::{Family, FwMask};
+use crate::plan::Layout;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -54,12 +55,25 @@ impl RecordedStructure {
         FwMask::new(self.fwmark_mask)
     }
 
+    /// The layout of the recorded settings; `None` for a mask that is not
+    /// 8 contiguous bits, which validation refuses.
+    pub fn layout(&self) -> Option<Layout> {
+        Some(Layout {
+            table_base: self.table_base,
+            priority_base: self.rule_priority_base,
+            mask: self.mask()?,
+        })
+    }
+
     fn tables(&self) -> Option<(u32, u32)> {
-        Some((self.table_base, self.table_base.checked_add(191)?))
+        Some((self.table_base, self.table_base.checked_add(Layout::TABLE_SPAN)?))
     }
 
     fn priorities(&self) -> Option<(u32, u32)> {
-        Some((self.rule_priority_base, self.rule_priority_base.checked_add(699)?))
+        Some((
+            self.rule_priority_base,
+            self.rule_priority_base.checked_add(Layout::PRIORITY_SPAN)?,
+        ))
     }
 }
 
@@ -196,7 +210,7 @@ impl Manifest {
         }
         let tables = s
             .tables()
-            .filter(|(lo, hi)| *lo >= 1 && !(*lo..=*hi).contains(&253) && !(*lo..=*hi).contains(&255));
+            .filter(|(lo, _)| *lo >= 1 && !Layout::tables_cover_reserved(*lo));
         if tables != Some(self.tables) {
             return Err(format!(
                 "tables {:?} do not follow table_base {}",
@@ -265,12 +279,6 @@ impl Manifest {
             recorded: self.structure,
             configured,
         })
-    }
-
-    /// The recorded bindings, in use and reserved, which a resolution
-    /// gives back to their keys (FR-MARK-4).
-    pub fn bindings(&self) -> Vec<Binding> {
-        self.bindings.clone()
     }
 
     /// The number bound to a key.
@@ -350,7 +358,7 @@ impl Manifest {
         let Some(number) = self.number(kind, name) else {
             return Err((ErrorCode::NotFound, format!("no {what} {name:?} is recorded")));
         };
-        if config.binding_keys().iter().any(|(k, n)| *k == kind && n == name) {
+        if config.uses(kind, name) {
             let why = match kind {
                 BindingKind::Uplink | BindingKind::Overlay => {
                     "it is still in the configuration; remove it and reload first"
@@ -426,7 +434,7 @@ interface = "wanb"
 "#;
 
     fn resolve_with(text: &str, m: &Manifest) -> Resolved {
-        config::resolve(Arc::new(config::parse(text).unwrap()), &m.bindings()).unwrap()
+        config::resolve(Arc::new(config::parse(text).unwrap()), &m.bindings).unwrap()
     }
 
     fn id_of(cfg: &Resolved, name: &str) -> u8 {

@@ -77,7 +77,7 @@ fn main() -> ExitCode {
                 json,
                 socket,
                 config,
-            } => polywan::cli::forget(&socket, &kind, &name, json, &config, &cli.lock).await,
+            } => polywan::cli::forget(&socket, kind, &name, json, &config, &cli.lock).await,
             Command::Reload {
                 socket,
                 if_digest,

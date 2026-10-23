@@ -430,3 +430,18 @@ pub fn tagged(t: &Topology, protocol: &str) -> Result<usize> {
     }
     Ok(n)
 }
+
+/// The JSON body of a state file of `kind`, read as a black box: its
+/// header line must be `polywan KIND 2 FORMAT` (IMPL-5).
+pub fn state_body(path: &std::path::Path, kind: &str) -> Result<serde_json::Value> {
+    let text = std::fs::read_to_string(path)?;
+    let (header, body) = text
+        .split_once('\n')
+        .ok_or_else(|| anyhow::anyhow!("{}: no header", path.display()))?;
+    anyhow::ensure!(
+        header.starts_with(&format!("polywan {kind} 2 ")),
+        "{}: header {header:?}",
+        path.display()
+    );
+    Ok(serde_json::from_str(body)?)
+}

@@ -296,7 +296,11 @@ fn impl7_cleanup_covers_the_installed_and_the_configured_layout() -> Result<()> 
     let mut f = t.start_polywan(&polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), other, ""))?;
     f.wait_installed(&t)?;
     assert!(f.stop()?.success());
+    // The first layout's rules and routes stay, outside the next one's
+    // ranges; its table would refuse a start without the manifest
+    // (IMPL-6), so it goes with the manifest.
     std::fs::remove_file(f.state.join("manifest.json"))?;
+    t.router().sh("nft delete table inet polywan")?;
     f.write_config(&polywan::dual(&ab()))?;
     f.start(&t)?;
     f.wait_installed(&t)?;

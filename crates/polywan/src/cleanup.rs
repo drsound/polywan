@@ -9,14 +9,13 @@ use anyhow::{Context, Result, anyhow, bail};
 use tracing::info;
 
 use crate::config::{Config, FirewallMode};
-use crate::model::FwMask;
 use crate::netlink::Client;
 use crate::nft;
 use crate::nftctl;
 use crate::observer;
 use crate::plan::Layout;
 use crate::reconcile;
-use crate::state::{self, Mode, StateDir};
+use crate::state::{Mode, StateDir};
 use crate::sysctl;
 use crate::system::Scope;
 use crate::test_hooks;
@@ -24,25 +23,19 @@ use crate::test_hooks;
 pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
     // IMPL-6: a manifest this release does not recognise is never used,
     // rewritten or removed: cleanup refuses to run.
-    let manifest = state_dir.manifest().map_err(|e| {
-        anyhow!(
-            "{} the manifest is not recognised, so cleanup does not run: {e}. {}",
-            crate::doc::Code::StateUnrecognised.as_str(),
-            state::clean_start(&e.path)
-        )
-    })?;
+    let manifest = state_dir
+        .manifest()
+        .map_err(|e| anyhow::Error::new(crate::daemon::unrecognised(&e)))?;
     // IMPL-7: the union of the installed layout (the manifest's) and the
     // configured one, each with its own route protocol; teardown removes
     // what both share once.
     let mut layouts = Vec::new();
     let mut managed = cfg.firewall.mode == FirewallMode::Managed;
     if let Some(m) = &manifest {
-        let installed = Layout {
-            table_base: m.structure.table_base,
-            priority_base: m.structure.rule_priority_base,
-            mask: m.structure.mask().unwrap_or(FwMask::DEFAULT),
-        };
-        layouts.push((installed, m.structure.route_protocol));
+        // A recognised manifest has a valid mask (IMPL-6).
+        if let Some(installed) = m.structure.layout() {
+            layouts.push((installed, m.structure.route_protocol));
+        }
         managed |= m.structure.firewall_mode == Mode::Managed;
     }
     layouts.push((Layout::of_routing(&cfg.routing), cfg.routing.route_protocol));

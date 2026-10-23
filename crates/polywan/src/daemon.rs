@@ -179,12 +179,7 @@ enum Active {
         if_digest: Option<String>,
     },
     /// `forget KIND NAME` in the persistence lane (FR-MARK-4).
-    Forgetting {
-        seq: u64,
-        kind: config::BindingKind,
-        name: String,
-        reply: oneshot::Sender<Answer>,
-    },
+    Forgetting { seq: u64, reply: oneshot::Sender<Answer> },
     /// Applied when the applied generation reaches `target`, which the pass
     /// after the change sets (FR-REC-5).
     Applying {
@@ -308,6 +303,9 @@ struct ReloadMeta {
 
 struct Daemon {
     cfg: Resolved,
+    /// The status's bindings and their findings, refreshed when the
+    /// manifest or the configuration changes, never per snapshot.
+    bindings: (status::Bindings, Vec<Finding>),
     /// The findings of the running configuration that the status shows
     /// (FR-CFG-14, FR-CFG-16), from its validation's warnings.
     config_findings: Vec<Finding>,
@@ -600,7 +598,7 @@ pub async fn run(opts: Options) -> Result<()> {
         state_dir.reset().context("--reset-state")?;
     }
     // FR-MARK-4: recorded keys get their numbers back.
-    let recorded = manifest.as_ref().map(Manifest::bindings).unwrap_or_default();
+    let recorded = manifest.as_ref().map(|m| m.bindings.clone()).unwrap_or_default();
     let config_warnings = checked.warnings;
     let cfg = config::resolve(Arc::new(checked.config), &recorded)
         .map_err(|e| ConfigRefused(config::refusal_text(&opts.config, &e)))?;
@@ -611,12 +609,11 @@ pub async fn run(opts: Options) -> Result<()> {
     // (`--reset-state` discards it), one of another format is discarded;
     // FR-SEL-3: the intent of uplinks no longer configured is dropped
     // durably before routing changes.
-    let drain_path = state_dir.file(state::DRAIN);
     let (mut drain, mut rewrite_drain) = match state_dir.drain() {
         Ok(Data::Found(d)) => (d, false),
         Ok(Data::Missing) => (state::DrainState::default(), false),
-        Ok(Data::Discarded(e)) => {
-            let names = state::DrainState::names_in(&drain_path);
+        Ok(Data::Discarded { error: e, body }) => {
+            let names = state::DrainState::names_in(&body);
             let were = if names.is_empty() {
                 String::new()
             } else {
@@ -655,7 +652,7 @@ pub async fn run(opts: Options) -> Result<()> {
     report(&findings)?;
     // IMPL-6: without a manifest, PolyWAN objects are never adopted: the
     // numbers they encode cannot be bound to keys.
-    let manifest = match manifest {
+    let mut manifest = match manifest {
         Some(m) => m,
         None => {
             let orphans = orphaned(&system, layout, &cfg).await;
@@ -667,7 +664,6 @@ pub async fn run(opts: Options) -> Result<()> {
     };
 
     let (probe_tx, probe_rx) = mpsc::channel(256);
-    let mut manifest = manifest;
     if !opts.dry_run {
         if rewrite_drain {
             state_dir.write_drain(&drain).context("writing the drain state")?;
@@ -678,8 +674,7 @@ pub async fn run(opts: Options) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("binding the configuration: {e}"))?;
         state_dir.write_manifest(&manifest).context("writing the manifest")?;
         // The runtime record of this run's state directory (IMPL-5).
-        let runtime_dir = opts.lock.parent().unwrap_or(Path::new("/run/polywan"));
-        if let Err(e) = state::write_state_dir_record(runtime_dir, &cfg.state_dir) {
+        if let Err(e) = state::write_state_dir_record(state::runtime_dir(&opts.lock), &cfg.state_dir) {
             warn!("{e}: online check-config cannot compare state_dir with this run's");
         }
     }
@@ -734,6 +729,10 @@ pub async fn run(opts: Options) -> Result<()> {
         system,
         resync_due: interrupted,
         state_dir,
+        bindings: (
+            status::Bindings::of(&manifest, &cfg),
+            status::Bindings::findings(&manifest),
+        ),
         manifest,
         paths: BTreeMap::new(),
         active: BTreeMap::new(),
@@ -769,7 +768,7 @@ pub async fn run(opts: Options) -> Result<()> {
     // The API sockets (FR-API-1), served on the I/O runtime.
     let endpoints = crate::api::endpoints(&d.cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
     let (orders, orders_rx) = mpsc::channel(crate::api::ORDER_QUEUE);
-    let runtime_dir = opts.lock.parent().unwrap_or(Path::new("/run/polywan")).to_owned();
+    let runtime_dir = state::runtime_dir(&opts.lock).to_owned();
     // FR-HOOK-4: the hooks read their own bounded queue of the bus.
     let [email, hooks] = crate::metrics::NOTIFIERS;
     let hook_events = d.bus.add_notifier(hooks, crate::hooks::QUEUE, usize::MAX);
@@ -866,24 +865,13 @@ pub async fn run(opts: Options) -> Result<()> {
     d.event_loop(subscription, probe_rx, done_rx, orders_rx).await
 }
 
-/// The answer of `forget` (FR-API-3), online and offline.
-pub fn forget_answer(kind: config::BindingKind, name: String, o: worker::ForgetOutcome) -> ForgetAnswer {
-    ForgetAnswer {
-        result: o.result,
-        kind,
-        name,
-        number: o.number.into(),
-        reason: o.reason,
-    }
-}
-
 /// IMPL-6: a manifest this release does not recognise stops the start with
 /// exit status 78, naming the file and the clean-start procedure.
 pub fn unrecognised(e: &state::StateError) -> ConfigRefused {
     ConfigRefused(format!(
-        "{} the manifest is not recognised: {e}. {}",
+        "{} {}",
         Code::StateUnrecognised.as_str(),
-        state::clean_start(&e.path)
+        state::unrecognised(e)
     ))
 }
 
@@ -893,37 +881,35 @@ pub fn unrecognised(e: &state::StateError) -> ConfigRefused {
 /// refuse the start; an inspection that fails refuses it too, never
 /// counting as absence.
 async fn orphaned(system: &crate::system::System, layout: Layout, cfg: &Resolved) -> checks::Findings {
-    let mut f = checks::orphans(system, layout, cfg.routing.route_protocol);
-    let mut refuse = |what: String| {
-        f.error(
-            Code::StateUnrecognised,
-            Object::daemon(),
-            format!("{what}. {}", state::clean_start_without_manifest()),
-        )
-    };
+    let mut found: Vec<String> = checks::orphans(system, layout, cfg.routing.route_protocol)
+        .into_iter()
+        .collect();
     if cfg.firewall.mode == FirewallMode::Managed {
         match nftctl::table(&cfg.firewall.nft_path).await {
             Ok(None) => {}
-            Ok(Some(_)) => refuse(format!(
-                "there is no manifest, but the table inet {} exists: it is never adopted without the manifest",
-                nft::TABLE
-            )),
-            Err(e) => refuse(format!(
-                "there is no manifest, and whether the table inet {} exists cannot be checked: {e}",
+            Ok(Some(_)) => found.push(format!("the table inet {} exists", nft::TABLE)),
+            Err(e) => found.push(format!(
+                "whether the table inet {} exists cannot be checked: {e}",
                 nft::TABLE
             )),
         }
     }
     match state::pins_exist(Path::new(state::PIN_DIR)) {
         Ok(false) => {}
-        Ok(true) => refuse(format!(
-            "there is no manifest, but pinned group links exist under {}",
-            state::PIN_DIR
-        )),
-        Err(e) => refuse(format!(
-            "there is no manifest, and {} cannot be listed: {e}",
-            state::PIN_DIR
-        )),
+        Ok(true) => found.push(format!("pinned group links exist under {}", state::PIN_DIR)),
+        Err(e) => found.push(format!("{} cannot be listed: {e}", state::PIN_DIR)),
+    }
+    let mut f = checks::Findings::default();
+    if !found.is_empty() {
+        f.error(
+            Code::StateUnrecognised,
+            Object::daemon(),
+            format!(
+                "there is no manifest, and PolyWAN objects are never adopted without the manifest that binds their numbers: {}. {}",
+                found.join("; "),
+                state::clean_start_without_manifest()
+            ),
+        );
     }
     f
 }
@@ -935,7 +921,7 @@ fn email_selection(cfg: &Resolved) -> Vec<String> {
 
 /// The system checks of online `check-config` (§9, FR-CFG-8) on a
 /// configuration whose trust and accounts passed: those of startup (the
-/// adoption check too, `without_manifest`) and the flowtable inspection
+/// orphan check too, `without_manifest`) and the flowtable inspection
 /// that a reload requires.
 pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<checks::Findings> {
     let mut f = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
@@ -1149,7 +1135,7 @@ impl Daemon {
         let checkpoint = match self.state_dir.checkpoint() {
             Ok(Data::Found(c)) if c.valid(&self.boot_id, now_ms(), &structure) => Some(c),
             Ok(Data::Found(_) | Data::Missing) => None,
-            Ok(Data::Discarded(e)) | Err(e) => {
+            Ok(Data::Discarded { error: e, .. }) | Err(e) => {
                 warn!(
                     "{} the health checkpoint is ignored ({e}): every path starts cold",
                     Code::HealthCheckpointIgnored.as_str()
@@ -1741,10 +1727,10 @@ impl Daemon {
         match self.lanes.persist(PersistJob::Forget {
             seq,
             kind,
-            name: name.clone(),
+            name,
             config: Arc::clone(&self.cfg.config),
         }) {
-            Ok(()) => self.command = Some(Active::Forgetting { seq, kind, name, reply }),
+            Ok(()) => self.command = Some(Active::Forgetting { seq, reply }),
             Err(Lost::Full) => {
                 let _ = reply.send(Answer::error(ErrorCode::Busy, "the state directory is busy; not taken"));
             }
@@ -1752,17 +1738,17 @@ impl Daemon {
         }
     }
 
-    fn forgotten(&mut self, seq: u64, result: std::result::Result<worker::ForgetOutcome, (ErrorCode, String)>) {
-        let Some(Active::Forgetting { kind, name, reply, .. }) = self
+    fn forgotten(&mut self, seq: u64, result: std::result::Result<ForgetAnswer, (ErrorCode, String)>) {
+        let Some(Active::Forgetting { reply, .. }) = self
             .command
             .take_if(|c| matches!(c, Active::Forgetting { seq: s, .. } if *s == seq))
         else {
             return;
         };
         let answer = match result {
-            Ok(o) => {
-                info!(kind = kind.word(), name = %name, number = o.number, result = o.result.as_str(), reason = o.reason.as_deref().unwrap_or(""), "forget");
-                Answer::json(StatusCode::OK, &forget_answer(kind, name, o))
+            Ok(a) => {
+                info!(kind = a.kind.word(), name = %a.name, number = a.number, result = a.result.as_str(), reason = a.reason.as_deref().unwrap_or(""), "forget");
+                Answer::json(StatusCode::OK, &a)
             }
             Err((code, e)) => Answer::error(code, e),
         };
@@ -1968,23 +1954,24 @@ impl Daemon {
                 .config_findings
                 .iter()
                 .chain(&self.file_findings)
+                .chain(&self.bindings.1)
                 .cloned()
-                .chain(self.manifest.pending_clears.iter().filter_map(|p| {
-                    logged(Finding::new(
-                        Code::ForgetIncomplete,
-                        Severity::Warning,
-                        Object::uplink(&p.key),
-                        format!("forget uplink {} is incomplete", p.key),
-                        format!(
-                            "Run polywan forget uplink {} again later. Why: its id {} is released only once its conntrack label bit is cleared on every connection, which has not completed; the id stays reserved meanwhile.",
-                            p.key, p.number
-                        ),
-                        p.since.clone(),
-                    ))
-                }))
                 .collect(),
-            bindings: status::Bindings::of(&self.manifest, &self.cfg.config),
+            bindings: self.bindings.0.clone(),
         }
+    }
+
+    fn set_manifest(&mut self, manifest: Manifest) {
+        self.manifest = manifest;
+        self.refresh_bindings();
+    }
+
+    fn refresh_bindings(&mut self) {
+        self.bindings = (
+            status::Bindings::of(&self.manifest, &self.cfg),
+            status::Bindings::findings(&self.manifest),
+        );
+        self.status_dirty = true;
     }
 
     /// The totals, held briefly: a scrape only reads them.
@@ -2758,7 +2745,7 @@ impl Daemon {
             state_dir: self.cfg.state_dir.clone(),
             nft_path: self.cfg.firewall.nft_path.clone(),
             local_addresses: checks::local_addresses(&self.system),
-            bindings: self.manifest.bindings(),
+            bindings: self.manifest.bindings.clone(),
             if_digest,
         };
         self.lanes.validate_reload(seq, self.config_path.clone(), context);
@@ -2919,6 +2906,7 @@ impl Daemon {
         let new = Arc::unwrap_or_clone(config);
         self.drained = drained;
         self.cfg = new;
+        self.refresh_bindings();
         self.nft_transaction = nft::transaction(&self.cfg).into();
         // Paths exist only for configured uplinks: those of removed uplinks
         // go at once, with their probers, and so do their metrics' totals
@@ -2998,16 +2986,15 @@ impl Daemon {
                 result,
                 manifest,
             } => {
-                self.manifest = manifest;
+                self.set_manifest(manifest);
                 self.sysctls_done(seq, scope, result);
             }
             Done::Bound { seq, result, manifest } => {
-                self.manifest = manifest;
-                self.status_dirty = true;
+                self.set_manifest(manifest);
                 self.reload_bound(seq, result);
             }
             Done::HandedBack { seq, result, manifest } => {
-                self.manifest = manifest;
+                self.set_manifest(manifest);
                 self.handed_back(seq, result);
             }
             Done::Reload(outcome) => self.reload_validated(outcome),
@@ -3015,7 +3002,7 @@ impl Daemon {
             Done::ApiPrepared { seq, result } => self.api_prepared(seq, result),
             Done::Drained { seq, result } => self.drained(seq, result),
             Done::Forgotten { seq, result, manifest } => {
-                self.manifest = manifest;
+                self.set_manifest(manifest);
                 self.forgotten(seq, result);
             }
         }

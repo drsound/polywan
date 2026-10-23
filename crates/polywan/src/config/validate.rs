@@ -18,6 +18,7 @@ use super::*;
 use crate::doc::{EventType, ObjectKind};
 use crate::duration;
 use crate::model::NumberKind;
+use crate::plan::Layout;
 
 /// Event types that produce email when `notify.email.events` is absent
 /// (FR-MAIL-2).
@@ -544,21 +545,27 @@ fn routing(cx: &mut Ctx, raw: Option<Spanned<raw::Routing>>) -> Routing {
     let span = span_of(&raw);
     let span = span.as_ref();
     let r = raw.map(Spanned::into_inner).unwrap_or_default();
-    let table_base = cx.int::<u32>(r.table_base, 1000, 1..=4_294_967_294 - 191, span, "routing.table_base");
-    if (table_base..=table_base + 191).contains(&253) || (table_base..=table_base + 191).contains(&255) {
+    let table_base = cx.int::<u32>(
+        r.table_base,
+        1000,
+        1..=4_294_967_294 - i64::from(Layout::TABLE_SPAN),
+        span,
+        "routing.table_base",
+    );
+    if Layout::tables_cover_reserved(table_base) {
         cx.err(
             span,
             "routing.table_base",
             format!(
                 "tables {table_base}–{} include the reserved tables 253–255",
-                table_base + 191
+                table_base + Layout::TABLE_SPAN
             ),
         );
     }
     let rule_priority_base = cx.int::<u32>(
         r.rule_priority_base,
         1000,
-        1..=32765 - 699,
+        1..=32765 - i64::from(Layout::PRIORITY_SPAN),
         span,
         "routing.rule_priority_base",
     );

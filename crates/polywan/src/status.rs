@@ -74,9 +74,9 @@ pub struct PendingClear {
 }
 
 impl Bindings {
-    /// The bindings of `manifest`, in use when `config` names their key.
-    pub fn of(manifest: &crate::state::Manifest, config: &crate::config::Config) -> Bindings {
-        let used = config.binding_keys();
+    /// The bindings of `manifest`, in use when the resolution `config`
+    /// uses their key.
+    pub fn of(manifest: &crate::state::Manifest, config: &crate::config::Resolved) -> Bindings {
         let kinds = BindingKind::ALL
             .into_iter()
             .map(|kind| {
@@ -87,7 +87,7 @@ impl Bindings {
                     .map(|b| KeyBinding {
                         key: b.key.clone(),
                         number: b.number,
-                        in_use: used.iter().any(|(k, n)| *k == kind && *n == b.key),
+                        in_use: config.bindings.iter().any(|u| u.kind == kind && u.key == b.key),
                     })
                     .collect();
                 let in_use = keys.iter().filter(|k| k.in_use).count() as u32;
@@ -114,6 +114,27 @@ impl Bindings {
                 })
                 .collect(),
         }
+    }
+    /// `forget_incomplete` for every pending label clear (FR-MARK-4).
+    pub fn findings(manifest: &crate::state::Manifest) -> Vec<crate::doc::Finding> {
+        use crate::doc::{Code, Finding, Object, Severity, finding::logged};
+        manifest
+            .pending_clears
+            .iter()
+            .filter_map(|p| {
+                logged(Finding::new(
+                    Code::ForgetIncomplete,
+                    Severity::Warning,
+                    Object::uplink(&p.key),
+                    format!("forget uplink {} is incomplete", p.key),
+                    format!(
+                        "Run polywan forget uplink {} again later. Why: its id {} is released only once its conntrack label bit is cleared on every connection, which has not completed; the id stays reserved meanwhile.",
+                        p.key, p.number
+                    ),
+                    p.since.clone(),
+                ))
+            })
+            .collect()
     }
 }
 
@@ -202,14 +223,11 @@ mod tests {
             [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv4]\n";
         let mut m = crate::state::Manifest::new(&crate::config::resolved(two));
         let only_b = two.replace("name = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n[[uplink]]\n", "");
-        let only_b = crate::config::resolve(
-            std::sync::Arc::new(crate::config::parse(&only_b).unwrap()),
-            &m.bindings(),
-        )
-        .unwrap();
+        let only_b =
+            crate::config::resolve(std::sync::Arc::new(crate::config::parse(&only_b).unwrap()), &m.bindings).unwrap();
         m.bind(&only_b).unwrap();
         m.forget(BindingKind::Uplink, "a", &only_b.config, "t").unwrap();
-        let b = Bindings::of(&m, &only_b.config);
+        let b = Bindings::of(&m, &only_b);
         let uplinks = &b.kinds[0];
         assert_eq!(uplinks.kind, BindingKind::Uplink);
         assert_eq!(

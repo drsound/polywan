@@ -19,24 +19,28 @@ pub enum Data<T> {
     Missing,
     Found(T),
     /// Of another format than this release's, or without this release's
-    /// header (IMPL-5): to be discarded, with one log line naming it.
-    Discarded(StateError),
+    /// header (IMPL-5): to be discarded, with one log line naming it. The
+    /// body is what follows a PolyWAN header, the whole file without one.
+    Discarded {
+        error: StateError,
+        body: Vec<u8>,
+    },
 }
 
 /// Reads a data file of `kind`. Errors: it cannot be read, is not
 /// trusted (a symbolic link, another owner, a permissive mode, too long),
 /// or its body does not decode (corrupt).
 pub fn read<T: DeserializeOwned>(path: &Path, kind: Kind) -> Result<Data<T>, StateError> {
-    match file::read_current(path, kind) {
-        Ok(None) => Ok(Data::Missing),
-        Ok(Some(v)) => Ok(Data::Found(v)),
-        Err(
-            e @ StateError {
-                problem: Problem::Foreign(_) | Problem::Format(_),
-                ..
-            },
-        ) => Ok(Data::Discarded(e)),
-        Err(e) => Err(e),
+    let Some(text) = file::read_trusted(path, kind)? else {
+        return Ok(Data::Missing);
+    };
+    match file::frame(path, kind, text) {
+        Ok(f) if f.format != kind.format() => Ok(Data::Discarded {
+            error: StateError::new(path, Problem::Format(f.format)),
+            body: f.body,
+        }),
+        Ok(f) => f.decode(path).map(Data::Found),
+        Err((error, body)) => Ok(Data::Discarded { error, body }),
     }
 }
 
@@ -54,19 +58,11 @@ impl DrainState {
         }
     }
 
-    /// The names a discarded drain file still shows, when it does: its body
-    /// read as JSON with a `drained` list of strings, whatever its format
-    /// (IMPL-5: the warning names those that were drained "when the file
-    /// can still be read").
-    pub fn names_in(path: &Path) -> Vec<String> {
-        let Ok(text) = std::fs::read(path) else {
-            return Vec::new();
-        };
-        let body = text
-            .iter()
-            .position(|b| *b == b'\n')
-            .filter(|_| text.starts_with(b"polywan "))
-            .map_or(&text[..], |end| &text[end + 1..]);
+    /// The names a discarded drain file's body still shows, when it does:
+    /// JSON with a `drained` list of strings, whatever its format (IMPL-5:
+    /// the warning names those that were drained "when the file can still
+    /// be read").
+    pub fn names_in(body: &[u8]) -> Vec<String> {
         serde_json::from_slice::<serde_json::Value>(body)
             .ok()
             .and_then(|v| {
@@ -235,14 +231,18 @@ mod tests {
         ] {
             write(discarded);
             assert!(
-                matches!(read::<DrainState>(&p, Kind::Drain), Ok(Data::Discarded(_))),
+                matches!(read::<DrainState>(&p, Kind::Drain), Ok(Data::Discarded { .. })),
                 "{discarded:?}"
             );
         }
+        let names = || match read::<DrainState>(&p, Kind::Drain) {
+            Ok(Data::Discarded { body, .. }) => DrainState::names_in(&body),
+            other => panic!("{other:?}"),
+        };
         write("polywan drain 2 9\n{\"drained\": [\"a\", \"b\"]}");
-        assert_eq!(DrainState::names_in(&p), ["a", "b"], "named when still readable");
+        assert_eq!(names(), ["a", "b"], "named when still readable");
         write("{\"version\": 1, \"drained\": [\"c\"]}\n");
-        assert_eq!(DrainState::names_in(&p), ["c"]);
+        assert_eq!(names(), ["c"]);
         write("polywan drain 2 1\n{");
         assert!(matches!(
             read::<DrainState>(&p, Kind::Drain),
@@ -251,7 +251,7 @@ mod tests {
                 ..
             })
         ));
-        assert!(DrainState::names_in(&p).is_empty());
+        assert!(DrainState::names_in(b"{").is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

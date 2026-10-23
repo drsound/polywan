@@ -391,9 +391,8 @@ fn traversed(path: &Path, link: impl Fn(&Path) -> std::io::Result<Option<PathBuf
 /// IMPL-6 without a manifest: rules and routes tagged with the route
 /// protocol in the configured ranges, of either family whatever the
 /// configuration manages, are never adopted (the numbers they encode
-/// cannot be bound to keys without the manifest), and refuse the start.
-pub fn orphans(system: &System, layout: Layout, protocol: u8) -> Findings {
-    let mut f = Findings::default();
+/// cannot be bound to keys without the manifest); what exists, if any.
+pub fn orphans(system: &System, layout: Layout, protocol: u8) -> Option<String> {
     let rules = system
         .rules
         .iter()
@@ -404,17 +403,9 @@ pub fn orphans(system: &System, layout: Layout, protocol: u8) -> Findings {
         .values()
         .filter(|r| r.protocol == protocol && layout.tables().contains(&r.table))
         .count();
-    if rules + routes > 0 {
-        f.error(
-            Code::StateUnrecognised,
-            Object::daemon(),
-            format!(
-                "there is no manifest, but {rules} rules and {routes} routes tagged with route_protocol {protocol} exist in PolyWAN's ranges: they are never adopted without the manifest that binds their numbers. {}",
-                crate::state::clean_start_without_manifest()
-            ),
-        );
-    }
-    f
+    (rules + routes > 0).then(|| {
+        format!("{rules} rules and {routes} routes tagged with route_protocol {protocol} exist in PolyWAN's ranges")
+    })
 }
 
 /// FR-ROUTE-6: collisions in PolyWAN's ranges, the local rule, and foreign rules
@@ -945,19 +936,16 @@ mod tests {
             discovery_tables: Vec::new(),
         };
         let mut s = System::default();
-        assert!(orphans(&s, layout, 249).errors().is_empty(), "nothing: a cold start");
+        assert!(orphans(&s, layout, 249).is_none(), "nothing: a cold start");
         for r in layout.static_rules(Family::V6, &[id]) {
             s.apply(
                 &scope,
                 &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&r, 250)),
             );
         }
+        assert!(orphans(&s, layout, 249).is_none(), "another protocol is not PolyWAN's");
         assert!(
-            orphans(&s, layout, 249).errors().is_empty(),
-            "another protocol is not PolyWAN's"
-        );
-        assert!(
-            !orphans(&s, layout, 250).errors().is_empty(),
+            orphans(&s, layout, 250).is_some(),
             "the same layout, IPv6 only: refused all the same"
         );
     }

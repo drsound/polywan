@@ -145,6 +145,16 @@ impl Framed {
 /// Reads a state file of `kind`: `None` when it does not exist. The
 /// format is the caller's to compare.
 pub fn read(path: &Path, kind: Kind) -> Result<Option<Framed>, StateError> {
+    match read_trusted(path, kind)? {
+        None => Ok(None),
+        Some(text) => frame(path, kind, text).map(Some).map_err(|(e, _)| e),
+    }
+}
+
+/// Reads a trusted file of `kind`, unframed: never through a symbolic
+/// link, a regular file of the daemon's user that others cannot write,
+/// within the kind's bound.
+pub(super) fn read_trusted(path: &Path, kind: Kind) -> Result<Option<Vec<u8>>, StateError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     let file = match OpenOptions::new()
@@ -166,7 +176,6 @@ pub fn read(path: &Path, kind: Kind) -> Result<Option<Framed>, StateError> {
     };
     let m = file.metadata().map_err(StateError::io(path))?;
     let untrusted = |m: String| Err(StateError::new(path, Problem::Untrusted(m)));
-    let foreign = |m: String| Err(StateError::new(path, Problem::Foreign(m)));
     if !m.is_file() {
         return untrusted("not a regular file".into());
     }
@@ -183,32 +192,35 @@ pub fn read(path: &Path, kind: Kind) -> Result<Option<Framed>, StateError> {
     if text.len() as u64 > kind.bound() {
         return untrusted(format!("longer than {} bytes", kind.bound()));
     }
+    Ok(Some(text))
+}
+
+/// Checks the header of a file of `kind`. A file without this kind's and
+/// major version's header is [`Problem::Foreign`], returned with its body
+/// as far as it can be told: what follows a PolyWAN header, the whole
+/// file without one.
+pub(super) fn frame(path: &Path, kind: Kind, mut text: Vec<u8>) -> Result<Framed, (StateError, Vec<u8>)> {
+    let foreign = |m: String, body: Vec<u8>| Err((StateError::new(path, Problem::Foreign(m)), body));
     // The header is short: a first line beyond 64 bytes is none.
-    let Some(end) = text.iter().take(64).position(|b| *b == b'\n') else {
-        return foreign("no PolyWAN header".into());
+    let header = text.iter().take(64).position(|b| *b == b'\n').and_then(|end| {
+        let words: Vec<&str> = std::str::from_utf8(&text[..end]).ok()?.split(' ').collect();
+        let number = |s: &str| s.parse::<u32>().ok().filter(|n| n.to_string() == s);
+        match words[..] {
+            ["polywan", word, major, format] => Some((end, word.to_owned(), number(major)?, number(format)?)),
+            _ => None,
+        }
+    });
+    let Some((end, word, major, format)) = header else {
+        return foreign("no PolyWAN header".into(), text);
     };
-    let header = std::str::from_utf8(&text[..end]).unwrap_or("");
-    let words: Vec<&str> = header.split(' ').collect();
-    let [magic, word, major, format] = words[..] else {
-        return foreign("no PolyWAN header".into());
-    };
-    let number = |s: &str| s.parse::<u32>().ok().filter(|n| n.to_string() == s);
-    let (Some(major), Some(format)) = (number(major), number(format)) else {
-        return foreign("no PolyWAN header".into());
-    };
-    if magic != "polywan" {
-        return foreign("no PolyWAN header".into());
-    }
+    let body = text.split_off(end + 1);
     if word != kind.word() {
-        return foreign(format!("a {word} file, not a {} file", kind.word()));
+        return foreign(format!("a {word} file, not a {} file", kind.word()), body);
     }
     if major != MAJOR {
-        return foreign(format!("written by PolyWAN {major}, not by PolyWAN {MAJOR}"));
+        return foreign(format!("written by PolyWAN {major}, not by PolyWAN {MAJOR}"), body);
     }
-    Ok(Some(Framed {
-        format,
-        body: text.split_off(end + 1),
-    }))
+    Ok(Framed { format, body })
 }
 
 /// Reads a file of this release's format of `kind`; another format is

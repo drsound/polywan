@@ -130,6 +130,18 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// The tables PolyWAN owns after its base (FR-ROUTE-1).
+    pub const TABLE_SPAN: u32 = 191;
+    /// The rule priorities PolyWAN owns after its base.
+    pub const PRIORITY_SPAN: u32 = 699;
+
+    /// Whether the tables from `base` cover the kernel's reserved tables
+    /// 253 (default) or 255 (local).
+    pub fn tables_cover_reserved(base: u32) -> bool {
+        let tables = base..=base.saturating_add(Layout::TABLE_SPAN);
+        tables.contains(&253) || tables.contains(&255)
+    }
+
     pub fn of(config: &Resolved) -> Layout {
         Layout::of_routing(&config.routing)
     }
@@ -167,12 +179,12 @@ impl Layout {
 
     /// Every table PolyWAN owns.
     pub fn tables(self) -> std::ops::RangeInclusive<u32> {
-        self.table_base..=self.table_base + 191
+        self.table_base..=self.table_base + Layout::TABLE_SPAN
     }
 
     /// Every rule priority PolyWAN owns.
     pub fn priorities(self) -> std::ops::RangeInclusive<u32> {
-        self.priority_base..=self.priority_base + 699
+        self.priority_base..=self.priority_base + Layout::PRIORITY_SPAN
     }
 
     fn value(self, v: FieldValue) -> (u32, u32) {

@@ -1,7 +1,7 @@
 //! The CLI commands that use the API (§9): they read only the socket, never
 //! the configuration, so that they need no access to the root-owned file.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -72,7 +72,7 @@ fn recorded_bindings(cfg: &Config) -> Result<Vec<crate::config::Binding>> {
     let m = dir
         .manifest()
         .map_err(|e| anyhow::Error::new(crate::daemon::unrecognised(&e)))?;
-    Ok(m.map(|m| m.bindings()).unwrap_or_default())
+    Ok(m.map(|m| m.bindings).unwrap_or_default())
 }
 
 /// [`load`], resolved against the bindings of the state directory, so
@@ -171,23 +171,26 @@ async fn check_candidate(path: &Path, offline: bool, lock: &Path) -> Result<(Opt
                 crate::doc::Code::StateUnrecognised,
                 crate::doc::Object::daemon(),
                 "state_dir",
-                crate::daemon::unrecognised(&e).0,
+                crate::state::unrecognised(&e),
             )]
         })?;
-        let bindings = m.as_ref().map(crate::state::Manifest::bindings).unwrap_or_default();
+        let bindings = m.as_ref().map(|m| m.bindings.clone()).unwrap_or_default();
         manifest = m;
         Ok(bindings)
     };
-    let (digest, validated) = crate::worker::validate_file(path, None, state, None, &[]);
+    // FR-CFG-4's reload rule while the daemon runs: the state directory
+    // cannot change (FR-CFG-8).
+    let (running, uncompared) = match running_state_dir(lock) {
+        Running::No => (None, None),
+        Running::At(path) => (Some(path), None),
+        Running::Uncompared(d) => (None, Some(d)),
+    };
+    let (digest, validated) = crate::worker::validate_file(path, None, running.as_deref(), state, None, &[]);
     let (resolved, mut out) = match validated {
         Ok(v) => v,
         Err(d) => return Ok((digest, d)),
     };
-    // FR-CFG-4's reload rule while the daemon runs: the state directory
-    // cannot change (FR-CFG-8).
-    if let Some(d) = running_state_dir(lock, &resolved.state_dir) {
-        out.push(d);
-    }
+    out.extend(uncompared);
     if let Some(conflict) = manifest.as_ref().and_then(|m| m.check(&resolved)) {
         out.push(Diagnostic::error(
             crate::doc::Code::ManifestConflict,
@@ -213,14 +216,22 @@ async fn check_candidate(path: &Path, offline: bool, lock: &Path) -> Result<(Opt
     Ok((digest, out))
 }
 
-/// While the daemon runs (its instance lock is held), a candidate whose
-/// `state_dir` differs from the one the run recorded is refused as a
-/// reload refuses it; so is one that cannot be compared, since accepting
-/// it would promise what the reload refuses (FR-CFG-8).
-fn running_state_dir(lock: &Path, candidate: &Path) -> Option<Diagnostic> {
-    let refuse = |m: String| Some(Diagnostic::invalid(None, "state_dir", m));
+/// The state directory of a running daemon, which a candidate cannot
+/// change, as on reload (FR-CFG-4).
+enum Running {
+    No,
+    At(PathBuf),
+    /// It runs but its record cannot be compared: the refusal saying so,
+    /// since accepting the candidate would promise what the reload refuses
+    /// (FR-CFG-8).
+    Uncompared(Diagnostic),
+}
+
+/// [`Running`], from the instance lock and the run's record.
+fn running_state_dir(lock: &Path) -> Running {
+    let refuse = |m: String| Running::Uncompared(Diagnostic::invalid(None, "state_dir", m));
     match crate::state::InstanceLock::held(lock) {
-        Ok(false) => return None,
+        Ok(false) => return Running::No,
         Ok(true) => {}
         Err(e) => {
             return refuse(format!(
@@ -228,13 +239,9 @@ fn running_state_dir(lock: &Path, candidate: &Path) -> Option<Diagnostic> {
             ));
         }
     }
-    let runtime = lock.parent().unwrap_or(Path::new("/run/polywan"));
+    let runtime = crate::state::runtime_dir(lock);
     match crate::state::state_dir_record(runtime) {
-        Ok(Some(running)) if running == candidate => None,
-        Ok(Some(running)) => refuse(format!(
-            "state_dir cannot change while PolyWAN runs (it uses {}); to move it, stop PolyWAN, move the state directory, then start (FR-CFG-4)",
-            running.display()
-        )),
+        Ok(Some(running)) => Running::At(running),
         Ok(None) => refuse(format!(
             "PolyWAN runs, but its record of the state directory is missing from {}, so state_dir cannot be compared with the running one; restart PolyWAN to write it",
             runtime.display()
@@ -566,18 +573,23 @@ pub async fn reload(socket: &Path, if_digest: Option<&str>, json: bool) -> Resul
 /// `forget KIND NAME` (FR-MARK-4, §9): through the control socket while
 /// the daemon runs; offline only when no daemon listens, never after a
 /// permission or protocol failure. `incomplete` exits with 1 (FR-API-3).
-pub async fn forget(socket: &Path, kind: &str, name: &str, json: bool, config: &Path, lock: &Path) -> Result<()> {
-    let kind = crate::config::BindingKind::from_word(kind).ok_or_else(|| anyhow::anyhow!("{kind:?} is not a kind"))?;
+pub async fn forget(
+    socket: &Path,
+    kind: crate::config::BindingKind,
+    name: &str,
+    json: bool,
+    config: &Path,
+    lock: &Path,
+) -> Result<()> {
+    let fail = |what: &str, text: &str| anyhow::anyhow!("forget {} {name}: {what}: {text}", kind.word());
     let body = serde_json::json!({"kind": kind, "name": name}).to_string();
     let answer = match post(socket, "/v1/forget", Some(body), api::DEADLINE).await {
         Ok((status, v)) => {
             if status != StatusCode::OK {
-                bail!(
-                    "forget {} {name}: {}: {}",
-                    kind.word(),
+                return Err(fail(
                     v["error"]["code"].as_str().unwrap_or(status.as_str()),
-                    error_text(&v)
-                );
+                    error_text(&v),
+                ));
             }
             v
         }
@@ -601,12 +613,10 @@ pub async fn forget(socket: &Path, kind: &str, name: &str, json: bool, config: &
         );
     }
     if answer["result"] != "released" {
-        bail!(
-            "forget {} {name}: {}: {}",
-            kind.word(),
+        return Err(fail(
             answer["result"].as_str().unwrap_or("unknown"),
-            answer["reason"].as_str().unwrap_or("")
-        );
+            answer["reason"].as_str().unwrap_or(""),
+        ));
     }
     Ok(())
 }
@@ -631,9 +641,8 @@ fn forget_offline(
         .manifest()
         .map_err(|e| anyhow::Error::new(crate::daemon::unrecognised(&e)))?
         .ok_or_else(|| anyhow::anyhow!("no manifest in {}: nothing is recorded", cfg.state_dir.display()))?;
-    let outcome = crate::worker::forget(&dir, &mut m, kind, name, &cfg, Path::new(crate::state::PIN_DIR))
-        .map_err(|(code, e)| anyhow::anyhow!("forget {} {name}: {}: {e}", kind.word(), code.as_str()))?;
-    Ok(crate::daemon::forget_answer(kind, name.to_owned(), outcome))
+    crate::worker::forget(&dir, &mut m, kind, name, &cfg, Path::new(crate::state::PIN_DIR))
+        .map_err(|(code, e)| anyhow::anyhow!("forget {} {name}: {}: {e}", kind.word(), code.as_str()))
 }
 
 /// Prints a test's reports; an error if a channel did not succeed or none

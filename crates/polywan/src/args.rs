@@ -148,8 +148,8 @@ pub enum Command {
     /// otherwise.
     Forget {
         /// What is forgotten: uplink, overlay, selection or group.
-        #[arg(value_name = "KIND", value_parser = ["uplink", "overlay", "selection", "group"])]
-        kind: String,
+        #[arg(value_name = "KIND", value_parser = binding_kind())]
+        kind: config::BindingKind,
         /// Its name as the status shows it (an overlay's interface, a
         /// selection's strategy or `uplink:NAME`, a group's `unit:NAME`,
         /// `application:ID` or `launcher:NAME`).
@@ -165,4 +165,11 @@ pub enum Command {
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH)]
         config: PathBuf,
     },
+}
+
+/// `forget`'s KIND, from the words of [`config::BindingKind`].
+fn binding_kind() -> impl clap::builder::TypedValueParser<Value = config::BindingKind> {
+    use clap::builder::TypedValueParser;
+    clap::builder::PossibleValuesParser::new(config::BindingKind::ALL.map(config::BindingKind::word))
+        .map(|w| config::BindingKind::from_word(&w).expect("one of the listed words"))
 }

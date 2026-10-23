@@ -196,9 +196,7 @@ fn impl6_unreadable_state_and_drain_pruning() -> Result<()> {
     f.wait_installed(&t)?;
     wait_members(&t, Family::V4, &["wanb"], Duration::from_secs(10))?;
     let names = |p: &std::path::Path| -> Result<Vec<String>> {
-        let text = std::fs::read_to_string(p)?;
-        let v: serde_json::Value = serde_json::from_str(text.split_once('\n').context("header")?.1)?;
-        Ok(v["drained"]
+        Ok(state_body(p, "drain")?["drained"]
             .as_array()
             .map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect())
             .unwrap_or_default())

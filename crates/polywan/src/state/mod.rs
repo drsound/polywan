@@ -112,6 +112,13 @@ impl StateDir {
     }
 }
 
+/// IMPL-6's refusal of a manifest this release does not recognise: why,
+/// and the clean-start procedure (callers prefix the code where their
+/// output carries it).
+pub fn unrecognised(e: &StateError) -> String {
+    format!("the manifest is not recognised: {e}. {}", clean_start(&e.path))
+}
+
 /// The clean-start procedure of IMPL-6, for a manifest this release does
 /// not recognise.
 pub fn clean_start(path: &Path) -> String {
@@ -126,6 +133,11 @@ pub fn clean_start(path: &Path) -> String {
 /// is missing (IMPL-6).
 pub fn clean_start_without_manifest() -> &'static str {
     "run `polywan cleanup`, which without a manifest removes PolyWAN's tagged rules and routes in the configured ranges, the `inet polywan` table and PolyWAN's pinned group links (it cannot remove objects of other ranges or with another route protocol, left by a configuration whose structural settings differed, nor restore sysctls; a reboot clears all of these); then start PolyWAN (IMPL-6)"
+}
+
+/// The runtime directory: the instance lock's (IMPL-10).
+pub fn runtime_dir(lock: &Path) -> &Path {
+    lock.parent().unwrap_or(Path::new("/run/polywan"))
 }
 
 /// Writes the runtime record of the state directory this run uses

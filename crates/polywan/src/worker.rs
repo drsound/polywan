@@ -21,10 +21,9 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
 use crate::checks;
-use crate::config::{self, Diagnostic, Resolved, Structural};
-use crate::config::{BindingKind, Config};
-use crate::doc::{Code, Object};
-use crate::doc::{ErrorCode, ForgetResult};
+use crate::config::{self, BindingKind, Config, Diagnostic, Resolved, Structural};
+use crate::doc::answer::ForgetAnswer;
+use crate::doc::{Code, ErrorCode, ForgetResult, Object};
 use crate::model::Family;
 use crate::nftctl;
 use crate::state::{self, Checkpoint, DrainState, Forgotten, Manifest, StateDir};
@@ -193,7 +192,7 @@ pub enum Done {
     /// What `forget` did, or why not; the lane's manifest either way.
     Forgotten {
         seq: u64,
-        result: Result<ForgetOutcome, (ErrorCode, String)>,
+        result: Result<ForgetAnswer, (ErrorCode, String)>,
         manifest: Manifest,
     },
     Reload(ReloadOutcome),
@@ -406,7 +405,8 @@ pub type Validation = Result<(Resolved, Vec<Diagnostic>), Vec<Diagnostic>>;
 /// validated configuration (FR-CFG-3 to FR-CFG-9).
 pub fn validate_file(
     path: &std::path::Path,
-    running: Option<(&Structural, &std::path::Path)>,
+    running: Option<&Structural>,
+    running_state_dir: Option<&std::path::Path>,
     state: impl FnOnce(&config::Config) -> Result<Vec<config::Binding>, Vec<Diagnostic>>,
     if_digest: Option<&str>,
     inherited: &[i32],
@@ -440,30 +440,34 @@ pub fn validate_file(
         Ok(c) => c,
         Err(d) => return (digest, Err(d)),
     };
-    if let Some((structural, state_dir)) = running {
-        let mut refused: Vec<Diagnostic> = structural
-            .changes(&checked.config.structural())
-            .into_iter()
-            .map(|key| {
-                Diagnostic::error(
-                    Code::ManifestConflict,
-                    Object::setting(key),
-                    key,
-                    "a structural setting cannot change on reload: stop PolyWAN, run `polywan cleanup`, then start with the new setting (FR-CFG-4)",
-                )
-            })
-            .collect();
-        // The state directory holds the bindings and the sysctl baselines.
-        if checked.config.state_dir != state_dir {
-            refused.push(Diagnostic::invalid(
-                None,
-                "state_dir",
-                "state_dir cannot change on reload; stop, move the state directory, then start (FR-CFG-4)",
-            ));
-        }
-        if !refused.is_empty() {
-            return (digest, Err(refused));
-        }
+    let mut refused: Vec<Diagnostic> = running
+        .map(|structural| structural.changes(&checked.config.structural()))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|key| {
+            Diagnostic::error(
+                Code::ManifestConflict,
+                Object::setting(key),
+                key,
+                "a structural setting cannot change on reload: stop PolyWAN, run `polywan cleanup`, then start with the new setting (FR-CFG-4)",
+            )
+        })
+        .collect();
+    // The state directory holds the bindings and the sysctl baselines.
+    if let Some(running) = running_state_dir
+        && checked.config.state_dir != running
+    {
+        refused.push(Diagnostic::invalid(
+            None,
+            "state_dir",
+            format!(
+                "state_dir cannot change while PolyWAN runs (it uses {}); to move it, stop PolyWAN, move the state directory, then start (FR-CFG-4)",
+                running.display()
+            ),
+        ));
+    }
+    if !refused.is_empty() {
+        return (digest, Err(refused));
     }
     // FR-CFG-5: nothing configured runs before its ownership is verified.
     let runnable = checks::runnable(path, &checked.config, inherited);
@@ -495,7 +499,8 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
     let loaded = tokio::task::spawn_blocking(move || {
         let (digest, result) = validate_file(
             &path_owned,
-            Some((&structural, &state_dir)),
+            Some(&structural),
+            Some(&state_dir),
             |_| Ok(bindings),
             if_digest.as_deref(),
             &crate::subprocess::inherited_descriptors(),
@@ -786,15 +791,6 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
     }
 }
 
-/// What `forget` answers (FR-API-3).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ForgetOutcome {
-    pub result: ForgetResult,
-    pub number: u8,
-    /// Why it is `incomplete`.
-    pub reason: Option<String>,
-}
-
 /// `forget KIND NAME` (FR-MARK-4), online in the persistence lane and
 /// offline under the instance lock: eligibility from the configuration's
 /// keys (no resolution, so that a capacity refusal never prevents the
@@ -811,23 +807,30 @@ pub fn forget(
     name: &str,
     config: &Config,
     pins: &Path,
-) -> Result<ForgetOutcome, (ErrorCode, String)> {
+) -> Result<ForgetAnswer, (ErrorCode, String)> {
     let internal = |e: String| (ErrorCode::Internal, e);
     let mut changed = manifest.clone();
     let now = crate::events::rfc3339(std::time::SystemTime::now());
     let outcome = changed.forget(kind, name, config, &now)?;
+    let answer = |result, number: u8, reason: Option<String>| ForgetAnswer {
+        result,
+        kind,
+        name: name.to_owned(),
+        number: number.into(),
+        reason,
+    };
     if kind == BindingKind::Group
         && let Forgotten::Released { number } = outcome
         && state::pins_exist(pins).map_err(|e| internal(format!("{}: {e}", pins.display())))?
     {
-        return Ok(ForgetOutcome {
-            result: ForgetResult::Incomplete,
+        return Ok(answer(
+            ForgetResult::Incomplete,
             number,
-            reason: Some(format!(
+            Some(format!(
                 "pinned group links remain under {}, which this development build cannot remove (implementation package 14); the number stays reserved",
                 pins.display()
             )),
-        });
+        ));
     }
     if changed != *manifest {
         crate::test_hooks::step("forget: write the manifest").map_err(|e| internal(e.to_string()))?;
@@ -835,22 +838,18 @@ pub fn forget(
         *manifest = changed;
     }
     Ok(match outcome {
-        Forgotten::Released { number } => ForgetOutcome {
-            result: ForgetResult::Released,
-            number,
-            reason: None,
-        },
+        Forgotten::Released { number } => answer(ForgetResult::Released, number, None),
         Forgotten::Pending { number } => {
             // The clear follows the durable record: a crash here leaves it
             // pending and the id reserved (AS-76's interruption).
             crate::test_hooks::step("forget: clear labels").map_err(|e| internal(e.to_string()))?;
-            ForgetOutcome {
-                result: ForgetResult::Incomplete,
+            answer(
+                ForgetResult::Incomplete,
                 number,
-                reason: Some(
+                Some(
                     "the uplink's conntrack label bit must be cleared before its id is released, which this development build cannot do yet (implementation package 10); the clear stays pending and the id reserved".into(),
                 ),
-            }
+            )
         }
     })
 }
@@ -964,7 +963,7 @@ mod tests {
     #[test]
     fn as58_a_stale_digest_refuses_the_reload_first() {
         let p = file("stale.toml", b"x = 1\n");
-        let (digest, r) = validate_file(&p, None, |_| Ok(Vec::new()), Some(&"0".repeat(64)), &[]);
+        let (digest, r) = validate_file(&p, None, None, |_| Ok(Vec::new()), Some(&"0".repeat(64)), &[]);
         assert_eq!(digest, Some(config::digest(b"x = 1\n")));
         let e = r.err().unwrap();
         assert_eq!(e.len(), 1, "{e:?}");
@@ -975,7 +974,7 @@ mod tests {
         crate::doc::testing::expect_code(&serde_json::to_value(findings).unwrap(), Code::DigestMismatch);
         // The current digest passes the condition: the file's own problems
         // follow.
-        let (_, r) = validate_file(&p, None, |_| Ok(Vec::new()), digest.as_deref(), &[]);
+        let (_, r) = validate_file(&p, None, None, |_| Ok(Vec::new()), digest.as_deref(), &[]);
         assert_eq!(r.err().unwrap()[0].code, Code::ConfigInvalid);
         let _ = std::fs::remove_file(p);
     }

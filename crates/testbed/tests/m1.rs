@@ -1198,8 +1198,7 @@ fn as19_forget_uplink_stays_pending_across_a_crash() -> Result<()> {
     assert!(!out.status.success(), "{}", polywan::output_text(&out));
     f.wait_exit(&t, Duration::from_secs(10))?;
     faults.disarm()?;
-    let text = std::fs::read_to_string(f.state.join("manifest.json"))?;
-    let manifest: serde_json::Value = serde_json::from_str(text.split_once('\n').context("header")?.1)?;
+    let manifest = state_body(&f.state.join("manifest.json"), "manifest")?;
     assert_eq!(manifest["pending_clears"][0]["key"], "a", "recorded before the crash");
     assert!(manifest_bindings(&f)?.contains(&("uplink".into(), "a".into(), 1)));
     // Restarted with a new uplink: the id stays reserved.
@@ -1253,13 +1252,9 @@ fn uplink_bindings(f: &polywan::Polywan) -> Result<Vec<(String, u64, bool)>> {
     Ok(v)
 }
 
-/// The bindings recorded in the manifest: kind, key, number. The file is
-/// a header line and a JSON body (IMPL-5).
+/// The bindings recorded in the manifest: kind, key, number.
 fn manifest_bindings(f: &polywan::Polywan) -> Result<Vec<(String, String, u64)>> {
-    let text = std::fs::read_to_string(f.state.join("manifest.json"))?;
-    let (header, body) = text.split_once('\n').context("the manifest's header")?;
-    anyhow::ensure!(header.starts_with("polywan manifest 2 "), "{header}");
-    let v: serde_json::Value = serde_json::from_str(body)?;
+    let v = state_body(&f.state.join("manifest.json"), "manifest")?;
     Ok(v["bindings"]
         .as_array()
         .into_iter()
@@ -1314,14 +1309,14 @@ fn as41_downlink_prefix_and_off_subnet_gateway(fam: Family) -> Result<()> {
         ),
     };
     t.router().ip(&format!("{} route del {lan} dev lan", fam.flag()))?;
-    let f = t.start_polywan(&polywan::family(&ab(), fam))?;
+    let mut f = t.start_polywan(&polywan::family(&ab(), fam))?;
     f.wait_installed(&t)?;
     assert!(
         f.log().contains(&format!("the prefix {lan} is not in the main table")),
         "{}",
         f.log()
     );
-    drop(f);
+    f.stop()?;
     t.router().ip(restore)?;
     // Provider A answers on an address outside the customer subnet.
     let host = if fam == Family::V4 { "32" } else { "128 nodad" };
@@ -1331,15 +1326,18 @@ fn as41_downlink_prefix_and_off_subnet_gateway(fam: Family) -> Result<()> {
         let a = UplinkSpec::new(Uplink::A).path(fam, &format!("gateway = \"{gw}\"\n{extra}"));
         polywan::family(&[a, UplinkSpec::new(Uplink::B)], fam)
     };
-    let f = t.start_polywan(&off(false))?;
+    // One state directory throughout (IMPL-6: no manifest, no adoption).
+    f.write_config(&off(false))?;
+    f.start(&t)?;
     f.wait_installed(&t)?;
     assert_eq!(
         balancing_members(&t, fam)?,
         ["wanb"],
         "A not ready without gateway_onlink"
     );
-    drop(f);
-    let f = t.start_polywan(&off(true))?;
+    f.stop()?;
+    f.write_config(&off(true))?;
+    f.start(&t)?;
     f.wait_installed(&t)?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(5))?;
     let route = path_route(&t, fam, 1001)?;
@@ -1651,13 +1649,16 @@ fn as30_replies_with_an_empty_active_set(fam: Family) -> Result<()> {
             "\"tcp:[2620:fe::fe]:443\", \"tcp:[2001:4860:4860::8888]:443\"",
         ),
     };
-    // TCP first; the ICMP configuration stays for the rest.
-    let mut running: Option<polywan::Polywan> = None;
+    // TCP first; the ICMP configuration stays for the rest. One state
+    // directory: without its manifest the second start would refuse the
+    // first one's objects (IMPL-6).
+    let mut f = t.prepare_polywan(&config(tcp))?;
     for (kind, targets) in [("TCP", tcp), ("ICMP", icmp)] {
-        if let Some(mut f) = running.take() {
+        if kind == "ICMP" {
             f.stop()?;
+            f.write_config(&config(targets))?;
         }
-        let f = t.start_polywan(&config(targets))?;
+        f.start(&t)?;
         f.wait_installed(&t)?;
         assert!(balancing_members(&t, fam)?.is_empty());
         std::thread::sleep(Duration::from_secs(5));
@@ -1667,9 +1668,7 @@ fn as30_replies_with_an_empty_active_set(fam: Family) -> Result<()> {
             f.log()
         );
         assert_eq!(gateway(&t, fam, Uplink::A)?, "", "no operating-system default route");
-        running = Some(f);
     }
-    let mut f = running.expect("started");
     let _client = serve_in(&t, Node::Client)?;
     let _router = serve_in(&t, Node::Router)?;
     t.router().nft(&format!(
@@ -1810,11 +1809,8 @@ fn as38_warm_restart_and_cold_start_after_reboot(fam: Family) -> Result<()> {
     t.upstream_down(Uplink::A)?;
     wait_members(&t, fam, &["wanb"], Duration::from_secs(10))?;
     let checkpoint = f.dir.join("state/health.json");
-    let stamp = |p: &std::path::Path| -> Result<u64> {
-        let text = std::fs::read_to_string(p)?;
-        let v: serde_json::Value = serde_json::from_str(text.split_once('\n').context("header")?.1)?;
-        Ok(v["boottime_ms"].as_u64().unwrap_or(0))
-    };
+    let stamp =
+        |p: &std::path::Path| -> Result<u64> { Ok(state_body(p, "health")?["boottime_ms"].as_u64().unwrap_or(0)) };
     let first = stamp(&checkpoint)?;
     // Rewritten at least every 30 s without transitions.
     t.wait_for("the checkpoint rewritten", Duration::from_secs(32), || {
@@ -1833,8 +1829,10 @@ fn as38_warm_restart_and_cold_start_after_reboot(fam: Family) -> Result<()> {
     f.stop()?;
     // Reboot: another boot identifier.
     let text = std::fs::read_to_string(&checkpoint)?;
-    let v: serde_json::Value = serde_json::from_str(&text)?;
-    let boot = v["boot_id"].as_str().unwrap_or_default().to_owned();
+    let boot = state_body(&checkpoint, "health")?["boot_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     std::fs::write(&checkpoint, text.replace(&boot, "00000000-0000-0000-0000-000000000000"))?;
     f.start(&t)?;
     f.wait_log(

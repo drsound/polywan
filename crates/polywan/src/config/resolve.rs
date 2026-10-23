@@ -266,6 +266,12 @@ impl Config {
             )
             .collect()
     }
+
+    /// Whether this configuration uses the key (FR-MARK-4): an uplink or
+    /// overlay configured, a selection or group a policy names.
+    pub fn uses(&self, kind: BindingKind, key: &str) -> bool {
+        self.binding_keys().iter().any(|(k, n)| *k == kind && n == key)
+    }
 }
 
 /// A feature the 2.0 runtime cannot apply yet (design note D3).
