@@ -485,6 +485,21 @@ impl Polywan {
 
     /// The sequence number of the latest event, a cursor for
     /// [`Polywan::wait_event`].
+    /// How the running daemon's start found the installation: the `start`
+    /// of its `daemon_started` event (FR-EV-1, FR-REC-8).
+    pub fn started(&self) -> Result<String> {
+        let page = self.get("/v1/events")?;
+        page["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter(|e| e["type"] == "daemon_started")
+            .find_map(|e| e["start"].as_str())
+            .map(str::to_owned)
+            .context("no daemon_started event with `start`")
+    }
+
     pub fn latest_event(&self) -> Result<u64> {
         Ok(self.events()?.last().map_or(0, |e| e.0))
     }

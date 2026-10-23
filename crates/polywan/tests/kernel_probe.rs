@@ -100,6 +100,7 @@ async fn one_round(s: Spec) -> probe::RoundReport {
     match r {
         Report::Round(r) => r,
         Report::Failed(e) => panic!("prober failed: {:?}", e.error),
+        Report::Ended(..) => panic!("prober ended"),
     }
 }
 

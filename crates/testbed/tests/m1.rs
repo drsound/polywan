@@ -970,12 +970,35 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
     t.wait_for("the same nftables table back", Duration::from_secs(13), || {
         Ok(table()? == installed)
     })?;
+    // A `nop` landing (B + 578, the default stage's): back within 1 s; while
+    // it is missing its `goto` rules continue to the next rule, and new
+    // connections meanwhile leak nothing.
+    t.reset_counters()?;
+    let start = Instant::now();
+    std::thread::scope(|s| -> Result<()> {
+        let traffic = s.spawn(|| t.connect_many(Node::Client, fam, 20, 100, false));
+        r.ip(&format!("{flag} rule del pref 1578"))?;
+        t.wait_for("the landing back", Duration::from_secs(2), || {
+            Ok(polywan_rules(&t, fam)? == rules)
+        })?;
+        assert!(
+            start.elapsed() <= Duration::from_secs(1),
+            "landing repaired after {:?}",
+            start.elapsed()
+        );
+        let c = traffic
+            .join()
+            .map_err(|_| anyhow::anyhow!("traffic thread panicked"))??;
+        assert!(c.iter().all(|c| c.outcome == Outcome::Ok), "{:?}", tally(&c));
+        Ok(())
+    })?;
+    assert_eq!(t.leaks(fam)?, 0, "no leak while the landing was missing");
     // Repeated deletions: after the fourth rule removal in five minutes (the
-    // balancing rule above counts) immediate repairs stop until a full
-    // reconciliation.
-    for n in 1..=3 {
+    // balancing rule and the landing above count) immediate repairs stop
+    // until a full reconciliation.
+    for n in 1..=2 {
         r.ip(&format!("{flag} rule del pref 1699"))?;
-        if n < 3 {
+        if n < 2 {
             t.wait_for("the final guard back", Duration::from_secs(2), || {
                 Ok(polywan_rules(&t, fam)? == rules)
             })?;
@@ -1085,14 +1108,27 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
     assert_eq!(trials, 1, "{}", f.log());
     t.wait_for("the full reconciliation's repair", Duration::from_secs(60), &guard)?;
 
-    // A deletion every second: one trial after 5 s of silence (the rule is
-    // already absent, so its deletions fail without notification), removed
-    // at once, then nothing until a full reconciliation.
+    // A single deletion more than 5 s after the full reconciliation: its
+    // own trial 5 s later (a trial with nothing held is not made, PK7-F10).
+    std::thread::sleep(Duration::from_secs(7));
+    r.ip("-4 rule del pref 1699")?;
+    let removed = Instant::now();
+    t.wait_for("the single deletion's trial", Duration::from_secs(8), &guard)?;
+    assert!(
+        (Duration::from_millis(4500)..Duration::from_millis(7000)).contains(&removed.elapsed()),
+        "trial after {:?}",
+        removed.elapsed()
+    );
+
+    // A deletion of another rule every second: one trial after 5 s of
+    // silence (the rule is already absent, so its deletions fail without
+    // notification), removed at once, then nothing until a full
+    // reconciliation.
     let stop = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|sc| -> Result<()> {
         let deleter = sc.spawn(|| {
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = r.output("ip", ["-4", "rule", "del", "pref", "1699"]);
+                let _ = r.output("ip", ["-4", "rule", "del", "pref", "1602"]);
                 std::thread::sleep(Duration::from_secs(1));
             }
         });
@@ -2380,6 +2416,7 @@ fn as47_startup_with_existing_artifacts(fam: Family) -> Result<()> {
     let t = build();
     let mut f = t.start_polywan(&stack(fam, &ab()))?;
     f.wait_installed(&t)?;
+    assert_eq!(f.started()?, "cold");
     t.upstream_down(Uplink::A)?;
     wait_members(&t, fam, &["wanb"], Duration::from_secs(10))?;
     let rules = polywan_rules(&t, fam)?;
@@ -2401,6 +2438,7 @@ fn as47_startup_with_existing_artifacts(fam: Family) -> Result<()> {
     )?;
     f.wait_installed(&t)?;
     assert_eq!(polywan_rules(&t, fam)?, rules, "adopted without duplicates");
+    assert_eq!(f.started()?, "adopted");
     wait_members(&t, fam, &["wanb"], Duration::from_secs(5))?;
     let report = intact.stop()?;
     assert_eq!(report.uplink(), Some(Uplink::B));
@@ -2411,9 +2449,11 @@ fn as47_startup_with_existing_artifacts(fam: Family) -> Result<()> {
     let damaged = flow(91)?;
     std::thread::sleep(Duration::from_millis(500));
 
-    // (2) Partial artifacts with live marks and a recent checkpoint.
+    // (2) Partial artifacts with live marks and a recent checkpoint (the
+    // final guard is a kind of its own: the state is partial).
     f.kill()?;
     t.router().ip(&format!("{} rule del pref 1202", fam.flag()))?;
+    t.router().ip(&format!("{} rule del pref 1699", fam.flag()))?;
     t.router().ip(&format!("{} route del default table 1000", fam.flag()))?;
     std::thread::sleep(Duration::from_secs(1));
     f.start(&t)?;
@@ -2427,6 +2467,7 @@ fn as47_startup_with_existing_artifacts(fam: Family) -> Result<()> {
     t.wait_for("the layout repaired", Duration::from_secs(3), || {
         Ok(polywan_rules(&t, fam)? == rules)
     })?;
+    assert_eq!(f.started()?, "repaired");
     wait_members(&t, fam, &["wanb"], Duration::from_secs(3))?;
     std::thread::sleep(Duration::from_secs(1));
     let report = damaged.stop()?;

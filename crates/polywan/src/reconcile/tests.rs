@@ -730,7 +730,7 @@ fn guarded(system: &System, cfg: &Resolved, phase: Phase) -> Desired {
     let mut i = input(&[1, 2]);
     i.interfaces = Input::configured_interfaces(cfg);
     let mut d = plan::plan(cfg, &i);
-    for f in guarded_families(system, Layout::of(cfg), 249, &d, phase, &BTreeSet::new()) {
+    for f in guarded_families(system, Layout::of(cfg), 249, &d, phase, &BTreeSet::new(), &[]) {
         d.rules.insert(Layout::of(cfg).transition_guard(f));
     }
     d
@@ -1020,11 +1020,59 @@ fn a_deleted_guard_comes_back_by_intent() {
     });
     let none = BTreeSet::new();
     assert!(
-        guarded_families(&s, layout, 249, &plain, Phase::Active, &none).is_empty(),
+        guarded_families(&s, layout, 249, &plain, Phase::Active, &none, &[]).is_empty(),
         "without the intent the rest reads as an append"
     );
     assert_eq!(
-        guarded_families(&s, layout, 249, &plain, Phase::Active, &[Family::V4].into()),
+        guarded_families(&s, layout, 249, &plain, Phase::Active, &[Family::V4].into(), &[]),
         [Family::V4].into()
+    );
+}
+
+/// PK7-F11: a third party's deletion of one rule of a middle local policy
+/// is a repair, not a rewrite: no guard, also while FR-COEX-4 holds the
+/// rule's repair; both rules of the policy missing still read as a change.
+#[test]
+fn a_repaired_local_policy_rule_needs_no_guard() {
+    let cfg = local_config(&[("a", 34, "a"), ("b", 35, "b"), ("c", 36, "a")]);
+    let mut s = installed(&cfg);
+    let layout = Layout::of(&cfg);
+    let plain = plan::plan(&cfg, &{
+        let mut i = input(&[1, 2]);
+        i.interfaces = Input::configured_interfaces(&cfg);
+        i
+    });
+    let none = BTreeSet::new();
+    let take = |s: &mut System, kind: RuleKind| {
+        let i = s
+            .rules
+            .iter()
+            .position(|r| layout.kind(r.priority) == Some(kind))
+            .expect("installed");
+        s.rules.remove(i)
+    };
+    let lookup = take(&mut s, RuleKind::LocalPolicyLookup(1));
+    assert!(
+        guarded_families(&s, layout, 249, &plain, Phase::Active, &none, &[]).is_empty(),
+        "a repair"
+    );
+    assert!(
+        guarded_families(
+            &s,
+            layout,
+            249,
+            &plain,
+            Phase::Active,
+            &none,
+            std::slice::from_ref(&lookup)
+        )
+        .is_empty(),
+        "held"
+    );
+    let _end = take(&mut s, RuleKind::LocalPolicyEnd(1));
+    assert_eq!(
+        guarded_families(&s, layout, 249, &plain, Phase::Active, &none, &[]),
+        [Family::V4].into(),
+        "a whole middle policy missing"
     );
 }

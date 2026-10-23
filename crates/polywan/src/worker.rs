@@ -768,6 +768,7 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
         }
         PersistJob::Relinquish { seq, keys } => {
             let mut failures = Vec::new();
+            let before = manifest.clone();
             let h = sysctl::relinquish(&mut manifest, &keys, sysctl::read, sysctl::write);
             for k in &h.restored {
                 info!("restored {} (no longer managed)", sysctl::dotted(k));
@@ -783,6 +784,10 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             }
             if let Err(e) = dir.write_manifest(&manifest) {
                 failures.push(format!("manifest: {e}"));
+                // The file still lists the keys: they stay recorded, so the
+                // retry writes it again (a key restored meanwhile no longer
+                // holds PolyWAN's value and is released then).
+                manifest = before;
             }
             let result = if failures.is_empty() {
                 Ok(())

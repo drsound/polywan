@@ -724,3 +724,76 @@ async fn a_token_waits_for_a_pending_retirement() {
     );
     ip("route flush table 5000");
 }
+
+/// PK7-R2: a stream of routing notifications does not hold back an nftables
+/// transaction queued behind it (FR-KS-8's repair must not wait for the
+/// routing churn to end): it is forwarded after the next routing item, not
+/// after all of them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs root in a private network namespace"]
+async fn nftables_events_are_not_starved_by_routing_notifications() {
+    use polywan::inbox::Item;
+    use polywan::netlink::{Subscription, groups, nftables};
+    use polywan::observer::task::{Observed, Observer, run};
+    use tokio::sync::mpsc;
+    private_netns();
+    topology();
+    let (_requests, requests_rx) = mpsc::channel(16);
+    // A State inbox of one item, not read yet: the routing burst stays
+    // queued on the socket while the transaction arrives behind it.
+    let (state, mut inbox) = mpsc::channel(1);
+    let (_retire, retired) = mpsc::unbounded_channel();
+    let (_advertise, advertisements) = mpsc::unbounded_channel();
+    let o = Observer {
+        routes: Subscription::new(&groups::ALL, 16 << 20).unwrap(),
+        nftables: nftables::Subscription::new(1 << 20).unwrap(),
+        advertisements,
+        dumper: Client::new().unwrap(),
+        retired,
+    };
+    tokio::spawn(run(o, requests_rx, state));
+    let text: String = (0..16000u32)
+        .map(|i| format!("route add {}/32 dev lo table 5001\n", Ipv4Addr::from(0x0a64_0000 + i)))
+        .collect();
+    let mut c = Command::new("ip");
+    c.args(["-batch", "-"]).stdin(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(
+        Command::new("nft")
+            .args(["add", "table", "inet", "starve_test"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Items in order: routing items until the transaction, then the rest.
+    let mut before = 0;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let i = tokio::time::timeout_at(deadline, inbox.recv())
+            .await
+            .expect("the transaction was never forwarded")
+            .unwrap();
+        match i {
+            Item::Observed(Observed::Nftables(_)) => break,
+            Item::Observed(Observed::Notifications(_)) => before += 1,
+            _ => {}
+        }
+    }
+    let mut after = 0;
+    while let Ok(Some(i)) = tokio::time::timeout(std::time::Duration::from_millis(500), inbox.recv()).await {
+        if matches!(i, Item::Observed(Observed::Notifications(_))) {
+            after += 1;
+        }
+    }
+    assert!(
+        after > 0 && before <= 5,
+        "the transaction came after {before} routing items, {after} after it"
+    );
+    let _ = Command::new("nft")
+        .args(["delete", "table", "inet", "starve_test"])
+        .status();
+    ip("route flush table 5001");
+}

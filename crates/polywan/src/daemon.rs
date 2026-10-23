@@ -24,7 +24,7 @@ use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer, St
 use crate::doc::finding::logged;
 use crate::doc::{
     Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Finding, HealthState, Object, ObjectKind, ReloadResult,
-    RepairedKind, SelectionReason, Severity, StepKind, WriteResult,
+    RepairedKind, SelectionReason, Severity, StartKind, StepKind, WriteResult,
 };
 use crate::events::{self, Bus, EventBody, NewEvent};
 use crate::external;
@@ -160,6 +160,26 @@ struct Ownership {
     conflict: bool,
     clean_reconciliations: u8,
     trial: Trial,
+    /// What the trials since the last full reconciliation restored: the
+    /// removal of one of them ends the trials (PK7-F10).
+    released: Vec<Removed>,
+}
+
+/// An artifact a third party removed, as FR-COEX-4's trials tell them apart.
+#[derive(Clone, Debug, PartialEq)]
+enum Removed {
+    /// A rule: its family, priority and shape.
+    Rule(Family, u32, Option<(crate::plan::Selector, crate::plan::Action)>),
+    /// A route of a table.
+    Route(Family, u32),
+    Table,
+    Setting,
+}
+
+impl Removed {
+    fn rule(r: &crate::netlink::msg::ObservedRule) -> Removed {
+        Removed::Rule(r.family, r.priority, r.shape.clone())
+    }
 }
 
 /// FR-COEX-4's trial repair of a kind while its conflict is active.
@@ -167,8 +187,8 @@ struct Ownership {
 enum Trial {
     /// Due 5 s after the last observed third-party removal of the kind.
     Waiting(Instant),
-    /// Made; a removal of it ends the trials until the next full
-    /// reconciliation.
+    /// Made (it restored something held); a removal of what it restored
+    /// ends the trials until the next full reconciliation.
     Made,
     #[default]
     Spent,
@@ -422,7 +442,10 @@ struct Daemon {
     /// Sequence numbers of the jobs given to the lanes.
     seq: u64,
     nft_flight: Option<NftFlight>,
-    inspection: Option<u64>,
+    /// The inspection queued or in flight, and `table_changes` when it was
+    /// queued: a third party's change counted since makes its listing stale
+    /// (PK7-R1).
+    inspection: Option<(u64, u64)>,
     /// The inspection queued or in flight serves a full reconciliation.
     inspection_full: bool,
     /// Scopes whose settings the persistence lane is applying, with the
@@ -595,6 +618,9 @@ struct Daemon {
     /// a later one, even one already past, is still due (FR-DISC-5).
     expiry_checked: std::time::Instant,
     last_checkpoint: Instant,
+    /// When the last pass started: a retry whose time passed before it was
+    /// seen by it (PK7-R4).
+    last_pass: Instant,
 }
 
 const RECEIVE_BUFFER: usize = 4 << 20;
@@ -961,6 +987,7 @@ pub async fn run(opts: Options) -> Result<()> {
         reread: BTreeSet::new(),
         expiry_checked: std::time::Instant::now(),
         last_checkpoint: Instant::now(),
+        last_pass: Instant::now(),
         cfg,
     };
     if opts.dry_run {
@@ -1086,8 +1113,19 @@ pub async fn run(opts: Options) -> Result<()> {
         "polywan {} started",
         env!("CARGO_PKG_VERSION")
     );
+    // FR-EV-1: `start` says how the start found the installation (FR-REC-8).
+    let start = match d.phase {
+        reconcile::Phase::Installing => StartKind::Cold,
+        reconcile::Phase::Active => StartKind::Adopted,
+        reconcile::Phase::Repairing => StartKind::Repaired,
+    };
     d.pending_events.push(NewEvent::new(
-        EventBody::daemon_started(),
+        EventBody::DaemonStarted {
+            reason: None,
+            detail: None,
+            start: Some(start),
+            digest: Some(d.cfg.digest.clone()),
+        },
         format!("polywan {} started: {}", env!("CARGO_PKG_VERSION"), d.startup),
     ));
     if d.cfg.firewall.mode == FirewallMode::External {
@@ -1648,7 +1686,7 @@ impl Daemon {
                 let mut held = false;
                 if differs && self.nft_applied.is_some() {
                     warn!("the nftables table is missing or was changed by a third party; it will be replaced");
-                    self.count_removal(RepairedKind::Nftables);
+                    self.count_removal(RepairedKind::Nftables, Removed::Table);
                     self.table_changes += 1;
                     let kill_switch = self.cfg.routing.overlay_kill_switch;
                     if kill_switch {
@@ -1883,7 +1921,7 @@ impl Daemon {
         }
     }
 
-    fn count_removal(&mut self, kind: RepairedKind) {
+    fn count_removal(&mut self, kind: RepairedKind, removed: Removed) {
         self.repairs.insert(kind);
         self.removals_seen += 1;
         let o = self.ownership.entry(kind).or_default();
@@ -1898,10 +1936,12 @@ impl Daemon {
         }
         o.clean_reconciliations = 0;
         o.trial = match o.trial {
-            // The trial repair was removed again: no more trials until the
+            // A trial repair was removed again: no more trials until the
             // next full reconciliation.
-            Trial::Made | Trial::Spent => Trial::Spent,
-            Trial::Waiting(_) => Trial::Waiting(now),
+            _ if o.released.contains(&removed) => Trial::Spent,
+            Trial::Spent => Trial::Spent,
+            // Another artifact: its own trial 5 s after this removal.
+            Trial::Made | Trial::Waiting(_) => Trial::Waiting(now),
         };
         if o.removals.len() > 3 && !o.conflict {
             o.conflict = true;
@@ -1954,8 +1994,19 @@ impl Daemon {
             || (self.cfg.routing.overlay_kill_switch && kind.is_some_and(|k| self.kill_switch_kinds.contains(&k)))
     }
 
+    /// Whether repairs of `kind` are held (FR-COEX-4).
+    fn held(&self, kind: RepairedKind) -> bool {
+        match kind {
+            RepairedKind::Rule => !self.held_rules.is_empty(),
+            RepairedKind::Route => !self.held_routes.is_empty(),
+            RepairedKind::Nftables => self.held_table,
+            RepairedKind::Sysctl => false,
+        }
+    }
+
     /// FR-COEX-4's trials that are due: the held artifacts of their kind
-    /// are let through once.
+    /// are let through once. A kind with nothing held makes no trial: it
+    /// waits for the next removal (PK7-F10).
     fn trials(&mut self) {
         let now = Instant::now();
         let due: Vec<RepairedKind> = self
@@ -1963,35 +2014,41 @@ impl Daemon {
             .iter()
             .filter(|(_, o)| o.conflict && matches!(o.trial, Trial::Waiting(t) if now >= t + TRIAL_AFTER))
             .map(|(k, _)| *k)
+            .filter(|k| self.held(*k))
             .collect();
         for kind in due {
             info!(
                 kind = kind.as_str(),
                 "trial repair during an ownership conflict (FR-COEX-4)"
             );
+            let released: Vec<Removed> = match kind {
+                RepairedKind::Rule => self.held_rules.drain(..).map(|r| Removed::rule(&r)).collect(),
+                RepairedKind::Route => std::mem::take(&mut self.held_routes)
+                    .into_iter()
+                    .map(|(f, t)| Removed::Route(f, t))
+                    .collect(),
+                RepairedKind::Nftables => {
+                    self.held_table = false;
+                    self.nft_missing = true;
+                    vec![Removed::Table]
+                }
+                RepairedKind::Sysctl => Vec::new(),
+            };
             if let Some(o) = self.ownership.get_mut(&kind) {
                 o.trial = Trial::Made;
-            }
-            match kind {
-                RepairedKind::Rule => self.held_rules.clear(),
-                RepairedKind::Route => self.held_routes.clear(),
-                RepairedKind::Nftables => {
-                    if std::mem::take(&mut self.held_table) {
-                        self.nft_missing = true;
-                    }
-                }
-                RepairedKind::Sysctl => {}
+                o.released.extend(released);
             }
             self.dirty = true;
         }
     }
 
-    /// When the next trial repair is due.
+    /// When the next trial repair is due: only for a kind with something
+    /// held.
     fn next_trial(&self) -> Option<Instant> {
         self.ownership
-            .values()
-            .filter(|o| o.conflict)
-            .filter_map(|o| match o.trial {
+            .iter()
+            .filter(|(k, o)| o.conflict && self.held(**k))
+            .filter_map(|(_, o)| match o.trial {
                 Trial::Waiting(t) => Some(t + TRIAL_AFTER),
                 _ => None,
             })
@@ -2020,6 +2077,7 @@ impl Daemon {
             }
             // A full reconciliation repairs, and allows one more trial.
             o.trial = Trial::Waiting(Instant::now());
+            o.released.clear();
             if clean {
                 o.clean_reconciliations += 1;
                 if o.clean_reconciliations >= 2 {
@@ -2093,7 +2151,7 @@ impl Daemon {
                 priority = r.priority,
                 "PolyWAN artifact removed by a third party"
             );
-            self.count_removal(RepairedKind::Rule);
+            self.count_removal(RepairedKind::Rule, Removed::rule(&r));
             let kind = self.layout.kind(r.priority);
             if self.cfg.routing.overlay_kill_switch && kind.is_some_and(|k| self.kill_switch_kinds.contains(&k)) {
                 self.kill_switch_compromised();
@@ -2109,7 +2167,7 @@ impl Daemon {
                 table = key.1,
                 "PolyWAN artifact removed by a third party"
             );
-            self.count_removal(RepairedKind::Route);
+            self.count_removal(RepairedKind::Route, Removed::Route(key.0, key.1));
             if !self.immediate_repairs(RepairedKind::Route) {
                 self.held_routes.insert(key);
             }
@@ -2270,6 +2328,16 @@ impl Daemon {
                 {
                     p.prober = None;
                     self.dirty = true;
+                }
+            }
+            probe::Report::Ended(path, generation) => {
+                if self.paths.get(&path).is_some_and(|p| p.generation == generation) {
+                    error!(uplink = path.uplink.get(), family = %path.family, "a prober ended unexpectedly");
+                    self.fatal = Some(format!(
+                        "the prober of uplink {} ({}) ended unexpectedly",
+                        path.uplink.get(),
+                        path.family
+                    ));
                 }
             }
             probe::Report::Round(r) => {
@@ -3173,10 +3241,12 @@ impl Daemon {
                 scope: scope.clone(),
                 settings: wanted.0.clone(),
                 manage: wanted.1,
-                repair: self.sysctls_repair.remove(&scope),
+                repair: self.sysctls_repair.contains(&scope),
             };
             match self.lanes.persist(job) {
                 Ok(()) => {
+                    // Kept for the retry when the lane was full (PK7-F19).
+                    self.sysctls_repair.remove(&scope);
                     self.sysctls_flight.insert(scope, (seq, wanted));
                 }
                 // Retried by the next pass.
@@ -3202,7 +3272,7 @@ impl Daemon {
                 // of kind `sysctl`, counted as a third party's (FR-COEX-4).
                 for key in repaired {
                     warn!("{} was changed by a third party: set again", sysctl::dotted(&key));
-                    self.count_removal(RepairedKind::Sysctl);
+                    self.count_removal(RepairedKind::Sysctl, Removed::Setting);
                 }
                 self.sysctls_pending.remove(&scope);
                 self.sysctls_applied.insert(scope.clone(), job);
@@ -3239,13 +3309,14 @@ impl Daemon {
                     },
                 );
             }
-            (Err(e), SysctlScope::Global) => {
-                self.sysctls_applied.remove(&scope);
-                self.failed(
-                    Failure::new("set sysctls", FailureKind::Sysctl, e),
-                    SYSCTL_ATTEMPT.to_owned(),
-                )
-            }
+            // The settings last applied stay recorded: a failed repair at a
+            // full reconciliation is retried without holding the passes, as
+            // FR-DISC-7's gate holds them only for settings never applied
+            // (PK7-F17).
+            (Err(e), SysctlScope::Global) => self.failed(
+                Failure::new("set sysctls", FailureKind::Sysctl, e),
+                SYSCTL_ATTEMPT.to_owned(),
+            ),
         }
     }
 
@@ -3261,6 +3332,7 @@ impl Daemon {
     /// kernel then shows.
     fn step(&mut self) {
         self.planned = false;
+        self.last_pass = Instant::now();
         self.trials();
         // FR-REC-3: sysctls before the routes and rules that rely on them.
         if !self.sysctls_pending.is_empty() {
@@ -3369,6 +3441,7 @@ impl Daemon {
             &desired,
             self.phase,
             &self.guard_intent,
+            &self.held_rules,
         );
         for family in &self.guard_intent {
             desired.rules.insert(self.layout.transition_guard(*family));
@@ -3576,7 +3649,13 @@ impl Daemon {
         if !self.nft_missing {
             self.recover("kill_switch_compromised");
         }
-        for kind in std::mem::take(&mut self.repairs) {
+        // FR-COEX-3: a repair is reported once it completed, not while
+        // FR-COEX-4 holds it (PK7-F12).
+        let (done, held): (BTreeSet<RepairedKind>, BTreeSet<RepairedKind>) = std::mem::take(&mut self.repairs)
+            .into_iter()
+            .partition(|k| !self.held(*k));
+        self.repairs = held;
+        for kind in done {
             crate::metrics::Totals::count(&mut self.totals().repairs, kind);
             self.pending_events.push(
                 NewEvent::new(
@@ -3849,7 +3928,7 @@ impl Daemon {
                 nft: self.cfg.firewall.nft_path.clone(),
             };
             match self.lanes.nft(job) {
-                Ok(()) => self.inspection = Some(seq),
+                Ok(()) => self.inspection = Some((seq, self.table_changes)),
                 Err(Lost::Full) => self.inspect_again = true,
                 Err(Lost::Closed) => self.lost(),
             }
@@ -3912,7 +3991,7 @@ impl Daemon {
             pid,
             "PolyWAN's nftables table was changed by another process: it is replaced"
         );
-        self.count_removal(RepairedKind::Nftables);
+        self.count_removal(RepairedKind::Nftables, Removed::Table);
         let kill_switch = self.cfg.routing.overlay_kill_switch;
         if kill_switch {
             self.kill_switch_compromised();
@@ -4370,21 +4449,27 @@ impl Daemon {
                 flowtables,
                 ruleset,
             } => {
-                if self.inspection.take_if(|s| *s == seq).is_some() {
+                if let Some((_, changes)) = self.inspection.take_if(|(s, _)| *s == seq) {
                     let full = std::mem::take(&mut self.inspection_full);
                     // The lane runs its jobs in order: a listing that arrives
                     // while a transaction is in flight was taken before it,
-                    // and is discarded (design D10); one more follows.
+                    // and is discarded (design D10); one more follows. A
+                    // listing taken before a third party's change that the
+                    // State has seen since is stale: it must not cancel the
+                    // repair that change requires (PK7-R1); it is taken again.
                     let inspected = flowtables.is_ok() && table.is_ok();
-                    if self.nft_flight.is_none() {
-                        self.check_nft(table);
-                    } else {
+                    let stale = changes != self.table_changes;
+                    if self.nft_flight.is_some() {
                         self.inspect_again = true;
                         self.inspection_full |= full;
+                    } else if stale {
+                        self.inspect_nft(full);
+                    } else {
+                        self.check_nft(table);
                     }
                     self.record_flowtables(&flowtables, full);
                     self.record_writers(&ruleset);
-                    if full && inspected && !self.inspect_again {
+                    if full && inspected && !stale && !self.inspect_again {
                         self.full_round_done(false);
                     }
                     self.dirty = true;
@@ -4453,11 +4538,16 @@ impl Daemon {
                 info!("a netlink dump was still interrupted after its retries: full resynchronisation");
                 next_full = next_full.min(Instant::now() + RESYNC_AFTER_INTERRUPTED);
             }
+            // Only retries that no pass has seen due wake the loop: one that
+            // a pass saw due is running or held by work in flight, whose
+            // completion starts the next pass (PK7-R4: no wake-up in the
+            // past while it runs).
             let wake = self
                 .backoffs
                 .values()
                 .chain(self.sysctl_retries.values())
                 .map(|r| r.at)
+                .filter(|at| *at > self.last_pass)
                 .chain(self.notify_retry)
                 .chain(self.next_trial())
                 .chain(self.next_expiry())

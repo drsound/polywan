@@ -162,16 +162,36 @@ pub async fn run(
                     retire!(pid, succeeded, true);
                     None
                 }
+                // After an item of either subscription, one bounded item of
+                // the other and the waiting advertisements: a stream on one
+                // socket (a routing daemon's churn, a blocklist's set
+                // elements) never starves the other (PK7-R2).
                 n = o.routes.next() => {
                     let first = n.map_err(|e| format!("netlink subscription: {e}"))?;
                     let mut all = vec![first];
                     all.extend(o.routes.drain(BATCH).map_err(|e| format!("netlink subscription: {e}"))?.0);
                     forward(all, &send).await?;
+                    let (events, _) = o.nftables.drain(BATCH).map_err(|e| format!("nftables subscription: {e}"))?;
+                    for e in events {
+                        send(Observed::Nftables(e)).await?;
+                    }
+                    while let Ok(i) = o.advertisements.try_recv() {
+                        send(Observed::RouterAdvertisement(i)).await?;
+                    }
                     None
                 }
                 e = o.nftables.next() => {
                     let e = e.map_err(|e| format!("nftables subscription: {e}"))?;
                     send(Observed::Nftables(e)).await?;
+                    let (events, _) = o.nftables.drain(BATCH).map_err(|e| format!("nftables subscription: {e}"))?;
+                    for e in events {
+                        send(Observed::Nftables(e)).await?;
+                    }
+                    let (chunk, _) = o.routes.drain(BATCH).map_err(|e| format!("netlink subscription: {e}"))?;
+                    forward(chunk, &send).await?;
+                    while let Ok(i) = o.advertisements.try_recv() {
+                        send(Observed::RouterAdvertisement(i)).await?;
+                    }
                     None
                 }
                 Some(i) = o.advertisements.recv() => {

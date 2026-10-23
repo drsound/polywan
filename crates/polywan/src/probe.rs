@@ -124,19 +124,33 @@ pub struct StartError {
 pub enum Report {
     Round(RoundReport),
     Failed(StartError),
+    /// The prober of this path and generation ended unexpectedly (a panic):
+    /// FR-REC-7 ends the daemon.
+    Ended(PathKey, u64),
 }
 
-/// Starts the prober task of a path.
+/// Starts the prober task of a path. Its work runs in an inner task, so
+/// that a panic is reported ([`Report::Ended`]) rather than silent; aborting
+/// the returned handle aborts the inner task too.
 pub fn spawn<T: From<Report> + Send + 'static>(spec: Spec, tx: mpsc::Sender<T>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        if let Err(error) = run(&spec, &tx).await {
-            let _ = tx
-                .send(T::from(Report::Failed(StartError {
-                    path: spec.path,
-                    generation: spec.generation,
-                    error,
-                })))
-                .await;
+        let (path, generation) = (spec.path, spec.generation);
+        let inner_tx = tx.clone();
+        let mut inner = AbortOnDrop(tokio::spawn(async move {
+            if let Err(error) = run(&spec, &inner_tx).await {
+                let _ = inner_tx
+                    .send(T::from(Report::Failed(StartError {
+                        path: spec.path,
+                        generation: spec.generation,
+                        error,
+                    })))
+                    .await;
+            }
+        }));
+        if let Err(e) = (&mut inner.0).await
+            && e.is_panic()
+        {
+            let _ = tx.send(T::from(Report::Ended(path, generation))).await;
         }
     })
 }

@@ -242,8 +242,11 @@ fn is_overlay_rule(layout: Layout, o: &ObservedRule) -> bool {
 /// policies after the last observed slot nor a pure removal of the
 /// trailing ones. `intent`: the families guarded by the previous pass, so
 /// that a guard a third party deleted in the middle of a rewrite is
-/// restored rather than the rest read as an append (PK7-D16). A cold
-/// installation installs none.
+/// restored rather than the rest read as an append (PK7-D16). A rule
+/// missing from a policy whose other rule is in place, with nothing else
+/// changed, is a repair (FR-COEX-3), not a rewrite: no guard; `held`, the
+/// rules whose repair FR-COEX-4 suspends, count as present (PK7-F11). A
+/// cold installation installs none.
 pub fn guarded_families(
     system: &System,
     layout: Layout,
@@ -251,8 +254,10 @@ pub fn guarded_families(
     desired: &Desired,
     phase: Phase,
     intent: &BTreeSet<Family>,
+    held: &[ObservedRule],
 ) -> BTreeSet<Family> {
-    let observed = observed_rules(system, layout, protocol);
+    let mut observed = observed_rules(system, layout, protocol);
+    observed.extend(held);
     let mut out = BTreeSet::new();
     if phase == Phase::Installing {
         return out;
@@ -267,11 +272,8 @@ pub fn guarded_families(
             .iter()
             .filter(|r| r.family == family && local_slot(Some(r.kind)).is_some())
             .collect();
-        let new: Vec<u8> = d
-            .iter()
-            .filter(|r| !o.iter().any(|o| o.is(r, protocol)))
-            .filter_map(|r| local_slot(Some(r.kind)))
-            .collect();
+        let missing: Vec<&&Rule> = d.iter().filter(|r| !o.iter().any(|o| o.is(r, protocol))).collect();
+        let new: Vec<u8> = missing.iter().filter_map(|r| local_slot(Some(r.kind))).collect();
         let gone: Vec<u8> = o
             .iter()
             .filter(|o| !d.iter().any(|r| o.is(r, protocol)))
@@ -288,7 +290,17 @@ pub fn guarded_families(
         let after = |slots: &[u8], bound: Option<u8>| slots.iter().all(|s| bound.is_none_or(|b| *s > b));
         let append = gone.is_empty() && after(&new, kept_o);
         let trailing = new.is_empty() && after(&gone, kept_d);
-        if guarded || !(append || trailing) {
+        let partner = |k: RuleKind| match k {
+            RuleKind::LocalPolicyLookup(s) => RuleKind::LocalPolicyEnd(s),
+            RuleKind::LocalPolicyEnd(s) => RuleKind::LocalPolicyLookup(s),
+            k => k,
+        };
+        let repair = gone.is_empty()
+            && missing.iter().all(|r| {
+                d.iter()
+                    .any(|p| p.kind == partner(r.kind) && o.iter().any(|o| o.is(p, protocol)))
+            });
+        if guarded || !(append || trailing || repair) {
             out.insert(family);
         }
     }
