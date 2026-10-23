@@ -327,6 +327,9 @@ struct NftFlight {
     /// The count of third-party changes of the table when it started: a
     /// change observed meanwhile is repaired by another replacement.
     changes: u64,
+    /// The count of nftables overruns when it started: a replacement that
+    /// started after the last one discharges it.
+    overruns: u64,
 }
 
 /// A reload in progress: validated on the I/O runtime, then bound in the
@@ -596,9 +599,15 @@ struct Daemon {
     /// An inspection was discarded while a transaction was in flight: one
     /// more follows (design note 7 D10).
     inspect_again: bool,
-    /// The table is being replaced because nftables notifications were lost:
-    /// a further loss is answered by a comparison, not another replacement.
-    overrun_replacing: bool,
+    /// nftables overruns (lost notifications) so far; `overrun_due`: a
+    /// replacement started after the last one is owed (no comparison can
+    /// discharge it, since a lost change may be in the recorded listing),
+    /// not before `overrun_wait` (consecutive overruns space it out); the
+    /// last overrun and its spacing (PK7-N1, PK7-R14 to R19).
+    overruns: u64,
+    overrun_due: bool,
+    overrun_wait: Option<Instant>,
+    overrun_spacing: Option<(Instant, Duration)>,
     /// The kill switch's routing artifacts (design note 7 D11).
     kill_switch_kinds: BTreeSet<RuleKind>,
     /// The next pass is part of a full reconciliation: no repair is held.
@@ -984,7 +993,10 @@ pub async fn run(opts: Options) -> Result<()> {
         removals_seen: 0,
         full_round: None,
         inspect_again: false,
-        overrun_replacing: false,
+        overruns: 0,
+        overrun_due: false,
+        overrun_wait: None,
+        overrun_spacing: None,
         kill_switch_kinds: reconcile::kill_switch_kinds(layout),
         full_pass: false,
         sysctls_pending: BTreeSet::new(),
@@ -1694,8 +1706,6 @@ impl Daemon {
                     }
                     (Some(_), None, _) => false,
                 };
-                // A comparison ends the overrun fallback.
-                self.overrun_replacing = false;
                 let mut held = false;
                 if differs && self.nft_applied.is_some() {
                     warn!("the nftables table is missing or was changed by a third party; it will be replaced");
@@ -3427,8 +3437,10 @@ impl Daemon {
         // A transaction in flight keeps the nftables step as the barrier
         // until its outcome is known, also when the configuration went back
         // to the applied one meanwhile (FR-REC-3, FR-REC-9).
+        let overrun_ready = self.overrun_due && self.overrun_wait.is_none_or(|w| Instant::now() >= w);
         let nft_pending = managed
             && (self.nft_missing
+                || overrun_ready
                 || self.nft_flight.is_some()
                 || self.nft_applied.as_ref().map(|(t, _)| t) != Some(&table));
         let new_paths = if managed && self.phase != reconcile::Phase::Installing {
@@ -3613,6 +3625,7 @@ impl Daemon {
                         configured,
                         replace: true,
                         changes: self.table_changes,
+                        overruns: self.overruns,
                     })
                 }
                 Err(Lost::Full) => self.dirty = true,
@@ -3829,9 +3842,9 @@ impl Daemon {
                 // A third party's change during the application is repaired
                 // by another one (design note 7 D10).
                 self.nft_missing = self.table_changes != flight.changes;
-                // A replacement for an overrun is checked by a listing.
-                if self.overrun_replacing {
-                    self.inspect_nft(false);
+                // A replacement started after the last overrun pays it.
+                if flight.replace && flight.overruns == self.overruns {
+                    self.overrun_due = false;
                 }
                 self.applied_ops += 1;
                 self.backoffs.remove(NFT_ATTEMPT);
@@ -4002,18 +4015,25 @@ impl Daemon {
             Event::Kernel(tables) if ours(&tables) => self.inspect_nft(false),
             // A lost change cannot be excluded: the table is replaced.
             Event::Overrun if managed && self.nft_applied.is_none() => self.table_changes += 1,
-            // The replacement made for an overrun overran the socket again
-            // (its own notifications, a table too large for the buffer):
-            // compared with its listing instead of replaced without end.
-            Event::Overrun if managed && self.overrun_replacing => {
-                warn!("nftables notifications were lost again (ENOBUFS): PolyWAN's table is compared with its listing");
-                self.inspect_nft(false);
-            }
             Event::Overrun if managed => {
                 warn!("nftables notifications were lost (ENOBUFS): PolyWAN's table is replaced");
-                self.overrun_replacing = true;
-                self.table_changes += 1;
-                self.nft_missing = true;
+                // A replacement is owed; overruns that follow each other (a
+                // replacement whose own notifications overflow the buffer)
+                // space it out, 1 s to 60 s, instead of replacing without
+                // end. A listing is taken at once: damage it shows is
+                // confirmed and repaired without waiting.
+                self.overruns += 1;
+                self.overrun_due = true;
+                let now = Instant::now();
+                let spacing = match self.overrun_spacing {
+                    Some((last, s)) if now < last + Duration::from_secs(60) => {
+                        (s * 2).clamp(Duration::from_secs(1), Duration::from_secs(60))
+                    }
+                    _ => Duration::ZERO,
+                };
+                self.overrun_spacing = Some((now, spacing));
+                self.overrun_wait = Some(now + spacing);
+                self.inspect_nft(false);
                 self.dirty = true;
             }
             // Other software's changes are package 11's (FR-OFL-5).
@@ -4597,6 +4617,7 @@ impl Daemon {
                 .map(|r| r.at)
                 .filter(|at| *at > self.last_pass)
                 .chain(self.notify_retry)
+                .chain(self.overrun_wait.filter(|w| self.overrun_due && *w > self.last_pass))
                 .chain(self.next_trial())
                 .chain(self.next_expiry())
                 .chain(self.paths.values().filter_map(|p| match p.gateway_wait {

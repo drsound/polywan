@@ -322,14 +322,23 @@ pub fn guarded_families(
         let guard = layout.transition_guard(family);
         let guarded = intent.contains(&family) || observed.iter().any(|o| o.is(&guard, protocol));
         let last = |slots: &mut dyn Iterator<Item = u8>| slots.max();
-        // The last observed slot that is complete: an appended policy whose
-        // second rule is in place and whose lookup rule is not yet (a failed
-        // or interrupted append) is still an append.
+        // The last observed slot, leaving out a slot that the last applied
+        // generation did not have and whose rules are not all in place: an
+        // append interrupted after the new policy's second rule (a failed
+        // or retried step) is still an append; a slot that existed before
+        // is a change of its policy (PK7-R16), and without that generation
+        // (a start) nothing is left out.
+        let slot_applied = |s: u8| {
+            applied.is_none_or(|a| {
+                a.iter()
+                    .any(|r| r.family == family && local_slot(Some(r.kind)) == Some(s))
+            })
+        };
         let kept_o = last(
             &mut o
                 .iter()
                 .filter_map(|o| local_slot(layout.kind(o.priority)))
-                .filter(|s| !new.contains(s)),
+                .filter(|s| !new.contains(s) || slot_applied(*s)),
         );
         let kept_d = last(&mut d.iter().filter_map(|r| local_slot(Some(r.kind))));
         let after = |slots: &[u8], bound: Option<u8>| slots.iter().all(|s| bound.is_none_or(|b| *s > b));

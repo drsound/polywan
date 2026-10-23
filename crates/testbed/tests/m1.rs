@@ -1064,22 +1064,44 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
     };
     let installed = table()?;
     for change in ["delete table inet polywan", "flush chain inet polywan postrouting"] {
-        r.sh(&format!("nft {change}"))?;
-        // From the third party's commit, which its notification follows,
-        // close to the command's return: timing from before the command
-        // would add its own start and, on Linux 6.1, the destruction of the
-        // objects it removed (seconds under namespace churn), neither of
-        // which PolyWAN's bound covers; the check's polling adds up to its
-        // interval (PK7-R10 disputed).
-        let start = Instant::now();
+        // From the notification, as a subscriber (`nft monitor`) receives
+        // it, to the repaired table seen by the check, whose polling adds up
+        // to its interval (FR-COEX-3, PK7-R10).
+        let mut monitor = r.command("nft");
+        monitor
+            .arg("monitor")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut monitor = monitor.spawn()?;
+        let lines = monitor.stdout.take().context("monitor output")?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for l in std::io::BufReader::new(lines).lines().map_while(Result::ok) {
+                if tx.send((Instant::now(), l)).is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        // The third party's command runs beside the check: on Linux 6.1 it
+        // may spend long destroying what it removed after its commit.
+        let mut third = r.command("nft").args(change.split_whitespace()).spawn()?;
+        let (start, first) = rx
+            .recv_timeout(Duration::from_secs(2))
+            .context("the change's notification")?;
+        let _ = monitor.kill();
+        let _ = monitor.wait();
+        assert!(first.contains("polywan"), "{first}");
         t.wait_for("the same table back", Duration::from_secs(3), || {
             Ok(table()? == installed)
         })
         .with_context(|| format!("{change}: {}\n{}", table().unwrap_or_default(), f.log()))?;
+        let elapsed = start.elapsed();
+        assert!(third.wait()?.success(), "nft {change}");
         assert!(
-            start.elapsed() <= Duration::from_secs(1),
-            "{change}: repaired after {:?}",
-            start.elapsed()
+            elapsed <= Duration::from_secs(1),
+            "{change}: repaired after {elapsed:?}"
         );
     }
 

@@ -1143,11 +1143,20 @@ fn a_gated_pass_only_withdraws() {
 }
 
 /// An append interrupted after the new policy's second rule (its lookup
-/// rule failed, or a crash) is still an append: no guard.
+/// rule failed) is still an append: no guard. At a start (no applied
+/// generation) the same state is guarded, and so is the last policy whose
+/// lookup rule is missing when a reload changes it (PK7-R16).
 #[test]
 fn an_interrupted_append_needs_no_guard() {
     let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
     let after = local_config(&[("a", 34, "a"), ("b", 35, "b"), ("c", 36, "a")]);
+    let desired = |cfg: &Resolved| {
+        plan::plan(cfg, &{
+            let mut i = input(&[1, 2]);
+            i.interfaces = Input::configured_interfaces(cfg);
+            i
+        })
+    };
     let mut s = installed(&before);
     let d = guarded(&s, &after, Phase::Active);
     let ops = diff_in(&s, &after, &d, Phase::Active, true, false, &BTreeSet::new());
@@ -1157,21 +1166,23 @@ fn an_interrupted_append_needs_no_guard() {
         .collect();
     assert_eq!(end.len(), 1);
     apply(&mut s, &after, &end);
-    let plain = plan::plan(&after, &{
-        let mut i = input(&[1, 2]);
-        i.interfaces = Input::configured_interfaces(&after);
-        i
-    });
-    assert!(
-        guarded_families(
-            &s,
-            Layout::of(&after),
-            249,
-            &plain,
-            Phase::Active,
-            &BTreeSet::new(),
-            None
-        )
-        .is_empty()
-    );
+    let layout = Layout::of(&after);
+    let none = BTreeSet::new();
+    let old = desired(&before);
+    let new = desired(&after);
+    let guards = |s: &System, d: &Desired, applied: Option<&BTreeSet<Rule>>| {
+        guarded_families(s, layout, 249, d, Phase::Active, &none, applied)
+    };
+    assert!(guards(&s, &new, Some(&old.rules)).is_empty(), "an append");
+    assert_eq!(guards(&s, &new, None), [Family::V4].into(), "at a start");
+    // The last policy's lookup rule deleted, then the policy changed.
+    let mut s = installed(&before);
+    let i = s
+        .rules
+        .iter()
+        .position(|r| layout.kind(r.priority) == Some(RuleKind::LocalPolicyLookup(1)))
+        .expect("installed");
+    s.rules.remove(i);
+    let changed = desired(&local_config(&[("a", 34, "a"), ("b", 35, "a")]));
+    assert_eq!(guards(&s, &changed, Some(&old.rules)), [Family::V4].into(), "a change");
 }
