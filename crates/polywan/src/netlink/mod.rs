@@ -268,6 +268,18 @@ const MSG_DONTWAIT: i32 = 0x40;
 /// `ENOBUFS`: the socket's receive buffer overflowed.
 const ENOBUFS: i32 = 105;
 
+/// Sets a subscribed socket's receive buffer: past `net.core.rmem_max`
+/// with `SO_RCVBUFFORCE` (the daemon has `CAP_NET_ADMIN`), otherwise within
+/// it. Most distributions leave `rmem_max` at 208 KiB, which a large
+/// table's replacement overflows with its own notifications.
+pub(crate) fn set_receive_buffer(s: &netlink_sys::Socket, size: usize) -> io::Result<()> {
+    use nix::sys::socket::{setsockopt, sockopt::RcvBufForce};
+    match setsockopt(s, RcvBufForce, &size) {
+        Ok(()) => Ok(()),
+        Err(_) => s.set_rx_buf_sz(size),
+    }
+}
+
 /// A subscribed socket. It is read directly, not through a connection
 /// task, so that [`Subscription::drain`] sees every notification the
 /// kernel has queued: a mutation's notification is queued before the
@@ -292,7 +304,7 @@ impl Subscription {
         let mut socket = netlink_sys::TokioSocket::new(NETLINK_ROUTE)?;
         let s = socket.socket_mut();
         let port = s.bind_auto()?.port_number();
-        s.set_rx_buf_sz(receive_buffer)?;
+        set_receive_buffer(s, receive_buffer)?;
         for g in groups {
             s.add_membership(*g)?;
         }

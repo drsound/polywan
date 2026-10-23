@@ -199,7 +199,7 @@ impl Subscription {
         let mut socket = TokioSocket::new(NETLINK_NETFILTER)?;
         let s = socket.socket_mut();
         let own = s.bind_auto()?.port_number();
-        s.set_rx_buf_sz(receive_buffer)?;
+        super::set_receive_buffer(s, receive_buffer)?;
         s.add_membership(GROUP)?;
         Ok(Subscription {
             socket,

@@ -180,6 +180,43 @@ pub struct DiffInput<'a> {
     /// The transport selectors whose set elements the applied table holds
     /// (FR-REC-2: an escape follows its element).
     pub elements: &'a BTreeSet<(u32, u32)>,
+    /// The global settings are not applied (FR-DISC-7): only the
+    /// withdrawals run, no addition or replacement that adds anything.
+    pub withdrawals_only: bool,
+}
+
+/// The withdrawal part of installing `r` (FR-DISC-7, FR-HEALTH-5): the
+/// installed balancing or selection route without the members `r` no
+/// longer has, or its deletion when none is left; `None` when nothing is
+/// withdrawn. Members `r` adds wait (PK7-R11).
+fn withdrawal(system: &System, layout: Layout, protocol: u8, r: &Route) -> Option<Op> {
+    if !(r.table == layout.balancing_table() || layout.is_selection_table(r.table)) {
+        return None;
+    }
+    let o = system
+        .routes_in(r.family, r.table)
+        .filter(|o| o.protocol == protocol)
+        .filter_map(|o| o.as_planned())
+        .find(|o| o.key() == r.key())?;
+    let same = |a: &crate::plan::NextHop, b: &crate::plan::NextHop| {
+        (a.ifindex, a.gateway, a.onlink) == (b.ifindex, b.gateway, b.onlink)
+    };
+    let mut kept: Vec<crate::plan::NextHop> = o
+        .nexthops
+        .iter()
+        .filter(|h| r.nexthops.iter().any(|d| same(d, h)))
+        .cloned()
+        .collect();
+    if kept.len() == o.nexthops.len() {
+        return None;
+    }
+    if kept.is_empty() {
+        return Some(delete(o.key(), protocol));
+    }
+    if let [only] = kept.as_mut_slice() {
+        only.weight = 1;
+    }
+    Some(Op::ReplaceRoute(Route { nexthops: kept, ..o }))
 }
 
 /// Whether a rule kind is one of the transport escapes (B + 101, B + 467,
@@ -239,14 +276,15 @@ fn is_overlay_rule(layout: Layout, o: &ObservedRule) -> bool {
 /// local policy rules differ from the desired ones and either the guard is
 /// already observed (it stays through the intermediate states of a rewrite
 /// and across a restart) or the change is neither a pure append of whole
-/// policies after the last observed slot nor a pure removal of the
+/// policies after the last complete observed slot nor a pure removal of the
 /// trailing ones. `intent`: the families guarded by the previous pass, so
 /// that a guard a third party deleted in the middle of a rewrite is
-/// restored rather than the rest read as an append (PK7-D16). A rule
-/// missing from a policy whose other rule is in place, with nothing else
-/// changed, is a repair (FR-COEX-3), not a rewrite: no guard; `held`, the
-/// rules whose repair FR-COEX-4 suspends, count as present (PK7-F11). A
-/// cold installation installs none.
+/// restored rather than the rest read as an append (PK7-D16). With
+/// nothing to remove, rules missing that the last applied generation
+/// already had (`applied`: its rules) are a repair of a third party's
+/// deletion (FR-COEX-3), not a rewrite: no guard (PK7-F11, PK7-R7); without
+/// that generation (a start) a change is guarded. A cold installation
+/// installs none.
 pub fn guarded_families(
     system: &System,
     layout: Layout,
@@ -254,10 +292,9 @@ pub fn guarded_families(
     desired: &Desired,
     phase: Phase,
     intent: &BTreeSet<Family>,
-    held: &[ObservedRule],
+    applied: Option<&BTreeSet<Rule>>,
 ) -> BTreeSet<Family> {
-    let mut observed = observed_rules(system, layout, protocol);
-    observed.extend(held);
+    let observed = observed_rules(system, layout, protocol);
     let mut out = BTreeSet::new();
     if phase == Phase::Installing {
         return out;
@@ -285,21 +322,20 @@ pub fn guarded_families(
         let guard = layout.transition_guard(family);
         let guarded = intent.contains(&family) || observed.iter().any(|o| o.is(&guard, protocol));
         let last = |slots: &mut dyn Iterator<Item = u8>| slots.max();
-        let kept_o = last(&mut o.iter().filter_map(|o| local_slot(layout.kind(o.priority))));
+        // The last observed slot that is complete: an appended policy whose
+        // second rule is in place and whose lookup rule is not yet (a failed
+        // or interrupted append) is still an append.
+        let kept_o = last(
+            &mut o
+                .iter()
+                .filter_map(|o| local_slot(layout.kind(o.priority)))
+                .filter(|s| !new.contains(s)),
+        );
         let kept_d = last(&mut d.iter().filter_map(|r| local_slot(Some(r.kind))));
         let after = |slots: &[u8], bound: Option<u8>| slots.iter().all(|s| bound.is_none_or(|b| *s > b));
         let append = gone.is_empty() && after(&new, kept_o);
         let trailing = new.is_empty() && after(&gone, kept_d);
-        let partner = |k: RuleKind| match k {
-            RuleKind::LocalPolicyLookup(s) => RuleKind::LocalPolicyEnd(s),
-            RuleKind::LocalPolicyEnd(s) => RuleKind::LocalPolicyLookup(s),
-            k => k,
-        };
-        let repair = gone.is_empty()
-            && missing.iter().all(|r| {
-                d.iter()
-                    .any(|p| p.kind == partner(r.kind) && o.iter().any(|o| o.is(p, protocol)))
-            });
+        let repair = gone.is_empty() && applied.is_some_and(|a| missing.iter().all(|r| a.contains(r)));
         if guarded || !(append || trailing || repair) {
             out.insert(family);
         }
@@ -353,6 +389,18 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
         if !route_present(system, d.protocol, r) {
             replacements.push(Op::ReplaceRoute(r.clone()));
         }
+    }
+    if d.withdrawals_only {
+        // FR-DISC-7: until the global settings are applied, the paths
+        // leave the active set and the selections, nothing else.
+        ops.extend(early.iter().map(|&key| delete(key, d.protocol)));
+        ops.extend(
+            d.before_nft
+                .routes
+                .values()
+                .filter_map(|r| withdrawal(system, d.layout, d.protocol, r)),
+        );
+        return ops;
     }
     let observed = observed_rules(system, d.layout, d.protocol);
     // The table each derived overlay's lookups use, and their transport.

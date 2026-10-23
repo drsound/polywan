@@ -136,6 +136,7 @@ async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_p
             phase: reconcile::Phase::Active,
             managed: nft_pending,
             elements: &Default::default(),
+            withdrawals_only: false,
         },
     );
     let n = ops.len();

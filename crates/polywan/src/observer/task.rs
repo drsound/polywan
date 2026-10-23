@@ -32,6 +32,10 @@ use super::{Reread, View};
 /// State's inbox in bytes.
 const BATCH: usize = 1000;
 
+/// The Router Advertisement reports forwarded at most beside a
+/// subscription's item, so that they cannot hold the loop (PK7-R8).
+const ADVERTISEMENTS: usize = 64;
+
 /// What the State asks of the Observer.
 pub enum Request {
     /// A full resynchronisation; `old` is the State's view when it asked
@@ -175,7 +179,8 @@ pub async fn run(
                     for e in events {
                         send(Observed::Nftables(e)).await?;
                     }
-                    while let Ok(i) = o.advertisements.try_recv() {
+                    for _ in 0..ADVERTISEMENTS {
+                        let Ok(i) = o.advertisements.try_recv() else { break };
                         send(Observed::RouterAdvertisement(i)).await?;
                     }
                     None
@@ -189,7 +194,8 @@ pub async fn run(
                     }
                     let (chunk, _) = o.routes.drain(BATCH).map_err(|e| format!("netlink subscription: {e}"))?;
                     forward(chunk, &send).await?;
-                    while let Ok(i) = o.advertisements.try_recv() {
+                    for _ in 0..ADVERTISEMENTS {
+                        let Ok(i) = o.advertisements.try_recv() else { break };
                         send(Observed::RouterAdvertisement(i)).await?;
                     }
                     None

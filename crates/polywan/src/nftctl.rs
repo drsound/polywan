@@ -230,7 +230,9 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
         let status = child.wait().await.map_err(|e| format!("waiting for nft: {e}"))?;
         Ok::<_, String>((status, out, err.data))
     };
+    let started = std::time::Instant::now();
     let outcome = tokio::time::timeout(DEADLINE, work).await;
+    tracing::debug!(args = ?args, elapsed = ?started.elapsed(), "nft ran");
     // A child that did not finish is ended and reaped before it is
     // retired: its transaction, committed or not, is then queued before the
     // retirement (PK7-D22). One that cannot be reaped stays recognised

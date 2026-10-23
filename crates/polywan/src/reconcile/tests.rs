@@ -83,6 +83,7 @@ fn diff_for(system: &System, cfg: &Resolved, before: &Desired, desired: &Desired
             phase: Phase::Active,
             managed: true,
             elements: &BTreeSet::new(),
+            withdrawals_only: false,
         },
     )
 }
@@ -181,6 +182,7 @@ fn teardown_withdraws_every_route_after_the_rules() {
         phase: Phase::Active,
         managed: true,
         elements: &BTreeSet::new(),
+        withdrawals_only: false,
     };
     let v = rule_kinds(&diff(&s, &handoff));
     assert!(position(&v, "-route 1000") < position(&v, "-1699"), "{v:?}");
@@ -618,6 +620,7 @@ fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
             phase: Phase::Active,
             managed: true,
             elements: &BTreeSet::new(),
+            withdrawals_only: false,
         },
     );
     apply(&mut s, &dual, &install);
@@ -639,6 +642,7 @@ fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
             phase: Phase::Active,
             managed: true,
             elements: &BTreeSet::new(),
+            withdrawals_only: false,
         },
     );
     // Nothing of IPv4 is touched.
@@ -682,6 +686,7 @@ fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
             phase: Phase::Active,
             managed: true,
             elements: &BTreeSet::new(),
+            withdrawals_only: false,
         },
     );
     assert!(again.is_empty(), "converged: {again:?}");
@@ -721,6 +726,7 @@ fn diff_in(
             phase,
             managed,
             elements,
+            withdrawals_only: false,
         },
     )
 }
@@ -730,7 +736,7 @@ fn guarded(system: &System, cfg: &Resolved, phase: Phase) -> Desired {
     let mut i = input(&[1, 2]);
     i.interfaces = Input::configured_interfaces(cfg);
     let mut d = plan::plan(cfg, &i);
-    for f in guarded_families(system, Layout::of(cfg), 249, &d, phase, &BTreeSet::new(), &[]) {
+    for f in guarded_families(system, Layout::of(cfg), 249, &d, phase, &BTreeSet::new(), None) {
         d.rules.insert(Layout::of(cfg).transition_guard(f));
     }
     d
@@ -1020,28 +1026,33 @@ fn a_deleted_guard_comes_back_by_intent() {
     });
     let none = BTreeSet::new();
     assert!(
-        guarded_families(&s, layout, 249, &plain, Phase::Active, &none, &[]).is_empty(),
+        guarded_families(&s, layout, 249, &plain, Phase::Active, &none, None).is_empty(),
         "without the intent the rest reads as an append"
     );
     assert_eq!(
-        guarded_families(&s, layout, 249, &plain, Phase::Active, &[Family::V4].into(), &[]),
+        guarded_families(&s, layout, 249, &plain, Phase::Active, &[Family::V4].into(), None),
         [Family::V4].into()
     );
 }
 
-/// PK7-F11: a third party's deletion of one rule of a middle local policy
-/// is a repair, not a rewrite: no guard, also while FR-COEX-4 holds the
-/// rule's repair; both rules of the policy missing still read as a change.
+/// PK7-F11, PK7-R7: rules of a local policy that the last applied
+/// generation already had, deleted by a third party, are a repair, not a
+/// rewrite: no guard (also for a whole middle policy). Without that
+/// generation (a start), or when a reload changes the missing policy, the
+/// change is guarded.
 #[test]
 fn a_repaired_local_policy_rule_needs_no_guard() {
     let cfg = local_config(&[("a", 34, "a"), ("b", 35, "b"), ("c", 36, "a")]);
     let mut s = installed(&cfg);
     let layout = Layout::of(&cfg);
-    let plain = plan::plan(&cfg, &{
-        let mut i = input(&[1, 2]);
-        i.interfaces = Input::configured_interfaces(&cfg);
-        i
-    });
+    let desired = |cfg: &Resolved| {
+        plan::plan(cfg, &{
+            let mut i = input(&[1, 2]);
+            i.interfaces = Input::configured_interfaces(cfg);
+            i
+        })
+    };
+    let plain = desired(&cfg);
     let none = BTreeSet::new();
     let take = |s: &mut System, kind: RuleKind| {
         let i = s
@@ -1049,30 +1060,118 @@ fn a_repaired_local_policy_rule_needs_no_guard() {
             .iter()
             .position(|r| layout.kind(r.priority) == Some(kind))
             .expect("installed");
-        s.rules.remove(i)
+        s.rules.remove(i);
     };
-    let lookup = take(&mut s, RuleKind::LocalPolicyLookup(1));
+    let guards = |s: &System, d: &Desired, applied: Option<&BTreeSet<Rule>>| {
+        guarded_families(s, layout, 249, d, Phase::Active, &none, applied)
+    };
+    take(&mut s, RuleKind::LocalPolicyLookup(1));
+    assert!(guards(&s, &plain, Some(&plain.rules)).is_empty(), "a repair");
+    assert_eq!(guards(&s, &plain, None), [Family::V4].into(), "at a start");
+    take(&mut s, RuleKind::LocalPolicyEnd(1));
     assert!(
-        guarded_families(&s, layout, 249, &plain, Phase::Active, &none, &[]).is_empty(),
-        "a repair"
+        guards(&s, &plain, Some(&plain.rules)).is_empty(),
+        "a whole middle policy repaired"
     );
+    // A reload changing the policy whose lookup rule is missing: guarded.
+    let mut s = installed(&cfg);
+    take(&mut s, RuleKind::LocalPolicyLookup(1));
+    let changed = desired(&local_config(&[("a", 34, "a"), ("b", 35, "a"), ("c", 36, "a")]));
+    assert_eq!(
+        guards(&s, &changed, Some(&plain.rules)),
+        [Family::V4].into(),
+        "a change of the policy"
+    );
+}
+
+/// PK7-R6, PK7-R11: while the global settings are not applied (FR-DISC-7),
+/// a pass only withdraws: the balancing route loses the members no longer
+/// wanted (one member left is a single-path route), or goes when none is
+/// left; nothing is added, no rule changes, no nftables step.
+#[test]
+fn a_gated_pass_only_withdraws() {
+    let cfg = config::resolved(CONFIG);
+    let gated = |system: &System, d: &Desired| {
+        diff(
+            system,
+            &DiffInput {
+                layout: Layout::of(&cfg),
+                protocol: 249,
+                families: &[Family::V4],
+                before_nft: d,
+                desired: d,
+                nft_pending: true,
+                phase: Phase::Active,
+                managed: true,
+                elements: &BTreeSet::new(),
+                withdrawals_only: true,
+            },
+        )
+    };
+    let mut s = System::default();
+    let two = plan::plan(&cfg, &input(&[1, 2]));
+    apply(&mut s, &cfg, &diff_for(&System::default(), &cfg, &two, &two, false));
+    // [A, B] to [B]: B alone, as a single-path route.
+    let mut b_only = input(&[1, 2]);
+    b_only.active.insert(Family::V4, [id(2)].into());
+    let d = plan::plan(&cfg, &b_only);
+    let ops = gated(&s, &d);
+    let balancing: Vec<&Route> = ops
+        .iter()
+        .filter_map(|o| match o {
+            Op::ReplaceRoute(r) if r.table == 1000 => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(balancing.len(), 1, "{ops:?}");
+    assert_eq!(balancing[0], &d.routes[&(Family::V4, 1000, None)], "{ops:?}");
+    assert!(
+        ops.iter()
+            .all(|o| matches!(o, Op::ReplaceRoute(_) | Op::DeleteRoute { .. })),
+        "{ops:?}"
+    );
+    // [A] to [B]: B waits, A goes: the route is deleted.
+    let mut s = System::default();
+    let mut a_only = input(&[1, 2]);
+    a_only.active.insert(Family::V4, [id(1)].into());
+    let a = plan::plan(&cfg, &a_only);
+    apply(&mut s, &cfg, &diff_for(&System::default(), &cfg, &a, &a, false));
+    let v = rule_kinds(&gated(&s, &d));
+    assert_eq!(v, ["-route 1000"], "{v:?}");
+    // Nothing to withdraw: nothing at all.
+    assert!(gated(&s, &a).is_empty());
+}
+
+/// An append interrupted after the new policy's second rule (its lookup
+/// rule failed, or a crash) is still an append: no guard.
+#[test]
+fn an_interrupted_append_needs_no_guard() {
+    let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
+    let after = local_config(&[("a", 34, "a"), ("b", 35, "b"), ("c", 36, "a")]);
+    let mut s = installed(&before);
+    let d = guarded(&s, &after, Phase::Active);
+    let ops = diff_in(&s, &after, &d, Phase::Active, true, false, &BTreeSet::new());
+    let end: Vec<Op> = ops
+        .into_iter()
+        .filter(|o| matches!(o, Op::AddRule(r) if r.kind == RuleKind::LocalPolicyEnd(2)))
+        .collect();
+    assert_eq!(end.len(), 1);
+    apply(&mut s, &after, &end);
+    let plain = plan::plan(&after, &{
+        let mut i = input(&[1, 2]);
+        i.interfaces = Input::configured_interfaces(&after);
+        i
+    });
     assert!(
         guarded_families(
             &s,
-            layout,
+            Layout::of(&after),
             249,
             &plain,
             Phase::Active,
-            &none,
-            std::slice::from_ref(&lookup)
+            &BTreeSet::new(),
+            None
         )
-        .is_empty(),
-        "held"
-    );
-    let _end = take(&mut s, RuleKind::LocalPolicyEnd(1));
-    assert_eq!(
-        guarded_families(&s, layout, 249, &plain, Phase::Active, &none, &[]),
-        [Family::V4].into(),
-        "a whole middle policy missing"
+        .is_empty()
     );
 }

@@ -1065,9 +1065,12 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
     let installed = table()?;
     for change in ["delete table inet polywan", "flush chain inet polywan postrouting"] {
         r.sh(&format!("nft {change}"))?;
-        // From the notification, sent when the change commits, before the
-        // command returns (the deletion's own commit takes up to 130 ms on
-        // Linux 6.1); the check's polling adds up to its interval.
+        // From the third party's commit, which its notification follows,
+        // close to the command's return: timing from before the command
+        // would add its own start and, on Linux 6.1, the destruction of the
+        // objects it removed (seconds under namespace churn), neither of
+        // which PolyWAN's bound covers; the check's polling adds up to its
+        // interval (PK7-R10 disputed).
         let start = Instant::now();
         t.wait_for("the same table back", Duration::from_secs(3), || {
             Ok(table()? == installed)
