@@ -105,7 +105,7 @@ impl Topology {
         } else {
             direct.clone()
         };
-        write_new(&record, &pending.to_string_lossy(), 0o644)?;
+        write_record(&record, &pending)?;
         let root = if systemd_is_init() {
             netns::host(
                 "systemd-run",
@@ -131,7 +131,7 @@ impl Topology {
             fs::create_dir_all(&direct).with_context(|| format!("creating {}", direct.display()))?;
             direct
         };
-        write_new(&record, &root.to_string_lossy(), 0o644)?;
+        write_record(&record, &root)?;
         Ok(root)
     }
 
@@ -199,18 +199,31 @@ pub(crate) fn teardown_cgroups(run_id: &str, run_dir: &Path) -> Result<()> {
     let Ok(meta) = fs::symlink_metadata(&record) else {
         return Ok(());
     };
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+        bail!("{} is not a root-owned file only root can write", record.display());
+    }
     let unit = unit_name(run_id);
-    if systemd_is_init() {
-        let _ = netns::host("systemctl", ["stop", &format!("{unit}.service")]);
+    if systemd_is_init() && netns::host("systemctl", ["stop", &format!("{unit}.service")]).is_err() {
+        // Failing to stop a unit that does not exist is fine; any other
+        // failure keeps the record for a retry.
+        let state = netns::host("systemctl", ["show", "-P", "LoadState", &format!("{unit}.service")])?;
+        if state.trim() != "not-found" {
+            bail!("{unit}.service did not stop ({})", state.trim());
+        }
     }
     let root = PathBuf::from(fs::read_to_string(&record)?);
     if root.as_os_str().is_empty() || !root.exists() {
         return Ok(());
     }
     // Only the run's own cgroup is killed and removed, whatever the record
-    // says: a root-owned regular file naming a cgroup of this run's name.
+    // says: a real directory (no link anywhere on its path) of the cgroup2
+    // hierarchy, named after this run.
     let name = root.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    if !meta.is_file() || meta.uid() != 0 || (name != unit && name != format!("{unit}.service")) {
+    let canonical = fs::canonicalize(&root)?;
+    if canonical != root
+        || !cgroup2_mount().is_ok_and(|m| canonical.starts_with(m))
+        || (name != unit && name != format!("{unit}.service"))
+    {
         bail!(
             "{} does not name this run's cgroup: {}",
             record.display(),
@@ -235,6 +248,13 @@ pub(crate) fn teardown_cgroups(run_id: &str, run_dir: &Path) -> Result<()> {
             Err(_) => sleep(Duration::from_millis(50)),
         }
     }
+}
+
+/// Replaces the cgroup record atomically: a failure leaves the earlier one.
+fn write_record(record: &Path, root: &Path) -> Result<()> {
+    let next = record.with_extension("new");
+    write_new(&next, &root.to_string_lossy(), 0o644)?;
+    fs::rename(&next, record).with_context(|| format!("replacing {}", record.display()))
 }
 
 /// The pids listed in every `cgroup.procs` of a cgroup subtree.
