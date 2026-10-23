@@ -3,10 +3,10 @@
 //!
 //! The resolution is pure: the bindings come from the manifest, which
 //! records the new ones before any artifact uses them (write-ahead,
-//! `state::Manifest::bind`). The resolved form keeps the 2.0 shapes (`uplinks[].id`,
-//! `policies` one per family with an uplink id) that the 2.0 planner,
-//! generator and state code read, and refuses what they cannot do yet
-//! rather than ignoring it; packages 5 to 12 lift those refusals.
+//! `state::Manifest::bind`). The resolved form carries the numbers the
+//! planner, the generator and the state code read, and refuses what they
+//! cannot do yet rather than ignoring it; later packages lift those
+//! refusals.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -15,11 +15,11 @@ use std::sync::Arc;
 use ipnet::IpNet;
 
 use super::{
-    Api, Config, Diagnostic, Fallback, Firewall, Health, Identity, Notify, PathSettings, Protocol, Routing, Scope,
-    SelectionRef, Structural,
+    Api, Config, Diagnostic, Firewall, Health, Identity, LastResort, Notify, PathSettings, Protocol, Routing, Scope,
+    Structural, User, Who,
 };
 use crate::doc::{Code, Object, ObjectKind};
-use crate::model::{Family, GroupKey, NumberKind, SelectionKey, UplinkId};
+use crate::model::{Family, GroupKey, Number, NumberKind, SelectionKey, UplinkId};
 
 /// The kinds of keys a number is bound to (FR-MARK-4), with the words of
 /// `polywan forget KIND NAME` and the manifest.
@@ -118,7 +118,20 @@ impl ResolvedUplink {
     }
 }
 
-/// A forwarded policy for one family over one uplink, in the 2.0 shape.
+/// A selection a policy names, with its number (§4.4, FR-CFG-14).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedSelection {
+    pub number: Number,
+    pub key: SelectionKey,
+    /// Uplink ids by tier; a policy's `uplink = "x"` is the single tier
+    /// `[x]`.
+    pub tiers: Vec<Vec<UplinkId>>,
+    /// `last_resort = "ready"` (strategies only, FR-SEL-1).
+    pub ready: bool,
+}
+
+/// A forwarded policy in one managed family it applies to (FR-CFG-13),
+/// also one that no member of its selection enables.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedPolicy {
     pub name: String,
@@ -129,8 +142,31 @@ pub struct ResolvedPolicy {
     pub destination: Option<IpNet>,
     pub protocol: Option<Protocol>,
     pub destination_port: Option<(u16, u16)>,
-    pub uplink: UplinkId,
-    pub fallback: Fallback,
+    pub selection: Number,
+    /// Its connections are rejected while its selection is empty (§2).
+    pub terminal: bool,
+}
+
+/// Who a local policy selects (FR-CFG-15, FR-POL-4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalWho {
+    Uid(u32),
+    Group(Number),
+}
+
+/// A local policy in one managed family it applies to, with its index `k`
+/// among the local policies (FR-ROUTE-3, B + 500 + 2k).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedLocalPolicy {
+    pub name: String,
+    pub index: u8,
+    pub family: Family,
+    pub who: LocalWho,
+    pub destination: Option<IpNet>,
+    pub protocol: Option<Protocol>,
+    pub destination_port: Option<(u16, u16)>,
+    pub selection: Number,
+    pub terminal: bool,
 }
 
 /// The configuration resolved against bindings.
@@ -141,7 +177,10 @@ pub struct Resolved {
     /// Downlink interface names.
     pub downlinks: Vec<String>,
     pub uplinks: Vec<ResolvedUplink>,
+    /// The selections policies name, in the order they first name them.
+    pub selections: Vec<ResolvedSelection>,
     pub policies: Vec<ResolvedPolicy>,
+    pub local_policies: Vec<ResolvedLocalPolicy>,
     pub notify: Notify,
     pub api: Api,
     pub metrics_listen: Option<SocketAddr>,
@@ -166,6 +205,10 @@ impl Resolved {
 
     pub fn uplink(&self, id: UplinkId) -> Option<&ResolvedUplink> {
         self.uplinks.iter().find(|u| u.id == id)
+    }
+
+    pub fn selection(&self, number: Number) -> Option<&ResolvedSelection> {
+        self.selections.iter().find(|s| s.number == number)
     }
 
     /// The number bound to a key of this configuration.
@@ -285,15 +328,19 @@ fn pending(key: &str, what: &str, package: u8) -> Diagnostic {
 
 /// Resolves a validated configuration against the recorded bindings.
 pub fn resolve(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec<Diagnostic>> {
+    resolve_with(config, recorded, false)
+}
+
+/// [`resolve`], with local policies planned instead of refused (planner
+/// tests, until package 7 provides their reload orders).
+#[cfg(test)]
+pub(crate) fn resolve_local(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec<Diagnostic>> {
+    resolve_with(config, recorded, true)
+}
+
+fn resolve_with(config: Arc<Config>, recorded: &Bindings, local: bool) -> Result<Resolved, Vec<Diagnostic>> {
     let c = &*config;
     let mut errors = Vec::new();
-    if c.host_mode() {
-        errors.push(pending(
-            "downlink",
-            "host mode (a configuration without [[downlink]])",
-            5,
-        ));
-    }
     if !c.overlays.is_empty() {
         errors.push(pending("overlay", "[[overlay]]", 9));
     }
@@ -335,49 +382,100 @@ pub fn resolve(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec
             })
         })
         .collect();
+    let number_of = |key: &SelectionKey| {
+        let key = key.to_string();
+        bindings
+            .iter()
+            .find(|b| b.kind == BindingKind::Selection && b.key == key)
+            .and_then(|b| Number::new(b.number))
+    };
+    let tier = |names: &[String]| names.iter().filter_map(|n| id_of(n)).collect::<Vec<_>>();
+    let mut selections = Vec::new();
+    for key in c.selections() {
+        let Some(number) = number_of(&key) else { continue };
+        let (tiers, ready) = match &key {
+            SelectionKey::Uplink(name) => (vec![tier(std::slice::from_ref(name))], false),
+            SelectionKey::Strategy(name) => match c.strategy_named(name) {
+                Some(s) => (
+                    s.tiers.iter().map(|t| tier(t)).collect(),
+                    s.last_resort == LastResort::Ready,
+                ),
+                None => continue,
+            },
+        };
+        selections.push(ResolvedSelection {
+            number,
+            key,
+            tiers,
+            ready,
+        });
+    }
+    let group_of = |g: &GroupKey| {
+        let key = g.to_string();
+        bindings
+            .iter()
+            .find(|b| b.kind == BindingKind::Group && b.key == key)
+            .and_then(|b| Number::new(b.number))
+    };
     let mut policies = Vec::new();
+    let mut local_policies = Vec::new();
+    let mut index = 0u8;
     for (i, p) in c.policies.iter().enumerate() {
         let key = format!("policy[{i}]");
-        if p.scope == Scope::Local {
-            errors.push(pending(&key, "a local policy (scope = \"local\")", 5));
+        let Some(selection) = number_of(&p.selection_key()) else {
             continue;
-        }
-        let (name, fallback) = match &p.selection {
-            SelectionRef::Uplink { name, fallback } => (name, *fallback),
-            SelectionRef::Strategy(_) => {
-                errors.push(pending(&key, "a policy naming a strategy", 5));
+        };
+        if p.scope == Scope::Local {
+            let k = index;
+            index += 1;
+            if !local {
+                // Their reload orders (the terminal filter around the
+                // routing rules, the transition guard, FR-REC-3) are
+                // package 7's; user names are resolved to uids there too.
+                errors.push(pending(&key, "a local policy (scope = \"local\")", 7));
                 continue;
             }
-        };
-        let (Some(u), Some(uplink)) = (c.uplink_named(name), id_of(name)) else {
-            continue;
-        };
-        for family in Family::ALL.into_iter().filter(|f| c.manages(*f) && p.applies_to(*f)) {
-            if u.path(family).is_some() {
-                policies.push(ResolvedPolicy {
+            let who = match &p.who {
+                Some(Who::User(User::Uid(u))) => LocalWho::Uid(*u),
+                Some(w) => match w.group().as_ref().and_then(group_of) {
+                    Some(g) => LocalWho::Group(g),
+                    None => {
+                        errors.push(pending(&key, "a user name in a local policy", 7));
+                        continue;
+                    }
+                },
+                None => continue,
+            };
+            for family in Family::ALL.into_iter().filter(|f| c.manages(*f) && p.applies_to(*f)) {
+                local_policies.push(ResolvedLocalPolicy {
                     name: p.name.clone(),
+                    index: k,
                     family,
-                    input_interface: p
-                        .input_interface
-                        .as_ref()
-                        .and_then(|d| d.interface().map(str::to_owned)),
-                    source: p.source,
+                    who,
                     destination: p.destination,
                     protocol: p.protocol,
                     destination_port: p.destination_port,
-                    uplink,
-                    fallback,
+                    selection,
+                    terminal: c.terminal(p),
                 });
-            } else {
-                // Its connections are rejected (terminal) or handed to the
-                // default stage without the later policies (FR-CFG-13,
-                // FR-POL-1): neither has a 2.0 rule.
-                errors.push(pending(
-                    &key,
-                    &format!("a policy over {family}, which its uplink does not enable,"),
-                    5,
-                ));
             }
+            continue;
+        }
+        for family in Family::ALL.into_iter().filter(|f| c.manages(*f) && p.applies_to(*f)) {
+            policies.push(ResolvedPolicy {
+                name: p.name.clone(),
+                family,
+                input_interface: p
+                    .input_interface
+                    .as_ref()
+                    .and_then(|d| d.interface().map(str::to_owned)),
+                source: p.source,
+                destination: p.destination,
+                protocol: p.protocol,
+                destination_port: p.destination_port,
+                selection,
+                terminal: c.terminal(p),
+            });
         }
     }
     if !errors.is_empty() {
@@ -392,7 +490,9 @@ pub fn resolve(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec
             .filter_map(|d| d.identity.interface().map(str::to_owned))
             .collect(),
         uplinks,
+        selections,
         policies,
+        local_policies,
         notify: c.notify.clone(),
         api: c.api.clone(),
         metrics_listen: c.metrics_listen,
@@ -475,23 +575,51 @@ mod tests {
             "name = \"b\"\ninterface = \"wanb\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n",
         ) + "[[policy]]\nname = \"all\"\nprotocol = \"tcp\"\nuplink = \"b\"\n\
              [[policy]]\nname = \"fall\"\nprotocol = \"tcp\"\nuplink = \"a\"\n";
-        // `fall` covers IPv6 too, which a does not enable: its IPv6
-        // connections take the default stage without the later policies
-        // (FR-CFG-13, FR-POL-1), which the 2.0 rules cannot express yet.
-        let e = resolve(Arc::new(parse(&text).unwrap()), &[]).unwrap_err();
-        assert!(e[0].message.contains("ipv6, which its uplink does not enable"), "{e:?}");
-        let fall_v4 = text.replace("name = \"fall\"\n", "name = \"fall\"\nfamily = \"ipv4\"\n");
-        let r = resolve(Arc::new(parse(&fall_v4).unwrap()), &[]).unwrap();
-        let got: Vec<(&str, Family)> = r.policies.iter().map(|p| (p.name.as_str(), p.family)).collect();
-        assert_eq!(got, [("all", Family::V4), ("all", Family::V6), ("fall", Family::V4)]);
+        // `fall` covers IPv6 too, which a does not enable: its selection is
+        // empty there, and its IPv6 connections take the default stage
+        // without the later policies (FR-CFG-13, FR-POL-1).
+        let r = resolve(Arc::new(parse(&text).unwrap()), &[]).unwrap();
+        let got: Vec<(&str, Family, u8)> = r
+            .policies
+            .iter()
+            .map(|p| (p.name.as_str(), p.family, p.selection.get()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("all", Family::V4, 1),
+                ("all", Family::V6, 1),
+                ("fall", Family::V4, 2),
+                ("fall", Family::V6, 2)
+            ]
+        );
+        assert!(r.policies.iter().all(|p| !p.terminal));
         let terminal = text.replace("uplink = \"a\"\n", "uplink = \"a\"\nfallback = \"block\"\n");
-        assert!(resolve(Arc::new(parse(&terminal).unwrap()), &[]).is_err());
+        let r = resolve(Arc::new(parse(&terminal).unwrap()), &[]).unwrap();
+        assert!(r.policies.iter().filter(|p| p.name == "fall").all(|p| p.terminal));
+        let tiers: Vec<_> = r
+            .selections
+            .iter()
+            .map(|s| (s.key.to_string(), s.tiers.clone()))
+            .collect();
+        assert_eq!(
+            tiers,
+            [
+                ("uplink:b".into(), vec![vec![UplinkId::new(2).unwrap()]]),
+                ("uplink:a".into(), vec![vec![UplinkId::new(1).unwrap()]])
+            ]
+        );
     }
 
     #[test]
     fn features_of_later_packages_are_refused_for_now() {
         let host = "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n";
-        let e = resolve(Arc::new(parse(host).unwrap()), &[]).unwrap_err();
+        assert!(
+            resolve(Arc::new(parse(host).unwrap()), &[]).is_ok(),
+            "host mode (FR-CFG-11)"
+        );
+        let local = format!("{host}[[policy]]\nname = \"backup\"\nscope = \"local\"\nuser = 34\nuplink = \"a\"\n");
+        let e = resolve(Arc::new(parse(&local).unwrap()), &[]).unwrap_err();
         assert!(e[0].message.contains("not implemented yet"), "{}", e[0].message);
         let mac = TWO.replace("interface = \"wana\"", "permanent_mac = \"02:00:00:00:00:01\"");
         assert!(resolve(Arc::new(parse(&mac).unwrap()), &[]).is_err());

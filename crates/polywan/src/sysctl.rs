@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use crate::config::Resolved;
+use crate::config::{ArpInterfaces, MultipathHash, Resolved};
 use crate::model::Family;
 use crate::state::Manifest;
 
@@ -57,18 +57,39 @@ fn per_interface(family: Family, interface: &str, name: &str, value: &'static st
     }
 }
 
-/// FR-SYS-1, FR-SYS-2, FR-SYS-4 (FR-ROUTE-5), for the managed families.
+/// FR-SYS-1, FR-SYS-2, FR-SYS-4 (FR-ROUTE-5), FR-SYS-5, for the managed
+/// families. Values are written as the kernel reads them back.
 pub fn desired(config: &Resolved) -> Vec<Setting> {
     let mut v = Vec::new();
     let v4 = config.manages(Family::V4);
     let v6 = config.manages(Family::V6);
-    if v4 {
-        v.push(global("net/ipv4/ip_forward", "1", Family::V4));
-        v.push(global("net/ipv4/fib_multipath_hash_policy", "1", Family::V4));
+    // Forwarding only with downlinks, never in host mode (FR-SYS-1).
+    let router = !config.downlinks.is_empty();
+    // Address pairs only (policy 3, fields 0x0003), or addresses, protocol
+    // and ports (policy 1, which ignores the fields).
+    let hash: &[(&str, &'static str)] = match config.routing.multipath_hash {
+        MultipathHash::Addresses => &[("fib_multipath_hash_policy", "3"), ("fib_multipath_hash_fields", "3")],
+        MultipathHash::Layer4 => &[("fib_multipath_hash_policy", "1")],
+    };
+    for (family, managed, forwarding) in [
+        (Family::V4, v4, "net/ipv4/ip_forward"),
+        (Family::V6, v6, "net/ipv6/conf/all/forwarding"),
+    ] {
+        if !managed {
+            continue;
+        }
+        if router {
+            v.push(global(forwarding, "1", family));
+        }
+        for (name, value) in hash {
+            v.push(global(&format!("net/{}/{name}", family.key()), value, family));
+        }
     }
-    if v6 {
-        v.push(global("net/ipv6/conf/all/forwarding", "1", Family::V6));
-        v.push(global("net/ipv6/fib_multipath_hash_policy", "1", Family::V6));
+    let arp = [("arp_ignore", "1"), ("arp_announce", "2")];
+    if v4 && config.routing.arp_interfaces == ArpInterfaces::All {
+        for (name, value) in arp {
+            v.push(global(&format!("net/ipv4/conf/all/{name}"), value, Family::V4));
+        }
     }
     for u in &config.uplinks {
         if v4 {
@@ -81,6 +102,11 @@ pub fn desired(config: &Resolved) -> Vec<Setting> {
                 "ignore_routes_with_linkdown",
                 "1",
             ));
+            if config.routing.arp_interfaces == ArpInterfaces::Uplinks {
+                for (name, value) in arp {
+                    v.push(per_interface(Family::V4, &u.interface, name, value));
+                }
+            }
         }
         if v6 {
             v.push(per_interface(
@@ -313,12 +339,55 @@ interface = "wan0.100"
         assert!(!keys.iter().any(|k| k.contains("conf/all/rp_filter")), "FR-SYS-2");
     }
 
+    /// FR-SYS-1, FR-SYS-4, FR-SYS-5: the address hash by default, the
+    /// layer-4 hash on request; the ARP pair on the uplinks or on `all`
+    /// (never `default`), IPv4 only; forwarding only with downlinks.
+    #[test]
+    fn hash_arp_and_forwarding_follow_the_configuration() {
+        let dual = CONFIG.replace(
+            "[uplink.ipv4]\n",
+            "[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n",
+        );
+        let pairs = |text: &str| -> Vec<(String, &'static str)> {
+            desired(&config::resolved(text))
+                .into_iter()
+                .map(|s| (s.key, s.value))
+                .collect()
+        };
+        let d = pairs(&dual);
+        for (k, v) in [
+            ("net/ipv4/ip_forward", "1"),
+            ("net/ipv6/conf/all/forwarding", "1"),
+            ("net/ipv4/fib_multipath_hash_policy", "3"),
+            ("net/ipv4/fib_multipath_hash_fields", "3"),
+            ("net/ipv6/fib_multipath_hash_policy", "3"),
+            ("net/ipv6/fib_multipath_hash_fields", "3"),
+            ("net/ipv4/conf/wan0.100/arp_ignore", "1"),
+            ("net/ipv4/conf/wan0.100/arp_announce", "2"),
+        ] {
+            assert!(d.contains(&(k.to_owned(), v)), "{k} = {v} in {d:?}");
+        }
+        assert!(!d.iter().any(|(k, _)| k.contains("ipv6") && k.contains("arp_")));
+        assert!(!d.iter().any(|(k, _)| k.contains("conf/default/")));
+        let layer4 = pairs(&format!(
+            "[routing]\nmultipath_hash = \"layer4\"\narp_interfaces = \"all\"\n{CONFIG}"
+        ));
+        assert!(layer4.contains(&("net/ipv4/fib_multipath_hash_policy".into(), "1")));
+        assert!(!layer4.iter().any(|(k, _)| k.ends_with("hash_fields")));
+        assert!(layer4.contains(&("net/ipv4/conf/all/arp_ignore".into(), "1")));
+        assert!(layer4.contains(&("net/ipv4/conf/all/arp_announce".into(), "2")));
+        assert!(!layer4.iter().any(|(k, _)| k.contains("wan0.100/arp_")));
+        let host = pairs(&CONFIG.replace("[[downlink]]\ninterface = \"lan\"\n", ""));
+        assert!(!host.iter().any(|(k, _)| k.contains("forward")), "{host:?}");
+    }
+
     #[test]
     fn differences_skip_absent_interfaces_and_baselines_are_kept() {
         let cfg = config::resolved(CONFIG);
         let values: HashMap<&str, &str> = [
             ("net/ipv4/ip_forward", "0"),
-            ("net/ipv4/fib_multipath_hash_policy", "1"),
+            ("net/ipv4/fib_multipath_hash_policy", "3"),
+            ("net/ipv4/fib_multipath_hash_fields", "3"),
         ]
         .into();
         let read = |k: &str| {

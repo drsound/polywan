@@ -31,6 +31,66 @@ pub struct Status {
     pub findings: Vec<crate::doc::Finding>,
     /// FR-API-6's `bindings` (FR-MARK-4).
     pub bindings: Bindings,
+    /// FR-API-6's `selections` (FR-SEL-5): every selection with a number.
+    pub selections: Vec<SelectionStatus>,
+}
+
+/// A selection with a number and its outcome per managed family.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SelectionStatus {
+    /// As FR-MARK-4 writes it: the strategy's name, or `uplink:NAME`.
+    pub key: String,
+    pub number: u8,
+    pub families: BTreeMap<&'static str, SelectedStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SelectedStatus {
+    /// The selected tier, counted from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<u32>,
+    pub members: Vec<String>,
+    pub reason: crate::doc::SelectionReason,
+    /// With `empty`: what the selection's policies then do, `default`
+    /// (the default stage) or `block`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub when_empty: Vec<&'static str>,
+    pub message: String,
+}
+
+/// The words of FR-SEL-5's reason: the tiers before the selected one, or
+/// the last resort.
+pub fn selection_message(s: &crate::select::Selected, when_empty: &[&'static str]) -> String {
+    use crate::doc::SelectionReason as R;
+    let list = |n: usize| -> String {
+        let t: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
+        match t.as_slice() {
+            [one] => format!("tier {one} has"),
+            [rest @ .., last] => format!("tiers {} and {last} have", rest.join(", ")),
+            [] => String::new(),
+        }
+    };
+    match (s.reason, s.tier) {
+        (R::Healthy, Some(0)) => "tier 1 has a healthy candidate".into(),
+        (R::Healthy, Some(i)) => format!("tier {}: {} no healthy candidate", i + 1, list(i)),
+        (R::LastResortReady, Some(i)) => format!(
+            "no tier has a healthy candidate; last resort: ready, the candidates of tier {} regardless of health",
+            i + 1
+        ),
+        _ => {
+            let then = match when_empty {
+                ["block"] => "its connections are rejected",
+                ["default"] => "its connections take the default stage",
+                [] => "no policy of this family uses it",
+                _ => {
+                    "connections of its falling-through policies take the default stage, those of its terminal policies are rejected"
+                }
+            };
+            format!("no tier has a healthy candidate: {then}")
+        }
+    }
 }
 
 /// Every binding of the manifest with whether the running configuration

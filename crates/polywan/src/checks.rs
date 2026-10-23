@@ -14,7 +14,7 @@ use crate::config::{AutoOr, Config, Diagnostic, Resolved};
 use crate::discover;
 use crate::doc::{CheckSeverity, Code, Object, ObjectKind};
 use crate::model::Family;
-use crate::netlink::msg::{ObservedAction, TABLE_MAIN};
+use crate::netlink::msg::TABLE_MAIN;
 use crate::nftctl;
 use crate::plan::Layout;
 use crate::system::System;
@@ -409,19 +409,16 @@ pub fn orphans(system: &System, layout: Layout, protocol: u8) -> Option<String> 
 }
 
 /// FR-ROUTE-6: collisions in PolyWAN's ranges, the local rule, and foreign rules
-/// that precede PolyWAN.
-pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[crate::model::Family]) -> Findings {
+/// that precede PolyWAN. `families` gives, for each managed family, the
+/// lowest priority at which the configuration requires a rule there
+/// ([`Layout::lowest_required`]): a foreign rule below it, inside the range,
+/// is one that precedes PolyWAN (a rule given no priority takes the one
+/// below PolyWAN's first rule), not a collision.
+pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[(crate::model::Family, u32)]) -> Findings {
     let mut f = Findings::default();
-    for family in families {
-        let rules: Vec<_> = system.rules.iter().filter(|r| r.family == *family).collect();
-        if !rules.iter().any(|r| {
-            r.priority == 0
-                && r.action
-                    == ObservedAction::Lookup {
-                        table: 255,
-                        suppress_prefixlen: None,
-                    }
-        }) {
+    for &(family, lowest) in families {
+        let rules: Vec<_> = system.rules.iter().filter(|r| r.family == family).collect();
+        if !rules.iter().any(|r| r.priority == 0 && r.looks_up(255)) {
             f.error(
                 Code::LocalRuleMissing,
                 Object::new(ObjectKind::Rule, &format!("{family} priority 0")),
@@ -429,7 +426,8 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[crate:
             );
         }
         for r in &rules {
-            if layout.priorities().contains(&r.priority) && r.protocol != protocol && !r.l3mdev {
+            let before = r.priority > 0 && r.priority < lowest.max(layout.priority_base);
+            if layout.priorities().contains(&r.priority) && !before && r.protocol != protocol && !r.l3mdev {
                 f.error(Code::ForeignRuleInRange, Object::new(ObjectKind::Rule, &format!("{family} priority {}", r.priority)), format!(
                     "{family}: a rule at priority {} with protocol {} collides with PolyWAN's priority range {}–{} (FR-ROUTE-6)",
                     r.priority,
@@ -437,7 +435,7 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[crate:
                     layout.priorities().start(),
                     layout.priorities().end()
                 ));
-            } else if r.l3mdev || (r.priority > 0 && r.priority < layout.priority_base) {
+            } else if r.l3mdev || (before && r.protocol != protocol) {
                 let what = if r.l3mdev {
                     " (VRF l3mdev rule: it matches only traffic of VRF devices)"
                 } else {
@@ -452,7 +450,7 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[crate:
         for r in system
             .routes
             .values()
-            .filter(|r| r.family == *family && layout.tables().contains(&r.table))
+            .filter(|r| r.family == family && layout.tables().contains(&r.table))
         {
             if r.protocol != protocol {
                 f.error(Code::ForeignRouteInRange, Object::new(ObjectKind::Route, &format!("{family} table {}", r.table)), format!(
@@ -921,6 +919,52 @@ mod tests {
         assert!(!ownership(Path::new("etc/passwd"), "configuration").errors().is_empty());
     }
 
+    /// FR-ROUTE-6: a rule without a priority, added by a VPN tool after
+    /// PolyWAN, lands one below PolyWAN's first rule, inside the range when
+    /// uplink id 1 was forgotten; below the lowest rule the configuration
+    /// requires it precedes PolyWAN (a warning), above it it collides.
+    #[test]
+    fn a_foreign_rule_below_the_first_required_rule_precedes_polywan() {
+        use netlink_packet_route::RouteNetlinkMessage;
+
+        use crate::plan::{Action, Rule, RuleKind};
+        let layout = Layout {
+            table_base: 1000,
+            priority_base: 1000,
+            mask: crate::model::FwMask::DEFAULT,
+        };
+        let scope = crate::system::Scope {
+            polywan_tables: vec![layout.tables()],
+            discovery_tables: Vec::new(),
+        };
+        let rule = |priority, protocol| {
+            let r = Rule {
+                family: Family::V4,
+                priority,
+                selector: Default::default(),
+                action: Action::Lookup(if priority == 0 { 255 } else { 51820 }),
+                kind: RuleKind::Balance,
+            };
+            RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&r, protocol))
+        };
+        let mut s = System::default();
+        s.apply(&scope, &rule(0, 2));
+        s.apply(&scope, &rule(1001, 4));
+        // Uplink ids 2 and 3 only: the lowest required rule is B + 2.
+        let ids = [UplinkId::new(2).unwrap(), UplinkId::new(3).unwrap()];
+        let lowest = layout.lowest_required(ids).unwrap();
+        assert_eq!(lowest, 1002);
+        let f = routing(&s, layout, 249, &[(Family::V4, lowest)]);
+        assert!(f.errors().is_empty(), "{f:?}");
+        assert!(
+            f.warnings().iter().any(|w| w.contains("priority 1001 precedes")),
+            "{f:?}"
+        );
+        // With uplink id 1 configured it is a collision.
+        let f = routing(&s, layout, 249, &[(Family::V4, 1001)]);
+        assert!(f.errors().iter().any(|e| e.contains("priority 1001")), "{f:?}");
+    }
+
     #[test]
     fn as47_tagged_objects_without_a_manifest_are_never_adopted() {
         use netlink_packet_route::RouteNetlinkMessage;
@@ -937,7 +981,11 @@ mod tests {
         };
         let mut s = System::default();
         assert!(orphans(&s, layout, 249).is_none(), "nothing: a cold start");
-        for r in layout.static_rules(Family::V6, &[id]) {
+        for r in layout
+            .static_rules(Family::V6)
+            .into_iter()
+            .chain(layout.path_rules(Family::V6, id))
+        {
             s.apply(
                 &scope,
                 &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&r, 250)),

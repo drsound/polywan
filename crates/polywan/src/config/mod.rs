@@ -35,7 +35,10 @@ pub use raw::{
     AllDownPolicy, ArpInterfaces, Fallback, FirewallMode, FlowOffload, LastResort, MultipathHash, Nat, OnShutdown,
     Protocol, Scope,
 };
-pub use resolve::{Binding, BindingKind, Bindings, Resolved, ResolvedPolicy, ResolvedUplink, resolve};
+pub use resolve::{
+    Binding, BindingKind, Bindings, LocalWho, Resolved, ResolvedLocalPolicy, ResolvedPolicy, ResolvedSelection,
+    ResolvedUplink, resolve,
+};
 pub use validate::{
     DEFAULT_API_SOCKET, DEFAULT_STATUS_SOCKET, check_interface_name, is_global_unicast, parse_target, valid_uplink_name,
 };
@@ -762,6 +765,13 @@ pub(crate) fn line_of(text: &str, offset: usize) -> usize {
 #[cfg(test)]
 pub(crate) fn resolved(text: &str) -> Resolved {
     resolve(std::sync::Arc::new(parse(text).expect("valid configuration")), &[]).expect("resolvable configuration")
+}
+
+/// Tests: [`resolved`] with local policies planned (until package 7).
+#[cfg(test)]
+pub(crate) fn resolved_local(text: &str) -> Resolved {
+    resolve::resolve_local(std::sync::Arc::new(parse(text).expect("valid configuration")), &[])
+        .expect("resolvable configuration")
 }
 
 /// Tests: [`resolved`] against the bindings of an earlier configuration, as

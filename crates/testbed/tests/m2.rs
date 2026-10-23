@@ -880,13 +880,14 @@ fn delegated_lan_address(t: &testbed::Topology) -> Result<Option<IpAddr>> {
 /// on-link prefix; the router's client (dhcpcd, or ISC dhclient where
 /// dhcpcd is not installed) gets an address and a prefix, assigned to the
 /// LAN, and renews at T1 by unicast through B while B is in the active set.
-/// While B is out of the active set (its probes fail, A is up), its
-/// unicast renewals do not reach B's link: dhcpcd leaves their route lookup
-/// unbound, so they are balanced through A (and dropped, the provider's
-/// service being out of reach from the internet); dhclient binds them to
-/// B's interface with a link-local source, so the balancing table, without
-/// B, rejects them and they never leave through A. Either way the client
-/// keeps its lease by rebinding at T2 by multicast (FR-CT-5).
+/// While B is out of the active set (its probes fail, A is up): dhcpcd
+/// leaves the route lookup of its unicast renewals unbound, so they are
+/// balanced through A (and dropped, the provider's service being out of
+/// reach from the internet), and it keeps its lease by rebinding at T2 by
+/// multicast; dhclient binds them to B's interface with a link-local
+/// source, so the rule for interface-bound lookups answers them from the
+/// main table's route through B: they reach B's link and renew the lease,
+/// and never leave through A (FR-CT-5).
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as44_dhcpv6_prefix_delegation_and_server_unicast() -> Result<()> {
@@ -959,15 +960,27 @@ fn as44_dhcpv6_prefix_delegation_and_server_unicast() -> Result<()> {
     wait_members(&t, Family::V6, &["wana"], Duration::from_secs(20))?;
     let renew = provider_counter(&t, Node::IspB, "inet", "t44", "renew")?;
     let rebind = provider_counter(&t, Node::IspB, "inet", "t44", "rebind")?;
-    t.wait_for("a Rebind by multicast", Duration::from_secs(DHCPV6_T2 + 10), || {
-        Ok(provider_counter(&t, Node::IspB, "inet", "t44", "rebind")? > rebind)
-    })?;
-    t.wait_for("the rebound lease", Duration::from_secs(5), &renewed)?;
-    assert_eq!(
-        provider_counter(&t, Node::IspB, "inet", "t44", "renew")?,
-        renew,
-        "no Renew by unicast reached B's link while B was out of the active set"
-    );
+    match client {
+        Dhcpv6Client::Dhcpcd => {
+            t.wait_for("a Rebind by multicast", Duration::from_secs(DHCPV6_T2 + 10), || {
+                Ok(provider_counter(&t, Node::IspB, "inet", "t44", "rebind")? > rebind)
+            })?;
+            t.wait_for("the rebound lease", Duration::from_secs(5), &renewed)?;
+            assert_eq!(
+                provider_counter(&t, Node::IspB, "inet", "t44", "renew")?,
+                renew,
+                "no Renew by unicast reached B's link while B was out of the active set"
+            );
+        }
+        Dhcpv6Client::Dhclient => {
+            t.wait_for(
+                "a Renew bound to B's interface on B's link",
+                Duration::from_secs(DHCPV6_T1 + 10),
+                || Ok(provider_counter(&t, Node::IspB, "inet", "t44", "renew")? > renew),
+            )?;
+            t.wait_for("the renewed lease", Duration::from_secs(5), &renewed)?;
+        }
+    }
     let elsewhere = provider_counter(&t, Node::IspB, "inet", "t44", "elsewhere")?;
     match client {
         Dhcpv6Client::Dhcpcd => assert!(elsewhere > 0, "dhcpcd's unbound renewals were balanced through A"),

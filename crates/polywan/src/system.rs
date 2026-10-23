@@ -304,18 +304,13 @@ fn keep_expiry(old: Option<Instant>, new: &mut ObservedRoute) {
     }
 }
 
-/// Rule identity: the fields PolyWAN's rules use, plus the protocol; rules with
-/// other selectors are compared by their whole message.
+/// Rule identity: the selectors and action PolyWAN's rules use, plus the
+/// protocol; rules of other shapes are compared by their whole message.
 fn same_rule(a: &ObservedRule, b: &ObservedRule) -> bool {
-    if a.foreign_selectors || b.foreign_selectors {
-        return a.message == b.message;
+    match (&a.shape, &b.shape) {
+        (Some(x), Some(y)) => a.family == b.family && a.priority == b.priority && a.protocol == b.protocol && x == y,
+        _ => a.message == b.message,
     }
-    a.family == b.family
-        && a.priority == b.priority
-        && a.protocol == b.protocol
-        && a.fwmark == b.fwmark
-        && a.source == b.source
-        && a.action == b.action
 }
 
 #[cfg(test)]
@@ -336,9 +331,8 @@ mod tests {
         };
         let rule = Rule {
             family: Family::V4,
-            priority: 1600,
-            fwmark: None,
-            source: None,
+            priority: 1602,
+            selector: Default::default(),
             action: Action::Lookup(1000),
             kind: RuleKind::Balance,
         };

@@ -1,0 +1,92 @@
+# ipv4 rules
+1001:	from all fwmark 0x410000/0xff0000 lookup 1001
+1002:	from all fwmark 0x420000/0xff0000 lookup 1002
+1064:	from all fwmark 0x400000/0xc00000 unreachable
+1100:	from all lookup main suppress_prefixlength 1
+1102:	from all fwmark 0/0xff00ffff iif lo goto 1104
+1103:	from all iif lo goto 1199
+1104:	from all nop
+1199:	from all nop
+1201:	from all fwmark 0x10000/0xff0000 lookup 1001
+1202:	from all fwmark 0x20000/0xff0000 lookup 1002
+1264:	from all fwmark 0x10000/0xc10000 unreachable
+1264:	from all fwmark 0x100000/0xd00000 unreachable
+1264:	from all fwmark 0x20000/0xc20000 unreachable
+1264:	from all fwmark 0x200000/0xe00000 unreachable
+1264:	from all fwmark 0x40000/0xc40000 unreachable
+1264:	from all fwmark 0x80000/0xc80000 unreachable
+1301:	from 192.0.3.2 iif lo lookup 1001
+1302:	from 192.0.4.2 iif lo lookup 1002
+1364:	from 192.0.3.2 iif lo unreachable
+1364:	from 192.0.4.2 iif lo unreachable
+1401:	from all fwmark 0x810000/0xbf0000 lookup 1065
+1402:	from all fwmark 0x820000/0xbf0000 lookup 1066
+1403:	from all fwmark 0x830000/0xbf0000 lookup 1067
+1464:	from all fwmark 0xc00000/0xc00000 unreachable
+1465:	from all fwmark 0x800000/0xe00000 goto 1578
+1466:	from all oif usb0 lookup main
+1466:	from all oif wlan0 lookup main
+1500:	from all to 198.51.100.0/24 iif lo uidrange 1000-1000 ipproto udp dport 1194 lookup 1065
+1501:	from all to 198.51.100.0/24 iif lo uidrange 1000-1000 ipproto udp dport 1194 goto 1578
+1502:	from all iif lo uidrange 34-34 lookup 1066
+1503:	from all iif lo uidrange 34-34 unreachable
+1504:	from all fwmark 0xa10000/0xff0000 iif lo lookup 1067
+1505:	from all fwmark 0xa10000/0xff0000 iif lo goto 1578
+1578:	from all nop
+1579:	from all lookup 1096
+1581:	from all fwmark 0/0xff00ffff iif lo goto 1583
+1582:	from all iif lo goto 1601
+1583:	from all nop
+1600:	from all lookup 1097
+1601:	from all nop
+1602:	from all lookup 1000
+1699:	from all unreachable
+# ipv4 routes
+table 1000 default nexthop dev 11 via 192.0.3.1
+table 1001 default src 192.0.3.2 nexthop dev 11 via 192.0.3.1
+table 1002 default src 192.0.4.2 nexthop dev 12 via 192.0.4.1
+table 1065 default nexthop dev 11 via 192.0.3.1
+table 1066 default nexthop dev 11 via 192.0.3.1
+table 1067 default nexthop dev 12 via 192.0.4.1
+# ipv6 rules
+1001:	from all fwmark 0x410000/0xff0000 lookup 1001
+1064:	from all fwmark 0x400000/0xc00000 unreachable
+1100:	from all lookup main suppress_prefixlength 7
+1102:	from all fwmark 0/0xff00ffff iif lo goto 1104
+1103:	from all iif lo goto 1199
+1104:	from all nop
+1199:	from all nop
+1201:	from all fwmark 0x10000/0xff0000 lookup 1001
+1264:	from all fwmark 0x10000/0xc10000 unreachable
+1264:	from all fwmark 0x100000/0xd00000 unreachable
+1264:	from all fwmark 0x20000/0xc20000 unreachable
+1264:	from all fwmark 0x200000/0xe00000 unreachable
+1264:	from all fwmark 0x40000/0xc40000 unreachable
+1264:	from all fwmark 0x80000/0xc80000 unreachable
+1301:	from 2001:db8:1::2 iif lo lookup 1001
+1364:	from 2001:db8:1::2 iif lo unreachable
+1401:	from all fwmark 0x810000/0xbf0000 lookup 1065
+1402:	from all fwmark 0x820000/0xbf0000 lookup 1066
+1403:	from all fwmark 0x830000/0xbf0000 lookup 1067
+1464:	from all fwmark 0xc00000/0xc00000 unreachable
+1465:	from all fwmark 0x800000/0xe00000 goto 1578
+1466:	from all oif usb0 lookup main
+1466:	from all oif wlan0 lookup main
+1502:	from all iif lo uidrange 34-34 lookup 1066
+1503:	from all iif lo uidrange 34-34 unreachable
+1504:	from all fwmark 0xa10000/0xff0000 iif lo lookup 1067
+1505:	from all fwmark 0xa10000/0xff0000 iif lo goto 1578
+1578:	from all nop
+1579:	from all lookup 1096
+1581:	from all fwmark 0/0xff00ffff iif lo goto 1583
+1582:	from all iif lo goto 1601
+1583:	from all nop
+1600:	from all lookup 1097
+1601:	from all nop
+1602:	from all lookup 1000
+1699:	from all unreachable
+# ipv6 routes
+table 1000 default nexthop dev 11 via fe80::1
+table 1001 default src 2001:db8:1::2 nexthop dev 11 via fe80::1
+table 1065 default nexthop dev 11 via fe80::1
+table 1066 default nexthop dev 11 via fe80::1

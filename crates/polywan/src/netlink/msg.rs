@@ -1,8 +1,9 @@
 //! Construction and parsing of rule, route, link and address messages, with
 //! the normalisation that dumps need (FR-REC-6, S3): `FRA_SUPPRESS_PREFIXLEN`
 //! `0xffffffff` means unset; a zero mark is dumped with `FRA_FWMASK` only;
-//! `unreachable` rules carry table 0; a single-nexthop route equals a
-//! one-member multipath route.
+//! `unreachable`, `goto` and `nop` rules carry table 0; the kernel's status
+//! flags of a rule (an unresolved `goto`, a detached interface) are not part
+//! of it; a single-nexthop route equals a one-member multipath route.
 
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -13,11 +14,13 @@ use netlink_packet_route::route::{
     RouteAddress, RouteAttribute, RouteFlags, RouteHeader, RouteMessage, RouteNextHop, RouteNextHopFlags,
     RoutePreference, RouteProtocol, RouteScope, RouteType,
 };
-use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleMessage};
-use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
+use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleFlags, RuleMessage, RulePortRange, RuleUidRange};
+use netlink_packet_route::{AddressFamily, IpProtocol, RouteNetlinkMessage};
+
+use ipnet::IpNet;
 
 use crate::model::Family;
-use crate::plan::{Action, NextHop, ROUTE_METRIC, Route, Rule};
+use crate::plan::{Action, NextHop, ROUTE_METRIC, Route, RouteKey, Rule, Selector};
 
 pub const TABLE_MAIN: u32 = 254;
 
@@ -80,34 +83,52 @@ pub fn rule_message(r: &Rule, protocol: u8) -> RuleMessage {
             m.header.action = RuleAction::ToTable;
             m.attributes.push(RuleAttribute::Table(t));
         }
-        Action::LookupMainSuppressDefault => {
+        Action::LookupSuppress { table, prefixlen } => {
             m.header.action = RuleAction::ToTable;
-            m.attributes.push(RuleAttribute::Table(TABLE_MAIN));
-            m.attributes.push(RuleAttribute::SuppressPrefixLen(0));
+            m.attributes.push(RuleAttribute::Table(table));
+            m.attributes
+                .push(RuleAttribute::SuppressPrefixLen(u32::from(prefixlen)));
         }
+        Action::Goto(p) => {
+            m.header.action = RuleAction::Goto;
+            m.attributes.push(RuleAttribute::Goto(p));
+        }
+        Action::Nop => m.header.action = RuleAction::Nop,
         Action::Unreachable => m.header.action = RuleAction::Unreachable,
     }
-    if let Some((mark, mask)) = r.fwmark {
+    let s = &r.selector;
+    if s.invert {
+        m.header.flags |= RuleFlags::Invert;
+    }
+    if let Some((mark, mask)) = s.fwmark {
         m.attributes.push(RuleAttribute::FwMark(mark));
         m.attributes.push(RuleAttribute::FwMask(mask));
     }
-    if let Some(a) = r.source {
+    if let Some(a) = s.source {
         m.header.src_len = host_len(a);
         m.attributes.push(RuleAttribute::Source(a));
     }
+    if let Some(d) = s.destination {
+        m.header.dst_len = d.prefix_len();
+        m.attributes.push(RuleAttribute::Destination(d.network()));
+    }
+    if s.iif_lo {
+        m.attributes.push(RuleAttribute::Iifname("lo".into()));
+    }
+    if let Some(o) = &s.oif {
+        m.attributes.push(RuleAttribute::Oifname(o.clone()));
+    }
+    if let Some((start, end)) = s.uid {
+        m.attributes.push(RuleAttribute::UidRange(RuleUidRange { start, end }));
+    }
+    if let Some(p) = s.ipproto {
+        m.attributes.push(RuleAttribute::IpProtocol(IpProtocol::from(p)));
+    }
+    if let Some((start, end)) = s.dport {
+        m.attributes
+            .push(RuleAttribute::DestinationPortRange(RulePortRange { start, end }));
+    }
     m
-}
-
-/// What a dumped rule does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObservedAction {
-    Lookup {
-        table: u32,
-        suppress_prefixlen: Option<u32>,
-    },
-    Unreachable,
-    /// `l3mdev` (VRF), goto, nop, blackhole, prohibit…
-    Other,
 }
 
 /// A dumped rule, normalised.
@@ -116,23 +137,43 @@ pub struct ObservedRule {
     pub family: Family,
     pub priority: u32,
     pub protocol: u8,
-    pub fwmark: Option<(u32, u32)>,
-    pub source: Option<(IpAddr, u8)>,
-    pub action: ObservedAction,
-    /// Selectors PolyWAN never uses (destination, interfaces, ports, tos, uid,
-    /// inverted match, l3mdev…).
-    pub foreign_selectors: bool,
+    /// The rule in PolyWAN's vocabulary (FR-ROUTE-3); `None` when it uses
+    /// anything else (a TOS, an input interface other than `lo`, source
+    /// ports, a source prefix, realms, `l3mdev`, another action…).
+    pub shape: Option<(Selector, Action)>,
     /// The kernel's VRF rule (`l3mdev`), not a collision (FR-ROUTE-6).
     pub l3mdev: bool,
     pub message: RuleMessage,
+}
+
+/// `FRA_SPORT_MASK` (28) or `FRA_DPORT_MASK` (29) of `0xffff`: the whole
+/// port, which recent kernels dump with every port range (no mask).
+fn full_port_mask(nla: &netlink_packet_core::DefaultNla) -> bool {
+    use netlink_packet_core::Nla;
+    let mut value = [0u8; 2];
+    matches!(nla.kind(), 28 | 29) && nla.value_len() == 2 && {
+        nla.emit_value(&mut value);
+        value == [0xff, 0xff]
+    }
+}
+
+/// The kernel's status flags of a dumped rule, which describe its state, not
+/// the rule: a `goto` whose target is missing, an interface that does not
+/// exist.
+fn status_flags() -> RuleFlags {
+    RuleFlags::Unresolved | RuleFlags::IifDetached | RuleFlags::OifDetached | RuleFlags::DevDetached
 }
 
 impl ObservedRule {
     pub fn parse(m: &RuleMessage) -> Option<ObservedRule> {
         let family = family(m.header.family)?;
         let (mut priority, mut protocol, mut table) = (0, 0, u32::from(m.header.table));
-        let (mut mark, mut mask, mut source, mut spl) = (None, None, None, None);
-        let mut foreign = m.header.dst_len != 0 || m.header.tos != 0 || !m.header.flags.is_empty();
+        let (mut mark, mut mask, mut spl, mut target) = (None, None, None, None);
+        let mut sel = Selector {
+            invert: m.header.flags.contains(RuleFlags::Invert),
+            ..Selector::default()
+        };
+        let mut foreign = m.header.tos != 0 || !(status_flags() | RuleFlags::Invert).contains(m.header.flags);
         let mut l3mdev = false;
         for a in &m.attributes {
             match a {
@@ -141,34 +182,47 @@ impl ObservedRule {
                 RuleAttribute::Table(t) => table = *t,
                 RuleAttribute::FwMark(v) => mark = Some(*v),
                 RuleAttribute::FwMask(v) => mask = Some(*v),
-                RuleAttribute::Source(s) => source = Some((*s, m.header.src_len)),
+                RuleAttribute::Source(a) if m.header.src_len == host_len(*a) => sel.source = Some(*a),
+                RuleAttribute::Destination(a) => match IpNet::new(*a, m.header.dst_len) {
+                    Ok(n) if n.network() == *a => sel.destination = Some(n),
+                    _ => foreign = true,
+                },
+                RuleAttribute::Iifname(n) if n == "lo" => sel.iif_lo = true,
+                RuleAttribute::Oifname(n) => sel.oif = Some(n.clone()),
+                RuleAttribute::UidRange(u) => sel.uid = Some((u.start, u.end)),
+                RuleAttribute::IpProtocol(p) => sel.ipproto = Some(u8::from(*p)),
+                RuleAttribute::DestinationPortRange(r) => sel.dport = Some((r.start, r.end)),
+                RuleAttribute::Goto(p) => target = Some(*p),
                 RuleAttribute::SuppressPrefixLen(v) => spl = (*v != u32::MAX).then_some(*v),
+                RuleAttribute::SuppressIfGroup(u32::MAX) | RuleAttribute::L3MDev(false) => {}
+                RuleAttribute::Other(nla) if full_port_mask(nla) => {}
                 RuleAttribute::L3MDev(true) => l3mdev = true,
-                RuleAttribute::L3MDev(false) | RuleAttribute::SuppressIfGroup(_) => {}
                 _ => foreign = true,
             }
         }
-        let fwmark = match (mark, mask) {
+        // A prefix length without its address, or an address without its
+        // length.
+        foreign |= (m.header.dst_len != 0) != sel.destination.is_some();
+        foreign |= (m.header.src_len != 0) != sel.source.is_some();
+        sel.fwmark = match (mark, mask) {
             (None, None) => None,
             (m, k) => Some((m.unwrap_or(0), k.unwrap_or(u32::MAX))),
         };
-        let action = match m.header.action {
-            _ if l3mdev => ObservedAction::Other,
-            RuleAction::ToTable => ObservedAction::Lookup {
-                table,
-                suppress_prefixlen: spl,
-            },
-            RuleAction::Unreachable => ObservedAction::Unreachable,
-            _ => ObservedAction::Other,
+        let action = match (m.header.action, spl, target) {
+            (RuleAction::ToTable, None, None) if table != 0 => Some(Action::Lookup(table)),
+            (RuleAction::ToTable, Some(n), None) if table != 0 => u8::try_from(n)
+                .ok()
+                .map(|prefixlen| Action::LookupSuppress { table, prefixlen }),
+            (RuleAction::Goto, None, Some(p)) if table == 0 => Some(Action::Goto(p)),
+            (RuleAction::Nop, None, None) if table == 0 => Some(Action::Nop),
+            (RuleAction::Unreachable, None, None) if table == 0 => Some(Action::Unreachable),
+            _ => None,
         };
         Some(ObservedRule {
             family,
             priority,
             protocol,
-            fwmark,
-            source,
-            action,
-            foreign_selectors: foreign || l3mdev,
+            shape: action.filter(|_| !foreign && !l3mdev).map(|a| (sel, a)),
             l3mdev,
             message: m.clone(),
         })
@@ -177,24 +231,20 @@ impl ObservedRule {
     /// Whether this dumped rule is the planned rule (same identity,
     /// protocol included).
     pub fn is(&self, r: &Rule, protocol: u8) -> bool {
-        let action = match r.action {
-            Action::Lookup(t) => ObservedAction::Lookup {
-                table: t,
-                suppress_prefixlen: None,
-            },
-            Action::LookupMainSuppressDefault => ObservedAction::Lookup {
-                table: TABLE_MAIN,
-                suppress_prefixlen: Some(0),
-            },
-            Action::Unreachable => ObservedAction::Unreachable,
-        };
         self.family == r.family
             && self.priority == r.priority
             && self.protocol == protocol
-            && !self.foreign_selectors
-            && self.fwmark == r.fwmark
-            && self.source == r.source.map(|a| (a, host_len(a)))
-            && self.action == action
+            && self
+                .shape
+                .as_ref()
+                .is_some_and(|(s, a)| *s == r.selector && *a == r.action)
+    }
+
+    /// Whether it is `from all lookup TABLE`, with no other selector.
+    pub fn looks_up(&self, table: u32) -> bool {
+        self.shape
+            .as_ref()
+            .is_some_and(|(s, a)| *s == Selector::default() && *a == Action::Lookup(table))
     }
 }
 
@@ -217,10 +267,18 @@ fn route_header(m: &mut RouteMessage, family: Family, table: u32, protocol: u8) 
     m.attributes.push(RouteAttribute::Priority(ROUTE_METRIC));
 }
 
+fn route_destination(m: &mut RouteMessage, destination: Option<IpNet>) {
+    if let Some(d) = destination {
+        m.header.destination_prefix_length = d.prefix_len();
+        m.attributes.push(RouteAttribute::Destination(d.network().into()));
+    }
+}
+
 /// The message that installs a planned route (with `NLM_F_REPLACE`).
 pub fn route_message(r: &Route, protocol: u8) -> RouteMessage {
     let mut m = RouteMessage::default();
     route_header(&mut m, r.family, r.table, protocol);
+    route_destination(&mut m, r.destination);
     if let Some(s) = r.source {
         m.attributes.push(RouteAttribute::PrefSource(s.into()));
     }
@@ -257,10 +315,13 @@ pub fn route_message(r: &Route, protocol: u8) -> RouteMessage {
     m
 }
 
-/// The exact key that deletes the route of a PolyWAN table (§4.3).
-pub fn route_delete_key(family: Family, table: u32, protocol: u8) -> RouteMessage {
+/// The exact key that deletes a route of a PolyWAN table (§4.3): family,
+/// table, destination, metric, protocol.
+pub fn route_delete_key(key: RouteKey, protocol: u8) -> RouteMessage {
+    let (family, table, destination) = key;
     let mut m = RouteMessage::default();
     route_header(&mut m, family, table, protocol);
+    route_destination(&mut m, destination);
     m
 }
 
@@ -408,10 +469,22 @@ impl ObservedRoute {
         self.destination.is_none()
     }
 
+    /// The destination as a prefix; `None` for a default route.
+    pub fn prefix(&self) -> Option<IpNet> {
+        self.destination.and_then(|(a, len)| IpNet::new(a, len).ok())
+    }
+
+    /// Its key, as [`Route::key`].
+    pub fn key(&self) -> RouteKey {
+        (self.family, self.table, self.prefix())
+    }
+
     /// The planned form of a PolyWAN route, for comparison with the desired
-    /// state; `None` if it is not a usable PolyWAN-shaped default route.
+    /// state; `None` if it is not a usable PolyWAN-shaped route (metric
+    /// 100, unicast). The members keep the kernel's order: a route whose
+    /// members are in another order than planned differs (FR-ROUTE-5).
     pub fn as_planned(&self) -> Option<Route> {
-        if !self.is_default()
+        if self.destination.is_some() && self.prefix().is_none()
             || self.kind != RouteType::Unicast
             || self.metric != ROUTE_METRIC
             || self.nexthops.is_empty()
@@ -419,7 +492,7 @@ impl ObservedRoute {
             return None;
         }
         let single = self.nexthops.len() == 1;
-        let mut nexthops: Vec<NextHop> = self
+        let nexthops: Vec<NextHop> = self
             .nexthops
             .iter()
             .map(|h| NextHop {
@@ -429,10 +502,10 @@ impl ObservedRoute {
                 weight: if single { 1 } else { h.weight },
             })
             .collect();
-        nexthops.sort();
         Some(Route {
             family: self.family,
             table: self.table,
+            destination: self.prefix(),
             source: self.source,
             nexthops,
         })
@@ -591,25 +664,89 @@ mod tests {
         }
     }
 
-    fn rule(priority: u32, fwmark: Option<(u32, u32)>, source: Option<IpAddr>, action: Action) -> Rule {
+    fn rule(priority: u32, selector: Selector, action: Action) -> Rule {
         Rule {
             family: Family::V4,
             priority,
-            fwmark,
-            source,
+            selector,
             action,
             kind: RuleKind::FinalGuard,
+        }
+    }
+
+    fn mark(m: u32, k: u32) -> Selector {
+        Selector {
+            fwmark: Some((m, k)),
+            ..Selector::default()
         }
     }
 
     #[test]
     fn planned_rules_survive_a_round_trip() {
         let a: IpAddr = Ipv4Addr::new(192, 0, 2, 2).into();
+        let local = Selector {
+            iif_lo: true,
+            ..Selector::default()
+        };
         for r in [
-            rule(1001, Some((0x41_0000, 0xff_0000)), None, Action::Lookup(1001)),
-            rule(1100, None, None, Action::LookupMainSuppressDefault),
-            rule(1501, Some((0, 0xff_0000)), Some(a), Action::Lookup(1001)),
-            rule(1699, None, None, Action::Unreachable),
+            rule(1001, mark(0x41_0000, 0xff_0000), Action::Lookup(1001)),
+            rule(
+                1100,
+                Selector::default(),
+                Action::LookupSuppress {
+                    table: 254,
+                    prefixlen: 1,
+                },
+            ),
+            rule(
+                1102,
+                Selector {
+                    fwmark: Some((0, 0xff00_ffff)),
+                    ..local.clone()
+                },
+                Action::Goto(1104),
+            ),
+            rule(1104, Selector::default(), Action::Nop),
+            rule(
+                1105,
+                Selector {
+                    invert: true,
+                    ..mark(0xca6c, 0xffff)
+                },
+                Action::LookupSuppress {
+                    table: 51820,
+                    prefixlen: 1,
+                },
+            ),
+            rule(
+                1301,
+                Selector {
+                    source: Some(a),
+                    ..local.clone()
+                },
+                Action::Lookup(1001),
+            ),
+            rule(
+                1466,
+                Selector {
+                    oif: Some("wana".into()),
+                    ..Selector::default()
+                },
+                Action::Lookup(254),
+            ),
+            rule(
+                1500,
+                Selector {
+                    destination: Some("198.51.100.0/24".parse().unwrap()),
+                    uid: Some((1000, 1000)),
+                    ipproto: Some(6),
+                    dport: Some((25, 25)),
+                    ..local.clone()
+                },
+                Action::Lookup(1065),
+            ),
+            rule(1501, local, Action::Unreachable),
+            rule(1699, Selector::default(), Action::Unreachable),
         ] {
             let o = ObservedRule::parse(&reparse_rule(&rule_message(&r, 249))).unwrap();
             assert!(o.is(&r, 249), "{r:?} vs {o:?}");
@@ -619,29 +756,92 @@ mod tests {
 
     #[test]
     fn dumped_rules_are_normalised() {
-        // The kernel's dump of `from 192.0.2.2 fwmark 0/0xff0000 unreachable`:
-        // FRA_FWMASK only, table 0, suppress_prefixlen unset (0xffffffff).
+        // The kernel's dump of `iif lo from 192.0.2.2 unreachable`: table 0,
+        // suppress_prefixlen unset (0xffffffff).
         let a: IpAddr = Ipv4Addr::new(192, 0, 2, 2).into();
+        let guard = rule(
+            1364,
+            Selector {
+                source: Some(a),
+                iif_lo: true,
+                ..Selector::default()
+            },
+            Action::Unreachable,
+        );
         let mut m = RuleMessage::default();
         m.header.family = AddressFamily::Inet;
         m.header.action = RuleAction::Unreachable;
         m.header.src_len = 32;
         m.attributes = vec![
-            RuleAttribute::Priority(1564),
+            RuleAttribute::Priority(1364),
             RuleAttribute::Protocol(RouteProtocol::from(249)),
-            RuleAttribute::FwMask(0xff_0000),
+            RuleAttribute::Iifname("lo".into()),
             RuleAttribute::Source(a),
             RuleAttribute::SuppressPrefixLen(u32::MAX),
             RuleAttribute::Table(0),
         ];
         let o = ObservedRule::parse(&m).unwrap();
-        assert!(o.is(&rule(1564, Some((0, 0xff_0000)), Some(a), Action::Unreachable), 249));
-        // A rule with an interface selector is never ours.
-        m.attributes.push(RuleAttribute::Iifname("lan".into()));
-        assert!(
-            !ObservedRule::parse(&m)
-                .unwrap()
-                .is(&rule(1564, Some((0, 0xff_0000)), Some(a), Action::Unreachable), 249)
+        assert!(o.is(&guard, 249));
+        // The kernel's status flags are not part of the rule.
+        let mut detached = m.clone();
+        detached.header.flags = RuleFlags::IifDetached | RuleFlags::Unresolved;
+        assert!(ObservedRule::parse(&detached).unwrap().is(&guard, 249));
+        // A zero mark is dumped with its mask only.
+        let mut zero = m.clone();
+        zero.attributes.push(RuleAttribute::FwMask(0xff_0000));
+        let marked = Rule {
+            selector: Selector {
+                fwmark: Some((0, 0xff_0000)),
+                ..guard.selector.clone()
+            },
+            ..guard.clone()
+        };
+        assert!(ObservedRule::parse(&zero).unwrap().is(&marked, 249));
+        // Another input interface, a source prefix, a TOS: never ours.
+        let mut other = m.clone();
+        other.attributes[2] = RuleAttribute::Iifname("lan".into());
+        let mut prefix = m.clone();
+        prefix.header.src_len = 24;
+        let mut tos = m.clone();
+        tos.header.tos = 4;
+        for f in [other, prefix, tos] {
+            let o = ObservedRule::parse(&f).unwrap();
+            assert!(o.shape.is_none() && !o.is(&guard, 249), "{f:?}");
+        }
+        // A full port mask, which recent kernels dump with a port range, is
+        // no mask; a partial one is not ours.
+        let ranged = rule(
+            1500,
+            Selector {
+                dport: Some((25, 25)),
+                ..Selector::default()
+            },
+            Action::Lookup(1065),
+        );
+        let mut m = rule_message(&ranged, 249);
+        m.attributes
+            .push(RuleAttribute::Other(netlink_packet_core::DefaultNla::new(
+                29,
+                vec![0xff, 0xff],
+            )));
+        assert!(ObservedRule::parse(&m).unwrap().is(&ranged, 249));
+        m.attributes.pop();
+        m.attributes
+            .push(RuleAttribute::Other(netlink_packet_core::DefaultNla::new(
+                29,
+                vec![0xf0, 0xff],
+            )));
+        assert!(ObservedRule::parse(&m).unwrap().shape.is_none());
+        // A `goto` names its target; one without is not ours.
+        let mut goto = RuleMessage::default();
+        goto.header.family = AddressFamily::Inet;
+        goto.header.action = RuleAction::Goto;
+        goto.attributes = vec![RuleAttribute::Priority(1465), RuleAttribute::Table(0)];
+        assert!(ObservedRule::parse(&goto).unwrap().shape.is_none());
+        goto.attributes.push(RuleAttribute::Goto(1578));
+        assert_eq!(
+            ObservedRule::parse(&goto).unwrap().shape.map(|(_, a)| a),
+            Some(Action::Goto(1578))
         );
     }
 
@@ -652,6 +852,7 @@ mod tests {
         let multi = Route {
             family: Family::V4,
             table: 1000,
+            destination: None,
             source: None,
             nexthops: vec![
                 NextHop {
@@ -680,6 +881,7 @@ mod tests {
         let single = Route {
             family: Family::V4,
             table: 1001,
+            destination: None,
             source: Some(Ipv4Addr::new(192, 0, 2, 2).into()),
             nexthops: vec![NextHop {
                 ifindex: 5,
@@ -704,6 +906,45 @@ mod tests {
         let o = ObservedRoute::parse(&m).unwrap();
         assert!(o.nexthops[0].linkdown);
         assert_eq!(o.as_planned().unwrap(), single);
+        // A copy of a split route keeps its destination (FR-ROUTE-9).
+        let split = Route {
+            table: 1097,
+            destination: Some("128.0.0.0/1".parse().unwrap()),
+            source: None,
+            ..single.clone()
+        };
+        let o = ObservedRoute::parse(&reparse_route(&route_message(&split, 249))).unwrap();
+        assert_eq!(o.as_planned().unwrap(), split);
+        assert_eq!(o.key(), split.key());
+    }
+
+    #[test]
+    fn route_members_keep_their_order() {
+        let gw: IpAddr = Ipv4Addr::new(192, 0, 2, 1).into();
+        let hop = |ifindex| NextHop {
+            ifindex,
+            gateway: Some(gw),
+            onlink: true,
+            weight: 2,
+        };
+        let r = Route {
+            family: Family::V4,
+            table: 1000,
+            destination: None,
+            source: None,
+            nexthops: vec![hop(9), hop(5)],
+        };
+        let o = ObservedRoute::parse(&reparse_route(&route_message(&r, 249))).unwrap();
+        assert_eq!(o.as_planned().unwrap(), r, "the kernel's order, not sorted");
+        let swapped = Route {
+            nexthops: vec![hop(5), hop(9)],
+            ..r
+        };
+        assert_ne!(
+            o.as_planned().unwrap(),
+            swapped,
+            "another order is another route (FR-ROUTE-5)"
+        );
     }
 
     #[test]
@@ -719,6 +960,7 @@ mod tests {
         let route = Route {
             family: Family::V6,
             table: 254,
+            destination: None,
             source: None,
             nexthops: vec![NextHop {
                 ifindex: 5,
@@ -736,7 +978,7 @@ mod tests {
 
     #[test]
     fn delete_key_has_no_next_hop() {
-        let m = route_delete_key(Family::V6, 1003, 249);
+        let m = route_delete_key((Family::V6, 1003, None), 249);
         let o = ObservedRoute::parse(&m).unwrap();
         assert!(o.nexthops.is_empty() && o.is_default());
         assert_eq!((o.table, o.metric), (1003, 100));

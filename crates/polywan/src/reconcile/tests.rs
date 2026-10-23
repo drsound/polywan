@@ -91,7 +91,7 @@ fn rule_kinds(ops: &[Op]) -> Vec<String> {
             Op::AddRule(r) => format!("+{:?}", r.kind),
             Op::ApplyNft => "nft".into(),
             Op::DeleteRule(r) => format!("-{}", r.priority),
-            Op::DeleteRoute { table, .. } => format!("-route {table}"),
+            Op::DeleteRoute { key: (_, table, _), .. } => format!("-route {table}"),
         })
         .collect()
 }
@@ -115,12 +115,16 @@ fn cold_installation_follows_fr_rec_1() {
     assert!(last_route < first_rule);
     assert_eq!(v.last().unwrap(), "nft");
     assert_eq!(v[v.len() - 2], "+FinalGuard");
-    let guards = ["+ProbeGuard", "+PathGuard", "+PolicyBlockGuard"].map(|g| position(&v, g));
+    let guards = ["+ProbeGuard", "+PathGuard", "+TerminalGuard", "+DefaultLanding"].map(|g| position(&v, g));
     let lookups = [
         "+ProbeLookup(UplinkId(1))",
         "+MainBypass",
-        "+PathLookup(UplinkId(1))",
-        "+PolicyBalanceLookup(UplinkId(1))",
+        "+BypassLocal",
+        "+PinnedLookup(UplinkId(1))",
+        "+SourceLookup(UplinkId(1))",
+        "+StopRule",
+        "+PortalLookup",
+        "+VpnDefault",
         "+Balance",
     ]
     .map(|g| position(&v, g));
@@ -132,7 +136,7 @@ fn cold_installation_follows_fr_rec_1() {
             && let RuleKind::SourceLookup(_) = r.kind
         {
             match &ops[i + 1] {
-                Op::AddRule(g) => assert!(g.kind == RuleKind::SourceGuard && g.source == r.source),
+                Op::AddRule(g) => assert!(g.kind == RuleKind::SourceGuard && g.selector.source == r.selector.source),
                 o => panic!("{o:?} after a source rule"),
             }
         }
@@ -157,12 +161,67 @@ fn teardown_withdraws_every_route_after_the_rules() {
     let first_route = v.iter().position(|x| x.starts_with("-route")).unwrap();
     assert!(last_rule < first_route, "{v:?}");
     assert_eq!(v[0], "-1699");
-    assert!(position(&v, "-1600") < position(&v, "-1064"), "{v:?}");
-    // At runtime the balancing route goes before the rules (FR-REC-3).
+    assert!(position(&v, "-1602") < position(&v, "-1064"), "{v:?}");
+    // Each `goto` before its landing.
+    assert!(position(&v, "-1465") < position(&v, "-1578"), "{v:?}");
+    assert!(position(&v, "-1102") < position(&v, "-1104"), "{v:?}");
+    // A family handed back loses its balancing route before the rules,
+    // its path routes after them (FR-REC-9).
     let empty = Desired::default();
-    let v = rule_kinds(&diff_for(&s, &cfg, &empty, &empty, false));
+    let handoff = DiffInput {
+        layout: Layout::of(&cfg),
+        protocol: 249,
+        families: &[],
+        before_nft: &empty,
+        desired: &empty,
+        nft_pending: false,
+    };
+    let v = rule_kinds(&diff(&s, &handoff));
     assert!(position(&v, "-route 1000") < position(&v, "-1699"), "{v:?}");
     assert!(position(&v, "-1064") < position(&v, "-route 1001"), "{v:?}");
+}
+
+/// FR-REC-3: a removed selection's table is emptied after the last rules
+/// that use it, its forwarded policies' nftables rules included, so that
+/// its connections follow the old or the new first match, never the
+/// default stage (PK5-D1); an emptied selection loses its route at once.
+#[test]
+fn a_removed_selection_keeps_its_route_until_its_rules_are_gone() {
+    let policies = |names: &[&str]| -> String {
+        names
+            .iter()
+            .map(|u| format!("[[policy]]\nname = \"to {u}\"\nprotocol = \"tcp\"\nuplink = \"{u}\"\n"))
+            .collect()
+    };
+    let old = config::resolved(&format!("{CONFIG}{}", policies(&["a", "b"])));
+    let new = config::resolved_after(&format!("{CONFIG}{}", policies(&["b"])), &old);
+    let mut i = input(&[1, 2]);
+    i.selected = [(1, 1), (2, 2)]
+        .into_iter()
+        .map(|(s, u)| ((crate::model::Number::new(s).unwrap(), Family::V4), [id(u)].into()))
+        .collect();
+    let before = plan::plan(&old, &i);
+    let mut s = System::default();
+    apply(
+        &mut s,
+        &old,
+        &diff_for(&System::default(), &old, &before, &before, false),
+    );
+    let after = plan::plan(&new, &i);
+    let v = rule_kinds(&diff_for(&s, &new, &after, &after, true));
+    let nft = position(&v, "nft");
+    assert!(
+        nft < position(&v, "-1401") && position(&v, "-1401") < position(&v, "-route 1065"),
+        "{v:?}"
+    );
+    assert!(!v.iter().any(|x| x == "-route 1066"), "{v:?}");
+    // At runtime, a selection without members loses its route before the
+    // nftables step a pass may wait for.
+    let mut empty = i.clone();
+    empty.selected.clear();
+    let emptied = plan::plan(&old, &empty);
+    let v = rule_kinds(&diff_for(&s, &old, &emptied, &emptied, true));
+    assert!(position(&v, "-route 1065") < position(&v, "nft"), "{v:?}");
 }
 
 /// IMPL-7: cleanup removes the union of the installed layout and the
@@ -193,7 +252,7 @@ fn teardown_covers_the_union_of_layouts_and_keeps_other_protocols() {
         for r in &desired.rules {
             let r = Rule {
                 priority: priority.unwrap_or(r.priority),
-                ..*r
+                ..r.clone()
             };
             s.apply(&scope, &RouteNetlinkMessage::NewRule(msg::rule_message(&r, protocol)));
         }
@@ -224,17 +283,13 @@ fn teardown_covers_the_union_of_layouts_and_keeps_other_protocols() {
         plan::plan(cfg, &input(&[1, 2]))
             .routes
             .into_keys()
-            .map(move |(family, table)| (protocol, family, table))
+            .map(move |key| (protocol, key))
     };
     let expected: BTreeSet<_> = tables(&installed, 249).chain(tables(&configured, 250)).collect();
     let deleted: BTreeSet<_> = ops
         .iter()
         .filter_map(|op| match op {
-            Op::DeleteRoute {
-                family,
-                table,
-                protocol,
-            } => Some((*protocol, *family, *table)),
+            Op::DeleteRoute { key, protocol } => Some((*protocol, *key)),
             _ => None,
         })
         .collect();
@@ -279,19 +334,19 @@ fn teardown_orders_overlapping_layouts_by_each_rules_own_role() {
         desired_rules.extend(desired.rules);
     }
     // The role of every deleted rule in the layout that installed it.
-    type Role = (RuleKind, Option<(IpAddr, u8)>, u32);
+    type Role = (RuleKind, Option<IpAddr>, u32);
     let roles: Vec<Role> = teardown(&s, &layouts)
         .iter()
         .filter_map(|op| match op {
             Op::DeleteRule(o) => {
                 let r = desired_rules.iter().find(|r| o.is(r, 249)).expect("a rule of a layout");
-                Some((r.kind, o.source, o.priority))
+                Some((r.kind, o.shape.as_ref().and_then(|(s, _)| s.source), o.priority))
             }
             _ => None,
         })
         .collect();
     assert_eq!(roles.len(), desired_rules.len(), "every rule once");
-    let ranks: Vec<u8> = roles.iter().map(|(k, _, _)| removal_rank(Some(*k))).collect();
+    let ranks: Vec<(u8, u8)> = roles.iter().map(|(k, _, _)| removal_rank(Some(*k))).collect();
     assert!(ranks.is_sorted(), "removal order of FR-REC-4: {roles:?}");
     for (i, (kind, source, priority)) in roles.iter().enumerate() {
         if let RuleKind::SourceLookup(_) = kind {
@@ -348,11 +403,11 @@ fn an_added_uplink_joins_the_balancing_route_after_its_assignments() {
     let mut before = two.clone();
     before
         .routes
-        .insert((Family::V4, 1000), one.routes[&(Family::V4, 1000)].clone());
+        .insert((Family::V4, 1000, None), one.routes[&(Family::V4, 1000, None)].clone());
     let v = rule_kinds(&diff_for(&s, &cfg, &before, &two, true));
     let nft = position(&v, "nft");
-    assert!(position(&v, "route 1002") < position(&v, "+PathLookup(UplinkId(2))"));
-    assert!(position(&v, "+PathLookup(UplinkId(2))") < nft);
+    assert!(position(&v, "route 1002") < position(&v, "+PinnedLookup(UplinkId(2))"));
+    assert!(position(&v, "+PinnedLookup(UplinkId(2))") < nft);
     assert!(nft < position(&v, "route 1000"), "{v:?}");
 }
 
@@ -383,16 +438,11 @@ fn a_removed_uplink_loses_rules_in_increasing_precedence_then_routes() {
     // then B's rules (source guard before source rule), then its routes.
     assert_eq!(v[0], "route 1000");
     let nft = position(&v, "nft");
-    let guard = position(&v, "-1564");
-    let source = position(&v, "-1502");
+    let guard = position(&v, "-1364");
+    let source = position(&v, "-1302");
     assert!(nft < guard && guard < source, "{v:?}");
-    assert!(position(&v, "-1402") < position(&v, "-1202") && position(&v, "-1202") < position(&v, "-1002"));
+    assert!(position(&v, "-1302") < position(&v, "-1202") && position(&v, "-1202") < position(&v, "-1002"));
     assert!(position(&v, "-1002") < position(&v, "-route 1002"));
-    // Policy tables are emptied before the nftables replacement (FR-REC-3).
-    assert!(
-        position(&v, "-route 1066") < nft && position(&v, "-route 1130") < nft,
-        "{v:?}"
-    );
     assert!(!v.iter().any(|x| x == "-1264" || x == "-1699"), "guards stay: {v:?}");
 }
 
@@ -427,7 +477,7 @@ fn an_address_change_adds_new_rules_before_removing_old_ones() {
         .collect();
     assert_eq!((adds.len(), dels.len()), (2, 2), "{v:?}");
     assert!(adds.iter().max() < dels.iter().min());
-    assert!(position(&v, "-1564") < position(&v, "-1501"));
+    assert!(position(&v, "-1364") < position(&v, "-1301"));
     assert!(
         position(&v, "route 1001") < adds[0],
         "the path route with the new source comes first"
@@ -450,8 +500,7 @@ fn foreign_rules_and_routes_are_never_touched() {
         &plan::Rule {
             family: Family::V4,
             priority: 1650,
-            fwmark: None,
-            source: None,
+            selector: Default::default(),
             action: plan::Action::Lookup(5),
             kind: RuleKind::Balance,
         },
@@ -459,7 +508,7 @@ fn foreign_rules_and_routes_are_never_touched() {
     );
     foreign.header.tos = 0;
     s.apply(&scope(&cfg), &RouteNetlinkMessage::NewRule(foreign));
-    let mut r = desired.routes[&(Family::V4, 1001)].clone();
+    let mut r = desired.routes[&(Family::V4, 1001, None)].clone();
     r.table = 1010;
     s.apply(
         &scope(&cfg),
@@ -475,11 +524,31 @@ fn classification_by_offset() {
         priority_base: 1000,
         mask: crate::model::FwMask::DEFAULT,
     };
-    assert_eq!(classify(l, 1001), Some(RuleKind::ProbeLookup(id(1))));
-    assert_eq!(classify(l, 1263), Some(RuleKind::PathLookup(id(63))));
-    assert_eq!(classify(l, 1564), Some(RuleKind::SourceGuard));
-    assert_eq!(classify(l, 1200), None);
-    assert_eq!(classify(l, 999), None);
+    let n = |v| crate::model::Number::new(v).unwrap();
+    for (p, k) in [
+        (1001, Some(RuleKind::ProbeLookup(id(1)))),
+        (1263, Some(RuleKind::PinnedLookup(id(63)))),
+        (1301, Some(RuleKind::SourceLookup(id(1)))),
+        (1364, Some(RuleKind::SourceGuard)),
+        (1105, Some(RuleKind::OverlayBypass(0))),
+        (1120, Some(RuleKind::OverlayBypass(15))),
+        (1121, None),
+        (1401, Some(RuleKind::SelectionLookup(n(1)))),
+        (1431, Some(RuleKind::SelectionLookup(n(31)))),
+        (1432, None),
+        (1465, Some(RuleKind::StopRule)),
+        (1500, Some(RuleKind::LocalPolicyLookup(0))),
+        (1501, Some(RuleKind::LocalPolicyEnd(0))),
+        (1576, Some(RuleKind::LocalPolicyLookup(38))),
+        (1577, Some(RuleKind::LocalPolicyEnd(38))),
+        (1599, Some(RuleKind::OverlayDefault(15))),
+        (1602, Some(RuleKind::Balance)),
+        (1200, None),
+        (1400, None),
+        (999, None),
+    ] {
+        assert_eq!(classify(l, p), k, "{p}");
+    }
 }
 
 const DUAL: &str = r#"[[downlink]]
@@ -565,16 +634,14 @@ fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
         Op::ReplaceRoute(r) => Some(r.family),
         Op::AddRule(r) => Some(r.family),
         Op::DeleteRule(r) => Some(r.family),
-        Op::DeleteRoute { family, .. } => Some(*family),
+        Op::DeleteRoute { key: (family, ..), .. } => Some(*family),
         Op::ApplyNft => None,
     };
     assert!(ops.iter().all(|o| family(o) != Some(Family::V4)), "{ops:?}");
-    // (1) balancing and policy tables, (2) nftables, (3) rules, then path tables.
+    // (1) balancing and selection tables, (2) nftables, (3) rules, then path tables.
     let v = rule_kinds(&ops);
     let nft = position(&v, "nft");
-    for t in ["1000", "1065", "1066", "1129", "1130"] {
-        assert!(position(&v, &format!("-route {t}")) < nft, "{v:?}");
-    }
+    assert!(position(&v, "-route 1000") < nft, "{v:?}");
     assert!(nft < position(&v, "-1699"));
     assert!(
         position(&v, "-1064") < position(&v, "-route 1001"),

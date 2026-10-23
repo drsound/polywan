@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::net::IpAddr;
 
-use crate::config::{AutoOr, Fallback, Nat, Protocol, Resolved, ResolvedPolicy};
+use crate::config::{AutoOr, Nat, Protocol, Resolved, ResolvedPolicy};
 use crate::model::{Family, FieldValue, FwMask, UplinkId};
 
 /// Name of the managed table (`inet`, FR-FW-1).
@@ -99,7 +99,7 @@ impl Gen {
     fn probe_skip(&self) -> String {
         format!(
             "meta mark & {} == {} return",
-            Self::hex(self.mask.class_mask()),
+            Self::hex(self.mask.bits(0xc0)),
             self.enc(FieldValue::PROBE_CLASS)
         )
     }
@@ -146,21 +146,19 @@ impl Gen {
             }
             None => {}
         }
-        let (value, fallback) = match p.fallback {
-            Fallback::Balance => (FieldValue::policy_balance(p.uplink), "balance"),
-            Fallback::Block => (FieldValue::policy_block(p.uplink), "block"),
-        };
-        let uplink = config.uplink(p.uplink).map_or("", |u| u.name.as_str());
+        let value = FieldValue::selection(p.selection, p.terminal);
+        let selection = config
+            .selection(p.selection)
+            .map_or(String::new(), |s| s.key.to_string());
+        let class = if p.terminal { "terminal" } else { "falling through" };
         // Policy names are free text: comment() keeps them on the line.
         let _ = write!(
             rule,
             " {} return {}",
             self.set("meta mark", value),
             comment(&format!(
-                "policy {}: uplink {uplink} (id {}), {}, fallback {fallback}",
-                p.name,
-                p.uplink.get(),
-                p.family
+                "policy {}: selection {selection} ({}), {}, {class}",
+                p.name, p.selection, p.family
             ))
         );
         self.line(2, &rule);

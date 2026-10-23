@@ -80,11 +80,11 @@ table inet polywan {
 		meta nfproto ipv4 iifname "wanb" ct direction original ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv4: inbound"
 		# Policies, first match wins: new forwarded connections from downlinks get
 		# the policy value in the packet mark only (§4.7 step 1.3, FR-POL-1, FR-POL-2).
-		meta nfproto ipv4 iifname { "lan", "dmz" } ct direction original ip saddr 198.51.100.25/32 meta l4proto tcp th dport 25 meta mark set meta mark & 0xff00ffff | 0x00c10000 return comment "policy smtp via a: uplink a (id 1), ipv4, fallback block"
-		meta nfproto ipv4 iifname "dmz" ct direction original ip daddr 192.0.2.0/24 meta l4proto udp th dport 5060-5070 meta mark set meta mark & 0xff00ffff | 0x00820000 return comment "policy voip: uplink b (id 2), ipv4, fallback balance"
-		meta nfproto ipv4 iifname { "lan", "dmz" } ct direction original meta l4proto icmp meta mark set meta mark & 0xff00ffff | 0x00820000 return comment "policy ping: uplink b (id 2), ipv4, fallback balance"
-		meta nfproto ipv6 iifname { "lan", "dmz" } ct direction original ip6 saddr 2001:db8:1::/64 meta l4proto sctp th dport 9899 meta mark set meta mark & 0xff00ffff | 0x00c10000 return comment "policy v6 sctp: uplink a (id 1), ipv6, fallback block"
-		meta nfproto ipv6 iifname { "lan", "dmz" } ct direction original meta l4proto ipv6-icmp meta mark set meta mark & 0xff00ffff | 0x00810000 return comment "policy v6 echo: uplink a (id 1), ipv6, fallback balance"
+		meta nfproto ipv4 iifname { "lan", "dmz" } ct direction original ip saddr 198.51.100.25/32 meta l4proto tcp th dport 25 meta mark set meta mark & 0xff00ffff | 0x00c10000 return comment "policy smtp via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv4 iifname "dmz" ct direction original ip daddr 192.0.2.0/24 meta l4proto udp th dport 5060-5070 meta mark set meta mark & 0xff00ffff | 0x00820000 return comment "policy voip: selection uplink:b (2), ipv4, falling through"
+		meta nfproto ipv4 iifname { "lan", "dmz" } ct direction original meta l4proto icmp meta mark set meta mark & 0xff00ffff | 0x00820000 return comment "policy ping: selection uplink:b (2), ipv4, falling through"
+		meta nfproto ipv6 iifname { "lan", "dmz" } ct direction original ip6 saddr 2001:db8:1::/64 meta l4proto sctp th dport 9899 meta mark set meta mark & 0xff00ffff | 0x00c10000 return comment "policy v6 sctp: selection uplink:a (1), ipv6, terminal"
+		meta nfproto ipv6 iifname { "lan", "dmz" } ct direction original meta l4proto ipv6-icmp meta mark set meta mark & 0xff00ffff | 0x00810000 return comment "policy v6 echo: selection uplink:a (1), ipv6, falling through"
 	}
 
 	chain output {

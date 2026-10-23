@@ -1,68 +1,291 @@
 //! Planner (SPEC.md §12.2): a pure function from the configuration and the
-//! observed state of the paths to the routing artifacts PolyWAN wants installed
-//! (rules of FR-ROUTE-3 and the routes of the table layout of §4.3).
+//! observed state of the paths, selections, overlays, portal-login window and
+//! VPN default to the routing artifacts PolyWAN wants installed: the rules of
+//! FR-ROUTE-3 (layout H) and the routes of the table layout of §4.3. It
+//! renders decisions made elsewhere (health, the active set and every
+//! selection's selected members are the State's, §4.4) and decides none.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::net::IpAddr;
 
+use ipnet::IpNet;
+
 use crate::config::Resolved;
-use crate::model::{Family, FieldValue, FwMask, PathKey, UplinkId};
+use crate::model::{Family, FieldValue, FwMask, Number, PathKey, UplinkId};
 
 /// What a rule does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Action {
     Lookup(u32),
-    /// `lookup main suppress_prefixlength 0` (main bypass).
-    LookupMainSuppressDefault,
+    /// `lookup TABLE suppress_prefixlength N` (the bypasses of INV-1).
+    LookupSuppress {
+        table: u32,
+        prefixlen: u8,
+    },
+    /// `goto PRIORITY` (to a `nop` landing).
+    Goto(u32),
+    Nop,
     Unreachable,
 }
 
-/// Role of a rule in the layout; it orders installation (FR-REC-1) and
-/// removal (FR-REC-4).
+/// The selectors of a rule, as FR-ROUTE-3 writes them. An empty selector
+/// matches every lookup.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Selector {
+    /// `not`: the whole match inverted (`FIB_RULE_INVERT`); FR-ROUTE-3 uses
+    /// it only with a mark and no other selector (`not fwmark V/M`).
+    pub invert: bool,
+    /// `from ADDRESS`, a host.
+    pub source: Option<IpAddr>,
+    /// `to PREFIX`.
+    pub destination: Option<IpNet>,
+    /// `fwmark MARK/MASK`; a zero mark with a non-zero mask selects zero bits.
+    pub fwmark: Option<(u32, u32)>,
+    /// `iif lo`: router-originated lookups only.
+    pub iif_lo: bool,
+    /// `oif NAME`.
+    pub oif: Option<String>,
+    /// `uidrange FIRST-LAST`.
+    pub uid: Option<(u32, u32)>,
+    /// `ipproto N`.
+    pub ipproto: Option<u8>,
+    /// `dport FIRST-LAST`.
+    pub dport: Option<(u16, u16)>,
+}
+
+impl Selector {
+    fn mark(mark: u32, mask: u32) -> Selector {
+        Selector {
+            fwmark: Some((mark, mask)),
+            ..Selector::default()
+        }
+    }
+
+    fn local() -> Selector {
+        Selector {
+            iif_lo: true,
+            ..Selector::default()
+        }
+    }
+}
+
+/// Role of a rule in layout H (FR-ROUTE-3), by its priority's offset from
+/// `rule_priority_base`; it orders installation (FR-REC-1) and removal
+/// (FR-REC-4). Indexes: overlays i = 0…15 in declaration order, local
+/// policies k = 0…38 in declaration order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RuleKind {
+    /// B + id.
     ProbeLookup(UplinkId),
+    /// B + 64.
     ProbeGuard,
+    /// B + 100.
     MainBypass,
-    PathLookup(UplinkId),
+    /// B + 101: transports skip the overlay bypass.
+    BypassEscape,
+    /// B + 102: router-originated lookups without foreign mark bits.
+    BypassLocal,
+    /// B + 103: router-originated lookups with foreign mark bits.
+    BypassForeign,
+    /// B + 104.
+    BypassLanding,
+    /// B + 105 + i.
+    OverlayBypass(u8),
+    /// B + 199.
+    EscapeLanding,
+    /// B + 200 + id: connections pinned to an uplink's or overlay's path.
+    PinnedLookup(UplinkId),
+    /// B + 264.
     PathGuard,
-    PolicyBalanceLookup(UplinkId),
-    PolicyBlockLookup(UplinkId),
-    PolicyBlockGuard,
+    /// B + 300 + id.
     SourceLookup(UplinkId),
+    /// B + 364.
     SourceGuard,
+    /// B + 400 + s.
+    SelectionLookup(Number),
+    /// B + 464.
+    TerminalGuard,
+    /// B + 465.
+    StopRule,
+    /// B + 466: lookups constrained to an uplink's interface.
+    InterfaceLookup,
+    /// B + 467: transports skip the local policies.
+    LocalEscape,
+    /// B + 468.
+    TransitionGuard,
+    /// B + 500 + 2k.
+    LocalPolicyLookup(u8),
+    /// B + 501 + 2k.
+    LocalPolicyEnd(u8),
+    /// B + 578: landing of the default stage.
+    DefaultLanding,
+    /// B + 579.
+    PortalLookup,
+    /// B + 580: transports skip the overlay defaults and the VPN default.
+    DefaultEscape,
+    /// B + 581.
+    DefaultLocal,
+    /// B + 582.
+    DefaultForeign,
+    /// B + 583.
+    DefaultLocalLanding,
+    /// B + 584 + i.
+    OverlayDefault(u8),
+    /// B + 600.
+    VpnDefault,
+    /// B + 601.
+    DefaultEscapeLanding,
+    /// B + 602.
     Balance,
+    /// B + 699.
     FinalGuard,
 }
 
 impl RuleKind {
-    /// Guards are installed before every lookup rule (FR-REC-1 step 4),
-    /// except the source guards, which follow their source rule, and the
-    /// final guard, which comes last.
-    pub fn is_class_guard(self) -> bool {
+    /// The kind of the rule at `offset` from the priority base, if layout H
+    /// has one there.
+    pub fn at(offset: u32) -> Option<RuleKind> {
+        let small = |base: u32| u8::try_from(offset - base).ok();
+        let id = |base| UplinkId::new(small(base)?);
+        Some(match offset {
+            1..=63 => RuleKind::ProbeLookup(id(0)?),
+            64 => RuleKind::ProbeGuard,
+            100 => RuleKind::MainBypass,
+            101 => RuleKind::BypassEscape,
+            102 => RuleKind::BypassLocal,
+            103 => RuleKind::BypassForeign,
+            104 => RuleKind::BypassLanding,
+            105..=120 => RuleKind::OverlayBypass(small(105)?),
+            199 => RuleKind::EscapeLanding,
+            201..=263 => RuleKind::PinnedLookup(id(200)?),
+            264 => RuleKind::PathGuard,
+            301..=363 => RuleKind::SourceLookup(id(300)?),
+            364 => RuleKind::SourceGuard,
+            401..=431 => RuleKind::SelectionLookup(Number::new(small(400)?)?),
+            464 => RuleKind::TerminalGuard,
+            465 => RuleKind::StopRule,
+            466 => RuleKind::InterfaceLookup,
+            467 => RuleKind::LocalEscape,
+            468 => RuleKind::TransitionGuard,
+            500..=577 if offset.is_multiple_of(2) => RuleKind::LocalPolicyLookup(small(500)? / 2),
+            500..=577 => RuleKind::LocalPolicyEnd(small(501)? / 2),
+            578 => RuleKind::DefaultLanding,
+            579 => RuleKind::PortalLookup,
+            580 => RuleKind::DefaultEscape,
+            581 => RuleKind::DefaultLocal,
+            582 => RuleKind::DefaultForeign,
+            583 => RuleKind::DefaultLocalLanding,
+            584..=599 => RuleKind::OverlayDefault(small(584)?),
+            600 => RuleKind::VpnDefault,
+            601 => RuleKind::DefaultEscapeLanding,
+            602 => RuleKind::Balance,
+            699 => RuleKind::FinalGuard,
+            _ => return None,
+        })
+    }
+
+    /// The guards and landings that FR-REC-1 installs before every lookup
+    /// rule (step 4) and FR-REC-4 removes after them.
+    pub fn is_guard_or_landing(self) -> bool {
         matches!(
             self,
-            RuleKind::ProbeGuard | RuleKind::PathGuard | RuleKind::PolicyBlockGuard
+            RuleKind::ProbeGuard
+                | RuleKind::PathGuard
+                | RuleKind::TerminalGuard
+                | RuleKind::BypassLanding
+                | RuleKind::EscapeLanding
+                | RuleKind::DefaultLanding
+                | RuleKind::DefaultLocalLanding
+                | RuleKind::DefaultEscapeLanding
         )
     }
 }
 
 /// A routing rule. Every PolyWAN rule carries the configured protocol, which is
 /// part of its identity (FR-REC-6) and is not repeated here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Rule {
     pub family: Family,
     pub priority: u32,
-    /// `(mark, mask)`; a zero mark with a non-zero mask selects a zero field.
-    pub fwmark: Option<(u32, u32)>,
-    /// Host source selector (`from ADDRESS`).
-    pub source: Option<IpAddr>,
+    pub selector: Selector,
     pub action: Action,
     pub kind: RuleKind,
 }
 
+/// The name iproute2 gives an IP protocol number in `ip rule show`.
+fn protocol_name(p: u8) -> String {
+    match p {
+        1 => "icmp".into(),
+        6 => "tcp".into(),
+        17 => "udp".into(),
+        58 => "ipv6-icmp".into(),
+        132 => "sctp".into(),
+        n => n.to_string(),
+    }
+}
+
+/// The table's name in `ip rule show`.
+fn table_name(t: u32) -> String {
+    match t {
+        254 => "main".into(),
+        t => t.to_string(),
+    }
+}
+
+/// `ip rule show` text (iproute2's order of selectors), without the
+/// protocol.
+impl fmt::Display for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = &self.selector;
+        write!(f, "{}:\t", self.priority)?;
+        if s.invert {
+            f.write_str("not ")?;
+        }
+        match s.source {
+            Some(a) => write!(f, "from {a}")?,
+            None => f.write_str("from all")?,
+        }
+        if let Some(d) = s.destination {
+            write!(f, " to {d}")?;
+        }
+        match s.fwmark {
+            Some((0, k)) => write!(f, " fwmark 0/{k:#x}")?,
+            Some((m, k)) => write!(f, " fwmark {m:#x}/{k:#x}")?,
+            None => {}
+        }
+        if s.iif_lo {
+            f.write_str(" iif lo")?;
+        }
+        if let Some(o) = &s.oif {
+            write!(f, " oif {o}")?;
+        }
+        if let Some((a, b)) = s.uid {
+            write!(f, " uidrange {a}-{b}")?;
+        }
+        if let Some(p) = s.ipproto {
+            write!(f, " ipproto {}", protocol_name(p))?;
+        }
+        match s.dport {
+            Some((a, b)) if a == b => write!(f, " dport {a}")?,
+            Some((a, b)) => write!(f, " dport {a}-{b}")?,
+            None => {}
+        }
+        match self.action {
+            Action::Lookup(t) => write!(f, " lookup {}", table_name(t)),
+            Action::LookupSuppress { table, prefixlen } => {
+                write!(f, " lookup {} suppress_prefixlength {prefixlen}", table_name(table))
+            }
+            Action::Goto(p) => write!(f, " goto {p}"),
+            Action::Nop => f.write_str(" nop"),
+            Action::Unreachable => f.write_str(" unreachable"),
+        }
+    }
+}
+
 /// One next hop of a route. `gateway: None` is a device route (IPv4
-/// point-to-point interfaces only, FR-DISC-3).
+/// point-to-point interfaces, FR-DISC-3, and VPN default copies without a
+/// gateway, FR-ROUTE-9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NextHop {
     pub ifindex: u32,
@@ -72,15 +295,30 @@ pub struct NextHop {
     pub weight: u16,
 }
 
-/// The only route a PolyWAN table holds: `default` with metric 100 (§4.3).
+/// A route of a PolyWAN table, with the fixed metric 100 (§4.3). Every
+/// table but the VPN default's holds at most one, a default route.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Route {
     pub family: Family,
     pub table: u32,
+    /// `None`: the default route.
+    pub destination: Option<IpNet>,
     pub source: Option<IpAddr>,
-    /// Sorted by interface index; more than one means a multipath route.
+    /// More than one means a multipath route, its members in increasing
+    /// order of uplink id (FR-ROUTE-5): the order is part of the route.
     pub nexthops: Vec<NextHop>,
 }
+
+impl Route {
+    /// Its key in [`Desired::routes`].
+    pub fn key(&self) -> RouteKey {
+        (self.family, self.table, self.destination)
+    }
+}
+
+/// A route's identity: family, table and destination (§4.3's exact key,
+/// with the metric and protocol that every PolyWAN route has).
+pub type RouteKey = (Family, u32, Option<IpNet>);
 
 pub const ROUTE_METRIC: u32 = 100;
 
@@ -105,20 +343,61 @@ pub struct PathInput {
     pub drained: bool,
 }
 
+/// An overlay's derivation (FR-ROUTE-7): its transport selector and the
+/// table its tool routes it through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Derivation {
+    /// `(V, M)`: the transport's mark and mask, outside the PolyWAN field.
+    pub transport: (u32, u32),
+    pub table: u32,
+}
+
+/// A declared overlay, in declaration order (package 9 derives it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlayInput {
+    pub id: UplinkId,
+    /// `None` while its derivation fails or its interface is absent: no
+    /// rule is installed for it (FR-ROUTE-7).
+    pub derived: Option<Derivation>,
+}
+
 /// Everything the planner needs besides the configuration.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Input {
     pub paths: BTreeMap<PathKey, PathInput>,
-    /// Active set of each family (§4.4), computed by the selection module.
+    /// The current name of each uplink's interface (FR-CFG-12), for the
+    /// rules of interface-bound lookups.
+    pub interfaces: BTreeMap<UplinkId, String>,
+    /// Active set of each family (§4.4), computed by the State.
     pub active: BTreeMap<Family, BTreeSet<UplinkId>>,
+    /// Selected members of each selection a policy names, per family (§4.4),
+    /// computed by the State; absent means none.
+    pub selected: BTreeMap<(Number, Family), BTreeSet<UplinkId>>,
+    pub overlays: Vec<OverlayInput>,
+    /// The portal uplink while a portal-login window is open (§9).
+    pub portal: Option<UplinkId>,
+    /// The copies of the main-table routes that form each family's VPN
+    /// default (FR-ROUTE-9), in table T + 97 with metric 100.
+    pub vpn_default: BTreeMap<Family, Vec<(Option<IpNet>, NextHop)>>,
+    /// The transition guard (B + 468), while local policy rules are being
+    /// replaced (FR-REC-3).
+    pub transition_guard: bool,
+}
+
+impl Input {
+    /// The interface names the configuration gives, until discovery follows
+    /// devices identified by permanent address (package 12).
+    pub fn configured_interfaces(config: &Resolved) -> BTreeMap<UplinkId, String> {
+        config.uplinks.iter().map(|u| (u.id, u.interface.clone())).collect()
+    }
 }
 
 /// The desired routing artifacts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Desired {
     pub rules: BTreeSet<Rule>,
-    /// Keyed by (family, table); a table without an entry must be empty.
-    pub routes: BTreeMap<(Family, u32), Route>,
+    /// A route key without an entry must be absent.
+    pub routes: BTreeMap<RouteKey, Route>,
 }
 
 /// Table and priority arithmetic of §4.3 and FR-ROUTE-3.
@@ -130,7 +409,7 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The tables PolyWAN owns after its base (FR-ROUTE-1).
+    /// The tables PolyWAN owns after its base (§4.3).
     pub const TABLE_SPAN: u32 = 191;
     /// The rule priorities PolyWAN owns after its base.
     pub const PRIORITY_SPAN: u32 = 699;
@@ -156,25 +435,34 @@ impl Layout {
         }
     }
 
+    /// T: balancing.
     pub fn balancing_table(self) -> u32 {
         self.table_base
     }
 
+    /// T + id.
     pub fn path_table(self, id: UplinkId) -> u32 {
         self.table_base + u32::from(id.get())
     }
 
-    /// A path table (not the balancing table, not a policy table).
+    /// A path table (T + 1 to T + 63).
     pub fn is_path_table(self, table: u32) -> bool {
         (self.table_base + 1..self.table_base + 64).contains(&table)
     }
 
-    pub fn policy_balance_table(self, id: UplinkId) -> u32 {
-        self.table_base + 64 + u32::from(id.get())
+    /// T + 64 + s.
+    pub fn selection_table(self, s: Number) -> u32 {
+        self.table_base + 64 + u32::from(s.get())
     }
 
-    pub fn policy_block_table(self, id: UplinkId) -> u32 {
-        self.table_base + 128 + u32::from(id.get())
+    /// T + 96.
+    pub fn portal_table(self) -> u32 {
+        self.table_base + 96
+    }
+
+    /// T + 97.
+    pub fn vpn_default_table(self) -> u32 {
+        self.table_base + 97
     }
 
     /// Every table PolyWAN owns.
@@ -187,441 +475,399 @@ impl Layout {
         self.priority_base..=self.priority_base + Layout::PRIORITY_SPAN
     }
 
+    /// The kind of the rule at `priority`, if layout H has one there.
+    pub fn kind(self, priority: u32) -> Option<RuleKind> {
+        RuleKind::at(priority.checked_sub(self.priority_base)?)
+    }
+
+    /// `encode(v)/mask`: exactly the value `v` in the field.
     fn value(self, v: FieldValue) -> (u32, u32) {
         (self.mask.encode(v), self.mask.mask())
     }
 
-    fn class(self, v: FieldValue) -> (u32, u32) {
-        (self.mask.encode(v), self.mask.class_mask())
+    /// `encode(v)/encode(bits)`.
+    fn partial(self, v: u8, bits: u8) -> (u32, u32) {
+        (self.mask.bits(v), self.mask.bits(bits))
     }
 
-    /// The rules that do not depend on addresses: guards and the lookup
-    /// rules of the configured paths of the family.
-    pub fn static_rules(self, family: Family, uplinks: &[UplinkId]) -> Vec<Rule> {
-        let b = self.priority_base;
-        let rule = |priority, fwmark, action, kind| Rule {
+    /// C = (~fwmark_mask) & 0xffffffff: every bit outside the field.
+    fn outside(self) -> u32 {
+        !self.mask.mask()
+    }
+
+    fn suppress(family: Family) -> u8 {
+        match family {
+            Family::V4 => 1,
+            Family::V6 => 7,
+        }
+    }
+
+    fn rule(self, family: Family, offset: u32, selector: Selector, action: Action) -> Rule {
+        let priority = self.priority_base + offset;
+        Rule {
             family,
             priority,
-            fwmark,
-            source: None,
+            selector,
             action,
-            kind,
-        };
-        let mut v = Vec::new();
-        for &id in uplinks {
-            let n = u32::from(id.get());
-            v.push(rule(
-                b + n,
-                Some(self.value(FieldValue::probe(id))),
-                Action::Lookup(self.path_table(id)),
-                RuleKind::ProbeLookup(id),
-            ));
-            v.push(rule(
-                b + 200 + n,
-                Some(self.value(FieldValue::path(id))),
-                Action::Lookup(self.path_table(id)),
-                RuleKind::PathLookup(id),
-            ));
-            v.push(rule(
-                b + 300 + n,
-                Some(self.value(FieldValue::policy_balance(id))),
-                Action::Lookup(self.policy_balance_table(id)),
-                RuleKind::PolicyBalanceLookup(id),
-            ));
-            v.push(rule(
-                b + 400 + n,
-                Some(self.value(FieldValue::policy_block(id))),
-                Action::Lookup(self.policy_block_table(id)),
-                RuleKind::PolicyBlockLookup(id),
-            ));
+            kind: self.kind(priority).expect("an offset of layout H"),
         }
-        v.push(rule(
-            b + 64,
-            Some(self.class(FieldValue::PROBE_CLASS)),
-            Action::Unreachable,
-            RuleKind::ProbeGuard,
-        ));
-        v.push(rule(
-            b + 100,
-            None,
-            Action::LookupMainSuppressDefault,
-            RuleKind::MainBypass,
-        ));
+    }
+
+    fn goto(self, offset: u32) -> Action {
+        Action::Goto(self.priority_base + offset)
+    }
+
+    /// The rules every managed family has while PolyWAN is installed
+    /// (FR-ROUTE-3): guards, landings, the foreign-mark pairs, the main
+    /// bypass, the portal, VPN default and balancing rules.
+    pub fn static_rules(self, family: Family) -> Vec<Rule> {
+        let r = |offset, selector, action| self.rule(family, offset, selector, action);
+        let foreign = (0, self.outside());
+        let mut v = vec![
+            r(
+                64,
+                Selector::mark(self.mask.bits(0x40), self.mask.bits(0xc0)),
+                Action::Unreachable,
+            ),
+            r(
+                100,
+                Selector::default(),
+                Action::LookupSuppress {
+                    table: 254,
+                    prefixlen: Layout::suppress(family),
+                },
+            ),
+            r(
+                102,
+                Selector {
+                    fwmark: Some(foreign),
+                    ..Selector::local()
+                },
+                self.goto(104),
+            ),
+            r(103, Selector::local(), self.goto(199)),
+            r(104, Selector::default(), Action::Nop),
+            r(199, Selector::default(), Action::Nop),
+        ];
         // Path guard: any non-zero path-class value, as six rules
-        // `fwmark 2^k / (0xc0 + 2^k)` (FR-ROUTE-3).
+        // `fwmark encode(2^k)/encode(0xc0 + 2^k)` (FR-ROUTE-3).
         for k in 0..6 {
             let bit = 1u8 << k;
-            let mark = self.mask.encode(FieldValue::raw(bit));
-            let mask = self.mask.encode(FieldValue::raw(0xc0 | bit));
-            v.push(rule(
-                b + 264,
-                Some((mark, mask)),
-                Action::Unreachable,
-                RuleKind::PathGuard,
-            ));
+            let (mark, mask) = self.partial(bit, 0xc0 | bit);
+            v.push(r(264, Selector::mark(mark, mask), Action::Unreachable));
         }
-        v.push(rule(
-            b + 464,
-            Some(self.class(FieldValue::POLICY_BLOCK_CLASS)),
-            Action::Unreachable,
-            RuleKind::PolicyBlockGuard,
-        ));
-        v.push(rule(
-            b + 600,
-            None,
-            Action::Lookup(self.balancing_table()),
-            RuleKind::Balance,
-        ));
-        v.push(rule(b + 699, None, Action::Unreachable, RuleKind::FinalGuard));
+        let (mark, mask) = self.partial(0xc0, 0xc0);
+        v.push(r(464, Selector::mark(mark, mask), Action::Unreachable));
+        let (mark, mask) = self.partial(0x80, 0xe0);
+        v.push(r(465, Selector::mark(mark, mask), self.goto(578)));
+        v.extend([
+            r(578, Selector::default(), Action::Nop),
+            r(579, Selector::default(), Action::Lookup(self.portal_table())),
+            r(
+                581,
+                Selector {
+                    fwmark: Some(foreign),
+                    ..Selector::local()
+                },
+                self.goto(583),
+            ),
+            r(582, Selector::local(), self.goto(601)),
+            r(583, Selector::default(), Action::Nop),
+            r(600, Selector::default(), Action::Lookup(self.vpn_default_table())),
+            r(601, Selector::default(), Action::Nop),
+            r(602, Selector::default(), Action::Lookup(self.balancing_table())),
+            r(699, Selector::default(), Action::Unreachable),
+        ]);
         v
+    }
+
+    /// The probe and pinned rules of an uplink's path (FR-ROUTE-3).
+    pub fn path_rules(self, family: Family, id: UplinkId) -> [Rule; 2] {
+        let n = u32::from(id.get());
+        let (m, k) = self.value(FieldValue::probe(id));
+        let (pm, pk) = self.value(FieldValue::path(id));
+        [
+            self.rule(family, n, Selector::mark(m, k), Action::Lookup(self.path_table(id))),
+            self.rule(
+                family,
+                200 + n,
+                Selector::mark(pm, pk),
+                Action::Lookup(self.path_table(id)),
+            ),
+        ]
+    }
+
+    /// The rule of lookups constrained to an uplink's interface (B + 466).
+    pub fn interface_rule(self, family: Family, interface: &str) -> Rule {
+        let selector = Selector {
+            oif: Some(interface.to_owned()),
+            ..Selector::default()
+        };
+        self.rule(family, 466, selector, Action::Lookup(254))
+    }
+
+    /// The rule of a selection (B + 400 + s), both classes.
+    pub fn selection_rule(self, family: Family, s: Number) -> Rule {
+        let (m, k) = self.partial(0x80 | s.get(), 0xbf);
+        self.rule(
+            family,
+            400 + u32::from(s.get()),
+            Selector::mark(m, k),
+            Action::Lookup(self.selection_table(s)),
+        )
     }
 
     /// Source rule and source guard of a local address (FR-ROUTE-3).
     pub fn source_rules(self, family: Family, id: UplinkId, address: IpAddr) -> [Rule; 2] {
-        let zero = Some((0, self.mask.mask()));
+        let selector = Selector {
+            source: Some(address),
+            ..Selector::local()
+        };
         [
-            Rule {
+            self.rule(
                 family,
-                priority: self.priority_base + 500 + u32::from(id.get()),
-                fwmark: zero,
-                source: Some(address),
-                action: Action::Lookup(self.path_table(id)),
-                kind: RuleKind::SourceLookup(id),
-            },
-            Rule {
-                family,
-                priority: self.priority_base + 564,
-                fwmark: zero,
-                source: Some(address),
-                action: Action::Unreachable,
-                kind: RuleKind::SourceGuard,
-            },
+                300 + u32::from(id.get()),
+                selector.clone(),
+                Action::Lookup(self.path_table(id)),
+            ),
+            self.rule(family, 364, selector, Action::Unreachable),
         ]
+    }
+
+    /// The pair of a local policy (B + 500 + 2k, B + 501 + 2k, FR-POL-4):
+    /// router-originated lookups of its who (a uid range, or its group's
+    /// value) and what selectors, looked up in its selection's table, then
+    /// handed to the default stage (falling through) or rejected
+    /// (terminal).
+    pub fn local_policy_rules(self, p: &crate::config::ResolvedLocalPolicy) -> [Rule; 2] {
+        use crate::config::{LocalWho, Protocol};
+        let mut selector = Selector {
+            destination: p.destination,
+            ipproto: p.protocol.map(|proto| match proto {
+                Protocol::Tcp => 6,
+                Protocol::Udp => 17,
+                Protocol::Sctp => 132,
+                Protocol::Icmp => 1,
+                Protocol::Icmpv6 => 58,
+            }),
+            dport: p.destination_port,
+            ..Selector::local()
+        };
+        match p.who {
+            LocalWho::Uid(u) => selector.uid = Some((u, u)),
+            LocalWho::Group(g) => selector.fwmark = Some(self.value(FieldValue::group(g))),
+        }
+        let k = 2 * u32::from(p.index);
+        let end = if p.terminal {
+            Action::Unreachable
+        } else {
+            self.goto(578)
+        };
+        [
+            self.rule(
+                p.family,
+                500 + k,
+                selector.clone(),
+                Action::Lookup(self.selection_table(p.selection)),
+            ),
+            self.rule(p.family, 501 + k, selector, end),
+        ]
+    }
+
+    /// The transition guard (B + 468).
+    pub fn transition_guard(self, family: Family) -> Rule {
+        self.rule(family, 468, Selector::local(), Action::Unreachable)
+    }
+
+    /// The rules of a derived overlay `i` with path `id`: its pinned rule
+    /// and its bypass and default lookups (FR-ROUTE-3). The escapes of its
+    /// transport are [`Layout::escape_rules`], shared by equal selectors.
+    pub fn overlay_rules(self, family: Family, i: u8, id: UplinkId, d: Derivation) -> [Rule; 3] {
+        let (pm, pk) = self.value(FieldValue::path(id));
+        let not_transport = Selector {
+            invert: true,
+            ..Selector::mark(d.transport.0, d.transport.1)
+        };
+        [
+            self.rule(
+                family,
+                105 + u32::from(i),
+                not_transport.clone(),
+                Action::LookupSuppress {
+                    table: d.table,
+                    prefixlen: Layout::suppress(family),
+                },
+            ),
+            self.rule(
+                family,
+                200 + u32::from(id.get()),
+                Selector::mark(pm, pk),
+                Action::Lookup(d.table),
+            ),
+            self.rule(family, 584 + u32::from(i), not_transport, Action::Lookup(d.table)),
+        ]
+    }
+
+    /// The escapes of a declared transport selector (B + 101, B + 467,
+    /// B + 580).
+    pub fn escape_rules(self, family: Family, transport: (u32, u32)) -> [Rule; 3] {
+        let s = Selector::mark(transport.0, transport.1);
+        [
+            self.rule(family, 101, s.clone(), self.goto(199)),
+            self.rule(family, 467, s.clone(), self.goto(578)),
+            self.rule(family, 580, s, self.goto(601)),
+        ]
+    }
+
+    /// The lowest priority at which a configuration with these path ids
+    /// requires a rule in a family: its lowest probe rule (FR-ROUTE-6).
+    pub fn lowest_required(self, ids: impl IntoIterator<Item = UplinkId>) -> Option<u32> {
+        ids.into_iter().map(|id| self.priority_base + u32::from(id.get())).min()
     }
 }
 
-/// `input` with `paths` out of the active sets and the policy tables: paths
+/// `input` with `paths` out of the active sets and the selections: paths
 /// whose mark assignments are not installed yet (FR-REC-3).
 pub fn without(input: &Input, paths: &BTreeSet<PathKey>) -> Input {
     let mut i = input.clone();
-    for (k, p) in i.paths.iter_mut() {
-        if paths.contains(k) {
-            p.healthy = false;
-        }
-    }
+    let out = |u: &UplinkId, family: Family| !paths.contains(&PathKey { uplink: *u, family });
     for (family, set) in i.active.iter_mut() {
-        set.retain(|u| {
-            !paths.contains(&PathKey {
-                uplink: *u,
-                family: *family,
-            })
-        });
+        set.retain(|u| out(u, *family));
+    }
+    for ((_, family), set) in i.selected.iter_mut() {
+        set.retain(|u| out(u, *family));
     }
     i
+}
+
+/// The multipath route over `members` that are ready, in increasing order
+/// of uplink id with their weights (FR-ROUTE-2, FR-ROUTE-5); `None` when
+/// none is ready.
+fn multipath(
+    config: &Resolved,
+    input: &Input,
+    family: Family,
+    table: u32,
+    members: Option<&BTreeSet<UplinkId>>,
+) -> Option<Route> {
+    let mut nexthops: Vec<NextHop> = members?
+        .iter()
+        .filter_map(|id| {
+            let r = input.paths.get(&PathKey { uplink: *id, family })?.ready?;
+            Some(NextHop {
+                ifindex: r.ifindex,
+                gateway: r.gateway,
+                onlink: r.onlink,
+                weight: config.uplink(*id)?.weight,
+            })
+        })
+        .collect();
+    match nexthops.as_mut_slice() {
+        [] => return None,
+        [only] => only.weight = 1,
+        _ => {}
+    }
+    Some(Route {
+        family,
+        table,
+        destination: None,
+        source: None,
+        nexthops,
+    })
 }
 
 /// Computes the desired artifacts.
 pub fn plan(config: &Resolved, input: &Input) -> Desired {
     let layout = Layout::of(config);
     let mut desired = Desired::default();
+    let mut route = |r: Route| {
+        desired.routes.insert(r.key(), r);
+    };
+    let mut rules = BTreeSet::new();
     for family in Family::ALL {
         if !config.manages(family) {
             continue;
         }
-        let uplinks: Vec<&crate::config::ResolvedUplink> =
-            config.uplinks.iter().filter(|u| u.path(family).is_some()).collect();
-        let ids: Vec<UplinkId> = uplinks.iter().map(|u| u.id).collect();
-        desired.rules.extend(layout.static_rules(family, &ids));
-        let mut members = Vec::new();
-        let active = input.active.get(&family);
-        for u in &uplinks {
+        rules.extend(layout.static_rules(family));
+        if input.transition_guard {
+            rules.insert(layout.transition_guard(family));
+        }
+        for u in &config.uplinks {
+            if let Some(name) = input.interfaces.get(&u.id) {
+                rules.insert(layout.interface_rule(family, name));
+            }
+            if u.path(family).is_none() {
+                continue;
+            }
+            rules.extend(layout.path_rules(family, u.id));
             let key = PathKey { uplink: u.id, family };
             let Some(p) = input.paths.get(&key) else { continue };
             for a in &p.local_addresses {
-                desired.rules.extend(layout.source_rules(family, u.id, *a));
+                rules.extend(layout.source_rules(family, u.id, *a));
             }
-            let Some(r) = p.ready else { continue };
-            let hop = NextHop {
-                ifindex: r.ifindex,
-                gateway: r.gateway,
-                onlink: r.onlink,
-                weight: 1,
-            };
-            let route = |table| Route {
-                family,
-                table,
-                source: Some(r.source),
-                nexthops: vec![hop],
-            };
-            desired
-                .routes
-                .insert((family, layout.path_table(u.id)), route(layout.path_table(u.id)));
-            if p.healthy && !p.drained {
-                for t in [layout.policy_balance_table(u.id), layout.policy_block_table(u.id)] {
-                    desired.routes.insert((family, t), route(t));
-                }
-            }
-            if active.is_some_and(|a| a.contains(&u.id)) {
-                members.push(NextHop {
-                    weight: u.weight,
-                    ..hop
-                });
-            }
-        }
-        if !members.is_empty() {
-            members.sort();
-            if members.len() == 1 {
-                members[0].weight = 1;
-            }
-            let table = layout.balancing_table();
-            desired.routes.insert(
-                (family, table),
-                Route {
+            if let Some(r) = p.ready {
+                let hop = NextHop {
+                    ifindex: r.ifindex,
+                    gateway: r.gateway,
+                    onlink: r.onlink,
+                    weight: 1,
+                };
+                let path = |table| Route {
                     family,
                     table,
-                    source: None,
-                    nexthops: members,
-                },
-            );
+                    destination: None,
+                    source: Some(r.source),
+                    nexthops: vec![hop],
+                };
+                route(path(layout.path_table(u.id)));
+                if input.portal == Some(u.id) {
+                    route(path(layout.portal_table()));
+                }
+            }
+        }
+        for p in config.local_policies.iter().filter(|p| p.family == family) {
+            rules.extend(layout.local_policy_rules(p));
+        }
+        for s in &config.selections {
+            rules.insert(layout.selection_rule(family, s.number));
+            let table = layout.selection_table(s.number);
+            if let Some(r) = multipath(config, input, family, table, input.selected.get(&(s.number, family))) {
+                route(r);
+            }
+        }
+        if let Some(r) = multipath(
+            config,
+            input,
+            family,
+            layout.balancing_table(),
+            input.active.get(&family),
+        ) {
+            route(r);
+        }
+        let mut transports = BTreeSet::new();
+        for (i, o) in input.overlays.iter().enumerate() {
+            let (Some(d), Ok(i)) = (o.derived, u8::try_from(i)) else {
+                continue;
+            };
+            rules.extend(layout.overlay_rules(family, i, o.id, d));
+            transports.insert(d.transport);
+        }
+        for t in transports {
+            rules.extend(layout.escape_rules(family, t));
+        }
+        for (destination, hop) in input.vpn_default.get(&family).into_iter().flatten() {
+            route(Route {
+                family,
+                table: layout.vpn_default_table(),
+                destination: *destination,
+                source: None,
+                nexthops: vec![*hop],
+            });
         }
     }
+    desired.rules = rules;
     desired
 }
 
 #[cfg(test)]
-mod tests {
-    use std::net::Ipv4Addr;
-
-    use super::*;
-    use crate::config;
-
-    fn two_uplinks() -> Resolved {
-        config::resolved(
-            r#"[routing]
-fwmark_mask = 0x00ff0000
-[[downlink]]
-interface = "lan"
-[[uplink]]
-name = "a"
-interface = "wana"
-priority = 1
-weight = 3
-[uplink.ipv4]
-[[uplink]]
-name = "b"
-interface = "wanb"
-priority = 1
-[uplink.ipv4]
-"#,
-        )
-    }
-
-    fn id(n: u8) -> UplinkId {
-        UplinkId::new(n).unwrap()
-    }
-
-    fn ready(ifindex: u32, gw: [u8; 4], src: [u8; 4]) -> PathInput {
-        PathInput {
-            ready: Some(ReadyPath {
-                ifindex,
-                gateway: Some(IpAddr::from(gw)),
-                onlink: false,
-                source: IpAddr::from(src),
-            }),
-            local_addresses: [IpAddr::from(src)].into(),
-            healthy: true,
-            drained: false,
-        }
-    }
-
-    fn input() -> Input {
-        let mut i = Input::default();
-        i.paths.insert(
-            PathKey {
-                uplink: id(1),
-                family: Family::V4,
-            },
-            ready(5, [192, 0, 2, 1], [192, 0, 2, 2]),
-        );
-        i.paths.insert(
-            PathKey {
-                uplink: id(2),
-                family: Family::V4,
-            },
-            ready(6, [100, 64, 0, 1], [100, 64, 0, 2]),
-        );
-        i.active.insert(Family::V4, [id(1), id(2)].into());
-        i
-    }
-
-    /// `ip rule` text for a planned rule, in the format of the S1/S3 spikes.
-    fn show(r: &Rule) -> String {
-        let mut s = format!(
-            "{}:\tfrom {}",
-            r.priority,
-            r.source.map_or("all".into(), |a| a.to_string())
-        );
-        if let Some((m, k)) = r.fwmark {
-            s += &format!(" fwmark {m:#x}/{k:#x}");
-        }
-        s += &match r.action {
-            Action::Lookup(t) => format!(" lookup {t}"),
-            Action::LookupMainSuppressDefault => " lookup main suppress_prefixlength 0".into(),
-            Action::Unreachable => " unreachable".into(),
-        };
-        s
-    }
-
-    #[test]
-    fn rule_layout_matches_fr_route_3() {
-        let d = plan(&two_uplinks(), &input());
-        let text: Vec<String> = d.rules.iter().map(show).collect();
-        let mut sorted = text.clone();
-        sorted.sort_by_key(|l| l.split(':').next().unwrap().parse::<u32>().unwrap());
-        let expected = [
-            "1001:\tfrom all fwmark 0x410000/0xff0000 lookup 1001",
-            "1002:\tfrom all fwmark 0x420000/0xff0000 lookup 1002",
-            "1064:\tfrom all fwmark 0x400000/0xc00000 unreachable",
-            "1100:\tfrom all lookup main suppress_prefixlength 0",
-            "1201:\tfrom all fwmark 0x10000/0xff0000 lookup 1001",
-            "1202:\tfrom all fwmark 0x20000/0xff0000 lookup 1002",
-            "1264:\tfrom all fwmark 0x10000/0xc10000 unreachable",
-            "1264:\tfrom all fwmark 0x20000/0xc20000 unreachable",
-            "1264:\tfrom all fwmark 0x40000/0xc40000 unreachable",
-            "1264:\tfrom all fwmark 0x80000/0xc80000 unreachable",
-            "1264:\tfrom all fwmark 0x100000/0xd00000 unreachable",
-            "1264:\tfrom all fwmark 0x200000/0xe00000 unreachable",
-            "1301:\tfrom all fwmark 0x810000/0xff0000 lookup 1065",
-            "1302:\tfrom all fwmark 0x820000/0xff0000 lookup 1066",
-            "1401:\tfrom all fwmark 0xc10000/0xff0000 lookup 1129",
-            "1402:\tfrom all fwmark 0xc20000/0xff0000 lookup 1130",
-            "1464:\tfrom all fwmark 0xc00000/0xc00000 unreachable",
-            "1501:\tfrom 192.0.2.2 fwmark 0x0/0xff0000 lookup 1001",
-            "1502:\tfrom 100.64.0.2 fwmark 0x0/0xff0000 lookup 1002",
-            "1564:\tfrom 100.64.0.2 fwmark 0x0/0xff0000 unreachable",
-            "1564:\tfrom 192.0.2.2 fwmark 0x0/0xff0000 unreachable",
-            "1600:\tfrom all lookup 1000",
-            "1699:\tfrom all unreachable",
-        ];
-        let mut got = sorted;
-        let mut want: Vec<String> = expected.iter().map(|s| (*s).to_owned()).collect();
-        got.sort();
-        want.sort();
-        assert_eq!(got, want);
-        assert!(
-            d.rules.iter().all(|r| r.family == Family::V4),
-            "no IPv6 artifact for an IPv4-only configuration"
-        );
-    }
-
-    #[test]
-    fn routes_follow_readiness_health_and_the_active_set() {
-        let cfg = two_uplinks();
-        let mut i = input();
-        let d = plan(&cfg, &i);
-        let bal = &d.routes[&(Family::V4, 1000)];
-        assert_eq!(bal.source, None);
-        assert_eq!(
-            bal.nexthops.iter().map(|h| (h.ifindex, h.weight)).collect::<Vec<_>>(),
-            [(5, 3), (6, 1)]
-        );
-        let a = &d.routes[&(Family::V4, 1001)];
-        assert_eq!(a.source, Some(IpAddr::from(Ipv4Addr::new(192, 0, 2, 2))));
-        assert_eq!(a.nexthops.len(), 1);
-        assert_eq!(d.routes.len(), 7, "balancing, two path tables, four policy tables");
-
-        // A unhealthy and out of the active set: path table kept, policy
-        // tables emptied, single-member balancing route.
-        let pa = i
-            .paths
-            .get_mut(&PathKey {
-                uplink: id(1),
-                family: Family::V4,
-            })
-            .unwrap();
-        pa.healthy = false;
-        i.active.insert(Family::V4, [id(2)].into());
-        let d = plan(&cfg, &i);
-        assert!(d.routes.contains_key(&(Family::V4, 1001)));
-        assert!(!d.routes.contains_key(&(Family::V4, 1065)));
-        assert!(!d.routes.contains_key(&(Family::V4, 1129)));
-        assert_eq!(d.routes[&(Family::V4, 1000)].nexthops.len(), 1);
-
-        // B not ready: no path table; its source rules stay while the
-        // address exists. Empty active set: no balancing route.
-        let pb = i
-            .paths
-            .get_mut(&PathKey {
-                uplink: id(2),
-                family: Family::V4,
-            })
-            .unwrap();
-        pb.ready = None;
-        i.active.insert(Family::V4, BTreeSet::new());
-        let d = plan(&cfg, &i);
-        assert!(!d.routes.contains_key(&(Family::V4, 1002)));
-        assert!(!d.routes.contains_key(&(Family::V4, 1000)));
-        assert_eq!(
-            d.rules
-                .iter()
-                .filter(|r| r.kind == RuleKind::SourceLookup(id(2)))
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn paths_without_assignments_stay_out_of_balancing_and_policy_tables() {
-        let cfg = two_uplinks();
-        let a4 = PathKey {
-            uplink: id(1),
-            family: Family::V4,
-        };
-        // A family added to uplink 1 has no assignment yet; uplink 1's
-        // other family and uplink 2 are unaffected.
-        let other = PathKey {
-            uplink: id(1),
-            family: Family::V6,
-        };
-        let d = plan(&cfg, &without(&input(), &[a4].into()));
-        assert!(d.routes.contains_key(&(Family::V4, 1001)), "path table kept");
-        assert!(!d.routes.contains_key(&(Family::V4, 1065)));
-        assert!(!d.routes.contains_key(&(Family::V4, 1129)));
-        assert_eq!(d.routes[&(Family::V4, 1000)].nexthops.len(), 1);
-        assert_eq!(plan(&cfg, &without(&input(), &[other].into())), plan(&cfg, &input()));
-    }
-
-    #[test]
-    fn drained_uplinks_lose_their_policy_tables_only() {
-        let cfg = two_uplinks();
-        let mut i = input();
-        i.paths
-            .get_mut(&PathKey {
-                uplink: id(2),
-                family: Family::V4,
-            })
-            .unwrap()
-            .drained = true;
-        let d = plan(&cfg, &i);
-        assert!(d.routes.contains_key(&(Family::V4, 1002)));
-        assert!(!d.routes.contains_key(&(Family::V4, 1066)));
-        assert!(!d.routes.contains_key(&(Family::V4, 1130)));
-    }
-
-    #[test]
-    fn encoded_values_follow_the_mask() {
-        let mut cfg = two_uplinks();
-        cfg.routing.fwmark_mask = FwMask::new(0xff).unwrap();
-        let d = plan(&cfg, &input());
-        let probe = d.rules.iter().find(|r| r.kind == RuleKind::ProbeLookup(id(2))).unwrap();
-        assert_eq!(probe.fwmark, Some((0x42, 0xff)));
-        let guards: Vec<_> = d
-            .rules
-            .iter()
-            .filter(|r| r.kind == RuleKind::PathGuard)
-            .map(|r| r.fwmark.unwrap())
-            .collect();
-        assert_eq!(guards.len(), 6);
-        assert!(guards.contains(&(0x20, 0xe0)));
-    }
-}
+mod tests;

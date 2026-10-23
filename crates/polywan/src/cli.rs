@@ -519,6 +519,20 @@ pub async fn drain(socket: &Path, name: &str, drain: bool, force: bool) -> Resul
         if drain { "drained" } else { "undrained" },
         v["generation"]
     );
+    // FR-SEL-4: the strategies left without candidates, and what their
+    // policies now do.
+    for s in v["strategies_without_candidates"].as_array().into_iter().flatten() {
+        let then = match s["last_resort"].as_str() {
+            Some("block" | "ready") => "its policies' connections are rejected",
+            _ => "its policies' connections take the default stage",
+        };
+        crate::say!(
+            "strategy {} has no {} candidate left (last_resort = {}): {then}",
+            s["strategy"].as_str().unwrap_or("?"),
+            s["family"].as_str().unwrap_or("?"),
+            s["last_resort"]
+        );
+    }
     Ok(())
 }
 

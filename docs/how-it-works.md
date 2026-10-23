@@ -1,15 +1,15 @@
 # How PolyWAN works
 
-This page explains what PolyWAN does to a Linux router, so that an administrator can predict its behaviour, read what it installs and integrate it with the rest of the system. The contract the code is built and tested against is [SPEC.md](../SPEC.md); this page refers to its requirement identifiers (for example FR-ROUTE-3) only where a detail is worth looking up.
+This page explains what PolyWAN does to a Linux router, so that an administrator can predict its behaviour, read what it installs and integrate it with the rest of the system. The contract the code is built and tested against is [SPEC.md](../SPEC.md); this page describes the behaviour it specifies.
 
 ## The picture
 
 A router has two kinds of interfaces that PolyWAN cares about:
 
-- **Uplinks**, each connected to an internet provider: a fibre line, a 5G or Starlink router, a PPPoE link, an LTE stick. Each has a stable numeric `id` (1 to 63) and a `name`.
+- **Uplinks**, each connected to an internet provider: a fibre line, a 5G or Starlink router, a PPPoE link, an LTE stick. Each has a `name`, and PolyWAN gives it a stable number, its id (1 to 63).
 - **Downlinks**, connected to internal networks: a LAN, a DMZ, a VLAN for guests.
 
-Everything is tracked per **path**, an (uplink, family) pair: IPv4 and IPv6 are independent, so an uplink can be healthy for IPv4 and failed for IPv6. A path is **ready** when its interface is up with carrier and has a usable source address and next hop; it is **healthy** (`up`) when its probes pass. The **active set** of a family is the set of paths that new outgoing connections are spread over.
+Everything is tracked per **path**, an (uplink, family) pair: IPv4 and IPv6 are independent, so an uplink can be healthy for IPv4 and failed for IPv6. A path is **ready** when its interface is up with carrier and has a usable source address and next hop; it is **healthy** (`up`) when its probes pass. A **selection** decides, for each family, which paths new connections use: an ordered list of tiers of uplinks, of which the healthy ones of the first tier that has any are used. The selection built from the uplinks' `priority` values is the **default strategy**, and its selected paths are the **active set**: the paths that new outgoing connections are spread over when no policy claims them.
 
 PolyWAN does not configure interfaces, addresses or DHCP, PPP or Router Advertisement clients: that remains the job of systemd-networkd, NetworkManager, ifupdown, pppd and the kernel. It observes them through netlink and builds its routing on what they configured.
 
@@ -17,20 +17,20 @@ PolyWAN does not configure interfaces, addresses or DHCP, PPP or Router Advertis
 
 The idea is the one of Fault Tolerant Router 1.x: the kernel's multipath routing chooses an uplink for each new outgoing connection, and connection marks keep every connection on the uplink it started on.
 
-**New outgoing connections** from the downlinks (and from the router itself, see [traffic of the router](#traffic-of-the-router-itself)) are routed by the **balancing table**, which holds one multipath default route over the active set, each member with its uplink's `weight`. The kernel chooses a member by hashing the connection's addresses, protocol and ports (PolyWAN sets `fib_multipath_hash_policy = 1`, the layer-4 hash, for every family it manages). This is not round-robin, as the 1.x README described: weights split connections statistically, over many connections; one large download stays on one uplink; and two connections with the same addresses, protocol and ports go the same way while the active set does not change. Just before the first packet leaves, in nftables' postrouting hook, PolyWAN writes the id of the uplink it actually left through into the connection's conntrack mark.
+**New outgoing connections** from the downlinks (and from the router itself, see [traffic of the router](#traffic-of-the-router-itself)) that no policy claims go through the **default stage**: first a VPN, if one applies (a declared overlay or a VPN default of the main table, see [the main bypass](#the-main-bypass); this page only follows the case without one), and otherwise the **balancing table**, which holds one multipath default route over the active set, each member with its uplink's `weight`. The kernel chooses a member by hashing the connection's source and destination addresses (`routing.multipath_hash = "addresses"`, the default; `"layer4"` also hashes protocol and ports, see [system settings](#system-settings)). This is not round-robin, as the 1.x README described: weights split address pairs statistically, over many of them; all connections between the same two addresses go the same way while the active set does not change; and a client that reaches many servers is spread over the uplinks. Just before the first packet leaves, in nftables' postrouting hook, PolyWAN writes the id of the uplink it actually left through into the connection's conntrack mark.
 
-**Established connections**: for every later packet, in both directions, PolyWAN copies the uplink id from the conntrack mark into the packet mark before routing (prerouting for forwarded traffic, output for the router's own). A routing rule per uplink sends packets carrying that mark to the uplink's **path table**, whose only route goes through that uplink. A connection therefore stays on its uplink for its whole life, whatever happens later to health, weights, the active set or drain.
+**Established connections**: for every later packet, in both directions, PolyWAN copies the uplink id from the conntrack mark into the packet mark before routing (prerouting for forwarded traffic, output for the router's own). A routing rule per uplink sends packets carrying that mark to the uplink's **path table**, whose only route goes through that uplink. A connection therefore stays on its uplink for its whole life, whatever happens later to health, weights, selections or drain.
 
 **Inbound connections**: a new connection that arrives on an uplink, to a port forwarded to a LAN host or to a service of the router, gets that uplink's id in its conntrack mark on arrival. Its replies, from the LAN host after DNAT or from the router itself, are routed back through the same uplink, also when that uplink is not in the active set or is drained, as long as it is ready.
 
-The path of a forwarded packet, leaving out the main bypass and policies (described below):
+The path of a forwarded packet, leaving out the main bypass, policies and VPN stages (described below), with the rule priorities of the default bases:
 
 ```mermaid
 flowchart LR
     A[packet from a downlink] --> B{does its connection<br/>have an uplink id?}
     B -- "yes, N" --> C[prerouting copies N<br/>into the packet mark]
     C --> D[rule 1200 + N:<br/>path table of uplink N]
-    B -- no --> E[rule 1600:<br/>balancing table]
+    B -- no --> E[rule 1602:<br/>balancing table]
     E --> F[the multipath route<br/>hashes it to uplink N]
     F --> G[postrouting stores N<br/>in the conntrack mark]
     D --> H[leaves through uplink N]
@@ -41,62 +41,89 @@ If the uplink of an established connection stops being ready (carrier lost, addr
 
 ## Routing tables and rules
 
-PolyWAN installs its own routing tables and policy routing rules, separately for each family it manages (a family is managed when at least one uplink enables it: an IPv4-only installation installs nothing for IPv6). With the default `table_base = 1000` and `rule_priority_base = 1000`, and an uplink of id `N`:
+PolyWAN installs its own routing tables and policy routing rules, separately for each family it manages (a family is managed when at least one uplink enables it: an IPv4-only installation installs nothing for IPv6 routing). The tables are numbered from `table_base` (default 1000, written T below) and the rule priorities from `rule_priority_base` (default 1000, written B); PolyWAN owns T to T + 191 and B to B + 699. The numbers below are those of the defaults. `id` is the uplink's number (1 to 63) and `s` the number of a selection (1 to 31); both are allocated by PolyWAN and shown by `polywan status --details`.
 
 | Table | Holds a default route through | When |
 |---|---|---|
-| 1000 | the active set (multipath, by weight) | the active set is not empty |
-| 1000 + N | uplink N | the path is ready, healthy or not |
-| 1064 + N | uplink N, for policies with `fallback = "balance"` | the path is healthy and the uplink not drained |
-| 1128 + N | uplink N, for policies with `fallback = "block"` | the path is healthy and the uplink not drained |
+| T (1000) | the active set (multipath, by weight) | the active set is not empty |
+| T + id (1000 + id) | uplink `id` | the path is ready, healthy or not |
+| T + 64 + s (1064 + s) | the selected members of selection `s` (multipath, by weight) | the selection has selected members in the family |
+| T + 96 (1096) | the portal uplink | during a portal-login window, while that path is ready |
+| T + 97 (1097) | the VPN default: copies of the main table's routes through a VPN-type interface | the kill switch is off and the family has a VPN default |
+
+The tables from T + 98 are reserved. The path tables of ids that belong to overlays stay empty: an overlay's routes stay in the table of its own tool, which PolyWAN reads and never changes.
+
+The rules, in the order the kernel evaluates them (the lowest priority first):
 
 | Priority | Matches | Does |
 |---|---|---|
-| 1000 + N | probe packets of uplink N | look up table 1000 + N |
+| 1000 + id | probe packets of uplink `id` | look up table 1000 + id |
 | 1064 | probe packets that found no route above | reject (unreachable) |
-| 1100 | everything | look up `main`, ignoring its default routes |
-| 1200 + N | connections pinned to uplink N | look up table 1000 + N |
-| 1264 | pinned connections that found no route above (uplink not ready, or id no longer configured) | reject |
-| 1300 + N | new connections of a policy for N, fallback balance | look up table 1064 + N; without a route, continue to 1600 |
-| 1400 + N | new connections of a policy for N, fallback block | look up table 1128 + N |
-| 1464 | new connections of a policy with fallback block that found no route above | reject |
-| 1500 + N | unmarked traffic from an address of uplink N | look up table 1000 + N |
-| 1564 | unmarked traffic from an uplink address that found no route above | reject |
-| 1600 | everything else | look up table 1000 (balancing) |
-| 1699 | everything that got this far | reject |
+| 1100 | everything | look up `main`, bypassing every route longer than /1 (/7 for IPv6): the [main bypass](#the-main-bypass) |
+| 1101 to 1199 | VPN overlays: the escape for the overlays' own encrypted traffic, the foreign-mark pair, and the overlay bypass (one rule per overlay) | see [the main bypass](#the-main-bypass); the range ends at the landing 1199 |
+| 1200 + id | connections pinned to uplink `id` (or to an overlay) | look up table 1000 + id (or the overlay's table) |
+| 1264 | pinned connections that found no route above (uplink not ready, id no longer configured, any other id) | reject |
+| 1300 + id | traffic the router originates (`iif lo`) from an address of uplink `id` | look up table 1000 + id |
+| 1364 | the same, for an uplink address that found no route above | reject (source guard) |
+| 1400 + s | new forwarded connections of selection `s`, falling through or terminal | look up table 1064 + s |
+| 1464 | terminal selections that found no route, and unused selection values | reject (terminal guard) |
+| 1465 | falling-through selections that found no route | jump to the landing 1578 (default stage) |
+| 1466 | lookups constrained to an uplink's interface (`oif`) | look up `main` |
+| 1467, 1468 | transports of overlays skip the local policies; a transition guard that exists only while local policy rules are being replaced | jump to 1578; reject |
+| 1500 + 2k | new connections of the router that match local policy k | look up table 1064 + s of its selection |
+| 1501 + 2k | the same, when that selection has no route | jump to 1578 (falling through) or reject (terminal) |
+| 1578 | everything | landing of the default stage (does nothing) |
+| 1579 | everything | look up table 1096: the portal-login window |
+| 1580 to 1599 | the escape of the overlays' own encrypted traffic (1580), the foreign-mark pair (1581, 1582, landing 1583), and the default of overlay i (1584 + i, a lookup in its table) | jump past the VPN stages, or look up the overlay's table |
+| 1600 | everything | look up table 1097: the VPN default |
+| 1601 | everything | landing of the escapes (does nothing) |
+| 1602 | everything | look up table 1000: balancing |
+| 1699 | everything that got this far | reject (final guard) |
 
-Each PolyWAN table holds at most one route, a default route with metric 100. A lookup that finds no route in a table continues with the next rule, and ends at the reject rule of its class or at the final one at 1699, so that nothing PolyWAN handles can leak to a table it does not own. You can see all of it with `ip rule show`, `ip -6 rule show` and `ip route show table 1001`; every rule and route carries the routing protocol `route_protocol` (default 249), which is how PolyWAN recognises its own objects.
+Some rules are `goto` jumps to a rule that does nothing (`nop`) and only marks a landing place: 1104, 1199, 1578, 1583 and 1601. They let a class of traffic skip a group of rules, for example the overlays' own encrypted traffic, which must leave through the uplinks and never enter a tunnel. A jump is installed only after its landing exists, and PolyWAN repairs the landings like every other rule.
 
-Changes at runtime (health, drain, active set, addresses, gateways) only replace or delete routes and add or remove the `from` rules at 1500 + N and 1564; all other rules depend only on the configuration.
+The six rules at 1264 are one guard: together they match every non-zero uplink or overlay id, including ids that are unused or retired, so that a connection carrying an id with no route is rejected instead of being routed somewhere else. The probe rules and the pinned and source rules precede the selection and local policy rules, so that probes, established connections and traffic bound to an uplink's address are never reclassified by a policy: policies decide only new connections.
+
+Each PolyWAN table, except the VPN default table, holds at most one route, a default route with metric 100. A lookup that finds no route in a table continues with the next rule, and ends at the reject rule of its class or at the final one at 1699, so that nothing PolyWAN handles can leak to a table it does not own. You can see all of it with `ip rule show`, `ip -6 rule show` and `ip route show table 1001`; every rule and route carries the routing protocol `route_protocol` (default 249), which is how PolyWAN recognises its own objects.
+
+Changes at runtime (health, drain, selections, addresses, gateways, the portal-login window, the VPN default) only replace or delete routes and add or remove the source rules at 1300 + id and their guards at 1364; the rules for interface-bound lookups at 1466 follow the current name of each uplink's interface; all other rules depend only on the configuration.
 
 ### The main bypass
 
-The rule at 1100 looks up the main table but ignores its default routes (`suppress_prefixlength 0`). Every destination covered by a more specific route in `main` is therefore routed as the operating system intends, before any PolyWAN mark is consulted: connected networks, downlinks, static routes, VPN routes, routes pushed by DHCP option 121. This keeps internal and VPN traffic working, and it is why routes towards the downlinks and other internal networks must be in the main table: a downlink address configured with `noprefixroute`, or into another table, makes replies towards that network follow an uplink, and `check-config` warns about it. A VPN that installs `0.0.0.0/1` and `128.0.0.0/1` overrides PolyWAN for all traffic, by design.
+The rule at 1100 looks up the main table but ignores its short routes: it uses only the routes longer than /1 for IPv4 and longer than /7 for IPv6 (`suppress_prefixlength 1`, respectively `7`), whatever their interface. Every destination covered by such a route is therefore routed as the operating system intends, before any PolyWAN mark is consulted: connected networks, downlinks, static routes, VPN routes, routes pushed by DHCP option 121. This keeps internal and VPN traffic working, and it is why routes towards the downlinks and other internal networks must be in the main table: a downlink address configured with `noprefixroute`, or into another table, makes replies towards that network follow an uplink, and `check-config` warns about it.
 
-The default routes in `main`, installed by DHCP clients, Router Advertisements or the administrator, stay there and are what PolyWAN reads to discover each uplink's gateway; because of the final reject rule they are never used for traffic that enters PolyWAN's rules. 1.x required a main table without default routes; 2.0 does not.
+Routes of `/1` or shorter (`/7` or shorter for IPv6), default routes included, never bypass PolyWAN. Those through a VPN-type interface (a `tun`, TAP or `ovpn` device, or a `ppp` device that is not an uplink: OpenVPN, openconnect, vpnc, NetworkManager's VPN plugins) form the **VPN default**, which PolyWAN copies into table 1097 and uses at the default stage, after the declared overlays and before balancing, while the kill switch is off. Other short routes (through a bridge, an Ethernet device that is not an uplink, or an uplink) are not used for traffic that enters PolyWAN's rules, and `check-config` and the status report them. A VPN that installs `0.0.0.0/1` and `128.0.0.0/1` is thus the VPN default; a VPN that installs a route longer than /1, such as a `/2`, bypasses PolyWAN for the destinations it covers.
+
+Declared overlays have a bypass of their own at 1105 + i, which routes into an overlay the destinations covered by its routes longer than /1 (/7); its shorter routes, its default included, are used at the default stage (1584 + i, before the VPN default at 1600). Policies precede the default stage, so a policy keeps its traffic on its uplinks even when a VPN is usable.
+
+The default routes in `main`, installed by DHCP clients, Router Advertisements or the administrator, stay there and are what PolyWAN reads to discover each uplink's gateway; because of the final reject rule they are never used for traffic that enters PolyWAN's rules, except by lookups constrained to an uplink's interface (rule 1466, see [traffic of the router](#traffic-of-the-router-itself)) and through the copies that form the VPN default. 1.x required a main table without default routes; 2.0 and later do not.
 
 ### Rules of other tools
 
-Only rules with a priority between 1 and `rule_priority_base` and the local table's rule at priority 0 come before PolyWAN's rules. PolyWAN's guarantees do not cover traffic that such a foreign rule matches: if you add your own rules there (for example for a VPN or another routing tool), PolyWAN routes nothing of what they match. `check-config` and the daemon at startup list them in a warning. The kernel's VRF rule (`l3mdev`, priority 1000 by default) only matches traffic of VRF devices and is listed in the same warning. A rule in PolyWAN's priority range, or a route in its table range, that does not carry PolyWAN's protocol is a collision with another tool: the daemon refuses to start, and `check-config` reports it, until you move one of the two ranges.
+Only rules with a priority between 1 and `rule_priority_base` and the local table's rule at priority 0 come before PolyWAN's rules. PolyWAN's invariants do not cover traffic that such a foreign rule matches: if you add your own rules there (for example for a VPN or another routing tool), PolyWAN routes nothing of what they match. `check-config` and the daemon at startup list them in a warning. The kernel's VRF rule (`l3mdev`, priority 1000 by default) only matches traffic of VRF devices and is listed in the same warning. A rule in PolyWAN's priority range, or a route in its table range, that does not carry PolyWAN's protocol is a collision with another tool: the daemon refuses to start, and `check-config` reports it, until you move one of the two ranges.
+
+A VPN tool started after PolyWAN may add rules without a priority. The kernel gives such a rule a priority just below the first rule of the whole list, which is PolyWAN's lowest rule (1001 when uplink 1 exists) if no foreign rule precedes it. PolyWAN treats a rule below the lowest priority at which the configuration requires one of its own rules as a foreign rule before PolyWAN's rules (a warning, the same as above), never as a collision, so that restarting such a tool does not stop the next start of the daemon. PolyWAN's invariants do not cover the traffic that such a rule matches. Any other foreign rule that appears inside the range at runtime is reported, never deleted, and makes the next startup fail.
 
 ## What PolyWAN guarantees
 
 While PolyWAN is installed and running, for traffic of a managed family that reaches its rules:
 
-- **Main bypass**: destinations covered by a non-default route of the main table are routed by the main table.
+- **Main bypass**: destinations covered by a route of the main table longer than /1 (/7 for IPv6) are routed by the main table.
 - **Pinning**: a connection that has been assigned an uplink is routed through that uplink for its whole conntrack lifetime, in both directions; if the uplink is not ready or no longer configured, its packets are rejected, never moved.
-- **No leak**: everything else is routed by a PolyWAN table or rejected; it never uses a default route of the operating system.
-- **New connections**: new forwarded connections that no policy matches, and new connections of the router that are not bound to an uplink address or an interface, use only the active set, or are rejected with ICMP unreachable when the active set is empty.
+- **No leak**: everything else is routed by a PolyWAN table, a declared overlay's table, or rejected; it never uses a default route of the operating system, except through the copies that form the VPN default.
+- **New connections**: new forwarded connections that no policy matches, and new connections of the router that are not bound to an uplink address or an interface, go through the default stage: a VPN if one applies, otherwise only the active set; they are rejected with ICMP unreachable when the active set is empty. A connection that a policy matches uses only the selected members of the policy's selection or, while there are none, what the policy's empty-selection behaviour says.
 - **Inbound symmetry**: replies to a connection that arrived on an uplink leave through that uplink while it is ready.
 - **Probes**: each uplink's probes leave through that uplink, with its gateway and source, whenever it is ready.
-- **Non-interference**: PolyWAN uses only the 8 bits of the packet and connection marks selected by `fwmark_mask` (default `0x00ff0000`), never deletes or changes objects it does not own, never adds `drop`, `reject` or `accept` verdicts to nftables, and changes only the sysctls listed [below](#system-settings).
+- **Non-interference**: PolyWAN uses only the 8 bits of the packet and connection marks selected by `fwmark_mask` (default `0xff000000`), never deletes or changes objects it does not own, never adds `drop`, `reject` or `accept` verdicts to nftables except those of the kill switch and of terminal local policies that the configuration asks for, and changes only the sysctls listed [below](#system-settings).
 - **Decoupling**: notifications, hooks, API clients and metrics scrapes never delay routing decisions.
 
 These hold from the end of installation, during reloads and partial failures (PolyWAN orders every change so that a half-applied change never breaks them), and stop when cleanup starts. While a third party has deleted PolyWAN's rules or routes they cannot hold; they hold again once PolyWAN has restored them, normally within a second. Continuity is promised only to connections whose uplink stays ready and keeps the same source address and conntrack entry.
 
 ## The active set
 
-For each family, the active set is computed from the **candidates**: paths whose uplink has a `priority`, is not drained, and is ready.
+For each family independently, every selection computes its **selected members** from its **candidates**: the member paths whose uplink is eligible (not drained), enables the family and is ready. There are three kinds of selection: the default strategy, the strategies you declare, and the selection of a policy's `uplink = "x"`, which is a strategy with the single tier `["x"]`.
+
+**The default strategy** is formed by the uplinks' `priority` values (one tier per value, lowest first), their weights and `all_down_policy`. Its selected members are the active set:
 
 | Situation | Active set |
 |---|---|
@@ -107,9 +134,21 @@ For each family, the active set is computed from the **candidates**: paths whose
 
 Priority groups keep a metered or slow uplink out of use until every uplink of a better group has failed. The `ready` default exists because if every uplink fails its checks at once, the probes themselves may be the problem (the probe targets may be unreachable, for example), and the best group is then still the best guess.
 
-An uplink without `priority` never joins the active set, but everything else keeps working for it: inbound connections, probes, policies, and traffic of the router bound to its address. Use it for an uplink reserved to inbound services or to policies.
+**A strategy** (`[[strategy]]`) is an ordered list of tiers, each a set of uplinks. Its selected members are the healthy candidates of the first tier that has any. When no tier has a healthy candidate, its `last_resort` decides:
 
-**Drain** (`polywan drain NAME`) takes an uplink out of the candidates at runtime, for maintenance: it receives no new connections, neither through balancing nor through policies (whose fallback then applies), while existing connections, inbound connections, probes and traffic of the router explicitly bound to its address or interface continue. Drain is written to the state directory before it is applied, and survives restarts and upgrades until `polywan undrain NAME` or until the uplink is removed from the configuration. Draining the last candidate of a family needs `--force`.
+| `last_resort` | New connections of policies using the strategy, while no tier has a healthy candidate |
+|---|---|
+| `"default"` (default) | go to the default stage: a VPN if one applies, otherwise balancing over the active set |
+| `"block"` | are rejected |
+| `"ready"` | use the ready candidates of the first tier that has any, healthy or not; rejected if there are none |
+
+`ready` is never applied tier by tier: a tier whose candidates are only ready is skipped while a later tier has a healthy candidate. A policy's `uplink = "x"` is a single tier whose last resort is `default` with `fallback = "balance"` and `block` with `fallback = "block"`, never `ready`. A strategy that no policy names installs nothing.
+
+An uplink without `priority` is never a candidate of the default strategy, but it can be a member of a strategy or of a policy's `uplink`, and everything else keeps working for it: inbound connections, probes, and traffic of the router bound to its address. Use it for an uplink reserved to inbound services or to policies.
+
+**Drain** (`polywan drain NAME`) makes an uplink not eligible in any selection, for maintenance: it receives no new connections, neither through balancing nor through policies (a selection without another candidate then behaves as with no candidate), while existing connections, inbound connections, probes and traffic of the router explicitly bound to its address or interface continue. Drain is written to the state directory before it is applied, and survives restarts and upgrades until `polywan undrain NAME` or until the uplink is removed from the configuration. Draining the last candidate of a family of the default strategy needs `--force`. Draining the last candidate of a strategy needs no `--force`: the answer names, per family, each strategy left without candidates and its `last_resort`.
+
+The status shows, for every selection and family, its selected tier, its selected members and why (for example "tier 1 has no healthy candidate" or "last resort: block"). A move from one tier to the next follows from health and readiness changes and is applied within a second of the decision.
 
 ## Health checks
 
@@ -136,7 +175,7 @@ After a restart, a path starts in the state it had before when a health checkpoi
 
 PolyWAN follows each uplink interface by name; when the interface disappears its paths become not ready, and when an interface with the same name appears again (a PPP interface recreated by pppd, for example) discovery starts over.
 
-- **Addresses**: every global address of the interface that is not tentative or failed duplicate address detection gets a `from` rule (priority 1500 + N) and a reject rule (1564), so that traffic of the router bound to it uses that uplink. The **source** of the path (`source = "auto"`) is one of them, preferring permanent over dynamic, primary over secondary, then the lowest; or a static address you configure.
+- **Addresses**: every global address of the interface that is not tentative or failed duplicate address detection gets a source rule (`from` the address, `iif lo`, priority 1300 + N) and a source guard (1364), so that traffic the router originates with that source address uses that uplink. The rules match only traffic of the router (`iif lo`): a forwarded packet whose source happens to equal a router address is never caught by them. The **source** of the path (`source = "auto"`) is one of the addresses, preferring permanent over dynamic, primary over secondary, then the lowest; or a static address you configure.
 - **Gateway** (`gateway = "auto"`): IPv4 point-to-point interfaces such as PPP need none. Otherwise PolyWAN takes the default route of the family that uses the uplink interface from the tables listed in `discovery_tables` (default `main`), choosing the lowest metric. A static `gateway` must be covered by a connected route of the interface, or declared with `gateway_onlink = true`. An IPv6 path always needs a gateway, typically the link-local address of the provider's router learnt from its Router Advertisements.
 - Routes that use a single nexthop object (systemd-networkd 256 and later can install Router Advertisement routes this way) are resolved; routes that use nexthop groups are not, and a warning recommends a static `gateway`.
 
@@ -144,9 +183,29 @@ Discovery is driven by netlink notifications: a change of carrier, address or ga
 
 ## Policies
 
-A policy sends the matching new forwarded connections through a chosen uplink: for example SMTP from the mail server through the line whose address has the right PTR record, or a VoIP phone through the low-latency line. It matches by family, input downlink, source and destination prefixes, protocol and destination port; policies are evaluated in order and the first match wins. A matching connection is pinned to whatever uplink its first packet actually used, like any other.
+A policy sends the matching new connections to a selection: for example SMTP from the mail server through the line whose address has the right PTR record, a VoIP phone through the low-latency line, or the connections of a backup user or service through a given line. A policy names its selection with `uplink = "x"` or `strategy = "name"` (see [the active set](#the-active-set)). Policies have one of two scopes, and within each scope they are evaluated in declaration order and the first match wins, whatever the state of its selection. A matching connection is pinned to whatever uplink its first packet actually used, like any other, so later changes of selections never move it.
 
-While the policy's uplink is not healthy or is drained, `fallback = "balance"` (the default) spreads the matching connections over the active set, and `fallback = "block"` rejects them. Policies do not apply to traffic of the router itself, and do not override the main bypass.
+**Forwarded policies** match new connections forwarded from the downlinks by family, input downlink, source and destination prefixes, protocol and destination port or port range. The nftables prerouting chain writes the selection's value into the packet mark (only the packet mark, not the connection's): `0x80 + s` for a policy that falls through, `0xc0 + s` for a terminal one, where `s` is the selection's number (1 to 31), shifted into the PolyWAN field of the mark. The rule at 1400 + s routes both to the selection's table.
+
+**Local policies** match new connections that the router itself originates, by exactly one *who* selector (a user, or a group: a systemd service or slice, an application or a launcher) and any combination of destination prefix, protocol and destination port or range. No mark is written for them: routing rules evaluate them in declaration order, at 1500 + 2k for the lookup of policy k and 1501 + 2k for its empty-selection behaviour (at most 39 local policies). A `user` policy matches the sockets that uid creates, at their creation; a group policy matches the sockets that the group's program marked when they were created in the group's control groups, with the group's value `0xa0 + g` (`g` from 1 to 31). Both require `iif lo`. Because the source rules, the pinned rules and the rule for interface-bound lookups precede them, local policies decide only new connections not bound to an address or to an uplink's interface, and unconnected sends without a source address: an explicit binding wins. In host mode only local policies apply.
+
+**While the selection has no selected member in the family**, a policy is either *falling through*, and its connections go to the default stage (a VPN if one applies, otherwise balancing), or *terminal*, and they are rejected with ICMP unreachable (forwarded connections) or `ENETUNREACH` (local connections). A policy is falling through with `last_resort = "default"` or `fallback = "balance"` (the default of `uplink`), and terminal with `last_resort = "block"` or `"ready"` or `fallback = "block"`. A family that no member of the selection enables is an empty selection too.
+
+**Precedence.** Policies do not override the main bypass or the overlay bypass. They do precede the default stage: a policy keeps its traffic on its selection's uplinks while a declared overlay is usable or a VPN default exists, and only a falling-through policy whose selection is empty reaches the overlay, the VPN default or balancing. `check-config` and the daemon at startup list the policies whose traffic leaves directly through an uplink while a declared overlay is usable.
+
+### Limits of local policies
+
+A local policy classifies a socket when it is created, so:
+
+- Sockets created before their process joined a group, and sockets the kernel creates (a WireGuard transport, for example), are not marked, and existing sockets are never re-marked.
+- Accepted sockets inherit the listener's mark.
+- A program that sets its own `SO_MARK` overrides its group's value.
+- A service that answers on unconnected UDP sockets without `IP_PKTINFO` has no source address at its lookup, so its replies follow its group's policies rather than the uplink the request arrived on.
+- A policy classifies the socket's creator, so work done for it by a shared service (systemd-resolved, for example) follows that service's own classification.
+- The sockets of a group that left the configuration keep a value that matches no group rule, so they follow later `user` policies or the default stage, and after `polywan forget group` the number's next group.
+- The kernel's own sockets also carry uid 0, so a `user` policy for uid 0 classifies their lookups too; `check-config` warns about it. The overlays' transports are never classified by local policies.
+
+A program that sets `SO_MARK` itself can join a group by writing that group's encoded value into the PolyWAN field of the mark (a supported interface for advanced users; `polywan status --details` shows the numbers). Any other value written into the field is not a supported selector: a selection value, for instance, routes like a forwarded selection and never reaches a local policy.
 
 ## NAT
 
@@ -197,28 +256,42 @@ PolyWAN does not recover from any of these; they are listed so that their effect
 
 With `routing.manage_sysctls = true` (the default) PolyWAN sets, for each managed family, and records the previous values in its state directory:
 
-- forwarding: `net.ipv4.ip_forward = 1`, `net.ipv6.conf.all.forwarding = 1`;
-- the layer-4 multipath hash: `net.ipv4.fib_multipath_hash_policy = 1`, `net.ipv6.fib_multipath_hash_policy = 1`;
+- forwarding, in a configuration with downlinks: `net.ipv4.ip_forward = 1`, `net.ipv6.conf.all.forwarding = 1`;
+- the multipath hash: with `routing.multipath_hash = "addresses"` (the default), `fib_multipath_hash_policy = 3` and `fib_multipath_hash_fields = 0x0003` (source and destination addresses only); with `"layer4"`, `fib_multipath_hash_policy = 1` (addresses, protocol and ports);
+- ARP, while IPv4 is managed: `arp_ignore = 1` and `arp_announce = 2`, always as a pair;
 - on each uplink interface: IPv4 `rp_filter = 2` (loose) and `src_valid_mark = 1`, and `ignore_routes_with_linkdown = 1` for each managed family.
 
-Per-interface settings are re-applied when the interface is recreated, and a path is not ready while they could not be applied. `ignore_routes_with_linkdown` makes the kernel stop choosing a multipath member as soon as its interface loses carrier, before PolyWAN withdraws it. `src_valid_mark` makes the reverse-path check of inbound packets use the mark PolyWAN set in prerouting; without it, port forwarding fails the check. Probe replies carry no mark: their IPv4 reverse-path check succeeds through the `from` rule of the probe's source address, so do not remove or override those rules (the difference is visible only with an empty active set, because loose mode accepts a packet for which any route exists). PolyWAN never changes `net.ipv4.conf.all.rp_filter` or `accept_ra`. IPv6 has no `rp_filter`: an nftables `fib`-based reverse-path filter must include the mark in its lookup and run after PolyWAN's prerouting chain, and on Linux 7.1 it needs a main table without IPv6 default routes (see the [reverse-path filtering recipe](recipes/reverse-path-filtering.md)).
+Per-interface settings are re-applied when the interface is recreated, and a path is not ready while they could not be applied. `ignore_routes_with_linkdown` makes the kernel stop choosing a multipath member as soon as its interface loses carrier, before PolyWAN withdraws it. `src_valid_mark` makes the reverse-path check of inbound packets use the mark PolyWAN set in prerouting; without it, port forwarding fails the check. Probe replies carry no mark: their IPv4 reverse-path check succeeds through the source rule of the probe's source address, so do not remove or override those rules (the difference is visible only with an empty active set, because loose mode accepts a packet for which any route exists). PolyWAN never changes `net.ipv4.conf.all.rp_filter` or `accept_ra`. IPv6 has no `rp_filter`: an nftables `fib`-based reverse-path filter must include the mark in its lookup and run after PolyWAN's prerouting chain, and on Linux 7.1 it needs a main table without IPv6 default routes (see the [reverse-path filtering recipe](recipes/reverse-path-filtering.md)).
 
-With `manage_sysctls = false`, PolyWAN changes nothing and warns at startup about every value that differs. On cleanup, a value is restored only if it still is the one PolyWAN set.
+**Forwarding.** In a configuration with downlinks, PolyWAN turns it on while the family is managed, and it never turns it off: not in host mode, where it never changes it, not at stop or `cleanup`, and not after a reload that removes the last downlink or a family. It is not recorded as a value to restore. The consequences: the host forwards whatever its firewall allows; IPv6 forwarding left on keeps the kernel's Router Advertisement processing off on interfaces with `accept_ra = 1`; a reboot, or you setting the sysctl, undoes it.
+
+**Multipath hash.** The setting is global to the network namespace: it applies to every multipath route, the router's own traffic included, never to a single policy. With `"addresses"`, connections between the same two addresses use the same member as long as the members and their weights do not change; affinity is per address pair, not per client, so a client that reaches several servers is spread over the members. A change of members or weights remaps part of the address pairs for new connections: about a quarter when the weights go from 1:1 to 3:1, about half when a third member is added. With `"layer4"` the ports are hashed too, which spreads the connections of one pair; on Linux 6.1 the router's own TCP connections to one destination then all take one member, because the first lookup sees port 0.
+
+**ARP.** `arp_ignore = 1` stops an uplink from answering ARP for the addresses of other interfaces (wrong-MAC replies when two lines share a subnet) and from answering a network manager's duplicate-address probes for an address that is already local; `arp_announce = 2` completes it. With `routing.arp_interfaces = "uplinks"` (the default) the pair is set on each uplink interface and re-applied when the interface is recreated; with `"all"` it is set on `net.ipv4.conf.all`, which the kernel combines with each interface's own value by taking the larger, so that every interface, uplink or not, is covered from its creation. `net.ipv4.conf.default` is never changed. What `arp_ignore = 1` breaks: replies through the paired interfaces for addresses configured on the loopback or on another interface (LVS direct routing, anycast on the loopback, some high-availability set-ups). With `"uplinks"`, a recreated uplink answers as before until the pair is re-applied, a window as long as the re-application takes (about half a second in tests), which `"all"` does not have.
+
+With `manage_sysctls = false`, PolyWAN changes nothing and warns at startup about every value that differs (the ARP pair is compared in the scope `arp_interfaces` selects, forwarding only in a configuration with downlinks). On cleanup, a value is restored only if it still is the one PolyWAN set; a reload that relinquishes a setting (a change of `arp_interfaces`, `manage_sysctls` turned off, an uplink or a family removed) restores it the same way.
 
 ## Traffic of the router itself
 
 Connections that the router itself opens (DNS lookups, package downloads, a VPN client) follow three cases:
 
-- **Not bound** to an address or an interface: they are new connections like the forwarded ones, balanced over the active set and pinned to the uplink they left through; while the active set is empty they are rejected, so services of the router that need the internet stop working until an uplink is usable again.
-- **Bound to an uplink address** (the program chose the source address): the `from` rule of that address sends them through its uplink, whatever the active set, also when the uplink is drained. If the uplink is not ready they are rejected. Replies of the router's services to inbound connections take this route, or the pinned one, too.
-- **Bound to an interface** (`SO_BINDTODEVICE`, `IP_UNICAST_IF`, `IPV6_UNICAST_IF`, an `IP_PKTINFO` interface index; for example `ping -I wan0`): the program made an explicit egress decision. PolyWAN guarantees only that such traffic never leaves through another interface, not that it reaches its destination, because the kernel treats it specially:
+- **Not bound** to an address or an interface: they are new connections like the forwarded ones: local policies first, then the default stage, balanced over the active set and pinned to the uplink they left through; while the active set is empty they are rejected, so services of the router that need the internet stop working until an uplink is usable again.
+- **Bound to an uplink address** (the program chose the source address): the source rule of that address (1300 + N) sends them through its uplink, whatever the active set, also when the uplink is drained. If the uplink is not ready they are rejected. Replies of the router's services to inbound connections take this route, or the pinned one, too.
+- **Bound to an interface**: the program made an explicit egress decision, by `SO_BINDTODEVICE` (any socket), by `IP_UNICAST_IF` or `IPV6_UNICAST_IF` (datagram and raw sockets only: the kernel ignores them for TCP), or by the interface index given with `IP_PKTINFO` or `IPV6_PKTINFO` on a send (for example `ping -I wan0`). PolyWAN guarantees only that such traffic never leaves through another interface, not that it reaches its destination, because the kernel treats it specially. A lookup constrained to an uplink's interface that no earlier rule answers is answered by the rule at 1466 from the main table's routes through that interface, so it uses the next hop the operating system configured for that line (NetworkManager depends on it to reach a VPN server). When the main table has no such route:
   - IPv4: when the lookup constrained to the interface fails (no route, or a reject rule or route), the kernel treats the destination as on-link on that interface. On Ethernet the router then sends ARP requests for the destination itself and the packet is generally lost; on a point-to-point link it goes to the peer. PolyWAN's reject rules do not stop this traffic, and pinned connections bound to an interface are not rejected either.
-  - IPv6: a lookup constrained to the interface that finds no route fails with `ENETUNREACH`. For connected sockets and datagrams without a source address the kernel then selects a source and repeats the lookup; that selection is not restricted to the bound interface and may pick another interface's address. If the address belongs to the bound uplink, the second lookup uses its path table; otherwise the lookup fails again. Source selection itself can fail too.
-  - IPv4 connected sockets behave like IPv6 for the second lookup: the source chosen by the on-link fallback is matched by its `from` rule.
+  - IPv6: a lookup constrained to the interface that finds no route fails with `ENETUNREACH`. For connected sockets and datagrams without a source address the kernel then selects a source and repeats the lookup; that selection is not restricted to the bound interface and may pick another interface's address. If the address belongs to an uplink, the second lookup uses that path's table (or its source guard); otherwise the lookup fails again. Source selection itself can fail too.
+  - IPv4 connected sockets behave like IPv6 for the second lookup: the source chosen by the on-link fallback is matched by its source rule.
 
-  Traffic bound to an interface is exempt from drain.
+  Traffic bound to an interface is exempt from drain, and outside the guarantees of new connections and of no leak.
 
-DHCP, DHCPv6, Router Solicitations and Advertisements, neighbour discovery and PPP negotiation keep working with an empty active set, with two exceptions for unicast DHCP renewals and DHCPv6 Server Unicast described in [troubleshooting](troubleshooting.md#dhcp-leases-not-renewed-or-not-acquired).
+**The IPv6 retry.** Unbound IPv6 traffic that has no source address and whose first lookup is rejected (for example because the active set is empty) takes the same kernel retry: the kernel selects a source among the addresses of every interface and repeats the lookup, and the source rule of that address then routes the connection through that address's path while it is ready, also when that uplink is drained, has no `priority` or is outside every selection. PolyWAN cannot tell this retry from traffic bound to the address. With the kill switch on, the retry leaves directly through an uplink only where one of the kill switch's exceptions applies.
+
+DHCP, DHCPv6, Router Solicitations and Advertisements, neighbour discovery and PPP negotiation keep working with an empty active set, with two exceptions that can prevent initial acquisition of a lease as well as its renewal:
+
+- a unicast DHCPv4 renewal towards an off-link server (a provider relay) whose route lookup is not bound to the leased address (ISC dhclient and dhcpcd do this) is unbound traffic: it is rejected while the active set is empty and balanced otherwise, and the client then depends on the broadcast rebind at T2;
+- DHCPv6 messages sent to a unicast address announced by the Server Unicast option follow ordinary routing, and PolyWAN does not guarantee their delivery independently of the active set. If a Request goes out through an uplink from which the server is unreachable, acquisition of an address or delegated prefix can fail, and retransmissions can keep choosing that uplink.
+
+The remedies are to omit the Server Unicast option at the server, or to use a client or mode that ignores it (NetworkManager's internal client and dhcpcd outside manager mode do). Clients that bind the renewal to the leased address (systemd-networkd, NetworkManager) use the address's source rule and are not affected. See [troubleshooting](troubleshooting.md#dhcp-leases-not-renewed-or-not-acquired).
 
 ## Keeping the kernel in line
 

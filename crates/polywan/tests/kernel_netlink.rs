@@ -13,6 +13,7 @@ use polywan::model::{Family, PathKey, UplinkId};
 use polywan::netlink::msg::{self, ObservedAddress, ObservedLink, ObservedRoute, ObservedRule};
 use polywan::netlink::{Client, EEXIST, Mutation};
 use polywan::plan::{self, Input, PathInput, ReadyPath};
+use polywan::select;
 
 mod common;
 use common::private_netns;
@@ -71,11 +72,28 @@ interface = "d1"
 priority = 1
 weight = 3
 [uplink.ipv4]
+[uplink.ipv6]
+nat = "masquerade"
 [[uplink]]
 name = "b"
 interface = "d2"
 priority = 1
 [uplink.ipv4]
+[uplink.ipv6]
+nat = "masquerade"
+[[strategy]]
+name = "b-first"
+tiers = [["b"], ["a"]]
+[[policy]]
+name = "smtp"
+protocol = "tcp"
+destination_port = 25
+uplink = "a"
+fallback = "block"
+[[policy]]
+name = "voip"
+protocol = "udp"
+strategy = "b-first"
 "#;
 
 async fn rules(c: &Client, f: Family) -> Vec<ObservedRule> {
@@ -99,41 +117,139 @@ async fn routes(c: &Client, f: Family, table: u32) -> Vec<ObservedRoute> {
         .collect()
 }
 
+/// `ip rule show` of PolyWAN's range, whitespace collapsed, without the
+/// protocol.
+fn ip_rules(f: Family) -> BTreeSet<String> {
+    let flag = if f == Family::V4 { "-4" } else { "-6" };
+    let out = Command::new("ip").args([flag, "rule", "show"]).output().expect("ip");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| {
+            l.split(':')
+                .next()
+                .and_then(|p| p.parse::<u32>().ok())
+                .is_some_and(|p| (1000..=1699).contains(&p))
+        })
+        .map(|l| {
+            let words: Vec<&str> = l.split_whitespace().collect();
+            let mut kept = Vec::new();
+            let mut i = 0;
+            while i < words.len() {
+                if words[i] == "proto" {
+                    i += 2;
+                    continue;
+                }
+                kept.push(words[i]);
+                i += 1;
+            }
+            kept.join(" ")
+        })
+        .collect()
+}
+
+fn path(ifindex: u32, gw: IpAddr, src: IpAddr) -> PathInput {
+    PathInput {
+        ready: Some(ReadyPath {
+            ifindex,
+            gateway: Some(gw),
+            onlink: false,
+            source: src,
+        }),
+        local_addresses: [src].into(),
+        healthy: true,
+        drained: false,
+    }
+}
+
+/// The complete layout H of `CONFIG` with every path ready and healthy, and
+/// every producer of later packages filled: a derived overlay, a
+/// portal-login window, VPN default copies, the transition guard.
+fn full_input(cfg: &config::Resolved, d1: u32, d2: u32) -> Input {
+    let id = |n| UplinkId::new(n).unwrap();
+    let mut input = Input {
+        interfaces: Input::configured_interfaces(cfg),
+        ..Input::default()
+    };
+    let ll: IpAddr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1).into();
+    for (n, ifindex, gw4, src4, src6) in [
+        (1, d1, [192, 0, 2, 1], [192, 0, 2, 2], "2001:db8:1::2"),
+        (2, d2, [198, 51, 100, 1], [198, 51, 100, 2], "2001:db8:2::2"),
+    ] {
+        input.paths.insert(
+            PathKey {
+                uplink: id(n),
+                family: Family::V4,
+            },
+            path(ifindex, IpAddr::from(gw4), IpAddr::from(src4)),
+        );
+        input.paths.insert(
+            PathKey {
+                uplink: id(n),
+                family: Family::V6,
+            },
+            path(ifindex, ll, src6.parse().unwrap()),
+        );
+    }
+    for f in Family::ALL {
+        input.active.insert(f, [id(1), id(2)].into());
+        for (n, s) in select::selections(cfg, &input.paths, f) {
+            input.selected.insert((n, f), s.members);
+        }
+    }
+    input.overlays = vec![plan::OverlayInput {
+        id: id(3),
+        derived: Some(plan::Derivation {
+            transport: (0xca6c, 0x00ff_ffff),
+            table: 51820,
+        }),
+    }];
+    input.portal = Some(id(1));
+    let tun = plan::NextHop {
+        ifindex: d2,
+        gateway: None,
+        onlink: false,
+        weight: 1,
+    };
+    input.vpn_default.insert(
+        Family::V4,
+        vec![
+            (Some("0.0.0.0/1".parse().unwrap()), tun),
+            (Some("128.0.0.0/1".parse().unwrap()), tun),
+        ],
+    );
+    input.transition_guard = true;
+    input
+}
+
 #[tokio::test]
 #[ignore = "needs root in a private network namespace"]
 async fn planned_layout_is_installed_dumped_and_removed() {
     private_netns();
     let (d1, d2) = topology();
     let cfg = resolved(CONFIG);
-    let id = |n| UplinkId::new(n).unwrap();
-    let path = |ifindex, gw: [u8; 4], src: [u8; 4]| PathInput {
-        ready: Some(ReadyPath {
-            ifindex,
-            gateway: Some(IpAddr::from(gw)),
-            onlink: false,
-            source: IpAddr::from(src),
-        }),
-        local_addresses: [IpAddr::from(src)].into(),
-        healthy: true,
-        drained: false,
-    };
-    let mut input = Input::default();
-    input.paths.insert(
-        PathKey {
-            uplink: id(1),
-            family: Family::V4,
-        },
-        path(d1, [192, 0, 2, 1], [192, 0, 2, 2]),
-    );
-    input.paths.insert(
-        PathKey {
-            uplink: id(2),
-            family: Family::V4,
-        },
-        path(d2, [198, 51, 100, 1], [198, 51, 100, 2]),
-    );
-    input.active.insert(Family::V4, [id(1), id(2)].into());
-    let desired = plan::plan(&cfg, &input);
+    let input = full_input(&cfg, d1, d2);
+    let mut desired = plan::plan(&cfg, &input);
+    // Local policies, refused at resolution until package 7: their rules,
+    // a user's with every what selector and a group's.
+    let layout = plan::Layout::of(&cfg);
+    let n = |v| polywan::model::Number::new(v).unwrap();
+    for (index, family, who, destination) in [
+        (0, Family::V4, config::LocalWho::Uid(1000), Some("198.51.100.0/24")),
+        (1, Family::V6, config::LocalWho::Group(n(1)), None),
+    ] {
+        let p = config::ResolvedLocalPolicy {
+            name: format!("local {index}"),
+            index,
+            family,
+            who,
+            destination: destination.map(|d| d.parse().unwrap()),
+            protocol: destination.map(|_| config::Protocol::Udp),
+            destination_port: destination.map(|_| (1194, 1194)),
+            selection: n(1),
+            terminal: index == 1,
+        };
+        desired.rules.extend(layout.local_policy_rules(&p));
+    }
     let proto = cfg.routing.route_protocol;
     let c = Client::new().unwrap();
 
@@ -151,20 +267,38 @@ async fn planned_layout_is_installed_dumped_and_removed() {
             Mutation::Create,
         )
         .await
-        .unwrap();
+        .unwrap_or_else(|e| panic!("{r}: {e}"));
     }
 
-    // Every planned rule is found exactly once; nothing else carries our protocol.
-    let dumped = rules(&c, Family::V4).await;
-    for r in &desired.rules {
-        assert_eq!(dumped.iter().filter(|o| o.is(r, proto)).count(), 1, "{r:?}");
+    for f in Family::ALL {
+        // Every planned rule is found exactly once, in PolyWAN's
+        // vocabulary; nothing else carries our protocol.
+        let dumped = rules(&c, f).await;
+        let planned: Vec<_> = desired.rules.iter().filter(|r| r.family == f).collect();
+        for r in &planned {
+            assert_eq!(
+                dumped.iter().filter(|o| o.is(r, proto)).count(),
+                1,
+                "{r}: {:?}",
+                dumped
+                    .iter()
+                    .filter(|o| o.priority == r.priority)
+                    .map(|o| (&o.shape, &o.message))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let ours: Vec<_> = dumped.iter().filter(|o| o.protocol == proto).collect();
+        assert_eq!(ours.len(), planned.len());
+        assert!(ours.iter().all(|o| o.shape.is_some()), "{ours:?}");
+        // The kernel's rules (local, main, default) are not ours.
+        assert!(dumped.iter().any(|o| o.priority == 0 && o.protocol != proto));
+        // iproute2 prints what FR-ROUTE-3 writes (plan::Rule's text).
+        let text: BTreeSet<String> = planned
+            .iter()
+            .map(|r| r.to_string().split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(ip_rules(f), text, "{f}");
     }
-    assert_eq!(
-        dumped.iter().filter(|o| o.protocol == proto).count(),
-        desired.rules.len()
-    );
-    // The kernel's rules (local, main, default) are not ours.
-    assert!(dumped.iter().any(|o| o.priority == 0 && o.protocol != proto));
 
     // Duplicates are refused (NLM_F_EXCL) without an extended ack message.
     let any = desired.rules.iter().next().unwrap();
@@ -177,29 +311,17 @@ async fn planned_layout_is_installed_dumped_and_removed() {
         .unwrap_err();
     assert_eq!(e.errno, EEXIST);
 
-    // Routes compare equal to the plan, including the weighted multipath.
-    for ((f, t), r) in &desired.routes {
+    // Routes compare equal to the plan, including the weighted multipath
+    // and the VPN default's split copies.
+    for ((f, t, dst), r) in &desired.routes {
         let got = routes(&c, *f, *t).await;
-        assert_eq!(got.len(), 1, "table {t}");
+        let got: Vec<_> = got.iter().filter(|o| o.prefix() == *dst).collect();
+        assert_eq!(got.len(), 1, "table {t} {dst:?}");
         assert_eq!(got[0].as_planned().as_ref(), Some(r), "table {t}");
     }
 
-    // Replacement to a single member and back (FR-ROUTE-2).
-    input.active.insert(Family::V4, [id(2)].into());
-    let single = plan::plan(&cfg, &input);
-    let bal = &single.routes[&(Family::V4, 1000)];
-    c.mutate(
-        RouteNetlinkMessage::NewRoute(msg::route_message(bal, proto)),
-        Mutation::Replace,
-    )
-    .await
-    .unwrap();
-    let got = routes(&c, Family::V4, 1000).await;
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].as_planned().as_ref(), Some(bal));
-
     // A gateway off the interface's subnet carries an extended ack (PLAT-1).
-    let mut bad = bal.clone();
+    let mut bad = desired.routes[&(Family::V4, 1001, None)].clone();
     bad.nexthops[0].gateway = Some(IpAddr::V4(Ipv4Addr::new(10, 99, 0, 1)));
     let e = c
         .mutate(
@@ -211,14 +333,14 @@ async fn planned_layout_is_installed_dumped_and_removed() {
     assert!(e.extack.is_some(), "{e}");
 
     // Deletion by key, then by rule message.
-    for (f, t) in desired.routes.keys() {
+    for key in desired.routes.keys() {
         c.mutate(
-            RouteNetlinkMessage::DelRoute(msg::route_delete_key(*f, *t, proto)),
+            RouteNetlinkMessage::DelRoute(msg::route_delete_key(*key, proto)),
             Mutation::Delete,
         )
         .await
         .unwrap();
-        assert!(routes(&c, *f, *t).await.is_empty());
+        assert!(!routes(&c, key.0, key.1).await.iter().any(|o| o.prefix() == key.2));
     }
     for r in &desired.rules {
         c.mutate(
@@ -228,14 +350,68 @@ async fn planned_layout_is_installed_dumped_and_removed() {
         .await
         .unwrap();
     }
-    assert_eq!(
-        rules(&c, Family::V4)
-            .await
-            .iter()
-            .filter(|o| o.protocol == proto)
-            .count(),
-        0
-    );
+    for f in Family::ALL {
+        assert_eq!(rules(&c, f).await.iter().filter(|o| o.protocol == proto).count(), 0);
+    }
+}
+
+/// FR-ROUTE-5 (PK5-D4): the kernel keeps the members of a multipath route
+/// in the order written, for both families, through replacements to fewer
+/// members and back, in two tables with the same members.
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn multipath_members_keep_the_written_order() {
+    private_netns();
+    let (d1, d2) = topology();
+    let c = Client::new().unwrap();
+    let ll: IpAddr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1).into();
+    for f in Family::ALL {
+        let gw = |n: u8| match f {
+            Family::V4 => IpAddr::from([
+                if n == 1 { 192 } else { 198 },
+                if n == 1 { 0 } else { 51 },
+                if n == 1 { 2 } else { 100 },
+                1,
+            ]),
+            Family::V6 => ll,
+        };
+        let hop = |ifindex, n, weight| plan::NextHop {
+            ifindex,
+            gateway: Some(gw(n)),
+            onlink: false,
+            weight,
+        };
+        // Written in decreasing ifindex order, so that a kernel sorting by
+        // interface would be seen.
+        let both = vec![hop(d2, 2, 1), hop(d1, 1, 3)];
+        for table in [1000, 1065] {
+            let route = |nexthops: Vec<plan::NextHop>| plan::Route {
+                family: f,
+                table,
+                destination: None,
+                source: None,
+                nexthops,
+            };
+            for step in [
+                both.clone(),
+                vec![hop(d1, 1, 1)],
+                both.clone(),
+                vec![hop(d2, 2, 1)],
+                both.clone(),
+            ] {
+                let r = route(step);
+                c.mutate(
+                    RouteNetlinkMessage::NewRoute(msg::route_message(&r, 249)),
+                    Mutation::Replace,
+                )
+                .await
+                .unwrap();
+                let got = routes(&c, f, table).await;
+                assert_eq!(got.len(), 1, "{f} table {table}");
+                assert_eq!(got[0].as_planned().as_ref(), Some(&r), "{f} table {table}");
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -254,6 +430,7 @@ async fn ipv6_multipath_with_link_local_gateways() {
     let r = plan::Route {
         family: Family::V6,
         table: 1000,
+        destination: None,
         source: None,
         nexthops: vec![hop(d1, 10), hop(d2, 3)],
     };
@@ -267,7 +444,7 @@ async fn ipv6_multipath_with_link_local_gateways() {
     assert_eq!(got.len(), 1, "one message with RTA_MULTIPATH");
     assert_eq!(got[0].as_planned().as_ref(), Some(&r));
     c.mutate(
-        RouteNetlinkMessage::DelRoute(msg::route_delete_key(Family::V6, 1000, 249)),
+        RouteNetlinkMessage::DelRoute(msg::route_delete_key((Family::V6, 1000, None), 249)),
         Mutation::Delete,
     )
     .await

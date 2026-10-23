@@ -60,6 +60,19 @@ pub struct DrainAnswer {
     pub generation: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failed_steps: Vec<FailedStep>,
+    /// The strategies the drain leaves without candidates, per family, with
+    /// what their policies then do (FR-SEL-4).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub strategies_without_candidates: Vec<StrategyWithoutCandidates>,
+}
+
+/// A strategy left without candidates in a family (FR-SEL-4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct StrategyWithoutCandidates {
+    pub family: crate::model::Family,
+    pub strategy: String,
+    pub last_resort: crate::config::LastResort,
 }
 
 /// The answer of `forget`.

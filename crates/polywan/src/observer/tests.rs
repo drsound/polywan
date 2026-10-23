@@ -128,8 +128,7 @@ fn foreign_rule(priority: u32) -> RouteNetlinkMessage {
     let r = Rule {
         family: Family::V4,
         priority,
-        fwmark: None,
-        source: None,
+        selector: Default::default(),
         action: Action::Lookup(5),
         kind: RuleKind::Balance,
     };

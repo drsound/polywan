@@ -131,19 +131,23 @@ pub struct PathKey {
     pub family: Family,
 }
 
-/// Value of the PolyWAN field (FR-MARK-2): a class in the two high bits and an
-/// uplink id in the six low bits; 0 means "no PolyWAN assignment".
+/// Value of the PolyWAN field (FR-MARK-2): a class and a number; 0 means
+/// "no PolyWAN assignment". Path `id` (1–63), probe `0x40 + id`, falling
+/// selection `0x80 + s`, group `0xa0 + g`, terminal selection `0xc0 + s`
+/// (s, g = 1–31); `0xe0`–`0xff` and the zero members are never written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FieldValue(u8);
 
 impl FieldValue {
     pub const NONE: FieldValue = FieldValue(0);
-    /// Class bits of the probe class (also the probe guard selector value).
+    /// Zero member of the probe class (the probe guard's selector value).
     pub const PROBE_CLASS: FieldValue = FieldValue(0x40);
-    pub const POLICY_BALANCE_CLASS: FieldValue = FieldValue(0x80);
-    pub const POLICY_BLOCK_CLASS: FieldValue = FieldValue(0xc0);
-    /// Mask of the class bits.
-    pub const CLASS_BITS: u8 = 0xc0;
+    /// Zero member of the falling-through selection class.
+    pub const SELECTION_CLASS: FieldValue = FieldValue(0x80);
+    /// Zero member of the group class.
+    pub const GROUP_CLASS: FieldValue = FieldValue(0xa0);
+    /// Zero member of the terminal selection class.
+    pub const TERMINAL_CLASS: FieldValue = FieldValue(0xc0);
 
     pub fn path(id: UplinkId) -> FieldValue {
         FieldValue(id.get())
@@ -153,12 +157,14 @@ impl FieldValue {
         FieldValue(0x40 | id.get())
     }
 
-    pub fn policy_balance(id: UplinkId) -> FieldValue {
-        FieldValue(0x80 | id.get())
+    /// The value of selection `s` written by a forwarded policy, by class.
+    pub fn selection(s: Number, terminal: bool) -> FieldValue {
+        FieldValue(if terminal { 0xc0 } else { 0x80 } | s.get())
     }
 
-    pub fn policy_block(id: UplinkId) -> FieldValue {
-        FieldValue(0xc0 | id.get())
+    /// The value of group `g` (FR-POL-4).
+    pub fn group(g: Number) -> FieldValue {
+        FieldValue(0xa0 | g.get())
     }
 
     pub const fn raw(value: u8) -> FieldValue {
@@ -167,6 +173,28 @@ impl FieldValue {
 
     pub fn get(self) -> u8 {
         self.0
+    }
+}
+
+/// A selection or group number, 1 to 31 (FR-MARK-2, FR-CFG-17).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Number(u8);
+
+impl Number {
+    pub const MAX: u8 = 31;
+
+    pub fn new(n: u8) -> Option<Number> {
+        (1..=Self::MAX).contains(&n).then_some(Number(n))
+    }
+
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl fmt::Display for Number {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
@@ -199,9 +227,9 @@ impl FwMask {
         u32::from(value.get()) << self.shift
     }
 
-    /// Mask selecting only the class bits of the field.
-    pub fn class_mask(self) -> u32 {
-        u32::from(FieldValue::CLASS_BITS) << self.shift
+    /// `encode(bits)`, for the partial masks of FR-ROUTE-3's selectors.
+    pub fn bits(self, bits: u8) -> u32 {
+        u32::from(bits) << self.shift
     }
 
     /// The PolyWAN field of a mark.
@@ -238,13 +266,15 @@ mod tests {
         // FR-MARK-3: the probe value of uplink 1 is 0x00410000/0x00ff0000.
         assert_eq!(m.encode(FieldValue::probe(one)), 0x0041_0000);
         assert_eq!(m.mask(), 0x00ff_0000);
-        assert_eq!(m.class_mask(), 0x00c0_0000);
+        assert_eq!(m.bits(0xc0), 0x00c0_0000);
         assert_eq!(m.field(0x1241_0034), FieldValue::probe(one));
         let top = FwMask::new(0xff00_0000).unwrap();
         assert_eq!(
-            top.encode(FieldValue::policy_block(UplinkId::new(63).unwrap())),
-            0xff00_0000
+            top.encode(FieldValue::selection(Number::new(31).unwrap(), true)),
+            0xdf00_0000
         );
+        assert_eq!(top.encode(FieldValue::group(Number::new(1).unwrap())), 0xa100_0000);
+        assert!(Number::new(0).is_none() && Number::new(32).is_none());
     }
 
     #[test]

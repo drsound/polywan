@@ -249,16 +249,61 @@ pub fn flows_on_continuous(flows: Vec<testbed::traffic::Flow>, uplinks: &[Uplink
     Ok(())
 }
 
-/// A statistical split (§14.3): five samples of 1,000 connections to 50
+/// The client's pool of source addresses for the statistical scenarios
+/// (§14.3): 20 addresses beside its own on the LAN, so that with 50
+/// destinations each of 1,000 connections has a distinct address pair.
+pub fn client_sources(t: &Topology, f: Family) -> Result<Vec<IpAddr>> {
+    let c = t.ns(Node::Client);
+    let mut v = Vec::new();
+    for n in 100u8..120 {
+        let a: IpAddr = match f {
+            Family::V4 => std::net::Ipv4Addr::new(198, 51, 100, n).into(),
+            Family::V6 => format!("2001:db8:1::{n:x}").parse()?,
+        };
+        let (len, nodad) = if f == Family::V4 { (24, "") } else { (64, " nodad") };
+        // Already there from an earlier sample.
+        let _ = c.output(
+            "ip",
+            ["addr", "add", &format!("{a}/{len}"), "dev", "lan"]
+                .into_iter()
+                .chain(nodad.split_whitespace()),
+        );
+        v.push(a);
+    }
+    Ok(v)
+}
+
+/// A statistical split (§14.3): five samples of 1,000 connections, each
+/// between a distinct pair of a client source address and one of 50
 /// destinations, each through A or B; A's share of the 5,000 is within
 /// `centre ± half` per mille, and of each sample within twice that.
+/// `one_pair`: every connection between the client's own address and one
+/// destination instead (AS-01 with `multipath_hash = "layer4"`).
 pub fn split(t: &Topology, f: Family, centre: usize, half: usize) -> Result<()> {
+    split_over(t, f, centre, half, false)
+}
+
+pub fn split_over(t: &Topology, f: Family, centre: usize, half: usize, one_pair: bool) -> Result<()> {
+    let sources = if one_pair { Vec::new() } else { client_sources(t, f)? };
+    let dsts = servers(f, 1, 50, testbed::plan::TCP_PORT);
     let mut on_a = Vec::new();
     for sample in 0..5 {
-        let r = t.connect_many(Node::Client, f, 50, 1000, false)?;
+        let mut r = Vec::new();
+        if one_pair {
+            r = t.connect_to(Node::Client, &dsts[..1], 1000, false, Duration::from_secs(2))?;
+        } else {
+            for s in &sources {
+                let b = testbed::agent::Binding {
+                    source: Some(*s),
+                    device: None,
+                };
+                r.extend(t.connect_bound(Node::Client, &dsts, 50, false, Duration::from_secs(2), &b)?);
+            }
+        }
         let counts = tally(&r);
         assert!(
-            r.iter().all(|c| c.outcome == Outcome::Ok)
+            r.len() == 1000
+                && r.iter().all(|c| c.outcome == Outcome::Ok)
                 && counts.keys().all(|u| matches!(u, Some(Uplink::A | Uplink::B))),
             "{f} sample {sample}: every connection succeeds through A or B: {counts:?}"
         );

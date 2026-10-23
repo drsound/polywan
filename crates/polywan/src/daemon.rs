@@ -19,15 +19,15 @@ use crate::api::{Action, Answer, Order};
 use crate::checks;
 use crate::config::{self, Diagnostic, FirewallMode, OnShutdown, Resolved};
 use crate::discover::{self, Discovered};
-use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer};
+use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer, StrategyWithoutCandidates};
 use crate::doc::finding::logged;
 use crate::doc::{
     Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Finding, HealthState, Object, ObjectKind, ReloadResult,
-    RepairedKind, Severity, StepKind, WriteResult,
+    RepairedKind, SelectionReason, Severity, StepKind, WriteResult,
 };
 use crate::events::{self, Bus, EventBody, NewEvent};
 use crate::health::{self, Hysteresis, Machine, Reason, Round};
-use crate::model::{Family, FieldValue, PathKey, UplinkId};
+use crate::model::{Family, FieldValue, Number, PathKey, SelectionKey, UplinkId};
 use crate::netlink::{Client, Message, Notification, Subscription, groups};
 use crate::nft;
 use crate::nftctl;
@@ -168,7 +168,9 @@ enum Active {
     Persisting {
         seq: u64,
         uplink: UplinkId,
-        drain: bool,
+        /// `Some(force)` for a drain, `None` for an undrain.
+        drain: Option<bool>,
+        left: Vec<StrategyWithoutCandidates>,
         reply: oneshot::Sender<Answer>,
     },
     /// A reload requested through the API: answered when it ends, with its
@@ -198,6 +200,7 @@ enum Pending {
     Drain {
         uplink: String,
         drained: bool,
+        left: Vec<StrategyWithoutCandidates>,
     },
     /// The digest of the bytes captured and the warnings of the
     /// validation (FR-CFG-8).
@@ -213,7 +216,7 @@ impl Pending {
     fn answer(self, generation: Option<u64>, failed: Vec<FailedStep>) -> Answer {
         let partial = !failed.is_empty();
         match self {
-            Pending::Drain { uplink, drained } => Answer::json(
+            Pending::Drain { uplink, drained, left } => Answer::json(
                 StatusCode::OK,
                 &DrainAnswer {
                     result: if partial {
@@ -225,6 +228,7 @@ impl Pending {
                     drained,
                     generation,
                     failed_steps: failed,
+                    strategies_without_candidates: left,
                 },
             ),
             Pending::Reload { digest, mut findings } => {
@@ -398,6 +402,8 @@ struct Daemon {
     manifest: Manifest,
     paths: BTreeMap<PathKey, PathRuntime>,
     active: BTreeMap<Family, BTreeSet<UplinkId>>,
+    /// Every selection's outcome per family (§4.4, FR-SEL-5).
+    selected: BTreeMap<(Number, Family), select::Selected>,
     drained: BTreeSet<UplinkId>,
     route_failed: BTreeMap<PathKey, String>,
     /// The transaction of the configuration (a function of it alone).
@@ -746,6 +752,7 @@ pub async fn run(opts: Options) -> Result<()> {
         manifest,
         paths: BTreeMap::new(),
         active: BTreeMap::new(),
+        selected: BTreeMap::new(),
         drained,
         route_failed: BTreeMap::new(),
         nft_transaction: nft::transaction(&cfg).into(),
@@ -997,8 +1004,15 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
 /// share: routing, downlinks, probe targets, sysctls, networkd and the
 /// nftables ruleset.
 async fn system_findings(system: &System, cfg: &Resolved) -> checks::Findings {
-    let families: Vec<Family> = Family::ALL.into_iter().filter(|f| cfg.manages(*f)).collect();
-    let mut f = checks::routing(system, Layout::of(cfg), cfg.routing.route_protocol, &families);
+    let layout = Layout::of(cfg);
+    let families: Vec<(Family, u32)> = Family::ALL
+        .into_iter()
+        .filter_map(|f| {
+            let ids = cfg.uplinks.iter().filter(|u| u.path(f).is_some()).map(|u| u.id);
+            Some((f, layout.lowest_required(ids)?))
+        })
+        .collect();
+    let mut f = checks::routing(system, layout, cfg.routing.route_protocol, &families);
     f.extend(checks::downlinks(system, cfg));
     f.extend(checks::targets(&checks::local_addresses(system), cfg));
     f.extend(checks::accept_ra(cfg, sysctl::read));
@@ -1678,6 +1692,40 @@ impl Daemon {
             .collect()
     }
 
+    /// FR-SEL-4: the strategies that `uplink`'s drain leaves without
+    /// candidates, per managed family: no member that enables the family is
+    /// ready and undrained, `drained` including `uplink`.
+    fn strategies_without_candidates(
+        &self,
+        uplink: UplinkId,
+        drained: &BTreeSet<UplinkId>,
+    ) -> Vec<StrategyWithoutCandidates> {
+        let mut v = Vec::new();
+        for family in Family::ALL.into_iter().filter(|f| self.cfg.manages(*f)) {
+            for s in &self.cfg.selections {
+                let (SelectionKey::Strategy(name), true) = (&s.key, s.tiers.iter().flatten().any(|m| *m == uplink))
+                else {
+                    continue;
+                };
+                let candidate = s.tiers.iter().flatten().any(|m| {
+                    !drained.contains(m)
+                        && self
+                            .paths
+                            .get(&PathKey { uplink: *m, family })
+                            .is_some_and(|p| p.machine.is_ready())
+                });
+                if let (false, Some(strategy)) = (candidate, self.cfg.config.strategy_named(name)) {
+                    v.push(StrategyWithoutCandidates {
+                        family,
+                        strategy: name.clone(),
+                        last_resort: strategy.last_resort,
+                    });
+                }
+            }
+        }
+        v
+    }
+
     /// FR-SEL-3, FR-SEL-4: drain or undrain, persisted before it applies.
     fn start_drain(&mut self, name: &str, drain: bool, force: bool, reply: oneshot::Sender<Answer>) {
         let Some(u) = self.cfg.uplinks.iter().find(|u| u.name == name) else {
@@ -1689,14 +1737,20 @@ impl Daemon {
         };
         let id = u.id;
         if drain && !force {
-            for family in Family::ALL {
-                if self.candidates(family) == [id] {
-                    let _ = reply.send(Answer::error(
-                        ErrorCode::LastCandidate,
-                        format!("{name} is the last {family} candidate; draining it needs force (FR-SEL-4)"),
-                    ));
-                    return;
-                }
+            let last: Vec<String> = Family::ALL
+                .into_iter()
+                .filter(|f| self.candidates(*f) == [id])
+                .map(|f| f.to_string())
+                .collect();
+            if !last.is_empty() {
+                let _ = reply.send(Answer::error(
+                    ErrorCode::LastCandidate,
+                    format!(
+                        "{name} is the last {} candidate of the lines with a priority; draining it needs force (FR-SEL-4)",
+                        last.join(" and ")
+                    ),
+                ));
+                return;
             }
         }
         let mut drained = self.drained.clone();
@@ -1705,6 +1759,11 @@ impl Daemon {
         } else {
             drained.remove(&id);
         }
+        let left = if drain {
+            self.strategies_without_candidates(id, &drained)
+        } else {
+            Vec::new()
+        };
         let names = drained
             .iter()
             .filter_map(|i| self.cfg.uplink(*i))
@@ -1716,7 +1775,8 @@ impl Daemon {
                 self.command = Some(Active::Persisting {
                     seq,
                     uplink: id,
-                    drain,
+                    drain: drain.then_some(force),
+                    left,
                     reply,
                 })
             }
@@ -1769,7 +1829,11 @@ impl Daemon {
     /// for the applied generation that includes it.
     fn drained(&mut self, seq: u64, result: std::result::Result<(), String>) {
         let Some(Active::Persisting {
-            uplink, drain, reply, ..
+            uplink,
+            drain: force,
+            left,
+            reply,
+            ..
         }) = self
             .command
             .take_if(|c| matches!(c, Active::Persisting { seq: s, .. } if *s == seq))
@@ -1785,9 +1849,10 @@ impl Daemon {
             ));
             return self.intent_written();
         }
+        let drain = force.is_some();
         let (body, verb) = if drain {
             self.drained.insert(uplink);
-            (EventBody::UplinkDrained { force: None }, "drained")
+            (EventBody::UplinkDrained { force }, "drained")
         } else {
             self.drained.remove(&uplink);
             (EventBody::UplinkUndrained {}, "undrained")
@@ -1803,6 +1868,7 @@ impl Daemon {
             answer: Pending::Drain {
                 uplink: name.clone(),
                 drained: drain,
+                left,
             },
             reply,
         });
@@ -1965,6 +2031,22 @@ impl Daemon {
                 .cloned()
                 .collect(),
             bindings: self.bindings.0.clone(),
+            selections: self
+                .cfg
+                .selections
+                .iter()
+                .map(|s| status::SelectionStatus {
+                    key: s.key.to_string(),
+                    number: s.number.get(),
+                    families: Family::ALL
+                        .into_iter()
+                        .filter_map(|f| {
+                            let sel = self.selected.get(&(s.number, f))?;
+                            Some((f.key(), self.selected_status(s.number, f, sel)))
+                        })
+                        .collect(),
+                })
+                .collect(),
         }
     }
 
@@ -2135,8 +2217,96 @@ impl Daemon {
                 self.write_checkpoint();
             }
             input.active.insert(family, set);
+            for (number, selected) in select::selections(&self.cfg, &input.paths, family) {
+                let previous = self.selected.get(&(number, family));
+                if previous != Some(&selected) {
+                    self.selection_changed(number, family, previous.cloned(), &selected);
+                    self.status_dirty = true;
+                }
+                input.selected.insert((number, family), selected.members.clone());
+                self.selected.insert((number, family), selected);
+            }
         }
+        // Selections and families a reload removed.
+        self.selected
+            .retain(|(n, f), _| self.cfg.manages(*f) && self.cfg.selection(*n).is_some());
+        input.interfaces = Input::configured_interfaces(&self.cfg);
         input
+    }
+
+    /// What a selection's policies of `family` do while it is empty (§4.5).
+    fn when_empty(&self, number: Number, family: Family) -> Vec<&'static str> {
+        let mut v: Vec<&'static str> = self
+            .cfg
+            .policies
+            .iter()
+            .filter(|p| p.selection == number && p.family == family)
+            .map(|p| if p.terminal { "block" } else { "default" })
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    fn selected_status(&self, number: Number, family: Family, s: &select::Selected) -> status::SelectedStatus {
+        let when_empty = self.when_empty(number, family);
+        status::SelectedStatus {
+            tier: s.tier.map(|t| t as u32 + 1),
+            members: s
+                .members
+                .iter()
+                .filter_map(|id| self.cfg.uplink(*id).map(|u| u.name.clone()))
+                .collect(),
+            reason: s.reason,
+            message: status::selection_message(s, &when_empty),
+            when_empty: if s.reason == SelectionReason::Empty {
+                when_empty
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    /// `selection_changed` (FR-EV-1): the selected tier or members of a
+    /// selection changed in a family; not at the first evaluation.
+    fn selection_changed(
+        &mut self,
+        number: Number,
+        family: Family,
+        previous: Option<select::Selected>,
+        new: &select::Selected,
+    ) {
+        let Some(old) = previous else { return };
+        if old.tier == new.tier && old.members == new.members {
+            return;
+        }
+        let Some(key) = self.cfg.selection(number).map(|s| s.key.to_string()) else {
+            return;
+        };
+        let (o, n) = (
+            self.selected_status(number, family, &old),
+            self.selected_status(number, family, new),
+        );
+        let value = |s: &status::SelectedStatus| serde_json::json!({ "tier": s.tier, "members": s.members });
+        let message = format!(
+            "{family} selection {key}: [{}] -> [{}], {}",
+            o.members.join(", "),
+            n.members.join(", "),
+            n.message
+        );
+        info!(selection = %key, family = %family, old = ?o.members, new = ?n.members, "selection changed");
+        self.pending_events.push(
+            NewEvent::new(
+                EventBody::SelectionChanged {
+                    old: Some(value(&o)),
+                    new: Some(value(&n)),
+                    reason: Some(new.reason),
+                },
+                message,
+            )
+            .object(Object::new(ObjectKind::Selection, &key))
+            .family(family),
+        );
     }
 
     /// Starts, restarts or stops probers: a prober runs while its path is
@@ -3189,7 +3359,11 @@ impl Daemon {
                 family,
                 select::active_set(&candidates, self.cfg.routing.all_down_policy, &BTreeSet::new()),
             );
+            for (number, selected) in select::selections(&self.cfg, &input.paths, family) {
+                input.selected.insert((number, family), selected.members);
+            }
         }
+        input.interfaces = Input::configured_interfaces(&self.cfg);
         let desired = plan::plan(&self.cfg, &input);
         let families: Vec<Family> = Family::ALL.into_iter().filter(|f| self.cfg.manages(*f)).collect();
         let ops = reconcile::diff(
@@ -3281,6 +3455,7 @@ mod tests {
             Pending::Drain {
                 uplink: "a".into(),
                 drained: true,
+                left: Vec::new(),
             }
             .answer(None, vec![step]),
         );

@@ -394,10 +394,11 @@ fn as15_replies_of_unassigned_connections_are_not_policy_marked(fam: Family) -> 
 per_family!(as48_policy_marked_traffic_from_a_router_address_is_balanced);
 
 /// AS-48: a forwarded connection whose source is A's address (a constructed
-/// case: the LAN host uses it) matches a balance policy to A while A is
-/// down: it is balanced through B, neither routed by A's source rule nor
-/// rejected by the source guard (INV-4). IPv4 needs `accept_local = 1` on
-/// the downlink, or the kernel drops the packet as a martian.
+/// case: the LAN host uses it) matches a falling-through policy to A while
+/// A is down: it is balanced through B, neither routed by A's source rule
+/// nor rejected by the source guard (INV-4), and so is the same traffic
+/// without the policy. IPv4 needs `accept_local = 1` on the downlink, or the
+/// kernel drops the packet as a martian.
 fn as48_policy_marked_traffic_from_a_router_address_is_balanced(fam: Family) -> Result<()> {
     let t = build();
     let a = t
@@ -451,13 +452,18 @@ fn as48_policy_marked_traffic_from_a_router_address_is_balanced(fam: Family) -> 
     connect()?;
     let (via_a, via_b) = (counter_value(&t, "a")?, counter_value(&t, "b")?);
     assert!(via_a == 0 && via_b > 0, "balanced through B: a={via_a} b={via_b}");
-    // Control: without the policy the same packets carry no PolyWAN value,
-    // and A's source rule routes them through A's path table.
+    // Without the policy the same packets carry no PolyWAN value: the
+    // source rules match only router-originated lookups (`iif lo`), so they
+    // are balanced too, whatever their mark (FR-ROUTE-3).
     f.write_config(&polywan::family(&ab(), fam))?;
     f.reload()?;
     f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
     connect()?;
-    assert!(counter_value(&t, "a")? > 0, "the source rule takes unmarked packets");
+    let (after_a, after_b) = (counter_value(&t, "a")?, counter_value(&t, "b")?);
+    assert!(
+        after_a == 0 && after_b > via_b,
+        "unmarked, still balanced through B: a={after_a} b={after_b}"
+    );
     t.upstream_up(Uplink::A)?;
     Ok(())
 }
@@ -910,13 +916,22 @@ fn as16_drain_and_undrain(fam: Family) -> Result<()> {
         "a",
         "balance",
         &format!("protocol = \"tcp\"\ndestination_port = {TCP_PORT_HTTPS}\n"),
-    )]);
+    )]) + "[[strategy]]\nname = \"a-only\"\ntiers = [[\"a\"]]\nlast_resort = \"block\"\n\
+           [[policy]]\nname = \"sctp-on-a\"\nprotocol = \"sctp\"\nstrategy = \"a-only\"\n";
     let mut f = t.start_polywan(&polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", &rules))?;
     f.wait_installed(&t)?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
     let flows = start_flows(&t, fam, 30, 20)?;
     std::thread::sleep(Duration::from_millis(500));
-    succeeded(f.drain("a", true, false)?)?;
+    // FR-SEL-4: draining a strategy's last candidate needs no force, and
+    // the answer names the strategy and its last resort.
+    let out = f.drain("a", true, false)?;
+    let text = polywan::output_text(&out);
+    assert!(
+        text.contains(&format!("strategy a-only has no {fam} candidate left (last_resort = \"block\")")),
+        "{text}"
+    );
+    succeeded(out)?;
     assert_eq!(
         balancing_members(&t, fam)?,
         ["wanb"],
@@ -1015,6 +1030,216 @@ fn wait_a_eligible(t: &Topology, f: &polywan::Polywan, fam: Family) -> Result<()
         p["state"] == "up" && p["ready"] == true
     })?;
     f.wait_settled(t)
+}
+
+/// A selection's outcome in `fam` in a status document (`Null` if absent).
+fn selected<'a>(status: &'a serde_json::Value, key: &str, fam: Family) -> &'a serde_json::Value {
+    static NONE: serde_json::Value = serde_json::Value::Null;
+    status["selections"]
+        .as_array()
+        .and_then(|s| s.iter().find(|s| s["key"] == key))
+        .map_or(&NONE, |s| &s["families"][fam.to_string()])
+}
+
+per_family!(as60_strategies_select_by_tier);
+
+/// AS-60 (strategies), the cases that need no further harness: two
+/// strategies ranking A and B in opposite orders; a first tier of two
+/// balanced while the other strategy fails over; a line without `priority`
+/// (C) used only by its strategy; with the members failed, `"block"` (rejected,
+/// nothing leaves on any line), `"default"` (balanced over the active set)
+/// and `"ready"` (the first tier's ready member); a connection opened
+/// before the failure stays on A; the status shows each selection's tier,
+/// members and reason (FR-SEL-1, FR-SEL-5, FR-CFG-14, INV-2, FR-API-6).
+/// Pending: a member without IPv6 in the first tier, and a failed IPv6
+/// update of a strategy table (simulated as AS-36).
+fn as60_strategies_select_by_tier(fam: Family) -> Result<()> {
+    let t = build();
+    // Each policy has its own block of 32 test servers: block k holds
+    // servers 32k to 32k + 31.
+    let block = |k: u8| match fam {
+        Family::V4 => format!("198.18.100.{}/27", 32 * u16::from(k)),
+        Family::V6 => format!("2001:db8:ff00::{:x}/123", 32 * u16::from(k)),
+    };
+    let strategies = [
+        ("a-first", r#"[["a"], ["b"]]"#, "default", 1),
+        ("b-first", r#"[["b"], ["a"]]"#, "default", 2),
+        ("both", r#"[["a", "b"]]"#, "default", 3),
+        ("c-only", r#"[["c"]]"#, "default", 4),
+        ("block-a", r#"[["a"]]"#, "block", 5),
+        ("default-a", r#"[["a"]]"#, "default", 6),
+        ("ready-ab", r#"[["a"], ["b"]]"#, "ready", 7),
+    ];
+    let rules: String = strategies
+        .iter()
+        .map(|(name, tiers, last_resort, k)| {
+            format!(
+                "[[strategy]]\nname = \"{name}\"\ntiers = {tiers}\nlast_resort = \"{last_resort}\"\n\
+                 [[policy]]\nname = \"to-{name}\"\ndestination = \"{}\"\nprotocol = \"tcp\"\n\
+                 destination_port = {TCP_PORT}\nstrategy = \"{name}\"\n",
+                block(*k)
+            )
+        })
+        .collect();
+    // C has no priority: only its strategy uses it.
+    let ups = [
+        polywan::UplinkSpec::new(Uplink::A),
+        polywan::UplinkSpec::new(Uplink::B),
+        polywan::UplinkSpec::new(Uplink::C).priority(None),
+    ];
+    let config = polywan::config(&ups, stack_families(fam), &HealthSpec::fast(), "", &rules);
+    let f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    let on = |k: u8, first: u8, n: u8| {
+        t.connect_to(
+            Node::Client,
+            &servers(fam, 32 * k + first, n, TCP_PORT),
+            usize::from(n),
+            false,
+            Duration::from_secs(2),
+        )
+    };
+    let share = |r: &[testbed::traffic::ConnResult], u: Uplink| tally(r).get(&Some(u)).copied().unwrap_or(0);
+    // Waits for a selection's tier (from 1), members and reason.
+    let wait_selected = |key: &str, tier: u64, members: &[&str], reason: &str| {
+        t.wait_for(
+            &format!("{key} {fam}: tier {tier} {members:?} {reason}"),
+            Duration::from_secs(15),
+            || {
+                Ok(f.status().is_ok_and(|s| {
+                    let sel = selected(&s, key, fam);
+                    let mut m: Vec<&str> = sel["members"]
+                        .as_array()
+                        .map(|m| m.iter().filter_map(|m| m.as_str()).collect())
+                        .unwrap_or_default();
+                    m.sort_unstable();
+                    sel["tier"] == tier && m == members && sel["reason"] == reason
+                }))
+            },
+        )
+    };
+    let empty = |key: &str, when_empty: &str| -> Result<()> {
+        let s = f.status()?;
+        let sel = selected(&s, key, fam);
+        assert!(
+            sel["reason"] == "empty"
+                && sel["tier"].is_null()
+                && sel["members"].as_array().is_some_and(|m| m.is_empty())
+                && sel["when_empty"]
+                    .as_array()
+                    .is_some_and(|w| w.iter().any(|w| w == when_empty)),
+            "{key}: {sel}"
+        );
+        Ok(())
+    };
+    // (1) Everything healthy: each strategy's first tier.
+    wait_selected("a-first", 1, &["a"], "healthy")?;
+    wait_selected("b-first", 1, &["b"], "healthy")?;
+    wait_selected("both", 1, &["a", "b"], "healthy")?;
+    wait_selected("c-only", 1, &["c"], "healthy")?;
+    assert_eq!(share(&on(1, 1, 20)?, Uplink::A), 20);
+    assert_eq!(share(&on(2, 1, 20)?, Uplink::B), 20);
+    assert_eq!(share(&on(5, 1, 5)?, Uplink::A), 5, "block-a while A is healthy");
+    assert_eq!(share(&on(6, 1, 5)?, Uplink::A), 5, "default-a while A is healthy");
+    // (3) A first tier of two is balanced.
+    let r = on(3, 1, 30)?;
+    assert!(
+        share(&r, Uplink::A) > 0 && share(&r, Uplink::B) > 0 && share(&r, Uplink::A) + share(&r, Uplink::B) == 30,
+        "{:?}",
+        tally(&r)
+    );
+    // (4) C carries its strategy's traffic and nothing else.
+    assert_eq!(share(&on(4, 1, 20)?, Uplink::C), 20);
+    let r = t.connect_to(
+        Node::Client,
+        &servers(fam, 1, 20, TCP_PORT),
+        20,
+        false,
+        Duration::from_secs(2),
+    )?;
+    assert!(
+        share(&r, Uplink::A) > 0 && share(&r, Uplink::B) > 0 && share(&r, Uplink::A) + share(&r, Uplink::B) == 20,
+        "unmatched traffic never uses C: {:?}",
+        tally(&r)
+    );
+    // (2) A fails: a-first moves to B, b-first stays, and flows opened
+    // before (servers 56 to 61 of block 1) stay on A, never on B.
+    let flows: Vec<_> = (56..62)
+        .map(|n| t.start_flow(Node::Client, testbed::plan::server(fam, n), Duration::from_millis(50)))
+        .collect::<Result<_>>()?;
+    std::thread::sleep(Duration::from_millis(500));
+    let ipk = ip(fam);
+    let flow_servers: Vec<String> = (56..62).map(|n| testbed::plan::server(fam, n).to_string()).collect();
+    counter(
+        &t,
+        "flows_b",
+        &format!(
+            "oifname \"wanb\" {ipk} daddr {{ {} }} tcp dport {TCP_PORT}",
+            flow_servers.join(", ")
+        ),
+    )?;
+    let lines = format!(
+        "\"{}\", \"{}\", \"{}\"",
+        Uplink::A.l3_iface(),
+        Uplink::B.l3_iface(),
+        Uplink::C.l3_iface()
+    );
+    counter(
+        &t,
+        "block_any",
+        &format!("oifname {{ {lines} }} {ipk} daddr {} tcp dport {TCP_PORT}", block(5)),
+    )?;
+    t.upstream_down(Uplink::A)?;
+    wait_selected("a-first", 2, &["b"], "healthy")?;
+    wait_selected("b-first", 1, &["b"], "healthy")?;
+    wait_selected("both", 1, &["b"], "healthy")?;
+    wait_members(&t, fam, &["wanb"], Duration::from_secs(15))?;
+    assert_eq!(share(&on(1, 1, 20)?, Uplink::B), 20, "a-first moved to B");
+    assert_eq!(share(&on(2, 1, 20)?, Uplink::B), 20, "b-first unchanged");
+    assert_eq!(share(&on(3, 1, 20)?, Uplink::B), 20, "both: only B left");
+    assert_eq!(share(&on(4, 1, 20)?, Uplink::C), 20, "c-only unaffected");
+    assert_eq!(counter_value(&t, "flows_b")?, 0, "pinned flows never move to B");
+    // (5) The last resorts with A, the only member, failed.
+    empty("block-a", "block")?;
+    empty("default-a", "default")?;
+    wait_selected("ready-ab", 2, &["b"], "healthy")?;
+    assert_rejected(&on(5, 1, 5)?);
+    assert_eq!(counter_value(&t, "block_any")?, 0, "block: no packet leaves");
+    assert_eq!(share(&on(6, 1, 20)?, Uplink::B), 20, "default: the active set");
+    assert_eq!(share(&on(7, 1, 5)?, Uplink::B), 5, "ready never skips a healthy tier");
+    // Now B fails too: ready uses the first tier's ready candidate (A).
+    counter(
+        &t,
+        "ready_a",
+        &format!("oifname \"wana\" {ipk} daddr {} tcp dport {TCP_PORT}", block(7)),
+    )?;
+    counter(
+        &t,
+        "ready_b",
+        &format!("oifname \"wanb\" {ipk} daddr {} tcp dport {TCP_PORT}", block(7)),
+    )?;
+    t.upstream_down(Uplink::B)?;
+    // No healthy candidate: with `all_down_policy = "ready"` the active set
+    // is the best priority group, healthy or not.
+    wait_selected("ready-ab", 1, &["a"], "last_resort_ready")?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(15))?;
+    empty("block-a", "block")?;
+    empty("default-a", "default")?;
+    on(7, 1, 5)?;
+    assert!(
+        counter_value(&t, "ready_a")? > 0,
+        "ready: through the first tier's member"
+    );
+    assert_eq!(counter_value(&t, "ready_b")?, 0, "ready: not on the second tier");
+    assert_rejected(&on(5, 1, 5)?);
+    assert_eq!(counter_value(&t, "block_any")?, 0, "block: no packet leaves");
+    // The flows opened before the failures never left A.
+    for r in flows.into_iter().map(|f| f.stop()).collect::<Result<Vec<_>>>()? {
+        assert!(r.uplink() == Some(Uplink::A), "opened before the failure: {r:?}");
+    }
+    assert_eq!(counter_value(&t, "flows_b")?, 0, "pinned flows never move to B");
+    Ok(())
 }
 
 /// AS-46: a crash between the persistence of a drain and its routes, and

@@ -81,7 +81,7 @@ $ polywan events
 
 ### drain and undrain
 
-`polywan drain NAME` takes an uplink out of use for new connections (see [how it works](how-it-works.md#the-active-set)); `polywan undrain NAME` puts it back. Both return when the change is applied to the kernel. Draining the last usable uplink of a family is refused unless `--force` is given.
+`polywan drain NAME` takes an uplink out of use for new connections (see [how it works](how-it-works.md#the-active-set)); `polywan undrain NAME` puts it back. Both return when the change is applied to the kernel. Draining the last candidate of a family of the default strategy (the last usable uplink with a `priority`) is refused unless `--force` is given. Draining the last candidate of a strategy needs no `--force`: the answer names, per family, each strategy the drain leaves without candidates and its `last_resort`, which says what that strategy's policies now do.
 
 ### reload
 
@@ -191,11 +191,24 @@ Status and event requests are served from snapshots and never wait for the routi
         "used": 1, "reserved": 1, "free": 61
       },
       { "kind": "overlay", "keys": [], "used": 0, "reserved": 0, "free": 61 },
-      { "kind": "selection", "keys": [], "used": 0, "reserved": 0, "free": 31 },
+      {
+        "kind": "selection",
+        "keys": [{ "key": "fiber-first", "number": 1, "in_use": true }],
+        "used": 1, "reserved": 0, "free": 30
+      },
       { "kind": "group", "keys": [], "used": 0, "reserved": 0, "free": 31 }
     ],
     "pending_clears": []
   },
+  "selections": [
+    {
+      "key": "fiber-first",
+      "number": 1,
+      "families": {
+        "ipv4": { "tier": 1, "members": ["fiber"], "reason": "healthy", "message": "tier 1 has a healthy candidate" }
+      }
+    }
+  ],
   "findings": []
 }
 ```
@@ -212,6 +225,7 @@ Status and event requests are served from snapshots and never wait for the routi
 | `uplinks[]` | every configured uplink: `name`, `id`, `interface`, `drained` |
 | `paths[]` | every configured path, see below |
 | `active` | for each managed family (`ipv4`, `ipv6`), the names of the uplinks in its active set |
+| `selections` | every selection that has a number (each strategy a policy names, and each uplink named by a policy's `uplink`, as `uplink:NAME`): its `key`, its `number` and, for each managed family, the selected `tier` (counted from 1, absent when none), the selected `members`, the `reason` (`healthy`, `last_resort_ready` or `empty`), with `empty` what its policies then do (`when_empty`: `default`, the default stage, or `block`), and a `message` saying why |
 | `bindings` | the numbers PolyWAN has given out (see [forget](#forget)): for each kind (`uplink`, `overlay`, `selection`, `group`), every key with its `number` and whether the running configuration uses it (`in_use`; otherwise reserved until `polywan forget`), and the counts of `used`, `reserved` and `free` numbers (uplinks and overlays share the path ids); `pending_clears` lists the uplinks whose `forget` waits for their label clear, with the `number` and `since` when it was asked |
 
 Degradation reasons:
@@ -319,12 +333,12 @@ Every refusal or failure has the body `{"error": {"code": CODE, "message": TEXT}
 
 | Answer | Body | When |
 |---|---|---|
-| 200 | drain, undrain: `{"result": "applied", "uplink": NAME, "drained": BOOL, "generation": N}`; reload: `{"result": "applied", "findings": [], "generation": N}`; forget: `{"result": "released", "name": NAME, "number": ID}` | done and applied in generation `N` |
+| 200 | drain, undrain: `{"result": "applied", "uplink": NAME, "drained": BOOL, "generation": N}`, a drain with `"strategies_without_candidates": [{"family", "strategy", "last_resort"}]` when it leaves strategies without candidates; reload: `{"result": "applied", "findings": [], "generation": N}`; forget: `{"result": "released", "name": NAME, "number": ID}` | done and applied in generation `N` |
 | 200 | drain, undrain: `{"result": "partial", ..., "failed_steps": [{"kind", "operation", "errno"}]}`; reload: `{"result": "partial", "findings": [...]}` with an `apply_failed` finding per failed step | recorded, but a step failed while applying; PolyWAN keeps retrying it |
 | 400 | `invalid_body`, `invalid_query` | a malformed body or query |
 | 404 | `not_found` | no configured uplink has that name, or an unknown path |
 | 405 | `method_not_allowed` | an unsupported method on an existing path |
-| 409 | `last_candidate`, `in_use` | drain of the last candidate without `force`; forget of an uplink still configured |
+| 409 | `last_candidate`, `in_use` | drain of the last candidate of the default strategy without `force` (the message names the families); forget of an uplink still configured |
 | 409 | reload: `{"result": "rejected", "findings": [...]}` | the configuration is invalid; the running one is kept |
 | 413 | `too_large` | the body exceeds 64 KiB |
 | 500 | `internal` | an internal failure, for example the drain state could not be written |

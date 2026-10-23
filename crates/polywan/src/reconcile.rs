@@ -22,7 +22,7 @@ use netlink_packet_route::RouteNetlinkMessage;
 use crate::model::{Family, UplinkId};
 use crate::netlink::msg::{self, ObservedRule};
 use crate::netlink::{Client, EEXIST, ENOENT, ESRCH, KernelError, Mutation};
-use crate::plan::{Action, Desired, Layout, Route, Rule, RuleKind};
+use crate::plan::{self, Action, Desired, Layout, Route, RouteKey, Rule, RuleKind};
 use crate::system::System;
 
 /// One kernel or nftables operation.
@@ -32,11 +32,10 @@ pub enum Op {
     AddRule(Rule),
     ApplyNft,
     DeleteRule(ObservedRule),
-    /// The route of a table, tagged with `protocol` (IMPL-7: cleanup
+    /// A route of a table, tagged with `protocol` (IMPL-7: cleanup
     /// removes the routes of each layout with its own protocol).
     DeleteRoute {
-        family: Family,
-        table: u32,
+        key: RouteKey,
         protocol: u8,
     },
 }
@@ -48,7 +47,14 @@ impl fmt::Display for Op {
             Op::AddRule(r) => write!(f, "add {} rule {} ({:?})", r.family, r.priority, r.kind),
             Op::ApplyNft => write!(f, "apply the nftables table"),
             Op::DeleteRule(r) => write!(f, "delete {} rule {}", r.family, r.priority),
-            Op::DeleteRoute { family, table, .. } => write!(f, "delete {family} route of table {table}"),
+            Op::DeleteRoute {
+                key: (family, table, None),
+                ..
+            } => write!(f, "delete {family} route of table {table}"),
+            Op::DeleteRoute {
+                key: (family, table, Some(d)),
+                ..
+            } => write!(f, "delete {family} route {d} of table {table}"),
         }
     }
 }
@@ -56,53 +62,57 @@ impl fmt::Display for Op {
 /// The role of a rule found in PolyWAN's priority range, from its offset
 /// (FR-ROUTE-3).
 pub fn classify(layout: Layout, priority: u32) -> Option<RuleKind> {
-    let off = priority.checked_sub(layout.priority_base)?;
-    let id = |base: u32| UplinkId::new(u8::try_from(off - base).ok()?);
-    Some(match off {
-        1..=63 => RuleKind::ProbeLookup(id(0)?),
-        64 => RuleKind::ProbeGuard,
-        100 => RuleKind::MainBypass,
-        201..=263 => RuleKind::PathLookup(id(200)?),
-        264 => RuleKind::PathGuard,
-        301..=363 => RuleKind::PolicyBalanceLookup(id(300)?),
-        401..=463 => RuleKind::PolicyBlockLookup(id(400)?),
-        464 => RuleKind::PolicyBlockGuard,
-        501..=563 => RuleKind::SourceLookup(id(500)?),
-        564 => RuleKind::SourceGuard,
-        600 => RuleKind::Balance,
-        699 => RuleKind::FinalGuard,
-        _ => return None,
-    })
+    layout.kind(priority)
 }
 
-/// Installation order (FR-REC-1 steps 4 to 6); a source guard sorts right
-/// after the source rule of the same address.
-fn install_rank(kind: RuleKind) -> u8 {
+/// Installation order (FR-REC-1 steps 4 to 6): guards and landings; lookup
+/// rules in decreasing precedence, in step 5's order (the transport escapes
+/// before the lookups they protect, each source rule followed by its
+/// guard, each local policy's second rule before its lookup rule); the
+/// final guard last. The transition guard is installed before the rules it
+/// protects (FR-REC-3).
+fn install_rank(kind: RuleKind) -> (u8, u8) {
+    use RuleKind as K;
     match kind {
-        RuleKind::ProbeGuard | RuleKind::PathGuard | RuleKind::PolicyBlockGuard => 0,
-        RuleKind::ProbeLookup(_) => 1,
-        RuleKind::MainBypass => 2,
-        RuleKind::PathLookup(_) => 3,
-        RuleKind::PolicyBalanceLookup(_) | RuleKind::PolicyBlockLookup(_) => 4,
-        RuleKind::SourceLookup(_) | RuleKind::SourceGuard => 5,
-        RuleKind::Balance => 6,
-        RuleKind::FinalGuard => 7,
+        k if k.is_guard_or_landing() => (0, 0),
+        K::TransitionGuard => (0, 1),
+        K::ProbeLookup(_) => (1, 0),
+        K::MainBypass => (2, 0),
+        K::BypassEscape => (3, 0),
+        K::BypassLocal | K::BypassForeign => (3, 1),
+        K::OverlayBypass(_) => (3, 2),
+        K::PinnedLookup(_) => (4, 0),
+        K::SourceLookup(_) | K::SourceGuard => (5, 0),
+        K::SelectionLookup(_) => (6, 0),
+        K::StopRule => (7, 0),
+        K::InterfaceLookup => (8, 0),
+        K::LocalEscape => (9, 0),
+        K::LocalPolicyEnd(k) => (10, 2 * k),
+        K::LocalPolicyLookup(k) => (10, 2 * k + 1),
+        K::PortalLookup => (11, 0),
+        K::DefaultEscape => (12, 0),
+        K::DefaultLocal | K::DefaultForeign => (12, 1),
+        K::OverlayDefault(_) => (12, 2),
+        K::VpnDefault => (13, 0),
+        K::Balance => (14, 0),
+        K::FinalGuard => (15, 0),
+        _ => unreachable!("every guard and landing has rank 0"),
     }
 }
 
-/// Removal order (FR-REC-4): the reverse, with each source guard before its
-/// source rule; rules of unknown role (not produced by this version) go with
-/// the lookup rules.
-fn removal_rank(kind: Option<RuleKind>) -> u8 {
+/// Removal order (FR-REC-4): the reverse of installation, each `goto`
+/// before its landing (landings go with the class guards, last), each
+/// source guard before its source rule, each local policy's lookup rule
+/// before its second rule; rules of unknown role (not produced by this
+/// version) go with the pinned rules.
+fn removal_rank(kind: Option<RuleKind>) -> (u8, u8) {
     match kind {
-        Some(RuleKind::FinalGuard) => 0,
-        Some(RuleKind::Balance) => 1,
-        Some(RuleKind::SourceLookup(_) | RuleKind::SourceGuard) => 2,
-        Some(RuleKind::PolicyBalanceLookup(_) | RuleKind::PolicyBlockLookup(_)) => 3,
-        Some(RuleKind::PathLookup(_)) | None => 4,
-        Some(RuleKind::MainBypass) => 5,
-        Some(RuleKind::ProbeLookup(_)) => 6,
-        Some(RuleKind::ProbeGuard | RuleKind::PathGuard | RuleKind::PolicyBlockGuard) => 7,
+        Some(RuleKind::TransitionGuard) => (16, 0),
+        Some(k) => {
+            let (rank, sub) = install_rank(k);
+            (15 - rank, u8::MAX - sub)
+        }
+        None => removal_rank(Some(RuleKind::PinnedLookup(UplinkId::new(1).expect("1 is an id")))),
     }
 }
 
@@ -119,6 +129,10 @@ fn route_present(system: &System, protocol: u8, r: &Route) -> bool {
     system
         .routes_in(r.family, r.table)
         .any(|o| o.protocol == protocol && o.as_planned().as_ref() == Some(r))
+}
+
+fn delete(key: RouteKey, protocol: u8) -> Op {
+    Op::DeleteRoute { key, protocol }
 }
 
 /// Inputs of a diff besides the desired state.
@@ -141,39 +155,40 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
             ops.push(Op::ReplaceRoute(r.clone()));
         }
     }
-    // Routes to withdraw. Path tables go last, after the rules that use them
-    // (FR-REC-4). Balancing and policy tables go first, by comparison with
-    // the state before the nftables replacement: a removed uplink leaves
-    // the active set and its policy tables before its assignments do
-    // (FR-REC-3, FR-REC-9), also when an added uplink takes its place; the
-    // final state's routes come back after the replacement.
-    let (early, late): (Vec<_>, Vec<_>) = observed_tables(system, d.layout, d.protocol)
-        .into_iter()
-        .partition(|(_, t)| !d.layout.is_path_table(*t));
-    let early: Vec<_> = early
-        .into_iter()
-        .filter(|key| !d.before_nft.routes.contains_key(key))
-        .collect();
-    // A path table that a desired rule still looks up (its path is no
-    // longer ready) loses its route at once, before the nftables step that
-    // a pass may wait for (INV-2, IMPL-4); the others go after the rules
-    // that use them.
-    let (withdrawn, late): (Vec<_>, Vec<_>) = late
-        .into_iter()
-        .filter(|key| !d.desired.routes.contains_key(key))
-        .partition(|&(family, table)| {
-            d.desired
+    // Routes to withdraw. A route of a table that a desired rule still
+    // looks up goes first, before the nftables step that a pass may wait
+    // for: a runtime withdrawal (a path no longer ready, INV-2, IMPL-4; an
+    // emptied selection or active set), compared for the other tables with
+    // the state before the nftables replacement, so that a removed uplink
+    // leaves the active set and the selection tables before its
+    // assignments do (FR-REC-3, FR-REC-9), also when an added uplink takes
+    // its place; the final state's routes come back after the replacement.
+    // A route of a table that no desired rule looks up any more (a removed
+    // uplink's path, a removed selection) goes last, after the rules and
+    // the nftables rules that use it (FR-REC-3, FR-REC-4), except in a
+    // family handed back, whose paths leave the active set and every
+    // selection table first (FR-REC-9).
+    let first = |&(family, table, _): &RouteKey| {
+        let handed_back = !d.layout.is_path_table(table) && !d.families.contains(&family);
+        handed_back
+            || d.desired
                 .rules
                 .iter()
                 .any(|r| r.family == family && r.action == Action::Lookup(table))
-        });
-    let protocol = d.protocol;
-    for &(family, table) in early.iter().chain(&withdrawn) {
-        ops.push(Op::DeleteRoute {
-            family,
-            table,
-            protocol,
-        });
+    };
+    let (early, late): (Vec<_>, Vec<_>) = observed_routes(system, d.layout, d.protocol)
+        .into_iter()
+        .filter(|key| {
+            let wanted = if d.layout.is_path_table(key.1) {
+                d.desired
+            } else {
+                d.before_nft
+            };
+            !wanted.routes.contains_key(key)
+        })
+        .partition(first);
+    for &key in &early {
+        ops.push(delete(key, d.protocol));
     }
     let observed = observed_rules(system, d.layout, d.protocol);
     let mut adds: Vec<&Rule> = d
@@ -184,7 +199,13 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
         .collect();
     adds.sort_by_key(|r| {
         let source_order = u8::from(r.kind == RuleKind::SourceGuard);
-        (install_rank(r.kind), r.source, source_order, r.family, r.priority)
+        (
+            install_rank(r.kind),
+            r.selector.source,
+            source_order,
+            r.family,
+            r.priority,
+        )
     });
     ops.extend(adds.into_iter().cloned().map(Op::AddRule));
     if d.nft_pending {
@@ -202,23 +223,20 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
         .collect();
     deletes.sort_by_key(|o| removal_key(d.layout, o));
     ops.extend(deletes.into_iter().cloned().map(Op::DeleteRule));
-    for (family, table) in late {
-        ops.push(Op::DeleteRoute {
-            family,
-            table,
-            protocol,
-        });
+    for key in late {
+        ops.push(delete(key, d.protocol));
     }
     ops
 }
 
-/// The tables holding a PolyWAN route of `layout`, tagged with `protocol`.
-fn observed_tables(system: &System, layout: Layout, protocol: u8) -> BTreeSet<(Family, u32)> {
+/// The routes of `layout`'s tables shaped like PolyWAN's, tagged with
+/// `protocol`.
+fn observed_routes(system: &System, layout: Layout, protocol: u8) -> BTreeSet<RouteKey> {
     system
         .routes
         .values()
         .filter(|r| r.protocol == protocol && layout.tables().contains(&r.table) && r.as_planned().is_some())
-        .map(|r| (r.family, r.table))
+        .map(|r| r.key())
         .collect()
 }
 
@@ -227,34 +245,64 @@ fn observed_tables(system: &System, layout: Layout, protocol: u8) -> BTreeSet<(F
 fn removal_key(layout: Layout, o: &ObservedRule) -> impl Ord + use<> {
     let kind = classify(layout, o.priority);
     let guard_first = u8::from(kind != Some(RuleKind::SourceGuard));
+    let source = o.shape.as_ref().and_then(|(s, _)| s.source);
     (
         removal_rank(kind),
-        o.source,
+        source,
         guard_first,
         o.family,
         std::cmp::Reverse(o.priority),
     )
 }
 
-/// Whether `o` is the rule that its priority's role in `layout` installs:
-/// the same fwmark, source and action.
+/// Whether `o` has the shape that its priority's role in `layout` installs:
+/// for the rules whose selectors depend only on the layout (and an id,
+/// number or address), the same rule; for those whose selectors come from
+/// the configuration or the running system (interfaces, transports, local
+/// policies), the same action and the selectors that role uses.
 pub(crate) fn has_role(layout: Layout, o: &ObservedRule) -> bool {
-    let Some(kind) = classify(layout, o.priority) else {
+    use RuleKind as K;
+    let (Some(kind), Some((sel, action))) = (classify(layout, o.priority), o.shape.as_ref()) else {
         return false;
     };
-    let shaped = |r: &Rule| r.kind == kind && o.is(r, o.protocol);
-    match (kind, o.source) {
-        (RuleKind::SourceLookup(id), Some((address, _))) => {
-            layout.source_rules(o.family, id, address).iter().any(shaped)
+    let f = o.family;
+    let is = |r: &Rule| r.priority == o.priority && r.selector == *sel && r.action == *action;
+    let b = layout.priority_base;
+    let only_mark = |s: &plan::Selector| {
+        s.fwmark.is_some()
+            && *s
+                == plan::Selector {
+                    fwmark: s.fwmark,
+                    invert: s.invert,
+                    ..Default::default()
+                }
+    };
+    match kind {
+        K::ProbeLookup(id) => layout.path_rules(f, id).iter().any(is),
+        // An overlay's pinned rule looks up the overlay's table.
+        K::PinnedLookup(id) => {
+            sel.fwmark == layout.path_rules(f, id)[1].selector.fwmark
+                && only_mark(sel)
+                && matches!(action, Action::Lookup(_))
         }
-        (RuleKind::SourceGuard, Some((address, _))) => {
-            // The guard does not depend on the uplink.
-            UplinkId::new(1).is_some_and(|id| layout.source_rules(o.family, id, address).iter().any(shaped))
+        K::SourceLookup(id) => sel.source.is_some_and(|a| layout.source_rules(f, id, a).iter().any(is)),
+        K::SourceGuard => sel
+            .source
+            .is_some_and(|a| UplinkId::new(1).is_some_and(|id| layout.source_rules(f, id, a).iter().any(is))),
+        K::SelectionLookup(s) => is(&layout.selection_rule(f, s)),
+        K::InterfaceLookup => sel.oif.as_ref().is_some_and(|n| is(&layout.interface_rule(f, n))),
+        K::TransitionGuard => is(&layout.transition_guard(f)),
+        K::BypassEscape => only_mark(sel) && !sel.invert && *action == Action::Goto(b + 199),
+        K::LocalEscape => only_mark(sel) && !sel.invert && *action == Action::Goto(b + 578),
+        K::DefaultEscape => only_mark(sel) && !sel.invert && *action == Action::Goto(b + 601),
+        K::OverlayBypass(_) => only_mark(sel) && sel.invert && matches!(action, Action::LookupSuppress { .. }),
+        K::OverlayDefault(_) => only_mark(sel) && sel.invert && matches!(action, Action::Lookup(_)),
+        K::LocalPolicyLookup(_) => {
+            sel.iif_lo
+                && matches!(action, Action::Lookup(t) if (layout.table_base + 65..layout.table_base + 96).contains(t))
         }
-        _ => {
-            let ids: Vec<_> = UplinkId::all().collect();
-            layout.static_rules(o.family, &ids).iter().any(shaped)
-        }
+        K::LocalPolicyEnd(_) => sel.iif_lo && (*action == Action::Goto(b + 578) || *action == Action::Unreachable),
+        _ => layout.static_rules(f).iter().any(is),
     }
 }
 
@@ -279,17 +327,13 @@ pub fn teardown(system: &System, layouts: &[(Layout, u8)]) -> Vec<Op> {
     }
     let mut routes = BTreeSet::new();
     for &(layout, protocol) in layouts {
-        for (family, table) in observed_tables(system, layout, protocol) {
-            routes.insert((protocol, family, table));
+        for key in observed_routes(system, layout, protocol) {
+            routes.insert((protocol, key));
         }
     }
     rules.sort_by(|a, b| a.0.cmp(&b.0));
     let mut ops: Vec<Op> = rules.into_iter().map(|(_, o)| Op::DeleteRule(o.clone())).collect();
-    ops.extend(routes.into_iter().map(|(protocol, family, table)| Op::DeleteRoute {
-        family,
-        table,
-        protocol,
-    }));
+    ops.extend(routes.into_iter().map(|(protocol, key)| delete(key, protocol)));
     ops
 }
 
@@ -378,7 +422,7 @@ pub async fn execute(
                 // kernel: the old route is gone, the new one not installed.
                 // Its deletion notification is hidden from the daemon, which
                 // handles notifications only after this pass.
-                let key = msg::route_delete_key(r.family, r.table, protocol);
+                let key = msg::route_delete_key(r.key(), protocol);
                 if client
                     .mutate(RouteNetlinkMessage::DelRoute(key), Mutation::Delete)
                     .await
@@ -431,12 +475,8 @@ fn netlink_op(op: &Op, protocol: u8) -> (RouteNetlinkMessage, Mutation, &'static
             Mutation::Delete,
             &[ENOENT],
         ),
-        Op::DeleteRoute {
-            family,
-            table,
-            protocol,
-        } => (
-            RouteNetlinkMessage::DelRoute(msg::route_delete_key(*family, *table, *protocol)),
+        Op::DeleteRoute { key, protocol } => (
+            RouteNetlinkMessage::DelRoute(msg::route_delete_key(*key, *protocol)),
             Mutation::Delete,
             &[ESRCH, ENOENT],
         ),

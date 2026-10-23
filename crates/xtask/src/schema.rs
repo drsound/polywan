@@ -353,6 +353,11 @@ mod tests {
                     operation: "replace route".into(),
                     errno: Some(22),
                 }],
+                strategies_without_candidates: vec![polywan::doc::answer::StrategyWithoutCandidates {
+                    family: polywan::model::Family::V6,
+                    strategy: "fiber-first".into(),
+                    last_resort: polywan::config::LastResort::Block,
+                }],
             }),
             doc(&ForgetAnswer {
                 result: ForgetResult::Released,

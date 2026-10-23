@@ -314,6 +314,13 @@
         "result": {
           "$ref": "#/$defs/WriteResult"
         },
+        "strategies_without_candidates": {
+          "description": "The strategies the drain leaves without candidates, per family, with\nwhat their policies then do (FR-SEL-4).",
+          "items": {
+            "$ref": "#/$defs/StrategyWithoutCandidates"
+          },
+          "type": "array"
+        },
         "uplink": {
           "type": "string"
         }
@@ -1557,6 +1564,15 @@
       ],
       "type": "object"
     },
+    "LastResort": {
+      "description": "What a strategy's new connections get while no tier has a healthy\ncandidate (§4.4).",
+      "enum": [
+        "default",
+        "block",
+        "ready"
+      ],
+      "type": "string"
+    },
     "LaunchAnswer": {
       "description": "The answer of `launch` and `attach` (FR-API-3); a refusal is an\n[`ErrorBody`] whose code is the reason.",
       "properties": {
@@ -2096,6 +2112,44 @@
       ],
       "type": "object"
     },
+    "SelectedStatus": {
+      "properties": {
+        "members": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "message": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/SelectionReason"
+        },
+        "tier": {
+          "description": "The selected tier, counted from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "when_empty": {
+          "description": "With `empty`: what the selection's policies then do, `default`\n(the default stage) or `block`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "members",
+        "reason",
+        "message"
+      ],
+      "type": "object"
+    },
     "SelectionReason": {
       "description": "Values of `SelectionReason` (SPEC.md).",
       "enum": [
@@ -2104,6 +2158,33 @@
         "empty"
       ],
       "type": "string"
+    },
+    "SelectionStatus": {
+      "description": "A selection with a number and its outcome per managed family.",
+      "properties": {
+        "families": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SelectedStatus"
+          },
+          "type": "object"
+        },
+        "key": {
+          "description": "As FR-MARK-4 writes it: the strategy's name, or `uplink:NAME`.",
+          "type": "string"
+        },
+        "number": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "number",
+        "families"
+      ],
+      "type": "object"
     },
     "Severity": {
       "description": "A finding's severity at runtime (FR-API-7).",
@@ -2205,6 +2286,13 @@
           },
           "type": "array"
         },
+        "selections": {
+          "description": "FR-API-6's `selections` (FR-SEL-5): every selection with a number.",
+          "items": {
+            "$ref": "#/$defs/SelectionStatus"
+          },
+          "type": "array"
+        },
         "started": {
           "description": "When the daemon started (RFC 3339, UTC); the API adds the uptime.",
           "type": "string"
@@ -2241,6 +2329,7 @@
         "active",
         "findings",
         "bindings",
+        "selections",
         "uptime_seconds"
       ],
       "type": "object"
@@ -2255,6 +2344,26 @@
         "systemd"
       ],
       "type": "string"
+    },
+    "StrategyWithoutCandidates": {
+      "description": "A strategy left without candidates in a family (FR-SEL-4).",
+      "properties": {
+        "family": {
+          "$ref": "#/$defs/Family"
+        },
+        "last_resort": {
+          "$ref": "#/$defs/LastResort"
+        },
+        "strategy": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "family",
+        "strategy",
+        "last_resort"
+      ],
+      "type": "object"
     },
     "TransitionReason": {
       "description": "Values of `TransitionReason` (SPEC.md).",

@@ -18,16 +18,30 @@ use common::*;
 
 per_family!(as01_equal_weights_split_connections_evenly);
 
-/// AS-01: two healthy uplinks with equal weights; each gets 45–55% of new
-/// connections (§14.3).
+/// AS-01: two healthy uplinks with equal weights; each gets 45–55% of the
+/// address pairs (§14.3). With the default address hash every connection of
+/// one pair takes one uplink; with `multipath_hash = "layer4"` each uplink
+/// gets 45–55% of one pair's connections (forwarded connections).
 fn as01_equal_weights_split_connections_evenly(fam: Family) -> Result<()> {
     let t = build();
-    let f = t.start_polywan(&polywan::family(&ab(), fam))?;
+    let mut f = t.start_polywan(&polywan::family(&ab(), fam))?;
     f.wait_installed(&t)?;
     assert_eq!(balancing_members(&t, fam)?, ["wana", "wanb"]);
     t.reset_counters()?;
     split(&t, fam, 500, 50)?;
     assert_eq!(t.leaks(fam)?, 0, "INV-3");
+    let one = servers(fam, 7, 1, TCP_PORT);
+    let r = t.connect_to(Node::Client, &one, 200, false, Duration::from_secs(2))?;
+    let counts = tally(&r);
+    assert!(
+        r.iter().all(|c| c.outcome == Outcome::Ok) && counts.len() == 1,
+        "one address pair, one uplink: {counts:?}"
+    );
+    f.stop()?;
+    let layer4 = polywan::config(&ab(), &[fam], &HealthSpec::fast(), "multipath_hash = \"layer4\"", "");
+    let f = t.start_polywan(&layer4)?;
+    f.wait_installed(&t)?;
+    split_over(&t, fam, 500, 50, true)?;
     Ok(())
 }
 
@@ -356,8 +370,14 @@ fn as24_foreign_mark_bits_are_preserved(fam: Family) -> Result<()> {
 
 per_family!(as26_more_specific_main_routes_take_precedence);
 
-/// AS-26: more-specific routes in main are followed (main bypass, INV-1).
+/// AS-26: more-specific routes in main are followed (the main bypass,
+/// INV-1): a static route through B, a /2 (IPv4) or a /8 (IPv6) through a
+/// VPN interface; other traffic is unaffected, and routes of /1 or shorter
+/// never bypass PolyWAN.
 fn as26_more_specific_main_routes_take_precedence(fam: Family) -> Result<()> {
+    use testbed::plan::{Tunnel, tunnel_of, wg_endpoint};
+    use testbed::vpn::WgClient;
+
     let t = build();
     let f = t.start_polywan(&polywan::family(&ab(), fam))?;
     f.wait_installed(&t)?;
@@ -382,34 +402,65 @@ fn as26_more_specific_main_routes_take_precedence(fam: Family) -> Result<()> {
         "static route via B: {:?}",
         tally(&r)
     );
-    let r = t.connect_to(
-        Node::Client,
-        &servers(fam, 1, 50, TCP_PORT),
-        200,
-        false,
-        Duration::from_secs(2),
-    )?;
-    let counts = tally(&r);
-    assert!(
-        counts.contains_key(&Some(Uplink::A)) && counts.contains_key(&Some(Uplink::B)),
-        "others balanced: {counts:?}"
-    );
-    // A VPN-style pair of /1 routes overrides PolyWAN for everything (by design).
+    let balanced = |what: &str| -> Result<()> {
+        let r = t.connect_to(
+            Node::Client,
+            &servers(fam, 1, 50, TCP_PORT),
+            200,
+            false,
+            Duration::from_secs(2),
+        )?;
+        let counts = tally(&r);
+        assert!(
+            counts.contains_key(&Some(Uplink::A)) && counts.contains_key(&Some(Uplink::B)),
+            "{what}: {counts:?}"
+        );
+        Ok(())
+    };
+    balanced("others balanced")?;
+    // A pair of /1 routes through A is not a bypass: traffic stays balanced.
     for half in halves {
         t.router().ip(&format!("{flag} route add {half} via {gwa} dev wana"))?;
     }
+    balanced("/1 routes through an uplink are not used")?;
+    for half in halves {
+        t.router().ip(&format!("{flag} route del {half} via {gwa} dev wana"))?;
+    }
+    // A /2 (IPv4) or /8 (IPv6) through a WireGuard interface covering the
+    // servers: the router's connections to them go into the tunnel. The
+    // endpoint keeps a host route through A, so that the transport stays on
+    // the uplink.
+    let peer = t.start_wireguard_peer(1)?;
+    let endpoint = wg_endpoint(1, fam);
+    t.router()
+        .ip(&format!("{flag} route add {endpoint} via {gwa} dev wana"))?;
+    t.wireguard_client(
+        &peer,
+        &WgClient {
+            endpoint: fam,
+            keepalive: Some(1),
+            ..WgClient::default()
+        },
+    )?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(10))?;
+    let vpn = match fam {
+        Family::V4 => "192.0.0.0/2",
+        Family::V6 => "2000::/8",
+    };
+    t.router().ip(&format!("{flag} route add {vpn} dev wg0"))?;
     let r = t.connect_to(
-        Node::Client,
+        Node::Router,
         &servers(fam, 1, 50, TCP_PORT),
-        100,
+        50,
         false,
         Duration::from_secs(2),
     )?;
-    assert_eq!(
-        tally(&r).get(&Some(Uplink::A)),
-        Some(&100),
-        "/1 routes via A: {:?}",
-        tally(&r)
+    assert!(
+        r.iter()
+            .all(|c| c.outcome == Outcome::Ok
+                && c.observed.map(|o| tunnel_of(o.ip())) == Some(Some(Tunnel::Wireguard(1)))),
+        "{vpn} through wg0: {:?}",
+        r.iter().map(|c| (c.outcome, c.observed)).take(4).collect::<Vec<_>>()
     );
     Ok(())
 }
@@ -886,7 +937,7 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
     let r = t.router();
     let flag = fam.flag();
     let start = Instant::now();
-    r.ip(&format!("{flag} rule del pref 1600"))?;
+    r.ip(&format!("{flag} rule del pref 1602"))?;
     t.wait_for("the balancing rule back", Duration::from_secs(2), || {
         Ok(polywan_rules(&t, fam)? == rules)
     })?;
@@ -1707,7 +1758,7 @@ fn as30_replies_with_an_empty_active_set(fam: Family) -> Result<()> {
     // Negative control: freeze the daemon, remove the source rule of A's
     // address, and watch ICMP probe replies fail the reverse-path check.
     f.signal("STOP")?;
-    t.router().ip(&format!("rule del from {a} pref 1501"))?;
+    t.router().ip(&format!("rule del from {a} pref 1301"))?;
     let drops = || -> Result<u64> {
         let out = t.router().run("nstat", ["-az", "TcpExtIPReversePathFilter"])?;
         Ok(out
@@ -3068,17 +3119,20 @@ fn as27_cleanup_step_by_step() -> Result<()> {
         assert_eq!(foreign_objects(&t)?, foreign, "foreign objects untouched");
     }
     assert_eq!(foreign_objects(&t)?, foreign, "foreign objects untouched");
-    // FR-REC-4 order. Rule offsets from rule_priority_base (1000): final
-    // guard 699, balancing 600, source rules 501-563 each preceded by its
-    // source guard 564 (source rules match disjoint addresses, so their
-    // relative order is free), policy 3xx-4xx, path 2xx, main bypass 100,
-    // probe 1-63, class guards 64, 264, 464.
+    // FR-REC-4 order. Rule offsets from rule_priority_base (1000), layout H:
+    // final guard 699, balancing 602, the default stage's rules 579-600,
+    // the rules for interface-bound lookups 466, the stop rule 465,
+    // selections 4xx, source rules 301-363 each preceded by its source
+    // guard 364 (source rules match disjoint addresses, so their relative
+    // order is free), pinned rules 2xx, the foreign-mark pair 102-103, main
+    // bypass 100, probe 1-63; then the class guards 64, 264, 464 and the
+    // landings 104, 199, 578, 583, 601.
     let stage = |s: &str| -> u8 {
         match s
             .strip_prefix("delete ipv4 rule ")
             .map(|p| p.parse::<u32>().unwrap_or(0) - 1000)
         {
-            Some(64 | 264 | 464) => 2,
+            Some(64 | 264 | 464 | 104 | 199 | 578 | 583 | 601) => 2,
             Some(_) => 1,
             None if s == "remove the nftables table" => 0,
             None if s.starts_with("delete ipv4 route") => 3,
@@ -3093,20 +3147,20 @@ fn as27_cleanup_step_by_step() -> Result<()> {
         .iter()
         .filter_map(|s| s.strip_prefix("delete ipv4 rule "))
         .map(|p| p.parse::<u32>().unwrap_or(0) - 1000)
-        .filter(|o| ![64, 264, 464].contains(o))
+        .filter(|o| ![64, 264, 464, 104, 199, 578, 583, 601].contains(o))
         .collect();
     assert_eq!(offsets.first(), Some(&699), "{order:#?}");
     for (i, o) in offsets.iter().enumerate() {
-        if *o == 564 {
+        if *o == 364 {
             assert!(
-                offsets.get(i + 1).is_some_and(|n| (501..=563).contains(n)),
+                offsets.get(i + 1).is_some_and(|n| (301..=363).contains(n)),
                 "a source guard right before its source rule: {order:#?}"
             );
         }
     }
     let levels: Vec<u32> = offsets
         .iter()
-        .map(|o| if (501..=564).contains(o) { 501 } else { *o })
+        .map(|o| if (301..=364).contains(o) { 301 } else { *o })
         .collect();
     assert!(
         levels.windows(2).all(|w| w[0] >= w[1]),

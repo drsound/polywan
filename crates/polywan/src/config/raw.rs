@@ -223,7 +223,7 @@ pub struct Strategy {
 
 /// What a strategy's new connections get while no tier has a healthy
 /// candidate (§4.4).
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum LastResort {
