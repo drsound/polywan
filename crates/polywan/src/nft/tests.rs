@@ -1,0 +1,654 @@
+use std::collections::BTreeSet;
+use std::net::IpAddr;
+
+use super::*;
+use crate::config::{self, Lift, LocalWho, ResolvedLocalPolicy};
+use crate::model::{FieldValue, FwMask, Number};
+
+/// The goldens' `CLOCK_BOOTTIME` (milliseconds).
+const NOW: u64 = 1_000_000;
+
+const LIFT: Lift = Lift {
+    local: true,
+    overlays: true,
+};
+
+fn golden_path(name: &str) -> String {
+    format!("{}/tests/golden/{name}.nft", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Compares with `tests/golden/NAME.nft`; `POLYWAN_BLESS=1` rewrites it.
+fn golden(name: &str, text: &str) {
+    let path = golden_path(name);
+    if std::env::var_os("POLYWAN_BLESS").is_some() {
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_default();
+    if text != expected {
+        // Print the generated text to make updating the golden file easy.
+        eprintln!("{text}");
+    }
+    assert_eq!(text, expected, "{name} differs from its golden file");
+}
+
+fn config_text(name: &str) -> String {
+    std::fs::read_to_string(format!("{}/tests/golden/{name}.toml", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+fn table(cfg: &Resolved) -> Table {
+    generate(cfg, &Snapshot::from_config(cfg))
+}
+
+/// The golden configuration lists uplink `c` before `b` and expects the ids
+/// 1, 3, 2: resolve it against an earlier configuration that holds the
+/// three names in id order.
+fn golden_ipv4() -> Resolved {
+    let before = config::resolved(
+        "[[downlink]]\ninterface = \"lan\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv4]\n\
+         [[uplink]]\nname = \"c\"\ninterface = \"ppp0\"\n[uplink.ipv4]\n",
+    );
+    config::resolved_after(&config_text("ipv4"), &before)
+}
+
+fn uplink(cfg: &Resolved, name: &str) -> UplinkId {
+    cfg.uplinks.iter().find(|u| u.name == name).unwrap().id
+}
+
+/// Every golden configuration with its snapshot.
+fn goldens() -> Vec<(&'static str, Resolved, Snapshot)> {
+    let mut v = Vec::new();
+    let ipv4 = golden_ipv4();
+    v.push(("ipv4", ipv4.clone(), Snapshot::from_config(&ipv4)));
+    for name in ["dual", "policies"] {
+        let cfg = config::resolved(&config_text(name));
+        let snap = Snapshot::from_config(&cfg);
+        v.push((name, cfg, snap));
+    }
+    let router = config::resolved_lifting(&config_text("ks-router"), LIFT);
+    let mut snap = Snapshot::from_config(&router);
+    let mask = router.routing.fwmark_mask;
+    let [wireguard, tailscale] = transport_masks(mask)[..] else {
+        panic!("both transport masks with the default field");
+    };
+    snap.transports.insert(wireguard, BTreeSet::from([0xca6c]));
+    snap.transports.insert(tailscale, BTreeSet::from([0x0008_0000]));
+    let a = uplink(&router, "a");
+    snap.local_networks.insert(
+        (a, Family::V4),
+        vec!["192.168.1.0/24".parse().unwrap(), "10.0.0.0/8".parse().unwrap()],
+    );
+    snap.local_networks
+        .insert((a, Family::V6), vec!["fe80::/10".parse().unwrap()]);
+    snap.windows.push(Window {
+        kind: WindowKind::Portal(uplink(&router, "b")),
+        timeout_ms: 120_000,
+        deadline_ms: NOW + 95_000,
+    });
+    v.push(("ks-router", router, snap));
+    let laptop = config::resolved_lifting(&config_text("ks-laptop"), LIFT);
+    let mut snap = Snapshot::from_config(&laptop);
+    snap.windows.push(Window {
+        kind: WindowKind::Bootstrap(laptop.overlays[0].id),
+        timeout_ms: 120_000,
+        deadline_ms: NOW + 30_500,
+    });
+    v.push(("ks-laptop", laptop, snap));
+    let ipv4_only = config::resolved_lifting(&config_text("ks-ipv4"), LIFT);
+    let snap = Snapshot::from_config(&ipv4_only);
+    v.push(("ks-ipv4", ipv4_only, snap));
+    let external = config::resolved_lifting(&config_text("external"), LIFT);
+    let mut snap = Snapshot::from_config(&external);
+    snap.transports
+        .insert(!external.routing.fwmark_mask.mask(), BTreeSet::from([0xca6c]));
+    v.push(("external", external, snap));
+    v
+}
+
+#[test]
+fn golden_rulesets() {
+    for (name, cfg, snap) in goldens() {
+        golden(name, &generate(&cfg, &snap).render(NOW));
+    }
+}
+
+#[test]
+fn dual_stack_skips_no_family() {
+    let cfg = config::resolved(&config_text("dual"));
+    // Both families are managed: no family is skipped (§4.3).
+    assert!(!table(&cfg).render(NOW).contains("meta nfproto != "));
+}
+
+#[test]
+fn mark_operations_use_the_configured_mask() {
+    let text = config_text("ipv4").replace("fwmark_mask = 0x00ff0000", "fwmark_mask = 0xff");
+    let cfg = config::resolved(&text);
+    let text = table(&cfg).render(NOW);
+    assert!(
+        text.contains("ct mark & 0x000000ff == 0x0000003f meta mark set meta mark & 0xffffff00 | 0x0000003f return")
+    );
+    assert!(text.contains("meta mark & 0x000000c0 == 0x00000040 return"));
+}
+
+#[test]
+fn comments_fit_an_nftables_quoted_string() {
+    assert_eq!(comment("a \"b\"\nc"), "comment \"a 'b' c\"");
+    // 200 bytes of two-byte characters: cut at 128, on a boundary.
+    let c = comment(&"é".repeat(100));
+    let inner = &c["comment \"".len()..c.len() - 1];
+    assert_eq!((inner.len(), inner.chars().all(|ch| ch == 'é')), (128, true));
+}
+
+#[test]
+fn durations_are_written_as_nft_lists_them() {
+    assert_eq!(duration(120_000), "2m");
+    assert_eq!(duration(95_092), "1m35s92ms");
+    assert_eq!(duration(90_061_001), "1d1h1m1s1ms");
+    assert_eq!(duration(0), "0ms");
+}
+
+#[test]
+fn label_bits_stay_in_polywan_range() {
+    assert_eq!(Label::new(62), None);
+    assert_eq!(Label::new(128), None);
+    assert_eq!(Label::new(63), Some(Label::F));
+    assert_eq!(Label::member(UplinkId::new(63).unwrap()).bit(), 127);
+}
+
+#[test]
+fn transaction_replaces_the_table() {
+    let t = table(&golden_ipv4()).transaction(NOW);
+    assert!(t.starts_with("add table inet polywan\ndelete table inet polywan\ntable inet polywan {\n"));
+}
+
+/// FR-KS-7: the remaining time is the deadline's, at the time of rendering;
+/// an element past its deadline is not written again.
+#[test]
+fn windows_keep_their_deadline_across_renderings() {
+    let (_, cfg, snap) = goldens().into_iter().find(|(n, ..)| *n == "ks-router").unwrap();
+    let t = generate(&cfg, &snap);
+    let portal = format!("portal_{}", uplink(&cfg, "b"));
+    let at = |now| t.set(&portal).unwrap().elements_text(now);
+    assert_eq!(
+        at(NOW).as_deref(),
+        Some("{ ipv4 timeout 2m expires 1m35s, ipv6 timeout 2m expires 1m35s }")
+    );
+    assert_eq!(
+        at(NOW + 60_000).as_deref(),
+        Some("{ ipv4 timeout 2m expires 35s, ipv6 timeout 2m expires 35s }")
+    );
+    assert_eq!(at(NOW + 95_000), None);
+    assert!(!t.transaction(NOW + 96_000).contains("expires"));
+    // An element transaction never depends on the elements present.
+    let e = t
+        .elements_transaction(std::slice::from_ref(&portal), NOW + 60_000)
+        .unwrap();
+    assert_eq!(
+        e,
+        format!(
+            "flush set inet polywan {portal}\nadd element inet polywan {portal} {{ ipv4 timeout 2m expires 35s, ipv6 timeout 2m expires 35s }}\n"
+        )
+    );
+    let e = t
+        .elements_transaction(std::slice::from_ref(&portal), NOW + 95_000)
+        .unwrap();
+    assert_eq!(e, format!("flush set inet polywan {portal}\n"));
+    assert!(
+        t.elements_transaction(&["uplinks".into()], NOW).is_err(),
+        "not a runtime set"
+    );
+    for s in &t.sets {
+        assert_eq!(s.kind.runtime(), runtime_set(&s.name), "{}", s.name);
+    }
+}
+
+// ---------------------------------------------------------------- properties
+
+/// A small deterministic generator (xorshift64*), so that failures replay.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+
+    fn pick<'a, T>(&mut self, v: &'a [T]) -> &'a T {
+        &v[self.below(v.len() as u64) as usize]
+    }
+}
+
+/// A random configuration's text: uplinks with random families, downlinks
+/// or host mode, strategies, forwarded and local policies, overlays and the
+/// kill switch's keys.
+fn random_config(r: &mut Rng) -> String {
+    let mut t = String::from("[routing]\n");
+    let mask = *r.pick(&["0xff000000", "0x00ff0000", "0x0000ff00", "0xff"]);
+    t += &format!("fwmark_mask = {mask}\n");
+    let downlinks = r.below(3);
+    t += &format!("udp_recovery = {}\n", r.chance(70));
+    let overlays = r.below(3);
+    let kill_switch = overlays > 0 && r.chance(60);
+    t += &format!("overlay_kill_switch = {kill_switch}\n");
+    if kill_switch && r.chance(50) {
+        t += "overlay_kill_switch_allow_local_network = true\n";
+    }
+    for k in 0..downlinks {
+        t += &format!("[[downlink]]\ninterface = \"lan{k}\"\n");
+    }
+    let uplinks = 1 + r.below(4);
+    for i in 0..uplinks {
+        t += &format!("[[uplink]]\nname = \"u{i}\"\ninterface = \"wan{i}\"\npriority = 1\n");
+        let (v4, v6) = match r.below(3) {
+            0 => (true, false),
+            1 => (false, true),
+            _ => (true, true),
+        };
+        if v4 {
+            t += "[uplink.ipv4]\n";
+        }
+        if v6 {
+            t += "[uplink.ipv6]\n";
+            if downlinks > 0 {
+                t += "nat = \"masquerade\"\n";
+            }
+        }
+    }
+    for o in 0..overlays {
+        t += &format!("[[overlay]]\ninterface = \"wg{o}\"\n");
+        if kill_switch && r.chance(50) {
+            t += "bootstrap_dns = true\n";
+        }
+    }
+    let strategies = r.below(3);
+    for s in 0..strategies {
+        let a = r.below(uplinks);
+        let b = (a + 1) % uplinks;
+        let tiers = if uplinks > 1 && r.chance(50) {
+            format!("[[\"u{a}\"], [\"u{b}\"]]")
+        } else {
+            format!("[[\"u{a}\"]]")
+        };
+        let last = *r.pick(&["default", "block", "ready"]);
+        t += &format!("[[strategy]]\nname = \"s{s}\"\ntiers = {tiers}\nlast_resort = \"{last}\"\n");
+    }
+    for p in 0..r.below(6) {
+        let local = downlinks == 0 || r.chance(40);
+        t += &format!("[[policy]]\nname = \"p{p}\"\n");
+        if local {
+            t += "scope = \"local\"\n";
+            if r.chance(70) {
+                t += &format!("user = {}\n", r.below(3) * 500);
+            } else {
+                t += &format!("unit = \"g{}.service\"\n", r.below(3));
+            }
+        } else if r.chance(50) {
+            t += &format!("source = \"10.{}.0.0/16\"\n", r.below(4));
+        }
+        if r.chance(40) {
+            let v6 = r.chance(30);
+            if v6 {
+                t += &format!("destination = \"2001:db8:{}::/48\"\n", r.below(4));
+            } else {
+                t += &format!("destination = \"198.51.{}.0/24\"\n", r.below(4));
+            }
+        } else if r.chance(30) {
+            t += &format!("family = \"{}\"\n", r.pick(&["ipv4", "ipv6"]));
+        }
+        match r.below(4) {
+            0 => {}
+            1 => t += &format!("protocol = \"tcp\"\ndestination_port = {}\n", 1 + r.below(1000)),
+            2 => t += "protocol = \"udp\"\ndestination_port = \"5000-5100\"\n",
+            _ => t += "protocol = \"udp\"\n",
+        }
+        if strategies > 0 && r.chance(50) {
+            t += &format!("strategy = \"s{}\"\n", r.below(strategies));
+        } else {
+            t += &format!("uplink = \"u{}\"\n", r.below(uplinks));
+            if r.chance(50) {
+                t += "fallback = \"block\"\n";
+            }
+        }
+    }
+    t
+}
+
+fn random_configs(count: usize) -> Vec<Resolved> {
+    let mut r = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut out = Vec::new();
+    let mut tried = 0;
+    while out.len() < count {
+        tried += 1;
+        assert!(tried < count * 20, "too few random configurations validate");
+        if let Some(cfg) = config::try_resolved_lifting(&random_config(&mut r), LIFT) {
+            out.push(cfg);
+        }
+    }
+    out
+}
+
+fn written(t: &Table) -> Vec<(&'static str, &Statement)> {
+    t.rules()
+        .flat_map(|(c, r)| r.statements.iter().map(move |s| (c.name, s)))
+        .collect()
+}
+
+#[test]
+fn ruleset_properties_hold_for_random_configurations() {
+    for cfg in random_configs(300) {
+        let t = table(&cfg);
+        let text = t.render(NOW);
+        let mask = cfg.routing.fwmark_mask;
+        // INV-7, FR-FW-4: no accept; verdicts other than return only in the
+        // kill switch's and the local policies' chains.
+        for line in text.lines().filter(|l| !l.contains("policy accept;")) {
+            let code = line.split(" comment \"").next().unwrap();
+            assert!(!code.split_whitespace().any(|w| w == "accept"), "{line}");
+        }
+        for (c, r) in t.rules() {
+            if matches!(r.verdict, Some(Verdict::Drop | Verdict::Reject(_))) {
+                assert!(
+                    c.name.starts_with("ks_") || c.name == "local_policies",
+                    "{} in {}",
+                    r.render(mask),
+                    c.name
+                );
+            }
+            if let Some(Verdict::Jump(target)) = r.verdict {
+                assert!(t.chain(target).is_some_and(|c| c.base.is_none()), "{target}");
+            }
+            for m in &r.matches {
+                if let Match::CtLabel(l) = m {
+                    assert!((63..=127).contains(&l.bit()));
+                }
+            }
+        }
+        // Every regular chain is reached.
+        for c in t.chains.iter().filter(|c| c.base.is_none()) {
+            assert!(
+                t.rules().any(|(_, r)| r.verdict == Some(Verdict::Jump(c.name))),
+                "{}",
+                c.name
+            );
+        }
+        // FR-MARK-3: every mark write is the constant write of the field;
+        // assignments only for configured paths (uplinks and overlays).
+        let paths: BTreeSet<u8> = cfg
+            .uplinks
+            .iter()
+            .map(|u| u.id.get())
+            .chain(cfg.overlays.iter().map(|o| o.id.get()))
+            .collect();
+        for (chain, s) in written(&t) {
+            match s {
+                Statement::SetLabel(l) => assert!((63..=127).contains(&l.bit())),
+                Statement::SetField {
+                    what: Field::Conntrack,
+                    value,
+                } => {
+                    assert!(paths.contains(&value.get()), "{chain}: {value:?}");
+                    assert!(["prerouting", "postrouting"].contains(&chain));
+                }
+                _ => {}
+            }
+        }
+        for line in text.lines().filter(|l| l.contains(" mark set ")) {
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let i = w.iter().position(|x| *x == "set").unwrap();
+            // X mark set X mark & NOT | VALUE
+            assert_eq!(w[i - 2..i], w[i + 1..i + 3], "{line}");
+            assert_eq!(w[i + 4], format!("{:#010x}", !mask.mask()), "{line}");
+            let v = u32::from_str_radix(w[i + 6].trim_start_matches("0x"), 16).unwrap();
+            assert_eq!(v & !mask.mask(), 0, "{line}");
+        }
+        // FR-MARK-3: the 63 restorations in prerouting and output.
+        for chain in ["prerouting", "output"] {
+            let c = t.chain(chain).unwrap();
+            let restores = c
+                .lines
+                .iter()
+                .filter(|l| {
+                    matches!(l, Line::Rule(r) if r.statements.len() == 1
+                        && matches!(r.statements[0], Statement::SetField { what: Field::Packet, value } if value.get() >= 1 && value.get() <= 63))
+                })
+                .count();
+            assert_eq!(restores, 63, "{chain}");
+        }
+        // FR-FW-3: comments fit.
+        for line in text.lines() {
+            if let Some(i) = line.find("comment \"") {
+                assert!(line.len() - i - "comment \"\"".len() <= 128, "{line}");
+            }
+        }
+        // Labels only in managed families: an unmanaged family's local
+        // policies label nothing (§4.7).
+        for p in cfg.local_policies.iter().filter(|p| !p.managed) {
+            for (_, r) in t.rules().filter(|(c, _)| c.name == "local_policies") {
+                if r.matches.first() == Some(&Match::NfProto(p.family)) {
+                    assert!(!r.statements.iter().any(|s| matches!(s, Statement::SetLabel(_))));
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- FR-MARK-5
+
+/// Forwarded policies: one rule writes both the selection value and the
+/// labels, and a policy split for UDP keeps its selectors in both rules.
+#[test]
+fn fr_mark_5_forwarded_policies_label_what_they_route() {
+    for cfg in random_configs(300).into_iter().filter(|c| !c.policies.is_empty()) {
+        let t = table(&cfg);
+        let labels = cfg.routing.overlay_kill_switch || (!cfg.downlinks.is_empty() && cfg.routing.udp_recovery);
+        for p in &cfg.policies {
+            let value = FieldValue::selection(p.selection, p.terminal);
+            let rules: Vec<&Rule> = t
+                .rules()
+                .filter(|(c, r)| {
+                    c.name == "prerouting"
+                        && r.statements.contains(&Statement::SetField {
+                            what: Field::Packet,
+                            value,
+                        })
+                        && r.comment
+                            .as_deref()
+                            .is_some_and(|c| c.starts_with(&format!("policy {}:", p.name)))
+                        && r.matches[0] == Match::NfProto(p.family)
+                })
+                .map(|(_, r)| r)
+                .collect();
+            assert!(!rules.is_empty() && rules.len() <= 2, "{}", p.name);
+            let members: BTreeSet<Label> = cfg
+                .selection(p.selection)
+                .unwrap()
+                .tiers
+                .iter()
+                .flatten()
+                .map(|id| Label::member(*id))
+                .collect();
+            let last = rules.last().unwrap();
+            for r in &rules {
+                let got: BTreeSet<Label> = r
+                    .statements
+                    .iter()
+                    .filter_map(|s| match s {
+                        Statement::SetLabel(l) => Some(*l),
+                        _ => None,
+                    })
+                    .collect();
+                if labels {
+                    assert!(got.is_superset(&members), "{}", p.name);
+                } else {
+                    assert!(got.is_empty());
+                }
+                assert_eq!(r.verdict, Some(Verdict::Return));
+            }
+            if let [udp, all] = rules[..] {
+                let mut m = udp.matches.clone();
+                m.retain(|x| *x != Match::L4(vec![L4::Udp]));
+                assert_eq!(m, all.matches, "{}", p.name);
+            }
+            assert!(
+                last.matches
+                    .iter()
+                    .all(|m| !matches!(m, Match::L4(l) if *l == [L4::Udp]))
+                    || p.protocol == Some(crate::config::Protocol::Udp)
+            );
+        }
+    }
+}
+
+/// A router-originated first packet, as both the routing rules and the
+/// filter see it.
+#[derive(Debug)]
+struct Packet {
+    family: Family,
+    uid: u32,
+    mark: u32,
+    destination: IpAddr,
+    protocol: u8,
+    port: u16,
+}
+
+fn l4_number(l: L4) -> u8 {
+    match l {
+        L4::Tcp => 6,
+        L4::Udp => 17,
+        L4::Sctp => 132,
+        L4::Icmp => 1,
+        L4::Icmpv6 => 58,
+    }
+}
+
+/// The filter's evaluation of the matches a local policy uses.
+fn filter_matches(matches: &[Match], p: &Packet) -> bool {
+    matches.iter().all(|m| match m {
+        Match::NfProto(f) => *f == p.family,
+        Match::Skuid(u) => *u == p.uid,
+        Match::Mark(MarkTest { mask, op }) => {
+            let v = p.mark & mask;
+            match op {
+                MarkOp::Eq(x) => v == *x,
+                MarkOp::In(ranges) => ranges.iter().any(|(a, b)| (*a..=*b).contains(&v)),
+                _ => panic!("{m:?}"),
+            }
+        }
+        Match::Daddr(nets) => nets.iter().any(|n| n.contains(&p.destination)),
+        Match::L4(l) => l.iter().any(|x| l4_number(*x) == p.protocol),
+        Match::Dport(Ports::Range(a, b)) => (*a..=*b).contains(&p.port),
+        _ => panic!("not a local policy's selector: {m:?}"),
+    })
+}
+
+/// The routing rule's evaluation (FR-ROUTE-3's selectors).
+fn rule_matches(s: &crate::plan::Selector, p: &Packet) -> bool {
+    s.iif_lo
+        && s.uid.is_none_or(|(a, b)| (a..=b).contains(&p.uid))
+        && s.fwmark.is_none_or(|(v, m)| p.mark & m == v)
+        && s.destination.is_none_or(|d| d.contains(&p.destination))
+        && s.ipproto.is_none_or(|x| x == p.protocol)
+        && s.dport.is_none_or(|(a, b)| (a..=b).contains(&p.port))
+}
+
+/// Local policies: the filter and the routing rules (B + 500 + 2k) give the
+/// same first matching policy for every packet that reaches them; layout
+/// H's earlier rules consume the probe, path and selection values, which
+/// therefore never reach B + 500 + 2k, and the filter never matches them
+/// either (FR-POL-6).
+#[test]
+fn fr_mark_5_local_policies_filter_what_they_route() {
+    let mut r = Rng(0x1234_5678_9abc_def1);
+    let mut compared = 0;
+    for cfg in random_configs(300).into_iter().filter(|c| !c.local_policies.is_empty()) {
+        let mask = cfg.routing.fwmark_mask;
+        let layout = crate::plan::Layout {
+            table_base: 1000,
+            priority_base: 1000,
+            mask,
+        };
+        let groups: Vec<Number> = cfg
+            .local_policies
+            .iter()
+            .filter_map(|p| match p.who {
+                LocalWho::Group(g) => Some(g),
+                LocalWho::Uid(_) => None,
+            })
+            .collect();
+        for _ in 0..300 {
+            let family = *r.pick(&Family::ALL);
+            let field = match r.below(6) {
+                0 => FieldValue::NONE,
+                1 if !groups.is_empty() => FieldValue::group(*r.pick(&groups)),
+                1 => FieldValue::raw(0xa0 + r.below(32) as u8),
+                2 => FieldValue::probe(UplinkId::new(1 + r.below(63) as u8).unwrap()),
+                3 => FieldValue::path(UplinkId::new(1 + r.below(63) as u8).unwrap()),
+                4 => FieldValue::selection(Number::new(1 + r.below(31) as u8).unwrap(), r.chance(50)),
+                _ => FieldValue::raw(0xa0 + r.below(32) as u8),
+            };
+            let destination: IpAddr = match (family, r.below(2)) {
+                (Family::V4, 0) => format!("198.51.{}.{}", r.below(4), 1 + r.below(250)).parse().unwrap(),
+                (Family::V4, _) => format!("203.0.113.{}", 1 + r.below(250)).parse().unwrap(),
+                (Family::V6, 0) => format!("2001:db8:{}::{}", r.below(4), 1 + r.below(250))
+                    .parse()
+                    .unwrap(),
+                (Family::V6, _) => format!("2001:db8:ff::{}", 1 + r.below(250)).parse().unwrap(),
+            };
+            let protocol = *r.pick(&[6, 17, 132]);
+            let p = Packet {
+                family,
+                uid: *r.pick(&[0, 500, 1000, 7]),
+                // Foreign bits beside the field never change either side.
+                mark: mask.encode(field) | (r.next() as u32 & !mask.mask()),
+                destination,
+                protocol,
+                port: *r.pick(&[1, 443, 5000, 5050, 5100, 5101, 999]),
+            };
+            // Path, probe and selection values; groups and zero reach.
+            let consumed = (1..=0x9f).contains(&field.get()) || (0xc0..=0xdf).contains(&field.get());
+            let policies: Vec<&ResolvedLocalPolicy> =
+                cfg.local_policies.iter().filter(|q| q.family == family).collect();
+            let routed = if consumed {
+                None
+            } else {
+                policies
+                    .iter()
+                    .filter(|q| q.managed)
+                    .find(|q| rule_matches(&layout.local_policy_rules(q)[0].selector, &p))
+                    .map(|q| q.index)
+            };
+            let filtered = policies
+                .iter()
+                .find(|q| filter_matches(&generate::local_selectors(&cfg, q), &p))
+                .map(|q| q.index);
+            if policies.iter().all(|q| q.managed) {
+                assert_eq!(routed, filtered, "{p:?}");
+                compared += 1;
+            } else if consumed {
+                assert_eq!(filtered, None, "{p:?}");
+            }
+        }
+    }
+    assert!(compared > 1000, "{compared}");
+}
+
+#[test]
+fn transport_masks_are_fixed_per_overlay_type() {
+    let m = |v| transport_masks(FwMask::new(v).unwrap());
+    assert_eq!(m(0xff00_0000), [0x00ff_ffff, 0x00ff_0000]);
+    // Tailscale's mask inside the field: no Tailscale overlay can exist.
+    assert_eq!(m(0x00ff_0000), [0xff00_ffff]);
+    assert_eq!(m(0xff), [0xffff_ff00, 0x00ff_0000]);
+}

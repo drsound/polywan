@@ -154,19 +154,34 @@ pub enum LocalWho {
     Group(Number),
 }
 
-/// A local policy in one managed family it applies to, with its index `k`
-/// among the local policies (FR-ROUTE-3, B + 500 + 2k).
+/// A local policy in one family it applies to, with its index `k` among
+/// the local policies (FR-ROUTE-3, B + 500 + 2k). It exists in every family
+/// its `family` key allows: in a family PolyWAN does not manage it has no
+/// routing rules, and the terminal policies' filter still applies there
+/// (FR-POL-6, §4.7).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedLocalPolicy {
     pub name: String,
     pub index: u8,
     pub family: Family,
+    /// Whether an uplink enables `family` (§4.3): routing rules and labels
+    /// exist only then.
+    pub managed: bool,
     pub who: LocalWho,
     pub destination: Option<IpNet>,
     pub protocol: Option<Protocol>,
     pub destination_port: Option<(u16, u16)>,
     pub selection: Number,
     pub terminal: bool,
+}
+
+/// An overlay with its path id (FR-CFG-16, FR-MARK-4), in declaration
+/// order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedOverlay {
+    pub id: UplinkId,
+    pub interface: String,
+    pub bootstrap_dns: bool,
 }
 
 /// The configuration resolved against bindings.
@@ -177,6 +192,7 @@ pub struct Resolved {
     /// Downlink interface names.
     pub downlinks: Vec<String>,
     pub uplinks: Vec<ResolvedUplink>,
+    pub overlays: Vec<ResolvedOverlay>,
     /// The selections policies name, in the order they first name them.
     pub selections: Vec<ResolvedSelection>,
     pub policies: Vec<ResolvedPolicy>,
@@ -335,24 +351,33 @@ fn pending(key: &str, what: &str, package: u8) -> Diagnostic {
 
 /// Resolves a validated configuration against the recorded bindings.
 pub fn resolve(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec<Diagnostic>> {
-    resolve_with(config, recorded, false)
+    resolve_lifting(config, recorded, Lift::default())
 }
 
-/// [`resolve`], with local policies planned instead of refused (planner
-/// tests, until package 7 provides their reload orders).
-#[cfg(test)]
-pub(crate) fn resolve_local(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec<Diagnostic>> {
-    resolve_with(config, recorded, true)
+/// The refusals a test-only resolution lifts, so that the planner and the
+/// generator can be tested on features whose runtime later packages
+/// deliver: local policies (their reload orders, package 7), overlays and
+/// the kill switch (package 9).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Lift {
+    pub local: bool,
+    pub overlays: bool,
 }
 
-fn resolve_with(config: Arc<Config>, recorded: &Bindings, local: bool) -> Result<Resolved, Vec<Diagnostic>> {
+/// [`resolve`], with the refusals of `lift` lifted: for tests only, the
+/// kernel tests included, never for the daemon or the CLI.
+#[doc(hidden)]
+pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> Result<Resolved, Vec<Diagnostic>> {
     let c = &*config;
+    let local = lift.local;
     let mut errors = Vec::new();
-    if !c.overlays.is_empty() {
-        errors.push(pending("overlay", "[[overlay]]", 9));
-    }
-    if c.routing.overlay_kill_switch {
-        errors.push(pending("routing.overlay_kill_switch", "the kill switch", 9));
+    if !lift.overlays {
+        if !c.overlays.is_empty() {
+            errors.push(pending("overlay", "[[overlay]]", 9));
+        }
+        if c.routing.overlay_kill_switch {
+            errors.push(pending("routing.overlay_kill_switch", "the kill switch", 9));
+        }
     }
     let mac = |i: &Identity| matches!(i, Identity::PermanentMac(_));
     if c.uplinks.iter().any(|u| mac(&u.identity)) || c.downlinks.iter().any(|d| mac(&d.identity)) {
@@ -387,6 +412,17 @@ fn resolve_with(config: Arc<Config>, recorded: &Bindings, local: bool) -> Result
                 ipv6: u.ipv6.clone(),
                 offload: u.offload,
                 health: u.health.clone(),
+            })
+        })
+        .collect();
+    let overlays = c
+        .overlays
+        .iter()
+        .filter_map(|o| {
+            Some(ResolvedOverlay {
+                id: bound(BindingKind::Overlay, &o.interface).and_then(UplinkId::new)?,
+                interface: o.interface.clone(),
+                bootstrap_dns: o.bootstrap_dns,
             })
         })
         .collect();
@@ -439,11 +475,12 @@ fn resolve_with(config: Arc<Config>, recorded: &Bindings, local: bool) -> Result
                 },
                 None => continue,
             };
-            for family in Family::ALL.into_iter().filter(|f| c.manages(*f) && p.applies_to(*f)) {
+            for family in Family::ALL.into_iter().filter(|f| p.applies_to(*f)) {
                 local_policies.push(ResolvedLocalPolicy {
                     name: p.name.clone(),
                     index: k,
                     family,
+                    managed: c.manages(family),
                     who,
                     destination: p.destination,
                     protocol: p.protocol,
@@ -483,6 +520,7 @@ fn resolve_with(config: Arc<Config>, recorded: &Bindings, local: bool) -> Result
             .filter_map(|d| d.identity.interface().map(str::to_owned))
             .collect(),
         uplinks,
+        overlays,
         selections,
         policies,
         local_policies,

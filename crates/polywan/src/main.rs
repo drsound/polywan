@@ -60,7 +60,12 @@ fn main() -> ExitCode {
             }
             Command::ExportNft { config } => {
                 let cfg = polywan::cli::load_resolved(&config)?;
-                polywan::cli::write_stdout(format_args!("{}", nft::ruleset(&cfg)), false);
+                // The system as observed when it runs (FR-FW-2, FR-FW-5):
+                // no daemon is needed, so that the table can be loaded
+                // before the first start.
+                let table = nft::generate(&cfg, &nft::Snapshot::from_config(&cfg));
+                let now = state::boottime_ms()?;
+                polywan::cli::write_stdout(format_args!("{}", table.render(now)), false);
                 Ok(())
             }
             Command::Cleanup { config } => {

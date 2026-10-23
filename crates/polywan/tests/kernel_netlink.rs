@@ -242,6 +242,7 @@ async fn planned_layout_is_installed_dumped_and_removed() {
             name: format!("local {index}"),
             index,
             family,
+            managed: true,
             who,
             destination: destination.map(|d| d.parse().unwrap()),
             protocol: destination.map(|_| config::Protocol::Udp),

@@ -1,0 +1,147 @@
+//! nftables ruleset generator (SPEC.md §4.7, §6, §7). The ruleset is
+//! generated from the configuration and from the observed [`Snapshot`]:
+//! the current names of the interfaces the configuration identifies and the
+//! elements of the runtime sets (FR-FW-5). The managed mode installs and
+//! `export-nft` prints the same generator's output (FR-FW-3).
+
+mod generate;
+mod repr;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use ipnet::IpNet;
+
+use crate::config::Resolved;
+use crate::model::{Family, UplinkId};
+
+pub use generate::{generate, transport_masks};
+pub use repr::{
+    AddrType, Base, Chain, ChainType, Counter, CtState, Direction, Element, Field, Hook, Ifaces, L4, Label, Line,
+    MarkOp, MarkTest, Match, Ports, Reject, Rule, Set, SetKind, Statement, Table, Verdict, comment, duration,
+};
+
+/// Name of the managed table (`inet`, FR-FW-1).
+pub const TABLE: &str = "polywan";
+
+/// Priority of the marking chains (§4.7).
+pub const MARK_PRIORITY: i32 = -150;
+
+/// Priority of the filter stages (§4.7 steps 3, 4 and 7).
+pub const FILTER_PRIORITY: i32 = 0;
+
+/// A window whose set element gates an exception (FR-KS-4, FR-KS-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WindowKind {
+    /// The portal-login window of an uplink.
+    Portal(UplinkId),
+    /// The bootstrap window of an overlay.
+    Bootstrap(UplinkId),
+}
+
+/// An open window: its length and its deadline on the daemon's
+/// `CLOCK_BOOTTIME` (milliseconds, `state::boottime_ms`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub kind: WindowKind,
+    pub timeout_ms: u64,
+    pub deadline_ms: u64,
+}
+
+/// What the generator reads besides the configuration: the observed system
+/// (design D5). Package 9 fills the transports, the local networks and the
+/// bootstrap windows, 12 the names of interfaces identified by
+/// `permanent_mac` and the portal window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    /// The current name of each configured uplink; an absent interface has
+    /// no rule (FR-FW-5).
+    pub uplinks: BTreeMap<UplinkId, String>,
+    /// The current name of each downlink, by its index in the
+    /// configuration.
+    pub downlinks: BTreeMap<usize, String>,
+    /// The interface of each configured overlay that exists.
+    pub overlays: BTreeMap<UplinkId, String>,
+    /// The derived transport selectors' values, by selector mask (FR-KS-5).
+    pub transports: BTreeMap<u32, BTreeSet<u32>>,
+    /// Each uplink's local networks by family (FR-KS-12).
+    pub local_networks: BTreeMap<(UplinkId, Family), Vec<IpNet>>,
+    pub windows: Vec<Window>,
+}
+
+impl Snapshot {
+    /// The configured names, with empty runtime sets: what the system shows
+    /// before any derivation.
+    pub fn from_config(config: &Resolved) -> Snapshot {
+        Snapshot {
+            uplinks: config.uplinks.iter().map(|u| (u.id, u.interface.clone())).collect(),
+            downlinks: config.downlinks.iter().cloned().enumerate().collect(),
+            overlays: config.overlays.iter().map(|o| (o.id, o.interface.clone())).collect(),
+            ..Snapshot::default()
+        }
+    }
+}
+
+impl Table {
+    /// The atomic replacement transaction (FR-FW-1): `add table` (so that
+    /// the delete succeeds when the table is missing), `delete table`, the
+    /// full table with the windows' remaining time at `now_ms`.
+    pub fn transaction(&self, now_ms: u64) -> String {
+        format!(
+            "add table inet {TABLE}\ndelete table inet {TABLE}\n{}",
+            self.render(now_ms)
+        )
+    }
+
+    /// The transaction replacing the elements of the runtime sets `sets`
+    /// with this table's (FR-FW-5): `flush set` then `add element`, so that
+    /// it never depends on the elements present, expired windows included.
+    pub fn elements_transaction(&self, sets: &[String], now_ms: u64) -> Result<String, String> {
+        let mut out = String::new();
+        for name in sets {
+            let set = self
+                .set(name)
+                .filter(|s| s.kind.runtime())
+                .ok_or_else(|| format!("no runtime set {name} in table inet {TABLE}"))?;
+            out.push_str(&format!("flush set inet {TABLE} {name}\n"));
+            if let Some(e) = set.elements_text(now_ms) {
+                out.push_str(&format!("add element inet {TABLE} {name} {e}\n"));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// A change the nftables lane applies, rendered right before `nft` runs so
+/// that a queued or retried change never carries an outdated remaining time
+/// (FR-KS-7).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    /// The whole table (FR-FW-1).
+    Replace(Arc<Table>),
+    /// The elements of runtime sets, from this table (FR-FW-5).
+    Elements(Arc<Table>, Vec<String>),
+}
+
+impl Change {
+    pub fn render(&self, now_ms: u64) -> Result<String, String> {
+        match self {
+            Change::Replace(t) => Ok(t.transaction(now_ms)),
+            Change::Elements(t, sets) => t.elements_transaction(sets, now_ms),
+        }
+    }
+}
+
+/// Whether a set of PolyWAN's table holds runtime elements (FR-FW-5), by
+/// its name: the elements are compared with the desired ones (FR-REC-6).
+pub fn runtime_set(name: &str) -> bool {
+    ["transport_", "local_", "portal_"].iter().any(|p| name.starts_with(p)) || name == "bootstrap"
+}
+
+/// Transaction removing the table (FR-REC-4); succeeds when it is missing.
+pub fn removal() -> String {
+    format!("add table inet {TABLE}\ndelete table inet {TABLE}\n")
+}
+
+#[cfg(test)]
+mod tests;

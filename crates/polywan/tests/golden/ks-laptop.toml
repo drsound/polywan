@@ -1,0 +1,48 @@
+# Generator golden configuration (nft::tests): host mode with the kill
+# switch, a bootstrap overlay, and falling-through and terminal local
+# policies of users and groups; the test adds a bootstrap window.
+[routing]
+overlay_kill_switch = true
+[[uplink]]
+name = "wifi"
+interface = "wlan0"
+priority = 1
+[uplink.ipv4]
+[uplink.ipv6]
+[[uplink]]
+name = "phone"
+interface = "usb0"
+priority = 2
+[uplink.ipv4]
+[[overlay]]
+interface = "wg0"
+bootstrap_dns = true
+[[strategy]]
+name = "wifi-first"
+tiers = [["wifi"], ["phone"]]
+[[policy]]
+name = "work vpn"
+scope = "local"
+user = 1000
+destination = "198.51.100.0/24"
+protocol = "udp"
+destination_port = 1194
+strategy = "wifi-first"
+[[policy]]
+name = "backups only on wifi"
+scope = "local"
+user = 34
+uplink = "wifi"
+fallback = "block"
+[[policy]]
+name = "updates"
+scope = "local"
+unit = "apt-daily.service"
+uplink = "phone"
+[[policy]]
+name = "sync only on wifi"
+scope = "local"
+unit = "syncthing.service"
+protocol = "tcp"
+uplink = "wifi"
+fallback = "block"

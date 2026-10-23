@@ -1,10 +1,53 @@
 table inet polywan {
+	counter fw_seen_0_ipv4 {
+		comment "downlink lan, ipv4: new forwarded connections seen (FR-FW-7)"
+	}
+
+	counter fw_seen_0_ipv6 {
+		comment "downlink lan, ipv6: new forwarded connections seen (FR-FW-7)"
+	}
+
+	counter fw_seen_1_ipv4 {
+		comment "downlink dmz, ipv4: new forwarded connections seen (FR-FW-7)"
+	}
+
+	counter fw_seen_1_ipv6 {
+		comment "downlink dmz, ipv6: new forwarded connections seen (FR-FW-7)"
+	}
+
+	counter fw_left_0_ipv4 {
+		comment "downlink lan, ipv4: new forwarded connections that reached postrouting (FR-FW-7)"
+	}
+
+	counter fw_left_0_ipv6 {
+		comment "downlink lan, ipv6: new forwarded connections that reached postrouting (FR-FW-7)"
+	}
+
+	counter fw_left_1_ipv4 {
+		comment "downlink dmz, ipv4: new forwarded connections that reached postrouting (FR-FW-7)"
+	}
+
+	counter fw_left_1_ipv6 {
+		comment "downlink dmz, ipv6: new forwarded connections that reached postrouting (FR-FW-7)"
+	}
+
+	set downlinks {
+		type ifname
+		comment "the downlinks' current interface names (FR-FW-5)"
+		elements = { "lan", "dmz" }
+	}
+
 	chain prerouting {
-		comment "§4.7 step 1: restore the path of known connections, assign new inbound ones"
+		comment "§4.7 step 1: restore the path of known connections, assign new inbound ones, classify forwarded ones"
 		type filter hook prerouting priority -150; policy accept;
 		# Only tracked unicast traffic is marked (§4.8).
 		ct state untracked return
 		meta pkttype != host return
+		# New forwarded connections seen, before the restorations (FR-FW-7).
+		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv4 counter name fw_seen_0_ipv4
+		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv6 counter name fw_seen_0_ipv6
+		iifname "dmz" ct state new fib daddr type unicast meta nfproto ipv4 counter name fw_seen_1_ipv4
+		iifname "dmz" ct state new fib daddr type unicast meta nfproto ipv6 counter name fw_seen_1_ipv6
 		# Restore the path value of the connection, for every path id (FR-MARK-3).
 		ct mark & 0x00ff0000 == 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return
 		ct mark & 0x00ff0000 == 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return
@@ -74,17 +117,19 @@ table inet polywan {
 		ip daddr { 224.0.0.0/4, 255.255.255.255 } return
 		ip6 daddr ff00::/8 return
 		meta nfproto ipv4 fib daddr type broadcast return
-		# New inbound connection on an uplink: assign that uplink's path (INV-5).
+		# New inbound connection on an uplink or through an overlay: assign its path (INV-5).
 		meta nfproto ipv4 iifname "wana" ct direction original ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv4: inbound"
 		meta nfproto ipv6 iifname "wana" ct direction original ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv6: inbound"
 		meta nfproto ipv4 iifname "wanb" ct direction original ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv4: inbound"
 		# Policies, first match wins: new forwarded connections from downlinks get
-		# the policy value in the packet mark only (§4.7 step 1.3, FR-POL-1, FR-POL-2).
-		meta nfproto ipv4 iifname { "lan", "dmz" } ct direction original ip saddr 198.51.100.25/32 meta l4proto tcp th dport 25 meta mark set meta mark & 0xff00ffff | 0x00c10000 return comment "policy smtp via a: selection uplink:a (1), ipv4, terminal"
-		meta nfproto ipv4 iifname "dmz" ct direction original ip daddr 192.0.2.0/24 meta l4proto udp th dport 5060-5070 meta mark set meta mark & 0xff00ffff | 0x00820000 return comment "policy voip: selection uplink:b (2), ipv4, falling through"
-		meta nfproto ipv4 iifname { "lan", "dmz" } ct direction original meta l4proto icmp meta mark set meta mark & 0xff00ffff | 0x00820000 return comment "policy ping: selection uplink:b (2), ipv4, falling through"
-		meta nfproto ipv6 iifname { "lan", "dmz" } ct direction original ip6 saddr 2001:db8:1::/64 meta l4proto sctp th dport 9899 meta mark set meta mark & 0xff00ffff | 0x00c10000 return comment "policy v6 sctp: selection uplink:a (1), ipv6, terminal"
-		meta nfproto ipv6 iifname { "lan", "dmz" } ct direction original meta l4proto ipv6-icmp meta mark set meta mark & 0xff00ffff | 0x00810000 return comment "policy v6 echo: selection uplink:a (1), ipv6, falling through"
+		# the policy value in the packet mark only, and their labels (§4.7 step 1.3).
+		meta nfproto ipv4 iifname @downlinks ct direction original ip saddr 198.51.100.25 meta l4proto tcp th dport 25 meta mark set meta mark & 0xff00ffff | 0x00c10000 ct label set 65 return comment "policy smtp via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv4 iifname "dmz" ct direction original ip daddr 192.0.2.0/24 meta l4proto udp th dport 5060-5070 meta mark set meta mark & 0xff00ffff | 0x00820000 ct label set 63 ct label set 64 ct label set 66 return comment "policy voip: selection uplink:b (2), ipv4, falling through"
+		meta nfproto ipv4 iifname @downlinks ct direction original meta l4proto icmp meta mark set meta mark & 0xff00ffff | 0x00820000 ct label set 66 return comment "policy ping: selection uplink:b (2), ipv4, falling through"
+		meta nfproto ipv6 iifname @downlinks ct direction original ip6 saddr 2001:db8:1::/64 meta l4proto sctp th dport 9899 meta mark set meta mark & 0xff00ffff | 0x00c10000 ct label set 65 return comment "policy v6 sctp: selection uplink:a (1), ipv6, terminal"
+		meta nfproto ipv6 iifname @downlinks ct direction original meta l4proto ipv6-icmp meta mark set meta mark & 0xff00ffff | 0x00810000 ct label set 65 return comment "policy v6 echo: selection uplink:a (1), ipv6, falling through"
+		# Unclaimed UDP: classified by the default stage (FR-UDP-2).
+		iifname @downlinks ct direction original meta l4proto udp ct label set 63 ct label set 64 return
 	}
 
 	chain output {
@@ -160,27 +205,33 @@ table inet polywan {
 	}
 
 	chain postrouting {
-		comment "§4.7 step 3: outgoing connections get the path they actually left through"
+		comment "§4.7 step 6: outgoing connections get the path they actually left through"
 		type filter hook postrouting priority -150; policy accept;
 		meta mark & 0x00c00000 == 0x00400000 return
 		ct state untracked return
+		# New forwarded connections that reached postrouting (FR-FW-7).
+		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv4 counter name fw_left_0_ipv4
+		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv6 counter name fw_left_0_ipv6
+		iifname "dmz" ct state new fib daddr type unicast meta nfproto ipv4 counter name fw_left_1_ipv4
+		iifname "dmz" ct state new fib daddr type unicast meta nfproto ipv6 counter name fw_left_1_ipv6
 		# Only unicast traffic is marked (§4.8).
 		ip daddr { 224.0.0.0/4, 255.255.255.255 } return
 		ip6 daddr ff00::/8 return
 		# Subnet-directed broadcasts of the egress interface (S2).
 		meta nfproto ipv4 fib daddr . oif type broadcast return
 		# Connections that already have a path keep it (INV-2).
-		ct mark & 0x00ff0000 != 0 return
-		meta nfproto ipv4 oifname "wana" ct direction original ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv4: outgoing"
-		meta nfproto ipv6 oifname "wana" ct direction original ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv6: outgoing"
-		meta nfproto ipv4 oifname "wanb" ct direction original ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv4: outgoing"
+		ct mark & 0x00ff0000 != 0x00000000 return
+		ct direction != original return
+		meta nfproto ipv4 oifname "wana" ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv4: outgoing"
+		meta nfproto ipv6 oifname "wana" ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv6: outgoing"
+		meta nfproto ipv4 oifname "wanb" ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv4: outgoing"
 	}
 
 	chain nat {
 		comment "§6: source NAT of traffic from the downlinks"
 		type nat hook postrouting priority 100; policy accept;
-		meta nfproto ipv4 iifname { "lan", "dmz" } oifname "wana" masquerade comment "uplink a (id 1), ipv4"
-		meta nfproto ipv6 iifname { "lan", "dmz" } oifname "wana" masquerade comment "uplink a (id 1), ipv6"
-		meta nfproto ipv4 iifname { "lan", "dmz" } oifname "wanb" masquerade comment "uplink b (id 2), ipv4"
+		meta nfproto ipv4 iifname @downlinks oifname "wana" masquerade comment "uplink a (id 1), ipv4"
+		meta nfproto ipv6 iifname @downlinks oifname "wana" masquerade comment "uplink a (id 1), ipv6"
+		meta nfproto ipv4 iifname @downlinks oifname "wanb" masquerade comment "uplink b (id 2), ipv4"
 	}
 }

@@ -699,10 +699,11 @@ fn impl4_slow_nft_and_persistence_do_not_delay_withdrawals() -> Result<()> {
     std::fs::remove_file(&slow)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(20))?;
     t.wait_for("the policy rule installed", Duration::from_secs(30), || {
-        // `udp`, or 17 without /etc/protocols.
-        Ok(t.router()
-            .sh("nft list table inet polywan")?
-            .contains("iifname \"lan\" ct direction original meta l4proto"))
+        // `udp`, or 17 without /etc/protocols; the policy's rule writes
+        // its selection value, the unclaimed UDP rule only labels.
+        Ok(t.router().sh("nft list table inet polywan")?.lines().any(|l| {
+            l.contains("iifname @downlinks ct direction original meta l4proto") && l.contains("meta mark set")
+        }))
     })
     .with_context(|| {
         format!(

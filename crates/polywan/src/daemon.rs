@@ -272,7 +272,7 @@ type SysctlJob = (Vec<sysctl::Setting>, bool);
 /// The nftables transaction being applied by the nftables lane (IMPL-4).
 struct NftFlight {
     seq: u64,
-    transaction: Arc<str>,
+    table: Arc<nft::Table>,
     configured: BTreeSet<Assignment>,
     /// The operations of the pass that started it, for the retry of a
     /// failure (FR-REC-5).
@@ -372,7 +372,7 @@ struct Daemon {
     /// the global settings, for example) gives no generation to wait for.
     planned: bool,
     /// What the desired generation was computed from.
-    last_desired: Option<(plan::Desired, Arc<str>, String)>,
+    last_desired: Option<(plan::Desired, Arc<nft::Table>, String)>,
     bus: Bus,
     /// Events of the current step, emitted in order once it ends.
     pending_events: Vec<NewEvent>,
@@ -406,11 +406,11 @@ struct Daemon {
     selected: BTreeMap<(Number, Family), select::Selected>,
     drained: BTreeSet<UplinkId>,
     route_failed: BTreeMap<PathKey, String>,
-    /// The transaction of the configuration (a function of it alone).
-    nft_transaction: Arc<str>,
-    /// The transaction last applied and the assignments it holds.
-    nft_applied: Option<(Arc<str>, BTreeSet<Assignment>)>,
-    nft_listing: Option<serde_json::Value>,
+    /// The table of the configuration and the observed snapshot (FR-FW-5).
+    nft_table: Arc<nft::Table>,
+    /// The table last applied and the assignments it holds.
+    nft_applied: Option<(Arc<nft::Table>, BTreeSet<Assignment>)>,
+    nft_listing: Option<nftctl::Listing>,
     nft_missing: bool,
     /// Configured paths that PolyWAN's table found at startup already assigns
     /// (warm adoption, FR-REC-8); `None` without such a table. The others
@@ -755,7 +755,7 @@ pub async fn run(opts: Options) -> Result<()> {
         selected: BTreeMap::new(),
         drained,
         route_failed: BTreeMap::new(),
-        nft_transaction: nft::transaction(&cfg).into(),
+        nft_table: nft_table(&cfg),
         nft_applied: None,
         nft_listing: None,
         nft_missing: false,
@@ -855,7 +855,7 @@ pub async fn run(opts: Options) -> Result<()> {
                 .into_iter()
                 .filter(|(k, interface)| {
                     nftctl::assigns(
-                        &listing,
+                        &listing.structure,
                         k.family.key(),
                         interface,
                         mask.encode(FieldValue::path(k.uplink)),
@@ -880,6 +880,13 @@ pub async fn run(opts: Options) -> Result<()> {
         info!("external firewall mode: marking and NAT are the administrator's responsibility (export-nft)");
     }
     d.event_loop(subscription, probe_rx, done_rx, orders_rx).await
+}
+
+/// The table of a configuration on the system as observed (FR-FW-5): the
+/// configured names until package 12 follows `permanent_mac`, the runtime
+/// sets' elements from package 9.
+fn nft_table(cfg: &Resolved) -> Arc<nft::Table> {
+    Arc::new(nft::generate(cfg, &nft::Snapshot::from_config(cfg)))
 }
 
 /// IMPL-6: a manifest this release does not recognise stops the start with
@@ -1198,7 +1205,7 @@ impl Daemon {
 
     /// The comparisons of PolyWAN's table listed by an inspection
     /// (FR-REC-6, FR-FW-2).
-    fn check_nft(&mut self, listing: std::result::Result<Option<serde_json::Value>, String>) {
+    fn check_nft(&mut self, listing: std::result::Result<Option<nftctl::Listing>, String>) {
         if self.cfg.firewall.mode == FirewallMode::External {
             match listing {
                 Ok(Some(_)) => {
@@ -1219,7 +1226,20 @@ impl Daemon {
         }
         match listing {
             Ok(listing) => {
-                let differs = listing.is_none() || (self.nft_listing.is_some() && listing != self.nft_listing);
+                // The structure against the listing recorded after the last
+                // replacement, the runtime sets' elements against the
+                // desired ones (FR-REC-6, design D10).
+                let differs = match (&listing, &self.nft_listing, &self.nft_applied) {
+                    (None, _, _) => true,
+                    (Some(l), Some(recorded), applied) => {
+                        let now = state::boottime_ms().unwrap_or(u64::MAX);
+                        l.structure != recorded.structure
+                            || applied
+                                .as_ref()
+                                .is_some_and(|(t, _)| !nftctl::element_drift(t, &l.elements, now).is_empty())
+                    }
+                    (Some(_), None, _) => false,
+                };
                 if differs && self.nft_applied.is_some() {
                     warn!("the nftables table is missing or was changed by a third party; it will be replaced");
                     self.count_removal(RepairedKind::Nftables);
@@ -2540,7 +2560,7 @@ impl Daemon {
         }
         let input = self.evaluate();
         let managed = self.cfg.firewall.mode == FirewallMode::Managed;
-        let transaction = Arc::clone(&self.nft_transaction);
+        let table = Arc::clone(&self.nft_table);
         let configured = self.assignments();
         // A transaction in flight keeps the nftables step as the barrier
         // until its outcome is known, also when the configuration went back
@@ -2548,7 +2568,7 @@ impl Daemon {
         let nft_pending = managed
             && (self.nft_missing
                 || self.nft_flight.is_some()
-                || self.nft_applied.as_ref().map(|(t, _)| t) != Some(&transaction));
+                || self.nft_applied.as_ref().map(|(t, _)| t) != Some(&table));
         let new_paths = if managed {
             let installed = self.nft_applied.as_ref().map(|(_, a)| a).or(self.nft_adopted.as_ref());
             // Only the assignments that the transaction in flight keeps are
@@ -2565,10 +2585,10 @@ impl Daemon {
         if self
             .last_desired
             .as_ref()
-            .is_none_or(|(d, t, digest)| *d != desired || *t != transaction || *digest != self.cfg.digest)
+            .is_none_or(|(d, t, digest)| *d != desired || *t != table || *digest != self.cfg.digest)
         {
             self.desired_generation += 1;
-            self.last_desired = Some((desired.clone(), Arc::clone(&transaction), self.cfg.digest.clone()));
+            self.last_desired = Some((desired.clone(), Arc::clone(&table), self.cfg.digest.clone()));
         }
         self.planned = true;
         let before = (!new_paths.is_empty()).then(|| plan::plan(&self.cfg, &plan::without(&input, &new_paths)));
@@ -2677,13 +2697,13 @@ impl Daemon {
                     let job = NftJob::Apply {
                         seq,
                         nft: self.cfg.firewall.nft_path.clone(),
-                        transaction: Arc::clone(&transaction),
+                        change: nft::Change::Replace(Arc::clone(&table)),
                     };
                     match self.lanes.nft(job) {
                         Ok(()) => {
                             self.nft_flight = Some(NftFlight {
                                 seq,
-                                transaction,
+                                table,
                                 configured,
                                 attempt,
                             })
@@ -2704,7 +2724,7 @@ impl Daemon {
     }
 
     /// The nftables lane applied a transaction, or failed to (FR-REC-5).
-    fn nft_applied(&mut self, seq: u64, result: std::result::Result<Option<serde_json::Value>, String>) {
+    fn nft_applied(&mut self, seq: u64, result: std::result::Result<Option<nftctl::Listing>, String>) {
         let Some(flight) = self.nft_flight.take_if(|f| f.seq == seq) else {
             return;
         };
@@ -2713,7 +2733,7 @@ impl Daemon {
             Ok(listing) => {
                 // The kernel holds this table, whatever the configuration
                 // became meanwhile: the next pass compares against it.
-                self.nft_applied = Some((flight.transaction, flight.configured));
+                self.nft_applied = Some((flight.table, flight.configured));
                 self.nft_missing = false;
                 self.nft_listing = listing;
                 self.applied_ops += 1;
@@ -3056,7 +3076,7 @@ impl Daemon {
         self.drained = drained;
         self.cfg = new;
         self.refresh_bindings();
-        self.nft_transaction = nft::transaction(&self.cfg).into();
+        self.nft_table = nft_table(&self.cfg);
         // Paths exist only for configured uplinks: those of removed uplinks
         // go at once, with their probers, and so do their metrics' totals
         // (an id names one uplink until it is forgotten, FR-MARK-4).
@@ -3124,7 +3144,12 @@ impl Daemon {
             Done::NftApplied { seq, result } => self.nft_applied(seq, result),
             Done::NftInspected { seq, table, flowtables } => {
                 if self.inspection.take_if(|s| *s == seq).is_some() {
-                    self.check_nft(table);
+                    // The lane runs its jobs in order: a listing that arrives
+                    // while a transaction is in flight was taken before it,
+                    // and is discarded (design D10).
+                    if self.nft_flight.is_none() {
+                        self.check_nft(table);
+                    }
                     self.record_flowtables(&flowtables);
                     self.dirty = true;
                 }

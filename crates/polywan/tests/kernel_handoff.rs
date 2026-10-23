@@ -149,7 +149,8 @@ async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_p
         .await
         .unwrap_or_else(fail)
     {
-        nftctl::apply(&nft_path(), &nft::transaction(cfg)).await.unwrap();
+        let table = nft::generate(cfg, &nft::Snapshot::from_config(cfg));
+        nftctl::apply(&nft_path(), &table.transaction(0)).await.unwrap();
         reconcile::execute(&client, &mut system, &scope, protocol, after)
             .await
             .unwrap_or_else(fail);

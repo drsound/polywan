@@ -47,7 +47,7 @@ esac
 target_dir=${CARGO_TARGET_DIR:-$repo/target}
 bindir=$target_dir/netns-suite
 # The daemon's kernel tests (crates/polywan/tests/kernel_*.rs).
-kernel_tests="kernel_netlink kernel_probe kernel_handoff"
+kernel_tests="kernel_netlink kernel_probe kernel_handoff kernel_ruleset"
 cd "$repo"
 
 if [ -n "$prebuilt" ]; then

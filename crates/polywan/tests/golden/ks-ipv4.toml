@@ -1,0 +1,26 @@
+# Generator golden configuration (nft::tests): IPv4 managed only, with the
+# kill switch and a terminal local policy, whose filter covers both
+# families while labels exist in IPv4 only (§4.7, FR-POL-6, FR-KS-6).
+[routing]
+fwmark_mask = 0x00ff0000
+overlay_kill_switch = true
+[[downlink]]
+interface = "lan"
+[[uplink]]
+name = "a"
+interface = "wana"
+priority = 1
+[uplink.ipv4]
+[[uplink]]
+name = "b"
+interface = "wanb"
+priority = 1
+[uplink.ipv4]
+[[overlay]]
+interface = "wg0"
+[[policy]]
+name = "backups only via a"
+scope = "local"
+user = 34
+uplink = "a"
+fallback = "block"

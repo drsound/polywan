@@ -1,0 +1,18 @@
+# Generator golden configuration (nft::tests): external firewall mode with
+# an overlay; the test adds the transport derived when export-nft runs.
+[firewall]
+mode = "external"
+[[downlink]]
+interface = "lan"
+[[uplink]]
+name = "a"
+interface = "wana"
+priority = 1
+[uplink.ipv4]
+[[uplink]]
+name = "b"
+interface = "wanb"
+priority = 1
+[uplink.ipv4]
+[[overlay]]
+interface = "wg0"

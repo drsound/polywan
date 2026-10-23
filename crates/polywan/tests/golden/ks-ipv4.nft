@@ -1,0 +1,402 @@
+table inet polywan {
+	counter fw_seen_0_ipv4 {
+		comment "downlink lan, ipv4: new forwarded connections seen (FR-FW-7)"
+	}
+
+	counter fw_left_0_ipv4 {
+		comment "downlink lan, ipv4: new forwarded connections that reached postrouting (FR-FW-7)"
+	}
+
+	counter fw_ks_0_ipv4 {
+		comment "downlink lan, ipv4: new forwarded connections rejected by the kill switch (FR-FW-7)"
+	}
+
+	counter ks_forward_1_ipv4 {
+		comment "uplink a (id 1), ipv4: blocked by the kill switch's forward stage"
+	}
+
+	counter ks_forward_1_ipv6 {
+		comment "uplink a (id 1), ipv6: blocked by the kill switch's forward stage"
+	}
+
+	counter ks_forward_2_ipv4 {
+		comment "uplink b (id 2), ipv4: blocked by the kill switch's forward stage"
+	}
+
+	counter ks_forward_2_ipv6 {
+		comment "uplink b (id 2), ipv6: blocked by the kill switch's forward stage"
+	}
+
+	counter ks_output_1_ipv4 {
+		comment "uplink a (id 1), ipv4: blocked by the kill switch's output stage"
+	}
+
+	counter ks_output_1_ipv6 {
+		comment "uplink a (id 1), ipv6: blocked by the kill switch's output stage"
+	}
+
+	counter ks_output_2_ipv4 {
+		comment "uplink b (id 2), ipv4: blocked by the kill switch's output stage"
+	}
+
+	counter ks_output_2_ipv6 {
+		comment "uplink b (id 2), ipv6: blocked by the kill switch's output stage"
+	}
+
+	counter ks_post_1_ipv4 {
+		comment "uplink a (id 1), ipv4: blocked by the kill switch's final stage"
+	}
+
+	counter ks_post_1_ipv6 {
+		comment "uplink a (id 1), ipv6: blocked by the kill switch's final stage"
+	}
+
+	counter ks_post_2_ipv4 {
+		comment "uplink b (id 2), ipv4: blocked by the kill switch's final stage"
+	}
+
+	counter ks_post_2_ipv6 {
+		comment "uplink b (id 2), ipv6: blocked by the kill switch's final stage"
+	}
+
+	set downlinks {
+		type ifname
+		comment "the downlinks' current interface names (FR-FW-5)"
+		elements = { "lan" }
+	}
+
+	set uplinks {
+		type ifname
+		comment "the uplinks' current interface names (FR-FW-5)"
+		elements = { "wana", "wanb" }
+	}
+
+	set transport_ff00ffff {
+		type mark
+		comment "the overlays' transport selectors under mask 0xff00ffff (FR-KS-5)"
+	}
+
+	set portal_1 {
+		type nf_proto
+		flags timeout
+		comment "uplink a (id 1): open while its portal-login window lasts (FR-KS-4)"
+	}
+
+	set portal_2 {
+		type nf_proto
+		flags timeout
+		comment "uplink b (id 2): open while its portal-login window lasts (FR-KS-4)"
+	}
+
+	chain prerouting {
+		comment "§4.7 step 1: restore the path of known connections, assign new inbound ones, classify forwarded ones"
+		type filter hook prerouting priority -150; policy accept;
+		meta nfproto != ipv4 return
+		# Only tracked unicast traffic is marked (§4.8).
+		ct state untracked return
+		meta pkttype != host return
+		# New forwarded connections seen, before the restorations (FR-FW-7).
+		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv4 counter name fw_seen_0_ipv4
+		# Restore the path value of the connection, for every path id (FR-MARK-3).
+		ct mark & 0x00ff0000 == 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return
+		ct mark & 0x00ff0000 == 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return
+		ct mark & 0x00ff0000 == 0x00030000 meta mark set meta mark & 0xff00ffff | 0x00030000 return
+		ct mark & 0x00ff0000 == 0x00040000 meta mark set meta mark & 0xff00ffff | 0x00040000 return
+		ct mark & 0x00ff0000 == 0x00050000 meta mark set meta mark & 0xff00ffff | 0x00050000 return
+		ct mark & 0x00ff0000 == 0x00060000 meta mark set meta mark & 0xff00ffff | 0x00060000 return
+		ct mark & 0x00ff0000 == 0x00070000 meta mark set meta mark & 0xff00ffff | 0x00070000 return
+		ct mark & 0x00ff0000 == 0x00080000 meta mark set meta mark & 0xff00ffff | 0x00080000 return
+		ct mark & 0x00ff0000 == 0x00090000 meta mark set meta mark & 0xff00ffff | 0x00090000 return
+		ct mark & 0x00ff0000 == 0x000a0000 meta mark set meta mark & 0xff00ffff | 0x000a0000 return
+		ct mark & 0x00ff0000 == 0x000b0000 meta mark set meta mark & 0xff00ffff | 0x000b0000 return
+		ct mark & 0x00ff0000 == 0x000c0000 meta mark set meta mark & 0xff00ffff | 0x000c0000 return
+		ct mark & 0x00ff0000 == 0x000d0000 meta mark set meta mark & 0xff00ffff | 0x000d0000 return
+		ct mark & 0x00ff0000 == 0x000e0000 meta mark set meta mark & 0xff00ffff | 0x000e0000 return
+		ct mark & 0x00ff0000 == 0x000f0000 meta mark set meta mark & 0xff00ffff | 0x000f0000 return
+		ct mark & 0x00ff0000 == 0x00100000 meta mark set meta mark & 0xff00ffff | 0x00100000 return
+		ct mark & 0x00ff0000 == 0x00110000 meta mark set meta mark & 0xff00ffff | 0x00110000 return
+		ct mark & 0x00ff0000 == 0x00120000 meta mark set meta mark & 0xff00ffff | 0x00120000 return
+		ct mark & 0x00ff0000 == 0x00130000 meta mark set meta mark & 0xff00ffff | 0x00130000 return
+		ct mark & 0x00ff0000 == 0x00140000 meta mark set meta mark & 0xff00ffff | 0x00140000 return
+		ct mark & 0x00ff0000 == 0x00150000 meta mark set meta mark & 0xff00ffff | 0x00150000 return
+		ct mark & 0x00ff0000 == 0x00160000 meta mark set meta mark & 0xff00ffff | 0x00160000 return
+		ct mark & 0x00ff0000 == 0x00170000 meta mark set meta mark & 0xff00ffff | 0x00170000 return
+		ct mark & 0x00ff0000 == 0x00180000 meta mark set meta mark & 0xff00ffff | 0x00180000 return
+		ct mark & 0x00ff0000 == 0x00190000 meta mark set meta mark & 0xff00ffff | 0x00190000 return
+		ct mark & 0x00ff0000 == 0x001a0000 meta mark set meta mark & 0xff00ffff | 0x001a0000 return
+		ct mark & 0x00ff0000 == 0x001b0000 meta mark set meta mark & 0xff00ffff | 0x001b0000 return
+		ct mark & 0x00ff0000 == 0x001c0000 meta mark set meta mark & 0xff00ffff | 0x001c0000 return
+		ct mark & 0x00ff0000 == 0x001d0000 meta mark set meta mark & 0xff00ffff | 0x001d0000 return
+		ct mark & 0x00ff0000 == 0x001e0000 meta mark set meta mark & 0xff00ffff | 0x001e0000 return
+		ct mark & 0x00ff0000 == 0x001f0000 meta mark set meta mark & 0xff00ffff | 0x001f0000 return
+		ct mark & 0x00ff0000 == 0x00200000 meta mark set meta mark & 0xff00ffff | 0x00200000 return
+		ct mark & 0x00ff0000 == 0x00210000 meta mark set meta mark & 0xff00ffff | 0x00210000 return
+		ct mark & 0x00ff0000 == 0x00220000 meta mark set meta mark & 0xff00ffff | 0x00220000 return
+		ct mark & 0x00ff0000 == 0x00230000 meta mark set meta mark & 0xff00ffff | 0x00230000 return
+		ct mark & 0x00ff0000 == 0x00240000 meta mark set meta mark & 0xff00ffff | 0x00240000 return
+		ct mark & 0x00ff0000 == 0x00250000 meta mark set meta mark & 0xff00ffff | 0x00250000 return
+		ct mark & 0x00ff0000 == 0x00260000 meta mark set meta mark & 0xff00ffff | 0x00260000 return
+		ct mark & 0x00ff0000 == 0x00270000 meta mark set meta mark & 0xff00ffff | 0x00270000 return
+		ct mark & 0x00ff0000 == 0x00280000 meta mark set meta mark & 0xff00ffff | 0x00280000 return
+		ct mark & 0x00ff0000 == 0x00290000 meta mark set meta mark & 0xff00ffff | 0x00290000 return
+		ct mark & 0x00ff0000 == 0x002a0000 meta mark set meta mark & 0xff00ffff | 0x002a0000 return
+		ct mark & 0x00ff0000 == 0x002b0000 meta mark set meta mark & 0xff00ffff | 0x002b0000 return
+		ct mark & 0x00ff0000 == 0x002c0000 meta mark set meta mark & 0xff00ffff | 0x002c0000 return
+		ct mark & 0x00ff0000 == 0x002d0000 meta mark set meta mark & 0xff00ffff | 0x002d0000 return
+		ct mark & 0x00ff0000 == 0x002e0000 meta mark set meta mark & 0xff00ffff | 0x002e0000 return
+		ct mark & 0x00ff0000 == 0x002f0000 meta mark set meta mark & 0xff00ffff | 0x002f0000 return
+		ct mark & 0x00ff0000 == 0x00300000 meta mark set meta mark & 0xff00ffff | 0x00300000 return
+		ct mark & 0x00ff0000 == 0x00310000 meta mark set meta mark & 0xff00ffff | 0x00310000 return
+		ct mark & 0x00ff0000 == 0x00320000 meta mark set meta mark & 0xff00ffff | 0x00320000 return
+		ct mark & 0x00ff0000 == 0x00330000 meta mark set meta mark & 0xff00ffff | 0x00330000 return
+		ct mark & 0x00ff0000 == 0x00340000 meta mark set meta mark & 0xff00ffff | 0x00340000 return
+		ct mark & 0x00ff0000 == 0x00350000 meta mark set meta mark & 0xff00ffff | 0x00350000 return
+		ct mark & 0x00ff0000 == 0x00360000 meta mark set meta mark & 0xff00ffff | 0x00360000 return
+		ct mark & 0x00ff0000 == 0x00370000 meta mark set meta mark & 0xff00ffff | 0x00370000 return
+		ct mark & 0x00ff0000 == 0x00380000 meta mark set meta mark & 0xff00ffff | 0x00380000 return
+		ct mark & 0x00ff0000 == 0x00390000 meta mark set meta mark & 0xff00ffff | 0x00390000 return
+		ct mark & 0x00ff0000 == 0x003a0000 meta mark set meta mark & 0xff00ffff | 0x003a0000 return
+		ct mark & 0x00ff0000 == 0x003b0000 meta mark set meta mark & 0xff00ffff | 0x003b0000 return
+		ct mark & 0x00ff0000 == 0x003c0000 meta mark set meta mark & 0xff00ffff | 0x003c0000 return
+		ct mark & 0x00ff0000 == 0x003d0000 meta mark set meta mark & 0xff00ffff | 0x003d0000 return
+		ct mark & 0x00ff0000 == 0x003e0000 meta mark set meta mark & 0xff00ffff | 0x003e0000 return
+		ct mark & 0x00ff0000 == 0x003f0000 meta mark set meta mark & 0xff00ffff | 0x003f0000 return
+		# Multicast and broadcast that the packet type misses (tunnels deliver
+		# them as host packets) are not assigned either (S2).
+		ip daddr { 224.0.0.0/4, 255.255.255.255 } return
+		ip6 daddr ff00::/8 return
+		meta nfproto ipv4 fib daddr type broadcast return
+		# New inbound connection on an uplink or through an overlay: assign its path (INV-5).
+		meta nfproto ipv4 iifname "wana" ct direction original ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv4: inbound"
+		meta nfproto ipv4 iifname "wanb" ct direction original ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv4: inbound"
+		iifname "wg0" ct direction original ct mark set ct mark & 0xff00ffff | 0x00030000 meta mark set meta mark & 0xff00ffff | 0x00030000 return comment "overlay wg0 (id 3): inbound"
+		# Unclaimed connections during a portal-login window (FR-KS-4).
+		iifname @downlinks ct direction original meta nfproto @portal_1 ct label set 65 comment "uplink a (id 1): portal-login window"
+		iifname @downlinks ct direction original meta nfproto @portal_2 ct label set 66 comment "uplink b (id 2): portal-login window"
+		# Unclaimed UDP: classified by the default stage (FR-UDP-2).
+		iifname @downlinks ct direction original meta l4proto udp ct label set 63 ct label set 64 return
+	}
+
+	chain output {
+		comment "§4.7 step 2: route chain, so that a restored mark triggers a new routing decision"
+		type route hook output priority -150; policy accept;
+		meta nfproto != ipv4 return
+		# Probe traffic keeps its probe value (INV-6).
+		meta mark & 0x00c00000 == 0x00400000 return
+		ct state untracked return
+		# Restore the path value of the connection, for every path id (FR-MARK-3).
+		ct mark & 0x00ff0000 == 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return
+		ct mark & 0x00ff0000 == 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return
+		ct mark & 0x00ff0000 == 0x00030000 meta mark set meta mark & 0xff00ffff | 0x00030000 return
+		ct mark & 0x00ff0000 == 0x00040000 meta mark set meta mark & 0xff00ffff | 0x00040000 return
+		ct mark & 0x00ff0000 == 0x00050000 meta mark set meta mark & 0xff00ffff | 0x00050000 return
+		ct mark & 0x00ff0000 == 0x00060000 meta mark set meta mark & 0xff00ffff | 0x00060000 return
+		ct mark & 0x00ff0000 == 0x00070000 meta mark set meta mark & 0xff00ffff | 0x00070000 return
+		ct mark & 0x00ff0000 == 0x00080000 meta mark set meta mark & 0xff00ffff | 0x00080000 return
+		ct mark & 0x00ff0000 == 0x00090000 meta mark set meta mark & 0xff00ffff | 0x00090000 return
+		ct mark & 0x00ff0000 == 0x000a0000 meta mark set meta mark & 0xff00ffff | 0x000a0000 return
+		ct mark & 0x00ff0000 == 0x000b0000 meta mark set meta mark & 0xff00ffff | 0x000b0000 return
+		ct mark & 0x00ff0000 == 0x000c0000 meta mark set meta mark & 0xff00ffff | 0x000c0000 return
+		ct mark & 0x00ff0000 == 0x000d0000 meta mark set meta mark & 0xff00ffff | 0x000d0000 return
+		ct mark & 0x00ff0000 == 0x000e0000 meta mark set meta mark & 0xff00ffff | 0x000e0000 return
+		ct mark & 0x00ff0000 == 0x000f0000 meta mark set meta mark & 0xff00ffff | 0x000f0000 return
+		ct mark & 0x00ff0000 == 0x00100000 meta mark set meta mark & 0xff00ffff | 0x00100000 return
+		ct mark & 0x00ff0000 == 0x00110000 meta mark set meta mark & 0xff00ffff | 0x00110000 return
+		ct mark & 0x00ff0000 == 0x00120000 meta mark set meta mark & 0xff00ffff | 0x00120000 return
+		ct mark & 0x00ff0000 == 0x00130000 meta mark set meta mark & 0xff00ffff | 0x00130000 return
+		ct mark & 0x00ff0000 == 0x00140000 meta mark set meta mark & 0xff00ffff | 0x00140000 return
+		ct mark & 0x00ff0000 == 0x00150000 meta mark set meta mark & 0xff00ffff | 0x00150000 return
+		ct mark & 0x00ff0000 == 0x00160000 meta mark set meta mark & 0xff00ffff | 0x00160000 return
+		ct mark & 0x00ff0000 == 0x00170000 meta mark set meta mark & 0xff00ffff | 0x00170000 return
+		ct mark & 0x00ff0000 == 0x00180000 meta mark set meta mark & 0xff00ffff | 0x00180000 return
+		ct mark & 0x00ff0000 == 0x00190000 meta mark set meta mark & 0xff00ffff | 0x00190000 return
+		ct mark & 0x00ff0000 == 0x001a0000 meta mark set meta mark & 0xff00ffff | 0x001a0000 return
+		ct mark & 0x00ff0000 == 0x001b0000 meta mark set meta mark & 0xff00ffff | 0x001b0000 return
+		ct mark & 0x00ff0000 == 0x001c0000 meta mark set meta mark & 0xff00ffff | 0x001c0000 return
+		ct mark & 0x00ff0000 == 0x001d0000 meta mark set meta mark & 0xff00ffff | 0x001d0000 return
+		ct mark & 0x00ff0000 == 0x001e0000 meta mark set meta mark & 0xff00ffff | 0x001e0000 return
+		ct mark & 0x00ff0000 == 0x001f0000 meta mark set meta mark & 0xff00ffff | 0x001f0000 return
+		ct mark & 0x00ff0000 == 0x00200000 meta mark set meta mark & 0xff00ffff | 0x00200000 return
+		ct mark & 0x00ff0000 == 0x00210000 meta mark set meta mark & 0xff00ffff | 0x00210000 return
+		ct mark & 0x00ff0000 == 0x00220000 meta mark set meta mark & 0xff00ffff | 0x00220000 return
+		ct mark & 0x00ff0000 == 0x00230000 meta mark set meta mark & 0xff00ffff | 0x00230000 return
+		ct mark & 0x00ff0000 == 0x00240000 meta mark set meta mark & 0xff00ffff | 0x00240000 return
+		ct mark & 0x00ff0000 == 0x00250000 meta mark set meta mark & 0xff00ffff | 0x00250000 return
+		ct mark & 0x00ff0000 == 0x00260000 meta mark set meta mark & 0xff00ffff | 0x00260000 return
+		ct mark & 0x00ff0000 == 0x00270000 meta mark set meta mark & 0xff00ffff | 0x00270000 return
+		ct mark & 0x00ff0000 == 0x00280000 meta mark set meta mark & 0xff00ffff | 0x00280000 return
+		ct mark & 0x00ff0000 == 0x00290000 meta mark set meta mark & 0xff00ffff | 0x00290000 return
+		ct mark & 0x00ff0000 == 0x002a0000 meta mark set meta mark & 0xff00ffff | 0x002a0000 return
+		ct mark & 0x00ff0000 == 0x002b0000 meta mark set meta mark & 0xff00ffff | 0x002b0000 return
+		ct mark & 0x00ff0000 == 0x002c0000 meta mark set meta mark & 0xff00ffff | 0x002c0000 return
+		ct mark & 0x00ff0000 == 0x002d0000 meta mark set meta mark & 0xff00ffff | 0x002d0000 return
+		ct mark & 0x00ff0000 == 0x002e0000 meta mark set meta mark & 0xff00ffff | 0x002e0000 return
+		ct mark & 0x00ff0000 == 0x002f0000 meta mark set meta mark & 0xff00ffff | 0x002f0000 return
+		ct mark & 0x00ff0000 == 0x00300000 meta mark set meta mark & 0xff00ffff | 0x00300000 return
+		ct mark & 0x00ff0000 == 0x00310000 meta mark set meta mark & 0xff00ffff | 0x00310000 return
+		ct mark & 0x00ff0000 == 0x00320000 meta mark set meta mark & 0xff00ffff | 0x00320000 return
+		ct mark & 0x00ff0000 == 0x00330000 meta mark set meta mark & 0xff00ffff | 0x00330000 return
+		ct mark & 0x00ff0000 == 0x00340000 meta mark set meta mark & 0xff00ffff | 0x00340000 return
+		ct mark & 0x00ff0000 == 0x00350000 meta mark set meta mark & 0xff00ffff | 0x00350000 return
+		ct mark & 0x00ff0000 == 0x00360000 meta mark set meta mark & 0xff00ffff | 0x00360000 return
+		ct mark & 0x00ff0000 == 0x00370000 meta mark set meta mark & 0xff00ffff | 0x00370000 return
+		ct mark & 0x00ff0000 == 0x00380000 meta mark set meta mark & 0xff00ffff | 0x00380000 return
+		ct mark & 0x00ff0000 == 0x00390000 meta mark set meta mark & 0xff00ffff | 0x00390000 return
+		ct mark & 0x00ff0000 == 0x003a0000 meta mark set meta mark & 0xff00ffff | 0x003a0000 return
+		ct mark & 0x00ff0000 == 0x003b0000 meta mark set meta mark & 0xff00ffff | 0x003b0000 return
+		ct mark & 0x00ff0000 == 0x003c0000 meta mark set meta mark & 0xff00ffff | 0x003c0000 return
+		ct mark & 0x00ff0000 == 0x003d0000 meta mark set meta mark & 0xff00ffff | 0x003d0000 return
+		ct mark & 0x00ff0000 == 0x003e0000 meta mark set meta mark & 0xff00ffff | 0x003e0000 return
+		ct mark & 0x00ff0000 == 0x003f0000 meta mark set meta mark & 0xff00ffff | 0x003f0000 return
+	}
+
+	chain output_filter {
+		comment "§4.7 step 3: the local policies' filter (FR-POL-6) and the kill switch's output stage"
+		type filter hook output priority 0; policy accept;
+		jump local_policies
+		# Connections pinned to an overlay: the route chain moves them into it,
+		# the final stage checks their device (FR-KS-2).
+		ct mark & 0x00ff0000 { 0x00030000 } return
+		jump ks_output
+	}
+
+	chain forward_filter {
+		comment "§4.7 step 4: the kill switch's forward stage (FR-KS-2)"
+		type filter hook forward priority 0; policy accept;
+		jump ks_forward
+	}
+
+	chain postrouting {
+		comment "§4.7 step 6: outgoing connections get the path they actually left through"
+		type filter hook postrouting priority -150; policy accept;
+		meta nfproto != ipv4 return
+		meta mark & 0x00c00000 == 0x00400000 return
+		ct state untracked return
+		# New forwarded connections that reached postrouting (FR-FW-7).
+		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv4 counter name fw_left_0_ipv4
+		# Only unicast traffic is marked (§4.8).
+		ip daddr { 224.0.0.0/4, 255.255.255.255 } return
+		ip6 daddr ff00::/8 return
+		# Subnet-directed broadcasts of the egress interface (S2).
+		meta nfproto ipv4 fib daddr . oif type broadcast return
+		# Connections that already have a path keep it (INV-2).
+		ct mark & 0x00ff0000 != 0x00000000 return
+		ct direction != original return
+		meta nfproto ipv4 oifname "wana" ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv4: outgoing"
+		meta nfproto ipv4 oifname "wanb" ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv4: outgoing"
+		# A transport, and router traffic with foreign mark bits, never get an
+		# overlay's path (FR-ROUTE-8).
+		meta mark & 0xff00ffff @transport_ff00ffff return
+		meta iif 0 meta mark & 0xff00ffff != 0x00000000 return
+		oifname "wg0" ct mark set ct mark & 0xff00ffff | 0x00030000 meta mark set meta mark & 0xff00ffff | 0x00030000 return comment "overlay wg0 (id 3): outgoing"
+	}
+
+	chain ks_final {
+		comment "§4.7 step 7: the kill switch's final stage, authoritative (FR-KS-2)"
+		type filter hook postrouting priority 0; policy accept;
+		jump ks_post
+	}
+
+	chain nat {
+		comment "§6: source NAT of traffic from the downlinks"
+		type nat hook postrouting priority 100; policy accept;
+		meta nfproto ipv4 iifname @downlinks oifname "wana" masquerade comment "uplink a (id 1), ipv4"
+		meta nfproto ipv4 iifname @downlinks oifname "wanb" masquerade comment "uplink b (id 2), ipv4"
+	}
+
+	chain local_policies {
+		comment "FR-POL-6: local policies in declaration order, the terminal ones' verdicts, their labels"
+		# A transport is never classified, labelled or rejected by a local policy.
+		meta mark & 0xff00ffff @transport_ff00ffff return
+		# Traffic the router needs, whatever its policies (FR-POL-6).
+		fib daddr type { broadcast, multicast } return
+		ip6 daddr ff00::/8 return
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
+		udp sport 68 udp dport 67 return
+		udp sport 546 udp dport 547 return
+		ct state related meta l4proto { icmp, ipv6-icmp } return
+		# Local policies in declaration order: the first match ends their evaluation.
+		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } ct direction original ct mark & 0x00ff0000 == 0x00000000 ct label set 65 comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } oifname "wana" return comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" meta l4proto tcp reject with tcp reset comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" reject with icmpx admin-prohibited comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } return comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } oifname "wana" return comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
+		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" meta l4proto tcp reject with tcp reset comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
+		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" reject with icmpx admin-prohibited comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
+		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } return comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
+		# Unclaimed connections during a portal-login window (FR-KS-4).
+		meta nfproto ipv4 ct direction original ct mark & 0x00ff0000 == 0x00000000 meta nfproto @portal_1 ct label set 65 comment "uplink a (id 1): portal-login window"
+		meta nfproto ipv4 ct direction original ct mark & 0x00ff0000 == 0x00000000 meta nfproto @portal_2 ct label set 66 comment "uplink b (id 2): portal-login window"
+	}
+
+	chain ks_forward {
+		comment "FR-KS-2: forwarded packets leaving an uplink, exceptions return, the rest is rejected"
+		oifname != @uplinks return
+		ct direction reply oifname "wana" ct mark & 0x00ff0000 == 0x00010000 return comment "uplink a (id 1): replies of its connections (INV-5)"
+		ct direction reply oifname "wanb" ct mark & 0x00ff0000 == 0x00020000 return comment "uplink b (id 2): replies of its connections (INV-5)"
+		oifname "wana" meta mark & 0x00ff0000 == 0x00410000 return comment "uplink a (id 1): its probes (INV-6)"
+		oifname "wanb" meta mark & 0x00ff0000 == 0x00420000 return comment "uplink b (id 2): its probes (INV-6)"
+		meta mark & 0xff00ffff @transport_ff00ffff return
+		oifname "wana" ct label 65 return comment "uplink a (id 1): connections authorised for it (FR-KS-4)"
+		oifname "wanb" ct label 66 return comment "uplink b (id 2): connections authorised for it (FR-KS-4)"
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
+		udp sport 68 udp dport 67 return
+		udp sport 546 udp dport 547 return
+		ct state related meta l4proto { icmp, ipv6-icmp } return
+		# New forwarded connections rejected here never reach postrouting (FR-FW-7).
+		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv4 counter name fw_ks_0_ipv4
+		oifname "wana" meta nfproto ipv4 meta l4proto tcp counter name ks_forward_1_ipv4 reject with tcp reset comment "uplink a (id 1), ipv4: blocked by the kill switch"
+		oifname "wana" meta nfproto ipv4 counter name ks_forward_1_ipv4 reject with icmpx admin-prohibited comment "uplink a (id 1), ipv4: blocked by the kill switch"
+		oifname "wana" meta nfproto ipv6 meta l4proto tcp counter name ks_forward_1_ipv6 reject with tcp reset comment "uplink a (id 1), ipv6: blocked by the kill switch"
+		oifname "wana" meta nfproto ipv6 counter name ks_forward_1_ipv6 reject with icmpx admin-prohibited comment "uplink a (id 1), ipv6: blocked by the kill switch"
+		oifname "wanb" meta nfproto ipv4 meta l4proto tcp counter name ks_forward_2_ipv4 reject with tcp reset comment "uplink b (id 2), ipv4: blocked by the kill switch"
+		oifname "wanb" meta nfproto ipv4 counter name ks_forward_2_ipv4 reject with icmpx admin-prohibited comment "uplink b (id 2), ipv4: blocked by the kill switch"
+		oifname "wanb" meta nfproto ipv6 meta l4proto tcp counter name ks_forward_2_ipv6 reject with tcp reset comment "uplink b (id 2), ipv6: blocked by the kill switch"
+		oifname "wanb" meta nfproto ipv6 counter name ks_forward_2_ipv6 reject with icmpx admin-prohibited comment "uplink b (id 2), ipv6: blocked by the kill switch"
+	}
+
+	chain ks_output {
+		comment "FR-KS-2: router packets leaving an uplink, exceptions return, the rest is rejected"
+		oifname != @uplinks return
+		ct direction reply oifname "wana" ct mark & 0x00ff0000 == 0x00010000 return comment "uplink a (id 1): replies of its connections (INV-5)"
+		ct direction reply oifname "wanb" ct mark & 0x00ff0000 == 0x00020000 return comment "uplink b (id 2): replies of its connections (INV-5)"
+		oifname "wana" meta mark & 0x00ff0000 == 0x00410000 return comment "uplink a (id 1): its probes (INV-6)"
+		oifname "wanb" meta mark & 0x00ff0000 == 0x00420000 return comment "uplink b (id 2): its probes (INV-6)"
+		meta mark & 0xff00ffff @transport_ff00ffff return
+		oifname "wana" ct label 65 return comment "uplink a (id 1): connections authorised for it (FR-KS-4)"
+		oifname "wanb" ct label 66 return comment "uplink b (id 2): connections authorised for it (FR-KS-4)"
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
+		udp sport 68 udp dport 67 return
+		udp sport 546 udp dport 547 return
+		ct state related meta l4proto { icmp, ipv6-icmp } return
+		oifname "wana" meta nfproto ipv4 meta l4proto tcp counter name ks_output_1_ipv4 reject with tcp reset comment "uplink a (id 1), ipv4: blocked by the kill switch"
+		oifname "wana" meta nfproto ipv4 counter name ks_output_1_ipv4 reject with icmpx admin-prohibited comment "uplink a (id 1), ipv4: blocked by the kill switch"
+		oifname "wana" meta nfproto ipv6 meta l4proto tcp counter name ks_output_1_ipv6 reject with tcp reset comment "uplink a (id 1), ipv6: blocked by the kill switch"
+		oifname "wana" meta nfproto ipv6 counter name ks_output_1_ipv6 reject with icmpx admin-prohibited comment "uplink a (id 1), ipv6: blocked by the kill switch"
+		oifname "wanb" meta nfproto ipv4 meta l4proto tcp counter name ks_output_2_ipv4 reject with tcp reset comment "uplink b (id 2), ipv4: blocked by the kill switch"
+		oifname "wanb" meta nfproto ipv4 counter name ks_output_2_ipv4 reject with icmpx admin-prohibited comment "uplink b (id 2), ipv4: blocked by the kill switch"
+		oifname "wanb" meta nfproto ipv6 meta l4proto tcp counter name ks_output_2_ipv6 reject with tcp reset comment "uplink b (id 2), ipv6: blocked by the kill switch"
+		oifname "wanb" meta nfproto ipv6 counter name ks_output_2_ipv6 reject with icmpx admin-prohibited comment "uplink b (id 2), ipv6: blocked by the kill switch"
+	}
+
+	chain ks_post {
+		comment "FR-KS-2: the final check of the actual device, exceptions return, the rest is dropped"
+		oifname != @uplinks return
+		ct direction reply oifname "wana" ct mark & 0x00ff0000 == 0x00010000 return comment "uplink a (id 1): replies of its connections (INV-5)"
+		ct direction reply oifname "wanb" ct mark & 0x00ff0000 == 0x00020000 return comment "uplink b (id 2): replies of its connections (INV-5)"
+		oifname "wana" meta mark & 0x00ff0000 == 0x00410000 return comment "uplink a (id 1): its probes (INV-6)"
+		oifname "wanb" meta mark & 0x00ff0000 == 0x00420000 return comment "uplink b (id 2): its probes (INV-6)"
+		meta mark & 0xff00ffff @transport_ff00ffff return
+		oifname "wana" ct label 65 return comment "uplink a (id 1): connections authorised for it (FR-KS-4)"
+		oifname "wanb" ct label 66 return comment "uplink b (id 2): connections authorised for it (FR-KS-4)"
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
+		udp sport 68 udp dport 67 return
+		udp sport 546 udp dport 547 return
+		ct state related meta l4proto { icmp, ipv6-icmp } return
+		oifname "wana" meta nfproto ipv4 counter name ks_post_1_ipv4 drop comment "uplink a (id 1), ipv4: blocked by the kill switch"
+		oifname "wana" meta nfproto ipv6 counter name ks_post_1_ipv6 drop comment "uplink a (id 1), ipv6: blocked by the kill switch"
+		oifname "wanb" meta nfproto ipv4 counter name ks_post_2_ipv4 drop comment "uplink b (id 2), ipv4: blocked by the kill switch"
+		oifname "wanb" meta nfproto ipv6 counter name ks_post_2_ipv6 drop comment "uplink b (id 2), ipv6: blocked by the kill switch"
+	}
+}

@@ -1,10 +1,35 @@
 table inet polywan {
+	counter fw_seen_0_ipv4 {
+		comment "downlink lan, ipv4: new forwarded connections seen (FR-FW-7)"
+	}
+
+	counter fw_seen_0_ipv6 {
+		comment "downlink lan, ipv6: new forwarded connections seen (FR-FW-7)"
+	}
+
+	counter fw_left_0_ipv4 {
+		comment "downlink lan, ipv4: new forwarded connections that reached postrouting (FR-FW-7)"
+	}
+
+	counter fw_left_0_ipv6 {
+		comment "downlink lan, ipv6: new forwarded connections that reached postrouting (FR-FW-7)"
+	}
+
+	set downlinks {
+		type ifname
+		comment "the downlinks' current interface names (FR-FW-5)"
+		elements = { "lan" }
+	}
+
 	chain prerouting {
-		comment "§4.7 step 1: restore the path of known connections, assign new inbound ones"
+		comment "§4.7 step 1: restore the path of known connections, assign new inbound ones, classify forwarded ones"
 		type filter hook prerouting priority -150; policy accept;
 		# Only tracked unicast traffic is marked (§4.8).
 		ct state untracked return
 		meta pkttype != host return
+		# New forwarded connections seen, before the restorations (FR-FW-7).
+		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv4 counter name fw_seen_0_ipv4
+		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv6 counter name fw_seen_0_ipv6
 		# Restore the path value of the connection, for every path id (FR-MARK-3).
 		ct mark & 0x00ff0000 == 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return
 		ct mark & 0x00ff0000 == 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return
@@ -74,12 +99,14 @@ table inet polywan {
 		ip daddr { 224.0.0.0/4, 255.255.255.255 } return
 		ip6 daddr ff00::/8 return
 		meta nfproto ipv4 fib daddr type broadcast return
-		# New inbound connection on an uplink: assign that uplink's path (INV-5).
+		# New inbound connection on an uplink or through an overlay: assign its path (INV-5).
 		meta nfproto ipv4 iifname "wana" ct direction original ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv4: inbound"
 		meta nfproto ipv6 iifname "wana" ct direction original ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv6: inbound"
 		meta nfproto ipv4 iifname "wanb" ct direction original ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv4: inbound"
 		meta nfproto ipv6 iifname "wanb" ct direction original ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv6: inbound"
 		meta nfproto ipv6 iifname "ppp0" ct direction original ct mark set ct mark & 0xff00ffff | 0x00030000 meta mark set meta mark & 0xff00ffff | 0x00030000 return comment "uplink c (id 3), ipv6: inbound"
+		# Unclaimed UDP: classified by the default stage (FR-UDP-2).
+		iifname @downlinks ct direction original meta l4proto udp ct label set 63 ct label set 64 return
 	}
 
 	chain output {
@@ -155,29 +182,33 @@ table inet polywan {
 	}
 
 	chain postrouting {
-		comment "§4.7 step 3: outgoing connections get the path they actually left through"
+		comment "§4.7 step 6: outgoing connections get the path they actually left through"
 		type filter hook postrouting priority -150; policy accept;
 		meta mark & 0x00c00000 == 0x00400000 return
 		ct state untracked return
+		# New forwarded connections that reached postrouting (FR-FW-7).
+		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv4 counter name fw_left_0_ipv4
+		iifname "lan" ct state new fib daddr type unicast meta nfproto ipv6 counter name fw_left_0_ipv6
 		# Only unicast traffic is marked (§4.8).
 		ip daddr { 224.0.0.0/4, 255.255.255.255 } return
 		ip6 daddr ff00::/8 return
 		# Subnet-directed broadcasts of the egress interface (S2).
 		meta nfproto ipv4 fib daddr . oif type broadcast return
 		# Connections that already have a path keep it (INV-2).
-		ct mark & 0x00ff0000 != 0 return
-		meta nfproto ipv4 oifname "wana" ct direction original ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv4: outgoing"
-		meta nfproto ipv6 oifname "wana" ct direction original ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv6: outgoing"
-		meta nfproto ipv4 oifname "wanb" ct direction original ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv4: outgoing"
-		meta nfproto ipv6 oifname "wanb" ct direction original ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv6: outgoing"
-		meta nfproto ipv6 oifname "ppp0" ct direction original ct mark set ct mark & 0xff00ffff | 0x00030000 meta mark set meta mark & 0xff00ffff | 0x00030000 return comment "uplink c (id 3), ipv6: outgoing"
+		ct mark & 0x00ff0000 != 0x00000000 return
+		ct direction != original return
+		meta nfproto ipv4 oifname "wana" ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv4: outgoing"
+		meta nfproto ipv6 oifname "wana" ct mark set ct mark & 0xff00ffff | 0x00010000 meta mark set meta mark & 0xff00ffff | 0x00010000 return comment "uplink a (id 1), ipv6: outgoing"
+		meta nfproto ipv4 oifname "wanb" ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv4: outgoing"
+		meta nfproto ipv6 oifname "wanb" ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv6: outgoing"
+		meta nfproto ipv6 oifname "ppp0" ct mark set ct mark & 0xff00ffff | 0x00030000 meta mark set meta mark & 0xff00ffff | 0x00030000 return comment "uplink c (id 3), ipv6: outgoing"
 	}
 
 	chain nat {
 		comment "§6: source NAT of traffic from the downlinks"
 		type nat hook postrouting priority 100; policy accept;
-		meta nfproto ipv4 iifname { "lan" } oifname "wana" masquerade comment "uplink a (id 1), ipv4"
-		meta nfproto ipv6 iifname { "lan" } oifname "wana" masquerade comment "uplink a (id 1), ipv6"
-		meta nfproto ipv6 iifname { "lan" } oifname "wanb" snat ip6 to 2001:db8:1::1 comment "uplink b (id 2), ipv6"
+		meta nfproto ipv4 iifname @downlinks oifname "wana" masquerade comment "uplink a (id 1), ipv4"
+		meta nfproto ipv6 iifname @downlinks oifname "wana" masquerade comment "uplink a (id 1), ipv6"
+		meta nfproto ipv6 iifname @downlinks oifname "wanb" snat ip6 to 2001:db8:1::1 comment "uplink b (id 2), ipv6"
 	}
 }

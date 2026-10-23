@@ -763,6 +763,7 @@ mod tests {
                 name: "all".into(),
                 index: 0,
                 family,
+                managed: true,
                 who: LocalWho::Uid(1000),
                 destination: Some(all.parse().unwrap()),
                 protocol: None,

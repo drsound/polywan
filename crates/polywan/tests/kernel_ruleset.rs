@@ -1,0 +1,492 @@
+//! The generated ruleset against the running kernel (SPEC.md §4.7, §7):
+//! every golden table loads; the terminal local policies' filter
+//! (FR-POL-6); the kill switch's output and forward stages with their
+//! exceptions (FR-KS-2, FR-KS-3); windows keeping their remaining time
+//! across replacements (FR-KS-7); the portal window's labels on unclaimed
+//! UDP (FR-KS-4, FR-UDP-2); the readiness barrier reading the generated
+//! assignments. Run as root under `unshare -n` (see kernel_netlink.rs).
+//! The tests of this file share one namespace: each uses its own interfaces
+//! and replaces PolyWAN's table.
+
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::net::SocketAddr;
+use std::os::unix::process::CommandExt as _;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use polywan::config::{self, Lift, Resolved};
+use polywan::model::{Family, FieldValue, UplinkId};
+use polywan::nft::{self, Snapshot, Window, WindowKind};
+use polywan::nftctl;
+use polywan::state::boottime_ms;
+
+mod common;
+use common::{private_netns, sh};
+
+const GOLDENS: [(&str, &str); 7] = [
+    ("ipv4", include_str!("golden/ipv4.nft")),
+    ("dual", include_str!("golden/dual.nft")),
+    ("policies", include_str!("golden/policies.nft")),
+    ("ks-router", include_str!("golden/ks-router.nft")),
+    ("ks-laptop", include_str!("golden/ks-laptop.nft")),
+    ("ks-ipv4", include_str!("golden/ks-ipv4.nft")),
+    ("external", include_str!("golden/external.nft")),
+];
+
+const LIFT: Lift = Lift {
+    local: true,
+    overlays: true,
+};
+
+fn nft_path() -> PathBuf {
+    ["/usr/local/sbin/nft", "/usr/sbin/nft", "/sbin/nft"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.exists())
+        .expect("nft")
+}
+
+/// `nft -f -` with `text`; the error output on failure.
+fn nft(text: &str) -> Result<(), String> {
+    let mut child = Command::new(nft_path())
+        .args(["-f", "-"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("nft");
+    child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+}
+
+fn nft_out(args: &[&str]) -> String {
+    let out = Command::new(nft_path()).args(args).output().expect("nft");
+    assert!(
+        out.status.success(),
+        "nft {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn resolved(text: &str) -> Resolved {
+    config::resolve_lifting(Arc::new(config::parse(text).unwrap()), &[], LIFT).unwrap()
+}
+
+fn now() -> u64 {
+    boottime_ms().unwrap()
+}
+
+fn install(table: &nft::Table) {
+    nft(&table.transaction(now())).unwrap();
+}
+
+fn uplink(cfg: &Resolved, name: &str) -> UplinkId {
+    cfg.uplinks.iter().find(|u| u.name == name).unwrap().id
+}
+
+/// The packet counts of a table's named counters.
+fn counters(table: &str) -> BTreeMap<String, u64> {
+    let v: serde_json::Value =
+        serde_json::from_str(&nft_out(&["-j", "list", "counters", "table", "inet", table])).unwrap();
+    v["nftables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o.get("counter"))
+        .map(|c| (c["name"].as_str().unwrap().to_owned(), c["packets"].as_u64().unwrap()))
+        .collect()
+}
+
+fn dummy(name: &str, address: &str) {
+    let _ = Command::new("ip")
+        .args(["link", "del", name])
+        .stderr(Stdio::null())
+        .status();
+    sh(&format!(
+        "ip link set lo up && ip link add {name} type dummy && ip addr add {address} dev {name} && ip link set {name} up"
+    ));
+}
+
+/// An observation table after every other chain: a named counter per
+/// rule, counting what leaves.
+fn observe(rules: &[(&str, &str)]) {
+    let mut t = String::from("add table inet obs\ndelete table inet obs\ntable inet obs {\n");
+    for (name, _) in rules {
+        t += &format!("counter {name} {{ }}\n");
+    }
+    t += "chain post {\ntype filter hook postrouting priority 300; policy accept;\n";
+    for (name, rule) in rules {
+        t += &format!("{rule} counter name {name}\n");
+    }
+    t += "}\n}\n";
+    nft(&t).unwrap();
+}
+
+/// A TCP connection attempt from a program running as `uid`: `refused`,
+/// `timeout` (the SYN left and nobody answered) or bash's error.
+fn tcp_as(uid: u32, destination: &str) -> String {
+    let (ip, port) = destination.rsplit_once(':').unwrap();
+    let out = Command::new("timeout")
+        .args(["1", "bash", "-c", &format!("exec 3<>/dev/tcp/{ip}/{port}")])
+        .uid(uid)
+        .gid(uid)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    match out.status.code() {
+        Some(124) => "timeout".into(),
+        _ if err.contains("Connection refused") => "refused".into(),
+        _ => format!("{:?}: {err}", out.status.code()),
+    }
+}
+
+/// A UDP datagram from a program running as `uid`: `sent` or bash's error.
+fn udp_as(uid: u32, destination: &str) -> String {
+    let (ip, port) = destination.rsplit_once(':').unwrap();
+    let out = Command::new("timeout")
+        .args(["1", "bash", "-c", &format!("echo x > /dev/udp/{ip}/{port}")])
+        .uid(uid)
+        .gid(uid)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if out.status.success() {
+        "sent".into()
+    } else if err.contains("Operation not permitted") {
+        "EPERM".into()
+    } else {
+        format!("{:?}: {err}", out.status.code())
+    }
+}
+
+/// A TCP connection attempt of root with a socket mark.
+fn tcp_marked(mark: u32, destination: &str) -> String {
+    let addr: SocketAddr = destination.parse().unwrap();
+    let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    s.set_mark(mark).unwrap();
+    match s.connect_timeout(&addr.into(), Duration::from_millis(300)) {
+        Ok(()) => "connected".into(),
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => "refused".into(),
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut || e.raw_os_error() == Some(115) => "timeout".into(),
+        Err(e) => format!("{e}"),
+    }
+}
+
+#[test]
+#[ignore = "needs root in a private network namespace"]
+fn goldens_load_into_the_kernel() {
+    private_netns();
+    for (name, text) in GOLDENS {
+        nft(&format!("add table inet polywan\ndelete table inet polywan\n{text}"))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        nft_out(&["list", "table", "inet", "polywan"]);
+    }
+}
+
+/// FR-POL-6, AS-62's kernel half: a terminal `user` policy's new
+/// connections leave only through its tiers; other users are not
+/// concerned.
+#[test]
+#[ignore = "needs root in a private network namespace"]
+fn terminal_local_policy_rejects_outside_its_tiers() {
+    private_netns();
+    dummy("kr1", "10.71.1.2/24");
+    dummy("kr2", "10.71.2.2/24");
+    let cfg = resolved(
+        "[[uplink]]\nname = \"a\"\ninterface = \"kr1\"\npriority = 1\n[uplink.ipv4]\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"kr2\"\npriority = 1\n[uplink.ipv4]\n\
+         [[policy]]\nname = \"backups\"\nscope = \"local\"\nuser = 34\nuplink = \"a\"\nfallback = \"block\"\n",
+    );
+    install(&nft::generate(&cfg, &Snapshot::from_config(&cfg)));
+    observe(&[
+        ("a", "oifname \"kr1\" tcp flags syn"),
+        ("b", "oifname \"kr2\" tcp flags syn"),
+    ]);
+    assert_eq!(tcp_as(34, "10.71.2.1:80"), "refused", "through a non-member");
+    assert_eq!(udp_as(34, "10.71.2.1:9"), "EPERM", "UDP through a non-member");
+    assert_eq!(counters("obs")["b"], 0, "nothing of the policy's who left through b");
+    assert_eq!(tcp_as(34, "10.71.1.1:80"), "timeout", "through its tier");
+    assert!(counters("obs")["a"] >= 1);
+    assert_eq!(tcp_as(4242, "10.71.2.1:80"), "timeout", "another user");
+    assert!(counters("obs")["b"] >= 1);
+}
+
+const KILL_SWITCH: &str = "[routing]\noverlay_kill_switch = true\n\
+    [[uplink]]\nname = \"a\"\ninterface = \"kr3\"\npriority = 1\n[uplink.ipv4]\n\
+    [[uplink]]\nname = \"b\"\ninterface = \"kr4\"\npriority = 1\n[uplink.ipv4]\n\
+    [[overlay]]\ninterface = \"krwg\"\nbootstrap_dns = true\n\
+    [[strategy]]\nname = \"s\"\ntiers = [[\"a\"], [\"b\"]]\n\
+    [[policy]]\nname = \"vpn\"\nscope = \"local\"\nuser = 1000\nprotocol = \"udp\"\ndestination_port = 1194\nstrategy = \"s\"\n";
+
+/// FR-KS-2, FR-KS-3: the output stage rejects router traffic leaving an
+/// uplink, except its own probes, a transport and connections a policy
+/// authorised (FR-KS-4).
+#[test]
+#[ignore = "needs root in a private network namespace"]
+fn kill_switch_output_stage_and_its_exceptions() {
+    private_netns();
+    dummy("kr3", "10.72.1.2/24");
+    dummy("kr4", "10.72.2.2/24");
+    let cfg = resolved(KILL_SWITCH);
+    let mask = cfg.routing.fwmark_mask;
+    let mut snap = Snapshot::from_config(&cfg);
+    let transport = nft::transport_masks(mask)[0];
+    snap.transports.insert(transport, [0xca6c].into());
+    install(&nft::generate(&cfg, &snap));
+    observe(&[("b", "oifname \"kr4\"")]);
+    let b = uplink(&cfg, "b");
+    let a = uplink(&cfg, "a");
+    let rejected = || counters("polywan")[&format!("ks_output_{b}_ipv4")];
+    let left = || counters("obs")["b"];
+    assert_eq!(tcp_marked(0, "10.72.2.1:80"), "refused", "unauthorised");
+    assert_eq!(rejected(), 1);
+    let before = left();
+    assert_eq!(
+        tcp_marked(mask.encode(FieldValue::probe(b)), "10.72.2.1:81"),
+        "timeout",
+        "b's probe"
+    );
+    assert_eq!(tcp_marked(0xca6c, "10.72.2.1:82"), "timeout", "the transport");
+    assert!(left() >= before + 2);
+    assert_eq!(rejected(), 1);
+    assert_eq!(
+        tcp_marked(mask.encode(FieldValue::probe(a)), "10.72.2.1:83"),
+        "refused",
+        "another uplink's probe"
+    );
+    assert_eq!(
+        udp_as(1000, "10.72.2.1:1194"),
+        "sent",
+        "authorised by its policy's label"
+    );
+    assert_eq!(udp_as(4242, "10.72.2.1:1194"), "EPERM", "no policy");
+    assert_eq!(
+        counters("polywan")[&format!("ks_post_{b}_ipv4")],
+        0,
+        "nothing reached the final drop"
+    );
+}
+
+/// `1m35s92ms` in milliseconds.
+fn parse_duration(text: &str) -> u64 {
+    let mut total = 0;
+    let mut n = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(d) = c.to_digit(10) {
+            n = n * 10 + u64::from(d);
+            continue;
+        }
+        let unit = match c {
+            'd' => 86_400_000,
+            'h' => 3_600_000,
+            'm' if chars.peek() == Some(&'s') => {
+                chars.next();
+                1
+            }
+            'm' => 60_000,
+            's' => 1000,
+            _ => panic!("{text}"),
+        };
+        total += n * unit;
+        n = 0;
+    }
+    total
+}
+
+/// The remaining time of a window set's IPv4 element, in milliseconds.
+fn expires(set: &str) -> Option<u64> {
+    let text = nft_out(&["list", "set", "inet", "polywan", set]);
+    let after = text.split("ipv4 timeout 2m expires ").nth(1)?;
+    Some(parse_duration(after.split([',', ' ', '\n', '}']).next().unwrap()))
+}
+
+/// FR-KS-7: a replacement, and an element transaction, re-add each window
+/// element with its timeout and the expiry of its deadline; the kernel
+/// honours it (Linux 6.1 with nftables 1.0.6 included); an element past its
+/// deadline is not added again.
+#[test]
+#[ignore = "needs root in a private network namespace"]
+fn windows_keep_their_remaining_time() {
+    private_netns();
+    let cfg = resolved(KILL_SWITCH);
+    let b = uplink(&cfg, "b");
+    let mut snap = Snapshot::from_config(&cfg);
+    let t0 = now();
+    snap.windows = vec![
+        Window {
+            kind: WindowKind::Portal(b),
+            timeout_ms: 120_000,
+            deadline_ms: t0 + 100_000,
+        },
+        Window {
+            kind: WindowKind::Bootstrap(cfg.overlays[0].id),
+            timeout_ms: 120_000,
+            deadline_ms: t0 + 50_000,
+        },
+    ];
+    let table = nft::generate(&cfg, &snap);
+    nft(&table.transaction(now())).unwrap();
+    let portal = format!("portal_{b}");
+    let first = expires(&portal).unwrap();
+    assert!((97_000..=100_000).contains(&first), "{first}");
+    let boot = expires("bootstrap").unwrap();
+    assert!((47_000..=50_000).contains(&boot), "{boot}");
+    std::thread::sleep(Duration::from_millis(1500));
+    // The replacement carries the deadline's remaining time, not the
+    // window's length.
+    nft(&table.transaction(now())).unwrap();
+    let again = expires(&portal).unwrap();
+    assert!(again + 1400 <= first && again >= 95_000, "{first} then {again}");
+    nft(&table
+        .elements_transaction(std::slice::from_ref(&portal), now())
+        .unwrap())
+    .unwrap();
+    let elements = expires(&portal).unwrap();
+    assert!(elements <= again && elements >= 95_000, "{again} then {elements}");
+    // Past its deadline, an element is not written again.
+    nft(&table.transaction(t0 + 100_000)).unwrap();
+    assert_eq!(expires(&portal), None);
+}
+
+/// A client namespace on the other end of veth `krlan`.
+struct Client(Child);
+
+impl Client {
+    fn start() -> Client {
+        let _ = Command::new("ip")
+            .args(["link", "del", "krlan"])
+            .stderr(Stdio::null())
+            .status();
+        let child = Command::new("unshare")
+            .args(["-n", "sleep", "120"])
+            .spawn()
+            .expect("unshare");
+        std::thread::sleep(Duration::from_millis(200));
+        let pid = child.id();
+        sh(&format!(
+            "ip link add krlan type veth peer name krc && ip link set krc netns {pid}"
+        ));
+        sh("ip addr add 10.9.0.1/24 dev krlan && ip link set krlan up");
+        sh(&format!(
+            "nsenter -t {pid} -n sh -c 'ip link set lo up && ip addr add 10.9.0.2/24 dev krc && ip link set krc up && ip route add default via 10.9.0.1'"
+        ));
+        Client(child)
+    }
+
+    fn udp(&self, destination: &str) {
+        let (ip, port) = destination.rsplit_once(':').unwrap();
+        sh(&format!(
+            "nsenter -t {} -n bash -c 'echo x > /dev/udp/{ip}/{port}' || true",
+            self.0.id()
+        ));
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// PK6-F1, FR-KS-4, FR-UDP-2: during a portal-login window an unclaimed
+/// forwarded UDP connection carries the portal uplink's bit, F and R, and
+/// passes the forward stage; after the window a new one is rejected.
+#[test]
+#[ignore = "needs root in a private network namespace"]
+fn portal_window_labels_unclaimed_forwarded_udp() {
+    private_netns();
+    dummy("kr5", "10.73.1.2/24");
+    dummy("kr6", "10.73.2.2/24");
+    let client = Client::start();
+    sh("sysctl -qw net.ipv4.conf.all.forwarding=1");
+    sh("ip route replace 203.0.113.0/24 via 10.73.2.1 dev kr6 onlink");
+    let cfg = resolved(
+        "[routing]\noverlay_kill_switch = true\n\
+         [[downlink]]\ninterface = \"krlan\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"kr5\"\npriority = 1\n[uplink.ipv4]\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"kr6\"\npriority = 1\n[uplink.ipv4]\n\
+         [[overlay]]\ninterface = \"krwg2\"\n",
+    );
+    let b = uplink(&cfg, "b");
+    let mut snap = Snapshot::from_config(&cfg);
+    snap.windows.push(Window {
+        kind: WindowKind::Portal(b),
+        timeout_ms: 120_000,
+        deadline_ms: now() + 100_000,
+    });
+    install(&nft::generate(&cfg, &snap));
+    observe(&[
+        (
+            "labelled",
+            &format!(
+                "oifname \"kr6\" ct label 63 ct label 64 ct label {}",
+                64 + u32::from(b.get())
+            ),
+        ),
+        ("left", "oifname \"kr6\""),
+    ]);
+    client.udp("203.0.113.5:5000");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(counters("obs")["labelled"], 1, "{:?}", counters("polywan"));
+    // The window closes: a new unclaimed connection is rejected.
+    nft(&format!("flush set inet polywan portal_{b}\n")).unwrap();
+    client.udp("203.0.113.5:5001");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(counters("obs")["left"], 1);
+    assert_eq!(counters("polywan")[&format!("ks_forward_{b}_ipv4")], 1);
+    assert_eq!(counters("polywan")["fw_ks_0_ipv4"], 1);
+    assert_eq!(counters("polywan")["fw_seen_0_ipv4"], 2);
+    assert_eq!(counters("polywan")["fw_left_0_ipv4"], 1);
+    sh("ip route del 203.0.113.0/24");
+}
+
+/// The readiness barrier (`nftctl::assigns`) finds the generator's own
+/// assignments in the kernel's listing, with both families managed and one
+/// (PK6-F7).
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn readiness_barrier_reads_the_generated_assignments() {
+    private_netns();
+    for text in [
+        "[[downlink]]\ninterface = \"lan\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\npriority = 1\n[uplink.ipv4]\n",
+        "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\npriority = 1\n[uplink.ipv4]\n\
+         [[overlay]]\ninterface = \"wg0\"\n",
+    ] {
+        let cfg = resolved(text);
+        let mask = cfg.routing.fwmark_mask;
+        install(&nft::generate(&cfg, &Snapshot::from_config(&cfg)));
+        let listing = nftctl::table(&nft_path()).await.unwrap().unwrap();
+        for u in &cfg.uplinks {
+            for f in Family::ALL {
+                for v in &cfg.uplinks {
+                    let found = nftctl::assigns(
+                        &listing.structure,
+                        f.key(),
+                        &u.interface,
+                        mask.encode(FieldValue::path(v.id)),
+                    );
+                    assert_eq!(found, u.id == v.id && u.path(f).is_some(), "{} {f} {}", u.name, v.name);
+                }
+            }
+        }
+        // The listing of an installed table compares equal to the next one,
+        // and its runtime sets hold the desired elements (FR-REC-6).
+        let again = nftctl::table(&nft_path()).await.unwrap().unwrap();
+        assert_eq!(listing, again);
+        let table = nft::generate(&cfg, &Snapshot::from_config(&cfg));
+        assert!(nftctl::element_drift(&table, &again.elements, now()).is_empty());
+    }
+}

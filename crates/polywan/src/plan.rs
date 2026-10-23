@@ -826,7 +826,7 @@ pub fn plan(config: &Resolved, input: &Input) -> Desired {
                 }
             }
         }
-        for p in config.local_policies.iter().filter(|p| p.family == family) {
+        for p in config.local_policies.iter().filter(|p| p.family == family && p.managed) {
             rules.extend(layout.local_policy_rules(p));
         }
         for s in &config.selections {

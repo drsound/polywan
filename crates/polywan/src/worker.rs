@@ -105,12 +105,13 @@ impl std::fmt::Display for SysctlScope {
 
 /// Jobs of the nftables lane.
 pub enum NftJob {
-    /// Applies a transaction, then lists the table for the comparisons of
-    /// full reconciliations (FR-REC-6).
+    /// Applies a change, rendered right before `nft` runs (FR-KS-7), then
+    /// lists the table for the comparisons of full reconciliations
+    /// (FR-REC-6).
     Apply {
         seq: u64,
         nft: PathBuf,
-        transaction: Arc<str>,
+        change: crate::nft::Change,
     },
     /// Lists PolyWAN's table and the flowtables (FR-REC-6, FR-CT-2).
     Inspect { seq: u64, nft: PathBuf },
@@ -160,11 +161,11 @@ pub enum Done {
     NftApplied {
         seq: u64,
         /// The table listed after the application, or the failure.
-        result: Result<Option<Value>, String>,
+        result: Result<Option<nftctl::Listing>, String>,
     },
     NftInspected {
         seq: u64,
-        table: Result<Option<Value>, String>,
+        table: Result<Option<nftctl::Listing>, String>,
         flowtables: Result<Value, String>,
     },
     Sysctls {
@@ -585,8 +586,15 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
 async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Done>) {
     while let Some(job) = jobs.recv().await {
         let report = match job {
-            NftJob::Apply { seq, nft, transaction } => {
-                let result = match nftctl::apply(&nft, &transaction).await {
+            NftJob::Apply { seq, nft, change } => {
+                let text = crate::state::boottime_ms()
+                    .map_err(|e| format!("reading CLOCK_BOOTTIME: {e}"))
+                    .and_then(|now| change.render(now));
+                let applied = match text {
+                    Ok(t) => nftctl::apply(&nft, &t).await,
+                    Err(e) => Err(e),
+                };
+                let result = match applied {
                     Ok(()) => Ok(nftctl::table(&nft).await.ok().flatten()),
                     Err(e) => Err(e),
                 };
