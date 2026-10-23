@@ -494,7 +494,9 @@ pub fn accept_ra(config: &Resolved, read: impl Fn(&str) -> std::io::Result<Strin
             continue;
         }
         let enabled = read(&format!("net/ipv6/conf/{}/forwarding", u.interface)).is_ok_and(|v| v == "1");
-        if config.routing.manage_sysctls || enabled {
+        // PolyWAN enables forwarding only with downlinks (FR-SYS-1).
+        let polywan_enables = config.routing.manage_sysctls && !config.downlinks.is_empty();
+        if polywan_enables || enabled {
             f.warning(
                 Code::AcceptRaDisabled,
                 Object::path(&u.name, Family::V6),
@@ -1130,6 +1132,11 @@ mod tests {
         unmanaged.routing.manage_sysctls = false;
         assert!(accept_ra(&unmanaged, values("1", "0")).warnings().is_empty());
         assert_eq!(accept_ra(&unmanaged, values("1", "1")).warnings().len(), 1);
+        // Host mode: PolyWAN leaves forwarding alone (FR-SYS-1).
+        let mut host = cfg.clone();
+        host.downlinks.clear();
+        assert!(accept_ra(&host, values("1", "0")).warnings().is_empty());
+        assert_eq!(accept_ra(&host, values("1", "1")).warnings().len(), 1);
     }
 
     #[test]

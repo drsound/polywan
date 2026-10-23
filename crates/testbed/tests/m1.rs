@@ -2027,42 +2027,6 @@ fn as21_router_originated_traffic(fam: Family) -> Result<()> {
         }
         Ok(())
     };
-    // Bound to an interface whose path is outside the active set. IPv4:
-    // the on-link fallback's source selects the path (§4.1.1). IPv6: the
-    // failed first lookup has no device, so the kernel picks the source
-    // among all interfaces (`ip6_dst_lookup_tail`) before the second
-    // lookup; the connection goes through the path when that source is the
-    // interface's own address, and is rejected otherwise. In both families
-    // nothing leaves through another interface.
-    let bound_outside = |what: &str, iface: &str, udp: bool, u: Uplink| -> Result<()> {
-        if fam == Family::V4 {
-            return check(what, &by_dev(iface), udp, Some(u));
-        }
-        let name = format!("not_{}{}", iface, u8::from(udp));
-        counter(
-            &t,
-            &name,
-            &format!(
-                "oifname != \"{iface}\" oifname != \"lo\" ip6 daddr {}-{}",
-                testbed::plan::server(fam, 120),
-                testbed::plan::server(fam, 129)
-            ),
-        )?;
-        let port = if udp {
-            testbed::plan::UDP_PORT
-        } else {
-            testbed::plan::TCP_PORT
-        };
-        let dsts = servers(fam, 120, 10, port);
-        let r = t.connect_bound(Node::Router, &dsts, 20, udp, Duration::from_secs(2), &by_dev(iface))?;
-        assert!(
-            r.iter().all(|c| c.outcome != Outcome::Ok || c.uplink() == Some(u)),
-            "{what}: {:?}",
-            tally(&r)
-        );
-        assert_eq!(counter_value(&t, &name)?, 0, "{what}: never through another interface");
-        Ok(())
-    };
     check("bound to A's address", &by_addr, false, Some(Uplink::A))?;
     for udp in [false, true] {
         check("bound to wana", &by_dev("wana"), udp, Some(Uplink::A))?;
@@ -2079,7 +2043,16 @@ fn as21_router_originated_traffic(fam: Family) -> Result<()> {
         false,
         Some(Uplink::A),
     )?;
-    bound_outside("bound to wana outside the active set", "wana", false, Uplink::A)?;
+    // Bound to A's interface outside the active set: B + 466 answers from
+    // main's route through A (§4.1.1), in both families.
+    for udp in [false, true] {
+        check(
+            "bound to wana outside the active set",
+            &by_dev("wana"),
+            udp,
+            Some(Uplink::A),
+        )?;
+    }
     // A's path route withdrawn: the gateway disappears from main (for
     // IPv6, Router Advertisements no longer install it).
     let dsts = format!(
@@ -2119,7 +2092,12 @@ fn as21_router_originated_traffic(fam: Family) -> Result<()> {
         Ok(!balancing_members(&t, fam)?.contains(&"ppp0".to_owned()))
     })?;
     for udp in [false, true] {
-        bound_outside("bound to ppp0 outside the active set", "ppp0", udp, Uplink::C)?;
+        check(
+            "bound to ppp0 outside the active set",
+            &by_dev("ppp0"),
+            udp,
+            Some(Uplink::C),
+        )?;
     }
     t.clear_provider_rules(Uplink::C)?;
     // Its path route withdrawn: an IPv4 point-to-point path needs only its
@@ -3277,6 +3255,146 @@ fn as36_active_set_updates_under_new_connections(fam: Family) -> Result<()> {
     let log = f.log();
     assert_eq!(log.matches("status_degraded").count(), 2, "{log}");
     assert_eq!(log.matches("status_recovered").count(), 2, "{log}");
+    let reports: Vec<_> = flows.into_iter().map(|f| f.stop()).collect::<Result<_>>()?;
+    for r in &reports {
+        assert!(r.continuous(Duration::from_secs(1)), "pinned flow interrupted: {r:?}");
+    }
+    assert_eq!(t.leaks(fam)?, 0, "INV-3");
+    Ok(())
+}
+
+per_family!(as36_strategy_table_updates_under_new_connections);
+
+/// AS-36 for a strategy's table: two strategies over A and B, one terminal
+/// (`last_resort = "block"`, table T + 65), one falling through (T + 66).
+/// A's probes fail while A still forwards, the terminal strategy's update
+/// first rejected before any mutation: until the retry its new connections
+/// keep using {A, B}, after it only B. Then, IPv6 only, the failure after
+/// the first insertion (simulated as for the balancing table) empties one
+/// table at a time: the terminal strategy's new connections are rejected
+/// and none leaves through an uplink, the falling-through strategy's take
+/// the default stage; each retry restores the table. The status is
+/// degraded until each update is complete; pinned connections are
+/// uninterrupted and nothing leaks (FR-ROUTE-2, INV-2, INV-4).
+fn as36_strategy_table_updates_under_new_connections(fam: Family) -> Result<()> {
+    let t = build();
+    let block = |k: u8| {
+        let len = if fam == Family::V4 { 27 } else { 123 };
+        format!("{}/{len}", testbed::plan::server(fam, 32 * k))
+    };
+    let rules: String = [("s-block", "block", 5), ("s-default", "default", 6)]
+        .iter()
+        .map(|(name, last_resort, k)| {
+            format!(
+                "[[strategy]]\nname = \"{name}\"\ntiers = [[\"a\", \"b\"]]\nlast_resort = \"{last_resort}\"\n\
+                 [[policy]]\nname = \"to-{name}\"\ndestination = \"{}\"\nprotocol = \"tcp\"\n\
+                 destination_port = {TCP_PORT}\nstrategy = \"{name}\"\n",
+                block(*k)
+            )
+        })
+        .collect();
+    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", &rules))?;
+    let faults = Faults::new(&mut f);
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let (terminal, falling) = (1065, 1066);
+    let members = |table: u32, expected: &'static [&'static str]| {
+        t.wait_for(&format!("table {table}: {expected:?}"), Duration::from_secs(70), || {
+            Ok(table_members(&t, fam, table)? == expected)
+        })
+    };
+    members(terminal, &["wana", "wanb"])?;
+    members(falling, &["wana", "wanb"])?;
+    t.reset_counters()?;
+    // Pinned connections of the terminal strategy (block 5).
+    let flows = start_flows(&t, fam, 32 * 5 + 20, 6)?;
+    let on = |k: u8, n: u8| {
+        t.connect_to(
+            Node::Client,
+            &servers(fam, 32 * k + 1, n, TCP_PORT),
+            usize::from(n),
+            false,
+            Duration::from_secs(2),
+        )
+    };
+    let through = |r: &[testbed::ConnResult], expected: &[Uplink], what: &str| {
+        let used: std::collections::BTreeSet<Option<Uplink>> = r.iter().map(|c| c.uplink()).collect();
+        let expected: std::collections::BTreeSet<Option<Uplink>> = expected.iter().copied().map(Some).collect();
+        assert!(r.iter().all(|c| c.outcome == Outcome::Ok), "{what}: {:?}", tally(r));
+        assert_eq!(used, expected, "{what}: {:?}", tally(r));
+    };
+    // A out, the terminal strategy's update rejected before any mutation.
+    let applied = f.log().matches("desired state fully applied").count();
+    faults.arm_matching(&format!("replace {fam} route of table {terminal}"))?;
+    t.drop_probe_echoes(Uplink::A, 1)?;
+    t.wait_for("the update rejected", Duration::from_secs(15), || Ok(faults.injected()))?;
+    assert!(
+        faults
+            .steps()
+            .iter()
+            .filter(|s| s.contains(&format!("table {terminal}")))
+            .all(|s| s.ends_with(" failed")),
+        "rejected before any mutation: {:?}",
+        faults.steps()
+    );
+    through(&on(5, 30)?, &[Uplink::A, Uplink::B], "before the boundary");
+    faults.disarm()?;
+    f.wait_log(&t, "desired state fully applied", applied + 1, Duration::from_secs(70))?;
+    members(terminal, &["wanb"])?;
+    through(&on(5, 30)?, &[Uplink::B], "after the boundary");
+    let mut degraded = 1;
+    if fam == Family::V6 {
+        // New connections of the terminal strategy (servers 1 to 10 of
+        // block 5; the pinned flows use 20 to 25).
+        let lines = format!(
+            "oifname {{ \"wana\", \"wanb\" }} ip6 daddr {}-{} tcp dport {TCP_PORT}",
+            testbed::plan::server(fam, 32 * 5 + 1),
+            testbed::plan::server(fam, 32 * 5 + 10)
+        );
+        counter(&t, "terminal_left", &lines)?;
+        // A back; the terminal strategy's replacement fails after its first
+        // insertion: its table is empty.
+        let applied = f.log().matches("desired state fully applied").count();
+        faults.arm_empty(&format!("replace ipv6 route of table {terminal}"))?;
+        t.clear_provider_rules(Uplink::A)?;
+        t.wait_for(
+            "the failure injected",
+            Duration::from_secs(15),
+            || Ok(faults.injected()),
+        )?;
+        assert!(table_members(&t, fam, terminal)?.is_empty(), "the old route is gone");
+        let r = on(5, 10)?;
+        assert!(
+            r.iter().all(|c| c.outcome != Outcome::Ok),
+            "terminal: rejected: {:?}",
+            tally(&r)
+        );
+        assert_eq!(counter_value(&t, "terminal_left")?, 0, "terminal: nothing leaves");
+        faults.disarm()?;
+        f.wait_log(&t, "desired state fully applied", applied + 1, Duration::from_secs(70))?;
+        members(terminal, &["wana", "wanb"])?;
+        through(&on(5, 30)?, &[Uplink::A, Uplink::B], "terminal: after the retry");
+        // A out again; the falling-through strategy's table is emptied: its
+        // connections take the default stage, the active set {B}.
+        let applied = f.log().matches("desired state fully applied").count();
+        faults.arm_empty(&format!("replace ipv6 route of table {falling}"))?;
+        t.drop_probe_echoes(Uplink::A, 1)?;
+        t.wait_for(
+            "the failure injected",
+            Duration::from_secs(15),
+            || Ok(faults.injected()),
+        )?;
+        assert!(table_members(&t, fam, falling)?.is_empty(), "the old route is gone");
+        wait_members(&t, fam, &["wanb"], Duration::from_secs(5))?;
+        through(&on(6, 20)?, &[Uplink::B], "falling through: the default stage");
+        faults.disarm()?;
+        f.wait_log(&t, "desired state fully applied", applied + 1, Duration::from_secs(70))?;
+        members(falling, &["wanb"])?;
+        degraded = 3;
+    }
+    let log = f.log();
+    assert_eq!(log.matches("status_degraded").count(), degraded, "{log}");
+    assert_eq!(log.matches("status_recovered").count(), degraded, "{log}");
     let reports: Vec<_> = flows.into_iter().map(|f| f.stop()).collect::<Result<_>>()?;
     for r in &reports {
         assert!(r.continuous(Duration::from_secs(1)), "pinned flow interrupted: {r:?}");

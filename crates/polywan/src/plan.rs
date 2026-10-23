@@ -648,8 +648,9 @@ impl Layout {
     /// (terminal).
     pub fn local_policy_rules(self, p: &crate::config::ResolvedLocalPolicy) -> [Rule; 2] {
         use crate::config::LocalWho;
+        // `to 0/0` is no selector: the kernel neither stores nor dumps it.
         let mut selector = Selector {
-            destination: p.destination,
+            destination: p.destination.filter(|d| d.prefix_len() > 0),
             ipproto: p.protocol.map(crate::config::Protocol::number),
             dport: p.destination_port,
             ..Selector::local()

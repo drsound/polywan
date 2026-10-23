@@ -1053,8 +1053,9 @@ per_family!(as60_strategies_select_by_tier);
 /// and `"ready"` (the first tier's ready member); a connection opened
 /// before the failure stays on A; the status shows each selection's tier,
 /// members and reason (FR-SEL-1, FR-SEL-5, FR-CFG-14, INV-2, FR-API-6).
-/// Pending: a member without IPv6 in the first tier, and a failed IPv6
-/// update of a strategy table (simulated as AS-36).
+/// The tier move within FR-HEALTH-5's bound. Pending: a member without IPv6
+/// in the first tier. The failed IPv6 update of a strategy table is
+/// `as36_strategy_table_updates_under_new_connections`.
 fn as60_strategies_select_by_tier(fam: Family) -> Result<()> {
     let t = build();
     // Each policy has its own block of 32 test servers: block k holds
@@ -1192,7 +1193,17 @@ fn as60_strategies_select_by_tier(fam: Family) -> Result<()> {
         "block_any",
         &format!("oifname {{ {lines} }} {ipk} daddr {} tcp dport {TCP_PORT}", block(5)),
     )?;
+    let start = Instant::now();
     t.upstream_down(Uplink::A)?;
+    // FR-HEALTH-5 with these settings (interval 1 s, timeout 300 ms, 2
+    // attempts, fall 2, so F = 1 s; ε = 100 ms): A down within 1 + 1.1 +
+    // 0.6 = 2.7 s, a-first's table (T + 65) moved within 1 s more; the
+    // polling adds up to 100 ms.
+    t.wait_for("a-first's table moved to B", Duration::from_secs(15), || {
+        Ok(table_members(&t, fam, 1065)? == ["wanb"])
+    })?;
+    let took = start.elapsed();
+    assert!(took <= Duration::from_millis(3_800), "a-first moved after {took:?}");
     wait_selected("a-first", 2, &["b"], "healthy")?;
     wait_selected("b-first", 1, &["b"], "healthy")?;
     wait_selected("both", 1, &["b"], "healthy")?;

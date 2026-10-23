@@ -204,8 +204,15 @@ pub fn abc() -> Vec<UplinkSpec> {
 /// The members of a family's balancing route (table 1000), by interface
 /// name.
 pub fn balancing_members(t: &Topology, f: Family) -> Result<Vec<String>> {
+    table_members(t, f, 1000)
+}
+
+/// The devices of a table's routes, sorted (a selection table: T + 64 + s).
+pub fn table_members(t: &Topology, f: Family, table: u32) -> Result<Vec<String>> {
     // A table without routes does not exist: an empty set.
-    let out = t.router().output("ip", [f.flag(), "route", "show", "table", "1000"])?;
+    let out = t
+        .router()
+        .output("ip", [f.flag(), "route", "show", "table", &table.to_string()])?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut v: Vec<String> = text
         .split_whitespace()
@@ -249,13 +256,14 @@ pub fn flows_on_continuous(flows: Vec<testbed::traffic::Flow>, uplinks: &[Uplink
     Ok(())
 }
 
-/// The client's pool of source addresses for the statistical scenarios
-/// (§14.3): 20 addresses beside its own on the LAN, so that with 50
-/// destinations each of 1,000 connections has a distinct address pair.
-pub fn client_sources(t: &Topology, f: Family) -> Result<Vec<IpAddr>> {
+/// The client's pool of source addresses for sample `sample` (0–4) of the
+/// statistical scenarios (§14.3): 20 addresses beside its own on the LAN,
+/// distinct for every sample, so that with 50 destinations each of the
+/// 5,000 connections has a distinct address pair.
+pub fn client_sources(t: &Topology, f: Family, sample: u8) -> Result<Vec<IpAddr>> {
     let c = t.ns(Node::Client);
     let mut v = Vec::new();
-    for n in 100u8..120 {
+    for n in 100 + 20 * sample..120 + 20 * sample {
         let a: IpAddr = match f {
             Family::V4 => std::net::Ipv4Addr::new(198, 51, 100, n).into(),
             Family::V6 => format!("2001:db8:1::{n:x}").parse()?,
@@ -274,7 +282,7 @@ pub fn client_sources(t: &Topology, f: Family) -> Result<Vec<IpAddr>> {
 }
 
 /// A statistical split (§14.3): five samples of 1,000 connections, each
-/// between a distinct pair of a client source address and one of 50
+/// between its own pair of a client source address and one of 50
 /// destinations, each through A or B; A's share of the 5,000 is within
 /// `centre ± half` per mille, and of each sample within twice that.
 /// `one_pair`: every connection between the client's own address and one
@@ -284,7 +292,6 @@ pub fn split(t: &Topology, f: Family, centre: usize, half: usize) -> Result<()> 
 }
 
 pub fn split_over(t: &Topology, f: Family, centre: usize, half: usize, one_pair: bool) -> Result<()> {
-    let sources = if one_pair { Vec::new() } else { client_sources(t, f)? };
     let dsts = servers(f, 1, 50, testbed::plan::TCP_PORT);
     let mut on_a = Vec::new();
     for sample in 0..5 {
@@ -292,7 +299,7 @@ pub fn split_over(t: &Topology, f: Family, centre: usize, half: usize, one_pair:
         if one_pair {
             r = t.connect_to(Node::Client, &dsts[..1], 1000, false, Duration::from_secs(2))?;
         } else {
-            for s in &sources {
+            for s in &client_sources(t, f, sample)? {
                 let b = testbed::agent::Binding {
                     source: Some(*s),
                     device: None,

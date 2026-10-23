@@ -184,6 +184,8 @@ impl ObservedRule {
                 RuleAttribute::FwMask(v) => mask = Some(*v),
                 RuleAttribute::Source(a) if m.header.src_len == host_len(*a) => sel.source = Some(*a),
                 RuleAttribute::Destination(a) => match IpNet::new(*a, m.header.dst_len) {
+                    // `to 0/0`: no selector, as the planner writes it.
+                    Ok(n) if n.prefix_len() == 0 => {}
                     Ok(n) if n.network() == *a => sel.destination = Some(n),
                     _ => foreign = true,
                 },
@@ -742,6 +744,37 @@ mod tests {
             let o = ObservedRule::parse(&reparse_rule(&rule_message(&r, 249))).unwrap();
             assert!(o.is(&r, 249), "{r:?} vs {o:?}");
             assert!(!o.is(&r, 4), "the protocol is part of the identity");
+        }
+    }
+
+    /// A local policy `to` a whole family (`0.0.0.0/0`, `::/0`) is planned
+    /// without a destination selector and reads back as the planned rule.
+    #[test]
+    fn local_policies_to_a_whole_family_survive_a_round_trip() {
+        use crate::config::{LocalWho, ResolvedLocalPolicy};
+        use crate::model::{FwMask, Number};
+        let layout = crate::plan::Layout {
+            table_base: 1000,
+            priority_base: 1000,
+            mask: FwMask::DEFAULT,
+        };
+        for (family, all) in [(Family::V4, "0.0.0.0/0"), (Family::V6, "::/0")] {
+            let p = ResolvedLocalPolicy {
+                name: "all".into(),
+                index: 0,
+                family,
+                who: LocalWho::Uid(1000),
+                destination: Some(all.parse().unwrap()),
+                protocol: None,
+                destination_port: None,
+                selection: Number::new(1).unwrap(),
+                terminal: false,
+            };
+            for r in layout.local_policy_rules(&p) {
+                assert_eq!(r.selector.destination, None, "{r}");
+                let o = ObservedRule::parse(&reparse_rule(&rule_message(&r, 249))).unwrap();
+                assert!(o.is(&r, 249), "{r:?} vs {o:?}");
+            }
         }
     }
 

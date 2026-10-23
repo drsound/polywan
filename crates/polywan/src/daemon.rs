@@ -2212,13 +2212,14 @@ impl Daemon {
     /// What a selection's policies of `family` do while it is empty (§4.5).
     fn when_empty(&self, number: Number, family: Family) -> status::WhenEmpty {
         let mut w = status::WhenEmpty::default();
-        for p in self
+        let forwarded = self.cfg.policies.iter().map(|p| (p.selection, p.family, p.terminal));
+        let local = self
             .cfg
-            .policies
+            .local_policies
             .iter()
-            .filter(|p| p.selection == number && p.family == family)
-        {
-            *(if p.terminal { &mut w.block } else { &mut w.default }) = true;
+            .map(|p| (p.selection, p.family, p.terminal));
+        for (_, _, terminal) in forwarded.chain(local).filter(|(s, f, _)| *s == number && *f == family) {
+            *(if terminal { &mut w.block } else { &mut w.default }) = true;
         }
         w
     }

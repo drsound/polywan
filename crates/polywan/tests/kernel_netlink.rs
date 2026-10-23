@@ -228,12 +228,15 @@ async fn planned_layout_is_installed_dumped_and_removed() {
     let input = full_input(&cfg, d1, d2);
     let mut desired = plan::plan(&cfg, &input);
     // Local policies, refused at resolution until package 7: their rules,
-    // a user's with every what selector and a group's.
+    // a user's with every what selector, a group's, and users' `to` a whole
+    // family (planned without a destination selector).
     let layout = plan::Layout::of(&cfg);
     let n = |v| polywan::model::Number::new(v).unwrap();
     for (index, family, who, destination) in [
         (0, Family::V4, config::LocalWho::Uid(1000), Some("198.51.100.0/24")),
         (1, Family::V6, config::LocalWho::Group(n(1)), None),
+        (2, Family::V4, config::LocalWho::Uid(1001), Some("0.0.0.0/0")),
+        (3, Family::V6, config::LocalWho::Uid(1001), Some("::/0")),
     ] {
         let p = config::ResolvedLocalPolicy {
             name: format!("local {index}"),

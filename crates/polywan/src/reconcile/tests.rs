@@ -638,7 +638,10 @@ fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
         Op::ApplyNft => None,
     };
     assert!(ops.iter().all(|o| family(o) != Some(Family::V4)), "{ops:?}");
-    // (1) balancing and selection tables, (2) nftables, (3) rules, then path tables.
+    // (1) balancing and selection tables, (2) nftables, (3) rules, then path
+    // tables. The rules go after the nftables step, their tables already
+    // empty; FR-REC-9 removes the default stage's lookups before it, which
+    // matters once overlays exist: package 7 owns the handback's order.
     let v = rule_kinds(&ops);
     let nft = position(&v, "nft");
     assert!(position(&v, "-route 1000") < nft, "{v:?}");
