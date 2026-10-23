@@ -69,7 +69,9 @@ fn recorded_bindings(cfg: &Config) -> Result<Vec<crate::config::Binding>> {
     let dir = crate::state::StateDir {
         path: cfg.state_dir.clone(),
     };
-    let m = dir.manifest().map_err(|e| anyhow::Error::new(crate::daemon::unrecognised(&e)))?;
+    let m = dir
+        .manifest()
+        .map_err(|e| anyhow::Error::new(crate::daemon::unrecognised(&e)))?;
     Ok(m.map(|m| m.bindings()).unwrap_or_default())
 }
 
@@ -220,7 +222,11 @@ fn running_state_dir(lock: &Path, candidate: &Path) -> Option<Diagnostic> {
     match crate::state::InstanceLock::held(lock) {
         Ok(false) => return None,
         Ok(true) => {}
-        Err(e) => return refuse(format!("whether PolyWAN runs cannot be checked ({e}), so state_dir cannot be compared with the running one")),
+        Err(e) => {
+            return refuse(format!(
+                "whether PolyWAN runs cannot be checked ({e}), so state_dir cannot be compared with the running one"
+            ));
+        }
     }
     let runtime = lock.parent().unwrap_or(Path::new("/run/polywan"));
     match crate::state::state_dir_record(runtime) {
@@ -588,7 +594,11 @@ pub async fn forget(socket: &Path, kind: &str, name: &str, json: bool, config: &
     if json {
         crate::say!("{answer}");
     } else if answer["result"] == "released" {
-        crate::say!("{} {name:?} forgotten; number {} can be reused", kind.word(), answer["number"]);
+        crate::say!(
+            "{} {name:?} forgotten; number {} can be reused",
+            kind.word(),
+            answer["number"]
+        );
     }
     if answer["result"] != "released" {
         bail!(
@@ -621,15 +631,8 @@ fn forget_offline(
         .manifest()
         .map_err(|e| anyhow::Error::new(crate::daemon::unrecognised(&e)))?
         .ok_or_else(|| anyhow::anyhow!("no manifest in {}: nothing is recorded", cfg.state_dir.display()))?;
-    let outcome = crate::worker::forget(
-        &dir,
-        &mut m,
-        kind,
-        name,
-        &cfg,
-        Path::new(crate::state::PIN_DIR),
-    )
-    .map_err(|(code, e)| anyhow::anyhow!("forget {} {name}: {}: {e}", kind.word(), code.as_str()))?;
+    let outcome = crate::worker::forget(&dir, &mut m, kind, name, &cfg, Path::new(crate::state::PIN_DIR))
+        .map_err(|(code, e)| anyhow::anyhow!("forget {} {name}: {}: {e}", kind.word(), code.as_str()))?;
     Ok(crate::daemon::forget_answer(kind, name.to_owned(), outcome))
 }
 
@@ -748,7 +751,9 @@ mod tests {
             "bad.toml",
             "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\nprioriy = 1\n[uplink.ipv4]\n",
         );
-        let (digest, d) = check_candidate(&bad, true, Path::new("/nonexistent/lock")).await.unwrap();
+        let (digest, d) = check_candidate(&bad, true, Path::new("/nonexistent/lock"))
+            .await
+            .unwrap();
         assert_eq!(digest, Some(crate::config::digest(&std::fs::read(&bad).unwrap())));
         let v = serde_json::to_value(check_answer(&bad, digest, &d)).unwrap();
         assert_eq!(v["result"], "rejected");
@@ -765,16 +770,22 @@ mod tests {
             "good.toml",
             "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
         );
-        let (digest, d) = check_candidate(&good, true, Path::new("/nonexistent/lock")).await.unwrap();
+        let (digest, d) = check_candidate(&good, true, Path::new("/nonexistent/lock"))
+            .await
+            .unwrap();
         let v = serde_json::to_value(check_answer(&good, digest.clone(), &d)).unwrap();
         assert_eq!(v["result"], "accepted");
         assert_eq!(v["digest"].as_str(), digest.as_deref());
         expect_code(&v, Code::NoDefaultLines);
         assert_eq!(v["findings"][0]["severity"], "warning");
         // A file that cannot be read has no digest.
-        let (digest, d) = check_candidate(Path::new("/nonexistent/polywan.toml"), true, Path::new("/nonexistent/lock"))
-            .await
-            .unwrap();
+        let (digest, d) = check_candidate(
+            Path::new("/nonexistent/polywan.toml"),
+            true,
+            Path::new("/nonexistent/lock"),
+        )
+        .await
+        .unwrap();
         assert_eq!(digest, None);
         assert!(d[0].is_error());
         for p in [bad, good] {

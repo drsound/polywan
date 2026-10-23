@@ -194,9 +194,14 @@ impl Manifest {
         if s.mask().is_none() {
             return Err(format!("fwmark_mask {:#x} is not 8 contiguous bits", s.fwmark_mask));
         }
-        let tables = s.tables().filter(|(lo, hi)| *lo >= 1 && !(*lo..=*hi).contains(&253) && !(*lo..=*hi).contains(&255));
+        let tables = s
+            .tables()
+            .filter(|(lo, hi)| *lo >= 1 && !(*lo..=*hi).contains(&253) && !(*lo..=*hi).contains(&255));
         if tables != Some(self.tables) {
-            return Err(format!("tables {:?} do not follow table_base {}", self.tables, s.table_base));
+            return Err(format!(
+                "tables {:?} do not follow table_base {}",
+                self.tables, s.table_base
+            ));
         }
         let priorities = s.priorities().filter(|(lo, hi)| *lo >= 1 && *hi < 32766);
         if priorities != Some(self.priorities) {
@@ -218,13 +223,23 @@ impl Manifest {
         for b in &self.bindings {
             let kind = b.kind.numbers();
             if !(1..=kind.max()).contains(&b.number) {
-                return Err(format!("{} {:?} has number {}, out of range", b.kind.word(), b.key, b.number));
+                return Err(format!(
+                    "{} {:?} has number {}, out of range",
+                    b.kind.word(),
+                    b.key,
+                    b.number
+                ));
             }
             if b.key.is_empty() || !keys.insert((b.kind, b.key.as_str())) {
                 return Err(format!("{} {:?} is bound twice", b.kind.word(), b.key));
             }
             if !numbers.insert((kind, b.number)) {
-                return Err(format!("number {} of {} {:?} is bound twice", b.number, b.kind.word(), b.key));
+                return Err(format!(
+                    "number {} of {} {:?} is bound twice",
+                    b.number,
+                    b.kind.word(),
+                    b.key
+                ));
             }
         }
         let uplink = |key: &str| self.number(BindingKind::Uplink, key);
@@ -234,7 +249,10 @@ impl Manifest {
         let mut pending = BTreeSet::new();
         for p in &self.pending_clears {
             if uplink(&p.key) != Some(p.number) || !pending.insert(p.key.as_str()) {
-                return Err(format!("pending label clear of uplink {:?} does not match its binding", p.key));
+                return Err(format!(
+                    "pending label clear of uplink {:?} does not match its binding",
+                    p.key
+                ));
             }
         }
         Ok(())
@@ -334,7 +352,9 @@ impl Manifest {
         };
         if config.binding_keys().iter().any(|(k, n)| *k == kind && n == name) {
             let why = match kind {
-                BindingKind::Uplink | BindingKind::Overlay => "it is still in the configuration; remove it and reload first",
+                BindingKind::Uplink | BindingKind::Overlay => {
+                    "it is still in the configuration; remove it and reload first"
+                }
                 BindingKind::Selection | BindingKind::Group => {
                     "a policy still names it; remove or change those policies and reload first"
                 }
@@ -375,7 +395,12 @@ fn additions_present(value: &serde_json::Value, format: u32, additions: &[Additi
     for a in additions {
         match (a.format <= format, object.contains_key(a.field)) {
             (true, false) => return Err(format!("{} is missing (added in format {})", a.field, a.format)),
-            (false, true) => return Err(format!("{} is present in format {format}, before format {} added it", a.field, a.format)),
+            (false, true) => {
+                return Err(format!(
+                    "{} is present in format {format}, before format {} added it",
+                    a.field, a.format
+                ));
+            }
             _ => {}
         }
     }
@@ -455,7 +480,11 @@ interface = "wanb"
         );
         assert_eq!(m.pending_clears.len(), 1);
         assert_eq!(m.pending_clears[0].since, now);
-        assert_eq!(id_of(&resolve_with(&renamed_text, &m), "c"), 3, "still reserved while pending");
+        assert_eq!(
+            id_of(&resolve_with(&renamed_text, &m), "c"),
+            3,
+            "still reserved while pending"
+        );
         m.validate().unwrap();
         // b configured again: its id comes back and the clear is dropped.
         let again = resolve_with(CONFIG, &m);
@@ -480,21 +509,25 @@ interface = "wanb"
             key: "wg0".into(),
             number: 2,
         });
-        assert!(m.bind(&stolen).unwrap_err().contains("number 2 is bound to uplink \"b\""));
+        assert!(
+            m.bind(&stolen)
+                .unwrap_err()
+                .contains("number 2 is bound to uplink \"b\"")
+        );
         assert_eq!(m, Manifest::new(&cfg), "nothing is recorded by a refused bind");
     }
 
     #[test]
     fn selections_are_released_when_no_policy_names_them() {
-        let with_policy = format!(
-            "{CONFIG}[[policy]]\nname = \"p\"\nsource = \"10.0.0.0/8\"\nuplink = \"a\"\n"
-        );
+        let with_policy = format!("{CONFIG}[[policy]]\nname = \"p\"\nsource = \"10.0.0.0/8\"\nuplink = \"a\"\n");
         let cfg = config::resolved(&with_policy);
         let mut m = Manifest::new(&cfg);
         assert_eq!(m.number(BindingKind::Selection, "uplink:a"), Some(1));
         let now = "t";
         assert_eq!(
-            m.forget(BindingKind::Selection, "uplink:a", &cfg.config, now).unwrap_err().0,
+            m.forget(BindingKind::Selection, "uplink:a", &cfg.config, now)
+                .unwrap_err()
+                .0,
             ErrorCode::InUse
         );
         let without = config::resolved(CONFIG);
@@ -507,20 +540,25 @@ interface = "wanb"
 
     #[test]
     fn nat_history_keeps_a_family_no_longer_enabled() {
-        let dual = CONFIG.replacen("[uplink.ipv4]\n", "[uplink.ipv4]\nnat = \"masquerade\"\n[uplink.ipv6]\n", 1);
+        let dual = CONFIG.replacen(
+            "[uplink.ipv4]\n",
+            "[uplink.ipv4]\nnat = \"none\"\n[uplink.ipv6]\nnat = \"none\"\n",
+            1,
+        );
         let mut m = Manifest::new(&config::resolved(&dual));
         assert_eq!(
             m.nat["a"],
             NatHistory {
-                ipv4: Some(Nat::Masquerade),
+                ipv4: Some(Nat::None),
                 ipv6: Some(Nat::None)
             }
         );
+        // IPv4's default with downlinks is masquerade.
         m.bind(&resolve_with(CONFIG, &m)).unwrap();
         assert_eq!(
             m.nat["a"],
             NatHistory {
-                ipv4: Some(Nat::None),
+                ipv4: Some(Nat::Masquerade),
                 ipv6: Some(Nat::None)
             },
             "ipv6 kept, ipv4 updated"
@@ -533,23 +571,32 @@ interface = "wanb"
         good.validate().unwrap();
         type Break = Box<dyn Fn(&mut Manifest)>;
         let broken: Vec<(&str, Break)> = vec![
-            ("network setting", Box::new(|m| m.record_sysctl("/etc/passwd", "x", "y"))),
+            (
+                "network setting",
+                Box::new(|m| m.record_sysctl("/etc/passwd", "x", "y")),
+            ),
             ("8 contiguous", Box::new(|m| m.structure.fwmark_mask = 0x0f0f)),
             ("tables", Box::new(|m| m.tables.1 += 1)),
             ("priorities", Box::new(|m| m.priorities = (0, 699))),
             ("bound twice", Box::new(|m| m.bindings[1].key = "a".into())),
             ("bound twice", Box::new(|m| m.bindings[1].number = 1)),
             ("out of range", Box::new(|m| m.bindings[1].number = 64)),
-            ("no uplink binding", Box::new(|m| {
-                m.nat.insert("zz".into(), NatHistory::default());
-            })),
-            ("does not match", Box::new(|m| {
-                m.pending_clears.push(PendingClear {
-                    key: "a".into(),
-                    number: 5,
-                    since: String::new(),
-                })
-            })),
+            (
+                "no uplink binding",
+                Box::new(|m| {
+                    m.nat.insert("zz".into(), NatHistory::default());
+                }),
+            ),
+            (
+                "does not match",
+                Box::new(|m| {
+                    m.pending_clears.push(PendingClear {
+                        key: "a".into(),
+                        number: 5,
+                        since: String::new(),
+                    })
+                }),
+            ),
         ];
         for (why, f) in broken {
             let mut m = good.clone();
@@ -578,8 +625,16 @@ interface = "wanb"
         let without = serde_json::json!({"x": 1});
         assert!(additions_present(&without, 1, &additions).is_ok());
         assert!(additions_present(&with, 2, &additions).is_ok());
-        assert!(additions_present(&without, 2, &additions).unwrap_err().contains("missing"));
-        assert!(additions_present(&with, 1, &additions).unwrap_err().contains("before format 2"));
+        assert!(
+            additions_present(&without, 2, &additions)
+                .unwrap_err()
+                .contains("missing")
+        );
+        assert!(
+            additions_present(&with, 1, &additions)
+                .unwrap_err()
+                .contains("before format 2")
+        );
         assert!(additions_present(&serde_json::json!([]), 1, &additions).is_err());
     }
 

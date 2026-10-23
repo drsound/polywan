@@ -249,13 +249,21 @@ impl Config {
         self.uplinks
             .iter()
             .map(|u| (BindingKind::Uplink, u.name.clone()))
-            .chain(self.overlays.iter().map(|o| (BindingKind::Overlay, o.interface.clone())))
+            .chain(
+                self.overlays
+                    .iter()
+                    .map(|o| (BindingKind::Overlay, o.interface.clone())),
+            )
             .chain(
                 self.selections()
                     .iter()
                     .map(|s| (BindingKind::Selection, SelectionKey::to_string(s))),
             )
-            .chain(self.groups().iter().map(|g| (BindingKind::Group, GroupKey::to_string(g))))
+            .chain(
+                self.groups()
+                    .iter()
+                    .map(|g| (BindingKind::Group, GroupKey::to_string(g))),
+            )
             .collect()
     }
 }

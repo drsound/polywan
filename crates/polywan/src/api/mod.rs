@@ -776,7 +776,10 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
         }
         Route::Forget => match body.forget {
             Some((kind, name)) => command(Action::Forget { kind, name }, shared).await,
-            None => error(ErrorCode::InvalidBody, "body: {\"kind\": KIND, \"name\": NAME} is required"),
+            None => error(
+                ErrorCode::InvalidBody,
+                "body: {\"kind\": KIND, \"name\": NAME} is required",
+            ),
         },
         Route::Uplink { name: uplink, op } => {
             let action = match op {
@@ -1021,7 +1024,10 @@ mod tests {
         assert!(control("/v1/notify-test"));
         assert!(control("/v1/uplinks/a/drain"));
         assert!(control("/v1/forget"));
-        assert!(!control("/v1/uplinks/fiber/forget"), "FR-API-3: forget takes its kind in the body");
+        assert!(
+            !control("/v1/uplinks/fiber/forget"),
+            "FR-API-3: forget takes its kind in the body"
+        );
         assert!(!control("/v1/uplinks//drain"));
         assert!(!control("/v1/uplinks/a/delete"));
         assert!(!control("/v1/uplinks/a/b/drain"));
@@ -1073,9 +1079,17 @@ mod tests {
             br#"{"kind": "uplink", "name": ""}"#,
             br#"{"kind": "uplink", "name": "a", "force": true}"#,
         ] {
-            assert!(parse_body(&Route::Forget, bad).is_err(), "{}", String::from_utf8_lossy(bad));
+            assert!(
+                parse_body(&Route::Forget, bad).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
         }
-        assert_eq!(parse_body(&Route::Forget, b"").unwrap().forget, None, "refused by the handler");
+        assert_eq!(
+            parse_body(&Route::Forget, b"").unwrap().forget,
+            None,
+            "refused by the handler"
+        );
         assert!(parse_body(&Route::NotifyTest, br#"{"force": true}"#).is_err());
     }
 

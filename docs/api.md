@@ -6,7 +6,7 @@ The running daemon is controlled and observed through an HTTP API on two Unix so
 
 | Endpoint | Default path | Owner and mode | Gives |
 |---|---|---|---|
-| Control socket (`api.socket`) | `/run/polywan/api.sock` | root, group `api.group` (default `polywan`), 0660 | every endpoint: status and events, drain, undrain, reload, forget an uplink, notification tests |
+| Control socket (`api.socket`) | `/run/polywan/api.sock` | root, group `api.group` (default `polywan`), 0660 | every endpoint: status and events, drain, undrain, reload, forget a number, notification tests |
 | Status socket (`api.status_socket`) | `/run/polywan/status.sock` | root:root, 0666; with `api.status_group`, root and that group, 0660 | status and events only |
 | Metrics (`metrics.listen`) | disabled | a TCP address, for example `127.0.0.1:9750` | `GET /metrics` only |
 
@@ -180,6 +180,22 @@ Status and event requests are served from snapshots and never wait for the routi
     }
   ],
   "active": { "ipv4": ["fiber"], "ipv6": [] },
+  "bindings": {
+    "kinds": [
+      {
+        "kind": "uplink",
+        "keys": [
+          { "key": "fiber", "number": 1, "in_use": true },
+          { "key": "dsl", "number": 2, "in_use": false }
+        ],
+        "used": 1, "reserved": 1, "free": 61
+      },
+      { "kind": "overlay", "keys": [], "used": 0, "reserved": 0, "free": 61 },
+      { "kind": "selection", "keys": [], "used": 0, "reserved": 0, "free": 31 },
+      { "kind": "group", "keys": [], "used": 0, "reserved": 0, "free": 31 }
+    ],
+    "pending_clears": []
+  },
   "findings": []
 }
 ```
@@ -196,6 +212,7 @@ Status and event requests are served from snapshots and never wait for the routi
 | `uplinks[]` | every configured uplink: `name`, `id`, `interface`, `drained` |
 | `paths[]` | every configured path, see below |
 | `active` | for each managed family (`ipv4`, `ipv6`), the names of the uplinks in its active set |
+| `bindings` | the numbers PolyWAN has given out (see [forget](#forget)): for each kind (`uplink`, `overlay`, `selection`, `group`), every key with its `number` and whether the running configuration uses it (`in_use`; otherwise reserved until `polywan forget`), and the counts of `used`, `reserved` and `free` numbers (uplinks and overlays share the path ids); `pending_clears` lists the uplinks whose `forget` waits for their label clear, with the `number` and `since` when it was asked |
 
 Degradation reasons:
 

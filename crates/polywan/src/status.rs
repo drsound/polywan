@@ -201,7 +201,12 @@ mod tests {
             [[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n\
             [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv4]\n";
         let mut m = crate::state::Manifest::new(&crate::config::resolved(two));
-        let only_b = crate::config::resolved(&two.replace("name = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n[[uplink]]\n", ""));
+        let only_b = two.replace("name = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n[[uplink]]\n", "");
+        let only_b = crate::config::resolve(
+            std::sync::Arc::new(crate::config::parse(&only_b).unwrap()),
+            &m.bindings(),
+        )
+        .unwrap();
         m.bind(&only_b).unwrap();
         m.forget(BindingKind::Uplink, "a", &only_b.config, "t").unwrap();
         let b = Bindings::of(&m, &only_b.config);

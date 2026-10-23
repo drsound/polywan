@@ -138,7 +138,10 @@ fn as47_unrecognised_and_missing_manifests() -> Result<()> {
     let body = valid.split_once('\n').context("header")?.1.to_owned();
     let drain = f.state.join("drain.json");
     for (text, why) in [
-        ("{\"version\": 1, \"uplinks\": [{\"id\": 1, \"name\": \"a\", \"removed\": false}]}\n".to_owned(), "no PolyWAN header"),
+        (
+            "{\"version\": 1, \"uplinks\": [{\"id\": 1, \"name\": \"a\", \"removed\": false}]}\n".to_owned(),
+            "no PolyWAN header",
+        ),
         (format!("polywan manifest 2 {}\n{body}", 99), "format 99"),
         ("polywan manifest 2 1\n{\"structure\": ".to_owned(), "corrupt"),
     ] {
@@ -151,8 +154,15 @@ fn as47_unrecognised_and_missing_manifests() -> Result<()> {
             refused(&out, 78, "state_unrecognised")?;
             refused(&out, 78, why)?;
             refused(&out, 78, "move ")?;
-            assert_eq!(std::fs::read_to_string(&manifest)?, text, "{options:?}: never rewritten");
-            assert!(drain.exists(), "{options:?}: the validations precede --reset-state's discard");
+            assert_eq!(
+                std::fs::read_to_string(&manifest)?,
+                text,
+                "{options:?}: never rewritten"
+            );
+            assert!(
+                drain.exists(),
+                "{options:?}: the validations precede --reset-state's discard"
+            );
         }
         let out = f.cli_config(&["cleanup"])?;
         assert!(

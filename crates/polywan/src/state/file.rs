@@ -326,10 +326,7 @@ mod tests {
         let p = d.join("f");
         fs::write(&p, "polywan drain 2 1\n{}").unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o620)).unwrap();
-        assert_eq!(
-            problem(read(&p, Kind::Drain)),
-            "untrusted: writable by group or others"
-        );
+        assert_eq!(problem(read(&p, Kind::Drain)), "untrusted: writable by group or others");
         fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(read(&p, Kind::Drain).unwrap().is_some(), "readable by others is fine");
         let link = d.join("link");

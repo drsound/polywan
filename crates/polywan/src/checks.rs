@@ -952,7 +952,10 @@ mod tests {
                 &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&r, 250)),
             );
         }
-        assert!(orphans(&s, layout, 249).errors().is_empty(), "another protocol is not PolyWAN's");
+        assert!(
+            orphans(&s, layout, 249).errors().is_empty(),
+            "another protocol is not PolyWAN's"
+        );
         assert!(
             !orphans(&s, layout, 250).errors().is_empty(),
             "the same layout, IPv6 only: refused all the same"

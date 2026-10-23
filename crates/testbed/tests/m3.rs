@@ -1172,7 +1172,11 @@ fn api_reload_and_forget() -> Result<()> {
     let out = succeeded(forget("selection", "uplink:a")?)?;
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     assert_eq!(
-        (answer["result"].as_str(), answer["kind"].as_str(), answer["number"].as_u64()),
+        (
+            answer["result"].as_str(),
+            answer["kind"].as_str(),
+            answer["number"].as_u64()
+        ),
         (Some("released"), Some("selection"), Some(1))
     );
     let out = forget("uplink", "a")?;

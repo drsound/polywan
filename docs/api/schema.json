@@ -9,6 +9,38 @@
       ],
       "type": "string"
     },
+    "BindingKind": {
+      "description": "The kinds of keys a number is bound to (FR-MARK-4), with the words of\n`polywan forget KIND NAME` and the manifest.",
+      "enum": [
+        "uplink",
+        "overlay",
+        "selection",
+        "group"
+      ],
+      "type": "string"
+    },
+    "Bindings": {
+      "description": "Every binding of the manifest with whether the running configuration\nuses it, the counts per kind, and the pending label clears (FR-MARK-4).",
+      "properties": {
+        "kinds": {
+          "items": {
+            "$ref": "#/$defs/KindBindings"
+          },
+          "type": "array"
+        },
+        "pending_clears": {
+          "items": {
+            "$ref": "#/$defs/PendingClear"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kinds",
+        "pending_clears"
+      ],
+      "type": "object"
+    },
     "BootstrapWindowReason": {
       "description": "Values of `BootstrapWindowReason` (SPEC.md).",
       "enum": [
@@ -1392,6 +1424,9 @@
     "ForgetAnswer": {
       "description": "The answer of `forget`.",
       "properties": {
+        "kind": {
+          "$ref": "#/$defs/BindingKind"
+        },
         "name": {
           "type": "string"
         },
@@ -1401,12 +1436,20 @@
           "minimum": 0,
           "type": "integer"
         },
+        "reason": {
+          "description": "Why the forget is `incomplete` (FR-MARK-4).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "result": {
           "$ref": "#/$defs/ForgetResult"
         }
       },
       "required": [
         "result",
+        "kind",
         "name",
         "number"
       ],
@@ -1453,6 +1496,66 @@
         "down"
       ],
       "type": "string"
+    },
+    "KeyBinding": {
+      "properties": {
+        "in_use": {
+          "description": "Used by the running configuration; otherwise reserved until\n`polywan forget`.",
+          "type": "boolean"
+        },
+        "key": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "number",
+        "in_use"
+      ],
+      "type": "object"
+    },
+    "KindBindings": {
+      "properties": {
+        "free": {
+          "description": "Free numbers of the kind's numbering: uplinks and overlays share\nthe path ids.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/KeyBinding"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/BindingKind"
+        },
+        "reserved": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "used": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "keys",
+        "used",
+        "reserved",
+        "free"
+      ],
+      "type": "object"
     },
     "LaunchAnswer": {
       "description": "The answer of `launch` and `attach` (FR-API-3); a refusal is an\n[`ErrorBody`] whose code is the reason.",
@@ -1701,6 +1804,29 @@
         "since",
         "addresses",
         "statistics"
+      ],
+      "type": "object"
+    },
+    "PendingClear": {
+      "properties": {
+        "number": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "since": {
+          "description": "When `forget uplink` first asked for it (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "uplink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uplink",
+        "number",
+        "since"
       ],
       "type": "object"
     },
@@ -2047,6 +2173,10 @@
           "description": "The active set of each managed family, by uplink name.",
           "type": "object"
         },
+        "bindings": {
+          "$ref": "#/$defs/Bindings",
+          "description": "FR-API-6's `bindings` (FR-MARK-4)."
+        },
         "config_digest": {
           "type": "string"
         },
@@ -2110,6 +2240,7 @@
         "paths",
         "active",
         "findings",
+        "bindings",
         "uptime_seconds"
       ],
       "type": "object"

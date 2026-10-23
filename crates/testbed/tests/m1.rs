@@ -1029,7 +1029,10 @@ fn as20_state_dir_moves_only_while_stopped() -> Result<()> {
     // as the reload does (FR-CFG-4, FR-CFG-8).
     let out = f.cli_config(&["check-config"])?;
     let text = polywan::output_text(&out);
-    assert!(!out.status.success() && text.contains("state_dir cannot change while PolyWAN runs"), "{text}");
+    assert!(
+        !out.status.success() && text.contains("state_dir cannot change while PolyWAN runs"),
+        "{text}"
+    );
     f.reload()?;
     f.wait_log(&t, "reload_failed", 1, Duration::from_secs(5))?;
     assert!(f.log().contains("state_dir cannot change on reload"), "{}", f.log());
@@ -1115,7 +1118,10 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
     assert_eq!(t.router().ip(&pinned)?.trim(), "", "no artifact uses id 4 yet");
     faults.disarm()?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(70))?;
-    assert!(!t.router().ip(&pinned)?.trim().is_empty(), "installed after the manifest");
+    assert!(
+        !t.router().ip(&pinned)?.trim().is_empty(),
+        "installed after the manifest"
+    );
 
     // The removed name re-added gets its id back; the others stay reserved.
     f.write_config(&polywan::family(&ab(), fam))?;
@@ -1142,9 +1148,17 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
         polywan::output_text(&out)
     );
     let out = f.cli_config(&["forget", "uplink", "c", "--json", "--socket", &socket])?;
-    assert_eq!(out.status.code(), Some(1), "incomplete exits with 1: {}", polywan::output_text(&out));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "incomplete exits with 1: {}",
+        polywan::output_text(&out)
+    );
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
-    assert_eq!((answer["result"].as_str(), answer["number"].as_u64()), (Some("incomplete"), Some(3)));
+    assert_eq!(
+        (answer["result"].as_str(), answer["number"].as_u64()),
+        (Some("incomplete"), Some(3))
+    );
     let status = f.status()?;
     ::polywan::doc::testing::expect_code(&status, ::polywan::doc::Code::ForgetIncomplete);
     assert_eq!(status["bindings"]["pending_clears"][0]["uplink"], "c");
@@ -1189,7 +1203,10 @@ fn as19_forget_uplink_stays_pending_across_a_crash() -> Result<()> {
     assert_eq!(manifest["pending_clears"][0]["key"], "a", "recorded before the crash");
     assert!(manifest_bindings(&f)?.contains(&("uplink".into(), "a".into(), 1)));
     // Restarted with a new uplink: the id stays reserved.
-    f.write_config(&polywan::ipv4(&[UplinkSpec::new(Uplink::B), UplinkSpec::new(Uplink::C)]))?;
+    f.write_config(&polywan::ipv4(&[
+        UplinkSpec::new(Uplink::B),
+        UplinkSpec::new(Uplink::C),
+    ]))?;
     f.start(&t)?;
     f.wait_installed(&t)?;
     assert_eq!(
@@ -1201,7 +1218,10 @@ fn as19_forget_uplink_stays_pending_across_a_crash() -> Result<()> {
     let out = f.cli_config(&["forget", "uplink", "a", "--json", "--socket", &socket])?;
     assert_eq!(out.status.code(), Some(1), "{}", polywan::output_text(&out));
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
-    assert_eq!((answer["result"].as_str(), answer["number"].as_u64()), (Some("incomplete"), Some(1)));
+    assert_eq!(
+        (answer["result"].as_str(), answer["number"].as_u64()),
+        (Some("incomplete"), Some(1))
+    );
     f.stop()?;
     // Offline too.
     let out = f.cli_config(&["forget", "uplink", "a", "--json", "--socket", &socket])?;
@@ -1213,7 +1233,10 @@ fn as19_forget_uplink_stays_pending_across_a_crash() -> Result<()> {
 fn uplink_bindings(f: &polywan::Polywan) -> Result<Vec<(String, u64, bool)>> {
     let status = f.status()?;
     let kinds = status["bindings"]["kinds"].as_array().context("bindings")?;
-    let uplinks = kinds.iter().find(|k| k["kind"] == "uplink").context("uplink bindings")?;
+    let uplinks = kinds
+        .iter()
+        .find(|k| k["kind"] == "uplink")
+        .context("uplink bindings")?;
     let mut v: Vec<(String, u64, bool)> = uplinks["keys"]
         .as_array()
         .into_iter()

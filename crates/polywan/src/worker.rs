@@ -22,11 +22,11 @@ use tracing::{info, warn};
 
 use crate::checks;
 use crate::config::{self, Diagnostic, Resolved, Structural};
+use crate::config::{BindingKind, Config};
 use crate::doc::{Code, Object};
+use crate::doc::{ErrorCode, ForgetResult};
 use crate::model::Family;
 use crate::nftctl;
-use crate::config::{BindingKind, Config};
-use crate::doc::{ErrorCode, ForgetResult};
 use crate::state::{self, Checkpoint, DrainState, Forgotten, Manifest, StateDir};
 use crate::sysctl::{self, Setting};
 
@@ -683,7 +683,11 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
                 );
             }
             let mut bound = manifest.clone();
-            if let Err(e) = bound.bind(&config).map_err(|e| e.to_string()).and_then(|()| dir.write_manifest(&bound).map_err(|e| e.to_string())) {
+            if let Err(e) = bound
+                .bind(&config)
+                .map_err(|e| e.to_string())
+                .and_then(|()| dir.write_manifest(&bound).map_err(|e| e.to_string()))
+            {
                 return (
                     Some(Done::Bound {
                         seq,

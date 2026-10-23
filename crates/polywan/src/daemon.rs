@@ -22,8 +22,8 @@ use crate::discover::{self, Discovered};
 use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer};
 use crate::doc::finding::logged;
 use crate::doc::{
-    Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Finding, HealthState, Object, ObjectKind,
-    ReloadResult, RepairedKind, Severity, StepKind, WriteResult,
+    Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Finding, HealthState, Object, ObjectKind, ReloadResult,
+    RepairedKind, Severity, StepKind, WriteResult,
 };
 use crate::events::{self, Bus, EventBody, NewEvent};
 use crate::health::{self, Hysteresis, Machine, Reason, Round};

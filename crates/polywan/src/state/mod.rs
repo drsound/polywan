@@ -139,8 +139,7 @@ pub fn write_state_dir_record(runtime_dir: &Path, state_dir: &Path) -> Result<()
 
 /// The state directory the running daemon recorded.
 pub fn state_dir_record(runtime_dir: &Path) -> Result<Option<PathBuf>, StateError> {
-    let record: Option<StateDirRecord> =
-        file::read_current(&runtime_dir.join(STATE_DIR_RECORD), Kind::StateDir)?;
+    let record: Option<StateDirRecord> = file::read_current(&runtime_dir.join(STATE_DIR_RECORD), Kind::StateDir)?;
     Ok(record.map(|r| r.state_dir))
 }
 
@@ -291,7 +290,10 @@ interface = "wanb"
         );
         let back = dir.manifest().unwrap().unwrap();
         assert_eq!(back, m);
-        assert_eq!(back.sysctl_baseline["net/ipv4/ip_forward"], "0", "the first baseline is kept");
+        assert_eq!(
+            back.sysctl_baseline["net/ipv4/ip_forward"], "0",
+            "the first baseline is kept"
+        );
         let drain = DrainState::of(["b".to_owned()]);
         dir.write_drain(&drain).unwrap();
         assert!(matches!(dir.drain(), Ok(Data::Found(d)) if d == drain));
@@ -323,7 +325,12 @@ interface = "wanb"
         let new = base.join("a/b");
         StateDir::open(&new).unwrap();
         for d in [&base.join("a"), &new] {
-            assert_eq!(fs::metadata(d).unwrap().permissions().mode() & 0o777, 0o700, "{}", d.display());
+            assert_eq!(
+                fs::metadata(d).unwrap().permissions().mode() & 0o777,
+                0o700,
+                "{}",
+                d.display()
+            );
         }
         fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
         StateDir::open(&base).unwrap();
@@ -398,7 +405,13 @@ interface = "wanb"
         );
         assert!(InstanceLock::held(&p).unwrap());
         drop(held);
-        assert!(!InstanceLock::held(&p).unwrap());
+        // A child forked meanwhile by another test shares the descriptor
+        // until its exec closes it, keeping the flock for that moment.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while InstanceLock::held(&p).unwrap() {
+            assert!(std::time::Instant::now() < deadline, "still held after its release");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(InstanceLock::acquire(&p).is_ok());
         // Never through a symbolic link, never a permissive file (IMPL-6).
         let link = dir.join("link");
