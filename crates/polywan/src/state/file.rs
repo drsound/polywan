@@ -239,6 +239,13 @@ pub fn write<T: Serialize>(path: &Path, kind: Kind, value: &T) -> Result<(), Sta
     let mut text = kind.header(kind.format()).into_bytes();
     serde_json::to_writer_pretty(&mut text, value).map_err(|e| StateError::corrupt(path, e.to_string()))?;
     text.push(b'\n');
+    // Never a file that the reader refuses: the previous one stays.
+    if text.len() as u64 > kind.bound() {
+        return Err(StateError::new(
+            path,
+            Problem::Untrusted(format!("would be longer than {} bytes; not written", kind.bound())),
+        ));
+    }
     write_atomic(path, &text)
 }
 
@@ -362,6 +369,15 @@ mod tests {
         big.pop();
         fs::write(&p, &big).unwrap();
         assert!(read(&p, Kind::Drain).unwrap().is_some(), "exactly the bound");
+        // The writer never replaces a file with one the reader refuses
+        // (Codex PK3-R1): the previous one stays.
+        let before = fs::read(&p).unwrap();
+        let long = vec!["x".repeat(1024); 64];
+        assert_eq!(
+            problem(write(&p, Kind::Drain, &long).map(|()| None::<Framed>)),
+            format!("untrusted: would be longer than {} bytes; not written", 64 * 1024)
+        );
+        assert_eq!(fs::read(&p).unwrap(), before);
         fs::remove_dir_all(&d).unwrap();
     }
 

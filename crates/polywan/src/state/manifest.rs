@@ -190,8 +190,8 @@ impl Manifest {
     /// later additions; a later format is a downgrade (IMPL-6). Then
     /// validated: one that fails is corrupt.
     pub fn decode(path: &Path, framed: &Framed) -> Result<Manifest, StateError> {
-        let current = Kind::Manifest.format();
-        if framed.format > current {
+        // Formats start at 1; a later one is a downgrade.
+        if !(1..=Kind::Manifest.format()).contains(&framed.format) {
             return Err(StateError::new(path, Problem::Format(framed.format)));
         }
         let value: serde_json::Value = framed.decode(path)?;
@@ -649,18 +649,24 @@ interface = "wanb"
     #[test]
     fn later_formats_are_downgrades() {
         let p = Path::new("/x/manifest.json");
-        let later = Framed {
-            format: Kind::Manifest.format() + 1,
-            body: b"{}".to_vec(),
-        };
-        assert!(matches!(
-            Manifest::decode(p, &later),
-            Err(StateError {
-                problem: Problem::Format(_),
-                ..
-            })
-        ));
         let m = Manifest::new(&config::resolved(CONFIG));
+        // A later format is a downgrade; formats start at 1 (Codex PK3-R4).
+        for format in [Kind::Manifest.format() + 1, 0] {
+            let framed = Framed {
+                format,
+                body: serde_json::to_vec(&m).unwrap(),
+            };
+            assert!(
+                matches!(
+                    Manifest::decode(p, &framed),
+                    Err(StateError {
+                        problem: Problem::Format(_),
+                        ..
+                    })
+                ),
+                "format {format}"
+            );
+        }
         let current = Framed {
             format: Kind::Manifest.format(),
             body: serde_json::to_vec(&m).unwrap(),

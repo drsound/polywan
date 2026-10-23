@@ -603,7 +603,7 @@ pub async fn run(opts: Options) -> Result<()> {
     let cfg = config::resolve(Arc::new(checked.config), &recorded)
         .map_err(|e| ConfigRefused(config::refusal_text(&opts.config, &e)))?;
     if let Some(conflict) = manifest.as_ref().and_then(|m| m.check(&cfg)) {
-        return Err(ConfigRefused(conflict.to_string()).into());
+        return Err(ConfigRefused(format!("{} {conflict}", Code::ManifestConflict.as_str())).into());
     }
     // IMPL-6: a corrupt drain state refuses startup before any mutation
     // (`--reset-state` discards it), one of another format is discarded;
@@ -674,8 +674,18 @@ pub async fn run(opts: Options) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("binding the configuration: {e}"))?;
         state_dir.write_manifest(&manifest).context("writing the manifest")?;
         // The runtime record of this run's state directory (IMPL-5).
-        if let Err(e) = state::write_state_dir_record(state::runtime_dir(&opts.lock), &cfg.state_dir) {
-            warn!("{e}: online check-config cannot compare state_dir with this run's");
+        // A record that cannot be written is removed, so that check-config
+        // never compares with an earlier run's directory.
+        let runtime_dir = state::runtime_dir(&opts.lock);
+        if let Err(e) = state::write_state_dir_record(runtime_dir, &cfg.state_dir) {
+            let removed = state::remove_state_dir_record(runtime_dir);
+            warn!(
+                "{e}: online check-config cannot compare state_dir with this run's{}",
+                removed
+                    .err()
+                    .map(|e| format!(" (and the earlier record is still there: {e})"))
+                    .unwrap_or_default()
+            );
         }
     }
     let io = Io::start().context("starting the I/O thread")?;
@@ -866,13 +876,10 @@ pub async fn run(opts: Options) -> Result<()> {
 }
 
 /// IMPL-6: a manifest this release does not recognise stops the start with
-/// exit status 78, naming the file and the clean-start procedure.
+/// exit status 78, naming the file and the clean-start procedure (other
+/// commands exit with 1, §9).
 pub fn unrecognised(e: &state::StateError) -> ConfigRefused {
-    ConfigRefused(format!(
-        "{} {}",
-        Code::StateUnrecognised.as_str(),
-        state::unrecognised(e)
-    ))
+    ConfigRefused(state::unrecognised_coded(e))
 }
 
 /// IMPL-6 without a manifest: PolyWAN's tagged rules and routes in the

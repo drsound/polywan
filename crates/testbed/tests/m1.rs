@@ -1073,8 +1073,8 @@ per_family!(as19_reload_adds_removes_reorders_and_protects_ids);
 /// leaves the connections of unchanged uplinks alone and moves no id; a
 /// removed name keeps its id reserved and gets it back when re-added, a
 /// renamed uplink gets a new id; each id is persisted before any artifact
-/// uses it (the manifest records it while every reconciliation step is
-/// made to fail); `status` shows every binding; `forget uplink` records
+/// uses it (watched while the persistence lane is held); `status` shows
+/// every binding; `forget uplink` records
 /// its label clear and stays `incomplete`, the id reserved, until the
 /// clear exists (implementation package 10); a fresh state directory
 /// started twice with the same file gives the same ids. Pending here:
@@ -1082,7 +1082,8 @@ per_family!(as19_reload_adds_removes_reorders_and_protects_ids);
 fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()> {
     let t = build();
     let mut f = t.prepare_polywan(&polywan::family(&ab(), fam))?;
-    let faults = Faults::new(&mut f);
+    let writes = f.dir.join("slow-writes");
+    f.set_env("POLYWAN_TEST_SLOW_WRITES", &writes.display().to_string());
     f.start(&t)?;
     f.wait_installed(&t)?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
@@ -1106,26 +1107,34 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
         "a's id stays reserved, c takes the lowest free one"
     );
 
-    // Persisted before use: with every reconciliation step failing, the
-    // renamed uplink's id is in the manifest and nothing of it is installed.
-    faults.arm(0)?;
+    // Persisted before use: the persistence lane holds the reload's bind
+    // for 3 s; a renamed uplink is a new key with a new id, and no artifact
+    // uses id 4 while the manifest does not record it (each sample reads
+    // the rules first, then the manifest).
+    std::fs::write(&writes, "3000")?;
     let renamed = polywan::family(&[UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B)], fam)
         .replace("name = \"a\"", "name = \"fiber\"");
     f.write_config(&renamed)?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 2, Duration::from_secs(5))?;
-    assert!(
-        manifest_bindings(&f)?.contains(&("uplink".into(), "fiber".into(), 4)),
-        "a renamed uplink is a new key with a new id, persisted"
-    );
     let pinned = format!("{} rule show pref 1204", fam.flag());
-    assert_eq!(t.router().ip(&pinned)?.trim(), "", "no artifact uses id 4 yet");
-    faults.disarm()?;
-    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(70))?;
-    assert!(
-        !t.router().ip(&pinned)?.trim().is_empty(),
-        "installed after the manifest"
-    );
+    let fiber = ("uplink".to_owned(), "fiber".to_owned(), 4);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut held = false;
+    loop {
+        let installed = !t.router().ip(&pinned)?.trim().is_empty();
+        let recorded = manifest_bindings(&f)?.contains(&fiber);
+        assert!(!installed || recorded, "id 4 used before the manifest recorded it");
+        held |= !recorded;
+        if installed {
+            break;
+        }
+        anyhow::ensure!(Instant::now() < deadline, "id 4 never installed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::remove_file(&writes)?;
+    assert!(held, "the manifest was observed without id 4 while the lane held it");
+    f.wait_log(&t, "config_reloaded", 2, Duration::from_secs(5))?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(20))?;
 
     // The removed name re-added gets its id back; the others stay reserved.
     f.write_config(&polywan::family(&ab(), fam))?;

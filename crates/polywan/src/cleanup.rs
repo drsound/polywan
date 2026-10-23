@@ -25,7 +25,7 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
     // rewritten or removed: cleanup refuses to run.
     let manifest = state_dir
         .manifest()
-        .map_err(|e| anyhow::Error::new(crate::daemon::unrecognised(&e)))?;
+        .map_err(|e| anyhow!(crate::state::unrecognised_coded(&e)))?;
     // IMPL-7: the union of the installed layout (the manifest's) and the
     // configured one, each with its own route protocol; teardown removes
     // what both share once.

@@ -71,7 +71,7 @@ fn recorded_bindings(cfg: &Config) -> Result<Vec<crate::config::Binding>> {
     };
     let m = dir
         .manifest()
-        .map_err(|e| anyhow::Error::new(crate::daemon::unrecognised(&e)))?;
+        .map_err(|e| anyhow::anyhow!(crate::state::unrecognised_coded(&e)))?;
     Ok(m.map(|m| m.bindings).unwrap_or_default())
 }
 
@@ -639,7 +639,7 @@ fn forget_offline(
     };
     let mut m = dir
         .manifest()
-        .map_err(|e| anyhow::Error::new(crate::daemon::unrecognised(&e)))?
+        .map_err(|e| anyhow::anyhow!(crate::state::unrecognised_coded(&e)))?
         .ok_or_else(|| anyhow::anyhow!("no manifest in {}: nothing is recorded", cfg.state_dir.display()))?;
     crate::worker::forget(&dir, &mut m, kind, name, &cfg, Path::new(crate::state::PIN_DIR))
         .map_err(|(code, e)| anyhow::anyhow!("forget {} {name}: {}: {e}", kind.word(), code.as_str()))

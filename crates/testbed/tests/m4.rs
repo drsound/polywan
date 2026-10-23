@@ -101,7 +101,9 @@ fn impl10_configuration_exit_status() -> Result<()> {
     // cannot conflict: recorded keys get their numbers back, FR-MARK-4).
     let routing = "table_base = 2000\n";
     f.write_config(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), routing, ""))?;
-    refused(&f.run_refused(&[])?, 78, "structural settings differ")?;
+    let out = f.run_refused(&[])?;
+    refused(&out, 78, "structural settings differ")?;
+    ::polywan::doc::testing::expect_code_in_log(&polywan::output_text(&out), ::polywan::doc::Code::ManifestConflict);
     // A corrupt drain state fails startup with 1 (IMPL-6) unless
     // `--reset-state`, which discards it.
     f.write_config(&config)?;
@@ -118,7 +120,8 @@ fn impl10_configuration_exit_status() -> Result<()> {
 /// version, a corrupt one, each with and without `--reset-state`, stop the
 /// startup with 78 and the clean-start procedure, are left as they are,
 /// and make `cleanup` refuse; a missing manifest with tagged objects, or
-/// with only the `inet polywan` table, stops the startup only, and
+/// with only the `inet polywan` table in managed firewall mode, stops the
+/// startup only (in external mode the table refuses nothing), and
 /// `cleanup` without a manifest removes the tagged objects and the table.
 /// Pending: an earlier format lacking a later addition (none exists while
 /// the major version has one manifest format), pinned group links
@@ -151,8 +154,11 @@ fn as47_unrecognised_and_missing_manifests() -> Result<()> {
             std::fs::write(&drain, "polywan drain 2 1\n{\"drained\": []}\n")?;
             std::fs::set_permissions(&drain, std::fs::Permissions::from_mode(0o600))?;
             let out = f.run_refused(options)?;
-            refused(&out, 78, "state_unrecognised")?;
             refused(&out, 78, why)?;
+            ::polywan::doc::testing::expect_code_in_log(
+                &polywan::output_text(&out),
+                ::polywan::doc::Code::StateUnrecognised,
+            );
             refused(&out, 78, "move ")?;
             assert_eq!(
                 std::fs::read_to_string(&manifest)?,
@@ -165,12 +171,22 @@ fn as47_unrecognised_and_missing_manifests() -> Result<()> {
             );
         }
         let out = f.cli_config(&["cleanup"])?;
-        assert!(
-            !out.status.success() && polywan::output_text(&out).contains("state_unrecognised"),
-            "{}",
-            polywan::output_text(&out)
+        // 78 is `run`'s alone (§9).
+        assert_eq!(out.status.code(), Some(1), "{}", polywan::output_text(&out));
+        ::polywan::doc::testing::expect_code_in_log(
+            &polywan::output_text(&out),
+            ::polywan::doc::Code::StateUnrecognised,
         );
         assert_eq!(std::fs::read_to_string(&manifest)?, text, "cleanup leaves it");
+        // Offline forget (no daemon listens) refuses it too.
+        let socket = f.control_socket().display().to_string();
+        let out = f.cli_config(&["forget", "uplink", "a", "--socket", &socket])?;
+        assert_eq!(out.status.code(), Some(1), "{}", polywan::output_text(&out));
+        ::polywan::doc::testing::expect_code_in_log(
+            &polywan::output_text(&out),
+            ::polywan::doc::Code::StateUnrecognised,
+        );
+        assert_eq!(std::fs::read_to_string(&manifest)?, text, "forget leaves it");
         assert!(tagged(&t, "249")? > 0, "cleanup removed nothing");
     }
     // Missing, with the tagged objects and the table: startup only.
@@ -181,18 +197,41 @@ fn as47_unrecognised_and_missing_manifests() -> Result<()> {
     // Missing, with only the table: a cleanup in external mode, without a
     // manifest, removes the rules and routes and leaves the table.
     let r = t.router();
-    f.write_config(&polywan::config(
+    let external = polywan::config(
         &ab(),
         &[Family::V4],
         &HealthSpec::fast(),
         "",
         "[firewall]\nmode = \"external\"\n",
-    ))?;
+    );
+    f.write_config(&external)?;
     polywan::succeeded(f.cli_config(&["cleanup"])?)?;
     f.write_config(&config)?;
     assert_eq!(tagged(&t, "249")?, 0);
     assert!(r.sh("nft list table inet polywan").is_ok());
-    refused(&f.run_refused(&[])?, 78, "the table inet polywan exists")?;
+    for options in [&[][..], &["--reset-state"]] {
+        refused(&f.run_refused(options)?, 78, "the table inet polywan exists")?;
+        assert!(!manifest.exists(), "{options:?}: no manifest is created");
+        assert!(
+            r.sh("nft list table inet polywan").is_ok(),
+            "{options:?}: the table stays"
+        );
+    }
+    // In external mode the table is the administrator's, loaded from
+    // `export-nft` also before the first start: it refuses nothing
+    // (IMPL-6, FR-FW-2). The start writes a manifest; an external-mode
+    // cleanup removes it and leaves the table.
+    f.write_config(&external)?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    assert!(f.stop()?.success());
+    polywan::succeeded(f.cli_config(&["cleanup"])?)?;
+    assert!(!manifest.exists());
+    assert!(
+        r.sh("nft list table inet polywan").is_ok(),
+        "external mode keeps the table"
+    );
+    f.write_config(&config)?;
     // `cleanup` without a manifest removes the table; then a cold start.
     polywan::succeeded(f.cli_config(&["cleanup"])?)?;
     assert!(r.sh("nft list table inet polywan").is_err(), "the table is removed");

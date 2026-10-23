@@ -119,6 +119,12 @@ pub fn unrecognised(e: &StateError) -> String {
     format!("the manifest is not recognised: {e}. {}", clean_start(&e.path))
 }
 
+/// [`unrecognised`] with its code, as the log and the commands' errors
+/// carry it.
+pub fn unrecognised_coded(e: &StateError) -> String {
+    format!("{} {}", crate::doc::Code::StateUnrecognised.as_str(), unrecognised(e))
+}
+
 /// The clean-start procedure of IMPL-6, for a manifest this release does
 /// not recognise.
 pub fn clean_start(path: &Path) -> String {
@@ -147,6 +153,11 @@ pub fn write_state_dir_record(runtime_dir: &Path, state_dir: &Path) -> Result<()
         state_dir: state_dir.to_owned(),
     };
     file::write(&runtime_dir.join(STATE_DIR_RECORD), Kind::StateDir, &record)
+}
+
+/// Removes the runtime record of the state directory.
+pub fn remove_state_dir_record(runtime_dir: &Path) -> Result<(), StateError> {
+    file::remove(&runtime_dir.join(STATE_DIR_RECORD))
 }
 
 /// The state directory the running daemon recorded.
