@@ -104,13 +104,27 @@ pub async fn table(nft: &Path) -> Result<Option<Listing>, String> {
 /// The JSON listing of the flowtables only (FR-CT-2 runtime inspection): the
 /// same objects as in the ruleset, without dumping large sets.
 pub async fn flowtables(nft: &Path) -> Result<Value, String> {
-    let text = run(nft, &["-j", "list", "flowtables"], None).await?;
-    serde_json::from_str(&text).map_err(|e| format!("nft JSON: {e}"))
+    json(nft, &["-j", "list", "flowtables"]).await
 }
 
-/// The JSON listing of the whole ruleset (read-only checks).
+/// The JSON listing of the whole ruleset without the sets' elements
+/// (read-only checks of the rules).
 pub async fn ruleset(nft: &Path) -> Result<Value, String> {
-    let text = run(nft, &["-j", "list", "ruleset"], None).await?;
+    json(nft, &["-j", "-t", "list", "ruleset"]).await
+}
+
+/// The JSON listing of PolyWAN's named counters (FR-FW-7, FR-KS-6).
+pub async fn counters(nft: &Path) -> Result<Value, String> {
+    json(nft, &["-j", "list", "counters", "table", "inet", TABLE]).await
+}
+
+/// The JSON listing of every chain, without rules (FR-FW-7).
+pub async fn chains(nft: &Path) -> Result<Value, String> {
+    json(nft, &["-j", "list", "chains"]).await
+}
+
+async fn json(nft: &Path, args: &[&str]) -> Result<Value, String> {
+    let text = run(nft, args, None).await?;
     serde_json::from_str(&text).map_err(|e| format!("nft JSON: {e}"))
 }
 
@@ -347,50 +361,6 @@ pub fn flowtable_devices(ruleset: &Value) -> Vec<(String, String)> {
     v
 }
 
-/// Statements of other tables, as (family table chain, statement key).
-fn statements(ruleset: &Value) -> Vec<(String, &Value)> {
-    let mut v = Vec::new();
-    for o in ruleset.get("nftables").and_then(Value::as_array).into_iter().flatten() {
-        let Some(rule) = o.get("rule") else { continue };
-        if rule.get("table").and_then(Value::as_str) == Some(TABLE) {
-            continue;
-        }
-        let place = format!(
-            "{} {} {}",
-            rule.get("family").and_then(Value::as_str).unwrap_or("?"),
-            rule.get("table").and_then(Value::as_str).unwrap_or("?"),
-            rule.get("chain").and_then(Value::as_str).unwrap_or("?")
-        );
-        for s in rule.get("expr").and_then(Value::as_array).into_iter().flatten() {
-            v.push((place.clone(), s));
-        }
-    }
-    v
-}
-
-/// Chains of other tables with `notrack` (FR-CT-1, best effort).
-pub fn notrack_chains(ruleset: &Value) -> Vec<String> {
-    let mut v: Vec<String> = statements(ruleset)
-        .into_iter()
-        .filter(|(_, s)| s.get("notrack").is_some())
-        .map(|(p, _)| p)
-        .collect();
-    v.dedup();
-    v
-}
-
-/// Chains of other tables with source NAT (FR-NAT-4, best effort; the check
-/// does not evaluate which interfaces the rules match).
-pub fn source_nat_chains(ruleset: &Value) -> Vec<String> {
-    let mut v: Vec<String> = statements(ruleset)
-        .into_iter()
-        .filter(|(_, s)| s.get("masquerade").is_some() || s.get("snat").is_some())
-        .map(|(p, _)| p)
-        .collect();
-    v.dedup();
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,15 +513,5 @@ mod tests {
             ["wan0", "lan", "wan1"]
         );
         assert_eq!(d[0].0, "inet f ft");
-    }
-
-    #[test]
-    fn notrack_and_nat_of_other_tables_are_found() {
-        let r: Value = serde_json::from_str(
-            r#"{"nftables":[{"rule":{"family":"inet","table":"raw","chain":"pre","expr":[{"notrack":null}]}},{"rule":{"family":"ip","table":"nat","chain":"post","expr":[{"masquerade":null}]}},{"rule":{"family":"inet","table":"polywan","chain":"nat","expr":[{"masquerade":null}]}}]}"#,
-        )
-        .unwrap();
-        assert_eq!(notrack_chains(&r), ["inet raw pre"]);
-        assert_eq!(source_nat_chains(&r), ["ip nat post"]);
     }
 }

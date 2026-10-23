@@ -403,7 +403,8 @@ pub fn duration(ms: u64) -> String {
 }
 
 impl L4 {
-    fn word(self) -> &'static str {
+    /// The protocol's name as nftables writes it.
+    pub fn word(self) -> &'static str {
         match self {
             L4::Tcp => "tcp",
             L4::Udp => "udp",

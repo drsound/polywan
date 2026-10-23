@@ -1,0 +1,565 @@
+//! Detections that wait for their feature's runtime (design D13): pure
+//! functions over the resolved configuration and the observed system,
+//! wired into startup, reload validation, the status and `check-config`.
+//! They stay unreachable until package 7 lifts the refusal of local
+//! policies (FR-POL-6) and package 9 that of the kill switch (FR-KS-1,
+//! FR-KS-6).
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+
+use ipnet::IpNet;
+
+use crate::checks::Findings;
+use crate::config::{Resolved, ResolvedLocalPolicy};
+use crate::discover;
+use crate::doc::{Code, Object, ObjectKind};
+use crate::model::{Family, UplinkId};
+use crate::netlink::msg::{ObservedRoute, TABLE_MAIN};
+use crate::system::System;
+
+/// Ranges that hold no global destination.
+const NOT_GLOBAL: [&str; 13] = [
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "224.0.0.0/3",
+    "::/127",
+    "fc00::/7",
+    "fe80::/10",
+    "ff00::/8",
+    "::ffff:0:0/96",
+];
+
+fn prefix(r: &ObservedRoute) -> IpNet {
+    let (a, len) = r.destination.unwrap_or(match r.family {
+        Family::V4 => (IpAddr::from([0u8; 4]), 0),
+        Family::V6 => (IpAddr::from([0u16; 8]), 0),
+    });
+    IpNet::new(a, len).map_or_else(|_| IpNet::from(a), |n| n.trunc())
+}
+
+/// Whether a prefix holds a global destination.
+fn global(n: &IpNet) -> bool {
+    !NOT_GLOBAL
+        .iter()
+        .map(|r| r.parse::<IpNet>().expect("range"))
+        .any(|r| r.contains(n))
+}
+
+/// Whether a main-table route of this length bypasses PolyWAN (INV-1).
+fn bypasses(n: &IpNet) -> bool {
+    n.prefix_len() > if n.addr().is_ipv4() { 1 } else { 7 }
+}
+
+/// The unicast routes of the main table with the interfaces of their
+/// nexthops.
+fn main_routes(system: &System) -> Vec<(IpNet, Vec<&str>)> {
+    Family::ALL
+        .into_iter()
+        .flat_map(|f| system.routes_in(f, TABLE_MAIN))
+        .filter(|r| r.kind == netlink_packet_route::route::RouteType::Unicast)
+        .map(|r| {
+            let names = r
+                .nexthops
+                .iter()
+                .filter_map(|h| system.links.get(&h.ifindex).map(|l| l.name.as_str()))
+                .collect();
+            (prefix(r), names)
+        })
+        .collect()
+}
+
+fn list(nets: &[IpNet]) -> String {
+    nets.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// FR-KS-1: with the kill switch on, each interface that is neither an
+/// uplink, a downlink nor an overlay and through which the main table
+/// routes global destinations.
+pub fn unmanaged_egress(cfg: &Resolved, system: &System) -> Findings {
+    let mut f = Findings::default();
+    if !cfg.routing.overlay_kill_switch {
+        return f;
+    }
+    let known = |n: &str| {
+        n == "lo"
+            || cfg.uplinks.iter().any(|u| u.interface == n)
+            || cfg.downlinks.iter().any(|d| d == n)
+            || cfg.overlays.iter().any(|o| o.interface == n)
+    };
+    let mut by: BTreeMap<&str, Vec<IpNet>> = BTreeMap::new();
+    for (net, names) in main_routes(system) {
+        if !global(&net) {
+            continue;
+        }
+        for n in names.into_iter().filter(|n| !known(n)) {
+            let v = by.entry(n).or_default();
+            if !v.contains(&net) {
+                v.push(net);
+            }
+        }
+    }
+    for (i, nets) in by {
+        f.warning(Code::UnmanagedEgressInterface, Object::new(ObjectKind::Interface, i), format!(
+            "if {i} is a VPN, declare it as an [[overlay]]; otherwise check why the main table routes internet destinations through it ({}). Why: the kill switch guards the lines and the declared overlays only: traffic that leaves through {i} is outside its protection (FR-KS-1)",
+            list(&nets)
+        ));
+    }
+    f
+}
+
+/// FR-KS-6: an uplink and a family it does not enable, with the
+/// conditions that hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmanagedFamily {
+    pub uplink: String,
+    pub id: UplinkId,
+    pub family: Family,
+    /// The uplink holds global addresses of the family.
+    pub addresses: bool,
+    /// The main table has a default route of the family through it.
+    pub default_route: bool,
+    /// The stages rejected traffic of the family through it within the
+    /// last 10 minutes.
+    pub rejected: bool,
+}
+
+impl UnmanagedFamily {
+    /// The status line (FR-KS-6).
+    pub fn summary(&self) -> String {
+        let fam = self.family.title();
+        format!("{}: {fam} blocked ({fam} not enabled for this line)", self.uplink)
+    }
+
+    /// The explanation and both remedies (FR-KS-6).
+    pub fn detail(&self) -> String {
+        let (u, fam, key) = (&self.uplink, self.family.title(), self.family.key());
+        let first = if self.addresses || self.default_route {
+            format!("Your provider offers {fam} on {u}, but {fam} is not enabled for {u} in the PolyWAN configuration.")
+        } else {
+            format!(
+                "{fam} traffic is being attempted through {u}, but {fam} is not enabled for {u} in the PolyWAN configuration."
+            )
+        };
+        let own = if self.family == Family::V6 {
+            format!(
+                " (if {u} has no IPv6 address of its own, see \"Lines without their own IPv6 address\" in the documentation)"
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "{first} The kill switch lets nothing leave a line unprotected, so new {fam} connections through {u} are blocked, including your devices' (only the kill switch's usual exceptions pass, such as VPN traffic and local-network essentials). To use {fam} on {u}: add an [uplink.{key}] section to {u}{own}. To silence this: turn {fam} off on {u}."
+        )
+    }
+
+    pub fn object(&self) -> Object {
+        Object::path(&self.uplink, self.family)
+    }
+}
+
+/// FR-KS-6's conditions for every uplink and family it does not enable,
+/// with the kill switch on; `rejected`: whether the stages rejected traffic
+/// of the family through the uplink within the last 10 minutes.
+pub fn unmanaged_families(
+    cfg: &Resolved,
+    system: &System,
+    rejected: impl Fn(UplinkId, Family) -> bool,
+) -> Vec<UnmanagedFamily> {
+    let mut v = Vec::new();
+    if !cfg.routing.overlay_kill_switch {
+        return v;
+    }
+    for u in &cfg.uplinks {
+        let link = system.link_by_name(&u.interface);
+        for family in Family::ALL.into_iter().filter(|f| u.path(*f).is_none()) {
+            let addresses = link.is_some_and(|l| {
+                system
+                    .addresses
+                    .values()
+                    .any(|a| a.index == l.index && a.family == family && discover::usable(a))
+            });
+            let default_route = link.is_some_and(|l| {
+                system
+                    .routes_in(family, TABLE_MAIN)
+                    .any(|r| r.destination.is_none() && r.nexthops.iter().any(|h| h.ifindex == l.index))
+            });
+            let rejected = rejected(u.id, family);
+            if addresses || default_route || rejected {
+                v.push(UnmanagedFamily {
+                    uplink: u.name.clone(),
+                    id: u.id,
+                    family,
+                    addresses,
+                    default_route,
+                    rejected,
+                });
+            }
+        }
+    }
+    v
+}
+
+/// FR-KS-6 for `check-config` and startup: an error in `check-config`
+/// (`strict`) when the uplink holds global addresses of the family, a
+/// warning otherwise (startup continues).
+pub fn kill_switch_families(cfg: &Resolved, system: &System, strict: bool) -> Findings {
+    let mut f = Findings::default();
+    for u in unmanaged_families(cfg, system, |_, _| false) {
+        let message = format!("{} {}", u.summary(), u.detail());
+        if strict && u.addresses {
+            f.error(Code::KillSwitchUnmanagedFamily, u.object(), message);
+        } else {
+            f.warning(Code::KillSwitchUnmanagedFamily, u.object(), message);
+        }
+    }
+    f
+}
+
+/// FR-KS-6 for a reload: rejected only when the reload introduces the
+/// conflict itself, by changing the managed families or by enabling the
+/// kill switch, never because a provider added an address.
+pub fn reload_families(running: &Resolved, proposed: &Resolved, system: &System) -> Findings {
+    let before = unmanaged_families(running, system, |_, _| false);
+    let mut f = Findings::default();
+    for u in unmanaged_families(proposed, system, |_, _| false) {
+        let message = format!("{} {}", u.summary(), u.detail());
+        let held = before.iter().any(|b| b.uplink == u.uplink && b.family == u.family);
+        if u.addresses && !held {
+            f.error(Code::KillSwitchUnmanagedFamily, u.object(), message);
+        } else {
+            f.warning(Code::KillSwitchUnmanagedFamily, u.object(), message);
+        }
+    }
+    f
+}
+
+/// When the kill switch's verdict counters (`ks_STAGE_ID_FAMILY`) last
+/// grew, for FR-KS-6's "rejected within the last 10 minutes".
+#[derive(Clone, Debug, Default)]
+pub struct Rejections {
+    last: BTreeMap<String, u64>,
+    grew: BTreeMap<(UplinkId, Family), u64>,
+}
+
+/// FR-KS-6's period.
+pub const REJECTED_WITHIN_MS: u64 = 600_000;
+
+impl Rejections {
+    /// A reading of PolyWAN's counters at `now` (milliseconds); a value
+    /// lower than the previous one is a replaced table's.
+    pub fn read(&mut self, now: u64, packets: &BTreeMap<String, u64>) {
+        for (name, n) in packets {
+            let mut parts = name.split('_');
+            let (Some("ks"), Some("forward" | "output" | "post"), Some(id), Some(f), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let (Some(id), Some(f)) = (
+                id.parse().ok().and_then(UplinkId::new),
+                Family::ALL.into_iter().find(|x| x.key() == f),
+            ) else {
+                continue;
+            };
+            let grew = match self.last.insert(name.clone(), *n) {
+                Some(before) if *n >= before => *n > before,
+                // The first reading is a baseline; after a replacement,
+                // anything counted is new.
+                Some(_) => *n > 0,
+                None => false,
+            };
+            if grew {
+                self.grew.insert((id, f), now);
+            }
+        }
+    }
+
+    pub fn recent(&self, now: u64, id: UplinkId, family: Family) -> bool {
+        self.grew
+            .get(&(id, family))
+            .is_some_and(|t| now.saturating_sub(*t) <= REJECTED_WITHIN_MS)
+    }
+}
+
+/// The terminal local policies' members.
+fn members(cfg: &Resolved, p: &ResolvedLocalPolicy) -> Vec<UplinkId> {
+    cfg.selection(p.selection)
+        .map(|s| s.tiers.iter().flatten().copied().collect())
+        .unwrap_or_default()
+}
+
+/// Whether two prefixes share an address.
+fn overlap(a: &IpNet, b: &IpNet) -> bool {
+    a.contains(b) || b.contains(a)
+}
+
+/// FR-POL-6, online `check-config`: for each terminal local policy, the
+/// main-table destinations it loses, routed through a configured uplink
+/// outside its selection's tiers.
+pub fn lost_destinations(cfg: &Resolved, system: &System) -> Findings {
+    let mut f = Findings::default();
+    let routes = main_routes(system);
+    for p in cfg.local_policies.iter().filter(|p| p.terminal) {
+        let inside = members(cfg, p);
+        let mut by: BTreeMap<&str, Vec<IpNet>> = BTreeMap::new();
+        for (net, names) in &routes {
+            if Family::of(net.addr()) != p.family || !bypasses(net) || p.destination.is_some_and(|d| !overlap(&d, net))
+            {
+                continue;
+            }
+            for n in names {
+                if let Some(u) = cfg
+                    .uplinks
+                    .iter()
+                    .find(|u| u.interface == *n && !inside.contains(&u.id))
+                {
+                    let v = by.entry(u.name.as_str()).or_default();
+                    if !v.contains(net) {
+                        v.push(*net);
+                    }
+                }
+            }
+        }
+        for (uplink, nets) in by {
+            f.info(Code::TerminalPolicyLostDestinations, Object::new(ObjectKind::Policy, &p.name), format!(
+                "to let local policy {:?} reach {} through {uplink}, add an earlier local policy for those destinations. Why: the main table routes them through {uplink}, a line outside the policy's selection, and the policy rejects its new connections through such lines (FR-POL-6)",
+                p.name,
+                list(&nets)
+            ));
+        }
+    }
+    f
+}
+
+/// FR-POL-6, online `check-config`: local policies whose destination a
+/// more specific main-table route covers, which wins under INV-1.
+pub fn shadowed(cfg: &Resolved, system: &System) -> Findings {
+    let mut f = Findings::default();
+    let routes = main_routes(system);
+    for p in &cfg.local_policies {
+        let Some(d) = p.destination.filter(|d| d.prefix_len() > 0) else {
+            continue;
+        };
+        for (net, names) in &routes {
+            if Family::of(net.addr()) != p.family || !bypasses(net) || !overlap(&d, net) {
+                continue;
+            }
+            let through = if names.is_empty() {
+                String::new()
+            } else {
+                format!(" through {}", names.join(", "))
+            };
+            f.info(Code::PolicyDestinationShadowed, Object::new(ObjectKind::Policy, &p.name), format!(
+                "local policy {:?}: connections to {} follow the main table's route{through}, not the policy; to send them through the policy's lines, remove that route or leave it out of the policy's destination. Why: destinations covered by a main-table route longer than /1 (IPv4) or /7 (IPv6) are routed by the main table before any policy (INV-1)",
+                p.name,
+                if net.contains(&d) { d } else { *net }
+            ));
+        }
+    }
+    f
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{self, Lift};
+    use crate::netlink::msg::{ObservedAddress, ObservedHop, ObservedLink};
+    use netlink_packet_route::address::AddressFlags;
+    use netlink_packet_route::route::{RouteMessage, RouteType};
+
+    const LIFT: Lift = Lift {
+        local: true,
+        overlays: true,
+    };
+
+    fn link(index: u32, name: &str) -> ObservedLink {
+        ObservedLink {
+            index,
+            name: name.into(),
+            up: true,
+            lower_up: true,
+            point_to_point: false,
+        }
+    }
+
+    fn route(dest: Option<&str>, ifindex: u32, gateway: Option<&str>) -> ObservedRoute {
+        let net: Option<IpNet> = dest.map(|d| d.parse().unwrap());
+        let family = match (net, gateway) {
+            (Some(n), _) => Family::of(n.addr()),
+            (None, Some(g)) => Family::of(g.parse().unwrap()),
+            (None, None) => Family::V4,
+        };
+        ObservedRoute {
+            family,
+            table: TABLE_MAIN,
+            protocol: 2,
+            metric: 0,
+            destination: net.map(|n| (n.addr(), n.prefix_len())),
+            kind: RouteType::Unicast,
+            source: None,
+            nexthops: vec![ObservedHop {
+                ifindex,
+                gateway: gateway.map(|g| g.parse().unwrap()),
+                weight: 1,
+                onlink: false,
+                dead: false,
+                linkdown: false,
+            }],
+            nexthop_id: None,
+            preference: 0,
+            expires_at: None,
+            message: RouteMessage::default(),
+        }
+    }
+
+    fn system(routes: Vec<ObservedRoute>, addresses: &[(u32, &str)]) -> System {
+        let scope = crate::system::Scope {
+            polywan_tables: std::iter::once(1000..=1191).collect(),
+            discovery_tables: vec![TABLE_MAIN],
+        };
+        let mut s = System::default();
+        for (i, n) in [(2, "wana"), (3, "wanb"), (4, "lan"), (5, "tun0"), (6, "wg0")] {
+            s.links.insert(i, link(i, n));
+        }
+        for (index, a) in addresses {
+            let n: IpNet = a.parse().unwrap();
+            let a = ObservedAddress {
+                index: *index,
+                family: Family::of(n.addr()),
+                address: n.addr(),
+                prefix_len: n.prefix_len(),
+                scope: 0,
+                flags: AddressFlags::Permanent,
+            };
+            s.addresses.insert((a.index, a.address), a);
+        }
+        for r in routes {
+            s.insert_route(&scope, r);
+        }
+        s
+    }
+
+    const BASE: &str = "[routing]\noverlay_kill_switch = true\n[[downlink]]\ninterface = \"lan\"\n\
+        [[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n\
+        [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\npriority = 1\n[uplink.ipv4]\n\
+        [[overlay]]\ninterface = \"wg0\"\n";
+
+    #[test]
+    fn fr_ks_1_interfaces_outside_the_kill_switch() {
+        let cfg = config::resolved_lifting(BASE, LIFT);
+        let s = system(
+            vec![
+                route(Some("0.0.0.0/1"), 5, None),
+                route(Some("10.8.0.0/24"), 5, None),
+                route(None, 6, None),
+                route(Some("192.0.2.0/24"), 4, None),
+            ],
+            &[],
+        );
+        let f = unmanaged_egress(&cfg, &s);
+        assert_eq!(f.items.len(), 1, "{f:?}");
+        assert_eq!(f.items[0].code, Code::UnmanagedEgressInterface);
+        assert!(
+            f.items[0].message.starts_with("if tun0 is a VPN"),
+            "{}",
+            f.items[0].message
+        );
+        assert!(f.items[0].message.contains("(0.0.0.0/1)"));
+        let off = config::resolved_lifting(&BASE.replace("overlay_kill_switch = true", ""), LIFT);
+        assert!(unmanaged_egress(&off, &s).items.is_empty());
+    }
+
+    /// FR-KS-6's conditions, texts, severities and the reload rule.
+    #[test]
+    fn fr_ks_6_unmanaged_families() {
+        let cfg = config::resolved_lifting(BASE, LIFT);
+        let s = system(vec![route(None, 3, Some("fe80::1"))], &[(2, "2001:db8::5/64")]);
+        let v = unmanaged_families(&cfg, &s, |_, _| false);
+        assert_eq!(v.len(), 2);
+        assert!(v[0].addresses && !v[0].default_route && v[0].uplink == "a");
+        assert!(!v[1].addresses && v[1].default_route && v[1].uplink == "b");
+        assert_eq!(v[0].summary(), "a: IPv6 blocked (IPv6 not enabled for this line)");
+        assert_eq!(
+            v[0].detail(),
+            "Your provider offers IPv6 on a, but IPv6 is not enabled for a in the PolyWAN configuration. The kill switch lets nothing leave a line unprotected, so new IPv6 connections through a are blocked, including your devices' (only the kill switch's usual exceptions pass, such as VPN traffic and local-network essentials). To use IPv6 on a: add an [uplink.ipv6] section to a (if a has no IPv6 address of its own, see \"Lines without their own IPv6 address\" in the documentation). To silence this: turn IPv6 off on a."
+        );
+        // Rejected traffic only: the first sentence changes.
+        let r = unmanaged_families(&cfg, &system(Vec::new(), &[]), |id, f| id.get() == 1 && f == Family::V6);
+        assert_eq!(r.len(), 1);
+        assert!(
+            r[0].detail()
+                .starts_with("IPv6 traffic is being attempted through a, but")
+        );
+        // check-config: an error only with global addresses; startup never.
+        let c = kill_switch_families(&cfg, &s, true);
+        assert_eq!(c.errors().len(), 1);
+        assert_eq!(c.items.len(), 2);
+        assert!(!kill_switch_families(&cfg, &s, false).has_errors());
+        // A reload that enables the kill switch introduces the conflict; one
+        // that keeps it does not.
+        let off = config::resolved_lifting(&BASE.replace("overlay_kill_switch = true", ""), LIFT);
+        assert!(reload_families(&off, &cfg, &s).has_errors());
+        assert!(!reload_families(&cfg, &cfg, &s).has_errors());
+        let v6 = config::resolved_lifting(
+            &BASE.replace(
+                "interface = \"wana\"\npriority = 1\n[uplink.ipv4]\n",
+                "interface = \"wana\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n",
+            ),
+            LIFT,
+        );
+        assert!(
+            reload_families(&v6, &cfg, &s).has_errors(),
+            "IPv6 no longer enabled on a"
+        );
+    }
+
+    #[test]
+    fn rejections_within_ten_minutes() {
+        let mut r = Rejections::default();
+        let p = |n| BTreeMap::from([("ks_output_1_ipv6".to_owned(), n), ("fw_seen_0_ipv4".to_owned(), 9)]);
+        let a = UplinkId::new(1).unwrap();
+        r.read(0, &p(4));
+        assert!(!r.recent(0, a, Family::V6), "a baseline");
+        r.read(10_000, &p(5));
+        assert!(r.recent(10_000, a, Family::V6));
+        assert!(r.recent(610_000, a, Family::V6));
+        assert!(!r.recent(610_001, a, Family::V6));
+        // A replaced table counts from zero again.
+        r.read(700_000, &p(1));
+        assert!(r.recent(700_000, a, Family::V6));
+    }
+
+    #[test]
+    fn fr_pol_6_lost_and_shadowed_destinations() {
+        let text = format!(
+            "{}[[policy]]\nname = \"backups\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\nuplink = \"a\"\nfallback = \"block\"\n\
+             [[policy]]\nname = \"nas\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\ndestination = \"192.168.0.0/16\"\nuplink = \"b\"\n",
+            BASE.replace("[routing]\noverlay_kill_switch = true\n", "")
+        );
+        let cfg = config::resolved_lifting(&text, LIFT);
+        let s = system(
+            vec![
+                route(Some("192.168.100.0/24"), 3, None),
+                route(Some("198.51.100.0/24"), 2, None),
+                route(None, 3, Some("192.168.100.1")),
+            ],
+            &[],
+        );
+        let lost = lost_destinations(&cfg, &s);
+        assert_eq!(lost.items.len(), 1, "{lost:?}");
+        assert!(
+            lost.items[0].message.contains("reach 192.168.100.0/24 through b"),
+            "{lost:?}"
+        );
+        let sh = shadowed(&cfg, &s);
+        assert_eq!(sh.items.len(), 1, "{sh:?}");
+        assert_eq!(sh.items[0].object.name.as_str(), "nas");
+        assert!(sh.items[0].message.contains("connections to 192.168.100.0/24 follow"));
+    }
+}

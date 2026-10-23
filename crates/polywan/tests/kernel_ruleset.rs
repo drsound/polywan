@@ -490,3 +490,105 @@ async fn readiness_barrier_reads_the_generated_assignments() {
         assert!(nftctl::element_drift(&table, &again.elements, now()).is_empty());
     }
 }
+
+/// External firewall mode (FR-FW-2, FR-KS-8, design D11): every golden
+/// table, loaded and listed by this nftables, compares equal to its
+/// derivation, an administrator's additions included; a table exported
+/// before the ids, the lines, the policies or the kill switch changed does
+/// not.
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn external_comparison_finds_stale_tables() {
+    use polywan::external::{self, Mismatch};
+    private_netns();
+    let compare = async |loaded: &Resolved, now: &Resolved| {
+        install(&nft::generate(loaded, &Snapshot::from_config(loaded)));
+        let listing = nftctl::table(&nft_path()).await.unwrap().unwrap();
+        let snap = Snapshot::from_config(now);
+        external::compare(now, &snap, &nft::generate(now, &snap), &listing.structure, false)
+    };
+    for (name, text) in [
+        ("dual", include_str!("golden/dual.toml")),
+        ("policies", include_str!("golden/policies.toml")),
+        ("ks-router", include_str!("golden/ks-router.toml")),
+        ("ks-laptop", include_str!("golden/ks-laptop.toml")),
+        ("ks-ipv4", include_str!("golden/ks-ipv4.toml")),
+        ("external", include_str!("golden/external.toml")),
+    ] {
+        let cfg = resolved(text);
+        assert_eq!(compare(&cfg, &cfg).await, [], "{name}");
+    }
+    let base = "[[downlink]]\ninterface = \"pk6lan\"\n\
+        [[uplink]]\nname = \"a\"\ninterface = \"pk6a\"\npriority = 1\n[uplink.ipv4]\n\
+        [[uplink]]\nname = \"b\"\ninterface = \"pk6b\"\npriority = 1\n[uplink.ipv4]\n";
+    let web = "[[policy]]\nname = \"web\"\nprotocol = \"tcp\"\ndestination_port = 443\nuplink = \"b\"\n";
+    let dns = "[[policy]]\nname = \"dns\"\nprotocol = \"udp\"\ndestination_port = 53\nuplink = \"a\"\n";
+    let loaded = resolved(&format!("{base}{web}{dns}"));
+    // An administrator's own rules and chains are no difference.
+    install(&nft::generate(&loaded, &Snapshot::from_config(&loaded)));
+    nft("add rule inet polywan prerouting meta mark 0x1 counter\nadd chain inet polywan mine\nadd rule inet polywan mine counter\n")
+        .unwrap();
+    let listing = nftctl::table(&nft_path()).await.unwrap().unwrap();
+    let snap = Snapshot::from_config(&loaded);
+    assert_eq!(
+        external::compare(
+            &loaded,
+            &snap,
+            &nft::generate(&loaded, &snap),
+            &listing.structure,
+            false
+        ),
+        []
+    );
+    // The lines declared in the other order: other ids (a reset state
+    // directory), and other label bits in the policies.
+    let swapped = "[[downlink]]\ninterface = \"pk6lan\"\n\
+        [[uplink]]\nname = \"b\"\ninterface = \"pk6b\"\npriority = 1\n[uplink.ipv4]\n\
+        [[uplink]]\nname = \"a\"\ninterface = \"pk6a\"\npriority = 1\n[uplink.ipv4]\n";
+    let now = resolved(&format!("{swapped}{web}{dns}"));
+    assert_eq!(uplink(&now, "a").get(), 2);
+    let found = compare(&loaded, &now).await;
+    assert!(found.contains(&Mismatch::StaleId {
+        line: "a".into(),
+        interface: "pk6a".into(),
+        listed: 1,
+        id: 2
+    }));
+    assert!(
+        found.iter().any(|m| matches!(m, Mismatch::Policies { .. })),
+        "{found:?}"
+    );
+    // A line added after the export.
+    let added =
+        format!("{base}[[uplink]]\nname = \"c\"\ninterface = \"pk6c\"\npriority = 1\n[uplink.ipv4]\n{web}{dns}");
+    assert_eq!(
+        compare(&loaded, &resolved(&added)).await,
+        [Mismatch::Missing { line: "c".into() }]
+    );
+    // A line removed, with its policy.
+    let removed = format!(
+        "[[downlink]]\ninterface = \"pk6lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"pk6a\"\npriority = 1\n[uplink.ipv4]\n{dns}"
+    );
+    let found = compare(&loaded, &resolved(&removed)).await;
+    assert_eq!(
+        found[0],
+        Mismatch::UnknownInterface {
+            interface: "pk6b".into(),
+            listed: 2
+        },
+        "{found:?}"
+    );
+    // The policies reordered.
+    assert_eq!(
+        compare(&loaded, &resolved(&format!("{base}{dns}{web}"))).await,
+        [Mismatch::Policies {
+            policy: Some("dns".into())
+        }]
+    );
+    // The kill switch turned on after the export.
+    let ks = resolved(&format!(
+        "[routing]\noverlay_kill_switch = true\n{base}[[overlay]]\ninterface = \"pk6wg\"\n{web}{dns}"
+    ));
+    let plain = resolved(&format!("{base}[[overlay]]\ninterface = \"pk6wg\"\n{web}{dns}"));
+    assert!(compare(&plain, &ks).await.contains(&Mismatch::Stages));
+}

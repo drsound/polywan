@@ -48,7 +48,7 @@ Start with `polywan status`.
 
 **The active set is not empty, but connections fail**:
 
-- Your firewall drops the traffic: PolyWAN never accepts anything on your behalf. With a `forward` chain whose policy is `drop`, the traffic between the downlinks and the uplinks must be accepted there.
+- Your firewall drops the traffic: PolyWAN never accepts anything on your behalf. With a `forward` chain whose policy is `drop`, the traffic between the downlinks and the uplinks must be accepted there. When new connections from a downlink reach PolyWAN for 60 s while none leaves the router, the status shows `forwarding_blocked` for that downlink and family (a suspicion, never a proof), naming the forward chains whose policy is `drop`. Docker sets the policy of iptables' `FORWARD` chain to `drop` when it enables forwarding itself: allow the LAN's traffic in Docker's `DOCKER-USER` chain, which Docker keeps; Docker's `ip-forward-no-drop` setting prevents the change at Docker's next start. The finding clears once the downlink's new connections leave again for 60 s.
 - `nat = "none"` on a path whose provider does not route your LAN prefix, or a second source NAT in your own tables (see [NAT](how-it-works.md#nat)).
 - The destination is covered by a route of the main table, for example a VPN or a static route, and does not use PolyWAN at all (the [main bypass](how-it-works.md#the-main-bypass)).
 - A foreign rule with a priority below `rule_priority_base` matches the traffic: `check-config` lists them.
@@ -98,6 +98,8 @@ The path is `down` and not ready with reason `gateway_lost` or `address_lost`. P
 - `ownership_conflict`: another program removed PolyWAN's rules, routes or nftables table more than 3 times in 5 minutes, so PolyWAN repairs them only every `reconcile_interval`. Find the program: systemd-networkd with foreign rule management (which also prevents startup, but may have been changed afterwards), NetworkManager using PolyWAN's tables as `route-table` values, a firewall manager or script that flushes the whole nftables ruleset (`flush ruleset`: Debian's default `/etc/nftables.conf` does it on every start and reload of `nftables.service`, and stopping the service flushes everything), or another script. `ip monitor rule route` shows the removals as they happen. The reason clears after two full reconciliations in a row without a removal.
 - `flow_offload`: a flowtable covers a configured uplink or downlink; the log names the flowtable, the selector and the interface. Remove the interfaces from the flowtable, or the flowtable; PolyWAN never touches it.
 - `external_ruleset_missing`: in external firewall mode, the table printed by `polywan export-nft` is not loaded. Load it, and reload it whenever the configuration changes.
+- `external_ruleset_mismatch`: in external firewall mode, the loaded table carries numbers or policies that differ from the configuration (see [the nftables table](how-it-works.md#the-nftables-table)): load the output of `polywan export-nft` again, then reload your firewall. `polywan status --details` and `check-config` name each difference.
+- `kill_switch_unmanaged_family`: the kill switch is on and a line offers a family that the configuration does not enable on it (it has global addresses or a default route of that family, or the kill switch blocked such traffic in the last 10 minutes). That family stays blocked on that line. Add an `[uplink.ipv6]` (or `[uplink.ipv4]`) section to the line to use it, or turn the family off on the line. `check-config` reports it as an error when the line has global addresses of the family; a reload that would introduce it is rejected, but the daemon keeps running when a provider adds an address.
 
 ## Connections break
 
@@ -168,6 +170,9 @@ See [email](email.md): run `polywan notify-test`, which tests through the daemon
 - `the rule at priority N precedes PolyWAN's rules`: a rule of another tool comes before PolyWAN's; PolyWAN's guarantees do not cover the traffic it matches. The kernel's VRF rule is listed too, and matches only traffic of VRF devices.
 - `downlink IFACE: the prefix ... is not in the main table`: replies towards that network would follow an uplink; add the prefix route to the main table.
 - `chain ... contains notrack statements`: untracked traffic is not pinned.
-- `chain ... performs source NAT`: if it translates traffic on the uplinks, set `nat = "none"` on those paths.
+- `foreign_nat`, `set nat = "none" on ...`: a chain of your ruleset translates the source address of traffic leaving through an uplink, or through every interface; the first NAT chain that matches decides. Set `nat = "none"` on those lines' paths, or remove that translation.
+- `foreign_mark_writer`, `make chain ... keep the bits ...`: a rule of another tool writes the packet or connection mark without keeping PolyWAN's bits (`fwmark_mask`), which can send connections through the wrong line. Change the rule to write only its own bits, or move PolyWAN's with `fwmark_mask`.
+- `foreign_label_writer`, `change chain ... to use conntrack label bits below 63`: a rule of another tool sets connection label bits that PolyWAN uses for UDP recovery and the kill switch.
+- `unmanaged_egress_interface`: with the kill switch on, the main table routes internet destinations through an interface that is neither a line, a downlink nor a declared overlay, so the kill switch does not cover that traffic. Declare it as an `[[overlay]]` if it is a VPN.
 - `uplink NAME: the IPv6 path with gateway = "auto" would get no default route`: see [IPv6 paths](#an-ipv6-path-never-becomes-ready).
 - With `manage_sysctls = false`, every system setting that differs from what PolyWAN needs.

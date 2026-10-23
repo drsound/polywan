@@ -2204,6 +2204,46 @@ fn as23_external_firewall_mode(fam: Family) -> Result<()> {
     flows_on_continuous(flows, &[Uplink::A])?;
     // AS-09 on every uplink, C outside the active set.
     inbound_via_each_uplink(&t, fam, &[Uplink::A, Uplink::B, Uplink::C])?;
+    // FR-FW-2: a policy added by a reload after the export leaves the
+    // loaded table out of date until it is exported and loaded again.
+    let stale = |f: &polywan::Polywan| -> Result<Option<serde_json::Value>> {
+        Ok(f.status()?["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|x| x["code"] == ::polywan::doc::Code::ExternalRulesetMismatch.as_str())
+            .cloned())
+    };
+    f.write_config(&format!(
+        "{config}[[policy]]\nname = \"web\"\nprotocol = \"tcp\"\ndestination_port = 443\nuplink = \"b\"\n"
+    ))?;
+    f.reload()?;
+    t.wait_for("the mismatch reported", Duration::from_secs(5), || {
+        Ok(stale(&f)?.is_some())
+    })?;
+    let status = f.status()?;
+    ::polywan::doc::testing::expect_code(&status, ::polywan::doc::Code::ExternalRulesetMismatch);
+    let finding = stale(&f)?.unwrap();
+    assert_eq!(
+        finding["summary"],
+        "firewall table out of date: load polywan export-nft again"
+    );
+    assert!(
+        finding["detail"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("Load the output of polywan export-nft again") && d.contains("policy web")),
+        "{finding}"
+    );
+    let out = f.cli_config(&["export-nft"])?;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    t.router().nft(&format!(
+        "delete table inet polywan\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    ))?;
+    t.wait_for("the loaded table up to date", Duration::from_secs(13), || {
+        Ok(stale(&f)?.is_none())
+    })?;
+    assert_eq!(f.status()?["status"], "ok");
     Ok(())
 }
 

@@ -16,6 +16,7 @@ use crate::doc::{CheckSeverity, Code, Object, ObjectKind};
 use crate::model::Family;
 use crate::netlink::msg::TABLE_MAIN;
 use crate::nftctl;
+use crate::nftscan;
 use crate::plan::Layout;
 use crate::system::System;
 
@@ -45,6 +46,10 @@ impl Findings {
 
     pub fn warning(&mut self, code: Code, object: Object, message: String) {
         self.push(code, CheckSeverity::Warning, object, message);
+    }
+
+    pub fn info(&mut self, code: Code, object: Object, message: String) {
+        self.push(code, CheckSeverity::Info, object, message);
     }
 
     pub fn has_errors(&self) -> bool {
@@ -659,20 +664,60 @@ pub fn flowtables(ruleset: &Value, config: &Resolved) -> Findings {
     v
 }
 
-/// FR-CT-1, FR-CT-2, FR-NAT-4 from the JSON ruleset.
+/// FR-CT-1, FR-CT-2, FR-NAT-4 and the writers of [`writers`] from the
+/// JSON ruleset (startup and `check-config`).
 pub fn ruleset(ruleset: &Value, config: &Resolved) -> Findings {
     let mut f = Findings::default();
     f.extend(flowtables(ruleset, config));
-    for c in nftctl::notrack_chains(ruleset) {
+    for c in nftscan::notrack_chains(ruleset) {
         f.warning(
             Code::NotrackRules,
             Object::new(ObjectKind::Rule, &c),
             format!("chain {c} contains notrack statements: untracked data traffic is not pinned (FR-CT-1)"),
         );
     }
-    for c in nftctl::source_nat_chains(ruleset) {
+    let uplinks: Vec<&str> = config.uplinks.iter().map(|u| u.interface.as_str()).collect();
+    for (c, on) in nftscan::source_nat(ruleset, &uplinks) {
+        let (lines, through) = match &on {
+            nftscan::NatOn::Every => (
+                "the lines".to_owned(),
+                "every interface, the lines' included".to_owned(),
+            ),
+            nftscan::NatOn::Uplinks(i) => {
+                let names = config
+                    .uplinks
+                    .iter()
+                    .filter(|u| i.contains(&u.interface))
+                    .map(|u| u.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (names, i.join(", "))
+            }
+        };
         f.warning(Code::ForeignNat, Object::new(ObjectKind::Rule, &c), format!(
-            "chain {c} performs source NAT; if it applies to uplink interfaces, set nat = \"none\" on those paths (FR-NAT-4)"
+            "set nat = \"none\" on {lines} in the PolyWAN configuration, or remove the source NAT of chain {c} for them. Why: chain {c} translates the source address of traffic leaving through {through}, and the first NAT chain that matches a connection decides its address (FR-NAT-4)"
+        ));
+    }
+    f.extend(writers(ruleset, config));
+    f
+}
+
+/// Rules of other software that write PolyWAN's conntrack label bits
+/// (FR-CT-6) or its mark field (FR-ROUTE-10): startup, `check-config` and
+/// the status.
+pub fn writers(ruleset: &Value, config: &Resolved) -> Findings {
+    let mut f = Findings::default();
+    for (c, bits) in nftscan::label_writers(ruleset) {
+        let bits = bits.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
+        f.warning(Code::ForeignLabelWriter, Object::new(ObjectKind::Rule, &c), format!(
+            "change chain {c} to use conntrack label bits below 63: it sets bit {bits}, in the range PolyWAN uses (63 to 127). Why: those bits record which lines a connection may use for UDP recovery and the kill switch; another writer can move a connection to the wrong line or let it through the kill switch (FR-CT-6)"
+        ));
+    }
+    let field = config.routing.fwmark_mask.mask();
+    for (c, what) in nftscan::mark_writers(ruleset, field) {
+        f.warning(Code::ForeignMarkWriter, Object::new(ObjectKind::Rule, &c), format!(
+            "make chain {c} keep the bits {field:#010x} of the {what} mark when it writes it (for example \"meta mark set meta mark & {:#010x} | VALUE\"), or move PolyWAN's bits with fwmark_mask. Why: PolyWAN records each connection's line in those bits, and a rule that overwrites them can send connections through the wrong line (FR-ROUTE-10)",
+            !field
         ));
     }
     f

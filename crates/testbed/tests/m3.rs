@@ -391,6 +391,90 @@ fn as15_replies_of_unassigned_connections_are_not_policy_marked(fam: Family) -> 
     Ok(())
 }
 
+per_family!(as98_forwarding_blocked_by_another_firewall);
+
+/// AS-98, FR-FW-7's case: Docker's iptables backend on a router sets the
+/// forward policy to drop (the FORWARD chain of `ip filter` or `ip6
+/// filter`, with Docker's DOCKER-USER chain): new connections from the LAN
+/// reach PolyWAN and none leaves, so `forwarding_blocked` names the
+/// downlink and the family within 60 s and a reading, with the chain and
+/// Docker's remedies; it clears once connections leave again for 60 s. The
+/// finding changes neither routing nor health.
+fn as98_forwarding_blocked_by_another_firewall(fam: Family) -> Result<()> {
+    let t = build();
+    let f = t.start_polywan(&polywan::family(&ab(), fam))?;
+    f.wait_installed(&t)?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(20))?;
+    let table = match fam {
+        Family::V4 => "ip filter",
+        Family::V6 => "ip6 filter",
+    };
+    t.router().sh(&format!(
+        "nft add table {table} && nft add chain {table} FORWARD '{{ type filter hook forward priority 0; policy drop; }}' && nft add chain {table} DOCKER-USER"
+    ))?;
+    let key = match fam {
+        Family::V4 => "ipv4",
+        Family::V6 => "ipv6",
+    };
+    let finding = |status: &serde_json::Value| {
+        status["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|x| {
+                x["code"] == ::polywan::doc::Code::ForwardingBlocked.as_str()
+                    && x["object"]["name"] == "lan"
+                    && x["object"]["family"] == key
+            })
+            .cloned()
+    };
+    let dsts = servers(fam, 1, 2, TCP_PORT);
+    let started = Instant::now();
+    let mut status = f.status()?;
+    while finding(&status).is_none() {
+        anyhow::ensure!(
+            started.elapsed() < Duration::from_secs(100),
+            "no forwarding_blocked: {status}"
+        );
+        let r = t.connect_to(Node::Client, &dsts, 2, false, Duration::from_millis(500))?;
+        assert!(
+            r.iter().all(|c| c.outcome == Outcome::Timeout),
+            "dropped by the FORWARD chain: {r:?}"
+        );
+        std::thread::sleep(Duration::from_secs(2));
+        status = f.status()?;
+    }
+    assert!(started.elapsed() >= Duration::from_secs(60), "raised after 60 s only");
+    ::polywan::doc::testing::expect_code(&status, ::polywan::doc::Code::ForwardingBlocked);
+    let detail = finding(&status).unwrap()["detail"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let chain = match fam {
+        Family::V4 => "The FORWARD chain of table filter drops by default",
+        Family::V6 => "The FORWARD chain of table ip6 filter drops by default",
+    };
+    assert!(
+        detail.starts_with("Check the forwarding rules for lan:")
+            && detail.contains(chain)
+            && detail.contains("DOCKER-USER"),
+        "{detail}"
+    );
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(1))?;
+    // Forwarding allowed again: cleared after 60 s of leaving connections.
+    t.router().sh(&format!("nft delete table {table}"))?;
+    let fixed = Instant::now();
+    while finding(&status).is_some() {
+        anyhow::ensure!(fixed.elapsed() < Duration::from_secs(100), "not cleared: {status}");
+        let r = t.connect_to(Node::Client, &dsts, 2, false, Duration::from_secs(2))?;
+        assert!(r.iter().all(|c| c.outcome == Outcome::Ok), "{r:?}");
+        std::thread::sleep(Duration::from_secs(2));
+        status = f.status()?;
+    }
+    assert!(fixed.elapsed() >= Duration::from_secs(60), "cleared after 60 s only");
+    Ok(())
+}
+
 per_family!(as48_policy_marked_traffic_from_a_router_address_is_balanced);
 
 /// AS-48: a forwarded connection whose source is A's address (a constructed

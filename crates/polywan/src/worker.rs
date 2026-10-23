@@ -113,8 +113,12 @@ pub enum NftJob {
         nft: PathBuf,
         change: crate::nft::Change,
     },
-    /// Lists PolyWAN's table and the flowtables (FR-REC-6, FR-CT-2).
+    /// Lists PolyWAN's table, the flowtables and the rules of the ruleset
+    /// (FR-REC-6, FR-CT-2, FR-CT-6, FR-ROUTE-10).
     Inspect { seq: u64, nft: PathBuf },
+    /// Lists PolyWAN's named counters (FR-FW-7, FR-KS-6) and, with
+    /// `chains`, every chain (FR-FW-7's text).
+    Counters { seq: u64, nft: PathBuf, chains: bool },
 }
 
 /// Jobs of the persistence lane.
@@ -167,6 +171,12 @@ pub enum Done {
         seq: u64,
         table: Result<Option<nftctl::Listing>, String>,
         flowtables: Result<Value, String>,
+        ruleset: Result<Value, String>,
+    },
+    NftCounters {
+        seq: u64,
+        counters: Result<Value, String>,
+        chains: Option<Result<Value, String>>,
     },
     Sysctls {
         seq: u64,
@@ -604,6 +614,12 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Done>) {
                 seq,
                 table: nftctl::table(&nft).await,
                 flowtables: nftctl::flowtables(&nft).await,
+                ruleset: nftctl::ruleset(&nft).await,
+            },
+            NftJob::Counters { seq, nft, chains } => Done::NftCounters {
+                seq,
+                counters: nftctl::counters(&nft).await,
+                chains: if chains { Some(nftctl::chains(&nft).await) } else { None },
             },
         };
         if done.send(report).await.is_err() {

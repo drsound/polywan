@@ -32,7 +32,11 @@ A connection that leaves through one provider with a source address from another
 
 ## Source NAT to a fixed address
 
-`nat = "snat"` translates to a static `source` address, for example a stable address of a business line. It is also the only way to use an uplink whose provider assigns no address to the uplink interface and only delegates a prefix: take an address from the delegated prefix, assign it to the LAN interface, and use it as the path's source:
+`nat = "snat"` translates to a static `source` address, for example a stable address of a business line.
+
+## Lines without their own IPv6 address
+
+Some providers assign no IPv6 address to the uplink interface and only delegate a prefix. Source NAT to a fixed address is the only way to use such a line: take an address from the delegated prefix, assign it to the LAN interface, and use it as the path's source with `nat = "snat"`:
 
 ```toml
 [[uplink]]

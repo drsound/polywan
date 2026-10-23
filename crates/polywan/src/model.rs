@@ -31,6 +31,14 @@ impl Family {
             Family::V6 => "ipv6",
         }
     }
+
+    /// The family's name in texts for users (`IPv4`, `IPv6`).
+    pub fn title(self) -> &'static str {
+        match self {
+            Family::V4 => "IPv4",
+            Family::V6 => "IPv6",
+        }
+    }
 }
 
 impl fmt::Display for Family {

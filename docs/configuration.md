@@ -106,7 +106,7 @@ How the tables nest: each `[[uplink]]` (double brackets) starts a new uplink, an
 | `firewall.nat_priority` | `100` | −149 to 400 |
 | `firewall.nft_path` | `"/usr/sbin/nft"` | absolute path, owned by root and not writable by others |
 
-In `managed` mode PolyWAN installs and maintains the nftables table `inet polywan`. In `external` mode it never changes nftables: you load the output of `polywan export-nft` yourself, and again after every change of the configuration that changes it. PolyWAN still runs `nft` in both modes, to read the ruleset for its checks. See [the nftables table](how-it-works.md#the-nftables-table).
+In `managed` mode PolyWAN installs and maintains the nftables table `inet polywan`. In `external` mode it never changes nftables: you load the output of `polywan export-nft` yourself, and again after every change of the configuration that changes it; PolyWAN reports a loaded table whose numbers or policies differ from the configuration as `external_ruleset_mismatch`. PolyWAN still runs `nft` in both modes, to read the ruleset for its checks. See [the nftables table](how-it-works.md#the-nftables-table).
 
 `nat_priority` is the priority of PolyWAN's source NAT chain in the postrouting hook; it must come after the marking chain at −150.
 
@@ -187,7 +187,7 @@ An empty `[uplink.ipv4]` table enables IPv4 with every default; IPv6 always need
 - `"none"` keeps end-to-end addressing, but with several providers it works only if every provider routes your LAN prefix, which is rare: a connection that leaves through one provider with a source address of another provider's prefix is usually dropped by the provider's filtering.
 - `"masquerade"` with a unique local (ULA) prefix on the LAN gives transparent failover, like IPv4, at the cost of end-to-end addressing.
 
-If you also translate traffic on the uplink interfaces in your own nftables tables, the first NAT chain that matches decides: set `nat = "none"` on those paths. `check-config` warns when it finds source NAT in other tables.
+If you also translate traffic on the uplink interfaces in your own nftables tables, the first NAT chain that matches decides: set `nat = "none"` on those paths. `check-config` warns when it finds source NAT in other tables that applies to an uplink's interface, or to every interface.
 
 ## health
 

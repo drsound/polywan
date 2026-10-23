@@ -18,6 +18,7 @@ use tracing::{debug, error, info, warn};
 use crate::api::{Action, Answer, Order};
 use crate::checks;
 use crate::config::{self, Diagnostic, FirewallMode, OnShutdown, Resolved};
+use crate::detect;
 use crate::discover::{self, Discovered};
 use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer, StrategyWithoutCandidates};
 use crate::doc::finding::logged;
@@ -26,11 +27,14 @@ use crate::doc::{
     RepairedKind, SelectionReason, Severity, StepKind, WriteResult,
 };
 use crate::events::{self, Bus, EventBody, NewEvent};
+use crate::external;
+use crate::forwarding;
 use crate::health::{self, Hysteresis, Machine, Reason, Round};
 use crate::model::{Family, FieldValue, Number, PathKey, SelectionKey, UplinkId};
 use crate::netlink::{Client, Message, Notification, Subscription, groups};
 use crate::nft;
 use crate::nftctl;
+use crate::nftscan;
 use crate::observer;
 use crate::plan::{self, Input, Layout, PathInput};
 use crate::probe;
@@ -305,6 +309,60 @@ struct ReloadMeta {
     warnings: Vec<Diagnostic>,
 }
 
+/// The findings of the nftables inspections that the status shows.
+#[derive(Debug, Default)]
+struct NftFindings {
+    /// Other software writing PolyWAN's label bits or mark field (FR-CT-6,
+    /// FR-ROUTE-10), from the full reconciliations' listings.
+    writers: Vec<Finding>,
+    /// External mode's comparison (FR-FW-2, FR-KS-8).
+    external: Vec<Finding>,
+    /// Forwarding blocked by another firewall (FR-FW-7).
+    forwarding: Vec<Finding>,
+    /// The kill switch's detections (FR-KS-1, FR-KS-6).
+    kill_switch: Vec<Finding>,
+}
+
+impl NftFindings {
+    fn all(&self) -> impl Iterator<Item = &Finding> {
+        self.writers
+            .iter()
+            .chain(&self.external)
+            .chain(&self.forwarding)
+            .chain(&self.kill_switch)
+    }
+}
+
+/// Replaces `old` with `new`, each lasting finding keeping its first time;
+/// logs the findings that appear and those that clear. Returns whether
+/// anything changed.
+fn replace_findings(old: &mut Vec<Finding>, new: Vec<Finding>) -> bool {
+    let new = keep_since(old, new);
+    if new == *old {
+        return false;
+    }
+    let same = |a: &Finding, b: &Finding| a.code() == b.code() && a.object() == b.object();
+    for f in new.iter().filter(|f| !old.iter().any(|o| same(o, f))) {
+        warn!("{} {}", f.code().as_str(), f.summary());
+    }
+    for f in old.iter().filter(|o| !new.iter().any(|f| same(o, f))) {
+        info!("{} cleared: {}", f.code().as_str(), f.summary());
+    }
+    *old = new;
+    true
+}
+
+/// The status findings of the writers of PolyWAN's labels and marks
+/// (FR-CT-6, FR-ROUTE-10) among a ruleset inspection's.
+fn writer_findings(found: &checks::Findings, since: &str) -> Vec<Finding> {
+    found
+        .items
+        .iter()
+        .filter(|d| matches!(d.code, Code::ForeignLabelWriter | Code::ForeignMarkWriter))
+        .filter_map(|d| d.status_finding(since))
+        .collect()
+}
+
 struct Daemon {
     cfg: Resolved,
     /// The status's bindings and their findings, refreshed when the
@@ -318,6 +376,17 @@ struct Daemon {
     /// FR-CFG-7: the finding of a different file at the default path.
     file_differs_since: Option<Instant>,
     file_findings: Vec<Finding>,
+    /// The findings of the nftables inspections that the status shows.
+    nft_findings: NftFindings,
+    /// FR-FW-7's state, from the counters read every 10 s.
+    forward_watch: forwarding::Watch,
+    /// The last listing of the chains, for FR-FW-7's text.
+    forward_chains: nftscan::ForwardChains,
+    /// FR-KS-6's recent rejections, from the same counters.
+    rejections: detect::Rejections,
+    /// A reading of the counters is in flight; when the next one is due.
+    counters_flight: Option<u64>,
+    next_counters: Instant,
     /// A read of the configuration file is in flight (FR-CFG-18).
     file_check: bool,
     config_path: PathBuf,
@@ -654,7 +723,10 @@ pub async fn run(opts: Options) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
 
-    let findings = system_findings(&system, &cfg).await;
+    let mut findings = system_findings(&system, &cfg).await;
+    // FR-KS-1, FR-KS-6: startup continues.
+    findings.extend(detect::unmanaged_egress(&cfg, &system));
+    findings.extend(detect::kill_switch_families(&cfg, &system, false));
     report(&findings)?;
     // IMPL-6: without a manifest, PolyWAN objects are never adopted: the
     // numbers they encode cannot be bound to keys.
@@ -716,6 +788,15 @@ pub async fn run(opts: Options) -> Result<()> {
         config_findings: status_findings(&config_warnings),
         file_differs_since: None,
         file_findings: Vec::new(),
+        nft_findings: NftFindings {
+            writers: writer_findings(&findings, &events::rfc3339(std::time::SystemTime::now())),
+            ..NftFindings::default()
+        },
+        forward_watch: forwarding::Watch::default(),
+        forward_chains: nftscan::ForwardChains::default(),
+        rejections: detect::Rejections::default(),
+        counters_flight: None,
+        next_counters: Instant::now() + forwarding::READ_EVERY,
         file_check: false,
         reload: None,
         reload_again: false,
@@ -866,6 +947,7 @@ pub async fn run(opts: Options) -> Result<()> {
     }
     let listing = nftctl::table(&d.cfg.firewall.nft_path).await;
     d.check_nft(listing);
+    d.refresh_kill_switch();
     info!(
         uplinks = d.cfg.uplinks.len(),
         mode = ?d.cfg.firewall.mode,
@@ -877,7 +959,15 @@ pub async fn run(opts: Options) -> Result<()> {
         format!("polywan {} started", env!("CARGO_PKG_VERSION")),
     ));
     if d.cfg.firewall.mode == FirewallMode::External {
-        info!("external firewall mode: marking and NAT are the administrator's responsibility (export-nft)");
+        // FR-FW-2.
+        let filter = if d.cfg.routing.overlay_kill_switch {
+            ", NAT and the kill switch's filter are"
+        } else {
+            " and NAT are"
+        };
+        info!(
+            "external firewall mode: marking{filter} the administrator's responsibility: load the output of polywan export-nft"
+        );
     }
     d.event_loop(subscription, probe_rx, done_rx, orders_rx).await
 }
@@ -987,6 +1077,29 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
         &system,
         &checks::forwarding(sysctl::read),
     ));
+    // FR-KS-1, FR-KS-6 and FR-POL-6's lists (design D13).
+    f.extend(detect::unmanaged_egress(cfg, &system));
+    f.extend(detect::kill_switch_families(cfg, &system, true));
+    f.extend(detect::lost_destinations(cfg, &system));
+    f.extend(detect::shadowed(cfg, &system));
+    // FR-FW-2: the loaded table against the derivation.
+    if cfg.firewall.mode == FirewallMode::External
+        && let Ok(Some(l)) = nftctl::table(&cfg.firewall.nft_path).await
+    {
+        let snapshot = nft::Snapshot::from_config(cfg);
+        let table = nft::generate(cfg, &snapshot);
+        let transports = nftctl::element_drift(&table, &l.elements, now_ms())
+            .iter()
+            .any(|s| s.starts_with("transport_"));
+        let found = external::compare(cfg, &snapshot, &table, &l.structure, transports);
+        if !found.is_empty() {
+            f.warning(
+                Code::ExternalRulesetMismatch,
+                Object::daemon(),
+                format!("{}. {}", external::SUMMARY, external::detail(&found)),
+            );
+        }
+    }
     for d in sysctl::differences(&sysctl::desired(cfg), sysctl::read)? {
         let what = if cfg.routing.manage_sysctls {
             "will be set to"
@@ -1208,10 +1321,16 @@ impl Daemon {
     fn check_nft(&mut self, listing: std::result::Result<Option<nftctl::Listing>, String>) {
         if self.cfg.firewall.mode == FirewallMode::External {
             match listing {
-                Ok(Some(_)) => {
+                Ok(Some(l)) => {
                     self.recover("external_ruleset_missing");
+                    self.compare_external(&l);
                 }
                 Ok(None) => {
+                    // Only the missing table is reported (FR-REC-8).
+                    if replace_findings(&mut self.nft_findings.external, Vec::new()) {
+                        self.status_dirty = true;
+                    }
+                    self.recover("external_ruleset_mismatch");
                     if !self.degraded.contains("external_ruleset_missing") {
                         self.degrade("external_ruleset_missing");
                         warn!(
@@ -1296,6 +1415,170 @@ impl Daemon {
             }
             // A failed inspection is reported and never clears the reason.
             Err(e) => error!("flowtable inspection failed: {e}"),
+        }
+    }
+
+    /// External mode's comparison of the loaded table with the derivation
+    /// (FR-FW-2, FR-KS-8, design D11).
+    fn compare_external(&mut self, l: &nftctl::Listing) {
+        let snapshot = nft::Snapshot::from_config(&self.cfg);
+        let transports = nftctl::element_drift(&self.nft_table, &l.elements, now_ms())
+            .iter()
+            .any(|s| s.starts_with("transport_"));
+        let found = external::compare(&self.cfg, &snapshot, &self.nft_table, &l.structure, transports);
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let findings: Vec<Finding> = if found.is_empty() {
+            self.recover("external_ruleset_mismatch");
+            Vec::new()
+        } else {
+            self.degrade("external_ruleset_mismatch");
+            logged(Finding::new(
+                Code::ExternalRulesetMismatch,
+                Severity::Degraded,
+                Object::daemon(),
+                external::SUMMARY,
+                external::detail(&found),
+                since,
+            ))
+            .into_iter()
+            .collect()
+        };
+        if replace_findings(&mut self.nft_findings.external, findings) {
+            self.status_dirty = true;
+        }
+    }
+
+    /// Other software's writers of PolyWAN's labels and marks, from a
+    /// ruleset listing (FR-CT-6, FR-ROUTE-10); a failed listing keeps
+    /// what is shown.
+    fn record_writers(&mut self, ruleset: &std::result::Result<serde_json::Value, String>) {
+        match ruleset {
+            Ok(r) => {
+                let since = events::rfc3339(std::time::SystemTime::now());
+                let found = writer_findings(&checks::writers(r, &self.cfg), &since);
+                if replace_findings(&mut self.nft_findings.writers, found) {
+                    self.status_dirty = true;
+                }
+            }
+            Err(e) => warn!("nftables ruleset listing failed: {e}"),
+        }
+    }
+
+    /// Whether the counters are read: FR-FW-7's need downlinks, FR-KS-6's
+    /// the kill switch.
+    fn counters_wanted(&self) -> bool {
+        !self.cfg.downlinks.is_empty() || self.cfg.routing.overlay_kill_switch
+    }
+
+    /// Queues a reading of the counters, with the chains while FR-FW-7's
+    /// finding is raised or about to be.
+    fn read_counters(&mut self) {
+        self.next_counters = Instant::now() + forwarding::READ_EVERY;
+        if self.counters_flight.is_some() || !self.counters_wanted() {
+            return;
+        }
+        let seq = self.next_seq();
+        let job = NftJob::Counters {
+            seq,
+            nft: self.cfg.firewall.nft_path.clone(),
+            chains: self.forward_watch.suspect(),
+        };
+        match self.lanes.nft(job) {
+            Ok(()) => self.counters_flight = Some(seq),
+            Err(Lost::Full) => {}
+            Err(Lost::Closed) => self.lost(),
+        }
+    }
+
+    fn counters_read(
+        &mut self,
+        seq: u64,
+        counters: std::result::Result<serde_json::Value, String>,
+        chains: Option<std::result::Result<serde_json::Value, String>>,
+    ) {
+        if self.counters_flight.take_if(|s| *s == seq).is_none() {
+            return;
+        }
+        match chains {
+            Some(Ok(c)) => self.forward_chains = nftscan::forward_chains(&c),
+            Some(Err(e)) => debug!("nftables chains listing failed: {e}"),
+            None => {}
+        }
+        let packets = match counters {
+            Ok(v) => forwarding::packets(&v),
+            // No table yet, or one being replaced: the next reading.
+            Err(e) => return debug!("nftables counters listing failed: {e}"),
+        };
+        let now = now_ms();
+        let paths = &self.paths;
+        let up = |f: Family| {
+            paths
+                .iter()
+                .any(|(k, p)| k.family == f && p.machine.state() == health::State::Up)
+        };
+        self.forward_watch.read(now, &forwarding::counts(&packets), up);
+        self.rejections.read(now, &packets);
+        self.refresh_forwarding();
+        self.refresh_kill_switch();
+    }
+
+    /// FR-FW-7's findings from the watch's state.
+    fn refresh_forwarding(&mut self) {
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let findings: Vec<Finding> = self
+            .forward_watch
+            .raised()
+            .filter_map(|(k, family)| {
+                let name = self.cfg.downlinks.get(k)?;
+                let (summary, detail) = forwarding::texts(name, family, &self.forward_chains);
+                let object = Object {
+                    family: Some(family),
+                    ..Object::new(ObjectKind::Downlink, name)
+                };
+                logged(Finding::new(
+                    Code::ForwardingBlocked,
+                    Severity::Warning,
+                    object,
+                    summary,
+                    detail,
+                    since.clone(),
+                ))
+            })
+            .collect();
+        if replace_findings(&mut self.nft_findings.forwarding, findings) {
+            self.status_dirty = true;
+        }
+    }
+
+    /// The kill switch's detections on the system as observed (FR-KS-1,
+    /// FR-KS-6), the latter with the rejections of the last 10 minutes.
+    fn refresh_kill_switch(&mut self) {
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let mut findings: Vec<Finding> = detect::unmanaged_egress(&self.cfg, &self.system)
+            .items
+            .iter()
+            .filter_map(|d| d.status_finding(&since))
+            .collect();
+        let now = now_ms();
+        let rejections = &self.rejections;
+        let families = detect::unmanaged_families(&self.cfg, &self.system, |id, f| rejections.recent(now, id, f));
+        for u in &families {
+            findings.extend(logged(Finding::new(
+                Code::KillSwitchUnmanagedFamily,
+                Severity::Degraded,
+                u.object(),
+                u.summary(),
+                u.detail(),
+                since.clone(),
+            )));
+        }
+        if families.is_empty() {
+            self.recover("kill_switch_unmanaged_family");
+        } else {
+            self.degrade("kill_switch_unmanaged_family");
+        }
+        if replace_findings(&mut self.nft_findings.kill_switch, findings) {
+            self.status_dirty = true;
         }
     }
 
@@ -2041,6 +2324,7 @@ impl Daemon {
                 .config_findings
                 .iter()
                 .chain(&self.file_findings)
+                .chain(self.nft_findings.all())
                 .chain(&self.bindings.1)
                 .cloned()
                 .collect(),
@@ -2735,6 +3019,8 @@ impl Daemon {
                 // became meanwhile: the next pass compares against it.
                 self.nft_applied = Some((flight.table, flight.configured));
                 self.nft_missing = false;
+                // A replacement resets the counters (FR-FW-7).
+                self.forward_watch.restart();
                 self.nft_listing = listing;
                 self.applied_ops += 1;
             }
@@ -2834,6 +3120,7 @@ impl Daemon {
         // FR-CFG-13, on the system as observed.
         let unmanaged = checks::unmanaged_family(&self.cfg.config, &self.system, &c.forwarding);
         findings.extend(unmanaged.items.iter().filter_map(|d| d.status_finding(&since)));
+        self.refresh_kill_switch();
         let findings = keep_since(&self.file_findings, findings);
         if findings != self.file_findings {
             for f in findings.iter().filter(|f| !self.file_findings.contains(f)) {
@@ -2841,6 +3128,23 @@ impl Daemon {
             }
             self.file_findings = findings;
             self.status_dirty = true;
+        }
+    }
+
+    /// The table, the flowtables and the ruleset are listed by the nftables
+    /// lane, after any application already queued there (IMPL-4).
+    fn inspect_nft(&mut self) {
+        if self.inspection.is_none() {
+            let seq = self.next_seq();
+            let job = NftJob::Inspect {
+                seq,
+                nft: self.cfg.firewall.nft_path.clone(),
+            };
+            match self.lanes.nft(job) {
+                Ok(()) => self.inspection = Some(seq),
+                Err(Lost::Full) => {}
+                Err(Lost::Closed) => self.lost(),
+            }
         }
     }
 
@@ -2860,20 +3164,7 @@ impl Daemon {
             }
             Err(e) => warn!("full reconciliation dump failed: {e}"),
         }
-        // The table and the flowtables are listed by the nftables lane,
-        // after any application already queued there (IMPL-4).
-        if self.inspection.is_none() {
-            let seq = self.next_seq();
-            let job = NftJob::Inspect {
-                seq,
-                nft: self.cfg.firewall.nft_path.clone(),
-            };
-            match self.lanes.nft(job) {
-                Ok(()) => self.inspection = Some(seq),
-                Err(Lost::Full) => {}
-                Err(Lost::Closed) => self.lost(),
-            }
-        }
+        self.inspect_nft();
         for o in self.ownership.values_mut() {
             if o.conflict {
                 o.clean_reconciliations += 1;
@@ -2970,10 +3261,17 @@ impl Daemon {
             self.record_flowtables(listing);
         }
         let digest = outcome.digest;
-        let v = match outcome.result {
+        let mut v = match outcome.result {
             Ok(v) => v,
             Err(errors) => return self.reload_failed(digest, errors),
         };
+        // FR-KS-6: rejected only when the reload introduces the conflict.
+        let families = detect::reload_families(&self.cfg, &v.config, &self.system);
+        if families.has_errors() {
+            let errors = families.items.into_iter().filter(Diagnostic::is_error).collect();
+            return self.reload_failed(digest, errors);
+        }
+        v.warnings.extend(families.items);
         for w in &v.warnings {
             warn!("{} {w}", w.code.as_str());
         }
@@ -3074,9 +3372,19 @@ impl Daemon {
         self.file_findings.clear();
         let new = Arc::unwrap_or_clone(config);
         self.drained = drained;
+        // FR-FW-7 counts by a downlink's index in the configuration.
+        if new.downlinks != self.cfg.downlinks {
+            self.forward_watch = forwarding::Watch::default();
+        }
         self.cfg = new;
         self.refresh_bindings();
+        self.refresh_forwarding();
+        self.refresh_kill_switch();
         self.nft_table = nft_table(&self.cfg);
+        // FR-FW-2: the loaded table against the new derivation at once.
+        if self.cfg.firewall.mode == FirewallMode::External {
+            self.inspect_nft();
+        }
         // Paths exist only for configured uplinks: those of removed uplinks
         // go at once, with their probers, and so do their metrics' totals
         // (an id names one uplink until it is forgotten, FR-MARK-4).
@@ -3142,7 +3450,12 @@ impl Daemon {
     fn completion(&mut self, done: Done) {
         match done {
             Done::NftApplied { seq, result } => self.nft_applied(seq, result),
-            Done::NftInspected { seq, table, flowtables } => {
+            Done::NftInspected {
+                seq,
+                table,
+                flowtables,
+                ruleset,
+            } => {
                 if self.inspection.take_if(|s| *s == seq).is_some() {
                     // The lane runs its jobs in order: a listing that arrives
                     // while a transaction is in flight was taken before it,
@@ -3151,9 +3464,11 @@ impl Daemon {
                         self.check_nft(table);
                     }
                     self.record_flowtables(&flowtables);
+                    self.record_writers(&ruleset);
                     self.dirty = true;
                 }
             }
+            Done::NftCounters { seq, counters, chains } => self.counters_read(seq, counters, chains),
             Done::Sysctls {
                 seq,
                 scope,
@@ -3236,6 +3551,9 @@ impl Daemon {
                     _ => None,
                 })
                 .fold(next_full, Instant::min);
+            // FR-FW-7, FR-KS-6: the counters, every 10 s.
+            let counters = self.counters_wanted().then_some(self.next_counters);
+            let wake_any = counters.map_or(wake, |c| c.min(wake));
             let checkpoint_due = self.last_checkpoint + Duration::from_secs(30);
             tokio::select! {
                 n = subscription.next() => {
@@ -3264,8 +3582,13 @@ impl Daemon {
                     None => bail!("the I/O lanes stopped"),
                 },
                 Some(i) = ra_rx.recv() => self.router_advertisement(i),
-                _ = sleep_until(wake) => {
-                    if Instant::now() >= next_full {
+                _ = sleep_until(wake_any) => {
+                    if counters.is_some_and(|c| Instant::now() >= c) {
+                        self.read_counters();
+                    }
+                    if Instant::now() < wake {
+                        // Only the counters were due.
+                    } else if Instant::now() >= next_full {
                         next_full = Instant::now() + self.cfg.routing.reconcile_interval;
                         self.full_reconciliation().await;
                     } else {
