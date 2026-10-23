@@ -667,10 +667,17 @@ fn impl4_slow_nft_and_persistence_do_not_delay_withdrawals() -> Result<()> {
         t.carrier_down(Uplink::B)?;
         wait_members(&t, Family::V4, &["wana"], Duration::from_secs(5))?;
         let withdrawn = Instant::now();
+        // The monitor's line can reach its reader after the daemon acted on
+        // the same notification; a later one counts as no delay.
+        t.wait_for(
+            &format!("{what}: the carrier notification for wanb"),
+            Duration::from_secs(2),
+            || Ok(monitor.first(&["wanb", "NO-CARRIER"]).is_some()),
+        )?;
         let notified = monitor
             .first(&["wanb", "NO-CARRIER"])
             .ok_or_else(|| anyhow::anyhow!("{what}: no carrier notification for wanb"))?;
-        let took = withdrawn.duration_since(notified);
+        let took = withdrawn.saturating_duration_since(notified);
         assert!(
             took <= Duration::from_secs(1),
             "{what}: B withdrawn {took:?} after the notification\n{}",

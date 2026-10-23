@@ -83,7 +83,15 @@ impl Topology {
             bail!("{program} is not installed");
         }
         let bin = self.exec_dir()?.join(program);
-        fs::copy(&src, &bin).with_context(|| format!("copying {src}"))?;
+        // Copied by `cp`, not by this process: a child that another test
+        // thread forks would inherit the writing descriptor until its exec,
+        // and executing the copy meanwhile fails with ETXTBSY.
+        let status = std::process::Command::new("cp")
+            .arg(&src)
+            .arg(&bin)
+            .status()
+            .with_context(|| format!("copying {src}"))?;
+        anyhow::ensure!(status.success(), "copying {src}: {status}");
         Ok(bin)
     }
 

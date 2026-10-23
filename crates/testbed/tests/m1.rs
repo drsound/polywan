@@ -3273,9 +3273,12 @@ per_family!(as36_strategy_table_updates_under_new_connections);
 /// the first insertion (simulated as for the balancing table) empties one
 /// table at a time: the terminal strategy's new connections are rejected
 /// and none leaves through an uplink, the falling-through strategy's take
-/// the default stage; each retry restores the table. The status is
-/// degraded until each update is complete; pinned connections are
-/// uninterrupted and nothing leaks (FR-ROUTE-2, INV-2, INV-4).
+/// the default stage; each retry restores the table. A continuous stream
+/// of new connections of the strategy being updated runs across the
+/// rejected update and the falling-through failure, with their retries,
+/// and every one succeeds. The status is degraded until each update is
+/// complete; pinned connections are uninterrupted and nothing leaks
+/// (FR-ROUTE-2, INV-2, INV-4).
 fn as36_strategy_table_updates_under_new_connections(fam: Family) -> Result<()> {
     let t = build();
     let block = |k: u8| {
@@ -3323,25 +3326,65 @@ fn as36_strategy_table_updates_under_new_connections(fam: Family) -> Result<()> 
         assert!(r.iter().all(|c| c.outcome == Outcome::Ok), "{what}: {:?}", tally(r));
         assert_eq!(used, expected, "{what}: {:?}", tally(r));
     };
+    // A continuous stream of new connections to block `k` (servers 11 to
+    // 18) while `during` runs, across the rejected or failed update and its
+    // retry: every one succeeds.
+    let streamed = |k: u8, during: &dyn Fn() -> Result<()>| -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // Stops the stream also when an assertion of `during` panics: the
+        // scope joins the stream thread before it propagates the panic.
+        struct StopOnDrop<'a>(&'a AtomicBool);
+        impl Drop for StopOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| -> Result<()> {
+            let stopping = StopOnDrop(&stop);
+            let stream = s.spawn(|| -> Result<Vec<testbed::ConnResult>> {
+                let dsts = servers(fam, 32 * k + 11, 8, TCP_PORT);
+                let mut all = Vec::new();
+                while !stop.load(Ordering::Relaxed) {
+                    all.extend(t.connect_to(Node::Client, &dsts, 8, false, Duration::from_secs(2))?);
+                }
+                Ok(all)
+            });
+            let result = during();
+            drop(stopping);
+            let all = stream.join().expect("stream thread")?;
+            result?;
+            assert!(all.len() >= 40, "a continuous stream: {} connections", all.len());
+            assert!(
+                all.iter().all(|c| c.outcome == Outcome::Ok),
+                "every new connection of block {k} succeeds: {:?}",
+                tally(&all)
+            );
+            Ok(())
+        })
+    };
     // A out, the terminal strategy's update rejected before any mutation.
-    let applied = f.log().matches("desired state fully applied").count();
-    faults.arm_matching(&format!("replace {fam} route of table {terminal}"))?;
-    t.drop_probe_echoes(Uplink::A, 1)?;
-    t.wait_for("the update rejected", Duration::from_secs(15), || Ok(faults.injected()))?;
-    assert!(
-        faults
-            .steps()
-            .iter()
-            .filter(|s| s.contains(&format!("table {terminal}")))
-            .all(|s| s.ends_with(" failed")),
-        "rejected before any mutation: {:?}",
-        faults.steps()
-    );
-    through(&on(5, 30)?, &[Uplink::A, Uplink::B], "before the boundary");
-    faults.disarm()?;
-    f.wait_log(&t, "desired state fully applied", applied + 1, Duration::from_secs(70))?;
-    members(terminal, &["wanb"])?;
-    through(&on(5, 30)?, &[Uplink::B], "after the boundary");
+    streamed(5, &|| {
+        let applied = f.log().matches("desired state fully applied").count();
+        faults.arm_matching(&format!("replace {fam} route of table {terminal}"))?;
+        t.drop_probe_echoes(Uplink::A, 1)?;
+        t.wait_for("the update rejected", Duration::from_secs(15), || Ok(faults.injected()))?;
+        assert!(
+            faults
+                .steps()
+                .iter()
+                .filter(|s| s.contains(&format!("table {terminal}")))
+                .all(|s| s.ends_with(" failed")),
+            "rejected before any mutation: {:?}",
+            faults.steps()
+        );
+        through(&on(5, 30)?, &[Uplink::A, Uplink::B], "before the boundary");
+        faults.disarm()?;
+        f.wait_log(&t, "desired state fully applied", applied + 1, Duration::from_secs(70))?;
+        members(terminal, &["wanb"])?;
+        through(&on(5, 30)?, &[Uplink::B], "after the boundary");
+        Ok(())
+    })?;
     let mut degraded = 1;
     if fam == Family::V6 {
         // New connections of the terminal strategy (servers 1 to 10 of
@@ -3376,20 +3419,23 @@ fn as36_strategy_table_updates_under_new_connections(fam: Family) -> Result<()> 
         through(&on(5, 30)?, &[Uplink::A, Uplink::B], "terminal: after the retry");
         // A out again; the falling-through strategy's table is emptied: its
         // connections take the default stage, the active set {B}.
-        let applied = f.log().matches("desired state fully applied").count();
-        faults.arm_empty(&format!("replace ipv6 route of table {falling}"))?;
-        t.drop_probe_echoes(Uplink::A, 1)?;
-        t.wait_for(
-            "the failure injected",
-            Duration::from_secs(15),
-            || Ok(faults.injected()),
-        )?;
-        assert!(table_members(&t, fam, falling)?.is_empty(), "the old route is gone");
-        wait_members(&t, fam, &["wanb"], Duration::from_secs(5))?;
-        through(&on(6, 20)?, &[Uplink::B], "falling through: the default stage");
-        faults.disarm()?;
-        f.wait_log(&t, "desired state fully applied", applied + 1, Duration::from_secs(70))?;
-        members(falling, &["wanb"])?;
+        streamed(6, &|| {
+            let applied = f.log().matches("desired state fully applied").count();
+            faults.arm_empty(&format!("replace ipv6 route of table {falling}"))?;
+            t.drop_probe_echoes(Uplink::A, 1)?;
+            t.wait_for(
+                "the failure injected",
+                Duration::from_secs(15),
+                || Ok(faults.injected()),
+            )?;
+            assert!(table_members(&t, fam, falling)?.is_empty(), "the old route is gone");
+            wait_members(&t, fam, &["wanb"], Duration::from_secs(5))?;
+            through(&on(6, 20)?, &[Uplink::B], "falling through: the default stage");
+            faults.disarm()?;
+            f.wait_log(&t, "desired state fully applied", applied + 1, Duration::from_secs(70))?;
+            members(falling, &["wanb"])?;
+            Ok(())
+        })?;
         degraded = 3;
     }
     let log = f.log();

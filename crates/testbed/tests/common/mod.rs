@@ -371,9 +371,10 @@ pub fn provider_counter(t: &Topology, node: Node, family: &str, table: &str, nam
 /// The IPv6 settings that PolyWAN changes on uplinks A and B and gives back when
 /// it no longer manages IPv6 (AS-45, FR-REC-9), as paths under
 /// `/proc/sys`.
-pub const IPV6_SETTINGS: [&str; 4] = [
+pub const IPV6_SETTINGS: [&str; 5] = [
     "net/ipv6/conf/all/forwarding",
     "net/ipv6/fib_multipath_hash_policy",
+    "net/ipv6/fib_multipath_hash_fields",
     "net/ipv6/conf/wana/ignore_routes_with_linkdown",
     "net/ipv6/conf/wanb/ignore_routes_with_linkdown",
 ];

@@ -72,10 +72,11 @@ fn as45b_reload_hands_ipv6_back_without_touching_ipv4() -> Result<()> {
     for fam in Family::ALL {
         wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
     }
+    // The address hash (FR-SYS-4, FR-ROUTE-5).
     assert_eq!(
         t.router().sysctl_get("net/ipv6/fib_multipath_hash_policy")?,
-        "1",
-        "FR-ROUTE-5"
+        "3",
+        "FR-SYS-4"
     );
     let flows = start_flows(&t, Family::V4, 1, 20)?;
     std::thread::sleep(Duration::from_secs(1));
