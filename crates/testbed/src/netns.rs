@@ -163,7 +163,12 @@ pub fn logged(c: &mut Command, log: &Path) -> Result<()> {
 /// detached itself is reaped by PID 1, which some minimal inits (virtme-ng's)
 /// never do.
 pub fn exited(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.contains(") Z "))
+    // A thread group's leader is a zombie as soon as it exits, while its
+    // other threads may still be closing the files they share, the
+    // daemon's instance lock among them: the process has exited once the
+    // leader is alone.
+    let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.contains(") Z "));
+    zombie && std::fs::read_dir(format!("/proc/{pid}/task")).map_or(true, |d| d.count() <= 1)
 }
 
 /// Runs a command in the host namespace and returns its standard output.

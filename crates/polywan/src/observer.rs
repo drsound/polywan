@@ -193,11 +193,26 @@ pub async fn reread<D: Dumper>(c: &D, scope: &Scope, tables: &[Reread]) -> Resul
     Ok(out)
 }
 
-/// The rules of both families, as dumped (PK7-D17).
-pub async fn rules<D: Dumper>(c: &D) -> Result<Vec<RouteNetlinkMessage>, KernelError> {
-    let mut out = Vec::new();
-    for f in Family::ALL {
-        out.extend(dump(c, msg::rule_dump(f)).await?.into_routing());
+/// The rules of both families, as dumped (PK7-D17); dumped a second time
+/// when the first lacks one of `absent`, whose absence the State would
+/// otherwise conclude from a dump that can omit entries (§12.2, PK7-D24).
+pub async fn rules<D: Dumper>(c: &D, absent: &[msg::ObservedRule]) -> Result<Vec<RouteNetlinkMessage>, KernelError> {
+    let all = async || -> Result<Vec<RouteNetlinkMessage>, KernelError> {
+        let mut out = Vec::new();
+        for f in Family::ALL {
+            out.extend(dump(c, msg::rule_dump(f)).await?.into_routing());
+        }
+        Ok(out)
+    };
+    let mut out = all().await?;
+    let dumped = |out: &[RouteNetlinkMessage], r: &msg::ObservedRule| {
+        out.iter().any(|m| match m {
+            RouteNetlinkMessage::NewRule(m) => msg::ObservedRule::parse(m).is_some_and(|o| o.message == r.message),
+            _ => false,
+        })
+    };
+    if absent.iter().any(|r| !dumped(&out, r)) {
+        out.extend(all().await?);
     }
     Ok(out)
 }

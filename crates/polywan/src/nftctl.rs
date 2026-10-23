@@ -18,61 +18,170 @@ use crate::nft::{self, TABLE};
 
 pub const DEADLINE: Duration = Duration::from_secs(10);
 
+/// How long an `nft` child killed at its deadline may take to be reaped.
+const REAP: Duration = Duration::from_secs(5);
+
 /// How long the pid of an `nft` child stays recognised as PolyWAN's after
 /// its start: longer than [`DEADLINE`], so that every transaction it
 /// committed is attributed to it (FR-OFL-5, design note 7 D10).
 const OWN_FOR: Duration = Duration::from_secs(60);
 
-/// The pids of PolyWAN's recent `nft` children, with their start.
-static OWN: std::sync::Mutex<Vec<(u32, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+/// One of PolyWAN's recent `nft` children: its pid (in PolyWAN's pid
+/// namespace), its start, whether it writes a transaction, and the
+/// transactions its port was seen committing (another pid namespace).
+struct Child {
+    pid: u32,
+    start: std::time::Instant,
+    writes: bool,
+    seen: u32,
+}
+
+static OWN: std::sync::Mutex<Vec<Child>> = std::sync::Mutex::new(Vec::new());
 
 /// Records an `nft` child before it can commit anything: it reads its
 /// transaction from the standard input written after this.
-fn own(pid: u32) {
+fn own(pid: u32, writes: bool) {
     let now = std::time::Instant::now();
     if let Ok(mut v) = OWN.lock() {
-        v.retain(|(_, t)| now.duration_since(*t) < OWN_FOR);
-        v.push((pid, now));
+        v.retain(|c| now.duration_since(c.start) < OWN_FOR);
+        v.push(Child {
+            pid,
+            start: now,
+            writes,
+            seen: 0,
+        });
     }
 }
 
-/// Where PolyWAN's ended `nft` children go (the Observer, PK7-D15).
-static RETIRE: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<u32>> = std::sync::OnceLock::new();
+/// Where PolyWAN's ended `nft` children go (the Observer, PK7-D15), with
+/// whether each succeeded.
+static RETIRE: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<(u32, bool)>> = std::sync::OnceLock::new();
+
+/// Retirements sent and not yet judged by [`retire`].
+static IN_TRANSIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether an ended child's retirement is on its way: until the State has
+/// judged the transactions counted for it, no application starts, so that
+/// a change counted for the child always precedes the replacement that
+/// repairs it (PK7-D27).
+pub fn retiring() -> bool {
+    IN_TRANSIT.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
 
 /// The ended `nft` children, from now on: the Observer forwards their
-/// transactions, then the State forgets them ([`retire`]). Without a
+/// transactions, then the State retires them ([`retire`]). Without a
 /// receiver (the CLI) they are forgotten after [`OWN_FOR`].
-pub fn retirements() -> tokio::sync::mpsc::UnboundedReceiver<u32> {
+pub fn retirements() -> tokio::sync::mpsc::UnboundedReceiver<(u32, bool)> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let _ = RETIRE.set(tx);
     rx
 }
 
-/// Forgets an ended `nft` child, whose transactions were attributed.
-pub fn retire(pid: u32) {
-    if let Ok(mut v) = OWN.lock() {
-        v.retain(|(p, _)| *p != pid);
+/// Who committed a transaction on PolyWAN's table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attribution {
+    /// One of PolyWAN's `nft` children.
+    Own,
+    /// Another process.
+    Other,
+    /// Decided when the child whose port it carries ends ([`retire`]).
+    Pending,
+}
+
+/// Who committed a transaction through the netlink port `port`, by the
+/// process `pid` of the initial pid namespace (FR-OFL-5, FR-KS-8, PK7-D15).
+/// In the initial pid namespace the pid identifies a child exactly: pids of
+/// live processes are unique and a child is retired only once reaped
+/// (PK7-D22). In another pid namespace (a container) PolyWAN knows its
+/// children's pids there only, and netlink assigns the port from that pid
+/// unless the port is taken, possibly by a process of yet another pid
+/// namespace sharing the network namespace: a transaction carrying a live
+/// child's pid as its port is counted for the child and decided when it
+/// ends, since a child commits exactly one transaction when it writes and
+/// succeeds, and none otherwise.
+pub fn attribute(port: u32, pid: u32) -> Attribution {
+    attribute_in(initial_pid_namespace(), port, pid)
+}
+
+fn attribute_in(initial: bool, port: u32, pid: u32) -> Attribution {
+    let now = std::time::Instant::now();
+    let Ok(mut v) = OWN.lock() else {
+        return Attribution::Other;
+    };
+    v.retain(|c| now.duration_since(c.start) < OWN_FOR);
+    if initial {
+        match v.iter().position(|c| c.pid == pid) {
+            Some(i) => {
+                v.remove(i);
+                Attribution::Own
+            }
+            None => Attribution::Other,
+        }
+    } else {
+        match v.iter_mut().find(|c| c.pid == port) {
+            Some(c) => {
+                c.seen += 1;
+                Attribution::Pending
+            }
+            None => Attribution::Other,
+        }
     }
 }
 
-/// Whether a transaction committed by the process `pid` (initial pid
-/// namespace) through the netlink port `port` (assigned from the process
-/// id in its own pid namespace, which is the id PolyWAN knows its children
-/// by when it runs in a container) is one of PolyWAN's recent `nft`
-/// children's (FR-OFL-5, FR-KS-8). A child is forgotten once its
-/// transaction is observed, so that a later process with a reused id is
-/// never taken for it (PK7-D15).
-pub fn is_own(port: u32, pid: u32) -> bool {
-    let now = std::time::Instant::now();
-    let Ok(mut v) = OWN.lock() else { return false };
-    v.retain(|(_, t)| now.duration_since(*t) < OWN_FOR);
-    match v.iter().position(|(p, _)| *p == pid || *p == port) {
-        Some(i) => {
-            v.remove(i);
-            true
+/// What the transactions counted for an ended child were (PK7-D15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retirement {
+    /// None, or only its own.
+    Own,
+    /// More than it committed: another process's among them.
+    Other,
+    /// One, from a writing child that failed or was killed: its own if it
+    /// committed before failing, another process's otherwise.
+    Uncertain,
+}
+
+/// Forgets an ended `nft` child, after its transactions were forwarded,
+/// and judges those counted for it: a child commits one transaction when
+/// it writes and succeeds, none when it lists, at most one when it writes
+/// and fails (PK7-D15, PK7-D26). A child whose port was taken commits under
+/// another one: its own transaction is then another process's to
+/// [`attribute`], whose replacement of the table also undoes the change
+/// counted for the child.
+pub fn retire(pid: u32, succeeded: bool) -> Retirement {
+    // Without underflow: a retirement nobody sent (a test) counts none.
+    let mut n = IN_TRANSIT.load(std::sync::atomic::Ordering::SeqCst);
+    while n > 0 {
+        match IN_TRANSIT.compare_exchange_weak(
+            n,
+            n - 1,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        ) {
+            Ok(_) => break,
+            Err(now) => n = now,
         }
-        None => false,
     }
+    let Ok(mut v) = OWN.lock() else {
+        return Retirement::Own;
+    };
+    let Some(i) = v.iter().position(|c| c.pid == pid) else {
+        return Retirement::Own;
+    };
+    let c = v.remove(i);
+    match (c.writes, succeeded, c.seen) {
+        (_, _, 0) => Retirement::Own,
+        (true, true, 1) => Retirement::Own,
+        (true, false, 1) => Retirement::Uncertain,
+        _ => Retirement::Other,
+    }
+}
+
+/// Whether PolyWAN runs in the initial pid namespace, whose inode number
+/// is fixed (`PROC_PID_INIT_INO`).
+fn initial_pid_namespace() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    static INITIAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *INITIAL.get_or_init(|| std::fs::metadata("/proc/self/ns/pid").is_ok_and(|m| m.ino() == 0xEFFF_FFFC))
 }
 
 /// Runs `nft` with arguments and optional standard input; returns stdout.
@@ -94,7 +203,7 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
         .map_err(|e| format!("cannot run {}: {e}", nft.display()))?;
     let child_pid = child.id();
     if let Some(pid) = child_pid {
-        own(pid);
+        own(pid, input.is_some());
     }
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take();
@@ -122,8 +231,23 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
         Ok::<_, String>((status, out, err.data))
     };
     let outcome = tokio::time::timeout(DEADLINE, work).await;
-    if let (Some(pid), Some(tx)) = (child_pid, RETIRE.get()) {
-        let _ = tx.send(pid);
+    // A child that did not finish is ended and reaped before it is
+    // retired: its transaction, committed or not, is then queued before the
+    // retirement (PK7-D22). One that cannot be reaped stays recognised
+    // until [`OWN_FOR`] passes.
+    let ended = match outcome {
+        Ok(Ok(_)) => true,
+        _ => {
+            let _ = child.start_kill();
+            tokio::time::timeout(REAP, child.wait()).await.is_ok_and(|r| r.is_ok())
+        }
+    };
+    let succeeded = matches!(&outcome, Ok(Ok((status, _, _))) if status.success());
+    if ended && let (Some(pid), Some(tx)) = (child_pid, RETIRE.get()) {
+        IN_TRANSIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if tx.send((pid, succeeded)).is_err() {
+            IN_TRANSIT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
     }
     match outcome {
         Err(_) => Err(format!("nft did not finish within {} s", DEADLINE.as_secs())),
@@ -453,6 +577,41 @@ pub fn flowtable_devices(ruleset: &Value) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PK7-D15: in the initial pid namespace the committing pid decides at
+    /// once; elsewhere a transaction carrying a child's pid as its port is
+    /// decided when the child ends, by the count it committed.
+    #[test]
+    fn transactions_are_attributed_by_pid_or_by_count() {
+        // Pids no other test registers.
+        own(4_000_001, true);
+        assert_eq!(attribute_in(true, 9, 4_000_001), Attribution::Own);
+        assert_eq!(attribute_in(true, 4_000_001, 9), Attribution::Other, "a port alone");
+        assert_eq!(retire(4_000_001, true), Retirement::Own);
+        // A writing child that succeeded: its one transaction.
+        own(4_000_002, true);
+        assert_eq!(attribute_in(false, 4_000_002, 7), Attribution::Pending);
+        assert_eq!(retire(4_000_002, true), Retirement::Own);
+        // One more on the same port: another process's.
+        own(4_000_003, true);
+        attribute_in(false, 4_000_003, 7);
+        attribute_in(false, 4_000_003, 8);
+        assert_eq!(retire(4_000_003, true), Retirement::Other);
+        // A failed writer may have committed; a listing never commits.
+        own(4_000_004, true);
+        attribute_in(false, 4_000_004, 7);
+        assert_eq!(retire(4_000_004, false), Retirement::Uncertain);
+        own(4_000_005, false);
+        attribute_in(false, 4_000_005, 7);
+        assert_eq!(retire(4_000_005, true), Retirement::Other);
+        // A child whose port another process holds commits under another
+        // port: its transaction is another process's (the table is
+        // replaced), the one on its pid's port counted as its own.
+        own(4_000_006, true);
+        assert_eq!(attribute_in(false, 4_000_106, 7), Attribution::Other);
+        assert_eq!(attribute_in(false, 4_000_006, 8), Attribution::Pending);
+        assert_eq!(retire(4_000_006, true), Retirement::Own);
+    }
 
     #[test]
     fn assignments_are_recognised_by_their_mark_not_by_a_name() {

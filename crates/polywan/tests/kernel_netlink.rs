@@ -556,7 +556,8 @@ async fn nexthop_objects_are_dumped_and_notified() {
 /// Design note 7 D2's observation fence: once a mutation is acknowledged,
 /// its notification is already queued on the subscribed socket, and so is
 /// that of a deletion made after the acknowledgement: draining the socket
-/// before handing the completion on shows both, in order.
+/// before handing the completion on shows both, in order. The drain stops
+/// at its marker: a change made after it waits for the next one (PK7-D14).
 #[tokio::test]
 #[ignore = "needs root in a private network namespace"]
 async fn the_fence_sees_a_mutation_and_a_later_deletion() {
@@ -580,25 +581,30 @@ async fn the_fence_sees_a_mutation_and_a_later_deletion() {
         .unwrap();
         // A third party's deletion right after the acknowledgement.
         ip(&format!("rule del pref {} protocol 249", rule.priority));
-        let seen: Vec<&'static str> = sub
-            .drain(usize::MAX)
-            .unwrap()
-            .0
-            .into_iter()
-            .filter_map(|n| match n {
-                Notification::Message {
-                    message: polywan::netlink::Message::Route(RouteNetlinkMessage::NewRule(_)),
-                    port,
-                    ..
-                } if port == c.port() => Some("new"),
-                Notification::Message {
-                    message: polywan::netlink::Message::Route(RouteNetlinkMessage::DelRule(_)),
-                    ..
-                } => Some("del"),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(seen, ["new", "del"], "round {round}");
+        sub.mark().unwrap();
+        ip(&format!("rule add pref {} protocol 249 table 7", rule.priority));
+        let kinds = |all: Vec<Notification>| -> Vec<&'static str> {
+            all.into_iter()
+                .filter_map(|n| match n {
+                    Notification::Message {
+                        message: polywan::netlink::Message::Route(RouteNetlinkMessage::NewRule(_)),
+                        port,
+                        ..
+                    } => Some(if port == c.port() { "new" } else { "late" }),
+                    Notification::Message {
+                        message: polywan::netlink::Message::Route(RouteNetlinkMessage::DelRule(_)),
+                        ..
+                    } => Some("del"),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (all, done) = sub.drain(usize::MAX).unwrap();
+        assert!(done);
+        assert_eq!(kinds(all), ["new", "del"], "round {round}");
+        assert_eq!(kinds(sub.drain(usize::MAX).unwrap().0), ["late"], "round {round}");
+        ip(&format!("rule del pref {} protocol 249", rule.priority));
+        let _ = sub.drain(usize::MAX).unwrap();
     }
     // nf_tables: a transaction of `nft` is attributed to its process.
     let mut nft = nftables::Subscription::new(1 << 20).unwrap();
@@ -608,10 +614,27 @@ async fn the_fence_sees_a_mutation_and_a_later_deletion() {
         .unwrap();
     let pid = child.id();
     assert!(child.wait_with_output().unwrap().status.success());
-    let e = tokio::time::timeout(std::time::Duration::from_secs(2), nft.next())
+    // The drain stops at its marker, before a later transaction.
+    nft.mark().unwrap();
+    assert!(
+        Command::new("nft")
+            .args(["add", "table", "inet", "fence_late"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (mut events, done) = nft.drain(usize::MAX).unwrap();
+    assert!(done);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let e = events.remove(0);
+    let late = tokio::time::timeout(std::time::Duration::from_secs(2), nft.next())
         .await
         .unwrap()
         .unwrap();
+    assert!(
+        matches!(&late, nftables::Event::Transaction { tables, .. } if tables[0].name == "fence_late"),
+        "{late:?}"
+    );
     let nftables::Event::Transaction {
         port,
         pid: committed,
@@ -629,7 +652,75 @@ async fn the_fence_sees_a_mutation_and_a_later_deletion() {
             name: "fence_test".into()
         }]
     );
-    let _ = Command::new("nft")
-        .args(["delete", "table", "inet", "fence_test"])
-        .status();
+    for t in ["fence_test", "fence_late"] {
+        let _ = Command::new("nft").args(["delete", "table", "inet", t]).status();
+    }
+}
+
+/// PK7-D28: with routing notifications queued, a token sent after a
+/// pending retirement is acknowledged only once the retirement is
+/// forwarded: a pending retirement holds back the State's applications, so
+/// the heartbeat must not report progress past it (IMPL-12).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs root in a private network namespace"]
+async fn a_token_waits_for_a_pending_retirement() {
+    use polywan::heartbeat::Token;
+    use polywan::inbox::Item;
+    use polywan::netlink::{Subscription, groups, nftables};
+    use polywan::observer::task::{Observed, Observer, Request, run};
+    use tokio::sync::mpsc;
+    private_netns();
+    topology();
+    let (requests, requests_rx) = mpsc::channel(16);
+    // A State inbox of one item, not read yet: the Observer stays busy
+    // forwarding the burst while the retirement and the token arrive.
+    let (state, mut inbox) = mpsc::channel(1);
+    let (retire, retired) = mpsc::unbounded_channel();
+    let (_advertise, advertisements) = mpsc::unbounded_channel();
+    let o = Observer {
+        routes: Subscription::new(&groups::ALL, 16 << 20).unwrap(),
+        nftables: nftables::Subscription::new(1 << 20).unwrap(),
+        advertisements,
+        dumper: Client::new().unwrap(),
+        retired,
+    };
+    tokio::spawn(run(o, requests_rx, state));
+    let text: String = (0..4000u32)
+        .map(|i| format!("route add {}/32 dev lo table 5000\n", Ipv4Addr::from(0x0a63_0000 + i)))
+        .collect();
+    let mut c = Command::new("ip");
+    c.args(["-batch", "-"]).stdin(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    retire.send((4242, true)).unwrap();
+    let (ack, mut acked) = mpsc::unbounded_channel();
+    requests.send(Request::Token(Token::new(7, ack))).await.unwrap();
+    let retirement = |i: &Item| matches!(i, Item::Observed(Observed::Retired(4242, true)));
+    let mut seen = Vec::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        tokio::select! {
+            biased;
+            e = acked.recv() => {
+                assert_eq!(e, Some(7));
+                break;
+            }
+            Some(i) = inbox.recv() => seen.push(retirement(&i)),
+            () = tokio::time::sleep_until(deadline) => panic!("the token was never acknowledged"),
+        }
+    }
+    // What the Observer had sent when it acknowledged the token.
+    for _ in 0..inbox.len() {
+        if let Ok(i) = inbox.try_recv() {
+            seen.push(retirement(&i));
+        }
+    }
+    assert!(
+        seen.contains(&true),
+        "the retirement before the token's acknowledgement"
+    );
+    ip("route flush table 5000");
 }

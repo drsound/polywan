@@ -942,6 +942,37 @@ fn a_partial_state_installs_its_missing_landing_first() {
     assert_eq!(v, ["+DefaultLanding", "-1502", "-1503", "nft", "-1402"], "{v:?}");
 }
 
+/// FR-REC-8: what a partial state misses comes in its order (routes,
+/// guards and landings, lookup rules, the final guard) before the
+/// configuration's change (PK7-D23).
+#[test]
+fn a_partial_state_restores_in_fr_rec_8_order() {
+    let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
+    let mut s = installed(&before);
+    let after = local_config(&[("a", 34, "a")]);
+    let layout = Layout::of(&before);
+    let kind = |r: &crate::netlink::msg::ObservedRule| layout.kind(r.priority);
+    s.rules.retain(|r| {
+        !matches!(
+            kind(r),
+            Some(RuleKind::PathGuard | RuleKind::SelectionLookup(_) | RuleKind::FinalGuard)
+        )
+    });
+    let route = s.routes.keys().find(|k| layout.is_path_table(k.1)).copied().unwrap();
+    s.routes.remove(&route);
+    let d = guarded(&s, &after, Phase::Repairing);
+    let v = rule_kinds(&diff_in(&s, &after, &d, Phase::Repairing, true, true, &BTreeSet::new()));
+    let route = position(&v, &format!("route {}", route.1));
+    let guard = position(&v, "+PathGuard");
+    let lookup = v.iter().position(|x| x.starts_with("+SelectionLookup")).unwrap();
+    let last = position(&v, "+FinalGuard");
+    let change = position(&v, "-1502");
+    assert!(
+        route < guard && guard < lookup && lookup < last && last < change,
+        "{v:?}"
+    );
+}
+
 /// FR-REC-2, AS-79's order: when an uplink's interface changes name, the
 /// rule for its interface-bound lookups under the new name is added before
 /// the old one is removed, and the table is replaced between them.

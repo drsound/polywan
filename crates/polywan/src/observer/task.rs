@@ -11,11 +11,14 @@
 //! already queued on the socket, follows the notifications of its own
 //! mutations and of anything that happened after them: the State never
 //! needs to apply an acknowledged mutation to its view, and never re-adds
-//! one that a third party removed meanwhile. While a dump runs the
-//! subscription is not read: the notifications received meanwhile follow
-//! the dump's result.
+//! one that a third party removed meanwhile. The drain stops at a marker
+//! whose answer the kernel queues behind what was queued when the
+//! completion arrived, so that sustained notifications cannot prolong it
+//! (PK7-D14). While a dump runs the subscription is not read: the
+//! notifications received meanwhile follow the dump's result.
 
 use tokio::sync::mpsc;
+use tracing::debug;
 
 use crate::heartbeat::Token;
 use crate::inbox::Item;
@@ -41,8 +44,11 @@ pub enum Request {
         scope: Scope,
         tables: Vec<Reread>,
     },
-    /// The rules of both families (PK7-D17).
-    Rules,
+    /// The rules of both families (PK7-D17); those of `absent` that the
+    /// first dump lacks are confirmed by a second one (PK7-D24).
+    Rules {
+        absent: Vec<crate::netlink::msg::ObservedRule>,
+    },
     /// A Reconciler's completion, forwarded behind the notifications.
     Fence(Executed),
     Token(Token),
@@ -59,9 +65,9 @@ pub enum Observed {
     RouterAdvertisement(u32),
     Nftables(nftables::Event),
     Executed(Executed),
-    /// An `nft` child of PolyWAN's ended; the transactions it committed
-    /// were forwarded before this (PK7-D15).
-    Retired(u32),
+    /// An `nft` child of PolyWAN's ended, and whether it succeeded; the
+    /// transactions it committed were forwarded before this (PK7-D15).
+    Retired(u32, bool),
 }
 
 /// The Observer's sockets and channels.
@@ -71,7 +77,7 @@ pub struct Observer {
     pub advertisements: mpsc::UnboundedReceiver<u32>,
     pub dumper: Client,
     /// The `nft` children that ended (`nftctl::retirements`).
-    pub retired: mpsc::UnboundedReceiver<u32>,
+    pub retired: mpsc::UnboundedReceiver<(u32, bool)>,
 }
 
 /// Runs the Observer until the State's inbox closes; an error of a socket
@@ -96,10 +102,51 @@ pub async fn run(
     };
     // Requests taken while busy, in their order.
     let mut queued: std::collections::VecDeque<Request> = std::collections::VecDeque::new();
-    let take = |r: Request, queued: &mut std::collections::VecDeque<Request>| match r {
-        Request::Token(t) if queued.is_empty() => t.ack(),
-        r => queued.push_back(r),
-    };
+    // A token is acknowledged at once only when no work precedes it: no
+    // request queued and no retirement pending (IMPL-12, PK7-D28).
+    macro_rules! take {
+        ($r:expr, $idle:expr) => {
+            match $r {
+                Request::Token(t) if queued.is_empty() && $idle => t.ack(),
+                r => queued.push_back(r),
+            }
+        };
+    }
+    // The kernel queued an `nft` child's notifications before its
+    // acknowledgement, so before the child could end: they are forwarded
+    // first, up to the marker, then its retirement; between the bounded
+    // items the requests are taken, and the routing notifications
+    // forwarded unless a dump runs (PK7-D14, PK7-D27).
+    macro_rules! retire {
+        ($pid:expr, $succeeded:expr, $routes:expr) => {{
+            if let Err(e) = o.nftables.mark() {
+                debug!("nftables marker: {e}; draining to the end");
+            }
+            loop {
+                let (events, done) = o
+                    .nftables
+                    .drain(BATCH)
+                    .map_err(|e| format!("nftables subscription: {e}"))?;
+                for e in events {
+                    send(Observed::Nftables(e)).await?;
+                }
+                if done {
+                    break;
+                }
+                if $routes {
+                    let (chunk, _) = o
+                        .routes
+                        .drain(BATCH)
+                        .map_err(|e| format!("netlink subscription: {e}"))?;
+                    forward(chunk, &send).await?;
+                }
+                while let Ok(r) = requests.try_recv() {
+                    take!(r, false);
+                }
+            }
+            send(Observed::Retired($pid, $succeeded)).await?;
+        }};
+    }
     loop {
         let request = match queued.pop_front() {
             Some(r) => Some(r),
@@ -109,6 +156,12 @@ pub async fn run(
                     Some(r) => Some(r),
                     None => return Ok(()),
                 },
+                // Before the notifications, which can stay ready: a pending
+                // retirement holds back applications (PK7-D28).
+                Some((pid, succeeded)) = o.retired.recv() => {
+                    retire!(pid, succeeded, true);
+                    None
+                }
                 n = o.routes.next() => {
                     let first = n.map_err(|e| format!("netlink subscription: {e}"))?;
                     let mut all = vec![first];
@@ -125,36 +178,41 @@ pub async fn run(
                     send(Observed::RouterAdvertisement(i)).await?;
                     None
                 }
-                // The kernel queued an `nft` child's notifications before
-                // its acknowledgement, so before the child could end: they
-                // are forwarded first.
-                Some(pid) = o.retired.recv() => {
-                    for e in o.nftables.drain().map_err(|e| format!("nftables subscription: {e}"))? {
-                        send(Observed::Nftables(e)).await?;
-                    }
-                    send(Observed::Retired(pid)).await?;
-                    None
-                }
             },
         };
         let Some(r) = request else { continue };
         if let Request::Token(t) = r {
+            // Behind the retirements already pending (PK7-D28).
+            while let Ok((pid, succeeded)) = o.retired.try_recv() {
+                retire!(pid, succeeded, true);
+            }
             t.ack();
             continue;
         }
         // Everything already queued on the subscribed socket first (the
-        // fence), in bounded items.
+        // fence), up to the marker, in bounded items, with the nftables
+        // notifications and the requests served between them.
+        if let Err(e) = o.routes.mark() {
+            debug!("netlink marker: {e}; draining to the end");
+        }
         loop {
-            let (chunk, empty) = o
+            let (chunk, done) = o
                 .routes
                 .drain(BATCH)
                 .map_err(|e| format!("netlink subscription: {e}"))?;
             forward(chunk, &send).await?;
-            while let Ok(r) = requests.try_recv() {
-                take(r, &mut queued);
-            }
-            if empty {
+            if done {
                 break;
+            }
+            let (events, _) = o
+                .nftables
+                .drain(BATCH)
+                .map_err(|e| format!("nftables subscription: {e}"))?;
+            for e in events {
+                send(Observed::Nftables(e)).await?;
+            }
+            while let Ok(r) = requests.try_recv() {
+                take!(r, o.retired.is_empty());
             }
         }
         // A dump runs while nftables notifications and requests are served.
@@ -166,11 +224,14 @@ pub async fn run(
                     tokio::select! {
                         biased;
                         r = &mut fut => break r,
+                        // A retirement waits neither for the dump nor
+                        // behind notifications that stay ready (PK7-D28).
+                        Some((pid, succeeded)) = o.retired.recv() => retire!(pid, succeeded, false),
                         e = o.nftables.next() => {
                             let e = e.map_err(|e| format!("nftables subscription: {e}"))?;
                             send(Observed::Nftables(e)).await?;
                         }
-                        Some(r) = requests.recv() => take(r, &mut queued),
+                        Some(r) = requests.recv() => take!(r, o.retired.is_empty()),
                     }
                 }
             }};
@@ -184,8 +245,8 @@ pub async fn run(
                 let v = dumping!(super::reread(&o.dumper, &scope, &tables));
                 send(Observed::Reread(v)).await?;
             }
-            Request::Rules => {
-                let v = dumping!(super::rules(&o.dumper));
+            Request::Rules { absent } => {
+                let v = dumping!(super::rules(&o.dumper, &absent));
                 send(Observed::Rules(v)).await?;
             }
             Request::Fence(done) => send(Observed::Executed(done)).await?,

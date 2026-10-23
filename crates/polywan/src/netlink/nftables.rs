@@ -1,6 +1,7 @@
 //! nftables ruleset notifications (SPEC.md §12.2, FR-FW-1, FR-KS-8,
 //! FR-OFL-5): a socket of the `NETLINK_NETFILTER` family subscribed to
-//! `NFNLGRP_NFTABLES`, which never sends requests (design note 7, D10).
+//! `NFNLGRP_NFTABLES`, whose only request is its drain's marker (design
+//! note 7, D10, PK7-D14).
 //!
 //! A transaction's object messages (table, chain, rule, set, element list,
 //! object, flowtable) carry the requester's port id and name their table in
@@ -22,8 +23,11 @@ use super::attributes;
 const GROUP: u32 = 7;
 /// `NFNL_SUBSYS_NFTABLES`.
 const SUBSYSTEM: u16 = 10;
-/// `NFT_MSG_NEWGEN`.
+/// `NFT_MSG_NEWGEN`, `NFT_MSG_GETGEN`.
 const NEW_GENERATION: u16 = 15;
+const GET_GENERATION: u16 = 16;
+/// `NLM_F_REQUEST`.
+const REQUEST: u16 = 1;
 /// `NFTA_GEN_PROC_PID`.
 const GEN_PROC_PID: u16 = 2;
 /// `ENOBUFS`.
@@ -64,13 +68,23 @@ pub enum Event {
 /// One message of the `nf_tables` subsystem.
 #[derive(Debug, PartialEq, Eq)]
 enum Message {
-    Object { port: u32, table: Table },
-    Generation { port: u32, pid: u32 },
+    Object {
+        port: u32,
+        table: Table,
+    },
+    Generation {
+        port: u32,
+        pid: u32,
+    },
+    /// The answer to the socket's own request (its port `own`, never 0).
+    Answer {
+        seq: u32,
+    },
 }
 
 /// The `nf_tables` messages of `datagram`, in order; other subsystems' and
 /// malformed messages are skipped.
-fn messages(datagram: &[u8]) -> Vec<Message> {
+fn messages(datagram: &[u8], own: u32) -> Vec<Message> {
     let mut out = Vec::new();
     let mut off = 0;
     while off + HEADER <= datagram.len() {
@@ -87,9 +101,14 @@ fn messages(datagram: &[u8]) -> Vec<Message> {
             break;
         }
         let kind = u16::from_ne_bytes([datagram[off + 4], datagram[off + 5]]);
+        let seq = word(8);
         let port = word(12);
         let message = &datagram[off..off + len];
         off += (len + 3) & !3;
+        if own != 0 && port == own {
+            out.push(Message::Answer { seq });
+            continue;
+        }
         if kind >> 8 != SUBSYSTEM || message.len() < HEADER + NFGENMSG {
             continue;
         }
@@ -124,6 +143,9 @@ fn messages(datagram: &[u8]) -> Vec<Message> {
 #[derive(Debug, Default)]
 struct Transactions {
     open: BTreeMap<u32, Vec<Table>>,
+    /// The socket's port, and the answers to its requests received.
+    own: u32,
+    answers: Vec<u32>,
 }
 
 impl Transactions {
@@ -131,7 +153,7 @@ impl Transactions {
     fn feed(&mut self, datagram: &[u8]) -> Vec<Event> {
         let mut out = Vec::new();
         let mut kernel: Vec<Table> = Vec::new();
-        for m in messages(datagram) {
+        for m in messages(datagram, self.own) {
             match m {
                 Message::Object { port: 0, table } => {
                     if !kernel.contains(&table) {
@@ -152,6 +174,7 @@ impl Transactions {
                         out.push(Event::Transaction { port, pid, tables });
                     }
                 }
+                Message::Answer { seq } => self.answers.push(seq),
             }
         }
         if !kernel.is_empty() {
@@ -166,35 +189,82 @@ pub struct Subscription {
     socket: TokioSocket,
     transactions: Transactions,
     ready: std::collections::VecDeque<Event>,
+    /// The sequence number of the marker awaited, and of the last one sent.
+    marker: Option<u32>,
+    seq: u32,
 }
 
 impl Subscription {
     pub fn new(receive_buffer: usize) -> io::Result<Subscription> {
         let mut socket = TokioSocket::new(NETLINK_NETFILTER)?;
         let s = socket.socket_mut();
-        s.bind_auto()?;
+        let own = s.bind_auto()?.port_number();
         s.set_rx_buf_sz(receive_buffer)?;
         s.add_membership(GROUP)?;
         Ok(Subscription {
             socket,
-            transactions: Transactions::default(),
+            transactions: Transactions {
+                own,
+                ..Transactions::default()
+            },
             ready: std::collections::VecDeque::new(),
+            marker: None,
+            seq: 0,
         })
     }
 
-    /// The events already queued on the socket, without waiting.
-    pub fn drain(&mut self) -> io::Result<Vec<Event>> {
+    /// Sends the drain's marker: a request for the current generation,
+    /// whose answer the kernel queues behind every notification already
+    /// queued, so that [`Subscription::drain`] stops there rather than at
+    /// an empty socket that sustained changes never leave (PK7-D14). An
+    /// answer the full socket drops shows as an overrun.
+    pub fn mark(&mut self) -> io::Result<()> {
+        self.seq = self.seq.wrapping_add(1);
+        let mut m = Vec::with_capacity(HEADER + NFGENMSG);
+        m.extend_from_slice(&((HEADER + NFGENMSG) as u32).to_ne_bytes());
+        m.extend_from_slice(&((SUBSYSTEM << 8) | GET_GENERATION).to_ne_bytes());
+        m.extend_from_slice(&REQUEST.to_ne_bytes());
+        m.extend_from_slice(&self.seq.to_ne_bytes());
+        m.extend_from_slice(&0u32.to_ne_bytes());
+        // AF_UNSPEC, NFNETLINK_V0, resource id 0.
+        m.extend_from_slice(&[0; NFGENMSG]);
+        self.socket.socket_ref().send(&m, 0)?;
+        self.transactions.answers.clear();
+        self.marker = Some(self.seq);
+        Ok(())
+    }
+
+    /// The events already queued on the socket, without waiting: at least
+    /// `limit` unless fewer are queued. The second value says whether the
+    /// drain is complete: the socket was found empty, or the marker sent by
+    /// [`Subscription::mark`] was reached, or an overrun was met while it
+    /// was awaited (its answer may be the one dropped).
+    pub fn drain(&mut self, limit: usize) -> io::Result<(Vec<Event>, bool)> {
         let mut buf = vec![0u8; 64 << 10];
         loop {
+            if self.ready.len() >= limit {
+                return Ok((self.ready.drain(..).collect(), false));
+            }
             match self.socket.socket_ref().recv(&mut &mut buf[..], MSG_DONTWAIT) {
                 Ok(n) => {
                     let events = self.transactions.feed(&buf[..n]);
                     self.ready.extend(events);
+                    let answers = std::mem::take(&mut self.transactions.answers);
+                    if self.marker.is_some_and(|m| answers.contains(&m)) {
+                        self.marker = None;
+                        return Ok((self.ready.drain(..).collect(), true));
+                    }
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(self.ready.drain(..).collect()),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    self.marker = None;
+                    return Ok((self.ready.drain(..).collect(), true));
+                }
                 Err(e) if e.raw_os_error() == Some(ENOBUFS) => {
-                    self.transactions = Transactions::default();
+                    self.transactions.open.clear();
                     self.ready.push_back(Event::Overrun);
+                    if self.marker.take().is_some() {
+                        return Ok((self.ready.drain(..).collect(), true));
+                    }
                 }
                 Err(e) => return Err(e),
             }
@@ -212,9 +282,12 @@ impl Subscription {
                 Ok((datagram, _)) => {
                     let events = self.transactions.feed(&datagram);
                     self.ready.extend(events);
+                    // A late marker's answer (its drain ended at an
+                    // overrun) is dropped.
+                    self.transactions.answers.clear();
                 }
                 Err(e) if e.raw_os_error() == Some(ENOBUFS) => {
-                    self.transactions = Transactions::default();
+                    self.transactions.open.clear();
                     return Ok(Event::Overrun);
                 }
                 Err(e) => return Err(e),
@@ -308,11 +381,16 @@ mod tests {
     fn other_subsystems_and_truncated_messages_are_skipped() {
         let mut other = object(6, INET, 1, "polywan");
         other[4..6].copy_from_slice(&((1u16 << 8) | 6).to_ne_bytes());
-        assert!(messages(&other).is_empty(), "conntrack's subsystem");
+        assert!(messages(&other, 0).is_empty(), "conntrack's subsystem");
         let whole = object(0, INET, 1, "polywan");
-        assert!(messages(&whole[..whole.len() - 4]).is_empty(), "truncated");
-        assert_eq!(messages(&whole).len(), 1);
+        assert!(messages(&whole[..whole.len() - 4], 0).is_empty(), "truncated");
+        assert_eq!(messages(&whole, 0).len(), 1);
         // A generation message names no table.
-        assert_eq!(messages(&generation(1, 9)), [Message::Generation { port: 1, pid: 9 }]);
+        assert_eq!(
+            messages(&generation(1, 9), 0),
+            [Message::Generation { port: 1, pid: 9 }]
+        );
+        // The answer to the socket's own marker.
+        assert_eq!(messages(&generation(1, 9), 1), [Message::Answer { seq: 0 }]);
     }
 }

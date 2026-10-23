@@ -1820,8 +1820,12 @@ fn as25_sendmail_retries_follow_reloads() -> Result<()> {
     // A failing submission, then email removed: the retry is discarded.
     new.script(&[Mode::Exit(75)])?;
     let before = new.calls()?.len();
+    let failed = f.log().matches("email submission failed").count();
     succeeded(f.drain("a", false, false)?)?;
     new.wait_calls(&t, before + 1, Duration::from_secs(10))?;
+    // The failure is handled (its retry scheduled) before the reload: a
+    // submission still running when email goes is dropped at its end.
+    f.wait_log(&t, "email submission failed", failed + 1, Duration::from_secs(5))?;
     f.reload_with(&polywan::ipv4(&ab()))?;
     f.wait_log(&t, "pending email discarded", 1, Duration::from_secs(5))?;
     std::thread::sleep(Duration::from_secs(4));
@@ -2613,5 +2617,360 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
         "u3 on B after the restart"
     );
     f.stop()?;
+    Ok(())
+}
+
+// ------------------------------------------------- the core's kill switch
+
+/// The core gate's kill-switch configuration (design note 7 D16): the kill
+/// switch on, overlay wg0 declared and absent (FR-CFG-16, so FR-KS-1's
+/// withdrawn state: nothing leaves directly but the exceptions), the local
+/// network allowed, a forwarded TCP and UDP policy to A and a local policy
+/// of user 1001 to B (FR-KS-4).
+fn ks_core_config(families: &[Family]) -> String {
+    let mut extra = String::from("[[overlay]]\ninterface = \"wg0\"\n");
+    for f in families {
+        for (name, protocol, port) in [
+            ("web", "tcp", TCP_PORT_HTTPS),
+            ("sink", "udp", testbed::plan::UDP_SINK_PORT),
+        ] {
+            extra += &format!(
+                "[[policy]]\nname = \"{name}-a-{f}\"\nfamily = \"{f}\"\nuplink = \"a\"\nfallback = \"block\"\nprotocol = \"{protocol}\"\ndestination_port = {port}\n"
+            );
+        }
+    }
+    extra += "[[policy]]\nname = \"user-b\"\nscope = \"local\"\nuser = 1001\nuplink = \"b\"\nfallback = \"block\"\n";
+    polywan::config(
+        &ab(),
+        families,
+        &HealthSpec::fast(),
+        "overlay_kill_switch = true\noverlay_kill_switch_allow_local_network = true",
+        &extra,
+    )
+}
+
+/// The network of an address and prefix length.
+fn network(a: std::net::IpAddr, len: u8) -> String {
+    match a {
+        std::net::IpAddr::V4(v) => {
+            let m = u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0);
+            format!("{}/{len}", std::net::Ipv4Addr::from(u32::from(v) & m))
+        }
+        std::net::IpAddr::V6(v) => {
+            let m = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+            format!("{}/{len}", std::net::Ipv6Addr::from(u128::from(v) & m))
+        }
+    }
+}
+
+/// Starts the daemon with the overlay and kill-switch refusals lifted and
+/// A's on-link networks as the local network's elements (design note 7
+/// D16; package 9 derives them).
+fn ks_core_start(t: &Topology, config: &str, families: &[Family]) -> Result<polywan::Polywan> {
+    let mut f = t.prepare_polywan(config)?;
+    f.set_env("POLYWAN_TEST_LIFT", "overlays");
+    let mut elements = Vec::new();
+    for fam in families {
+        for a in t.addresses("wana", *fam, "global")? {
+            elements.push(format!("1 {fam} {}", network(a.local, a.prefixlen)));
+        }
+    }
+    f.set_env("POLYWAN_TEST_LOCAL_NETWORKS", &elements.join(","));
+    f.start(t)?;
+    f.wait_installed(t)?;
+    Ok(f)
+}
+
+/// The global IPv6 address of `uplink`'s provider on the uplink's link.
+fn provider_address(t: &Topology, uplink: Uplink) -> Result<String> {
+    let out = t
+        .ns(uplink.provider())
+        .run("ip", ["-6", "-o", "addr", "show", "dev", "wan", "scope", "global"])?;
+    out.split_whitespace()
+        .skip_while(|w| *w != "inet6")
+        .nth(1)
+        .and_then(|a| a.split('/').next())
+        .map(str::to_owned)
+        .context("the provider's global IPv6 address")
+}
+
+/// Nothing a failed attempt sent reached a provider: no TCP SYN, UDP
+/// datagram or ICMP echo request to a test server on any uplink.
+fn no_server_traffic(all: &[(Uplink, testbed::capture::Packet)], what: &str) {
+    let servers: [testbed::plan::Prefix; 2] = [
+        testbed::plan::SERVERS_V4.parse().unwrap(),
+        testbed::plan::SERVERS_V6.parse().unwrap(),
+    ];
+    let leaked: Vec<&testbed::capture::Packet> = all
+        .iter()
+        .map(|(_, p)| p)
+        .filter(|p| servers.iter().any(|s| p.to(s)) && !p.is_plumbing())
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "{what}: {}",
+        testbed::capture::listing(leaked.into_iter())
+    );
+}
+
+/// Every attempt failed, within 1 s (AS-68: new local TCP and UDP fail
+/// within 1 s, downlink hosts receive a reset or an ICMP error).
+fn assert_blocked(r: &[testbed::traffic::ConnResult], what: &str) {
+    assert!(
+        r.iter()
+            .all(|c| c.outcome != Outcome::Ok && c.outcome != Outcome::Timeout && c.millis < 1000),
+        "{what}: {r:?}"
+    );
+}
+
+/// The core gate's kill-switch subset (design note 7 D16) of AS-68, AS-97
+/// and AS-45(a), in the withdrawn state (wg0 declared and absent), both
+/// families: unpoliced forwarded and router flows, unbound, bound to an
+/// uplink's address or interface, and ICMP echo are rejected at once and
+/// never reach a provider; the exceptions pass: replies of inbound
+/// connections (INV-5), the ICMP error for an inbound datagram, probes
+/// (the paths stay up, INV-6), neighbour discovery after a flush, policy
+/// flows forwarded and local (FR-KS-4), the on-link local network but not
+/// its DNS (FR-KS-12, AS-97). Negative controls: an administrator's `drop`
+/// on an authorised flow stays effective, an untracked datagram of an
+/// authorised flow is dropped, a foreign label bit beside PolyWAN's is
+/// preserved and the flow still authorised. The other cases (overlay
+/// states, transports, windows, derived local networks) are package 9's.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn ks_core_withdrawn_state_passes_only_the_exceptions() -> Result<()> {
+    use testbed::agent::Binding;
+    use testbed::traffic::PingOutcome;
+    let t = build();
+    let families = Family::ALL;
+    let f = ks_core_start(&t, &ks_core_config(&families), &families)?;
+    let _router_servers = serve_in(&t, Node::Router)?;
+    let mut egress = t.capture_uplinks()?;
+    let r = t.router();
+    let timeout = Duration::from_secs(2);
+    for fam in families {
+        // Probes pass: both paths become and stay up.
+        wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(15))?;
+        let mark = egress.mark()?;
+        let dsts = servers(fam, 1, 3, TCP_PORT);
+        assert_blocked(&t.connect_to(Node::Client, &dsts, 3, false, timeout)?, "forwarded TCP");
+        let udp = servers(fam, 1, 3, testbed::plan::UDP_PORT);
+        assert_blocked(&t.connect_to(Node::Client, &udp, 3, true, timeout)?, "forwarded UDP");
+        assert_blocked(&t.connect_to(Node::Router, &dsts, 3, false, timeout)?, "router TCP");
+        assert_blocked(&t.connect_to(Node::Router, &udp, 3, true, timeout)?, "router UDP");
+        let source = t.uplink_address(Uplink::A, fam)?.context("A's address")?;
+        let bound = Binding {
+            source: Some(source),
+            device: None,
+        };
+        assert_blocked(
+            &t.connect_bound(Node::Router, &dsts, 3, false, timeout, &bound)?,
+            "bound to A's address",
+        );
+        let bound = Binding {
+            source: None,
+            device: Some("wanb".into()),
+        };
+        assert_blocked(
+            &t.connect_bound(Node::Router, &dsts, 3, false, timeout, &bound)?,
+            "bound to wanb",
+        );
+        assert_ne!(t.ping(Node::Router, testbed::plan::server(fam, 1))?, PingOutcome::Reply);
+        assert_ne!(t.ping(Node::Client, testbed::plan::server(fam, 1))?, PingOutcome::Reply);
+        std::thread::sleep(Duration::from_millis(300));
+        no_server_traffic(&egress.since(&mark)?, &format!("{fam}: unpoliced flows"));
+        for (stage, id) in [("forward", 1), ("output", 1), ("output", 2)] {
+            let name = format!("ks_{stage}_{id}_{fam}");
+            assert!(r.counter("inet", "polywan", &name)? > 0, "{name}");
+        }
+
+        // Authorised flows: the forwarded policy through A, the local one
+        // through B.
+        let web = servers(fam, 4, 5, TCP_PORT_HTTPS);
+        let c = t.connect_to(Node::Client, &web, 5, false, timeout)?;
+        assert_eq!(
+            tally(&c).get(&Some(Uplink::A)),
+            Some(&5),
+            "{fam}: forwarded policy {c:?}"
+        );
+        let user = testbed::Local {
+            uid: 1001,
+            gid: 1001,
+            cgroup: None,
+        };
+        let c = t.connect_as(Node::Router, &user, &dsts, 3, false, timeout, &Default::default())?;
+        assert_eq!(tally(&c).get(&Some(Uplink::B)), Some(&3), "{fam}: local policy {c:?}");
+
+        // Replies: an inbound connection to the router completes; the ICMP
+        // error for an inbound datagram to a closed port leaves.
+        let inbound = [endpoint(&source.to_string(), TCP_PORT)];
+        let c = t.connect_to(Node::Inet, &inbound, 2, false, timeout)?;
+        assert!(c.iter().all(|c| c.outcome == Outcome::Ok), "{fam}: inbound {c:?}");
+        let closed = [endpoint(&source.to_string(), 7999)];
+        let c = t.connect_to(Node::Inet, &closed, 1, true, timeout)?;
+        assert_eq!(
+            c[0].outcome,
+            Outcome::Refused,
+            "{fam}: the port unreachable error {c:?}"
+        );
+
+        // Neighbour discovery (IPv6) or address resolution after a flush,
+        // for an authorised flow.
+        let mark = egress.mark()?;
+        r.ip(&format!("{} neigh flush dev wana", fam.flag()))?;
+        let c = t.connect_to(Node::Client, &web[..1], 1, false, timeout)?;
+        assert_eq!(c[0].outcome, Outcome::Ok, "{fam}: after the flush {c:?}");
+        let seen = egress.since(&mark)?;
+        let resolution = |p: &testbed::capture::Packet| match fam {
+            Family::V4 => p.kind == testbed::capture::Kind::Arp,
+            Family::V6 => p.icmp_type == Some(135),
+        };
+        assert!(
+            seen.iter().any(|(u, p)| *u == Uplink::A && resolution(p)),
+            "{fam}: {}",
+            testbed::capture::listing(seen.iter().map(|(_, p)| p))
+        );
+
+        // The local network (AS-97): the on-link provider's TCP ports and
+        // ICMP echo pass, its DNS does not (its IPv6 gateway is link-local:
+        // its global address on the link instead).
+        let gw = match fam {
+            Family::V4 => gateway(&t, fam, Uplink::A)?,
+            Family::V6 => provider_address(&t, Uplink::A)?,
+        };
+        let mark = egress.mark()?;
+        let before = r.counter("inet", "polywan", "ks_local_1")?;
+        t.connect_to(Node::Router, &[endpoint(&gw, 8080)], 1, false, timeout)?;
+        let dns = t.connect_to(Node::Router, &[endpoint(&gw, 53)], 1, false, timeout)?;
+        assert_eq!(
+            dns[0].outcome,
+            Outcome::Refused,
+            "{fam}: DNS to the local network {dns:?}"
+        );
+        assert_eq!(
+            t.ping(Node::Router, gw.parse()?)?,
+            PingOutcome::Reply,
+            "{fam}: echo to {gw}"
+        );
+        let seen = egress.since(&mark)?;
+        let to_gw = |port: u16| {
+            seen.iter()
+                .any(|(u, p)| *u == Uplink::A && p.dst == gw.parse().ok() && p.dport == Some(port) && p.is_syn())
+        };
+        assert!(
+            to_gw(8080) && !to_gw(53),
+            "{fam}: {}",
+            testbed::capture::listing(seen.iter().map(|(_, p)| p))
+        );
+        assert!(
+            r.counter("inet", "polywan", "ks_local_1")? > before,
+            "{fam}: ks_local_1"
+        );
+    }
+
+    // Negative controls (AS-68), IPv4.
+    let fam = Family::V4;
+    let web = servers(fam, 10, 1, TCP_PORT_HTTPS);
+    // An administrator's `drop` on an authorised flow stays effective:
+    // PolyWAN's exceptions return, they never accept.
+    r.nft(&format!(
+        "table inet admin {{\n  chain admin_forward {{\n    type filter hook forward priority 0; policy accept;\n    tcp dport {TCP_PORT_HTTPS} drop\n  }}\n}}\n"
+    ))?;
+    let c = t.connect_to(Node::Client, &web, 1, false, Duration::from_secs(1))?;
+    assert_eq!(c[0].outcome, Outcome::Timeout, "the administrator's drop {c:?}");
+    r.run("nft", ["delete", "table", "inet", "admin"])?;
+    // A foreign label bit beside PolyWAN's: the flow stays authorised and
+    // the bit stays.
+    r.nft(
+        "table inet foreign {\n  counter both {}\n  chain foreign_forward {\n    type filter hook forward priority 10; policy accept;\n    ct label set 120\n    ct label 120 ct label 65 counter name both\n  }\n}\n",
+    )?;
+    let c = t.connect_to(Node::Client, &web, 1, false, timeout)?;
+    assert_eq!(c[0].outcome, Outcome::Ok, "beside a foreign label bit {c:?}");
+    assert!(
+        r.counter("inet", "foreign", "both")? > 0,
+        "both label bits on the connection"
+    );
+    r.run("nft", ["delete", "table", "inet", "foreign"])?;
+    // An untracked datagram of an authorised flow is dropped; tracked, it
+    // passes.
+    let sink = testbed::plan::server(fam, 11);
+    let mark = egress.mark()?;
+    t.udp_send(Node::Client, sink, 41000, 3, Duration::from_millis(5))?;
+    std::thread::sleep(Duration::from_millis(300));
+    let tracked = egress.since(&mark)?;
+    assert_eq!(
+        tracked
+            .iter()
+            .filter(|(u, p)| *u == Uplink::A && p.dst == Some(sink))
+            .count(),
+        3,
+        "tracked: {}",
+        testbed::capture::listing(tracked.iter().map(|(_, p)| p))
+    );
+    r.nft(&format!(
+        "table inet raw {{\n  chain pre {{\n    type filter hook prerouting priority -300; policy accept;\n    udp dport {} notrack\n  }}\n}}\n",
+        testbed::plan::UDP_SINK_PORT
+    ))?;
+    let mark = egress.mark()?;
+    t.udp_send(Node::Client, sink, 41001, 3, Duration::from_millis(5))?;
+    std::thread::sleep(Duration::from_millis(300));
+    no_server_traffic(&egress.since(&mark)?, "untracked datagrams");
+    r.run("nft", ["delete", "table", "inet", "raw"])?;
+    drop(f);
+    Ok(())
+}
+
+/// The core gate's kill-switch subset of AS-45(a) (FR-KS-6): with an
+/// IPv4-only configuration and global IPv6 addresses on the uplinks, IPv6
+/// is blocked on them in both directions: forwarded and router flows are
+/// rejected and never reach a provider, a new inbound connection to the
+/// router never completes; IPv4 is unaffected. The status and
+/// `check-config` messages are package 9's.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn ks_core_unmanaged_family_is_blocked() -> Result<()> {
+    // The providers' Router Advertisement defaults route IPv6, forwarded
+    // too: nothing of PolyWAN's routes it.
+    let t = build_with(testbed::topology::Options {
+        ipv6_leak_sink: false,
+        ..Default::default()
+    });
+    t.router().sysctl_set("net.ipv6.conf.all.forwarding", "1")?;
+    let f = ks_core_start(&t, &ks_core_config(&[Family::V4]), &[Family::V4])?;
+    // Turning forwarding on purged the Router Advertisement defaults: the
+    // next advertisements bring them back.
+    for u in [Uplink::A, Uplink::B] {
+        t.wait_for("the IPv6 default route back", Duration::from_secs(30), || {
+            Ok(t.os_default_route(u, Family::V6)?.is_some())
+        })?;
+    }
+    let _router_servers = serve_in(&t, Node::Router)?;
+    let mut egress = t.capture_uplinks()?;
+    let timeout = Duration::from_secs(2);
+    let mark = egress.mark()?;
+    let dsts = servers(Family::V6, 1, 3, TCP_PORT);
+    assert_blocked(&t.connect_to(Node::Client, &dsts, 3, false, timeout)?, "forwarded IPv6");
+    assert_blocked(&t.connect_to(Node::Router, &dsts, 3, false, timeout)?, "router IPv6");
+    let web = servers(Family::V6, 4, 2, TCP_PORT_HTTPS);
+    assert_blocked(
+        &t.connect_to(Node::Client, &web, 2, false, timeout)?,
+        "IPv6 to a policy's port",
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    no_server_traffic(&egress.since(&mark)?, "IPv6");
+    let source = t.uplink_address(Uplink::A, Family::V6)?.context("A's IPv6 address")?;
+    let inbound = [endpoint(&source.to_string(), TCP_PORT)];
+    let c = t.connect_to(Node::Inet, &inbound, 1, false, Duration::from_secs(1))?;
+    assert_eq!(c[0].outcome, Outcome::Timeout, "inbound IPv6 never completes {c:?}");
+    // IPv4 unaffected: its policy flow passes.
+    let c = t.connect_to(
+        Node::Client,
+        &servers(Family::V4, 4, 2, TCP_PORT_HTTPS),
+        2,
+        false,
+        timeout,
+    )?;
+    assert_eq!(tally(&c).get(&Some(Uplink::A)), Some(&2), "IPv4 policy {c:?}");
+    drop(f);
     Ok(())
 }

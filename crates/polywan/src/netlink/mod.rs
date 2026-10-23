@@ -4,8 +4,8 @@
 //! explicit flags through `netlink-proto`. Sockets have one role each:
 //! a [`Client`] sends requests (dumps or mutations) and is never subscribed
 //! to notifications; the observer's [`Subscription`] receives notifications
-//! and never sends requests, because `netlink-proto` matches replies by
-//! sequence number only (S3).
+//! and sends only its own marker, read without `netlink-proto`, which
+//! matches replies by sequence number only (S3).
 
 pub mod msg;
 pub mod nexthop;
@@ -268,13 +268,21 @@ const MSG_DONTWAIT: i32 = 0x40;
 /// `ENOBUFS`: the socket's receive buffer overflowed.
 const ENOBUFS: i32 = 105;
 
-/// A subscribed socket that never sends requests. It is read directly, not
-/// through a connection task, so that [`Subscription::drain`] sees every
-/// notification the kernel has queued: a mutation's notification is queued
-/// before the requester's acknowledgement, which the observation fence of
-/// the Reconciler's completions relies on (design note 7, D2).
+/// A subscribed socket. It is read directly, not through a connection
+/// task, so that [`Subscription::drain`] sees every notification the
+/// kernel has queued: a mutation's notification is queued before the
+/// requester's acknowledgement, which the observation fence of the
+/// Reconciler's completions relies on (design note 7, D2). Its only
+/// request is the fence's marker ([`Subscription::mark`]).
 pub struct Subscription {
     socket: netlink_sys::TokioSocket,
+    /// Its port id: a message carrying it is the answer to its marker,
+    /// never a notification (a notification carries the port of the
+    /// request that caused it, and this socket changes nothing).
+    port: u32,
+    /// The sequence number of the marker awaited, and of the last one sent.
+    marker: Option<u32>,
+    seq: u32,
     /// Notifications of a datagram not handed out yet.
     pending: std::collections::VecDeque<Notification>,
 }
@@ -283,15 +291,38 @@ impl Subscription {
     pub fn new(groups: &[u32], receive_buffer: usize) -> io::Result<Subscription> {
         let mut socket = netlink_sys::TokioSocket::new(NETLINK_ROUTE)?;
         let s = socket.socket_mut();
-        s.bind_auto()?;
+        let port = s.bind_auto()?.port_number();
         s.set_rx_buf_sz(receive_buffer)?;
         for g in groups {
             s.add_membership(*g)?;
         }
         Ok(Subscription {
             socket,
+            port,
+            marker: None,
+            seq: 0,
             pending: std::collections::VecDeque::new(),
         })
+    }
+
+    /// Sends the fence's marker: a request for the loopback link, whose
+    /// answer the kernel queues on this socket behind every notification
+    /// already queued, so that [`Subscription::drain`] stops there rather
+    /// than at an empty socket that sustained notifications never leave
+    /// (PK7-D14). An answer the full socket drops shows as an overrun.
+    pub fn mark(&mut self) -> io::Result<()> {
+        self.seq = self.seq.wrapping_add(1);
+        let mut link = netlink_packet_route::link::LinkMessage::default();
+        link.header.index = 1;
+        let mut m = NetlinkMessage::from(RouteNetlinkMessage::GetLink(link));
+        m.header.flags = NLM_F_REQUEST;
+        m.header.sequence_number = self.seq;
+        m.finalize();
+        let mut buf = vec![0u8; m.buffer_len()];
+        m.serialize(&mut buf);
+        self.socket.socket_ref().send(&buf, 0)?;
+        self.marker = Some(self.seq);
+        Ok(())
     }
 
     /// The next notification; an error other than `ENOBUFS` (reported as
@@ -302,7 +333,12 @@ impl Subscription {
                 return Ok(n);
             }
             match self.socket.recv_from_full().await {
-                Ok((datagram, _)) => self.pending.extend(decode(&datagram)),
+                Ok((datagram, _)) => {
+                    // A late marker's answer (its fence ended at an
+                    // overrun) is dropped.
+                    let (notifications, _) = decode(&datagram, self.port);
+                    self.pending.extend(notifications);
+                }
                 Err(e) if e.raw_os_error() == Some(ENOBUFS) => return Ok(Notification::Overrun),
                 Err(e) => return Err(e),
             }
@@ -312,7 +348,9 @@ impl Subscription {
     /// Notifications already queued, in the socket or decoded, without
     /// waiting: at least `limit` unless fewer are queued (a datagram is
     /// decoded whole, the rest kept for the next call). The second value
-    /// says whether the socket was found empty.
+    /// says whether the drain is complete: the socket was found empty, or
+    /// the marker sent by [`Subscription::mark`] was reached, or an overrun
+    /// was met while it was awaited (its answer may be the one dropped).
     pub fn drain(&mut self, limit: usize) -> io::Result<(Vec<Notification>, bool)> {
         let mut buf = vec![0u8; 64 << 10];
         loop {
@@ -320,19 +358,36 @@ impl Subscription {
                 return Ok((self.pending.drain(..).collect(), false));
             }
             match self.socket.socket_ref().recv(&mut &mut buf[..], MSG_DONTWAIT) {
-                Ok(n) => self.pending.extend(decode(&buf[..n])),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok((self.pending.drain(..).collect(), true)),
-                Err(e) if e.raw_os_error() == Some(ENOBUFS) => self.pending.push_back(Notification::Overrun),
+                Ok(n) => {
+                    let (notifications, answers) = decode(&buf[..n], self.port);
+                    self.pending.extend(notifications);
+                    if self.marker.is_some_and(|m| answers.contains(&m)) {
+                        self.marker = None;
+                        return Ok((self.pending.drain(..).collect(), true));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    self.marker = None;
+                    return Ok((self.pending.drain(..).collect(), true));
+                }
+                Err(e) if e.raw_os_error() == Some(ENOBUFS) => {
+                    self.pending.push_back(Notification::Overrun);
+                    if self.marker.take().is_some() {
+                        return Ok((self.pending.drain(..).collect(), true));
+                    }
+                }
                 Err(e) => return Err(e),
             }
         }
     }
 }
 
-/// The notifications of one datagram; a malformed message ends it (the
-/// next datagram starts afresh).
-fn decode(datagram: &[u8]) -> Vec<Notification> {
+/// The notifications of one datagram, and the sequence numbers of the
+/// answers to the socket's own requests (messages carrying its port `own`);
+/// a malformed message ends it (the next datagram starts afresh).
+fn decode(datagram: &[u8], own: u32) -> (Vec<Notification>, Vec<u32>) {
     let mut out = Vec::new();
+    let mut answers = Vec::new();
     let mut off = 0;
     while off < datagram.len() {
         let Ok(buf) = netlink_packet_core::NetlinkBuffer::new_checked(&datagram[off..]) else {
@@ -342,7 +397,10 @@ fn decode(datagram: &[u8]) -> Vec<Notification> {
         if len == 0 {
             break;
         }
-        if let Ok(m) = NetlinkMessage::<Message>::deserialize(&datagram[off..off + len])
+        if buf.port_number() == own {
+            // An answer, possibly an error: never a notification.
+            answers.push(buf.sequence_number());
+        } else if let Ok(m) = NetlinkMessage::<Message>::deserialize(&datagram[off..off + len])
             && let NetlinkPayload::InnerMessage(message) = m.payload
         {
             out.push(Notification::Message {
@@ -353,7 +411,7 @@ fn decode(datagram: &[u8]) -> Vec<Notification> {
         }
         off += (len + 3) & !3;
     }
-    out
+    (out, answers)
 }
 
 #[cfg(test)]

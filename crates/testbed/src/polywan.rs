@@ -556,7 +556,7 @@ impl Polywan {
     /// control socket, which must succeed.
     pub fn reload_with(&self, config: &str) -> Result<Output> {
         self.write_config(config)?;
-        succeeded(self.reload_cli()?)
+        succeeded(self.reload_cli()?).with_context(|| self.log())
     }
 
     /// `polywan notify-test` on the control socket.

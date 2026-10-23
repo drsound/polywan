@@ -425,10 +425,25 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
     let (lookups, escapes): (Vec<&ObservedRule>, Vec<&ObservedRule>) = early_rules
         .into_iter()
         .partition(|o| !d.layout.kind(o.priority).is_some_and(is_escape));
-    ops.extend(early.iter().map(|&key| delete(key, d.protocol)));
-    ops.extend(replacements);
-    ops.extend(lookups.into_iter().chain(escapes).cloned().map(Op::DeleteRule));
-    ops.extend(adds.into_iter().cloned().map(Op::AddRule));
+    let withdrawals = early.iter().map(|&key| delete(key, d.protocol));
+    let early_rules = lookups.into_iter().chain(escapes).cloned().map(Op::DeleteRule);
+    let adds = adds.into_iter().cloned().map(Op::AddRule);
+    if d.phase == Phase::Repairing {
+        // FR-REC-8: in a partial state what is missing comes first, in its
+        // order: routes, guards and landings, lookup rules by decreasing
+        // precedence, the final guard (the table follows); then the
+        // configuration's change keeps the runtime and add/remove orders,
+        // its prerequisite deletions included (PK7-D18, PK7-D23).
+        ops.extend(replacements);
+        ops.extend(adds);
+        ops.extend(withdrawals);
+        ops.extend(early_rules);
+    } else {
+        ops.extend(withdrawals);
+        ops.extend(replacements);
+        ops.extend(early_rules);
+        ops.extend(adds);
+    }
     if d.nft_pending {
         ops.push(Op::ApplyNft);
     }
@@ -441,19 +456,6 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
     ops.extend(deletes.into_iter().cloned().map(Op::DeleteRule));
     for key in late {
         ops.push(delete(key, d.protocol));
-    }
-    // FR-REC-8: in a partial state the missing guards and landings, then
-    // the final guard, come first, before any deletion or lookup rule can
-    // let traffic reach them (PK7-D18); the rest follows the runtime and
-    // add/remove orders.
-    if d.phase == Phase::Repairing {
-        let first = |o: &Op| match o {
-            Op::AddRule(r) => install_rank(r.kind).0 == 0 || r.kind == RuleKind::FinalGuard,
-            _ => false,
-        };
-        let (mut front, rest): (Vec<Op>, Vec<Op>) = ops.into_iter().partition(first);
-        front.extend(rest);
-        ops = front;
     }
     ops
 }

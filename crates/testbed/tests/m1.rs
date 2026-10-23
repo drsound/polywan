@@ -1041,8 +1041,11 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
     };
     let installed = table()?;
     for change in ["delete table inet polywan", "flush chain inet polywan postrouting"] {
-        let start = Instant::now();
         r.sh(&format!("nft {change}"))?;
+        // From the notification, sent when the change commits, before the
+        // command returns (the deletion's own commit takes up to 130 ms on
+        // Linux 6.1); the check's polling adds up to its interval.
+        let start = Instant::now();
         t.wait_for("the same table back", Duration::from_secs(3), || {
             Ok(table()? == installed)
         })

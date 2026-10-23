@@ -144,6 +144,9 @@ const NFT_ATTEMPT: &str = "nftables";
 /// The backoff key of a failed restoration of relinquished sysctls.
 const RELINQUISH_ATTEMPT: &str = "relinquish";
 
+/// The backoff key of a failed confirming read (IMPL-4).
+const CONFIRM_ATTEMPT: &str = "confirming read";
+
 /// The backoff key of an operation: the operation itself, so that a newer
 /// desired state that changes it retries at once (FR-REC-5).
 fn op_key(op: &Op) -> String {
@@ -449,12 +452,14 @@ struct Daemon {
     /// The families whose local policy rules are being rewritten behind the
     /// transition guard (FR-REC-3, PK7-D16).
     guard_intent: BTreeSet<Family>,
-    /// Rule deletions the kernel answered as already done, whose rules a
-    /// re-read removes from the view (PK7-D17).
+    /// A read of the rules is due, with the rules whose deletion was
+    /// answered as already done or had no answer, which it removes from the
+    /// view unless it shows them (PK7-D17, PK7-D21); and the one in flight.
     rules_reread: Option<Vec<crate::netlink::msg::ObservedRule>>,
-    /// A confirming read is due or in flight: no pass plans until it
-    /// completes (IMPL-4, PK7-D19).
-    confirming: bool,
+    rules_flight: Option<Vec<crate::netlink::msg::ObservedRule>>,
+    /// The tables whose confirming read is due or in flight: no pass plans
+    /// until a read of each succeeds (IMPL-4, PK7-D19, PK7-D21).
+    confirm: BTreeSet<(Family, u32)>,
     /// The installation phase the diff follows (FR-REC-1, FR-REC-8), and
     /// the startup's classification, for `daemon_started`.
     phase: reconcile::Phase,
@@ -513,9 +518,10 @@ struct Daemon {
     /// The batch the Reconciler is executing; no pass plans while one is
     /// in flight.
     batch_flight: Option<u64>,
-    /// A re-read or a full resynchronisation requested from the Observer;
-    /// another overrun while one is in flight asks for one more.
-    reread_flight: bool,
+    /// The tables of the re-read in flight, and whether a full
+    /// resynchronisation is; another overrun while one is in flight asks
+    /// for one more.
+    reread_flight: Option<BTreeSet<(Family, u32)>>,
     resync_flight: bool,
     resync_again: bool,
     system: System,
@@ -868,7 +874,8 @@ pub async fn run(opts: Options) -> Result<()> {
         phase: reconcile::Phase::Active,
         guard_intent: BTreeSet::new(),
         rules_reread: None,
-        confirming: false,
+        rules_flight: None,
+        confirm: BTreeSet::new(),
         startup: String::new(),
         config_findings: status_findings(&config_warnings),
         file_differs_since: None,
@@ -910,7 +917,7 @@ pub async fn run(opts: Options) -> Result<()> {
         own_port,
         observer: observer_tx.clone(),
         batch_flight: None,
-        reread_flight: false,
+        reread_flight: None,
         resync_flight: false,
         resync_again: false,
         system,
@@ -3280,15 +3287,15 @@ impl Daemon {
         if self.batch_flight.is_some() {
             return;
         }
-        // IMPL-4 (PK7-D19): an uncertain or already-done outcome is observed
-        // before any further work: the confirming read comes first.
-        if self.confirming && !self.reread_flight && self.reread.is_empty() && self.rules_reread.is_none() {
-            self.confirming = false;
-        }
-        if !self.reread.is_empty() && !self.reread_flight {
-            let tables: Vec<observer::Reread> = std::mem::take(&mut self.reread)
-                .into_iter()
-                .map(|table| observer::Reread {
+        // IMPL-4 (PK7-D19, PK7-D21): an uncertain, failed or already-done
+        // outcome is observed before any further work: the confirming read
+        // comes first, and only its success ends the confirmation.
+        let retrying = self.backing_off(CONFIRM_ATTEMPT);
+        if !self.reread.is_empty() && self.reread_flight.is_none() && !retrying {
+            let tables: Vec<observer::Reread> = self
+                .reread
+                .iter()
+                .map(|&table| observer::Reread {
                     table,
                     known: self
                         .system
@@ -3305,12 +3312,28 @@ impl Daemon {
                 tables,
             };
             match self.observer.try_send(request) {
-                Ok(()) => self.reread_flight = true,
+                Ok(()) => self.reread_flight = Some(std::mem::take(&mut self.reread)),
                 Err(mpsc::error::TrySendError::Full(_)) => self.dirty = true,
                 Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
             }
         }
-        if self.confirming {
+        if self.rules_flight.is_none()
+            && !retrying
+            && let Some(deleted) = self.rules_reread.take()
+        {
+            let request = observer::Request::Rules {
+                absent: deleted.clone(),
+            };
+            match self.observer.try_send(request) {
+                Ok(()) => self.rules_flight = Some(deleted),
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    self.rules_reread = Some(deleted);
+                    self.dirty = true;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
+            }
+        }
+        if !self.confirm.is_empty() || self.rules_reread.is_some() || self.rules_flight.is_some() {
             return;
         }
         let input = self.evaluate();
@@ -3453,8 +3476,10 @@ impl Daemon {
         }
         // IMPL-4: while the nftables lane applies a transaction, the
         // operations before the nftables step still run (withdrawals among
-        // them); those after it wait for the application's completion.
-        let ops: Vec<Op> = if self.nft_flight.is_some() {
+        // them); those after it wait for the application's completion, and
+        // for the retirements of the `nft` children that ended (PK7-D27).
+        let nft_busy = self.nft_flight.is_some() || nftctl::retiring();
+        let ops: Vec<Op> = if nft_busy {
             runnable
                 .into_iter()
                 .take_while(|o| !matches!(o, Op::ApplyNft))
@@ -3463,7 +3488,7 @@ impl Daemon {
             runnable
         };
         if ops.is_empty() {
-            if held || self.nft_flight.is_some() || self.relinquish.is_some() {
+            if held || nft_busy || self.relinquish.is_some() {
                 return;
             }
             self.nothing_to_do();
@@ -3599,39 +3624,61 @@ impl Daemon {
             }
         }
         // PK7-D17: what the kernel answered as already done changed nothing
-        // and was not notified: the view is read again for it.
+        // and was not notified; PK7-D19: a failed route may still have
+        // changed its table, and an operation without an answer may have
+        // been done or not. The view is read again for each before the next
+        // pass (IMPL-4).
+        let mut confirm = BTreeSet::new();
         let mut deleted_rules = Vec::new();
-        let added_rules = done.satisfied.iter().any(|o| matches!(o, Op::AddRule(_)));
+        let mut rules = false;
         for op in done.satisfied {
             self.backoffs.remove(&op_key(&op));
             match op {
                 Op::ReplaceRoute(r) => {
-                    self.reread.insert((r.family, r.table));
+                    confirm.insert((r.family, r.table));
                 }
                 Op::DeleteRoute {
                     key: (family, table, _),
                     ..
                 } => {
-                    self.reread.insert((family, table));
+                    confirm.insert((family, table));
                 }
-                Op::DeleteRule(o) => deleted_rules.push(o),
-                Op::AddRule(_) => {}
+                Op::DeleteRule(o) => {
+                    rules = true;
+                    deleted_rules.push(o);
+                }
+                Op::AddRule(_) => rules = true,
                 Op::ApplyNft => {}
             }
         }
-        if added_rules || !deleted_rules.is_empty() {
-            self.request_rules(deleted_rules);
-        }
-        let uncertain = done.failures.iter().any(|(_, f)| f.uncertain);
-        self.confirming |= added_rules || uncertain || !self.reread.is_empty() || self.rules_reread.is_some();
         let failed = !done.failures.is_empty();
         for (op, f) in done.failures {
-            if f.uncertain && f.kind == FailureKind::Rule {
-                // IMPL-4: the rules are observed again before dependent work.
-                self.request_rules(Vec::new());
+            confirm.extend(f.route);
+            if f.uncertain {
+                match &op {
+                    Op::DeleteRoute {
+                        key: (family, table, _),
+                        ..
+                    } => {
+                        confirm.insert((*family, *table));
+                    }
+                    // Its absence is confirmed too: the rules' read
+                    // removes it from the view unless it shows it.
+                    Op::DeleteRule(o) => {
+                        rules = true;
+                        deleted_rules.push(o.clone());
+                    }
+                    Op::AddRule(_) => rules = true,
+                    Op::ReplaceRoute(_) | Op::ApplyNft => {}
+                }
             }
             self.failed(f, op_key(&op));
         }
+        if rules {
+            self.rules_reread.get_or_insert_default().extend(deleted_rules);
+        }
+        self.reread.extend(&confirm);
+        self.confirm.extend(confirm);
         // FR-REC-3: a failure keeps the guard until the rules are
         // consistent again, with reason `policy_transition`.
         if failed && self.transition_guarded() {
@@ -3828,35 +3875,10 @@ impl Daemon {
         };
         let managed = self.cfg.firewall.mode == FirewallMode::Managed;
         match e {
-            Event::Transaction { port, pid, tables } if ours(&tables) && !nftctl::is_own(port, pid) => {
-                if !managed {
-                    // The administrator's table (FR-FW-2): compared again.
-                    self.inspect_nft(false);
-                    return;
-                }
-                if self.nft_applied.is_none() {
-                    // Before the first application completes: no conflict
-                    // to count, but a change during it invalidates its
-                    // listing (PK7-D20).
-                    self.table_changes += 1;
-                    return;
-                }
-                warn!(
-                    pid,
-                    "PolyWAN's nftables table was changed by another process: it is replaced"
-                );
-                self.count_removal(RepairedKind::Nftables);
-                let kill_switch = self.cfg.routing.overlay_kill_switch;
-                if kill_switch {
-                    self.kill_switch_compromised();
-                }
-                self.table_changes += 1;
-                if kill_switch || self.immediate_repairs(RepairedKind::Nftables) {
-                    self.nft_missing = true;
-                } else {
-                    self.held_table = true;
-                }
-                self.dirty = true;
+            Event::Transaction { port, pid, tables }
+                if ours(&tables) && nftctl::attribute(port, pid) == nftctl::Attribution::Other =>
+            {
+                self.table_changed_by_other(Some(pid));
             }
             Event::Kernel(tables) if ours(&tables) => self.inspect_nft(false),
             // A lost change cannot be excluded: the table is replaced.
@@ -3870,6 +3892,38 @@ impl Daemon {
             // Other software's changes are package 11's (FR-OFL-5).
             _ => {}
         }
+    }
+
+    /// Another process changed PolyWAN's table (`pid`, when known): in
+    /// managed mode it is replaced (FR-FW-1, FR-KS-8, design note 7 D10).
+    fn table_changed_by_other(&mut self, pid: Option<u32>) {
+        if self.cfg.firewall.mode != FirewallMode::Managed {
+            // The administrator's table (FR-FW-2): compared again.
+            self.inspect_nft(false);
+            return;
+        }
+        if self.nft_applied.is_none() {
+            // Before the first application completes: no conflict to count,
+            // but a change during it invalidates its listing (PK7-D20).
+            self.table_changes += 1;
+            return;
+        }
+        warn!(
+            pid,
+            "PolyWAN's nftables table was changed by another process: it is replaced"
+        );
+        self.count_removal(RepairedKind::Nftables);
+        let kill_switch = self.cfg.routing.overlay_kill_switch;
+        if kill_switch {
+            self.kill_switch_compromised();
+        }
+        self.table_changes += 1;
+        if kill_switch || self.immediate_repairs(RepairedKind::Nftables) {
+            self.nft_missing = true;
+        } else {
+            self.held_table = true;
+        }
+        self.dirty = true;
     }
 
     /// A full reconciliation (FR-REC-6): a resynchronisation of the view
@@ -3931,20 +3985,20 @@ impl Daemon {
         }
     }
 
-    /// Asks the Observer for the rules of both families, so that rules the
-    /// kernel already had, or had already lost, show in the view
-    /// (PK7-D17); `deleted`: rules whose deletion the kernel answered with
-    /// `ENOENT`, removed from the view unless the dump shows them.
-    fn request_rules(&mut self, deleted: Vec<crate::netlink::msg::ObservedRule>) {
-        if let Some(pending) = self.rules_reread.as_mut() {
-            pending.extend(deleted);
-            return;
-        }
-        match self.observer.try_send(observer::Request::Rules) {
-            Ok(()) => self.rules_reread = Some(deleted),
-            Err(mpsc::error::TrySendError::Full(_)) => self.resync_due = true,
-            Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
-        }
+    /// A re-read failed: it is tried again after a backoff (1 s to 60 s),
+    /// and the passes that wait for it keep waiting (IMPL-4).
+    fn read_failed(&mut self) {
+        let backoff = self
+            .backoffs
+            .get(CONFIRM_ATTEMPT)
+            .map_or(Duration::from_secs(1), |r| (r.backoff * 2).min(Duration::from_secs(60)));
+        self.backoffs.insert(
+            CONFIRM_ATTEMPT.to_owned(),
+            Retry {
+                at: Instant::now() + backoff,
+                backoff,
+            },
+        );
     }
 
     /// What the Observer forwarded (design note 7 D2).
@@ -3979,19 +4033,26 @@ impl Daemon {
                 self.dirty = true;
             }
             observer::Observed::Reread(r) => {
-                self.reread_flight = false;
+                let sent = self.reread_flight.take().unwrap_or_default();
                 match r {
                     Ok(tables) => {
                         for ((f, t), messages) in tables {
                             self.system.replace_table(&self.scope, f, t, &messages);
                         }
+                        // Confirmed, unless asked again since it was sent.
+                        self.confirm.retain(|t| !sent.contains(t) || self.reread.contains(t));
+                        self.backoffs.remove(CONFIRM_ATTEMPT);
                     }
-                    Err(e) => warn!("re-reading tables: {e}"),
+                    Err(e) => {
+                        warn!("re-reading tables: {e}");
+                        self.reread.extend(sent);
+                        self.read_failed();
+                    }
                 }
                 self.dirty = true;
             }
             observer::Observed::Rules(r) => {
-                let deleted = self.rules_reread.take().unwrap_or_default();
+                let deleted = self.rules_flight.take().unwrap_or_default();
                 match r {
                     Ok(messages) => {
                         let dumped: Vec<crate::netlink::msg::ObservedRule> = messages
@@ -4008,15 +4069,32 @@ impl Daemon {
                         for m in &messages {
                             self.system.apply(&self.scope, m);
                         }
+                        self.backoffs.remove(CONFIRM_ATTEMPT);
                     }
-                    Err(e) => warn!("re-reading rules: {e}"),
+                    Err(e) => {
+                        warn!("re-reading rules: {e}");
+                        self.rules_reread.get_or_insert_default().extend(deleted);
+                        self.read_failed();
+                    }
                 }
                 self.dirty = true;
             }
             observer::Observed::RouterAdvertisement(i) => self.router_advertisement(i),
             observer::Observed::Nftables(e) => self.nftables_changed(e),
             observer::Observed::Executed(done) => self.executed(done),
-            observer::Observed::Retired(pid) => nftctl::retire(pid),
+            observer::Observed::Retired(pid, succeeded) => {
+                match nftctl::retire(pid, succeeded) {
+                    nftctl::Retirement::Own => {}
+                    // A transaction counted for the child was another
+                    // process's (PK7-D15).
+                    nftctl::Retirement::Other => self.table_changed_by_other(None),
+                    // A failed application, replaced again anyway: its
+                    // listing no longer counts (PK7-D26).
+                    nftctl::Retirement::Uncertain => self.table_changes += 1,
+                }
+                // A pass may wait for it (PK7-D27).
+                self.dirty = true;
+            }
         }
     }
 
