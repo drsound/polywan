@@ -1254,10 +1254,10 @@ static CODE_META: [CodeMeta; 121] = [
     // external_ruleset_mismatch
     CodeMeta {
         runtime: &[Severity::Degraded],
-        check_config: &[],
-        reload: &[],
+        check_config: &[CheckSeverity::Warning],
+        reload: &[CheckSeverity::Warning],
         objects: &[ObjectKind::Daemon],
-        appears: Where { status: true, check_config: false, startup_log: false, reload: false },
+        appears: Where { status: true, check_config: true, startup_log: false, reload: false },
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-8", "FR-FW-2"],
