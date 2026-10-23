@@ -177,8 +177,6 @@ nat = "masquerade"
 interval = "1s"
 timeout = "300ms"
 required_reachable = 1
-# One target: at most 1 × quality_window samples (FR-PROBE-5).
-quality_min_samples = 6
 [health.ipv4]
 targets = ["icmp:198.51.100.1"]
 ${2:-}

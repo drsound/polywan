@@ -1616,13 +1616,14 @@ fn an_overflowing_timeout_is_refused() {
     assert!(d.iter().any(|x| x.key == "health.timeout"), "{d:?}");
 }
 
-/// FR-PROBE-5 (Codex PK2-R6): the window holds `quality_min_samples`
-/// also without quality gates.
+/// FR-PROBE-5 (amended for the owner's night decision 6): without a loss
+/// gate `quality_min_samples` is never used, so one target with the
+/// defaults is valid.
 #[test]
-fn the_sample_capacity_holds_without_gates() {
-    let text = format!(
-        "{MINIMAL}[health]\nquality_window = 2\nquality_min_samples = 9\n[health.ipv4]\ntargets = [\"icmp:192.0.2.1\", \"icmp:192.0.2.2\", \"icmp:192.0.2.3\", \"icmp:192.0.2.4\"]\n"
-    );
-    let d = errors(&text);
+fn the_sample_capacity_binds_only_a_loss_gate() {
+    let text = format!("{MINIMAL}[health]\nrequired_reachable = 1\n[health.ipv4]\ntargets = [\"icmp:192.0.2.1\"]\n");
+    parse(&text).expect("no loss gate");
+    parse(&format!("{text}[health.quality]\nmax_rtt = \"200ms\"\n")).expect("an RTT gate only");
+    let d = errors(&format!("{text}[health.quality]\nmax_loss = 0.2\n"));
     assert!(d.iter().any(|x| x.key == "health.quality_min_samples"), "{d:?}");
 }

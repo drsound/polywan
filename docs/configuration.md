@@ -222,7 +222,7 @@ targets = ["icmp:2606:4700:4700::1111", "icmp:2001:4860:4860::8888", "icmp:2620:
 | `health.quality.max_rtt` | none | a duration |
 | `health.quality.max_jitter` | none | a duration |
 | `health.quality_window` | `6` | 2 to 100 rounds |
-| `health.quality_min_samples` | `10` | 1 to targets × `quality_window` |
+| `health.quality_min_samples` | `10` | 1 to 10000; at most targets × `quality_window` when `max_loss` is set |
 
 Every `interval`, each ready path runs a round: all its targets are probed at once, each with up to `attempts` attempts of `timeout` each. A target is reachable if one attempt got a reply; the round passes if at least `required_reachable` targets were reachable. A path goes down after `fall` failed rounds in a row and up again after `rise` passed rounds in a row. With the defaults, a silent failure is detected within `(fall + 1) × interval + timeout × attempts`, 17 seconds; carrier loss within a second, without probes.
 
@@ -250,7 +250,7 @@ targets = ["tcp:1.1.1.1:443", "tcp:8.8.8.8:443", "tcp:9.9.9.9:443"]
 
 ### Quality gates
 
-`max_loss`, `max_rtt` and `max_jitter` make a round fail, as `degraded`, when the link answers but badly. They are evaluated at the end of each round over the samples of the last `quality_window` rounds (every attempt that got a reply or timed out is a sample): the loss ratio over all samples, the median round-trip time of the replies, and the jitter, the median of the differences between consecutive round-trip times of the same target. The loss gate needs at least `quality_min_samples` samples, the round-trip and jitter gates at least 5 replies or 5 differences; until then they do not fail a round.
+`max_loss`, `max_rtt` and `max_jitter` make a round fail, as `degraded`, when the link answers but badly. They are evaluated at the end of each round over the samples of the last `quality_window` rounds (every attempt that got a reply or timed out is a sample): the loss ratio over all samples, the median round-trip time of the replies, and the jitter, the median of the differences between consecutive round-trip times of the same target. The loss gate needs at least `quality_min_samples` samples, the round-trip and jitter gates at least 5 replies or 5 differences; until then they do not fail a round. With `max_loss` set, `quality_min_samples` must not exceed the number of targets times `quality_window`, or the loss gate could never be evaluated; without it the value is not used.
 
 Because old samples stay in the window, a path taken down by a gate comes back only after `rise` passed rounds **and** once the window no longer violates the gate: recovery takes at least `rise` rounds and can take up to the whole window.
 

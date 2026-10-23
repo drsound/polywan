@@ -967,9 +967,11 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
     }
     let quality_window = cx.int::<u8>(h.quality_window, 6, 2..=100, span, &k("quality_window"));
     let quality_min_samples = cx.int::<u16>(h.quality_min_samples, 10, 1..=10_000, span, &k("quality_min_samples"));
-    // FR-PROBE-5: the window must be able to hold the samples, gates or
-    // not; its capacity uses the smallest target list.
-    if let Some(n) = max_targets {
+    // FR-PROBE-5: with a loss gate the window must be able to hold the
+    // samples; its capacity uses the smallest target list.
+    if let Some(n) = max_targets
+        && quality.max_loss.is_some()
+    {
         let capacity = n * usize::from(quality_window);
         if usize::from(quality_min_samples) > capacity {
             cx.err(
