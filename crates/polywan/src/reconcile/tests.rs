@@ -547,7 +547,7 @@ fn classification_by_offset() {
         (1400, None),
         (999, None),
     ] {
-        assert_eq!(classify(l, p), k, "{p}");
+        assert_eq!(l.kind(p), k, "{p}");
     }
 }
 

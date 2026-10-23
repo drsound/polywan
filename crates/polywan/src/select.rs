@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::{AllDownPolicy, Resolved};
+use crate::config::{AllDownPolicy, LastResort, Resolved};
 use crate::doc::registry::SelectionReason;
 use crate::model::{Family, Number, PathKey, UplinkId};
 use crate::plan::PathInput;
@@ -78,6 +78,31 @@ pub fn selection(tiers: &[Vec<Candidate>], ready: bool) -> Selected {
     }
 }
 
+/// A path's candidate entry, when it is ready and not drained.
+fn candidate(
+    paths: &BTreeMap<PathKey, PathInput>,
+    uplink: UplinkId,
+    family: Family,
+    priority: u16,
+) -> Option<Candidate> {
+    let p = paths.get(&PathKey { uplink, family })?;
+    (p.ready.is_some() && !p.drained).then_some(Candidate {
+        uplink,
+        priority,
+        healthy: p.healthy,
+    })
+}
+
+/// The default strategy's candidates in `family` (§2): the uplinks with a
+/// priority whose path is ready and not drained.
+pub fn default_candidates(config: &Resolved, paths: &BTreeMap<PathKey, PathInput>, family: Family) -> Vec<Candidate> {
+    config
+        .uplinks
+        .iter()
+        .filter_map(|u| candidate(paths, u.id, family, u.priority?))
+        .collect()
+}
+
 /// The outcome of every selection policies name, in `family`: every member
 /// that enables the family, is ready and is not drained is a candidate,
 /// with or without a priority (FR-SEL-2, FR-SEL-3).
@@ -89,20 +114,9 @@ pub fn selections(config: &Resolved, paths: &BTreeMap<PathKey, PathInput>, famil
             let tiers: Vec<Vec<Candidate>> = s
                 .tiers
                 .iter()
-                .map(|tier| {
-                    tier.iter()
-                        .filter_map(|id| {
-                            let p = paths.get(&PathKey { uplink: *id, family })?;
-                            (p.ready.is_some() && !p.drained).then_some(Candidate {
-                                uplink: *id,
-                                priority: 0,
-                                healthy: p.healthy,
-                            })
-                        })
-                        .collect()
-                })
+                .map(|tier| tier.iter().filter_map(|id| candidate(paths, *id, family, 0)).collect())
                 .collect();
-            (s.number, selection(&tiers, s.ready))
+            (s.number, selection(&tiers, s.last_resort == Some(LastResort::Ready)))
         })
         .collect()
 }

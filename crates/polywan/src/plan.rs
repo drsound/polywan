@@ -55,14 +55,14 @@ pub struct Selector {
 }
 
 impl Selector {
-    fn mark(mark: u32, mask: u32) -> Selector {
+    pub(crate) fn mark(mark: u32, mask: u32) -> Selector {
         Selector {
             fwmark: Some((mark, mask)),
             ..Selector::default()
         }
     }
 
-    fn local() -> Selector {
+    pub(crate) fn local() -> Selector {
         Selector {
             iif_lo: true,
             ..Selector::default()
@@ -183,22 +183,6 @@ impl RuleKind {
             699 => RuleKind::FinalGuard,
             _ => return None,
         })
-    }
-
-    /// The guards and landings that FR-REC-1 installs before every lookup
-    /// rule (step 4) and FR-REC-4 removes after them.
-    pub fn is_guard_or_landing(self) -> bool {
-        matches!(
-            self,
-            RuleKind::ProbeGuard
-                | RuleKind::PathGuard
-                | RuleKind::TerminalGuard
-                | RuleKind::BypassLanding
-                | RuleKind::EscapeLanding
-                | RuleKind::DefaultLanding
-                | RuleKind::DefaultLocalLanding
-                | RuleKind::DefaultEscapeLanding
-        )
     }
 }
 
@@ -331,6 +315,18 @@ pub struct ReadyPath {
     pub source: IpAddr,
 }
 
+impl ReadyPath {
+    /// Its next hop with `weight`.
+    fn hop(self, weight: u16) -> NextHop {
+        NextHop {
+            ifindex: self.ifindex,
+            gateway: self.gateway,
+            onlink: self.onlink,
+            weight,
+        }
+    }
+}
+
 /// Planner input for one configured path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathInput {
@@ -455,6 +451,11 @@ impl Layout {
         self.table_base + 64 + u32::from(s.get())
     }
 
+    /// A selection table (T + 65 to T + 95).
+    pub fn is_selection_table(self, table: u32) -> bool {
+        (self.table_base + 65..=self.table_base + 64 + u32::from(Number::MAX)).contains(&table)
+    }
+
     /// T + 96.
     pub fn portal_table(self) -> u32 {
         self.table_base + 96
@@ -513,7 +514,7 @@ impl Layout {
         }
     }
 
-    fn goto(self, offset: u32) -> Action {
+    pub(crate) fn goto(self, offset: u32) -> Action {
         Action::Goto(self.priority_base + offset)
     }
 
@@ -523,12 +524,9 @@ impl Layout {
     pub fn static_rules(self, family: Family) -> Vec<Rule> {
         let r = |offset, selector, action| self.rule(family, offset, selector, action);
         let foreign = (0, self.outside());
+        let (m, k) = self.partial(0x40, 0xc0);
         let mut v = vec![
-            r(
-                64,
-                Selector::mark(self.mask.bits(0x40), self.mask.bits(0xc0)),
-                Action::Unreachable,
-            ),
+            r(64, Selector::mark(m, k), Action::Unreachable),
             r(
                 100,
                 Selector::default(),
@@ -627,11 +625,20 @@ impl Layout {
             self.rule(
                 family,
                 300 + u32::from(id.get()),
-                selector.clone(),
+                selector,
                 Action::Lookup(self.path_table(id)),
             ),
-            self.rule(family, 364, selector, Action::Unreachable),
+            self.source_guard(family, address),
         ]
+    }
+
+    /// The source guard of a local address (B + 364).
+    pub fn source_guard(self, family: Family, address: IpAddr) -> Rule {
+        let selector = Selector {
+            source: Some(address),
+            ..Selector::local()
+        };
+        self.rule(family, 364, selector, Action::Unreachable)
     }
 
     /// The pair of a local policy (B + 500 + 2k, B + 501 + 2k, FR-POL-4):
@@ -640,16 +647,10 @@ impl Layout {
     /// handed to the default stage (falling through) or rejected
     /// (terminal).
     pub fn local_policy_rules(self, p: &crate::config::ResolvedLocalPolicy) -> [Rule; 2] {
-        use crate::config::{LocalWho, Protocol};
+        use crate::config::LocalWho;
         let mut selector = Selector {
             destination: p.destination,
-            ipproto: p.protocol.map(|proto| match proto {
-                Protocol::Tcp => 6,
-                Protocol::Udp => 17,
-                Protocol::Sctp => 132,
-                Protocol::Icmp => 1,
-                Protocol::Icmpv6 => 58,
-            }),
+            ipproto: p.protocol.map(crate::config::Protocol::number),
             dport: p.destination_port,
             ..Selector::local()
         };
@@ -684,6 +685,22 @@ impl Layout {
     /// transport are [`Layout::escape_rules`], shared by equal selectors.
     pub fn overlay_rules(self, family: Family, i: u8, id: UplinkId, d: Derivation) -> [Rule; 3] {
         let (pm, pk) = self.value(FieldValue::path(id));
+        let [bypass, default] = self.overlay_lookups(family, i, d);
+        [
+            bypass,
+            self.rule(
+                family,
+                200 + u32::from(id.get()),
+                Selector::mark(pm, pk),
+                Action::Lookup(d.table),
+            ),
+            default,
+        ]
+    }
+
+    /// The bypass and default lookups of a derived overlay `i` (B + 105 + i,
+    /// B + 584 + i): every lookup but its transport's.
+    pub fn overlay_lookups(self, family: Family, i: u8, d: Derivation) -> [Rule; 2] {
         let not_transport = Selector {
             invert: true,
             ..Selector::mark(d.transport.0, d.transport.1)
@@ -697,12 +714,6 @@ impl Layout {
                     table: d.table,
                     prefixlen: Layout::suppress(family),
                 },
-            ),
-            self.rule(
-                family,
-                200 + u32::from(id.get()),
-                Selector::mark(pm, pk),
-                Action::Lookup(d.table),
             ),
             self.rule(family, 584 + u32::from(i), not_transport, Action::Lookup(d.table)),
         ]
@@ -754,12 +765,7 @@ fn multipath(
         .iter()
         .filter_map(|id| {
             let r = input.paths.get(&PathKey { uplink: *id, family })?.ready?;
-            Some(NextHop {
-                ifindex: r.ifindex,
-                gateway: r.gateway,
-                onlink: r.onlink,
-                weight: config.uplink(*id)?.weight,
-            })
+            Some(r.hop(config.uplink(*id)?.weight))
         })
         .collect();
     match nexthops.as_mut_slice() {
@@ -806,18 +812,12 @@ pub fn plan(config: &Resolved, input: &Input) -> Desired {
                 rules.extend(layout.source_rules(family, u.id, *a));
             }
             if let Some(r) = p.ready {
-                let hop = NextHop {
-                    ifindex: r.ifindex,
-                    gateway: r.gateway,
-                    onlink: r.onlink,
-                    weight: 1,
-                };
                 let path = |table| Route {
                     family,
                     table,
                     destination: None,
                     source: Some(r.source),
-                    nexthops: vec![hop],
+                    nexthops: vec![r.hop(1)],
                 };
                 route(path(layout.path_table(u.id)));
                 if input.portal == Some(u.id) {

@@ -51,18 +51,7 @@ fn all_up(cfg: &Resolved) -> Input {
         }
     }
     for family in Family::ALL.into_iter().filter(|f| cfg.manages(*f)) {
-        let candidates: Vec<_> = cfg
-            .uplinks
-            .iter()
-            .filter(|u| u.path(family).is_some())
-            .filter_map(|u| {
-                Some(crate::select::Candidate {
-                    uplink: u.id,
-                    priority: u.priority?,
-                    healthy: true,
-                })
-            })
-            .collect();
+        let candidates = crate::select::default_candidates(cfg, &i.paths, family);
         let active = crate::select::active_set(&candidates, cfg.routing.all_down_policy, &BTreeSet::new());
         i.active.insert(family, active);
         for (n, s) in crate::select::selections(cfg, &i.paths, family) {

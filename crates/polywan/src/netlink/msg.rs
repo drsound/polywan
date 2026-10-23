@@ -674,20 +674,11 @@ mod tests {
         }
     }
 
-    fn mark(m: u32, k: u32) -> Selector {
-        Selector {
-            fwmark: Some((m, k)),
-            ..Selector::default()
-        }
-    }
-
     #[test]
     fn planned_rules_survive_a_round_trip() {
         let a: IpAddr = Ipv4Addr::new(192, 0, 2, 2).into();
-        let local = Selector {
-            iif_lo: true,
-            ..Selector::default()
-        };
+        let mark = Selector::mark;
+        let local = Selector::local();
         for r in [
             rule(1001, mark(0x41_0000, 0xff_0000), Action::Lookup(1001)),
             rule(

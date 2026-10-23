@@ -928,7 +928,9 @@ fn as16_drain_and_undrain(fam: Family) -> Result<()> {
     let out = f.drain("a", true, false)?;
     let text = polywan::output_text(&out);
     assert!(
-        text.contains(&format!("strategy a-only has no {fam} candidate left (last_resort = \"block\")")),
+        text.contains(&format!(
+            "strategy a-only has no {fam} candidate left (last_resort = \"block\")"
+        )),
         "{text}"
     );
     succeeded(out)?;
@@ -1057,9 +1059,9 @@ fn as60_strategies_select_by_tier(fam: Family) -> Result<()> {
     let t = build();
     // Each policy has its own block of 32 test servers: block k holds
     // servers 32k to 32k + 31.
-    let block = |k: u8| match fam {
-        Family::V4 => format!("198.18.100.{}/27", 32 * u16::from(k)),
-        Family::V6 => format!("2001:db8:ff00::{:x}/123", 32 * u16::from(k)),
+    let block = |k: u8| {
+        let len = if fam == Family::V4 { 27 } else { 123 };
+        format!("{}/{len}", testbed::plan::server(fam, 32 * k))
     };
     let strategies = [
         ("a-first", r#"[["a"], ["b"]]"#, "default", 1),

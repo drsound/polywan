@@ -60,9 +60,27 @@ pub struct SelectedStatus {
     pub message: String,
 }
 
+/// What a selection's policies in a family do while it is empty (§4.5):
+/// those falling through take the default stage, terminal ones block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WhenEmpty {
+    pub default: bool,
+    pub block: bool,
+}
+
+impl WhenEmpty {
+    /// `when_empty`'s words.
+    pub fn words(self) -> Vec<&'static str> {
+        [(self.block, "block"), (self.default, "default")]
+            .into_iter()
+            .filter_map(|(on, w)| on.then_some(w))
+            .collect()
+    }
+}
+
 /// The words of FR-SEL-5's reason: the tiers before the selected one, or
 /// the last resort.
-pub fn selection_message(s: &crate::select::Selected, when_empty: &[&'static str]) -> String {
+pub fn selection_message(s: &crate::select::Selected, when_empty: WhenEmpty) -> String {
     use crate::doc::SelectionReason as R;
     let list = |n: usize| -> String {
         let t: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
@@ -80,11 +98,11 @@ pub fn selection_message(s: &crate::select::Selected, when_empty: &[&'static str
             i + 1
         ),
         _ => {
-            let then = match when_empty {
-                ["block"] => "its connections are rejected",
-                ["default"] => "its connections take the default stage",
-                [] => "no policy of this family uses it",
-                _ => {
+            let then = match (when_empty.default, when_empty.block) {
+                (false, true) => "its connections are rejected",
+                (true, false) => "its connections take the default stage",
+                (false, false) => "no policy of this family uses it",
+                (true, true) => {
                     "connections of its falling-through policies take the default stage, those of its terminal policies are rejected"
                 }
             };

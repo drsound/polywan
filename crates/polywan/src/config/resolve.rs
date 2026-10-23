@@ -126,8 +126,8 @@ pub struct ResolvedSelection {
     /// Uplink ids by tier; a policy's `uplink = "x"` is the single tier
     /// `[x]`.
     pub tiers: Vec<Vec<UplinkId>>,
-    /// `last_resort = "ready"` (strategies only, FR-SEL-1).
-    pub ready: bool,
+    /// A strategy's `last_resort` (FR-SEL-1); `None` for an uplink.
+    pub last_resort: Option<LastResort>,
 }
 
 /// A forwarded policy in one managed family it applies to (FR-CFG-13),
@@ -205,6 +205,13 @@ impl Resolved {
 
     pub fn uplink(&self, id: UplinkId) -> Option<&ResolvedUplink> {
         self.uplinks.iter().find(|u| u.id == id)
+    }
+
+    /// The names of the uplinks `ids` that the configuration has.
+    pub fn uplink_names<'a>(&self, ids: impl IntoIterator<Item = &'a UplinkId>) -> Vec<String> {
+        ids.into_iter()
+            .filter_map(|id| self.uplink(*id).map(|u| u.name.clone()))
+            .collect()
     }
 
     pub fn selection(&self, number: Number) -> Option<&ResolvedSelection> {
@@ -358,12 +365,13 @@ fn resolve_with(config: Arc<Config>, recorded: &Bindings, local: bool) -> Result
             Vec::new()
         }
     };
-    let id_of = |name: &str| {
+    let bound = |kind: BindingKind, key: &str| {
         bindings
             .iter()
-            .find(|b| b.kind == BindingKind::Uplink && b.key == name)
-            .and_then(|b| UplinkId::new(b.number))
+            .find(|b| b.kind == kind && b.key == key)
+            .map(|b| b.number)
     };
+    let id_of = |name: &str| bound(BindingKind::Uplink, name).and_then(UplinkId::new);
     let uplinks: Vec<ResolvedUplink> = c
         .uplinks
         .iter()
@@ -382,24 +390,15 @@ fn resolve_with(config: Arc<Config>, recorded: &Bindings, local: bool) -> Result
             })
         })
         .collect();
-    let number_of = |key: &SelectionKey| {
-        let key = key.to_string();
-        bindings
-            .iter()
-            .find(|b| b.kind == BindingKind::Selection && b.key == key)
-            .and_then(|b| Number::new(b.number))
-    };
+    let number_of = |key: &SelectionKey| bound(BindingKind::Selection, &key.to_string()).and_then(Number::new);
     let tier = |names: &[String]| names.iter().filter_map(|n| id_of(n)).collect::<Vec<_>>();
     let mut selections = Vec::new();
     for key in c.selections() {
         let Some(number) = number_of(&key) else { continue };
-        let (tiers, ready) = match &key {
-            SelectionKey::Uplink(name) => (vec![tier(std::slice::from_ref(name))], false),
+        let (tiers, last_resort) = match &key {
+            SelectionKey::Uplink(name) => (vec![tier(std::slice::from_ref(name))], None),
             SelectionKey::Strategy(name) => match c.strategy_named(name) {
-                Some(s) => (
-                    s.tiers.iter().map(|t| tier(t)).collect(),
-                    s.last_resort == LastResort::Ready,
-                ),
+                Some(s) => (s.tiers.iter().map(|t| tier(t)).collect(), Some(s.last_resort)),
                 None => continue,
             },
         };
@@ -407,16 +406,10 @@ fn resolve_with(config: Arc<Config>, recorded: &Bindings, local: bool) -> Result
             number,
             key,
             tiers,
-            ready,
+            last_resort,
         });
     }
-    let group_of = |g: &GroupKey| {
-        let key = g.to_string();
-        bindings
-            .iter()
-            .find(|b| b.kind == BindingKind::Group && b.key == key)
-            .and_then(|b| Number::new(b.number))
-    };
+    let group_of = |g: GroupKey| bound(BindingKind::Group, &g.to_string()).and_then(Number::new);
     let mut policies = Vec::new();
     let mut local_policies = Vec::new();
     let mut index = 0u8;
@@ -437,7 +430,7 @@ fn resolve_with(config: Arc<Config>, recorded: &Bindings, local: bool) -> Result
             }
             let who = match &p.who {
                 Some(Who::User(User::Uid(u))) => LocalWho::Uid(*u),
-                Some(w) => match w.group().as_ref().and_then(group_of) {
+                Some(_) => match p.group().and_then(group_of) {
                     Some(g) => LocalWho::Group(g),
                     None => {
                         errors.push(pending(&key, "a user name in a local policy", 7));

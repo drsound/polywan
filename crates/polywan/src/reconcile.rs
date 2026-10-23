@@ -22,7 +22,7 @@ use netlink_packet_route::RouteNetlinkMessage;
 use crate::model::{Family, UplinkId};
 use crate::netlink::msg::{self, ObservedRule};
 use crate::netlink::{Client, EEXIST, ENOENT, ESRCH, KernelError, Mutation};
-use crate::plan::{self, Action, Desired, Layout, Route, RouteKey, Rule, RuleKind};
+use crate::plan::{Action, Derivation, Desired, Layout, Route, RouteKey, Rule, RuleKind};
 use crate::system::System;
 
 /// One kernel or nftables operation.
@@ -59,12 +59,6 @@ impl fmt::Display for Op {
     }
 }
 
-/// The role of a rule found in PolyWAN's priority range, from its offset
-/// (FR-ROUTE-3).
-pub fn classify(layout: Layout, priority: u32) -> Option<RuleKind> {
-    layout.kind(priority)
-}
-
 /// Installation order (FR-REC-1 steps 4 to 6): guards and landings; lookup
 /// rules in decreasing precedence, in step 5's order (the transport escapes
 /// before the lookups they protect, each source rule followed by its
@@ -74,7 +68,14 @@ pub fn classify(layout: Layout, priority: u32) -> Option<RuleKind> {
 fn install_rank(kind: RuleKind) -> (u8, u8) {
     use RuleKind as K;
     match kind {
-        k if k.is_guard_or_landing() => (0, 0),
+        K::ProbeGuard
+        | K::PathGuard
+        | K::TerminalGuard
+        | K::BypassLanding
+        | K::EscapeLanding
+        | K::DefaultLanding
+        | K::DefaultLocalLanding
+        | K::DefaultEscapeLanding => (0, 0),
         K::TransitionGuard => (0, 1),
         K::ProbeLookup(_) => (1, 0),
         K::MainBypass => (2, 0),
@@ -96,7 +97,6 @@ fn install_rank(kind: RuleKind) -> (u8, u8) {
         K::VpnDefault => (13, 0),
         K::Balance => (14, 0),
         K::FinalGuard => (15, 0),
-        _ => unreachable!("every guard and landing has rank 0"),
     }
 }
 
@@ -243,7 +243,7 @@ fn observed_routes(system: &System, layout: Layout, protocol: u8) -> BTreeSet<Ro
 /// The removal order of a rule of `layout` (FR-REC-4): by role, each source
 /// guard before its source rule.
 fn removal_key(layout: Layout, o: &ObservedRule) -> impl Ord + use<> {
-    let kind = classify(layout, o.priority);
+    let kind = layout.kind(o.priority);
     let guard_first = u8::from(kind != Some(RuleKind::SourceGuard));
     let source = o.shape.as_ref().and_then(|(s, _)| s.source);
     (
@@ -262,46 +262,39 @@ fn removal_key(layout: Layout, o: &ObservedRule) -> impl Ord + use<> {
 /// policies), the same action and the selectors that role uses.
 pub(crate) fn has_role(layout: Layout, o: &ObservedRule) -> bool {
     use RuleKind as K;
-    let (Some(kind), Some((sel, action))) = (classify(layout, o.priority), o.shape.as_ref()) else {
+    let (Some(kind), Some((sel, action))) = (layout.kind(o.priority), o.shape.as_ref()) else {
         return false;
     };
     let f = o.family;
-    let is = |r: &Rule| r.priority == o.priority && r.selector == *sel && r.action == *action;
-    let b = layout.priority_base;
-    let only_mark = |s: &plan::Selector| {
-        s.fwmark.is_some()
-            && *s
-                == plan::Selector {
-                    fwmark: s.fwmark,
-                    invert: s.invert,
-                    ..Default::default()
-                }
-    };
+    let is = |r: &Rule| o.is(r, o.protocol);
     match kind {
         K::ProbeLookup(id) => layout.path_rules(f, id).iter().any(is),
         // An overlay's pinned rule looks up the overlay's table.
-        K::PinnedLookup(id) => {
-            sel.fwmark == layout.path_rules(f, id)[1].selector.fwmark
-                && only_mark(sel)
-                && matches!(action, Action::Lookup(_))
-        }
+        K::PinnedLookup(id) => *sel == layout.path_rules(f, id)[1].selector && matches!(action, Action::Lookup(_)),
         K::SourceLookup(id) => sel.source.is_some_and(|a| layout.source_rules(f, id, a).iter().any(is)),
-        K::SourceGuard => sel
-            .source
-            .is_some_and(|a| UplinkId::new(1).is_some_and(|id| layout.source_rules(f, id, a).iter().any(is))),
+        K::SourceGuard => sel.source.is_some_and(|a| is(&layout.source_guard(f, a))),
         K::SelectionLookup(s) => is(&layout.selection_rule(f, s)),
         K::InterfaceLookup => sel.oif.as_ref().is_some_and(|n| is(&layout.interface_rule(f, n))),
         K::TransitionGuard => is(&layout.transition_guard(f)),
-        K::BypassEscape => only_mark(sel) && !sel.invert && *action == Action::Goto(b + 199),
-        K::LocalEscape => only_mark(sel) && !sel.invert && *action == Action::Goto(b + 578),
-        K::DefaultEscape => only_mark(sel) && !sel.invert && *action == Action::Goto(b + 601),
-        K::OverlayBypass(_) => only_mark(sel) && sel.invert && matches!(action, Action::LookupSuppress { .. }),
-        K::OverlayDefault(_) => only_mark(sel) && sel.invert && matches!(action, Action::Lookup(_)),
-        K::LocalPolicyLookup(_) => {
-            sel.iif_lo
-                && matches!(action, Action::Lookup(t) if (layout.table_base + 65..layout.table_base + 96).contains(t))
+        K::BypassEscape | K::LocalEscape | K::DefaultEscape => {
+            sel.fwmark.is_some_and(|t| layout.escape_rules(f, t).iter().any(is))
         }
-        K::LocalPolicyEnd(_) => sel.iif_lo && (*action == Action::Goto(b + 578) || *action == Action::Unreachable),
+        K::OverlayBypass(i) | K::OverlayDefault(i) => match (sel.fwmark, action) {
+            (Some(transport), Action::Lookup(table) | Action::LookupSuppress { table, .. }) => layout
+                .overlay_lookups(
+                    f,
+                    i,
+                    Derivation {
+                        transport,
+                        table: *table,
+                    },
+                )
+                .iter()
+                .any(is),
+            _ => false,
+        },
+        K::LocalPolicyLookup(_) => sel.iif_lo && matches!(action, Action::Lookup(t) if layout.is_selection_table(*t)),
+        K::LocalPolicyEnd(_) => sel.iif_lo && (*action == layout.goto(578) || *action == Action::Unreachable),
         _ => layout.static_rules(f).iter().any(is),
     }
 }

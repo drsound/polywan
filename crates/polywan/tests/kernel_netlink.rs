@@ -131,16 +131,14 @@ fn ip_rules(f: Family) -> BTreeSet<String> {
                 .is_some_and(|p| (1000..=1699).contains(&p))
         })
         .map(|l| {
-            let words: Vec<&str> = l.split_whitespace().collect();
+            let mut words = l.split_whitespace();
             let mut kept = Vec::new();
-            let mut i = 0;
-            while i < words.len() {
-                if words[i] == "proto" {
-                    i += 2;
-                    continue;
+            while let Some(w) = words.next() {
+                if w == "proto" {
+                    words.next();
+                } else {
+                    kept.push(w);
                 }
-                kept.push(words[i]);
-                i += 1;
             }
             kept.join(" ")
         })

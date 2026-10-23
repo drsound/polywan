@@ -37,7 +37,7 @@ use crate::probe;
 use crate::quality;
 use crate::reconcile::{self, DiffInput, Failure, FailureKind, Op};
 use crate::sdnotify;
-use crate::select::{self, Candidate};
+use crate::select;
 use crate::state::{self, Checkpoint, Data, InstanceLock, Manifest, PathCheckpoint, StateDir};
 use crate::status::{self, Status};
 use crate::sysctl;
@@ -168,8 +168,8 @@ enum Active {
     Persisting {
         seq: u64,
         uplink: UplinkId,
-        /// `Some(force)` for a drain, `None` for an undrain.
-        drain: Option<bool>,
+        drain: bool,
+        force: bool,
         left: Vec<StrategyWithoutCandidates>,
         reply: oneshot::Sender<Answer>,
     },
@@ -1676,18 +1676,20 @@ impl Daemon {
         }
     }
 
+    /// Whether `uplink`'s path in `family` is ready.
+    fn is_ready(&self, uplink: UplinkId, family: Family) -> bool {
+        self.paths
+            .get(&PathKey { uplink, family })
+            .is_some_and(|p| p.machine.is_ready())
+    }
+
     /// The candidates of a family (§2): eligible (a priority, not drained)
     /// and ready.
     fn candidates(&self, family: Family) -> Vec<UplinkId> {
         self.cfg
             .uplinks
             .iter()
-            .filter(|u| u.priority.is_some() && !self.drained.contains(&u.id))
-            .filter(|u| {
-                self.paths
-                    .get(&PathKey { uplink: u.id, family })
-                    .is_some_and(|p| p.machine.is_ready())
-            })
+            .filter(|u| u.priority.is_some() && !self.drained.contains(&u.id) && self.is_ready(u.id, family))
             .map(|u| u.id)
             .collect()
     }
@@ -1703,22 +1705,17 @@ impl Daemon {
         let mut v = Vec::new();
         for family in Family::ALL.into_iter().filter(|f| self.cfg.manages(*f)) {
             for s in &self.cfg.selections {
-                let (SelectionKey::Strategy(name), true) = (&s.key, s.tiers.iter().flatten().any(|m| *m == uplink))
-                else {
+                let (SelectionKey::Strategy(name), Some(last_resort)) = (&s.key, s.last_resort) else {
                     continue;
                 };
-                let candidate = s.tiers.iter().flatten().any(|m| {
-                    !drained.contains(m)
-                        && self
-                            .paths
-                            .get(&PathKey { uplink: *m, family })
-                            .is_some_and(|p| p.machine.is_ready())
-                });
-                if let (false, Some(strategy)) = (candidate, self.cfg.config.strategy_named(name)) {
+                let mut members = s.tiers.iter().flatten();
+                if members.clone().any(|m| *m == uplink)
+                    && !members.any(|m| !drained.contains(m) && self.is_ready(*m, family))
+                {
                     v.push(StrategyWithoutCandidates {
                         family,
                         strategy: name.clone(),
-                        last_resort: strategy.last_resort,
+                        last_resort,
                     });
                 }
             }
@@ -1775,7 +1772,8 @@ impl Daemon {
                 self.command = Some(Active::Persisting {
                     seq,
                     uplink: id,
-                    drain: drain.then_some(force),
+                    drain,
+                    force,
                     left,
                     reply,
                 })
@@ -1830,7 +1828,8 @@ impl Daemon {
     fn drained(&mut self, seq: u64, result: std::result::Result<(), String>) {
         let Some(Active::Persisting {
             uplink,
-            drain: force,
+            drain,
+            force,
             left,
             reply,
             ..
@@ -1849,10 +1848,9 @@ impl Daemon {
             ));
             return self.intent_written();
         }
-        let drain = force.is_some();
         let (body, verb) = if drain {
             self.drained.insert(uplink);
-            (EventBody::UplinkDrained { force }, "drained")
+            (EventBody::UplinkDrained { force: Some(force) }, "drained")
         } else {
             self.drained.remove(&uplink);
             (EventBody::UplinkUndrained {}, "undrained")
@@ -1971,11 +1969,7 @@ impl Daemon {
         let mut active = BTreeMap::new();
         for family in Family::ALL.into_iter().filter(|f| self.cfg.manages(*f)) {
             let set = self.active.get(&family).into_iter().flatten();
-            active.insert(
-                family.key(),
-                set.filter_map(|id| self.cfg.uplink(*id).map(|u| u.name.clone()))
-                    .collect(),
-            );
+            active.insert(family.key(), self.cfg.uplink_names(set));
         }
         Status {
             version: env!("CARGO_PKG_VERSION"),
@@ -2185,31 +2179,12 @@ impl Daemon {
             if !self.cfg.manages(family) {
                 continue;
             }
-            let candidates: Vec<Candidate> = self
-                .cfg
-                .uplinks
-                .iter()
-                .filter_map(|u| {
-                    let key = PathKey { uplink: u.id, family };
-                    let p = input.paths.get(&key)?;
-                    let priority = u.priority?;
-                    (p.ready.is_some() && !p.drained).then_some(Candidate {
-                        uplink: u.id,
-                        priority,
-                        healthy: p.healthy,
-                    })
-                })
-                .collect();
+            let candidates = select::default_candidates(&self.cfg, &input.paths, family);
             let previous = self.active.get(&family).cloned().unwrap_or_default();
             let set = select::active_set(&candidates, self.cfg.routing.all_down_policy, &previous);
             if set != previous {
                 info!(family = %family, old = ?previous, new = ?set, "active set changed");
-                let names = |s: &BTreeSet<UplinkId>| -> Vec<String> {
-                    s.iter()
-                        .filter_map(|id| self.cfg.uplink(*id).map(|u| u.name.clone()))
-                        .collect()
-                };
-                let (old, new) = (names(&previous), names(&set));
+                let (old, new) = (self.cfg.uplink_names(&previous), self.cfg.uplink_names(&set));
                 let message = format!("{family} active set: [{}] -> [{}]", old.join(", "), new.join(", "));
                 self.pending_events
                     .push(NewEvent::new(EventBody::ActiveSetChanged { old, new }, message).family(family));
@@ -2235,32 +2210,28 @@ impl Daemon {
     }
 
     /// What a selection's policies of `family` do while it is empty (§4.5).
-    fn when_empty(&self, number: Number, family: Family) -> Vec<&'static str> {
-        let mut v: Vec<&'static str> = self
+    fn when_empty(&self, number: Number, family: Family) -> status::WhenEmpty {
+        let mut w = status::WhenEmpty::default();
+        for p in self
             .cfg
             .policies
             .iter()
             .filter(|p| p.selection == number && p.family == family)
-            .map(|p| if p.terminal { "block" } else { "default" })
-            .collect();
-        v.sort_unstable();
-        v.dedup();
-        v
+        {
+            *(if p.terminal { &mut w.block } else { &mut w.default }) = true;
+        }
+        w
     }
 
     fn selected_status(&self, number: Number, family: Family, s: &select::Selected) -> status::SelectedStatus {
         let when_empty = self.when_empty(number, family);
         status::SelectedStatus {
             tier: s.tier.map(|t| t as u32 + 1),
-            members: s
-                .members
-                .iter()
-                .filter_map(|id| self.cfg.uplink(*id).map(|u| u.name.clone()))
-                .collect(),
+            members: self.cfg.uplink_names(&s.members),
             reason: s.reason,
-            message: status::selection_message(s, &when_empty),
+            message: status::selection_message(s, when_empty),
             when_empty: if s.reason == SelectionReason::Empty {
-                when_empty
+                when_empty.words()
             } else {
                 Vec::new()
             },
@@ -3342,19 +3313,7 @@ impl Daemon {
             );
         }
         for family in Family::ALL.into_iter().filter(|f| self.cfg.manages(*f)) {
-            let candidates: Vec<Candidate> = self
-                .cfg
-                .uplinks
-                .iter()
-                .filter_map(|u| {
-                    let p = input.paths.get(&PathKey { uplink: u.id, family })?;
-                    (p.ready.is_some() && !p.drained).then_some(Candidate {
-                        uplink: u.id,
-                        priority: u.priority?,
-                        healthy: p.healthy,
-                    })
-                })
-                .collect();
+            let candidates = select::default_candidates(&self.cfg, &input.paths, family);
             input.active.insert(
                 family,
                 select::active_set(&candidates, self.cfg.routing.all_down_policy, &BTreeSet::new()),

@@ -142,12 +142,6 @@ impl FieldValue {
     pub const NONE: FieldValue = FieldValue(0);
     /// Zero member of the probe class (the probe guard's selector value).
     pub const PROBE_CLASS: FieldValue = FieldValue(0x40);
-    /// Zero member of the falling-through selection class.
-    pub const SELECTION_CLASS: FieldValue = FieldValue(0x80);
-    /// Zero member of the group class.
-    pub const GROUP_CLASS: FieldValue = FieldValue(0xa0);
-    /// Zero member of the terminal selection class.
-    pub const TERMINAL_CLASS: FieldValue = FieldValue(0xc0);
 
     pub fn path(id: UplinkId) -> FieldValue {
         FieldValue(id.get())
