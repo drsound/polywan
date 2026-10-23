@@ -1035,7 +1035,11 @@ fn as20_state_dir_moves_only_while_stopped() -> Result<()> {
     );
     f.reload()?;
     f.wait_log(&t, "reload_failed", 1, Duration::from_secs(5))?;
-    assert!(f.log().contains("state_dir cannot change on reload"), "{}", f.log());
+    assert!(
+        f.log().contains("state_dir cannot change while PolyWAN runs"),
+        "{}",
+        f.log()
+    );
     assert!(!new.exists(), "the rejected directory is not created");
     f.stop()?;
     std::fs::rename(&old, &new)?;
