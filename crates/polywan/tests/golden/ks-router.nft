@@ -323,8 +323,8 @@ table inet polywan {
 	chain forward_count {
 		comment "FR-FW-7: new forwarded connections from each downlink, before other firewalls"
 		type filter hook forward priority -150; policy accept;
-		iifname "lan" ct state new meta nfproto ipv4 counter name fw_seen_0_ipv4
-		iifname "lan" ct state new meta nfproto ipv6 counter name fw_seen_0_ipv6
+		iifname "lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_seen_0_ipv4
+		iifname "lan" ct state new meta nfproto ipv6 ip6 daddr != ff00::/8 counter name fw_seen_0_ipv6
 	}
 
 	chain forward_filter {
@@ -339,8 +339,8 @@ table inet polywan {
 		meta mark & 0xc0000000 == 0x40000000 return
 		ct state untracked return
 		# New forwarded connections that reached postrouting (FR-FW-7).
-		iifname "lan" ct state new meta nfproto ipv4 counter name fw_left_0_ipv4
-		iifname "lan" ct state new meta nfproto ipv6 counter name fw_left_0_ipv6
+		iifname "lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_left_0_ipv4
+		iifname "lan" ct state new meta nfproto ipv6 ip6 daddr != ff00::/8 counter name fw_left_0_ipv6
 		# Only unicast traffic is marked (§4.8).
 		ip daddr { 224.0.0.0/4, 255.255.255.255 } return
 		ip6 daddr ff00::/8 return
@@ -417,8 +417,8 @@ table inet polywan {
 		oifname "wanb" ip6 daddr @local_2_v6 meta l4proto { tcp, udp } th dport != { 53, 853 } return comment "uplink b (id 2), ipv6: local network"
 		oifname "wanb" ip6 daddr @local_2_v6 meta l4proto != { tcp, udp } return comment "uplink b (id 2), ipv6: local network"
 		# New forwarded connections rejected here never reach postrouting (FR-FW-7).
-		iifname "lan" ct state new meta nfproto ipv4 counter name fw_ks_0_ipv4
-		iifname "lan" ct state new meta nfproto ipv6 counter name fw_ks_0_ipv6
+		iifname "lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_ks_0_ipv4
+		iifname "lan" ct state new meta nfproto ipv6 ip6 daddr != ff00::/8 counter name fw_ks_0_ipv6
 		oifname "wana" meta nfproto ipv4 meta l4proto tcp counter name ks_forward_1_ipv4 reject with tcp reset comment "uplink a (id 1), ipv4: blocked by the kill switch"
 		oifname "wana" meta nfproto ipv4 counter name ks_forward_1_ipv4 reject with icmpx admin-prohibited comment "uplink a (id 1), ipv4: blocked by the kill switch"
 		oifname "wana" meta nfproto ipv6 meta l4proto tcp counter name ks_forward_1_ipv6 reject with tcp reset comment "uplink a (id 1), ipv6: blocked by the kill switch"

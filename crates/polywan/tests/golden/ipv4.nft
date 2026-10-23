@@ -181,8 +181,8 @@ table inet polywan {
 	chain forward_count {
 		comment "FR-FW-7: new forwarded connections from each downlink, before other firewalls"
 		type filter hook forward priority -150; policy accept;
-		iifname "lan" ct state new meta nfproto ipv4 counter name fw_seen_0_ipv4
-		iifname "dnat" ct state new meta nfproto ipv4 counter name fw_seen_1_ipv4
+		iifname "lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_seen_0_ipv4
+		iifname "dnat" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_seen_1_ipv4
 	}
 
 	chain postrouting {
@@ -192,8 +192,8 @@ table inet polywan {
 		meta mark & 0x00c00000 == 0x00400000 return
 		ct state untracked return
 		# New forwarded connections that reached postrouting (FR-FW-7).
-		iifname "lan" ct state new meta nfproto ipv4 counter name fw_left_0_ipv4
-		iifname "dnat" ct state new meta nfproto ipv4 counter name fw_left_1_ipv4
+		iifname "lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_left_0_ipv4
+		iifname "dnat" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_left_1_ipv4
 		# Only unicast traffic is marked (§4.8).
 		ip daddr { 224.0.0.0/4, 255.255.255.255 } return
 		ip6 daddr ff00::/8 return

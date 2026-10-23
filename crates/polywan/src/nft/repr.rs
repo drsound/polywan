@@ -181,6 +181,8 @@ pub enum Match {
     Saddr(IpNet),
     /// Destinations of one family.
     Daddr(Vec<IpNet>),
+    /// Destinations of one family excluded.
+    NotDaddr(Vec<IpNet>),
     DaddrIn(Family, String),
     FibDaddr(Vec<AddrType>),
     /// `fib daddr . oif type broadcast`.
@@ -474,6 +476,11 @@ impl Match {
             Match::Saddr(n) => format!("{} saddr {}", ip_word(Family::of(n.addr())), net(n)),
             Match::Daddr(nets) => format!(
                 "{} daddr {}",
+                ip_word(nets.first().map_or(Family::V4, |n| Family::of(n.addr()))),
+                list(nets, net)
+            ),
+            Match::NotDaddr(nets) => format!(
+                "{} daddr != {}",
                 ip_word(nets.first().map_or(Family::V4, |n| Family::of(n.addr()))),
                 list(nets, net)
             ),

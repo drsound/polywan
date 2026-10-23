@@ -236,14 +236,24 @@ impl<'a> Gen<'a> {
     }
 
     /// FR-FW-7's counters of downlink `k` in family `f`: first packets of
-    /// new forwarded connections, the same match in the forward hook, in
-    /// postrouting and in the kill switch's forward stage.
+    /// new forwarded unicast connections, the same match in the forward
+    /// hook, in postrouting and in the kill switch's forward stage
+    /// (multicast is left out: Linux's IPv6 multicast forwarding gives the
+    /// forward hook the egress device as the input device).
     fn forwarded_count(&self, k: usize, name: &str, f: Family, which: &str) -> Line {
+        let multicast: Vec<ipnet::IpNet> = match f {
+            Family::V4 => vec![
+                "224.0.0.0/4".parse().expect("prefix"),
+                "255.255.255.255/32".parse().expect("prefix"),
+            ],
+            Family::V6 => vec!["ff00::/8".parse().expect("prefix")],
+        };
         Line::Rule(
             Rule::new(vec![
                 Match::Iif(Ifaces::One(name.into())),
                 Match::CtState(CtState::New),
                 Match::NfProto(f),
+                Match::NotDaddr(multicast),
             ])
             .set(Statement::Count(format!("fw_{which}_{k}_{f}"))),
         )
