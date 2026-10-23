@@ -187,7 +187,7 @@ An empty `[uplink.ipv4]` table enables IPv4 with every default; IPv6 always need
 - `"none"` keeps end-to-end addressing, but with several providers it works only if every provider routes your LAN prefix, which is rare: a connection that leaves through one provider with a source address of another provider's prefix is usually dropped by the provider's filtering.
 - `"masquerade"` with a unique local (ULA) prefix on the LAN gives transparent failover, like IPv4, at the cost of end-to-end addressing.
 
-If you also translate traffic on the uplink interfaces in your own nftables tables, the first NAT chain that matches decides: set `nat = "none"` on those paths. `check-config` warns when it finds source NAT in other tables that applies to an uplink's interface, or to every interface.
+If you also translate traffic on the uplink interfaces in your own nftables tables, the first NAT chain that matches decides: set `nat = "none"` on those paths. `check-config` warns when it finds source NAT in other tables that can translate traffic from the downlinks leaving through an uplink.
 
 ## health
 

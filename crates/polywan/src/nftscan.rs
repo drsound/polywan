@@ -5,6 +5,9 @@
 //! inspected here. Opaque `xt` statements of iptables-nft are not
 //! interpreted, except the source NAT targets.
 
+use std::net::IpAddr;
+
+use ipnet::IpNet;
 use serde_json::Value;
 
 use crate::model::Family;
@@ -213,15 +216,56 @@ fn matches_name(listed: &str, name: &str) -> bool {
     }
 }
 
-/// Source NAT in chains of other tables that applies to the interfaces
-/// `uplinks` (FR-NAT-4, best effort): a `masquerade` or `snat` statement
-/// (iptables-nft's targets included) in a rule that names an uplink in an
-/// output interface match, or that excludes interfaces only or matches none
-/// (firewalld's `oifname != "lo"`). Left out: rules for marked traffic
-/// (Tailscale's), rules restricted to a source and a destination
-/// (Docker's hairpin), and rules that exclude interfaces for one source
-/// network (Docker's and libvirt's bridges).
-pub fn source_nat(ruleset: &Value, uplinks: &[&str]) -> Vec<(String, NatOn)> {
+/// The source prefixes a rule's `ip saddr`/`ip6 saddr` matches restrict it
+/// to, `None` when it has no such positive match.
+fn sources(expr: &[Value]) -> Option<Vec<IpNet>> {
+    fn nets(v: &Value) -> Vec<IpNet> {
+        if let Some(s) = v.as_str() {
+            return s.parse::<IpAddr>().map(IpNet::from).into_iter().collect();
+        }
+        if let Some(p) = v.get("prefix") {
+            let net = p["addr"]
+                .as_str()
+                .and_then(|a| a.parse::<IpAddr>().ok())
+                .zip(p["len"].as_u64().and_then(|l| u8::try_from(l).ok()))
+                .and_then(|(a, l)| IpNet::new(a, l).ok());
+            return net.into_iter().collect();
+        }
+        if let Some(r) = v.get("range").and_then(Value::as_array) {
+            // A range counts by its first address.
+            return r.first().map(nets).unwrap_or_default();
+        }
+        v.get("set")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .flat_map(nets)
+            .collect()
+    }
+    let found: Vec<IpNet> = expr
+        .iter()
+        .filter_map(|s| s.get("match"))
+        .filter(|m| matches!(m["op"].as_str(), Some("==" | "in")))
+        .filter(|m| {
+            matches!(m["left"]["payload"]["protocol"].as_str(), Some("ip" | "ip6"))
+                && m["left"]["payload"]["field"] == "saddr"
+        })
+        .flat_map(|m| nets(&m["right"]))
+        .collect();
+    (!found.is_empty()).then_some(found)
+}
+
+/// Source NAT in chains of other tables that can translate the traffic
+/// PolyWAN translates (FR-NAT-2, FR-NAT-4, best effort): a `masquerade` or
+/// `snat` statement (iptables-nft's targets included) leaving through an
+/// uplink, from a downlink. A rule restricted to source networks reports
+/// only when one of them overlaps `downlinks`, the networks of the
+/// downlinks (a container engine's or a hypervisor's bridge never does);
+/// without known downlink networks it reports. Through an uplink: an output
+/// match that names it, excludes other interfaces only (firewalld's
+/// `oifname != "lo"`), or no output match. A rule for marked traffic
+/// without a source restriction (Tailscale's) is left out.
+pub fn source_nat(ruleset: &Value, uplinks: &[&str], downlinks: &[IpNet]) -> Vec<(String, NatOn)> {
     let mut v: Vec<(String, NatOn)> = Vec::new();
     for r in foreign(ruleset) {
         let nat = r.expr.iter().any(|s| {
@@ -233,57 +277,62 @@ pub fn source_nat(ruleset: &Value, uplinks: &[&str]) -> Vec<(String, NatOn)> {
         if !nat {
             continue;
         }
-        let matched = |key: &str, field: &str| {
-            r.expr.iter().filter_map(|s| s.get("match")).any(|m| {
-                let l = &m["left"];
-                l["meta"]["key"] == key
-                    || l["ct"]["key"] == key
-                    || l["&"][0]["meta"]["key"] == key
-                    || l["&"][0]["ct"]["key"] == key
-                    || (matches!(l["payload"]["protocol"].as_str(), Some("ip" | "ip6"))
-                        && l["payload"]["field"] == field)
-            })
-        };
-        let (saddr, daddr) = (matched("", "saddr"), matched("", "daddr"));
-        if matched("mark", "") || (saddr && daddr) {
-            continue;
-        }
-        let oif: Vec<&Value> = r
-            .expr
-            .iter()
-            .filter_map(|s| s.get("match"))
-            .filter(|m| matches!(m["left"]["meta"]["key"].as_str(), Some("oifname" | "oif")))
-            .collect();
-        let on = if oif.is_empty() {
-            NatOn::Every
-        } else {
-            let positive: Vec<&&Value> = oif
-                .iter()
-                .filter(|m| matches!(m["op"].as_str(), Some("==" | "in")))
-                .collect();
-            if positive.is_empty() {
-                // Interfaces excluded: for one source network, a bridge's
-                // own translation; otherwise every other interface.
-                if saddr
-                    || uplinks
-                        .iter()
-                        .any(|u| oif.iter().flat_map(|m| names(&m["right"])).any(|n| matches_name(&n, u)))
+        let matches = || r.expr.iter().filter_map(|s| s.get("match"));
+        match sources(r.expr) {
+            Some(nets) if !downlinks.is_empty() => {
+                if !nets
+                    .iter()
+                    .any(|n| downlinks.iter().any(|d| d.contains(n) || n.contains(d)))
                 {
                     continue;
                 }
-                NatOn::Every
-            } else {
-                let named: Vec<String> = positive.iter().flat_map(|m| names(&m["right"])).collect();
-                let hit: Vec<String> = uplinks
+            }
+            Some(_) => {}
+            None => {
+                let marked = matches().any(|m| {
+                    let l = &m["left"];
+                    [
+                        &l["meta"]["key"],
+                        &l["ct"]["key"],
+                        &l["&"][0]["meta"]["key"],
+                        &l["&"][0]["ct"]["key"],
+                    ]
                     .iter()
-                    .filter(|u| named.iter().any(|n| matches_name(n, u)))
-                    .map(|u| (*u).to_owned())
-                    .collect();
-                if hit.is_empty() {
+                    .any(|k| **k == "mark")
+                });
+                if marked {
                     continue;
                 }
-                NatOn::Uplinks(hit)
             }
+        }
+        let oif: Vec<&Value> = matches()
+            .filter(|m| matches!(m["left"]["meta"]["key"].as_str(), Some("oifname" | "oif")))
+            .collect();
+        let listed = |positive: bool| -> Vec<String> {
+            oif.iter()
+                .filter(|m| matches!(m["op"].as_str(), Some("==" | "in")) == positive)
+                .flat_map(|m| names(&m["right"]))
+                .collect()
+        };
+        let (named, excluded) = (listed(true), listed(false));
+        let positive = oif.iter().any(|m| matches!(m["op"].as_str(), Some("==" | "in")));
+        let hit: Vec<String> = uplinks
+            .iter()
+            .filter(|u| {
+                if positive {
+                    named.iter().any(|n| matches_name(n, u))
+                } else {
+                    !excluded.iter().any(|n| matches_name(n, u))
+                }
+            })
+            .map(|u| (*u).to_owned())
+            .collect();
+        let on = if hit.is_empty() {
+            continue;
+        } else if !positive && hit.len() == uplinks.len() {
+            NatOn::Every
+        } else {
+            NatOn::Uplinks(hit)
         };
         // One entry per chain: every interface wins over named uplinks.
         match (v.iter_mut().find(|(p, _)| *p == r.place), on) {
@@ -476,16 +525,18 @@ mod tests {
         };
         let masq = r#"{"xt":{"type":"target","name":"MASQUERADE"}}"#;
         let lan = r#"{"prefix":{"addr":"192.168.1.0","len":24}}"#;
+        let docker = r#"{"prefix":{"addr":"172.17.0.0","len":16}}"#;
         let r = rules(&[
             ("ip nat", &format!("[{},{masq}]", addr("saddr", lan))),
+            // The LAN leaving everything but the LAN: the conflict.
+            (
+                "ip lan",
+                &format!("[{},{},{masq}]", addr("saddr", lan), oif("!=", r#""lan""#)),
+            ),
             // Docker's bridge and hairpin rules, Tailscale's marked traffic.
             (
                 "ip docker",
-                &format!(
-                    "[{},{},{masq}]",
-                    addr("saddr", r#"{"prefix":{"addr":"172.17.0.0","len":16}}"#),
-                    oif("!=", r#""docker0""#)
-                ),
+                &format!("[{},{},{masq}]", addr("saddr", docker), oif("!=", r#""docker0""#)),
             ),
             (
                 "ip hairpin",
@@ -520,24 +571,43 @@ mod tests {
                 "ip notwan",
                 &format!(r#"[{},{{"masquerade":null}}]"#, oif("!=", r#""wana""#)),
             ),
+            // An explicit uplink and LAN flows, whatever the destination.
+            (
+                "ip flows",
+                &format!(
+                    "[{},{},{},{masq}]",
+                    oif("==", r#""wanb""#),
+                    addr("saddr", lan),
+                    addr("daddr", r#"{"prefix":{"addr":"203.0.113.0","len":24}}"#)
+                ),
+            ),
             ("inet polywan", r#"[{"masquerade":null}]"#),
         ]);
+        let downlinks: Vec<IpNet> = vec!["192.168.1.0/24".parse().unwrap()];
+        let found = source_nat(&r, &["wana", "wanb"], &downlinks);
+        let place = |p: &str| format!("{p} c");
         assert_eq!(
-            source_nat(&r, &["wana", "wanb"]),
+            found,
             [
-                ("ip nat c".to_owned(), NatOn::Every),
-                ("inet firewalld c".to_owned(), NatOn::Every),
-                ("ip named c".to_owned(), NatOn::Uplinks(vec!["wana".into()])),
-                (
-                    "ip many c".to_owned(),
-                    NatOn::Uplinks(vec!["wana".into(), "wanb".into()])
-                ),
+                (place("ip nat"), NatOn::Every),
+                (place("ip lan"), NatOn::Every),
+                (place("inet firewalld"), NatOn::Every),
+                (place("ip named"), NatOn::Uplinks(vec!["wana".into()])),
+                (place("ip many"), NatOn::Uplinks(vec!["wana".into(), "wanb".into()])),
+                (place("ip notwan"), NatOn::Uplinks(vec!["wanb".into()])),
+                (place("ip flows"), NatOn::Uplinks(vec!["wanb".into()])),
             ]
+        );
+        // Without known downlink networks, source-restricted rules report.
+        assert!(
+            source_nat(&r, &["wana", "wanb"], &[])
+                .iter()
+                .any(|(p, _)| *p == place("ip docker"))
         );
         // An administrator's table named polywan in another family is
         // inspected (PK6-R8).
         assert_eq!(
-            source_nat(&rules(&[("ip polywan", r#"[{"masquerade":null}]"#)]), &["wana"]).len(),
+            source_nat(&rules(&[("ip polywan", r#"[{"masquerade":null}]"#)]), &["wana"], &[]).len(),
             1
         );
     }

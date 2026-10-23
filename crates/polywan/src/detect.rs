@@ -251,12 +251,11 @@ pub struct Rejections {
 pub const REJECTED_WITHIN_MS: u64 = 600_000;
 
 impl Rejections {
-    /// A table replacement resets the counters: the next reading counts
-    /// from zero (the times already recorded stay).
-    pub fn restart(&mut self) {
-        for v in self.last.values_mut() {
-            *v = 0;
-        }
+    /// A table replacement with the counters `names` resets them: the
+    /// next reading counts from zero, also for counters the table adds (the
+    /// times already recorded stay).
+    pub fn restart(&mut self, names: impl IntoIterator<Item = String>) {
+        self.last = names.into_iter().map(|n| (n, 0)).collect();
     }
 
     /// A reading of PolyWAN's counters at `now` (milliseconds); a value
@@ -315,16 +314,17 @@ pub fn lost_destinations(cfg: &Resolved, system: &System) -> Findings {
     let routes = main_routes(system);
     for (i, p) in cfg.local_policies.iter().enumerate().filter(|(_, p)| p.terminal) {
         let inside = members(cfg, p);
-        // An earlier policy of the same programs that sends the destination
-        // through that line (the remedy) is reached first.
-        let earlier = |net: &IpNet, u: UplinkId| {
+        // An earlier policy that matches all of this policy's traffic to
+        // the destination is reached first (first match: it returns, or
+        // reports the destination itself).
+        let earlier = |net: &IpNet| {
             cfg.local_policies[..i].iter().any(|q| {
                 q.family == p.family
                     && q.who == p.who
-                    && q.protocol.is_none()
-                    && q.destination_port.is_none()
+                    && q.protocol.is_none_or(|x| p.protocol == Some(x))
+                    && q.destination_port
+                        .is_none_or(|(a, b)| p.destination_port.is_some_and(|(c, d)| a <= c && d <= b))
                     && q.destination.is_none_or(|d| d.contains(net))
-                    && members(cfg, q).contains(&u)
             })
         };
         let mut by: BTreeMap<&str, Vec<IpNet>> = BTreeMap::new();
@@ -337,7 +337,7 @@ pub fn lost_destinations(cfg: &Resolved, system: &System) -> Findings {
                 if let Some(u) = cfg
                     .uplinks
                     .iter()
-                    .find(|u| u.interface == *n && !inside.contains(&u.id) && !earlier(net, u.id))
+                    .find(|u| u.interface == *n && !inside.contains(&u.id) && !earlier(net))
                 {
                     let v = by.entry(u.name.as_str()).or_default();
                     if !v.contains(net) {
@@ -543,6 +543,7 @@ mod tests {
     fn rejections_within_ten_minutes() {
         let mut r = Rejections::default();
         let p = |n| BTreeMap::from([("ks_output_1_ipv6".to_owned(), n), ("fw_seen_0_ipv4".to_owned(), 9)]);
+        let names = || ["ks_output_1_ipv6".to_owned(), "ks_post_1_ipv6".to_owned()];
         let a = UplinkId::new(1).unwrap();
         r.read(0, &p(4));
         assert!(!r.recent(0, a, Family::V6), "a baseline");
@@ -550,9 +551,14 @@ mod tests {
         assert!(r.recent(10_000, a, Family::V6));
         assert!(r.recent(610_000, a, Family::V6));
         assert!(!r.recent(610_001, a, Family::V6));
-        // A replaced table counts from zero again.
-        r.read(700_000, &p(1));
-        assert!(r.recent(700_000, a, Family::V6));
+        // A replaced table counts from zero again, also a counter it adds.
+        r.restart(names());
+        r.read(700_000, &p(5));
+        assert!(r.recent(700_000, a, Family::V6), "5 new ones after 5 old ones");
+        let mut fresh = Rejections::default();
+        fresh.restart(names());
+        fresh.read(0, &BTreeMap::from([("ks_post_1_ipv6".to_owned(), 2)]));
+        assert!(fresh.recent(0, a, Family::V6), "counted before the first reading");
     }
 
     #[test]

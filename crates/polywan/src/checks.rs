@@ -665,8 +665,9 @@ pub fn flowtables(ruleset: &Value, config: &Resolved) -> Findings {
 }
 
 /// FR-CT-1, FR-CT-2, FR-NAT-4 and the writers of [`writers`] from the
-/// JSON ruleset (startup and `check-config`).
-pub fn ruleset(ruleset: &Value, config: &Resolved) -> Findings {
+/// JSON ruleset (startup and `check-config`); `downlinks`, the networks
+/// of the downlinks' addresses (FR-NAT-4's sources).
+pub fn ruleset(ruleset: &Value, config: &Resolved, downlinks: &[ipnet::IpNet]) -> Findings {
     let mut f = Findings::default();
     f.extend(flowtables(ruleset, config));
     for c in nftscan::notrack_chains(ruleset) {
@@ -677,7 +678,12 @@ pub fn ruleset(ruleset: &Value, config: &Resolved) -> Findings {
         );
     }
     let uplinks: Vec<&str> = config.uplinks.iter().map(|u| u.interface.as_str()).collect();
-    for (c, on) in nftscan::source_nat(ruleset, &uplinks) {
+    // In host mode PolyWAN translates nothing (FR-CFG-11).
+    let translating = !config.downlinks.is_empty();
+    for (c, on) in nftscan::source_nat(ruleset, &uplinks, downlinks)
+        .into_iter()
+        .filter(|_| translating)
+    {
         let (lines, through) = match &on {
             nftscan::NatOn::Every => (
                 "the lines".to_owned(),
@@ -715,11 +721,10 @@ pub fn writers(ruleset: &Value, config: &Resolved) -> Findings {
     }
     let field = config.routing.fwmark_mask.mask();
     // An example writer of one byte outside the field.
-    let own: u32 = if field & 0x0000_ff00 == 0 {
-        0x0000_ff00
-    } else {
-        0x0000_00ff
-    };
+    let own: u32 = [0x0000_ff00, 0x0000_00ff, 0x00ff_0000, 0xff00_0000]
+        .into_iter()
+        .find(|b| b & field == 0)
+        .expect("an 8-bit field leaves a byte free");
     let value = 0x1212_1212 & own;
     for (c, what) in nftscan::mark_writers(ruleset, field) {
         let key = if what == "packet" { "meta mark" } else { "ct mark" };
@@ -904,6 +909,27 @@ pub fn forwarding(read: impl Fn(&str) -> std::io::Result<String>) -> Vec<Family>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The remedy's example never touches PolyWAN's bits, also with a field
+    /// across two bytes (PK6-R17).
+    #[test]
+    fn mark_writer_remedy_keeps_the_field() {
+        for (mask, example) in [
+            ("0xff000000", "& 0xffff00ff | 0x00001200"),
+            ("0x000001fe", "& 0xff00ffff | 0x00120000"),
+        ] {
+            let cfg = crate::config::resolved(&format!(
+                "[routing]\nfwmark_mask = {mask}\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n"
+            ));
+            let r: Value = serde_json::from_str(
+                r#"{"nftables":[{"rule":{"family":"inet","table":"t","chain":"c","expr":[{"mangle":{"key":{"meta":{"key":"mark"}},"value":1}}]}}]}"#,
+            )
+            .unwrap();
+            let f = writers(&r, &cfg);
+            assert_eq!(f.items.len(), 1);
+            assert!(f.items[0].message.contains(example), "{}", f.items[0].message);
+        }
+    }
 
     #[test]
     fn real_uid_is_the_first_field_of_uid() {
@@ -1146,7 +1172,7 @@ mod tests {
             r#"{"nftables":[{"flowtable":{"family":"inet","table":"f","name":"ft","dev":["lan","wana"]}}]}"#,
         )
         .unwrap();
-        assert_eq!(ruleset(&r, &cfg).errors().len(), 2, "uplink and downlink");
+        assert_eq!(ruleset(&r, &cfg, &[]).errors().len(), 2, "uplink and downlink");
         let r: Value = serde_json::from_str(
             r#"{"nftables":[{"flowtable":{"family":"inet","table":"f","name":"ft","dev":"wan*"}},{"flowtable":{"family":"ip","table":"g","name":"other","dev":"eth9"}}]}"#,
         )

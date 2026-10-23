@@ -210,22 +210,22 @@ impl Canon {
             .any(|(ct, v)| !ct && matches!(v, 0x81..=0x9f | 0xc1..=0xdf))
     }
 
-    /// A local policy's filter rule: it matches a uid, or the field with
-    /// the values a `user` or a group policy sees, and labels or ends with
-    /// a verdict (an administrator's accounting rule does neither).
+    /// A local policy's filter rule: it matches the field with the values a
+    /// `user` policy (with its uid) or a group policy sees, and labels or
+    /// ends with a verdict (an administrator's rule on a uid alone is
+    /// none).
     fn local_policy(&self, mask: FwMask) -> bool {
         let groups = (mask.encode(FieldValue::raw(0xa0)), mask.encode(FieldValue::raw(0xbf)));
         let acts = self.verdict.is_some() || !self.labels.is_empty();
-        acts && (self.skuid.is_some()
-            || self.mark.as_ref().is_some_and(|t| {
-                t.mask == mask.mask()
-                    && !t.negated
-                    && t.set.is_none()
-                    && !t.values.is_empty()
-                    && t.values
-                        .iter()
-                        .all(|(a, b)| (*a == 0 && *b == 0) || (groups.0 <= *a && *b <= groups.1))
-            }))
+        acts && (self.mark.as_ref().is_some_and(|t| {
+            t.mask == mask.mask()
+                && !t.negated
+                && t.set.is_none()
+                && !t.values.is_empty()
+                && t.values
+                    .iter()
+                    .all(|(a, b)| (*a == 0 && *b == 0) || (groups.0 <= *a && *b <= groups.1))
+        }))
     }
 }
 

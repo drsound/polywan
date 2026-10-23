@@ -1144,7 +1144,22 @@ async fn system_findings(system: &System, cfg: &Resolved) -> checks::Findings {
         f.extend(checks::networkd(Path::new("/")));
     }
     match nftctl::ruleset(&cfg.firewall.nft_path).await {
-        Ok(r) => f.extend(checks::ruleset(&r, cfg)),
+        Ok(r) => {
+            // The networks of the downlinks' global addresses (FR-NAT-4).
+            let downlinks: Vec<ipnet::IpNet> = system
+                .addresses
+                .values()
+                .filter(|a| a.scope == 0)
+                .filter(|a| {
+                    system
+                        .links
+                        .get(&a.index)
+                        .is_some_and(|l| cfg.downlinks.contains(&l.name))
+                })
+                .filter_map(|a| ipnet::IpNet::new(a.address, a.prefix_len).ok().map(|n| n.trunc()))
+                .collect();
+            f.extend(checks::ruleset(&r, cfg, &downlinks));
+        }
         Err(e) => f.notes.push(format!("cannot inspect the nftables ruleset: {e}")),
     }
     f
@@ -3024,14 +3039,15 @@ impl Daemon {
             Ok(listing) => {
                 // The kernel holds this table, whatever the configuration
                 // became meanwhile: the next pass compares against it.
-                self.nft_applied = Some((flight.table, flight.configured));
-                self.nft_missing = false;
                 if flight.replace {
                     // A replacement resets the counters (FR-FW-7, FR-KS-6).
                     self.forward_watch.restart();
-                    self.rejections.restart();
+                    self.rejections
+                        .restart(flight.table.counters.iter().map(|c| c.name.clone()));
                     self.nft_listing = listing;
                 }
+                self.nft_applied = Some((flight.table, flight.configured));
+                self.nft_missing = false;
                 self.applied_ops += 1;
             }
             Err(error) => self.failed(
