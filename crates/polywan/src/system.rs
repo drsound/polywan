@@ -285,10 +285,13 @@ impl System {
             .collect()
     }
 
+    /// The routes of one table, in key order: a range of the map, whose
+    /// keys start with the family and the table.
     pub fn routes_in(&self, family: Family, table: u32) -> impl Iterator<Item = &ObservedRoute> {
         self.routes
-            .values()
-            .filter(move |r| r.family == family && r.table == table)
+            .range((family, table, None, 0, Via::Table)..)
+            .take_while(move |(k, _)| k.0 == family && k.1 == table)
+            .map(|(_, r)| r)
     }
 }
 

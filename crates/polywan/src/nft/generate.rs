@@ -42,6 +42,34 @@ fn portal_set(id: UplinkId) -> String {
     format!("portal_{id}")
 }
 
+/// FR-FW-7's counter of downlink `k` in family `f`.
+fn forwarded_counter(which: &str, k: usize, f: Family) -> String {
+    format!("fw_{which}_{k}_{f}")
+}
+
+/// FR-KS-6's verdict counter of `stage` for uplink `id` in family `f`.
+fn kill_switch_counter(stage: Stage, id: UplinkId, f: Family) -> String {
+    format!("ks_{}_{id}_{f}", stage.word())
+}
+
+/// FR-KS-12's counter of the local-network exception of uplink `id`.
+fn local_counter(id: UplinkId) -> String {
+    format!("ks_local_{id}")
+}
+
+/// IPv4's multicast and limited broadcast destinations.
+fn v4_non_unicast() -> Vec<ipnet::IpNet> {
+    vec![
+        "224.0.0.0/4".parse().expect("prefix"),
+        "255.255.255.255/32".parse().expect("prefix"),
+    ]
+}
+
+/// IPv6's multicast destinations.
+fn v6_multicast() -> Vec<ipnet::IpNet> {
+    vec!["ff00::/8".parse().expect("prefix")]
+}
+
 /// The field values a `user` local policy sees (FR-POL-6), one named set
 /// that every such policy's filter rules test.
 pub(super) const USER_FIELDS: &str = "user_fields";
@@ -210,13 +238,6 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn members(&self, selection: Number) -> Vec<UplinkId> {
-        self.cfg
-            .selection(selection)
-            .map(|s| s.tiers.iter().flatten().copied().collect())
-            .unwrap_or_default()
-    }
-
     fn selection_key(&self, selection: Number) -> String {
         self.cfg
             .selection(selection)
@@ -245,12 +266,9 @@ impl<'a> Gen<'a> {
     /// (multicast is left out: Linux's IPv6 multicast forwarding gives the
     /// forward hook the egress device as the input device).
     fn forwarded_count(&self, k: usize, name: &str, f: Family, which: &str) -> Line {
-        let multicast: Vec<ipnet::IpNet> = match f {
-            Family::V4 => vec![
-                "224.0.0.0/4".parse().expect("prefix"),
-                "255.255.255.255/32".parse().expect("prefix"),
-            ],
-            Family::V6 => vec!["ff00::/8".parse().expect("prefix")],
+        let multicast = match f {
+            Family::V4 => v4_non_unicast(),
+            Family::V6 => v6_multicast(),
         };
         Line::Rule(
             Rule::new(vec![
@@ -259,7 +277,7 @@ impl<'a> Gen<'a> {
                 Match::NfProto(f),
                 Match::NotDaddr(multicast),
             ])
-            .set(Statement::Count(format!("fw_{which}_{k}_{f}"))),
+            .set(Statement::Count(forwarded_counter(which, k, f))),
         )
     }
 
@@ -282,16 +300,8 @@ impl<'a> Gen<'a> {
             "Multicast and broadcast that the packet type misses (tunnels deliver",
         ));
         l.push(Line::Note("them as host packets) are not assigned either (S2)."));
-        l.push(Line::Rule(
-            Rule::new(vec![Match::Daddr(vec![
-                "224.0.0.0/4".parse().expect("prefix"),
-                "255.255.255.255/32".parse().expect("prefix"),
-            ])])
-            .returns(),
-        ));
-        l.push(Line::Rule(
-            Rule::new(vec![Match::Daddr(vec!["ff00::/8".parse().expect("prefix")])]).returns(),
-        ));
+        l.push(Line::Rule(Rule::new(vec![Match::Daddr(v4_non_unicast())]).returns()));
+        l.push(Line::Rule(Rule::new(vec![Match::Daddr(v6_multicast())]).returns()));
         l.push(Line::Rule(
             Rule::new(vec![
                 Match::NfProto(Family::V4),
@@ -332,42 +342,37 @@ impl<'a> Gen<'a> {
         for p in &self.cfg.policies {
             l.extend(self.policy(p).into_iter().map(Line::Rule));
         }
-        if self.downlinks.is_empty() {
-            return self.chain_prerouting(l);
-        }
-        if self.kill_switch {
-            l.push(Line::Note(
-                "Unclaimed connections during a portal-login window (FR-KS-4).",
-            ));
-            for (u, _) in &self.uplinks {
-                l.push(Line::Rule(
-                    Rule::new(vec![
-                        Match::Iif(Ifaces::In("downlinks")),
-                        Match::Direction(Direction::Original),
-                        Match::NfProtoIn(portal_set(u.id)),
-                    ])
-                    .set(Statement::SetLabel(Label::member(u.id)))
-                    .comment(format!("uplink {} (id {}): portal-login window", u.name, u.id)),
+        if !self.downlinks.is_empty() {
+            if self.kill_switch {
+                l.push(Line::Note(
+                    "Unclaimed connections during a portal-login window (FR-KS-4).",
                 ));
+                for (u, _) in &self.uplinks {
+                    l.push(Line::Rule(
+                        Rule::new(vec![
+                            Match::Iif(Ifaces::In("downlinks")),
+                            Match::Direction(Direction::Original),
+                            Match::NfProtoIn(portal_set(u.id)),
+                        ])
+                        .set(Statement::SetLabel(Label::member(u.id)))
+                        .comment(format!("uplink {} (id {}): portal-login window", u.name, u.id)),
+                    ));
+                }
+            }
+            if self.labels {
+                l.push(Line::Note("Unclaimed UDP: classified by the default stage (FR-UDP-2)."));
+                let mut labels = BTreeSet::from([Label::F]);
+                if self.recovery {
+                    labels.insert(Label::R);
+                }
+                let r = Rule::new(vec![
+                    Match::Iif(Ifaces::In("downlinks")),
+                    Match::Direction(Direction::Original),
+                    Match::L4(vec![L4::Udp]),
+                ]);
+                l.push(Line::Rule(Self::labelled(r, &labels).returns()));
             }
         }
-        if self.labels {
-            l.push(Line::Note("Unclaimed UDP: classified by the default stage (FR-UDP-2)."));
-            let mut labels = BTreeSet::from([Label::F]);
-            if self.recovery {
-                labels.insert(Label::R);
-            }
-            let r = Rule::new(vec![
-                Match::Iif(Ifaces::In("downlinks")),
-                Match::Direction(Direction::Original),
-                Match::L4(vec![L4::Udp]),
-            ]);
-            l.push(Line::Rule(Self::labelled(r, &labels).returns()));
-        }
-        self.chain_prerouting(l)
-    }
-
-    fn chain_prerouting(&self, lines: Vec<Line>) -> Chain {
         Chain {
             name: "prerouting",
             purpose:
@@ -378,7 +383,7 @@ impl<'a> Gen<'a> {
                 hook: Hook::Prerouting,
                 priority: MARK_PRIORITY,
             }),
-            lines,
+            lines: l,
         }
     }
 
@@ -419,7 +424,7 @@ impl<'a> Gen<'a> {
         if !self.labels {
             return vec![base(l4).returns()];
         }
-        let m: BTreeSet<Label> = self.members(p.selection).into_iter().map(Label::member).collect();
+        let m: BTreeSet<Label> = self.cfg.members(p.selection).into_iter().map(Label::member).collect();
         let mut udp = m.clone();
         if !p.terminal {
             udp.insert(Label::F);
@@ -512,9 +517,7 @@ impl<'a> Gen<'a> {
             l.push(Line::Rule(
                 Rule::new(vec![Match::FibDaddr(vec![AddrType::Broadcast, AddrType::Multicast])]).returns(),
             ));
-            l.push(Line::Rule(
-                Rule::new(vec![Match::Daddr(vec!["ff00::/8".parse().expect("prefix")])]).returns(),
-            ));
+            l.push(Line::Rule(Rule::new(vec![Match::Daddr(v6_multicast())]).returns()));
         }
         l.push(Line::Rule(Rule::new(vec![Match::RouterIcmpv6]).returns()));
         for (s, d) in [(68, 67), (546, 547)] {
@@ -647,7 +650,7 @@ impl<'a> Gen<'a> {
             m.extend(extra);
             Rule::new(m).comment(text.clone())
         };
-        let members = self.members(p.selection);
+        let members = self.cfg.members(p.selection);
         let mut v = Vec::new();
         // The authorisation does not depend on the first egress (FR-KS-4).
         if self.kill_switch && p.managed && !members.is_empty() {
@@ -710,16 +713,8 @@ impl<'a> Gen<'a> {
             self.forwarded_counts(&mut l, "left");
         }
         l.push(Line::Note("Only unicast traffic is marked (§4.8)."));
-        l.push(Line::Rule(
-            Rule::new(vec![Match::Daddr(vec![
-                "224.0.0.0/4".parse().expect("prefix"),
-                "255.255.255.255/32".parse().expect("prefix"),
-            ])])
-            .returns(),
-        ));
-        l.push(Line::Rule(
-            Rule::new(vec![Match::Daddr(vec!["ff00::/8".parse().expect("prefix")])]).returns(),
-        ));
+        l.push(Line::Rule(Rule::new(vec![Match::Daddr(v4_non_unicast())]).returns()));
+        l.push(Line::Rule(Rule::new(vec![Match::Daddr(v6_multicast())]).returns()));
         l.push(Line::Note("Subnet-directed broadcasts of the egress interface (S2)."));
         l.push(Line::Rule(
             Rule::new(vec![Match::NfProto(Family::V4), Match::FibDaddrOifBroadcast]).returns(),
@@ -855,7 +850,7 @@ impl<'a> Gen<'a> {
                         m.extend(extra);
                         let mut r = Rule::new(m);
                         if stage == Stage::Post {
-                            r = r.set(Statement::Count(format!("ks_local_{}", u.id)));
+                            r = r.set(Statement::Count(local_counter(u.id)));
                         }
                         l.push(Line::Rule(r.returns().comment(text.clone())));
                     }
@@ -870,7 +865,7 @@ impl<'a> Gen<'a> {
         }
         for (u, name) in &self.uplinks {
             for f in Family::ALL {
-                let counter = Statement::Count(format!("ks_{}_{}_{f}", stage.word(), u.id));
+                let counter = Statement::Count(kill_switch_counter(stage, u.id, f));
                 let text = format!("uplink {} (id {}), {f}: blocked by the kill switch", u.name, u.id);
                 let base = vec![Match::Oif(Ifaces::One((*name).into())), Match::NfProto(f)];
                 if stage == Stage::Post {
@@ -1000,7 +995,7 @@ impl<'a> Gen<'a> {
             for (k, name) in &self.downlinks {
                 for f in &self.managed {
                     v.push(Counter {
-                        name: format!("fw_{which}_{k}_{f}"),
+                        name: forwarded_counter(which, *k, *f),
                         comment: format!("downlink {name}, {f}: new forwarded connections {what} (FR-FW-7)"),
                     });
                 }
@@ -1011,7 +1006,7 @@ impl<'a> Gen<'a> {
                 for (u, _) in &self.uplinks {
                     for f in Family::ALL {
                         v.push(Counter {
-                            name: format!("ks_{}_{}_{f}", stage.word(), u.id),
+                            name: kill_switch_counter(stage, u.id, f),
                             comment: format!(
                                 "uplink {} (id {}), {f}: blocked by the kill switch's {} stage",
                                 u.name,
@@ -1026,7 +1021,7 @@ impl<'a> Gen<'a> {
         if self.local_network {
             for (u, _) in &self.uplinks {
                 v.push(Counter {
-                    name: format!("ks_local_{}", u.id),
+                    name: local_counter(u.id),
                     comment: format!(
                         "uplink {} (id {}): packets the local-network exception permitted",
                         u.name, u.id

@@ -234,6 +234,13 @@ impl Resolved {
         self.selections.iter().find(|s| s.number == number)
     }
 
+    /// The uplinks of selection `number`, every tier.
+    pub fn members(&self, number: Number) -> Vec<UplinkId> {
+        self.selection(number)
+            .map(|s| s.tiers.iter().flatten().copied().collect())
+            .unwrap_or_default()
+    }
+
     /// The number bound to a key of this configuration.
     pub fn number(&self, kind: BindingKind, key: &str) -> Option<u8> {
         self.bindings

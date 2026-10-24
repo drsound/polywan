@@ -127,22 +127,11 @@ pub async fn run(
                 debug!("nftables marker: {e}; draining to the end");
             }
             loop {
-                let (events, done) = o
-                    .nftables
-                    .drain(BATCH)
-                    .map_err(|e| format!("nftables subscription: {e}"))?;
-                for e in events {
-                    send(Observed::Nftables(e)).await?;
-                }
-                if done {
+                if forward_nftables(&mut o.nftables, &send).await? {
                     break;
                 }
                 if $routes {
-                    let (chunk, _) = o
-                        .routes
-                        .drain(BATCH)
-                        .map_err(|e| format!("netlink subscription: {e}"))?;
-                    forward(chunk, &send).await?;
+                    forward_routes(&mut o.routes, &send).await?;
                 }
                 while let Ok(r) = requests.try_recv() {
                     take!(r, false);
@@ -175,10 +164,7 @@ pub async fn run(
                     let mut all = vec![first];
                     all.extend(o.routes.drain(BATCH).map_err(|e| format!("netlink subscription: {e}"))?.0);
                     forward(all, &send).await?;
-                    let (events, _) = o.nftables.drain(BATCH).map_err(|e| format!("nftables subscription: {e}"))?;
-                    for e in events {
-                        send(Observed::Nftables(e)).await?;
-                    }
+                    forward_nftables(&mut o.nftables, &send).await?;
                     for _ in 0..ADVERTISEMENTS {
                         let Ok(i) = o.advertisements.try_recv() else { break };
                         send(Observed::RouterAdvertisement(i)).await?;
@@ -188,12 +174,8 @@ pub async fn run(
                 e = o.nftables.next() => {
                     let e = e.map_err(|e| format!("nftables subscription: {e}"))?;
                     send(Observed::Nftables(e)).await?;
-                    let (events, _) = o.nftables.drain(BATCH).map_err(|e| format!("nftables subscription: {e}"))?;
-                    for e in events {
-                        send(Observed::Nftables(e)).await?;
-                    }
-                    let (chunk, _) = o.routes.drain(BATCH).map_err(|e| format!("netlink subscription: {e}"))?;
-                    forward(chunk, &send).await?;
+                    forward_nftables(&mut o.nftables, &send).await?;
+                    forward_routes(&mut o.routes, &send).await?;
                     for _ in 0..ADVERTISEMENTS {
                         let Ok(i) = o.advertisements.try_recv() else { break };
                         send(Observed::RouterAdvertisement(i)).await?;
@@ -222,21 +204,10 @@ pub async fn run(
             debug!("netlink marker: {e}; draining to the end");
         }
         loop {
-            let (chunk, done) = o
-                .routes
-                .drain(BATCH)
-                .map_err(|e| format!("netlink subscription: {e}"))?;
-            forward(chunk, &send).await?;
-            if done {
+            if forward_routes(&mut o.routes, &send).await? {
                 break;
             }
-            let (events, _) = o
-                .nftables
-                .drain(BATCH)
-                .map_err(|e| format!("nftables subscription: {e}"))?;
-            for e in events {
-                send(Observed::Nftables(e)).await?;
-            }
+            forward_nftables(&mut o.nftables, &send).await?;
             while let Ok(r) = requests.try_recv() {
                 take!(r, o.retired.is_empty());
             }
@@ -282,6 +253,32 @@ pub async fn run(
 }
 
 /// Forwards notifications in items of at most [`BATCH`].
+/// Forwards up to [`BATCH`] queued routing notifications; whether the
+/// marker was reached.
+async fn forward_routes<F, Fut>(sub: &mut Subscription, send: &F) -> Result<bool, String>
+where
+    F: Fn(Observed) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let (chunk, done) = sub.drain(BATCH).map_err(|e| format!("netlink subscription: {e}"))?;
+    forward(chunk, send).await?;
+    Ok(done)
+}
+
+/// Forwards up to [`BATCH`] queued nftables notifications, one item each;
+/// whether the marker was reached.
+async fn forward_nftables<F, Fut>(sub: &mut nftables::Subscription, send: &F) -> Result<bool, String>
+where
+    F: Fn(Observed) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let (events, done) = sub.drain(BATCH).map_err(|e| format!("nftables subscription: {e}"))?;
+    for e in events {
+        send(Observed::Nftables(e)).await?;
+    }
+    Ok(done)
+}
+
 async fn forward<F, Fut>(all: Vec<Notification>, send: &F) -> Result<(), String>
 where
     F: Fn(Observed) -> Fut,

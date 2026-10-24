@@ -66,7 +66,7 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, settling: bool) ->
         settling,
     };
     for r in system.routes.values() {
-        if r.protocol != protocol || !layout.tables().contains(&r.table) {
+        if !crate::reconcile::is_own_route(r, layout, protocol) {
             continue;
         }
         let Some(route) = r.as_planned() else { continue };

@@ -175,7 +175,8 @@ pub enum Done {
     NftInspected {
         seq: u64,
         table: Result<Option<nftctl::Listing>, String>,
-        flowtables: Result<Value, String>,
+        /// The terse ruleset: the flowtables (FR-CT-2) and the writers of
+        /// other tables (§7.4).
         ruleset: Result<Value, String>,
     },
     NftCounters {
@@ -632,7 +633,6 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
             NftJob::Inspect { seq, nft } => Done::NftInspected {
                 seq,
                 table: nftctl::table(&nft).await,
-                flowtables: nftctl::flowtables(&nft).await,
                 ruleset: nftctl::ruleset(&nft).await,
             },
             NftJob::Counters { seq, nft, chains } => Done::NftCounters {

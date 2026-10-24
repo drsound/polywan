@@ -135,6 +135,18 @@ struct Retry {
     backoff: Duration,
 }
 
+impl Retry {
+    /// The retry after one more failure of an attempt last retried as
+    /// `previous`: 1 s, doubling up to 60 s (FR-REC-5).
+    fn after(previous: Option<&Retry>) -> Retry {
+        let backoff = previous.map_or(Duration::from_secs(1), |r| (r.backoff * 2).min(Duration::from_secs(60)));
+        Retry {
+            at: Instant::now() + backoff,
+            backoff,
+        }
+    }
+}
+
 /// The backoff key of a failed application of the global sysctls.
 const SYSCTL_ATTEMPT: &str = "sysctls";
 
@@ -233,8 +245,6 @@ enum Active {
     Applying {
         target: Option<u64>,
         since: Instant,
-        /// The test hook step before the answer (AS-46).
-        step: &'static str,
         answer: Pending,
         reply: oneshot::Sender<Answer>,
     },
@@ -257,6 +267,15 @@ enum Pending {
 }
 
 impl Pending {
+    /// The test hook step before the answer (AS-46).
+    fn step(&self) -> &'static str {
+        match self {
+            Pending::Drain { drained: true, .. } => "respond drain",
+            Pending::Drain { drained: false, .. } => "respond undrain",
+            Pending::Reload { .. } => "respond reload",
+        }
+    }
+
     /// The answer once applied in `generation`, or with the steps that
     /// failed: `partial`, status 200 (FR-API-3, FR-REC-5).
     fn answer(self, generation: Option<u64>, failed: Vec<FailedStep>) -> Answer {
@@ -486,10 +505,8 @@ struct Daemon {
     /// The tables whose confirming read is due or in flight: no pass plans
     /// until a read of each succeeds (IMPL-4, PK7-D19, PK7-D21).
     confirm: BTreeSet<(Family, u32)>,
-    /// The installation phase the diff follows (FR-REC-1, FR-REC-8), and
-    /// the startup's classification, for `daemon_started`.
+    /// The installation phase the diff follows (FR-REC-1, FR-REC-8).
     phase: reconcile::Phase,
-    startup: String,
     reload: Option<ReloadPhase>,
     reload_again: bool,
     /// A SIGHUP reload waits for the command writing its intent (a drain,
@@ -924,7 +941,6 @@ pub async fn run(opts: Options) -> Result<()> {
         rules_reread: None,
         rules_flight: None,
         confirm: BTreeSet::new(),
-        startup: String::new(),
         config_findings: status_findings(&config_warnings),
         file_differs_since: None,
         file_findings: Vec::new(),
@@ -1110,9 +1126,9 @@ pub async fn run(opts: Options) -> Result<()> {
     // (FR-REC-3, FR-REC-5).
     d.sysctls_pending.extend(d.sysctl_scopes());
     d.load_checkpoint();
-    if d.cfg.firewall.mode == FirewallMode::Managed
-        && let Ok(Some(listing)) = nftctl::table(&d.cfg.firewall.nft_path).await
-    {
+    let listing = nftctl::table(&d.cfg.firewall.nft_path).await;
+    let managed = d.cfg.firewall.mode == FirewallMode::Managed;
+    if managed && let Ok(Some(l)) = &listing {
         // The assignments the table has.
         let mask = d.cfg.routing.fwmark_mask;
         d.nft_adopted = Some(
@@ -1120,7 +1136,7 @@ pub async fn run(opts: Options) -> Result<()> {
                 .into_iter()
                 .filter(|(k, interface)| {
                     nftctl::assigns(
-                        &listing.structure,
+                        &l.structure,
                         k.family.key(),
                         interface,
                         mask.encode(FieldValue::path(k.uplink)),
@@ -1129,10 +1145,10 @@ pub async fn run(opts: Options) -> Result<()> {
                 .collect(),
         );
     }
-    let listing = nftctl::table(&d.cfg.firewall.nft_path).await;
     // FR-REC-8: the startup classification, before any mutation.
-    let table = d.cfg.firewall.mode == FirewallMode::Managed && matches!(listing, Ok(Some(_)));
-    d.phase = d.classify(table);
+    let table = managed && matches!(listing, Ok(Some(_)));
+    let (phase, startup) = d.classify(table);
+    d.phase = phase;
     d.check_nft(listing);
     d.refresh_kill_switch();
     info!(
@@ -1154,7 +1170,7 @@ pub async fn run(opts: Options) -> Result<()> {
             start: Some(start),
             digest: Some(d.cfg.digest.clone()),
         },
-        format!("polywan {} started: {}", env!("CARGO_PKG_VERSION"), d.startup),
+        format!("polywan {} started: {}", env!("CARGO_PKG_VERSION"), startup),
     ));
     if d.cfg.firewall.mode == FirewallMode::External {
         // FR-FW-2.
@@ -1216,9 +1232,7 @@ async fn end_windows(cfg: &Resolved, layout: Layout, system: &System, client: &C
                 let flush: String = l
                     .elements
                     .iter()
-                    .filter(|(name, elements)| {
-                        (name.starts_with("portal_") || name.as_str() == "bootstrap") && !elements.is_empty()
-                    })
+                    .filter(|(name, elements)| nft::window_set(name) && !elements.is_empty())
                     .map(|(name, _)| format!("flush set inet {} {name}\n", nft::TABLE))
                     .collect();
                 if !flush.is_empty()
@@ -1252,6 +1266,12 @@ async fn end_windows(cfg: &Resolved, layout: Layout, system: &System, client: &C
 /// The table of a configuration on the system as observed (FR-FW-5): the
 /// configured names until package 12 follows `permanent_mac`, the runtime
 /// sets' elements from package 9.
+/// Whether two tables are equal; the same allocation first, since the
+/// desired table changes only at a reload or a snapshot change.
+fn same_table(a: &Arc<nft::Table>, b: &Arc<nft::Table>) -> bool {
+    Arc::ptr_eq(a, b) || **a == **b
+}
+
 fn nft_table(cfg: &Resolved) -> Arc<nft::Table> {
     let mut snapshot = nft::Snapshot::from_config(cfg);
     // A scenario's local networks, until package 9 derives them.
@@ -1370,9 +1390,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
     {
         let snapshot = nft::Snapshot::from_config(cfg);
         let table = nft::generate(cfg, &snapshot);
-        let transports = nftctl::element_drift(&table, &l.elements, now_ms())
-            .iter()
-            .any(|s| s.starts_with("transport_"));
+        let transports = external::transports_differ(&table, &l, now_ms());
         let found = external::compare(cfg, &snapshot, &table, &l.structure, transports);
         if !found.is_empty() {
             f.warning(
@@ -1546,19 +1564,18 @@ impl Daemon {
     /// FR-REC-8: classifies PolyWAN's artifacts against the layout: none
     /// (cold installation), complete (adoption), or partial (the kinds of
     /// every installation's static rules, or the table, missing), which
-    /// selects the diff's phase (design note 7 D12). Logged; `daemon_started`
-    /// says it too.
-    fn classify(&mut self, table: bool) -> reconcile::Phase {
+    /// selects the diff's phase (design note 7 D12). Logged, and returned
+    /// with the words `daemon_started` says.
+    fn classify(&self, table: bool) -> (reconcile::Phase, String) {
         let observed = reconcile::observed_rules(&self.system, self.layout, self.protocol);
         let routes = self
             .system
             .routes
             .values()
-            .any(|r| r.protocol == self.protocol && self.layout.tables().contains(&r.table));
+            .any(|r| reconcile::is_own_route(r, self.layout, self.protocol));
         if observed.is_empty() && !routes && !table {
             info!("startup: no PolyWAN artifact present: cold installation");
-            self.startup = "cold installation".into();
-            return reconcile::Phase::Installing;
+            return (reconcile::Phase::Installing, "cold installation".into());
         }
         // The kinds FR-REC-8 lists (guards and landings, selection rules,
         // local policy pairs, overlay rules, the table), from the desired
@@ -1588,13 +1605,14 @@ impl Daemon {
         }
         if missing.is_empty() {
             info!("startup: PolyWAN's artifacts present: adoption");
-            self.startup = "adoption".into();
-            reconcile::Phase::Active
+            (reconcile::Phase::Active, "adoption".into())
         } else {
             let missing: Vec<String> = missing.into_iter().collect();
             warn!(missing = ?missing, "startup: PolyWAN's artifacts partly present: repairing what is missing first");
-            self.startup = format!("partial state repaired (missing: {})", missing.join(", "));
-            reconcile::Phase::Repairing
+            (
+                reconcile::Phase::Repairing,
+                format!("partial state repaired (missing: {})", missing.join(", ")),
+            )
         }
     }
 
@@ -1679,9 +1697,7 @@ impl Daemon {
                 }
                 Ok(None) => {
                     // Only the missing table is reported (FR-REC-8).
-                    if replace_findings(&mut self.nft_findings.external, Vec::new()) {
-                        self.status_dirty = true;
-                    }
+                    self.status_dirty |= replace_findings(&mut self.nft_findings.external, Vec::new());
                     self.recover("external_ruleset_mismatch");
                     if !self.degraded.contains("external_ruleset_missing") {
                         self.degrade("external_ruleset_missing");
@@ -1714,16 +1730,7 @@ impl Daemon {
                 let mut held = false;
                 if differs && self.nft_applied.is_some() {
                     warn!("the nftables table is missing or was changed by a third party; it will be replaced");
-                    self.count_removal(RepairedKind::Nftables, Removed::Table);
-                    self.table_changes += 1;
-                    let kill_switch = self.cfg.routing.overlay_kill_switch;
-                    if kill_switch {
-                        self.kill_switch_compromised();
-                    }
-                    // FR-COEX-4: held while the kind is in conflict, never
-                    // with the kill switch on (FR-KS-8).
-                    held = !kill_switch && !self.immediate_repairs(RepairedKind::Nftables);
-                    self.held_table |= held;
+                    held = self.table_tampered();
                 }
                 self.nft_missing = !held && (differs || self.nft_listing.is_none());
             }
@@ -1789,9 +1796,7 @@ impl Daemon {
         // Package 9 gives the snapshot the derived transports (the export
         // writes them); until then no overlay is configured here.
         let snapshot = nft::Snapshot::from_config(&self.cfg);
-        let transports = nftctl::element_drift(&self.nft_table, &l.elements, now_ms())
-            .iter()
-            .any(|s| s.starts_with("transport_"));
+        let transports = external::transports_differ(&self.nft_table, l, now_ms());
         let found = external::compare(&self.cfg, &snapshot, &self.nft_table, &l.structure, transports);
         let since = events::rfc3339(std::time::SystemTime::now());
         let findings: Vec<Finding> = if found.is_empty() {
@@ -1810,9 +1815,7 @@ impl Daemon {
             .into_iter()
             .collect()
         };
-        if replace_findings(&mut self.nft_findings.external, findings) {
-            self.status_dirty = true;
-        }
+        self.status_dirty |= replace_findings(&mut self.nft_findings.external, findings);
     }
 
     /// Other software's writers of PolyWAN's labels and marks, from a
@@ -1823,9 +1826,7 @@ impl Daemon {
             Ok(r) => {
                 let since = events::rfc3339(std::time::SystemTime::now());
                 let found = writer_findings(&checks::writers(r, &self.cfg), &since);
-                if replace_findings(&mut self.nft_findings.writers, found) {
-                    self.status_dirty = true;
-                }
+                self.status_dirty |= replace_findings(&mut self.nft_findings.writers, found);
             }
             Err(e) => warn!("nftables ruleset listing failed: {e}"),
         }
@@ -1912,9 +1913,7 @@ impl Daemon {
                 ))
             })
             .collect();
-        if replace_findings(&mut self.nft_findings.forwarding, findings) {
-            self.status_dirty = true;
-        }
+        self.status_dirty |= replace_findings(&mut self.nft_findings.forwarding, findings);
     }
 
     /// The kill switch's detections on the system as observed (FR-KS-1,
@@ -1944,9 +1943,7 @@ impl Daemon {
         } else {
             self.degrade("kill_switch_unmanaged_family");
         }
-        if replace_findings(&mut self.nft_findings.kill_switch, findings) {
-            self.status_dirty = true;
-        }
+        self.status_dirty |= replace_findings(&mut self.nft_findings.kill_switch, findings);
     }
 
     fn count_removal(&mut self, kind: RepairedKind, removed: Removed) {
@@ -2019,7 +2016,13 @@ impl Daemon {
         let kind = self.layout.kind(r.priority);
         self.immediate_repairs(RepairedKind::Rule)
             || kind == Some(RuleKind::TransitionGuard)
-            || (self.cfg.routing.overlay_kill_switch && kind.is_some_and(|k| self.kill_switch_kinds.contains(&k)))
+            || self.kill_switch_rule(kind)
+    }
+
+    /// Whether a rule of `kind` is one of the kill switch's artifacts while
+    /// it is on (FR-KS-8).
+    fn kill_switch_rule(&self, kind: Option<RuleKind>) -> bool {
+        self.cfg.routing.overlay_kill_switch && kind.is_some_and(|k| self.kill_switch_kinds.contains(&k))
     }
 
     /// Whether repairs of `kind` are held (FR-COEX-4).
@@ -2142,7 +2145,7 @@ impl Daemon {
         };
         let removed_rule = match &message {
             RouteNetlinkMessage::DelRule(r) => crate::netlink::msg::ObservedRule::parse(r)
-                .filter(|o| o.protocol == self.protocol && self.layout.priorities().contains(&o.priority)),
+                .filter(|o| reconcile::is_own_rule(o, self.layout, self.protocol)),
             _ => None,
         };
         let mut removed_route = None;
@@ -2158,7 +2161,7 @@ impl Daemon {
                         if let Some(table) = self.system.stale_after(&self.scope, &r, deleted, flags) {
                             self.reread.insert(table);
                         }
-                        if deleted && r.protocol == self.protocol && self.layout.tables().contains(&r.table) {
+                        if deleted && reconcile::is_own_route(&r, self.layout, self.protocol) {
                             removed_route = Some(((r.family, r.table), r.as_planned()));
                         }
                         self.system.apply_route(&self.scope, r, deleted)
@@ -2181,7 +2184,7 @@ impl Daemon {
             );
             self.count_removal(RepairedKind::Rule, Removed::rule(&r));
             let kind = self.layout.kind(r.priority);
-            if self.cfg.routing.overlay_kill_switch && kind.is_some_and(|k| self.kill_switch_kinds.contains(&k)) {
+            if self.kill_switch_rule(kind) {
                 self.kill_switch_compromised();
             }
             if !self.repair_rule_at_once(&r) {
@@ -2692,7 +2695,6 @@ impl Daemon {
         self.command = Some(Active::Applying {
             target: None,
             since: Instant::now(),
-            step: if drain { "respond drain" } else { "respond undrain" },
             answer: Pending::Drain {
                 uplink: name.clone(),
                 drained: drain,
@@ -2714,18 +2716,14 @@ impl Daemon {
             return;
         }
         let Some(Active::Applying {
-            target,
-            step,
-            answer,
-            reply,
-            ..
+            target, answer, reply, ..
         }) = self.command.take()
         else {
             return;
         };
         let answer = if applied {
             // AS-46: a crash can be injected right before the answer.
-            let _ = crate::test_hooks::step(step);
+            let _ = crate::test_hooks::step(answer.step());
             answer.answer(Some(target.unwrap_or_default()), Vec::new())
         } else {
             Answer::error(
@@ -2876,8 +2874,12 @@ impl Daemon {
     }
 
     fn set_manifest(&mut self, manifest: Manifest) {
-        self.manifest = manifest;
-        self.refresh_bindings();
+        // The bindings follow the manifest and the configuration (a reload
+        // refreshes them itself).
+        if manifest != self.manifest {
+            self.manifest = manifest;
+            self.refresh_bindings();
+        }
     }
 
     fn refresh_bindings(&mut self) {
@@ -3327,17 +3329,8 @@ impl Daemon {
                 ));
                 self.sysctls_failed.insert(i.clone(), e);
                 self.degrade("apply_failed");
-                let backoff = self
-                    .sysctl_retries
-                    .get(&i)
-                    .map_or(Duration::from_secs(1), |r| (r.backoff * 2).min(Duration::from_secs(60)));
-                self.sysctl_retries.insert(
-                    i,
-                    Retry {
-                        at: Instant::now() + backoff,
-                        backoff,
-                    },
-                );
+                let r = Retry::after(self.sysctl_retries.get(&i));
+                self.sysctl_retries.insert(i, r);
             }
             (Err(e), SysctlScope::Global) => {
                 self.sysctls_applied.remove(&scope);
@@ -3453,7 +3446,7 @@ impl Daemon {
             && (self.nft_missing
                 || overrun_ready
                 || self.nft_flight.is_some()
-                || self.nft_applied.as_ref().map(|(t, _)| t) != Some(&table));
+                || !self.nft_applied.as_ref().is_some_and(|(t, _)| same_table(t, &table)));
         let new_paths = if managed && self.phase != reconcile::Phase::Installing {
             let installed = self.nft_applied.as_ref().map(|(_, a)| a).or(self.nft_adopted.as_ref());
             // Only the assignments that the transaction in flight keeps are
@@ -3484,7 +3477,7 @@ impl Daemon {
         if self
             .last_desired
             .as_ref()
-            .is_none_or(|(d, t, digest)| *d != desired || *t != table || *digest != self.cfg.digest)
+            .is_none_or(|(d, t, digest)| *d != desired || !same_table(t, &table) || *digest != self.cfg.digest)
         {
             self.desired_generation += 1;
             self.last_desired = Some((desired.clone(), Arc::clone(&table), self.cfg.digest.clone()));
@@ -3543,10 +3536,13 @@ impl Daemon {
         // holds back what follows it (the orders make each depend on those
         // before it), a route's only itself (routes of different tables are
         // independent). Backoffs of operations no longer wanted are dropped.
-        let wanted: BTreeSet<String> = ops.iter().map(op_key).collect();
-        self.backoffs.retain(|k, _| {
-            wanted.contains(k) || [SYSCTL_ATTEMPT, NFT_ATTEMPT, RELINQUISH_ATTEMPT].contains(&k.as_str())
-        });
+        // (The keys are formatted only when a backoff exists.)
+        if !self.backoffs.is_empty() {
+            let wanted: BTreeSet<String> = ops.iter().map(op_key).collect();
+            self.backoffs.retain(|k, _| {
+                wanted.contains(k) || [SYSCTL_ATTEMPT, NFT_ATTEMPT, RELINQUISH_ATTEMPT].contains(&k.as_str())
+            });
+        }
         if !nft_pending {
             self.backoffs.remove(NFT_ATTEMPT);
         }
@@ -3556,7 +3552,7 @@ impl Daemon {
         let mut chain_held = false;
         let mut route_held = false;
         for op in ops {
-            let route = matches!(op, Op::ReplaceRoute(_) | Op::DeleteRoute { .. });
+            let route = op.is_route();
             // A route in its backoff holds back what follows its stage
             // (PK7-D13): the routes after it still run.
             if route_held && !route {
@@ -3565,7 +3561,7 @@ impl Daemon {
             }
             let waiting = match &op {
                 Op::ApplyNft => self.backing_off(NFT_ATTEMPT),
-                op => self.backing_off(&op_key(op)),
+                op => !self.backoffs.is_empty() && self.backing_off(&op_key(op)),
             };
             if !waiting {
                 runnable.push(op);
@@ -3586,7 +3582,7 @@ impl Daemon {
         let repair = managed
             && self.cfg.routing.overlay_kill_switch
             && (self.nft_missing || overrun_ready)
-            && self.nft_applied.as_ref().is_some_and(|(t, _)| *t == table);
+            && self.nft_applied.as_ref().is_some_and(|(t, _)| same_table(t, &table));
         // Nor for FR-DISC-7's gate on the global settings (PK7-R12).
         if (chain_held && with_table || gated) && repair && !self.backing_off(NFT_ATTEMPT) {
             runnable.push(Op::ApplyNft);
@@ -3749,7 +3745,9 @@ impl Daemon {
         self.dirty = true;
         self.applied_ops += done.succeeded.len();
         for op in &done.succeeded {
-            self.backoffs.remove(&op_key(op));
+            if !self.backoffs.is_empty() {
+                self.backoffs.remove(&op_key(op));
+            }
             // FR-REC-3: the log records the transition guard's installation
             // and removal.
             match op {
@@ -3774,7 +3772,9 @@ impl Daemon {
         let mut deleted_rules = Vec::new();
         let mut rules = false;
         for op in done.satisfied {
-            self.backoffs.remove(&op_key(&op));
+            if !self.backoffs.is_empty() {
+                self.backoffs.remove(&op_key(&op));
+            }
             match op {
                 Op::ReplaceRoute(r) => {
                     confirm.insert((r.family, r.table));
@@ -3939,17 +3939,8 @@ impl Daemon {
             }
         }
         // The backoff grows while the same attempt keeps failing.
-        let backoff = self
-            .backoffs
-            .get(&attempt)
-            .map_or(Duration::from_secs(1), |r| (r.backoff * 2).min(Duration::from_secs(60)));
-        self.backoffs.insert(
-            attempt,
-            Retry {
-                at: Instant::now() + backoff,
-                backoff,
-            },
-        );
+        let r = Retry::after(self.backoffs.get(&attempt));
+        self.backoffs.insert(attempt, r);
         self.dirty = true;
     }
 
@@ -4072,18 +4063,25 @@ impl Daemon {
             pid,
             "PolyWAN's nftables table was changed by another process: it is replaced"
         );
+        if !self.table_tampered() {
+            self.nft_missing = true;
+        }
+        self.dirty = true;
+    }
+
+    /// A third party removed or changed PolyWAN's table: counted (FR-COEX-4),
+    /// the kill switch compromised (FR-KS-8); whether its repair is held,
+    /// while the kind is in conflict and never with the kill switch on.
+    fn table_tampered(&mut self) -> bool {
         self.count_removal(RepairedKind::Nftables, Removed::Table);
+        self.table_changes += 1;
         let kill_switch = self.cfg.routing.overlay_kill_switch;
         if kill_switch {
             self.kill_switch_compromised();
         }
-        self.table_changes += 1;
-        if kill_switch || self.immediate_repairs(RepairedKind::Nftables) {
-            self.nft_missing = true;
-        } else {
-            self.held_table = true;
-        }
-        self.dirty = true;
+        let held = !kill_switch && !self.immediate_repairs(RepairedKind::Nftables);
+        self.held_table |= held;
+        held
     }
 
     /// A full reconciliation (FR-REC-6): a resynchronisation of the view
@@ -4148,17 +4146,8 @@ impl Daemon {
     /// A re-read failed: it is tried again after a backoff (1 s to 60 s),
     /// and the passes that wait for it keep waiting (IMPL-4).
     fn read_failed(&mut self) {
-        let backoff = self
-            .backoffs
-            .get(CONFIRM_ATTEMPT)
-            .map_or(Duration::from_secs(1), |r| (r.backoff * 2).min(Duration::from_secs(60)));
-        self.backoffs.insert(
-            CONFIRM_ATTEMPT.to_owned(),
-            Retry {
-                at: Instant::now() + backoff,
-                backoff,
-            },
-        );
+        let r = Retry::after(self.backoffs.get(CONFIRM_ATTEMPT));
+        self.backoffs.insert(CONFIRM_ATTEMPT.to_owned(), r);
     }
 
     /// What the Observer forwarded (design note 7 D2).
@@ -4508,7 +4497,6 @@ impl Daemon {
             self.command = Some(Active::Applying {
                 target: None,
                 since: Instant::now(),
-                step: "respond reload",
                 answer: Pending::Reload {
                     digest: checked.digest,
                     findings,
@@ -4524,12 +4512,7 @@ impl Daemon {
     fn completion(&mut self, done: Done) {
         match done {
             Done::NftApplied { seq, result } => self.nft_applied(seq, result),
-            Done::NftInspected {
-                seq,
-                table,
-                flowtables,
-                ruleset,
-            } => {
+            Done::NftInspected { seq, table, ruleset } => {
                 if let Some((_, changes)) = self.inspection.take_if(|(s, _)| *s == seq) {
                     let full = std::mem::take(&mut self.inspection_full);
                     // The lane runs its jobs in order: a listing that arrives
@@ -4538,7 +4521,7 @@ impl Daemon {
                     // listing taken before a third party's change that the
                     // State has seen since is stale: it must not cancel the
                     // repair that change requires (PK7-R1); it is taken again.
-                    let inspected = flowtables.is_ok() && table.is_ok();
+                    let inspected = ruleset.is_ok() && table.is_ok();
                     let stale = changes != self.table_changes;
                     if self.nft_flight.is_some() {
                         self.inspect_again = true;
@@ -4548,7 +4531,7 @@ impl Daemon {
                     } else {
                         self.check_nft(table);
                     }
-                    self.record_flowtables(&flowtables, full);
+                    self.record_flowtables(&ruleset, full);
                     self.record_writers(&ruleset);
                     if full && inspected && !stale && !self.inspect_again {
                         self.full_round_done(false);

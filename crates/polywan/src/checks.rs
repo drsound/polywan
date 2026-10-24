@@ -398,15 +398,11 @@ fn traversed(path: &Path, link: impl Fn(&Path) -> std::io::Result<Option<PathBuf
 /// configuration manages, are never adopted (the numbers they encode
 /// cannot be bound to keys without the manifest); what exists, if any.
 pub fn orphans(system: &System, layout: Layout, protocol: u8) -> Option<String> {
-    let rules = system
-        .rules
-        .iter()
-        .filter(|r| r.protocol == protocol && layout.priorities().contains(&r.priority))
-        .count();
+    let rules = crate::reconcile::observed_rules(system, layout, protocol).len();
     let routes = system
         .routes
         .values()
-        .filter(|r| r.protocol == protocol && layout.tables().contains(&r.table))
+        .filter(|r| crate::reconcile::is_own_route(r, layout, protocol))
         .count();
     (rules + routes > 0).then(|| {
         format!("{rules} rules and {routes} routes tagged with route_protocol {protocol} exist in PolyWAN's ranges")
@@ -650,11 +646,7 @@ pub fn flowtables(ruleset: &Value, config: &Resolved) -> Findings {
     let mut v = Findings::default();
     for (ft, selector) in nftctl::flowtable_devices(ruleset) {
         for (name, role) in &interfaces {
-            let matches = match selector.strip_suffix('*') {
-                Some(prefix) => name.starts_with(prefix),
-                None => selector == *name,
-            };
-            if matches {
+            if crate::nftscan::matches_name(&selector, name) {
                 v.error(Code::ForeignFlowtable, Object::new(ObjectKind::Flowtable, &ft), format!(
                     "flowtable {ft}: device selector {selector:?} matches the {role} {name}; flow offload between downlinks and uplinks bypasses PolyWAN's marking and is not supported (FR-CT-2)"
                 ));

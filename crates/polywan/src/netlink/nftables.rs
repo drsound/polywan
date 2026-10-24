@@ -192,6 +192,8 @@ pub struct Subscription {
     /// The sequence number of the marker awaited, and of the last one sent.
     marker: Option<u32>,
     seq: u32,
+    /// The receive buffer, kept across drains.
+    buf: Box<[u8]>,
 }
 
 impl Subscription {
@@ -210,6 +212,7 @@ impl Subscription {
             ready: std::collections::VecDeque::new(),
             marker: None,
             seq: 0,
+            buf: vec![0u8; 64 << 10].into_boxed_slice(),
         })
     }
 
@@ -240,14 +243,13 @@ impl Subscription {
     /// [`Subscription::mark`] was reached, or an overrun was met while it
     /// was awaited (its answer may be the one dropped).
     pub fn drain(&mut self, limit: usize) -> io::Result<(Vec<Event>, bool)> {
-        let mut buf = vec![0u8; 64 << 10];
         loop {
             if self.ready.len() >= limit {
                 return Ok((self.ready.drain(..).collect(), false));
             }
-            match self.socket.socket_ref().recv(&mut &mut buf[..], MSG_DONTWAIT) {
+            match self.socket.socket_ref().recv(&mut &mut self.buf[..], MSG_DONTWAIT) {
                 Ok(n) => {
-                    let events = self.transactions.feed(&buf[..n]);
+                    let events = self.transactions.feed(&self.buf[..n]);
                     self.ready.extend(events);
                     let answers = std::mem::take(&mut self.transactions.answers);
                     if self.marker.is_some_and(|m| answers.contains(&m)) {

@@ -135,7 +135,19 @@ impl Change {
 /// Whether a set of PolyWAN's table holds runtime elements (FR-FW-5), by
 /// its name: the elements are compared with the desired ones (FR-REC-6).
 pub fn runtime_set(name: &str) -> bool {
-    ["transport_", "local_", "portal_"].iter().any(|p| name.starts_with(p)) || name == "bootstrap"
+    transport_set(name) || name.starts_with("local_") || window_set(name)
+}
+
+/// Whether a set of PolyWAN's table holds an overlay's transport selectors
+/// (FR-KS-5).
+pub fn transport_set(name: &str) -> bool {
+    name.starts_with("transport_")
+}
+
+/// Whether a set of PolyWAN's table gates a window: a portal-login or the
+/// bootstrap window (FR-KS-4, FR-KS-10).
+pub fn window_set(name: &str) -> bool {
+    name.starts_with("portal_") || name == "bootstrap"
 }
 
 /// Transaction removing the table (FR-REC-4); succeeds when it is missing.

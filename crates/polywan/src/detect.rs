@@ -10,7 +10,7 @@ use std::net::IpAddr;
 use ipnet::IpNet;
 
 use crate::checks::Findings;
-use crate::config::{Resolved, ResolvedLocalPolicy};
+use crate::config::Resolved;
 use crate::discover;
 use crate::doc::{Code, Object, ObjectKind};
 use crate::model::{Family, UplinkId};
@@ -42,12 +42,13 @@ fn prefix(r: &ObservedRoute) -> IpNet {
     IpNet::new(a, len).map_or_else(|_| IpNet::from(a), |n| n.trunc())
 }
 
+/// [`NOT_GLOBAL`], parsed once.
+static NOT_GLOBAL_NETS: std::sync::LazyLock<Vec<IpNet>> =
+    std::sync::LazyLock::new(|| NOT_GLOBAL.iter().map(|r| r.parse().expect("range")).collect());
+
 /// Whether a prefix holds a global destination.
 fn global(n: &IpNet) -> bool {
-    !NOT_GLOBAL
-        .iter()
-        .map(|r| r.parse::<IpNet>().expect("range"))
-        .any(|r| r.contains(n))
+    !NOT_GLOBAL_NETS.iter().any(|r| r.contains(n))
 }
 
 /// Whether a main-table route of this length bypasses PolyWAN (INV-1).
@@ -208,16 +209,7 @@ pub fn unmanaged_families(
 /// (`strict`) when the uplink holds global addresses of the family, a
 /// warning otherwise (startup continues).
 pub fn kill_switch_families(cfg: &Resolved, system: &System, strict: bool) -> Findings {
-    let mut f = Findings::default();
-    for u in unmanaged_families(cfg, system, |_, _| false) {
-        let message = format!("{} {}", u.summary(), u.detail());
-        if strict && u.addresses {
-            f.error(Code::KillSwitchUnmanagedFamily, u.object(), message);
-        } else {
-            f.warning(Code::KillSwitchUnmanagedFamily, u.object(), message);
-        }
-    }
-    f
+    family_findings(unmanaged_families(cfg, system, |_, _| false), |u| strict && u.addresses)
 }
 
 /// FR-KS-6 for a reload: rejected only when the reload introduces the
@@ -225,11 +217,18 @@ pub fn kill_switch_families(cfg: &Resolved, system: &System, strict: bool) -> Fi
 /// kill switch, never because a provider added an address.
 pub fn reload_families(running: &Resolved, proposed: &Resolved, system: &System) -> Findings {
     let before = unmanaged_families(running, system, |_, _| false);
+    family_findings(unmanaged_families(proposed, system, |_, _| false), |u| {
+        u.addresses && !before.iter().any(|b| b.uplink == u.uplink && b.family == u.family)
+    })
+}
+
+/// FR-KS-6's findings: an error for the families `error` selects, a warning
+/// for the others.
+fn family_findings(families: Vec<UnmanagedFamily>, error: impl Fn(&UnmanagedFamily) -> bool) -> Findings {
     let mut f = Findings::default();
-    for u in unmanaged_families(proposed, system, |_, _| false) {
+    for u in families {
         let message = format!("{} {}", u.summary(), u.detail());
-        let held = before.iter().any(|b| b.uplink == u.uplink && b.family == u.family);
-        if u.addresses && !held {
+        if error(&u) {
             f.error(Code::KillSwitchUnmanagedFamily, u.object(), message);
         } else {
             f.warning(Code::KillSwitchUnmanagedFamily, u.object(), message);
@@ -293,13 +292,6 @@ impl Rejections {
     }
 }
 
-/// The terminal local policies' members.
-fn members(cfg: &Resolved, p: &ResolvedLocalPolicy) -> Vec<UplinkId> {
-    cfg.selection(p.selection)
-        .map(|s| s.tiers.iter().flatten().copied().collect())
-        .unwrap_or_default()
-}
-
 /// Whether two prefixes share an address.
 fn overlap(a: &IpNet, b: &IpNet) -> bool {
     a.contains(b) || b.contains(a)
@@ -312,7 +304,7 @@ pub fn lost_destinations(cfg: &Resolved, system: &System) -> Findings {
     let mut f = Findings::default();
     let routes = main_routes(system);
     for (i, p) in cfg.local_policies.iter().enumerate().filter(|(_, p)| p.terminal) {
-        let inside = members(cfg, p);
+        let inside = cfg.members(p.selection);
         // An earlier policy that matches all of this policy's traffic to
         // the destination is reached first (first match: it returns, or
         // reports the destination itself).

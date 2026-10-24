@@ -72,7 +72,7 @@ pub fn label_writers(ruleset: &Value) -> Vec<(String, Vec<u8>)> {
             .filter(|m| m["key"]["ct"]["key"] == "label")
             .filter_map(|m| m["value"].as_u64())
             .filter_map(|b| u8::try_from(b).ok())
-            .filter(|b| (63..=127).contains(b))
+            .filter(|b| crate::nft::Label::new(*b).is_some())
             .collect();
         if bits.is_empty() {
             continue;
@@ -209,7 +209,7 @@ fn names(v: &Value) -> Vec<String> {
 
 /// Whether a listed interface name matches `name`, a trailing `*` being a
 /// prefix.
-fn matches_name(listed: &str, name: &str) -> bool {
+pub(crate) fn matches_name(listed: &str, name: &str) -> bool {
     match listed.strip_suffix('*') {
         Some(prefix) => name.starts_with(prefix),
         None => listed == name,

@@ -379,15 +379,6 @@ fn hook_order(h: &str) -> u8 {
     }
 }
 
-fn hook_word(h: Hook) -> &'static str {
-    match h {
-        Hook::Prerouting => "prerouting",
-        Hook::Output => "output",
-        Hook::Forward => "forward",
-        Hook::Postrouting => "postrouting",
-    }
-}
-
 /// The constant sets a table's rules refer to, by name: interface names,
 /// and mark values and ranges ([`nft::SetKind::MarkIntervals`]).
 #[derive(Default)]
@@ -478,16 +469,11 @@ impl Chains {
                 .iter()
                 .filter_map(|c| {
                     let b = c.base?;
-                    let kind = match b.kind {
-                        nft::ChainType::Filter => "filter",
-                        nft::ChainType::Route => "route",
-                        nft::ChainType::Nat => "nat",
-                    };
                     Some((
                         c.name.to_owned(),
-                        hook_order(hook_word(b.hook)),
+                        hook_order(b.hook.word()),
                         i64::from(b.priority),
-                        kind.to_owned(),
+                        b.kind.word().to_owned(),
                     ))
                 })
                 .collect(),
@@ -526,12 +512,7 @@ impl Chains {
         }
         let mut base = Vec::new();
         let mut rules: BTreeMap<String, Vec<Canon>> = BTreeMap::new();
-        for o in structure
-            .get("nftables")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+        for o in objects() {
             if let Some(c) = o.get("chain") {
                 let name = c["name"].as_str().unwrap_or_default().to_owned();
                 if let (Some(h), Some(p)) = (c["hook"].as_str(), c["prio"].as_i64()) {
@@ -591,7 +572,7 @@ impl Chains {
     fn stage(&self, hook: Hook, verdict: &str) -> bool {
         self.base
             .iter()
-            .filter(|(_, h, p, kind)| *h == hook_order(hook_word(hook)) && *p == 0 && kind == "filter")
+            .filter(|(_, h, p, kind)| *h == hook_order(hook.word()) && *p == 0 && kind == "filter")
             .any(|(name, ..)| {
                 let mut out = Vec::new();
                 self.visit(name, &mut BTreeSet::new(), &mut out);
@@ -866,6 +847,14 @@ fn policies(expected: &[&Canon], listed: &[&Canon]) -> Option<Mismatch> {
     Some(Mismatch::Policies {
         policy: name(expected.get(i)).or_else(|| name(listed.get(i))),
     })
+}
+
+/// Whether the loaded table's transport sets hold other elements than
+/// `expected`'s (FR-KS-8), for [`compare`].
+pub fn transports_differ(expected: &Table, listing: &crate::nftctl::Listing, now_ms: u64) -> bool {
+    crate::nftctl::element_drift(expected, &listing.elements, now_ms)
+        .iter()
+        .any(|s| nft::transport_set(s))
 }
 
 /// The comparisons of design D11 between `expected` (the generator's table

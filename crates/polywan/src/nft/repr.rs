@@ -245,7 +245,6 @@ pub enum MarkOp {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddrType {
-    Unicast,
     Broadcast,
     Multicast,
 }
@@ -362,13 +361,6 @@ fn hex(v: u32) -> String {
     format!("{v:#010x}")
 }
 
-fn family_word(f: Family) -> &'static str {
-    match f {
-        Family::V4 => "ipv4",
-        Family::V6 => "ipv6",
-    }
-}
-
 fn ip_word(f: Family) -> &'static str {
     match f {
         Family::V4 => "ip",
@@ -461,8 +453,8 @@ impl MarkTest {
 impl Match {
     fn render(&self) -> String {
         match self {
-            Match::NfProto(f) => format!("meta nfproto {}", family_word(*f)),
-            Match::NotNfProto(f) => format!("meta nfproto != {}", family_word(*f)),
+            Match::NfProto(f) => format!("meta nfproto {}", f.key()),
+            Match::NotNfProto(f) => format!("meta nfproto != {}", f.key()),
             Match::NfProtoIn(set) => format!("meta nfproto @{set}"),
             Match::Iif(i) => format!("iifname {}", i.render()),
             Match::Oif(i) => format!("oifname {}", i.render()),
@@ -496,7 +488,6 @@ impl Match {
             Match::FibDaddr(types) => format!(
                 "fib daddr type {}",
                 list(types, |t| match t {
-                    AddrType::Unicast => "unicast".into(),
                     AddrType::Broadcast => "broadcast".into(),
                     AddrType::Multicast => "multicast".into(),
                 })
@@ -584,7 +575,7 @@ impl Element {
                 let left = deadline_ms.checked_sub(now_ms).filter(|l| *l > 0)?;
                 format!(
                     "{} timeout {} expires {}",
-                    family_word(*family),
+                    family.key(),
                     duration(*timeout_ms),
                     duration(left.min(*timeout_ms))
                 )
@@ -601,20 +592,37 @@ impl Set {
     }
 }
 
-impl Base {
-    fn render(self) -> String {
-        let kind = match self.kind {
+impl ChainType {
+    /// The type's name as nftables writes it.
+    pub fn word(self) -> &'static str {
+        match self {
             ChainType::Filter => "filter",
             ChainType::Route => "route",
             ChainType::Nat => "nat",
-        };
-        let hook = match self.hook {
+        }
+    }
+}
+
+impl Hook {
+    /// The hook's name as nftables writes it.
+    pub fn word(self) -> &'static str {
+        match self {
             Hook::Prerouting => "prerouting",
             Hook::Output => "output",
             Hook::Forward => "forward",
             Hook::Postrouting => "postrouting",
-        };
-        format!("type {kind} hook {hook} priority {}; policy accept;", self.priority)
+        }
+    }
+}
+
+impl Base {
+    fn render(self) -> String {
+        format!(
+            "type {} hook {} priority {}; policy accept;",
+            self.kind.word(),
+            self.hook.word(),
+            self.priority
+        )
     }
 }
 

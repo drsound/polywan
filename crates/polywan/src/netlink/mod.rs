@@ -297,6 +297,8 @@ pub struct Subscription {
     seq: u32,
     /// Notifications of a datagram not handed out yet.
     pending: std::collections::VecDeque<Notification>,
+    /// The receive buffer, kept across drains.
+    buf: Box<[u8]>,
 }
 
 impl Subscription {
@@ -314,6 +316,7 @@ impl Subscription {
             marker: None,
             seq: 0,
             pending: std::collections::VecDeque::new(),
+            buf: vec![0u8; 64 << 10].into_boxed_slice(),
         })
     }
 
@@ -364,14 +367,13 @@ impl Subscription {
     /// the marker sent by [`Subscription::mark`] was reached, or an overrun
     /// was met while it was awaited (its answer may be the one dropped).
     pub fn drain(&mut self, limit: usize) -> io::Result<(Vec<Notification>, bool)> {
-        let mut buf = vec![0u8; 64 << 10];
         loop {
             if self.pending.len() >= limit {
                 return Ok((self.pending.drain(..).collect(), false));
             }
-            match self.socket.socket_ref().recv(&mut &mut buf[..], MSG_DONTWAIT) {
+            match self.socket.socket_ref().recv(&mut &mut self.buf[..], MSG_DONTWAIT) {
                 Ok(n) => {
-                    let (notifications, answers) = decode(&buf[..n], self.port);
+                    let (notifications, answers) = decode(&self.buf[..n], self.port);
                     self.pending.extend(notifications);
                     if self.marker.is_some_and(|m| answers.contains(&m)) {
                         self.marker = None;

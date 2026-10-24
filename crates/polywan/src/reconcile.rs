@@ -50,6 +50,15 @@ pub enum Op {
     },
 }
 
+impl Op {
+    /// A route operation: routes of different tables are independent, so a
+    /// route's failure or backoff holds back only the operations after its
+    /// stage, not the next routes (PK7-D13).
+    pub fn is_route(&self) -> bool {
+        matches!(self, Op::ReplaceRoute(_) | Op::DeleteRoute { .. })
+    }
+}
+
 impl fmt::Display for Op {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -126,12 +135,23 @@ fn removal_rank(kind: Option<RuleKind>) -> (u8, u8) {
     }
 }
 
+/// Whether a rule is PolyWAN's: tagged with its protocol, in its priority
+/// range.
+pub fn is_own_rule(r: &ObservedRule, layout: Layout, protocol: u8) -> bool {
+    r.protocol == protocol && layout.priorities().contains(&r.priority)
+}
+
+/// Whether a route is PolyWAN's: tagged with its protocol, in its tables.
+pub fn is_own_route(r: &msg::ObservedRoute, layout: Layout, protocol: u8) -> bool {
+    r.protocol == protocol && layout.tables().contains(&r.table)
+}
+
 /// PolyWAN's rules as observed: tagged with its protocol, in its priority range.
 pub fn observed_rules(system: &System, layout: Layout, protocol: u8) -> Vec<&ObservedRule> {
     system
         .rules
         .iter()
-        .filter(|r| r.protocol == protocol && layout.priorities().contains(&r.priority))
+        .filter(|r| is_own_rule(r, layout, protocol))
         .collect()
 }
 
@@ -573,7 +593,7 @@ fn observed_routes(system: &System, layout: Layout, protocol: u8) -> BTreeSet<Ro
     system
         .routes
         .values()
-        .filter(|r| r.protocol == protocol && layout.tables().contains(&r.table) && r.as_planned().is_some())
+        .filter(|r| is_own_route(r, layout, protocol) && r.as_planned().is_some())
         .map(|r| r.key())
         .collect()
 }
@@ -746,6 +766,31 @@ pub async fn execute(
 /// given; returns the message applied and whether it changed anything
 /// (the kernel may answer that it was already done). A deadline reached is
 /// an uncertain outcome (IMPL-4).
+/// The step's test hook (AS-27, AS-36): an injected failure, and for a
+/// route the removal it simulates.
+async fn injected(client: &Client, op: &Op, protocol: u8) -> Result<(), String> {
+    let Err(e) = crate::test_hooks::step(op) else {
+        return Ok(());
+    };
+    if e.removes_route
+        && let Op::ReplaceRoute(r) = op
+    {
+        // The outcome of FR-ROUTE-2's IPv6 failure after the first
+        // insertion, which needs an allocation failure in the kernel: the
+        // old route is gone, the new one not installed. Its deletion
+        // notification is hidden from the daemon.
+        let key = msg::route_delete_key(r.key(), protocol);
+        if client
+            .mutate(RouteNetlinkMessage::DelRoute(key), Mutation::Delete)
+            .await
+            .is_ok()
+        {
+            crate::test_hooks::hide_deletion(r.family, r.table);
+        }
+    }
+    Err(e.message)
+}
+
 async fn execute_op(
     client: &Client,
     op: &Op,
@@ -764,25 +809,7 @@ async fn execute_op(
         },
         ..Failure::new(op.to_string(), kind, error)
     };
-    if let Err(e) = crate::test_hooks::step(op) {
-        if e.removes_route
-            && let Op::ReplaceRoute(r) = op
-        {
-            // The outcome of FR-ROUTE-2's IPv6 failure after the first
-            // insertion, which needs an allocation failure in the kernel:
-            // the old route is gone, the new one not installed. Its deletion
-            // notification is hidden from the daemon.
-            let key = msg::route_delete_key(r.key(), protocol);
-            if client
-                .mutate(RouteNetlinkMessage::DelRoute(key), Mutation::Delete)
-                .await
-                .is_ok()
-            {
-                crate::test_hooks::hide_deletion(r.family, r.table);
-            }
-        }
-        return Err(fail(e.message));
-    }
+    injected(client, op, protocol).await.map_err(fail)?;
     let (message, mutation, tolerated) = netlink_op(op, protocol);
     let result = match deadline {
         Some(d) => match tokio::time::timeout(d, client.mutate(message.clone(), mutation)).await {
@@ -889,7 +916,7 @@ pub async fn run(
                     Request::Execute(b) => queued.push_back(b),
                 }
             }
-            let route = matches!(op, Op::ReplaceRoute(_) | Op::DeleteRoute { .. });
+            let route = op.is_route();
             if route_failed && !route {
                 done.skipped = total - i;
                 break;
