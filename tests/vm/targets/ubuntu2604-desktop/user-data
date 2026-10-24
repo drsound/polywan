@@ -1,0 +1,26 @@
+#cloud-config
+# Subiquity autoinstall for the vm test level's Ubuntu Desktop target: the
+# desktop installer's default installation, with the answers it would ask
+# for, plus an SSH server for the driver. Only the management NIC has a
+# link during the install.
+autoinstall:
+  version: 1
+  locale: en_US.UTF-8
+  keyboard: {layout: us}
+  identity:
+    hostname: @HOSTNAME@
+    username: ftr
+    realname: PolyWAN vm test level
+    password: "@HASH@"
+  ssh:
+    install-server: true
+    allow-pw: false
+    authorized-keys: ["@KEY@"]
+  # The desktop installer's "erase disk and install" (no LVM).
+  storage:
+    layout: {name: direct}
+  late-commands:
+    - echo 'ftr ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/90-polywan-vmlevel
+    - chmod 0440 /target/etc/sudoers.d/90-polywan-vmlevel
+    - echo 'subiquity autoinstall' > /target/etc/polywan-vmlevel-installed
+  shutdown: poweroff
