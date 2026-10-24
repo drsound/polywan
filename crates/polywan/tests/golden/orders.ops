@@ -349,6 +349,20 @@ delete ipv4 rule 1101
 # pass 2
 apply the nftables table
 
+## overlay added by reload (FR-REC-3)
+# pass 1
+apply the nftables table
+
+## derived overlay removed by reload (FR-REC-3)
+# pass 1
+delete ipv4 rule 1584
+delete ipv4 rule 1206
+delete ipv4 rule 1105
+delete ipv4 rule 1580
+delete ipv4 rule 1467
+delete ipv4 rule 1101
+apply the nftables table
+
 ## partial state restored, then a trailing policy removed (FR-REC-8)
 # pass 1
 replace ipv4 route of table 1001

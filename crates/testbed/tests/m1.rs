@@ -1177,7 +1177,11 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
         t.wait_for("rp_filter set again", Duration::from_secs(12), || {
             Ok(r.sysctl_get("net.ipv4.conf.wana.rp_filter")? == "2")
         })?;
-        assert_eq!(f.log().matches("was changed by a third party: set again").count(), n);
+        // The State logs the repair when the persistence lane reports it,
+        // just after the value is back.
+        let again = "was changed by a third party: set again";
+        f.wait_log(&t, again, n, Duration::from_secs(2))?;
+        assert_eq!(f.log().matches(again).count(), n);
     }
     f.wait_log(&t, "ownership_conflict", 1, Duration::from_secs(3))?;
     assert!(

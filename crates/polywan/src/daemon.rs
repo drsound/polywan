@@ -4002,10 +4002,16 @@ impl Daemon {
                     self.phase = reconcile::Phase::Active;
                 }
             }
-            Err(error) => self.failed(
-                Failure::new(Op::ApplyNft.to_string(), FailureKind::Nftables, error),
-                NFT_ATTEMPT.to_owned(),
-            ),
+            Err(error) => {
+                // What the kernel holds is unknown (a transaction may have
+                // committed before the failure): no longer the table
+                // applied, until a replacement succeeds (CG-R15).
+                self.nft_missing = true;
+                self.failed(
+                    Failure::new(Op::ApplyNft.to_string(), FailureKind::Nftables, error),
+                    NFT_ATTEMPT.to_owned(),
+                )
+            }
         }
     }
 
@@ -4578,6 +4584,7 @@ impl Daemon {
         }
         // The next application tells how the new binary runs `nft`.
         if new.firewall.nft_path != self.cfg.firewall.nft_path {
+            nftctl::forget_forking();
             self.nft_path_forks(false);
         }
         self.cfg = new;

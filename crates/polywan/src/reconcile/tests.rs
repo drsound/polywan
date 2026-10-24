@@ -1491,6 +1491,26 @@ fn orders_match_the_golden() {
         "overlay lost (FR-REC-2)",
         &p.run(&mut t, &fixed(with_overlay(&cfg, false))),
     );
+    // FR-REC-3: an overlay added by a reload (its assignments and sets with
+    // the table, no rule before its derivation), then removed by one while
+    // derived: lookups and escapes before the table that drops its sets.
+    let mut t = installed(&cfg);
+    section(
+        "overlay added by reload (FR-REC-3)",
+        &Passes::new(&cfg, Phase::Active, &yes).run(&mut t, &fixed(with_overlay(&cfg, false))),
+    );
+    let mut p = Passes::new(&cfg, Phase::Active, &yes);
+    p.elements.1 = [TRANSPORT].into();
+    p.run(&mut t, &fixed(with_overlay(&cfg, true)));
+    let mut no_overlay = input(&[1, 2]);
+    no_overlay.interfaces = Input::configured_interfaces(&cfg);
+    let no_overlay = plan::plan(&cfg, &no_overlay);
+    let mut p = Passes::new(&cfg, Phase::Active, &yes);
+    p.elements = ([TRANSPORT].into(), BTreeSet::new());
+    section(
+        "derived overlay removed by reload (FR-REC-3)",
+        &p.run(&mut t, &fixed(no_overlay)),
+    );
     // FR-REC-8: a partial state restored before the change of a reload.
     let mut t = installed(&two);
     t.rules.retain(|r| {
