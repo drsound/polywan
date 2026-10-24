@@ -1187,28 +1187,155 @@ fn an_interrupted_append_needs_no_guard() {
     assert_eq!(guards(&s, &changed, Some(&old.rules)), [Family::V4].into(), "a change");
 }
 
-/// The orders of FR-REC-1 to FR-REC-4 and FR-REC-9 over representative
-/// changes, as the operations' text: the golden file
+/// Transport selectors, `(value, mask)`.
+type Elements = BTreeSet<(u32, u32)>;
+
+/// A scenario of the orders golden, run pass by pass as the State runs it
+/// (CG-R10, CG-F4): each pass's operations up to and including the
+/// nftables step are applied, and the step completes before the next pass,
+/// which then has the table applied (with `elements.1`). The installation
+/// phase ends with the table; the repair phase with the first pass that
+/// has no addition left (design note 7, the classification).
+struct Passes<'a> {
+    cfg: &'a Resolved,
+    families: &'a [Family],
+    phase: Phase,
+    /// Whether the desired table differs from the applied one, in the view
+    /// before its step (a lost overlay's element stays while its escapes
+    /// are observed, FR-REC-2).
+    nft_pending: &'a dyn Fn(&System) -> bool,
+    /// The transport elements the applied table holds before and after its
+    /// step.
+    elements: (Elements, Elements),
+    /// The desired state counted on before the step, when it differs
+    /// (FR-REC-3: paths whose assignments the table does not hold yet).
+    before: Option<Desired>,
+    withdrawals_only: bool,
+}
+
+impl Passes<'_> {
+    fn new<'a>(cfg: &'a Resolved, phase: Phase, nft_pending: &'a dyn Fn(&System) -> bool) -> Passes<'a> {
+        Passes {
+            cfg,
+            families: &[Family::V4],
+            phase,
+            nft_pending,
+            elements: (BTreeSet::new(), BTreeSet::new()),
+            before: None,
+            withdrawals_only: false,
+        }
+    }
+
+    /// Runs the passes from `s` to the desired state that `desired` gives
+    /// for the view, the phase and the guard's intent (FR-REC-3, PK7-D16);
+    /// the passes until nothing is left.
+    fn run(
+        mut self,
+        s: &mut System,
+        desired: &dyn Fn(&System, Phase, &mut BTreeSet<Family>) -> Desired,
+    ) -> Vec<Vec<Op>> {
+        let mut out = Vec::new();
+        let mut applied = false;
+        let mut intent = BTreeSet::new();
+        for _ in 0..12 {
+            let d = desired(s, self.phase, &mut intent);
+            let pending = !applied && (self.nft_pending)(s);
+            let ops = diff(
+                s,
+                &DiffInput {
+                    layout: Layout::of(self.cfg),
+                    protocol: 249,
+                    families: self.families,
+                    before_nft: if pending {
+                        self.before.as_ref().unwrap_or(&d)
+                    } else {
+                        &d
+                    },
+                    desired: &d,
+                    nft_pending: pending,
+                    phase: self.phase,
+                    managed: true,
+                    elements: if applied { &self.elements.1 } else { &self.elements.0 },
+                    withdrawals_only: self.withdrawals_only,
+                },
+            );
+            if ops.is_empty() {
+                if self.phase == Phase::Repairing {
+                    self.phase = Phase::Active;
+                    continue;
+                }
+                return out;
+            }
+            let ops: Vec<Op> = match ops.iter().position(|o| matches!(o, Op::ApplyNft)) {
+                Some(at) => {
+                    applied = true;
+                    if self.phase == Phase::Installing {
+                        self.phase = Phase::Active;
+                    }
+                    ops[..=at].to_vec()
+                }
+                None => ops,
+            };
+            if self.phase == Phase::Repairing && !ops.iter().any(|o| matches!(o, Op::AddRule(_))) {
+                self.phase = Phase::Active;
+            }
+            apply(s, self.cfg, &ops);
+            out.push(ops);
+            if self.withdrawals_only {
+                return out;
+            }
+        }
+        panic!("the passes do not converge: {out:?}");
+    }
+}
+
+/// The desired state of `cfg` for every path of `input(&[1, 2])`, with the
+/// transition guard while the State's intent holds it (FR-REC-3).
+fn guarded_plan(
+    cfg: &Resolved,
+    applied: Option<&BTreeSet<Rule>>,
+) -> impl Fn(&System, Phase, &mut BTreeSet<Family>) -> Desired {
+    let layout = Layout::of(cfg);
+    let mut i = input(&[1, 2]);
+    i.interfaces = Input::configured_interfaces(cfg);
+    let plain = plan::plan(cfg, &i);
+    let applied = applied.cloned();
+    move |s, phase, intent| {
+        let mut d = plain.clone();
+        *intent = guarded_families(s, layout, 249, &d, phase, intent, applied.as_ref());
+        for f in intent.iter() {
+            d.rules.insert(layout.transition_guard(*f));
+        }
+        d
+    }
+}
+
+/// The orders of FR-REC-1 to FR-REC-4, FR-REC-8 and FR-REC-9 and FR-DISC-7's
+/// withdrawals, pass by pass, as the operations' text: the golden file
 /// `tests/golden/orders.ops` pins them for the core freeze (a change to an
 /// order is a named diff; `POLYWAN_BLESS=1` rewrites the file).
 #[test]
 fn orders_match_the_golden() {
     let mut out = String::new();
-    let mut section = |title: &str, ops: &[Op]| {
+    let mut section = |title: &str, passes: &[Vec<Op>]| {
         out.push_str(&format!("## {title}\n"));
-        for op in ops {
-            out.push_str(&format!("{op}\n"));
+        for (n, ops) in passes.iter().enumerate() {
+            out.push_str(&format!("# pass {}\n", n + 1));
+            for op in ops {
+                out.push_str(&format!("{op}\n"));
+            }
         }
         out.push('\n');
     };
-    // FR-REC-1: a cold installation.
+    let fixed = |d: Desired| move |_: &System, _: Phase, _: &mut BTreeSet<Family>| d.clone();
+    let yes = |_: &System| true;
+    let no = |_: &System| false;
+    // FR-REC-1: cold installations.
     let cfg = config::resolved(CONFIG);
     let both = plan::plan(&cfg, &input(&[1, 2]));
-    let none = BTreeSet::new();
-    let install = diff_in(&System::default(), &cfg, &both, Phase::Installing, true, true, &none);
-    section("cold installation, two uplinks (FR-REC-1)", &install);
     let mut s = System::default();
-    apply(&mut s, &cfg, &install);
+    let p = Passes::new(&cfg, Phase::Installing, &yes).run(&mut s, &fixed(both.clone()));
+    section("cold installation, two uplinks (FR-REC-1)", &p);
     // With local policies and a derived overlay: the policies' pairs and
     // the overlay's rules in FR-REC-1 step 5's order before the table,
     // which brings the transport's element (no gate, no guard).
@@ -1223,37 +1350,101 @@ fn orders_match_the_golden() {
         }),
     }];
     let d = plan::plan(&locals, &i);
+    let mut p = Passes::new(&locals, Phase::Installing, &yes);
+    p.elements.1 = [TRANSPORT].into();
     section(
         "cold installation, local policies and a derived overlay (FR-REC-1)",
-        &diff_in(&System::default(), &locals, &d, Phase::Installing, true, true, &none),
+        &p.run(&mut System::default(), &fixed(d)),
     );
-    // An uplink no longer ready, then FR-REC-4's cleanup.
-    let one = plan::plan(&cfg, &input(&[1]));
-    section(
-        "uplink b no longer ready (FR-REC-3)",
-        &diff_for(&s, &cfg, &one, &one, true),
-    );
-    section("cleanup (FR-REC-4)", &teardown(&s, &[(Layout::of(&cfg), 249)]));
-    // FR-REC-9: IPv6 handed back.
+    // Both families: the family before the priority in each step.
     let dual = config::resolved(DUAL);
-    let before = plan::plan(&dual, &dual_input());
-    let mut s = System::default();
-    let install = diff(
-        &System::default(),
-        &DiffInput {
-            layout: Layout::of(&dual),
-            protocol: 249,
-            families: &[Family::V4, Family::V6],
-            before_nft: &before,
-            desired: &before,
-            nft_pending: true,
-            phase: Phase::Active,
-            managed: true,
-            elements: &none,
-            withdrawals_only: false,
-        },
+    let dual_desired = plan::plan(&dual, &dual_input());
+    let mut dual_system = System::default();
+    let mut p = Passes::new(&dual, Phase::Installing, &yes);
+    p.families = &[Family::V4, Family::V6];
+    section(
+        "cold installation, both families (FR-REC-1)",
+        &p.run(&mut dual_system, &fixed(dual_desired)),
     );
-    apply(&mut s, &dual, &install);
+    // FR-REC-2: a path no longer ready, an address change.
+    let one = plan::plan(&cfg, &input(&[1]));
+    let mut t = s.clone();
+    section(
+        "uplink b no longer ready (FR-REC-2)",
+        &Passes::new(&cfg, Phase::Active, &no).run(&mut t, &fixed(one)),
+    );
+    let mut i = input(&[1, 2]);
+    i.paths.insert(
+        PathKey {
+            uplink: id(1),
+            family: Family::V4,
+        },
+        ready(5, [192, 0, 3, 77]),
+    );
+    let mut t = s.clone();
+    section(
+        "uplink a's address changed (FR-REC-2)",
+        &Passes::new(&cfg, Phase::Active, &no).run(&mut t, &fixed(plan::plan(&cfg, &i))),
+    );
+    // FR-REC-2, AS-79: an interface renamed by a reload.
+    let renamed = config::resolved(&CONFIG.replace("\"wana\"", "\"wana2\""));
+    let mut i = input(&[1, 2]);
+    i.interfaces = Input::configured_interfaces(&renamed);
+    let mut t = installed(&cfg);
+    section(
+        "uplink a's interface renamed (FR-REC-2)",
+        &Passes::new(&renamed, Phase::Active, &yes).run(&mut t, &fixed(plan::plan(&renamed, &i))),
+    );
+    // FR-REC-3: an uplink added, then removed, by reloads.
+    let only_a = config::resolved(&CONFIG[..CONFIG.find("[[uplink]]\nname = \"b\"").unwrap()]);
+    let a = plan::plan(&only_a, &input(&[1]));
+    let mut t = System::default();
+    Passes::new(&only_a, Phase::Installing, &yes).run(&mut t, &fixed(a.clone()));
+    let mut before = both.clone();
+    before
+        .routes
+        .insert((Family::V4, 1000, None), a.routes[&(Family::V4, 1000, None)].clone());
+    let mut p = Passes::new(&cfg, Phase::Active, &yes);
+    p.before = Some(before);
+    section(
+        "uplink b added by reload (FR-REC-3)",
+        &p.run(&mut t, &fixed(both.clone())),
+    );
+    section(
+        "uplink b removed by reload (FR-REC-3)",
+        &Passes::new(&only_a, Phase::Active, &yes).run(&mut t, &fixed(a)),
+    );
+    // FR-REC-3: a selection added, then removed, by reloads.
+    let policies = |names: &[&str]| -> String {
+        names
+            .iter()
+            .map(|u| format!("[[policy]]\nname = \"to {u}\"\nprotocol = \"tcp\"\nuplink = \"{u}\"\n"))
+            .collect()
+    };
+    let one_policy = config::resolved(&format!("{CONFIG}{}", policies(&["b"])));
+    let two_policies = config::resolved_after(&format!("{CONFIG}{}", policies(&["b", "a"])), &one_policy);
+    let back = config::resolved_after(&format!("{CONFIG}{}", policies(&["b"])), &two_policies);
+    let selected = |cfg: &Resolved| {
+        let mut i = input(&[1, 2]);
+        i.selected = cfg
+            .selections
+            .iter()
+            .map(|sel| ((sel.number, Family::V4), [sel.tiers[0][0]].into()))
+            .collect();
+        plan::plan(cfg, &i)
+    };
+    let mut t = System::default();
+    Passes::new(&one_policy, Phase::Installing, &yes).run(&mut t, &fixed(selected(&one_policy)));
+    section(
+        "selection uplink:a added by reload (FR-REC-3)",
+        &Passes::new(&two_policies, Phase::Active, &yes).run(&mut t, &fixed(selected(&two_policies))),
+    );
+    section(
+        "selection uplink:a removed by reload (FR-REC-3)",
+        &Passes::new(&back, Phase::Active, &yes).run(&mut t, &fixed(selected(&back))),
+    );
+    section("cleanup (FR-REC-4)", &[teardown(&s, &[(Layout::of(&cfg), 249)])]);
+    // FR-REC-9: IPv6 handed back.
     let v4_only = config::resolved(&DUAL.replace("[uplink.ipv6]\nnat = \"masquerade\"\n", ""));
     let mut i = dual_input();
     i.paths.retain(|k, _| k.family == Family::V4);
@@ -1261,42 +1452,110 @@ fn orders_match_the_golden() {
     let after = plan::plan(&v4_only, &i);
     section(
         "IPv6 handed back (FR-REC-9)",
-        &diff(
-            &s,
-            &DiffInput {
-                layout: Layout::of(&v4_only),
-                protocol: 249,
-                families: &[Family::V4],
-                before_nft: &after,
-                desired: &after,
-                nft_pending: true,
-                phase: Phase::Active,
-                managed: true,
-                elements: &none,
-                withdrawals_only: false,
-            },
-        ),
+        &Passes::new(&v4_only, Phase::Active, &yes).run(&mut dual_system, &fixed(after)),
     );
-    // FR-REC-3's transition guard: a local policy inserted first.
-    let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
-    let s = installed(&before);
-    let after = local_config(&[("z", 36, "b"), ("a", 34, "a"), ("b", 35, "b")]);
-    let d = guarded(&s, &after, Phase::Active);
+    // FR-REC-3's local policies: appended and removed at the end without
+    // the guard; one inserted first, guarded until the guard's removal.
+    let one = local_config(&[("a", 34, "a")]);
+    let two = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
+    let three = local_config(&[("z", 36, "b"), ("a", 34, "a"), ("b", 35, "b")]);
+    let rules = |cfg: &Resolved| guarded_plan(cfg, None)(&System::default(), Phase::Active, &mut BTreeSet::new()).rules;
+    let mut t = installed(&one);
+    section(
+        "local policy appended, no guard (FR-REC-3)",
+        &Passes::new(&two, Phase::Active, &yes).run(&mut t, &guarded_plan(&two, Some(&rules(&one)))),
+    );
     section(
         "local policy inserted first, guarded (FR-REC-3)",
-        &diff_in(&s, &after, &d, Phase::Active, true, true, &BTreeSet::new()),
+        &Passes::new(&three, Phase::Active, &yes).run(&mut t, &guarded_plan(&three, Some(&rules(&two)))),
     );
-    // FR-REC-2: an overlay derived, then lost.
-    let mut s = installed(&cfg);
-    let d = with_overlay(&cfg, true);
-    let ops = diff_in(&s, &cfg, &d, Phase::Active, true, false, &[TRANSPORT].into());
-    section("overlay derived, element present (FR-REC-2)", &ops);
-    apply(&mut s, &cfg, &ops);
-    let lost = with_overlay(&cfg, false);
+    let mut t = installed(&two);
+    section(
+        "trailing local policy removed, no guard (FR-REC-3)",
+        &Passes::new(&one, Phase::Active, &yes).run(&mut t, &guarded_plan(&one, Some(&rules(&two)))),
+    );
+    // FR-REC-2: an overlay derived from its element, then lost: lookups,
+    // escapes, then the element once no escape is observed.
+    let mut t = installed(&cfg);
+    let mut p = Passes::new(&cfg, Phase::Active, &yes);
+    p.elements.1 = [TRANSPORT].into();
+    section(
+        "overlay derived (FR-REC-2)",
+        &p.run(&mut t, &fixed(with_overlay(&cfg, true))),
+    );
+    let layout = Layout::of(&cfg);
+    let escapes_gone = |s: &System| escaped_transports(s, layout, 249).is_empty();
+    let mut p = Passes::new(&cfg, Phase::Active, &escapes_gone);
+    p.elements.0 = [TRANSPORT].into();
     section(
         "overlay lost (FR-REC-2)",
-        &diff_in(&s, &cfg, &lost, Phase::Active, true, true, &[TRANSPORT].into()),
+        &p.run(&mut t, &fixed(with_overlay(&cfg, false))),
     );
+    // FR-REC-8: a partial state restored before the change of a reload.
+    let mut t = installed(&two);
+    t.rules.retain(|r| {
+        !matches!(
+            Layout::of(&two).kind(r.priority),
+            Some(RuleKind::PathGuard | RuleKind::SelectionLookup(_) | RuleKind::FinalGuard | RuleKind::DefaultLanding)
+        )
+    });
+    let route = t
+        .routes
+        .keys()
+        .find(|k| Layout::of(&two).is_path_table(k.1))
+        .copied()
+        .unwrap();
+    t.routes.remove(&route);
+    section(
+        "partial state restored, then a trailing policy removed (FR-REC-8)",
+        &Passes::new(&one, Phase::Repairing, &yes).run(&mut t, &guarded_plan(&one, None)),
+    );
+    // FR-DISC-7: before the global settings, only withdrawals.
+    let mut a_only = input(&[1, 2]);
+    a_only.active.insert(Family::V4, [id(1)].into());
+    let mut t = installed(&cfg);
+    let mut p = Passes::new(&cfg, Phase::Active, &yes);
+    p.withdrawals_only = true;
+    section(
+        "uplink b withdrawn before the global settings (FR-DISC-7)",
+        &p.run(&mut t, &fixed(plan::plan(&cfg, &a_only))),
+    );
+    // FR-FW-5: the nftables change an element makes, a structure change
+    // and a repair.
+    let lifted = config::resolved_lifting(
+        &format!("{CONFIG}[[overlay]]\ninterface = \"wg0\"\n"),
+        config::Lift {
+            groups: false,
+            overlays: true,
+        },
+    );
+    let mut snapshot = crate::nft::Snapshot::from_config(&lifted);
+    let applied = crate::nft::generate(&lifted, &snapshot);
+    let mask = crate::nft::transport_masks(lifted.routing.fwmark_mask)[0];
+    snapshot.transports.entry(mask).or_default().insert(0xca6c);
+    let derived = std::sync::Arc::new(crate::nft::generate(&lifted, &snapshot));
+    let structure = std::sync::Arc::new(crate::nft::generate(&cfg, &crate::nft::Snapshot::from_config(&cfg)));
+    let change = |c: crate::nft::Change| match c {
+        crate::nft::Change::Replace(_) => "replace the table".to_owned(),
+        crate::nft::Change::Elements(_, sets) => format!("elements of {}", sets.join(", ")),
+    };
+    out.push_str("## nftables changes (FR-FW-5, FR-REC-2)\n");
+    out.push_str(&format!(
+        "transport element added: {}\n",
+        change(crate::nft::Change::between(Some(&applied), &derived, false))
+    ));
+    out.push_str(&format!(
+        "configuration changed: {}\n",
+        change(crate::nft::Change::between(Some(&applied), &structure, false))
+    ));
+    out.push_str(&format!(
+        "repair: {}\n",
+        change(crate::nft::Change::between(Some(&applied), &derived, true))
+    ));
+    out.push_str(&format!(
+        "nothing applied: {}\n\n",
+        change(crate::nft::Change::between(None, &derived, false))
+    ));
     let path = format!("{}/tests/golden/orders.ops", env!("CARGO_MANIFEST_DIR"));
     if std::env::var_os("POLYWAN_BLESS").is_some() {
         std::fs::write(&path, &out).unwrap();

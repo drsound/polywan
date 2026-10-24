@@ -46,24 +46,95 @@ pub struct FamilyRouting {
     /// present.
     pub vpn_default: Vec<Route>,
     pub vpn_default_rule: bool,
+    /// The default stage's balancing lookup (B + 602) and the portal-login
+    /// lookup (B + 579): a route without its lookup carries nothing
+    /// (FR-UDP-3, CG-R9).
+    pub balancing_rule: bool,
+    pub portal_rule: bool,
     /// The transition guard (B + 468).
     pub transition_guard: bool,
 }
+
+/// The open windows of the installed table (FR-KS-4, FR-KS-10): by set
+/// name, each family's deadline on `CLOCK_BOOTTIME` (milliseconds).
+pub type Windows = BTreeMap<String, Vec<(Family, u64)>>;
 
 /// The applied routing of every family that has any of PolyWAN's
 /// artifacts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Routing {
     pub families: BTreeMap<Family, FamilyRouting>,
-    /// A batch, an nftables change or an uncertain outcome is outstanding.
+    /// A batch, an nftables change or an uncertain outcome is outstanding:
+    /// what is shown may change at once (IMPL-4).
     pub settling: bool,
+    /// The installed table's open windows, unexpired; `None` while the
+    /// table is not known to be the one applied (missing, altered, held,
+    /// owed a replacement or being changed, CG-R12).
+    pub windows: Option<Windows>,
 }
 
-/// The applied routing in `system` of `layout`'s artifacts with `protocol`.
-pub fn routing(system: &System, layout: Layout, protocol: u8, settling: bool) -> Routing {
+/// What the State has outstanding when the snapshot is taken (IMPL-4,
+/// CG-F3): the one definition of `settling` for every consumer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outstanding {
+    /// A batch of netlink operations in flight.
+    pub batch: bool,
+    /// An nftables transaction in flight.
+    pub nft_change: bool,
+    /// An ended `nft` child's retirement in transit (PK7-D27).
+    pub retirement: bool,
+    /// A replacement owed for lost nftables notifications.
+    pub overrun: bool,
+    /// A confirming read of an uncertain outcome owed.
+    pub confirmation: bool,
+    /// Rule re-reads owed or in flight.
+    pub rule_reads: bool,
+    /// Re-reads of PolyWAN's own tables owed or in flight.
+    pub own_rereads: bool,
+    /// A resynchronisation of the view in flight.
+    pub resync: bool,
+    /// PolyWAN's table missing or altered, its replacement owed.
+    pub nft_missing: bool,
+    /// The table's repair held by an ownership conflict (FR-COEX-4).
+    pub held_table: bool,
+}
+
+impl Outstanding {
+    /// Whether what the snapshot shows may change at once.
+    pub fn settling(self) -> bool {
+        self.batch
+            || self.nft_change
+            || self.retirement
+            || self.overrun
+            || self.confirmation
+            || self.rule_reads
+            || self.own_rereads
+            || self.resync
+    }
+
+    /// Whether the table last applied is known to be the one installed
+    /// (CG-R12).
+    pub fn table_known(self) -> bool {
+        !(self.nft_change || self.retirement || self.overrun || self.nft_missing || self.held_table)
+    }
+}
+
+/// The applied routing in `system` of `layout`'s artifacts with `protocol`,
+/// with the windows of `table`, the table last applied, open at `now_ms`.
+pub fn routing(
+    system: &System,
+    layout: Layout,
+    protocol: u8,
+    outstanding: Outstanding,
+    table: Option<&crate::nft::Table>,
+    now_ms: u64,
+) -> Routing {
     let mut out = Routing {
         families: BTreeMap::new(),
-        settling,
+        settling: outstanding.settling(),
+        windows: table
+            .filter(|_| outstanding.table_known())
+            .map(|t| t.open_windows(now_ms)),
     };
     for r in system.routes.values() {
         if !crate::reconcile::is_own_route(r, layout, protocol) {
@@ -102,6 +173,8 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, settling: bool) ->
                 }
             }
             Some(RuleKind::VpnDefault) => f.vpn_default_rule = true,
+            Some(RuleKind::Balance) => f.balancing_rule = true,
+            Some(RuleKind::PortalLookup) => f.portal_rule = true,
             Some(RuleKind::TransitionGuard) => f.transition_guard = true,
             _ => {}
         }
@@ -171,7 +244,7 @@ mod tests {
         for r in &desired.rules {
             system.apply(&scope, &RouteNetlinkMessage::NewRule(msg::rule_message(r, 249)));
         }
-        let applied = routing(&system, layout, 249, false);
+        let applied = routing(&system, layout, 249, Outstanding::default(), None, 0);
         let v4 = &applied.families[&Family::V4];
         assert_eq!(v4.balancing.iter().map(|h| h.ifindex).collect::<Vec<_>>(), [5, 6]);
         assert_eq!(
@@ -186,7 +259,63 @@ mod tests {
                 .all(|o| o.slot == 0 && o.table == 51820 && o.transport == (0xca6c, 0xff00_ffff))
         );
         assert!(v4.vpn_default_rule && !v4.transition_guard);
+        assert!(v4.balancing_rule && v4.portal_rule);
         // Another protocol's routes and rules are not PolyWAN's.
-        assert!(routing(&system, layout, 250, true).families.is_empty());
+        assert!(
+            routing(&system, layout, 250, Outstanding::default(), None, 0)
+                .families
+                .is_empty()
+        );
+    }
+
+    /// CG-F3, CG-R12: every outstanding state settles the snapshot or hides
+    /// the windows of a table not known to be installed; nothing
+    /// outstanding shows the unexpired windows.
+    #[test]
+    fn outstanding_work_settles_the_snapshot_and_hides_unknown_windows() {
+        let cfg = config::resolved(CONFIG);
+        let layout = Layout::of(&cfg);
+        let window = |family, deadline_ms| crate::nft::Element::Window {
+            family,
+            timeout_ms: 1_000,
+            deadline_ms,
+        };
+        let table = crate::nft::Table {
+            mask: cfg.routing.fwmark_mask,
+            counters: Vec::new(),
+            sets: vec![crate::nft::Set {
+                name: "portal_1".into(),
+                kind: crate::nft::SetKind::Window,
+                comment: String::new(),
+                elements: vec![window(Family::V4, 5_000), window(Family::V6, 1_000)],
+            }],
+            chains: Vec::new(),
+        };
+        let system = System::default();
+        let quiet = routing(&system, layout, 249, Outstanding::default(), Some(&table), 2_000);
+        assert!(!quiet.settling);
+        assert_eq!(
+            quiet.windows,
+            Some([("portal_1".to_owned(), vec![(Family::V4, 5_000)])].into())
+        );
+        type Set = fn(&mut Outstanding);
+        let cases: [(&str, Set, bool, bool); 10] = [
+            ("batch", |o| o.batch = true, true, true),
+            ("nft_change", |o| o.nft_change = true, true, false),
+            ("retirement", |o| o.retirement = true, true, false),
+            ("overrun", |o| o.overrun = true, true, false),
+            ("confirmation", |o| o.confirmation = true, true, true),
+            ("rule_reads", |o| o.rule_reads = true, true, true),
+            ("own_rereads", |o| o.own_rereads = true, true, true),
+            ("resync", |o| o.resync = true, true, true),
+            ("nft_missing", |o| o.nft_missing = true, false, false),
+            ("held_table", |o| o.held_table = true, false, false),
+        ];
+        for (name, set, settling, known) in cases {
+            let mut o = Outstanding::default();
+            set(&mut o);
+            let r = routing(&system, layout, 249, o, Some(&table), 2_000);
+            assert_eq!((r.settling, r.windows.is_some()), (settling, known), "{name}");
+        }
     }
 }

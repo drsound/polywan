@@ -27,13 +27,15 @@ const REAP: Duration = Duration::from_secs(5);
 const OWN_FOR: Duration = Duration::from_secs(60);
 
 /// One of PolyWAN's recent `nft` children: its pid (in PolyWAN's pid
-/// namespace), its start, whether it writes a transaction, and the
-/// transactions its port was seen committing (another pid namespace).
+/// namespace), its start, whether it writes a transaction, the
+/// transactions counted for it (by its port in another pid namespace, or as
+/// the only writing child's), and whether one carried its pid.
 struct Child {
     pid: u32,
     start: std::time::Instant,
     writes: bool,
     seen: u32,
+    exact: bool,
 }
 
 static OWN: std::sync::Mutex<Vec<Child>> = std::sync::Mutex::new(Vec::new());
@@ -49,6 +51,7 @@ fn own(pid: u32, writes: bool) {
             start: now,
             writes,
             seen: 0,
+            exact: false,
         });
     }
 }
@@ -99,6 +102,13 @@ pub enum Attribution {
 /// child's pid as its port is counted for the child and decided when it
 /// ends, since a child commits exactly one transaction when it writes and
 /// succeeds, and none otherwise.
+///
+/// A transaction that neither identifies is counted for the only writing
+/// child not yet retired, while none carried its pid: a `firewall.nft_path`
+/// script that runs `nft` as its own child commits under the grandchild's
+/// pid and port (FR-OFL-5, night decision 12). After the child's own
+/// transaction, or with no or several writing children, it is another
+/// process's at once.
 pub fn attribute(port: u32, pid: u32) -> Attribution {
     attribute_in(initial_pid_namespace(), port, pid)
 }
@@ -110,21 +120,21 @@ fn attribute_in(initial: bool, port: u32, pid: u32) -> Attribution {
     };
     v.retain(|c| now.duration_since(c.start) < OWN_FOR);
     if initial {
-        match v.iter().position(|c| c.pid == pid) {
-            Some(i) => {
-                v.remove(i);
-                Attribution::Own
-            }
-            None => Attribution::Other,
+        if let Some(c) = v.iter_mut().find(|c| c.pid == pid) {
+            c.exact = true;
+            return Attribution::Own;
         }
-    } else {
-        match v.iter_mut().find(|c| c.pid == port) {
-            Some(c) => {
-                c.seen += 1;
-                Attribution::Pending
-            }
-            None => Attribution::Other,
+    } else if let Some(c) = v.iter_mut().find(|c| c.pid == port) {
+        c.seen += 1;
+        return Attribution::Pending;
+    }
+    let mut writing = v.iter_mut().filter(|c| c.writes);
+    match (writing.next(), writing.next()) {
+        (Some(c), None) if !c.exact => {
+            c.seen += 1;
+            Attribution::Pending
         }
+        _ => Attribution::Other,
     }
 }
 
@@ -133,6 +143,13 @@ fn attribute_in(initial: bool, port: u32, pid: u32) -> Attribution {
 pub enum Retirement {
     /// None, or only its own.
     Own,
+    /// Its own, which carried its pid: `nft_path` runs `nft` itself.
+    Exact,
+    /// One, from a writing child that succeeded without committing under
+    /// its pid in the initial pid namespace: `nft_path` is a script that
+    /// ran `nft` as its child (night decision 12). Its own. Elsewhere the
+    /// same count is [`Retirement::Own`]: a displaced port looks alike.
+    Forked,
     /// More than it committed: another process's among them.
     Other,
     /// One, from a writing child that failed or was killed: its own if it
@@ -146,8 +163,14 @@ pub enum Retirement {
 /// and fails (PK7-D15, PK7-D26). A child whose port was taken commits under
 /// another one: its own transaction is then another process's to
 /// [`attribute`], whose replacement of the table also undoes the change
-/// counted for the child.
+/// counted for the child. A writing child that failed after a third
+/// party's transaction was counted for it is [`Retirement::Uncertain`]:
+/// the table is replaced again, the change neither counted nor reported.
 pub fn retire(pid: u32, succeeded: bool) -> Retirement {
+    retire_in(initial_pid_namespace(), pid, succeeded)
+}
+
+fn retire_in(initial: bool, pid: u32, succeeded: bool) -> Retirement {
     // Without underflow: a retirement nobody sent (a test) counts none.
     let mut n = IN_TRANSIT.load(std::sync::atomic::Ordering::SeqCst);
     while n > 0 {
@@ -168,10 +191,13 @@ pub fn retire(pid: u32, succeeded: bool) -> Retirement {
         return Retirement::Own;
     };
     let c = v.remove(i);
-    match (c.writes, succeeded, c.seen) {
-        (_, _, 0) => Retirement::Own,
-        (true, true, 1) => Retirement::Own,
-        (true, false, 1) => Retirement::Uncertain,
+    match (c.exact, c.writes, succeeded, c.seen) {
+        (true, _, _, 0) => Retirement::Exact,
+        (true, ..) => Retirement::Other,
+        (false, _, _, 0) => Retirement::Own,
+        (false, true, true, 1) if initial => Retirement::Forked,
+        (false, true, true, 1) => Retirement::Own,
+        (false, true, false, 1) => Retirement::Uncertain,
         _ => Retirement::Other,
     }
 }
@@ -198,6 +224,9 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Its own process group: a script's `nft` child ends with it
+        // (CG-R13).
+        .process_group(0)
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", nft.display()))?;
@@ -240,10 +269,20 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
     let ended = match outcome {
         Ok(Ok(_)) => true,
         _ => {
+            if let Some(pid) = child_pid {
+                kill_group(pid);
+            }
             let _ = child.start_kill();
             tokio::time::timeout(REAP, child.wait()).await.is_ok_and(|r| r.is_ok())
         }
     };
+    // Nothing of its process group may still commit once it is retired: a
+    // script's `nft` left running is ended too (CG-R13).
+    let ended = ended
+        && match child_pid {
+            Some(pid) => group_gone(pid).await,
+            None => false,
+        };
     let succeeded = matches!(&outcome, Ok(Ok((status, _, _))) if status.success());
     if ended && let (Some(pid), Some(tx)) = (child_pid, RETIRE.get()) {
         IN_TRANSIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -263,6 +302,33 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
             String::from_utf8_lossy(&err).trim()
         )),
     }
+}
+
+/// Kills the process group `pgid` (an `nft` child's own).
+fn kill_group(pgid: u32) {
+    if let Ok(g) = i32::try_from(pgid) {
+        let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(g), nix::sys::signal::Signal::SIGKILL);
+    }
+}
+
+/// Whether no process of the group `pgid` is left, killing what is, within
+/// [`REAP`]: a reaped child's group is normally empty already.
+async fn group_gone(pgid: u32) -> bool {
+    let Ok(g) = i32::try_from(pgid) else { return true };
+    let group = nix::unistd::Pid::from_raw(g);
+    let alive = || nix::sys::signal::killpg(group, None).is_ok();
+    if !alive() {
+        return true;
+    }
+    kill_group(pgid);
+    let until = std::time::Instant::now() + REAP;
+    while std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if !alive() {
+            return true;
+        }
+    }
+    false
 }
 
 /// Applies a transaction (`nft -f -`).
@@ -585,34 +651,107 @@ mod tests {
     /// decided when the child ends, by the count it committed.
     #[test]
     fn transactions_are_attributed_by_pid_or_by_count() {
-        // Pids no other test registers.
+        // Pids no other test registers; one child at a time (the fallback
+        // counts for the only writing child).
         own(4_000_001, true);
         assert_eq!(attribute_in(true, 9, 4_000_001), Attribution::Own);
         assert_eq!(attribute_in(true, 4_000_001, 9), Attribution::Other, "a port alone");
-        assert_eq!(retire(4_000_001, true), Retirement::Own);
+        assert_eq!(retire_in(true, 4_000_001, true), Retirement::Exact);
         // A writing child that succeeded: its one transaction.
         own(4_000_002, true);
         assert_eq!(attribute_in(false, 4_000_002, 7), Attribution::Pending);
-        assert_eq!(retire(4_000_002, true), Retirement::Own);
+        assert_eq!(retire_in(false, 4_000_002, true), Retirement::Own);
         // One more on the same port: another process's.
         own(4_000_003, true);
         attribute_in(false, 4_000_003, 7);
         attribute_in(false, 4_000_003, 8);
-        assert_eq!(retire(4_000_003, true), Retirement::Other);
+        assert_eq!(retire_in(false, 4_000_003, true), Retirement::Other);
         // A failed writer may have committed; a listing never commits.
         own(4_000_004, true);
         attribute_in(false, 4_000_004, 7);
-        assert_eq!(retire(4_000_004, false), Retirement::Uncertain);
+        assert_eq!(retire_in(false, 4_000_004, false), Retirement::Uncertain);
         own(4_000_005, false);
         attribute_in(false, 4_000_005, 7);
-        assert_eq!(retire(4_000_005, true), Retirement::Other);
+        assert_eq!(retire_in(false, 4_000_005, true), Retirement::Other);
         // A child whose port another process holds commits under another
-        // port: its transaction is another process's (the table is
-        // replaced), the one on its pid's port counted as its own.
+        // port, counted for it as the only writer: with the one on its
+        // pid's port, two: another process's among them (the table is
+        // replaced).
         own(4_000_006, true);
-        assert_eq!(attribute_in(false, 4_000_106, 7), Attribution::Other);
+        assert_eq!(attribute_in(false, 4_000_106, 7), Attribution::Pending);
         assert_eq!(attribute_in(false, 4_000_006, 8), Attribution::Pending);
-        assert_eq!(retire(4_000_006, true), Retirement::Own);
+        assert_eq!(retire_in(false, 4_000_006, true), Retirement::Other);
+    }
+
+    /// Night decision 12, CG-R13: a `firewall.nft_path` script that runs
+    /// `nft` as its child commits under the grandchild's pid: counted for
+    /// the only writing child, recognised as forked in the initial pid
+    /// namespace; another process's transaction is told apart by the count
+    /// or, after the child's own, at once.
+    #[test]
+    fn a_script_running_nft_as_its_child_is_recognised() {
+        // The script's one transaction: forked, its own.
+        own(4_000_011, true);
+        assert_eq!(attribute_in(true, 77, 4_000_911), Attribution::Pending);
+        assert_eq!(retire_in(true, 4_000_011, true), Retirement::Forked);
+        // Elsewhere the same count is its own (a displaced port).
+        own(4_000_012, true);
+        assert_eq!(attribute_in(false, 77, 4_000_912), Attribution::Pending);
+        assert_eq!(retire_in(false, 4_000_012, true), Retirement::Own);
+        // The script's and another process's: another's among them.
+        own(4_000_013, true);
+        attribute_in(true, 77, 4_000_913);
+        attribute_in(true, 78, 4_000_999);
+        assert_eq!(retire_in(true, 4_000_013, true), Retirement::Other);
+        // A failed script: uncertain (replaced again).
+        own(4_000_014, true);
+        attribute_in(true, 77, 4_000_914);
+        assert_eq!(retire_in(true, 4_000_014, false), Retirement::Uncertain);
+        // A direct nft: another process's transaction before its own is
+        // counted, then judged at its retirement; after its own, at once.
+        own(4_000_015, true);
+        assert_eq!(attribute_in(true, 78, 4_000_999), Attribution::Pending);
+        assert_eq!(attribute_in(true, 79, 4_000_015), Attribution::Own);
+        assert_eq!(attribute_in(true, 78, 4_000_999), Attribution::Other);
+        assert_eq!(retire_in(true, 4_000_015, true), Retirement::Other);
+        // A listing child is never the fallback's; two writers neither.
+        own(4_000_016, false);
+        assert_eq!(attribute_in(true, 78, 4_000_999), Attribution::Other);
+        assert_eq!(retire_in(true, 4_000_016, true), Retirement::Own);
+        own(4_000_017, true);
+        own(4_000_018, true);
+        assert_eq!(attribute_in(true, 78, 4_000_999), Attribution::Other);
+        assert_eq!(retire_in(true, 4_000_017, true), Retirement::Own);
+        assert_eq!(retire_in(true, 4_000_018, true), Retirement::Own);
+    }
+
+    /// CG-R13: a script that leaves `nft` running past its own end is not
+    /// retired until its whole process group is gone, which the retirement
+    /// ends.
+    #[tokio::test]
+    async fn a_script_child_left_running_is_ended_before_retirement() {
+        let dir = std::env::temp_dir().join(format!("polywan-nftctl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("nft");
+        std::fs::write(
+            &script,
+            "#!/bin/sh
+sleep 30 &
+exit 0
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut child = Command::new(&script).process_group(0).spawn().unwrap();
+        let pid = child.id().unwrap();
+        child.wait().await.unwrap();
+        // The background sleep is still in the group: ended now.
+        assert!(nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid as i32), None).is_ok());
+        let started = std::time::Instant::now();
+        assert!(group_gone(pid).await);
+        assert!(started.elapsed() < REAP);
+        assert!(nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid as i32), None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

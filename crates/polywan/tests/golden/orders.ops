@@ -1,4 +1,5 @@
 ## cold installation, two uplinks (FR-REC-1)
+# pass 1
 replace ipv4 route of table 1000
 replace ipv4 route of table 1001
 replace ipv4 route of table 1002
@@ -36,6 +37,7 @@ add ipv4 rule 1699 (FinalGuard)
 apply the nftables table
 
 ## cold installation, local policies and a derived overlay (FR-REC-1)
+# pass 1
 replace ipv4 route of table 1000
 replace ipv4 route of table 1001
 replace ipv4 route of table 1002
@@ -86,14 +88,137 @@ add ipv4 rule 1602 (Balance)
 add ipv4 rule 1699 (FinalGuard)
 apply the nftables table
 
-## uplink b no longer ready (FR-REC-3)
+## cold installation, both families (FR-REC-1)
+# pass 1
+replace ipv4 route of table 1000
+replace ipv4 route of table 1001
+replace ipv4 route of table 1002
+replace ipv6 route of table 1000
+replace ipv6 route of table 1001
+replace ipv6 route of table 1002
+add ipv4 rule 1064 (ProbeGuard)
+add ipv4 rule 1104 (BypassLanding)
+add ipv4 rule 1199 (EscapeLanding)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1464 (TerminalGuard)
+add ipv4 rule 1578 (DefaultLanding)
+add ipv4 rule 1583 (DefaultLocalLanding)
+add ipv4 rule 1601 (DefaultEscapeLanding)
+add ipv6 rule 1064 (ProbeGuard)
+add ipv6 rule 1104 (BypassLanding)
+add ipv6 rule 1199 (EscapeLanding)
+add ipv6 rule 1264 (PathGuard)
+add ipv6 rule 1264 (PathGuard)
+add ipv6 rule 1264 (PathGuard)
+add ipv6 rule 1264 (PathGuard)
+add ipv6 rule 1264 (PathGuard)
+add ipv6 rule 1264 (PathGuard)
+add ipv6 rule 1464 (TerminalGuard)
+add ipv6 rule 1578 (DefaultLanding)
+add ipv6 rule 1583 (DefaultLocalLanding)
+add ipv6 rule 1601 (DefaultEscapeLanding)
+add ipv4 rule 1001 (ProbeLookup(UplinkId(1)))
+add ipv4 rule 1002 (ProbeLookup(UplinkId(2)))
+add ipv6 rule 1001 (ProbeLookup(UplinkId(1)))
+add ipv6 rule 1002 (ProbeLookup(UplinkId(2)))
+add ipv4 rule 1100 (MainBypass)
+add ipv6 rule 1100 (MainBypass)
+add ipv4 rule 1102 (BypassLocal)
+add ipv4 rule 1103 (BypassForeign)
+add ipv6 rule 1102 (BypassLocal)
+add ipv6 rule 1103 (BypassForeign)
+add ipv4 rule 1201 (PinnedLookup(UplinkId(1)))
+add ipv4 rule 1202 (PinnedLookup(UplinkId(2)))
+add ipv6 rule 1201 (PinnedLookup(UplinkId(1)))
+add ipv6 rule 1202 (PinnedLookup(UplinkId(2)))
+add ipv4 rule 1301 (SourceLookup(UplinkId(1)))
+add ipv4 rule 1364 (SourceGuard)
+add ipv4 rule 1302 (SourceLookup(UplinkId(2)))
+add ipv4 rule 1364 (SourceGuard)
+add ipv6 rule 1301 (SourceLookup(UplinkId(1)))
+add ipv6 rule 1364 (SourceGuard)
+add ipv6 rule 1302 (SourceLookup(UplinkId(2)))
+add ipv6 rule 1364 (SourceGuard)
+add ipv4 rule 1465 (StopRule)
+add ipv6 rule 1465 (StopRule)
+add ipv4 rule 1579 (PortalLookup)
+add ipv6 rule 1579 (PortalLookup)
+add ipv4 rule 1581 (DefaultLocal)
+add ipv4 rule 1582 (DefaultForeign)
+add ipv6 rule 1581 (DefaultLocal)
+add ipv6 rule 1582 (DefaultForeign)
+add ipv4 rule 1600 (VpnDefault)
+add ipv6 rule 1600 (VpnDefault)
+add ipv4 rule 1602 (Balance)
+add ipv6 rule 1602 (Balance)
+add ipv4 rule 1699 (FinalGuard)
+add ipv6 rule 1699 (FinalGuard)
+apply the nftables table
+
+## uplink b no longer ready (FR-REC-2)
+# pass 1
 delete ipv4 route of table 1002
 replace ipv4 route of table 1000
-apply the nftables table
 delete ipv4 rule 1364
 delete ipv4 rule 1302
 
+## uplink a's address changed (FR-REC-2)
+# pass 1
+replace ipv4 route of table 1001
+add ipv4 rule 1301 (SourceLookup(UplinkId(1)))
+add ipv4 rule 1364 (SourceGuard)
+delete ipv4 rule 1364
+delete ipv4 rule 1301
+
+## uplink a's interface renamed (FR-REC-2)
+# pass 1
+add ipv4 rule 1466 (InterfaceLookup)
+apply the nftables table
+# pass 2
+delete ipv4 rule 1466
+
+## uplink b added by reload (FR-REC-3)
+# pass 1
+replace ipv4 route of table 1002
+add ipv4 rule 1002 (ProbeLookup(UplinkId(2)))
+add ipv4 rule 1202 (PinnedLookup(UplinkId(2)))
+add ipv4 rule 1302 (SourceLookup(UplinkId(2)))
+add ipv4 rule 1364 (SourceGuard)
+apply the nftables table
+# pass 2
+replace ipv4 route of table 1000
+
+## uplink b removed by reload (FR-REC-3)
+# pass 1
+replace ipv4 route of table 1000
+apply the nftables table
+# pass 2
+delete ipv4 rule 1364
+delete ipv4 rule 1302
+delete ipv4 rule 1202
+delete ipv4 rule 1002
+delete ipv4 route of table 1002
+
+## selection uplink:a added by reload (FR-REC-3)
+# pass 1
+replace ipv4 route of table 1066
+add ipv4 rule 1402 (SelectionLookup(Number(2)))
+apply the nftables table
+
+## selection uplink:a removed by reload (FR-REC-3)
+# pass 1
+apply the nftables table
+# pass 2
+delete ipv4 rule 1402
+delete ipv4 route of table 1066
+
 ## cleanup (FR-REC-4)
+# pass 1
 delete ipv4 rule 1699
 delete ipv4 rule 1602
 delete ipv4 rule 1600
@@ -130,11 +255,13 @@ delete ipv4 route of table 1001
 delete ipv4 route of table 1002
 
 ## IPv6 handed back (FR-REC-9)
+# pass 1
 delete ipv6 route of table 1000
 delete ipv6 rule 1602
 delete ipv6 rule 1600
 delete ipv6 rule 1579
 apply the nftables table
+# pass 2
 delete ipv6 rule 1699
 delete ipv6 rule 1582
 delete ipv6 rule 1581
@@ -166,9 +293,19 @@ delete ipv6 rule 1064
 delete ipv6 route of table 1001
 delete ipv6 route of table 1002
 
+## local policy appended, no guard (FR-REC-3)
+# pass 1
+add ipv4 rule 1402 (SelectionLookup(Number(2)))
+apply the nftables table
+# pass 2
+add ipv4 rule 1503 (LocalPolicyEnd(1))
+add ipv4 rule 1502 (LocalPolicyLookup(1))
+
 ## local policy inserted first, guarded (FR-REC-3)
+# pass 1
 add ipv4 rule 1468 (TransitionGuard)
 apply the nftables table
+# pass 2
 add ipv4 rule 1501 (LocalPolicyEnd(0))
 add ipv4 rule 1500 (LocalPolicyLookup(0))
 add ipv4 rule 1503 (LocalPolicyEnd(1))
@@ -179,8 +316,21 @@ delete ipv4 rule 1502
 delete ipv4 rule 1503
 delete ipv4 rule 1500
 delete ipv4 rule 1501
+# pass 3
+delete ipv4 rule 1468
 
-## overlay derived, element present (FR-REC-2)
+## trailing local policy removed, no guard (FR-REC-3)
+# pass 1
+delete ipv4 rule 1502
+delete ipv4 rule 1503
+apply the nftables table
+# pass 2
+delete ipv4 rule 1402
+
+## overlay derived (FR-REC-2)
+# pass 1
+apply the nftables table
+# pass 2
 add ipv4 rule 1101 (BypassEscape)
 add ipv4 rule 1467 (LocalEscape)
 add ipv4 rule 1580 (DefaultEscape)
@@ -189,11 +339,39 @@ add ipv4 rule 1206 (PinnedLookup(UplinkId(6)))
 add ipv4 rule 1584 (OverlayDefault(0))
 
 ## overlay lost (FR-REC-2)
+# pass 1
 delete ipv4 rule 1584
 delete ipv4 rule 1206
 delete ipv4 rule 1105
 delete ipv4 rule 1580
 delete ipv4 rule 1467
 delete ipv4 rule 1101
+# pass 2
 apply the nftables table
+
+## partial state restored, then a trailing policy removed (FR-REC-8)
+# pass 1
+replace ipv4 route of table 1001
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1578 (DefaultLanding)
+add ipv4 rule 1401 (SelectionLookup(Number(1)))
+add ipv4 rule 1699 (FinalGuard)
+delete ipv4 rule 1502
+delete ipv4 rule 1503
+apply the nftables table
+
+## uplink b withdrawn before the global settings (FR-DISC-7)
+# pass 1
+replace ipv4 route of table 1000
+
+## nftables changes (FR-FW-5, FR-REC-2)
+transport element added: elements of transport_00ffffff
+configuration changed: replace the table
+repair: replace the table
+nothing applied: replace the table
 

@@ -240,6 +240,44 @@ fn windows_keep_their_deadline_across_renderings() {
     }
 }
 
+/// FR-FW-5, FR-REC-2 (CG-R7): a change of runtime elements only leaves the
+/// structure equal and names the drifted sets; a structural change does
+/// not; the transport elements read back as the selectors the escapes use.
+#[test]
+fn element_changes_keep_the_structure() {
+    let (_, cfg, snap) = goldens().into_iter().find(|(n, ..)| *n == "ks-router").unwrap();
+    let t = generate(&cfg, &snap);
+    let [wireguard, tailscale] = transport_masks(cfg.routing.fwmark_mask)[..] else {
+        panic!("both transport masks with the default field");
+    };
+    assert_eq!(
+        t.transport_elements(),
+        BTreeSet::from([(0xca6c, wireguard), (0x0008_0000, tailscale)])
+    );
+    let mut derived = snap.clone();
+    derived.transports.get_mut(&wireguard).unwrap().insert(0xca6d);
+    derived.windows.clear();
+    let u = generate(&cfg, &derived);
+    assert!(t.same_structure(&u) && u.same_structure(&t));
+    let portal = format!("portal_{}", uplink(&cfg, "b"));
+    assert_eq!(t.drifted_sets(&u), [format!("transport_{wireguard:08x}"), portal]);
+    assert!(u.transport_elements().contains(&(0xca6d, wireguard)));
+    assert!(t.drifted_sets(&t).is_empty());
+    // Another configuration changes the structure.
+    let (_, laptop, laptop_snap) = goldens().into_iter().find(|(n, ..)| *n == "ks-laptop").unwrap();
+    assert!(!t.same_structure(&generate(&laptop, &laptop_snap)));
+    // A constant set's values (interface names) are structure, not runtime
+    // elements.
+    let mut q = t.clone();
+    let constant = q
+        .sets
+        .iter_mut()
+        .find(|s| !s.kind.runtime() && !s.elements.is_empty())
+        .unwrap();
+    constant.elements.pop();
+    assert!(!t.same_structure(&q));
+}
+
 // ---------------------------------------------------------------- properties
 
 /// A small deterministic generator (xorshift64*), so that failures replay.

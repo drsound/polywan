@@ -16,6 +16,7 @@ use tokio::time::{Instant, sleep_until};
 use tracing::{debug, error, info, warn};
 
 use crate::api::{Action, Answer, Order};
+use crate::applied;
 use crate::checks;
 use crate::config::{self, Diagnostic, FirewallMode, OnShutdown, Resolved};
 use crate::detect;
@@ -389,6 +390,8 @@ struct NftFindings {
     forwarding: Vec<Finding>,
     /// The kill switch's detections (FR-KS-1, FR-KS-6).
     kill_switch: Vec<Finding>,
+    /// `firewall.nft_path` runs `nft` as its child (FR-OFL-5).
+    forks: Vec<Finding>,
 }
 
 impl NftFindings {
@@ -398,6 +401,7 @@ impl NftFindings {
             .chain(&self.external)
             .chain(&self.forwarding)
             .chain(&self.kill_switch)
+            .chain(&self.forks)
     }
 }
 
@@ -585,6 +589,9 @@ struct Daemon {
     route_failed: BTreeMap<PathKey, String>,
     /// The table of the configuration and the observed snapshot (FR-FW-5).
     nft_table: Arc<nft::Table>,
+    /// The transport selectors with an observed escape, kept in the table
+    /// until the escapes are gone (FR-REC-2, design note 7 D5).
+    escaped: BTreeSet<(u32, u32)>,
     /// The table last applied and the assignments it holds.
     nft_applied: Option<(Arc<nft::Table>, BTreeSet<Assignment>)>,
     nft_listing: Option<nftctl::Listing>,
@@ -1003,7 +1010,8 @@ pub async fn run(opts: Options) -> Result<()> {
         selected: BTreeMap::new(),
         drained,
         route_failed: BTreeMap::new(),
-        nft_table: nft_table(&cfg),
+        nft_table: nft_table(&cfg, &BTreeSet::new()),
+        escaped: BTreeSet::new(),
         nft_applied: None,
         nft_listing: None,
         nft_missing: false,
@@ -1277,11 +1285,18 @@ fn same_table(a: &Arc<nft::Table>, b: &Arc<nft::Table>) -> bool {
     Arc::ptr_eq(a, b) || **a == **b
 }
 
-fn nft_table(cfg: &Resolved) -> Arc<nft::Table> {
+/// The selectors of `escaped` stay in it whatever the derivations show,
+/// so that an observed escape never outlives its element: at a restart
+/// before a derivation, and while a lost overlay's escapes are withdrawn
+/// (FR-REC-2, CG-F2).
+fn nft_table(cfg: &Resolved, escaped: &BTreeSet<(u32, u32)>) -> Arc<nft::Table> {
     let mut snapshot = nft::Snapshot::from_config(cfg);
     // A scenario's local networks, until package 9 derives them.
     for (id, family, net) in crate::test_hooks::local_networks() {
         snapshot.local_networks.entry((id, family)).or_default().push(net);
+    }
+    for &(value, mask) in escaped {
+        snapshot.transports.entry(mask).or_default().insert(value);
     }
     Arc::new(nft::generate(cfg, &snapshot))
 }
@@ -1893,6 +1908,31 @@ impl Daemon {
         self.rejections.read(now, &packets);
         self.refresh_forwarding();
         self.refresh_kill_switch();
+    }
+
+    /// FR-OFL-5: whether `firewall.nft_path`'s last writing run committed
+    /// under another process than its own, a script running `nft` as its
+    /// child: PolyWAN then tells its own changes from other programs' by
+    /// counting them only (night decision 12).
+    fn nft_path_forks(&mut self, forks: bool) {
+        let findings: Vec<Finding> = if forks {
+            let path = self.cfg.firewall.nft_path.display().to_string();
+            logged(Finding::new(
+                Code::NftPathForks,
+                Severity::Warning,
+                Object::new(ObjectKind::Setting, "firewall.nft_path"),
+                format!(
+                    "End the script at firewall.nft_path ({path}) with `exec nft \"$@\"`: it runs nft as a separate child process, so PolyWAN tells its own table changes from other programs' only by counting them."
+                ),
+                "While the script runs, the one change it makes to PolyWAN's table counts as PolyWAN's; a change another program makes at the same moment is found by the count and repaired. With `exec`, nft replaces the script and every change is recognised by its process.".to_owned(),
+                events::rfc3339(std::time::SystemTime::now()),
+            ))
+            .into_iter()
+            .collect()
+        } else {
+            Vec::new()
+        };
+        self.status_dirty |= replace_findings(&mut self.nft_findings.forks, findings);
     }
 
     /// FR-FW-7's findings from the watch's state.
@@ -3435,18 +3475,38 @@ impl Daemon {
                 Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
             }
         }
+        // The observed escapes' selectors stay in the table (FR-REC-2).
+        let escaped = reconcile::escaped_transports(&self.system, self.layout, self.protocol);
+        if escaped != self.escaped {
+            self.escaped = escaped;
+            self.nft_table = nft_table(&self.cfg, &self.escaped);
+        }
+        let managed = self.cfg.firewall.mode == FirewallMode::Managed;
+        let table = Arc::clone(&self.nft_table);
+        let overrun_ready = self.overrun_due && self.overrun_next().is_none_or(|w| Instant::now() >= w);
+        // Design note 7 D8: with the kill switch on, the repair of PolyWAN's
+        // own table (missing or altered, its structure unchanged) waits for
+        // nothing unrelated: missing rules fail closed, a missing filter
+        // leaks. Not for a confirming read (CG-R4), an unrelated rule's
+        // backoff nor FR-DISC-7's gate (PK7-R12).
+        let repair = managed
+            && self.cfg.routing.overlay_kill_switch
+            && (self.nft_missing || overrun_ready)
+            && self.nft_applied.as_ref().is_some_and(|(t, _)| t.same_structure(&table))
+            && !self.backing_off(NFT_ATTEMPT);
         if !self.confirm.is_empty() || self.rules_reread.is_some() || self.rules_flight.is_some() {
             debug!(tables = ?self.confirm, rules = self.rules_reread.is_some() || self.rules_flight.is_some(), "pass waits for a confirming read");
+            if repair && self.nft_flight.is_none() && !nftctl::retiring() {
+                let configured = self.assignments();
+                self.dispatch_nft(table, configured, overrun_ready);
+            }
             return;
         }
         let input = self.evaluate();
-        let managed = self.cfg.firewall.mode == FirewallMode::Managed;
-        let table = Arc::clone(&self.nft_table);
         let configured = self.assignments();
         // A transaction in flight keeps the nftables step as the barrier
         // until its outcome is known, also when the configuration went back
         // to the applied one meanwhile (FR-REC-3, FR-REC-9).
-        let overrun_ready = self.overrun_due && self.overrun_next().is_none_or(|w| Instant::now() >= w);
         let nft_pending = managed
             && (self.nft_missing
                 || overrun_ready
@@ -3491,8 +3551,11 @@ impl Daemon {
         let before = (!new_paths.is_empty()).then(|| plan::plan(&self.cfg, &plan::without(&input, &new_paths)));
         let families: Vec<Family> = Family::ALL.into_iter().filter(|f| self.cfg.manages(*f)).collect();
         // The transport selectors whose elements the applied table holds
-        // (FR-REC-2; package 9 derives them).
-        let elements: BTreeSet<(u32, u32)> = BTreeSet::new();
+        // (FR-REC-2): none while it is missing (design note 7 D5).
+        let elements: BTreeSet<(u32, u32)> = match &self.nft_applied {
+            Some((t, _)) if !self.nft_missing => t.transport_elements(),
+            _ => BTreeSet::new(),
+        };
         let ops = reconcile::diff(
             &self.system,
             &DiffInput {
@@ -3519,9 +3582,32 @@ impl Daemon {
         // removed: a change of it (a drain, an undrain, a reload) is
         // installed, never held, and a hold it made obsolete goes (PK7-R13).
         let protocol = self.protocol;
-        self.held_rules
-            .retain(|h| desired.rules.iter().any(|r| h.is(r, protocol)));
+        // The kill switch's artifacts are never held while it is on, also
+        // when it was enabled after the hold (FR-KS-8, CG-R6).
+        let (layout, kill_switch, kinds) = (
+            self.layout,
+            self.cfg.routing.overlay_kill_switch,
+            &self.kill_switch_kinds,
+        );
+        self.held_rules.retain(|h| {
+            desired.rules.iter().any(|r| h.is(r, protocol))
+                && !(kill_switch && layout.kind(h.priority).is_some_and(|k| kinds.contains(&k)))
+        });
         self.held_routes.retain(|h| desired.routes.get(&h.key()) == Some(h));
+        // A landing that an addition's `goto` targets is installed before
+        // it, never held (FR-ROUTE-3, CG-R5): the hold goes, as for a change
+        // (PK7-R13).
+        let targets: BTreeSet<(Family, u32)> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::AddRule(r) if !self.held_rules.iter().any(|h| h.is(r, protocol)) => match r.action {
+                    plan::Action::Goto(p) => Some((r.family, p)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        self.held_rules.retain(|h| !targets.contains(&(h.family, h.priority)));
         let count = ops.len();
         let ops: Vec<Op> = ops
             .into_iter()
@@ -3588,16 +3674,7 @@ impl Daemon {
                 break;
             }
         }
-        // Design note 7 D8: with the kill switch on, the repair of PolyWAN's
-        // own table (missing or altered, its configuration unchanged) does
-        // not wait for an unrelated rule's backoff: missing rules fail
-        // closed, a missing filter leaks.
-        let repair = managed
-            && self.cfg.routing.overlay_kill_switch
-            && (self.nft_missing || overrun_ready)
-            && self.nft_applied.as_ref().is_some_and(|(t, _)| same_table(t, &table));
-        // Nor for FR-DISC-7's gate on the global settings (PK7-R12).
-        if (chain_held && with_table || gated) && repair && !self.backing_off(NFT_ATTEMPT) {
+        if (chain_held && with_table || gated) && repair {
             runnable.push(Op::ApplyNft);
         }
         // IMPL-4: while the nftables lane applies a transaction, the
@@ -3631,29 +3708,7 @@ impl Daemon {
             debug!("{op}");
         }
         if matches!(ops[0], Op::ApplyNft) {
-            let seq = self.next_seq();
-            let job = NftJob::Apply {
-                seq,
-                nft: self.cfg.firewall.nft_path.clone(),
-                change: nft::Change::Replace(Arc::clone(&table)),
-            };
-            match self.lanes.nft(job) {
-                Ok(()) => {
-                    if self.overrun_due {
-                        self.overrun_attempt = Some(Instant::now());
-                    }
-                    self.nft_flight = Some(NftFlight {
-                        seq,
-                        table,
-                        configured,
-                        replace: true,
-                        changes: self.table_changes,
-                        overruns: self.overruns,
-                    })
-                }
-                Err(Lost::Full) => self.dirty = true,
-                Err(Lost::Closed) => self.lost(),
-            }
+            self.dispatch_nft(table, configured, overrun_ready);
             return;
         }
         let batch: Vec<Op> = ops
@@ -3670,6 +3725,68 @@ impl Daemon {
             Err(mpsc::error::TrySendError::Full(_)) => self.dirty = true,
             Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
         }
+    }
+
+    /// Hands the nftables step to its lane: the elements of the runtime sets
+    /// as their own transaction when only they differ from the applied
+    /// table, the whole table otherwise and for every repair (FR-FW-5,
+    /// FR-REC-2, design note 7 D3).
+    fn dispatch_nft(&mut self, table: Arc<nft::Table>, configured: BTreeSet<Assignment>, overrun_ready: bool) {
+        let applied = self.nft_applied.as_ref().map(|(t, _)| &**t);
+        let change = nft::Change::between(applied, &table, self.nft_missing || overrun_ready);
+        let replace = matches!(change, nft::Change::Replace(_));
+        let seq = self.next_seq();
+        let job = NftJob::Apply {
+            seq,
+            nft: self.cfg.firewall.nft_path.clone(),
+            change,
+        };
+        match self.lanes.nft(job) {
+            Ok(()) => {
+                if replace && self.overrun_due {
+                    self.overrun_attempt = Some(Instant::now());
+                }
+                self.nft_flight = Some(NftFlight {
+                    seq,
+                    table,
+                    configured,
+                    replace,
+                    changes: self.table_changes,
+                    overruns: self.overruns,
+                })
+            }
+            Err(Lost::Full) => self.dirty = true,
+            Err(Lost::Closed) => self.lost(),
+        }
+    }
+
+    /// The applied-routing snapshot (design note 7 D7): the one entry
+    /// point of the packages that decide on what is installed (9, 10, 12;
+    /// CG-F3). It settles while a batch, an nftables change or a
+    /// retirement is outstanding, while an outcome is uncertain (a
+    /// confirming read, rule or own-table re-reads owed or in flight, a
+    /// resynchronisation), and while a lost notification's replacement is
+    /// owed (IMPL-4, `applied::Outstanding`). The windows are those of the
+    /// table applied, only while nothing says it is not the one installed
+    /// (CG-R12).
+    #[expect(dead_code, reason = "packages 9, 10 and 12 read it")]
+    fn applied_routing(&self) -> applied::Routing {
+        let tables = self.layout.tables();
+        let own = |s: &BTreeSet<(Family, u32)>| s.iter().any(|(_, t)| tables.contains(t));
+        let outstanding = applied::Outstanding {
+            batch: self.batch_flight.is_some(),
+            nft_change: self.nft_flight.is_some(),
+            retirement: nftctl::retiring(),
+            overrun: self.overrun_due,
+            confirmation: !self.confirm.is_empty(),
+            rule_reads: self.rules_reread.is_some() || self.rules_flight.is_some(),
+            own_rereads: own(&self.reread) || self.reread_flight.as_ref().is_some_and(own),
+            resync: self.resync_flight,
+            nft_missing: self.nft_missing,
+            held_table: self.held_table,
+        };
+        let table = self.nft_applied.as_ref().map(|(t, _)| &**t);
+        applied::routing(&self.system, self.layout, self.protocol, outstanding, table, now_ms())
     }
 
     /// A pass found nothing left to do: the relinquished settings go back
@@ -4249,6 +4366,9 @@ impl Daemon {
             observer::Observed::Retired(pid, succeeded) => {
                 match nftctl::retire(pid, succeeded) {
                     nftctl::Retirement::Own => {}
+                    // How `nft_path` runs `nft` (FR-OFL-5, night decision 12).
+                    nftctl::Retirement::Exact => self.nft_path_forks(false),
+                    nftctl::Retirement::Forked => self.nft_path_forks(true),
                     // A transaction counted for the child was another
                     // process's (PK7-D15).
                     nftctl::Retirement::Other => self.table_changed_by_other(None),
@@ -4456,11 +4576,15 @@ impl Daemon {
         if new.downlinks != self.cfg.downlinks {
             self.forward_watch = forwarding::Watch::default();
         }
+        // The next application tells how the new binary runs `nft`.
+        if new.firewall.nft_path != self.cfg.firewall.nft_path {
+            self.nft_path_forks(false);
+        }
         self.cfg = new;
         self.refresh_bindings();
         self.refresh_forwarding();
         self.refresh_kill_switch();
-        self.nft_table = nft_table(&self.cfg);
+        self.nft_table = nft_table(&self.cfg, &self.escaped);
         // FR-FW-2: the loaded table against the new derivation at once.
         if self.cfg.firewall.mode == FirewallMode::External {
             self.inspect_nft(false);

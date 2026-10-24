@@ -93,6 +93,73 @@ impl Table {
         )
     }
 
+    /// Whether `other` differs from this table at most in its runtime sets'
+    /// elements (FR-FW-5): the change between them is then an elements
+    /// transaction (design note 7 D3, CG-R7).
+    pub fn same_structure(&self, other: &Table) -> bool {
+        self.mask == other.mask
+            && self.counters == other.counters
+            && self.chains == other.chains
+            && self.sets.len() == other.sets.len()
+            && self.sets.iter().zip(&other.sets).all(|(a, b)| {
+                a.name == b.name
+                    && a.kind == b.kind
+                    && a.comment == b.comment
+                    && (a.kind.runtime() || a.elements == b.elements)
+            })
+    }
+
+    /// The runtime sets whose elements differ in `other`, a table of the
+    /// same structure.
+    pub fn drifted_sets(&self, other: &Table) -> Vec<String> {
+        self.sets
+            .iter()
+            .zip(&other.sets)
+            .filter(|(a, b)| a.kind.runtime() && a.elements != b.elements)
+            .map(|(a, _)| a.name.clone())
+            .collect()
+    }
+
+    /// The transport selectors, `(value, mask)`, that this table's
+    /// transport sets hold (FR-KS-5): an escape relies on its selector's
+    /// element (FR-REC-2).
+    pub fn transport_elements(&self) -> BTreeSet<(u32, u32)> {
+        self.sets
+            .iter()
+            .filter(|s| transport_set(&s.name))
+            .filter_map(|s| {
+                let mask = u32::from_str_radix(s.name.strip_prefix("transport_")?, 16).ok()?;
+                Some(s.elements.iter().filter_map(move |e| match e {
+                    Element::Mark(v) => Some((*v, mask)),
+                    _ => None,
+                }))
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// The windows open at `now_ms` in this table's window sets, by set
+    /// name: each family with its deadline (FR-KS-4, FR-KS-10).
+    pub fn open_windows(&self, now_ms: u64) -> BTreeMap<String, Vec<(Family, u64)>> {
+        self.sets
+            .iter()
+            .filter(|s| window_set(&s.name))
+            .filter_map(|s| {
+                let open: Vec<(Family, u64)> = s
+                    .elements
+                    .iter()
+                    .filter_map(|e| match e {
+                        Element::Window {
+                            family, deadline_ms, ..
+                        } if *deadline_ms > now_ms => Some((*family, *deadline_ms)),
+                        _ => None,
+                    })
+                    .collect();
+                (!open.is_empty()).then(|| (s.name.clone(), open))
+            })
+            .collect()
+    }
+
     /// The transaction replacing the elements of the runtime sets `sets`
     /// with this table's (FR-FW-5): `flush set` then `add element`, so that
     /// it never depends on the elements present, expired windows included.
@@ -124,6 +191,25 @@ pub enum Change {
 }
 
 impl Change {
+    /// The change from `applied`, the table last applied, to `desired`
+    /// (design note 7 D3, CG-R7): the elements of the runtime sets that
+    /// differ, as their own transaction, when nothing else does; the whole
+    /// table otherwise, and always for a `repair` (the table missing or
+    /// altered, or its notifications lost).
+    pub fn between(applied: Option<&Table>, desired: &Arc<Table>, repair: bool) -> Change {
+        match applied {
+            Some(t) if !repair && t.same_structure(desired) => {
+                let sets = t.drifted_sets(desired);
+                if sets.is_empty() {
+                    Change::Replace(Arc::clone(desired))
+                } else {
+                    Change::Elements(Arc::clone(desired), sets)
+                }
+            }
+            _ => Change::Replace(Arc::clone(desired)),
+        }
+    }
+
     pub fn render(&self, now_ms: u64) -> Result<String, String> {
         match self {
             Change::Replace(t) => Ok(t.transaction(now_ms)),

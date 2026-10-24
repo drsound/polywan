@@ -104,7 +104,7 @@ How the tables nest: each `[[uplink]]` (double brackets) starts a new uplink, an
 |---|---|---|
 | `firewall.mode` | `"managed"` | `"managed"`, `"external"`; structural |
 | `firewall.nat_priority` | `100` | −149 to 400 |
-| `firewall.nft_path` | `"/usr/sbin/nft"` | absolute path, owned by root and not writable by others |
+| `firewall.nft_path` | `"/usr/sbin/nft"` | absolute path, owned by root and not writable by others; a wrapper script ends with `exec nft "$@"` |
 
 In `managed` mode PolyWAN installs and maintains the nftables table `inet polywan`. In `external` mode it never changes nftables: you load the output of `polywan export-nft` yourself, and again after every change of the configuration that changes it; PolyWAN reports a loaded table whose numbers or policies differ from the configuration as `external_ruleset_mismatch`. PolyWAN still runs `nft` in both modes, to read the ruleset for its checks. See [the nftables table](how-it-works.md#the-nftables-table).
 

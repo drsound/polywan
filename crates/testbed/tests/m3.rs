@@ -2991,6 +2991,62 @@ fn ks_core_withdrawn_state_passes_only_the_exceptions() -> Result<()> {
     Ok(())
 }
 
+/// FR-OFL-5, night decision 12: a `firewall.nft_path` script that runs
+/// `nft` as its child (no `exec`) commits under another process: with the
+/// kill switch on, PolyWAN still recognises its own changes (no endless
+/// replacement, no `kill_switch_compromised`), warns with
+/// `nft_path_forks`, and still repairs a third party's deletion at once.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
+    let t = build();
+    let families = [Family::V4];
+    let nft = t.router().sh("command -v nft")?.trim().to_owned();
+    let script = t.exec_dir()?.join("nft-child");
+    std::fs::write(&script, format!("#!/bin/sh\n{nft} \"$@\"\nexit $?\n"))?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    let config = format!(
+        "{}[firewall]\nnft_path = \"{}\"\n",
+        ks_core_config(&families),
+        script.display()
+    );
+    let mut f = ks_core_start(&t, &config, &families)?;
+    let forks = |s: &serde_json::Value| {
+        s["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|x| x["code"] == ::polywan::doc::Code::NftPathForks.as_str())
+    };
+    t.wait_for("nft_path_forks", Duration::from_secs(15), || Ok(forks(&f.status()?)))
+        .with_context(|| f.log())?;
+    std::thread::sleep(Duration::from_secs(3));
+    let other = "changed by another process";
+    assert!(!f.log().contains(other), "own changes read as another's:\n{}", f.log());
+    let s = f.status()?;
+    for reason in ["kill_switch_compromised", "ownership_conflict"] {
+        assert!(!s["reasons"].to_string().contains(reason), "{reason}: {s}");
+    }
+    ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::NftPathForks);
+    // A third party's deletion is still another's, and repaired.
+    let r = t.router();
+    r.sh("nft delete table inet polywan")?;
+    f.wait_log(&t, other, 1, Duration::from_secs(5))?;
+    t.wait_for("the table back", Duration::from_secs(3), || {
+        Ok(r.output("nft", ["list", "table", "inet", "polywan"])?.status.success())
+    })
+    .with_context(|| f.log())?;
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        f.log().matches(other).count(),
+        1,
+        "the repair itself is PolyWAN's:\n{}",
+        f.log()
+    );
+    f.stop()?;
+    Ok(())
+}
+
 /// The core gate's kill-switch subset of AS-45(a) (FR-KS-6): with an
 /// IPv4-only configuration and global IPv6 addresses on the uplinks, IPv6
 /// is blocked on them in both directions: forwarded and router flows are

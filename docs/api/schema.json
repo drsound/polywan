@@ -189,6 +189,7 @@
         "foreign_rule_before_range",
         "default_config_differs",
         "forget_incomplete",
+        "nft_path_forks",
         "health_checkpoint_ignored",
         "config_not_reloaded",
         "config_file_invalid",
