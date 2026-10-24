@@ -35,7 +35,7 @@ use std::process::Child;
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::netns::{self, Ns, NsId};
 use crate::plan::{self, Family, Node, OS_ROUTE_REALM, Uplink};
@@ -397,6 +397,57 @@ impl Topology {
     /// Path of the agent executable.
     pub fn agent_bin(&self) -> &Path {
         &self.opts.agent_bin
+    }
+
+    /// A handle on run `opts.run_id`, built earlier by another process
+    /// with these options (the `vm` level's fixture service): every helper
+    /// works on it, but it never tears the run down, on drop or by
+    /// [`Topology::teardown`]; [`destroy`] does.
+    pub fn attach(opts: Options) -> Result<Topology> {
+        let run_id = opts.run_id.clone().context("attaching needs the run id")?;
+        let dir = opts.work_root.join(&run_id);
+        ensure!(
+            dir.is_dir(),
+            "run {run_id} does not exist ({} is missing)",
+            dir.display()
+        );
+        Ok(Topology {
+            run_id,
+            dir,
+            opts,
+            server: None,
+            torn_down: true,
+            helpers: None,
+        })
+    }
+
+    /// The long-running helpers the build started, by name: the internet's
+    /// test server and the providers' servers (DHCP and Router
+    /// Advertisements of A and B, PPPoE of C). The per-session servers of
+    /// provider C come and go with its sessions and are not listed.
+    pub fn helpers(&self) -> Result<Vec<(String, u32)>> {
+        let mut v = Vec::new();
+        if let Some(s) = &self.server {
+            v.push(("the internet's test server".to_owned(), s.id()));
+        }
+        let pid = |file: PathBuf| -> Result<u32> {
+            fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?
+                .trim()
+                .parse()
+                .with_context(|| format!("the pid in {}", file.display()))
+        };
+        for u in [Uplink::A, Uplink::B] {
+            let name = format!("provider {u}'s DHCP and Router Advertisement server (dnsmasq)");
+            v.push((name, pid(self.dnsmasq_file(dnsmasq_name(u)?, "pid"))?));
+        }
+        if self.opts.pppoe {
+            v.push((
+                "provider C's PPPoE server".to_owned(),
+                pid(self.dir.join("pppoe-server.pid"))?,
+            ));
+        }
+        Ok(v)
     }
 
     /// Disarms teardown on drop and returns the run identifier.

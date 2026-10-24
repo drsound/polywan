@@ -99,6 +99,22 @@ enum VmCommand {
     /// The lease service (started by the driver through systemd-run).
     #[command(hide = true)]
     Lease(testbed::machine::lease::ServeArgs),
+    /// The fixture's supervisor (in the guest, as
+    /// polywan-testbed-fixture.service).
+    #[command(hide = true)]
+    Fixture {
+        #[command(subcommand)]
+        fixture: FixtureCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum FixtureCommand {
+    /// Builds the fixture, notifies systemd once its probes pass, and
+    /// watches its helpers (the service's main process).
+    Run,
+    /// Destroys the fixture's run (the service's `ExecStop=`).
+    Stop,
 }
 
 #[derive(Subcommand)]
@@ -418,6 +434,10 @@ fn vm_command(vm: VmCommand) -> Result<()> {
         }
         VmCommand::Op { name } => machine::op::main(&name)?,
         VmCommand::Lease(args) => machine::lease::serve(args)?,
+        VmCommand::Fixture { fixture } => match fixture {
+            FixtureCommand::Run => machine::fixture::run()?,
+            FixtureCommand::Stop => machine::fixture::stop()?,
+        },
     }
     Ok(())
 }

@@ -17,7 +17,12 @@
 //! machine when the case releases it, exits or dies (SIGKILL included) or
 //! stops beating its heartbeat. Inside the guest, a case calls typed
 //! operations ([`op`]) of the same testbed binary, which the lease copies
-//! into the machine at every acquisition.
+//! into the machine at every acquisition. The guest's fixture (the
+//! provider and internet namespaces around the machine's root namespace)
+//! is a service of its own, supervised across boots ([`fixture`]); a
+//! case's changes to the machine, PolyWAN installed and the lines its
+//! network manager configures ([`lines`]) included, are recorded and
+//! undone at its teardown ([`case`]).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,8 +35,11 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+pub mod case;
+pub mod fixture;
 pub mod https;
 pub mod lease;
+pub mod lines;
 pub mod op;
 pub mod proxmox;
 pub mod qemu;

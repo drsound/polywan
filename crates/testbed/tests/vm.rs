@@ -9,10 +9,14 @@
 //! separated) chooses the targets, every Proxmox target of the
 //! configuration by default. One test thread: one machine runs at a time.
 //!
-//! What these cases leave to later packages: the fixture across boots, the
-//! installed package's unit surviving a suspend and routing over the NIC
-//! pairs after a power cut (D8 4 and 5's daemon parts), the capability
-//! manifest's functional checks (D8 1), the armv7 machine (D8 7).
+//! The cases with PolyWAN installed (D8 4 and 5, the fixture's own case)
+//! also need the static `polywan` binary built without the test hooks
+//! (`POLYWAN_DAEMON_BIN`), installed by the installed-binary path, and take
+//! the `.deb` (`POLYWAN_VM_DEB`) on the targets that have dpkg.
+//!
+//! What these cases leave to later packages: the capability manifest's
+//! functional checks (D8 1), the packages of every target (D8 6: `.rpm`,
+//! the AUR package, PPPoE and netplan lines), the armv7 machine (D8 7).
 
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -20,9 +24,15 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use testbed::machine::case::{Configure, FixtureStatus, Installed, Package, ServiceStatus, Teardown, Traffic, Wait};
+use testbed::machine::fixture::{self, Phase, Spec};
 use testbed::machine::lease::{self, State};
+use testbed::machine::lines::{Configured, Lines};
 use testbed::machine::op::{Clocks, FileWrite, Identity, Mac, Message, NicInfo, PathInput, PermanentAddress};
-use testbed::machine::{Config, Heartbeat, Lease, Machine, Nic, SuspendedHotplug, Target};
+use testbed::machine::{Config, GUEST_BIN, Heartbeat, Lease, Machine, Nic, SuspendedHotplug, Target};
+use testbed::polywan::{HealthSpec, UplinkSpec};
+use testbed::traffic::{ConnResult, Outcome};
+use testbed::{Family, Uplink};
 
 fn config_path() -> PathBuf {
     Config::path_from_env().unwrap_or_else(|e| panic!("{e:#}"))
@@ -112,6 +122,156 @@ fn shape(v: &[NicInfo]) -> Vec<(String, String, Option<bool>)> {
     v.iter()
         .map(|n| (n.name.clone(), n.address.clone(), n.carrier))
         .collect()
+}
+
+/// The NIC pairs' router-side interfaces (VLANs 11 to 14), which stay in
+/// the root namespace whatever the fixture adopts.
+fn router_nics(m: &Machine) -> Result<Vec<NicInfo>> {
+    let nics: Vec<NicInfo> = m.op("vm.nics", &())?;
+    Nic::PAIR_VLANS
+        .map(Nic::router)
+        .map(|p| {
+            nics.iter()
+                .find(|n| n.has_mac(&p.mac))
+                .cloned()
+                .with_context(|| format!("no interface with {}", p.mac))
+        })
+        .collect()
+}
+
+/// Whether PolyWAN runs on `target` as a host (the machine's own traffic
+/// over its uplinks), as on the desktops, rather than as the router of a
+/// LAN.
+fn desktop(target: &str) -> bool {
+    ["workstation", "desktop", "omarchy"].iter().any(|k| target.contains(k))
+}
+
+/// The static `polywan` binary to install, built without the test hooks.
+fn daemon_bin() -> Result<PathBuf> {
+    std::env::var_os("POLYWAN_DAEMON_BIN")
+        .map(PathBuf::from)
+        .context("POLYWAN_DAEMON_BIN must name the static polywan binary to install")
+}
+
+/// PolyWAN's configuration for the fixture's uplinks A and B, both
+/// families; in host mode without the downlink and without IPv6
+/// translation (a host translates nothing, FR-CFG-11).
+fn polywan_config(host: bool) -> String {
+    let uplinks: Vec<UplinkSpec> = [Uplink::A, Uplink::B]
+        .into_iter()
+        .map(|u| {
+            let s = UplinkSpec::new(u);
+            if host { s.ipv6_nat(None) } else { s }
+        })
+        .collect();
+    let c = testbed::polywan::config(&uplinks, &Family::ALL, &HealthSpec::fast(), "", "");
+    if host {
+        c.replace("[[downlink]]\ninterface = \"lan\"\n", "")
+    } else {
+        c
+    }
+}
+
+/// The fixture (PK8-D13, with provider C's server up but its line left
+/// alone), PolyWAN installed (the `.deb` where dpkg is, else the
+/// installed-binary path), the lines A, B (and the LAN) configured by the
+/// machine's network manager, PolyWAN made to require the fixture,
+/// configured, enabled and started, and routing checked ([`routes`]).
+fn install_polywan(m: &Machine) -> Result<Spec> {
+    let spec = Spec::pairs(true, true, desktop(m.name()));
+    let st: fixture::State = m.op("fixture.install", &spec)?;
+    ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
+    let dir = std::path::Path::new(GUEST_BIN)
+        .parent()
+        .context("guest path")?
+        .display()
+        .to_string();
+    let deb = std::env::var_os("POLYWAN_VM_DEB").map(PathBuf::from);
+    let package = match deb.filter(|_| m.ssh("command -v dpkg").is_ok_and(|o| o.status.success())) {
+        Some(d) => {
+            let remote = format!("{dir}/polywan.deb");
+            m.push(&d, &remote)?;
+            Package {
+                deb: Some(remote),
+                binary: None,
+            }
+        }
+        None => {
+            let remote = format!("{dir}/polywan");
+            m.push(&daemon_bin()?, &remote)?;
+            Package {
+                deb: None,
+                binary: Some(remote),
+            }
+        }
+    };
+    let i: Installed = m.op("installed.install", &package)?;
+    let l: Configured = m.op(
+        "lines.configure",
+        &Lines {
+            uplinks: vec![Uplink::A, Uplink::B],
+            lan: !spec.host,
+        },
+    )?;
+    eprintln!(
+        "{}: {} installed ({}), lines by {:?}: {}",
+        m.name(),
+        i.version,
+        i.method,
+        l.manager,
+        l.names.join(", ")
+    );
+    m.op::<_, ()>("installed.require_fixture", &())?;
+    m.op::<_, ()>(
+        "installed.configure",
+        &Configure {
+            config: polywan_config(spec.host),
+            enable: true,
+        },
+    )?;
+    routes(m, "after the installation")?;
+    Ok(spec)
+}
+
+/// Waits until PolyWAN balances over `wana` and `wanb` in both families,
+/// then checks that connections from the LAN client (the machine itself in
+/// host mode) reach the internet's test servers through A or B, as the
+/// servers see them. PolyWAN's status then.
+fn routes(m: &Machine, when: &str) -> Result<ServiceStatus> {
+    let last = std::cell::RefCell::new(None);
+    let s = m
+        .wait_for(
+            &format!("PolyWAN balancing over wana and wanb {when}"),
+            Duration::from_secs(120),
+            Duration::from_secs(2),
+            || {
+                let s: ServiceStatus = m.op("installed.status", &())?;
+                let up = s.balancing.iter().all(|(_, d)| d == &["wana", "wanb"]);
+                *last.borrow_mut() = Some(s.clone());
+                Ok(up.then_some(s))
+            },
+        )
+        .with_context(|| format!("PolyWAN's last status: {:?}", last.borrow()))?;
+    let traffic: Vec<(Family, Vec<ConnResult>)> = m.op("vm.traffic", &Traffic { count: 8 })?;
+    for (f, r) in &traffic {
+        ensure!(
+            r.len() == 8
+                && r.iter()
+                    .all(|c| c.outcome == Outcome::Ok && matches!(c.uplink(), Some(Uplink::A | Uplink::B))),
+            "{when}, {f}: {r:?}"
+        );
+    }
+    Ok(s)
+}
+
+/// After a boot: the fixture rebuilt and ready, PolyWAN started by its
+/// enablement and routing again.
+fn after_boot(m: &Machine, when: &str) -> Result<()> {
+    let st: fixture::State = m.op("fixture.wait", &Wait { timeout_s: 180 })?;
+    ensure!(st.phase == Phase::Ready, "the fixture {when}: {st:?}");
+    let s = routes(m, when)?;
+    ensure!(s.active == "active/running", "PolyWAN {when}: {s:?}");
+    Ok(())
 }
 
 #[test]
@@ -251,13 +411,18 @@ fn vm_nic_unplug_replug_and_another_port() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_suspend_and_resume() {
-    // D8 4 (PK8-D7): a 10 s suspend to RAM is deep sleep in the same boot
-    // (the proof is `Machine::suspend`'s: sleep state `deep`, the kernel's
-    // entry and exit, CLOCK_BOOTTIME - CLOCK_MONOTONIC grown by 9 s or
-    // more); the NIC pairs come back as they were; hot-plug is refused for
-    // the rest of the boot.
+    // D8 4 (PK8-D7): with the fixture and the installed PolyWAN routing, a
+    // 10 s suspend to RAM is deep sleep in the same boot (the proof is
+    // `Machine::suspend`'s: sleep state `deep`, the kernel's entry and
+    // exit, CLOCK_BOOTTIME - CLOCK_MONOTONIC grown by 9 s or more); the
+    // NIC pairs' router-side interfaces come back as they were; hot-plug is
+    // refused for the rest of the boot; the fixture kept every helper (no
+    // operation fails on a degraded fixture), the daemon survived (same
+    // process, no restart), its status answers and routing works again.
     each("vm_suspend_and_resume", |m| {
-        let before = shape(&pairs(m)?);
+        install_polywan(m)?;
+        let service: ServiceStatus = m.op("installed.status", &())?;
+        let before = shape(&router_nics(m)?);
         let boot = m.boot_id().map(str::to_owned);
         let s = m.suspend(Duration::from_secs(10))?;
         ensure!(s.slept_s >= 9.0, "slept {:.1} s", s.slept_s);
@@ -270,10 +435,10 @@ fn vm_suspend_and_resume() {
         let c: Clocks = m.op("vm.clocks", &())?;
         ensure!(c.sleep() >= 9.0, "{c:?}");
         m.wait_for(
-            "NIC pairs back as before the suspend",
+            "the NIC pairs' router-side interfaces back as before the suspend",
             Duration::from_secs(15),
             Duration::from_secs(1),
-            || Ok((shape(&pairs(m)?) == before).then_some(())),
+            || Ok((shape(&router_nics(m)?) == before).then_some(())),
         )?;
         if let Some(slot) = m.hotplug_slots().first().cloned() {
             match m.plug(&slot, &Nic::spare(0)) {
@@ -285,6 +450,16 @@ fn vm_suspend_and_resume() {
                 }
             }
         }
+        let f: FixtureStatus = m.op("fixture.status", &())?;
+        ensure!(
+            f.state.as_ref().is_some_and(|s| s.phase == Phase::Ready),
+            "the fixture after the resume: {f:?}"
+        );
+        let after = routes(m, "after the resume")?;
+        ensure!(
+            after.main_pid.is_some() && after.main_pid == service.main_pid && after.restarts == service.restarts,
+            "PolyWAN did not survive the suspend: before {service:?}, after {after:?}"
+        );
         Ok(())
     });
 }
@@ -309,11 +484,16 @@ fn ended_cleanly(m: &Machine, boot: &str) -> Result<bool> {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_power_loss_and_reboot() {
-    // D8 5 (PK8-D7, PK8-D12): data written and synced (its directory too)
-    // before a power cut survives it; each power cut, reboot and reset
-    // gives a new boot identifier; the journal shows the cut and the reset boots
-    // ended without a shutdown, the rebooted one with it.
+    // D8 5 (PK8-D7, PK8-D12): with the fixture and the installed PolyWAN
+    // enabled, data written and synced (its directory too) before a power
+    // cut survives it; each power cut, reboot and reset gives a new boot
+    // identifier; the journal shows the cut and the reset boots ended
+    // without a shutdown, the rebooted one with it; after each, the
+    // fixture rebuilt its run at boot, PolyWAN started at boot and routes
+    // over the NIC pairs again. The case's teardown then leaves nothing
+    // running.
     each("vm_power_loss_and_reboot", |m| {
+        install_polywan(m)?;
         let path = "/root/polywan-vmlevel-durable".to_owned();
         let content = m.run_id().to_owned();
         m.op::<_, ()>(
@@ -335,11 +515,103 @@ fn vm_power_loss_and_reboot() {
             "after the power cut: {kept:?}"
         );
         ensure!(!ended_cleanly(m, &cut)?, "the cut boot was shut down");
+        after_boot(m, "after the power cut")?;
         m.reboot()?;
         let reset = boot(m)?;
         ensure!(ended_cleanly(m, &rebooted)?, "the rebooted boot was not shut down");
+        after_boot(m, "after the reboot")?;
         m.reset()?;
         ensure!(!ended_cleanly(m, &reset)?, "the reset boot was shut down");
+        after_boot(m, "after the reset")?;
+        let t: Teardown = m.op("case.teardown", &())?;
+        ensure!(
+            t.errors.is_empty()
+                && t.namespaces.is_empty()
+                && t.fixture_unit.starts_with("inactive")
+                && t.polywan_unit.starts_with("inactive"),
+            "the case's teardown: {t:?}"
+        );
+        Ok(())
+    });
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_fixture_supervises_its_helpers() {
+    // PK8-D13: the fixture's service is ready once its own probes passed
+    // (the test server from every provider, DHCPv4 and Router
+    // Advertisements on A and B, PPPoE discovery on C, each on the line's
+    // wire); a helper's death is logged and makes it degraded, and the next
+    // guest operation fails; the case's teardown stops it, destroys its
+    // run (the NICs back under their names, no namespace left) and removes
+    // its unit, after which operations pass again.
+    each("vm_fixture_supervises_its_helpers", |m| {
+        let names = |m: &Machine| -> Result<Vec<(String, String)>> {
+            let nics: Vec<NicInfo> = m.op("vm.nics", &())?;
+            Ok(Nic::pairs()
+                .into_iter()
+                .map(|p| {
+                    let name = nics.iter().find(|n| n.has_mac(&p.mac)).map(|n| n.name.clone());
+                    (p.mac, name.unwrap_or_default())
+                })
+                .collect())
+        };
+        let before = names(m)?;
+        let spec = Spec::pairs(true, true, desktop(m.name()));
+        let st: fixture::State = m.op("fixture.install", &spec)?;
+        ensure!(st.phase == Phase::Ready, "{st:?}");
+        for p in [
+            "provider A reaches the test server",
+            "provider A answers DHCPv4",
+            "provider A answers Router Solicitations",
+            "provider B answers DHCPv4",
+            "provider B answers Router Solicitations",
+            "provider C reaches the test server",
+            "provider C answers PPPoE discovery",
+        ] {
+            ensure!(st.probes.iter().any(|x| x == p), "probe {p:?} missing: {:?}", st.probes);
+        }
+        ensure!(st.helpers.len() == 4, "helpers: {:?}", st.helpers);
+        let (name, pid) = st
+            .helpers
+            .iter()
+            .find(|(n, _)| n.starts_with("provider A"))
+            .cloned()
+            .context("provider A's server among the helpers")?;
+        m.sh(&format!("kill {pid}"))?;
+        let degraded = m.wait_for(
+            "the fixture degraded",
+            Duration::from_secs(20),
+            Duration::from_secs(1),
+            || {
+                let f: FixtureStatus = m.op("fixture.status", &())?;
+                Ok(f.state.filter(|s| s.phase == Phase::Degraded))
+            },
+        )?;
+        ensure!(
+            degraded.reason.as_deref().is_some_and(|r| r.contains(&name)),
+            "{degraded:?}"
+        );
+        let e = m.op::<_, Clocks>("vm.clocks", &()).unwrap_err();
+        ensure!(format!("{e:#}").contains("the fixture is degraded"), "{e:#}");
+        let journal = m.sh(&format!("journalctl -b --no-pager -o cat -u {}", fixture::UNIT))?;
+        ensure!(
+            journal.contains(&format!("degraded: {name}")),
+            "the fixture's journal:\n{journal}"
+        );
+        let t: Teardown = m.op("case.teardown", &())?;
+        ensure!(
+            t.errors.is_empty() && t.namespaces.is_empty() && t.fixture_unit.starts_with("inactive"),
+            "the case's teardown: {t:?}"
+        );
+        ensure!(
+            m.ssh(&format!("test -e {}", fixture::UNIT_PATH))?.status.code() == Some(1),
+            "{} left",
+            fixture::UNIT_PATH
+        );
+        let after = names(m)?;
+        ensure!(after == before, "the NICs' names: {before:?} before, {after:?} after");
+        let _: Clocks = m.op("vm.clocks", &())?;
         Ok(())
     });
 }

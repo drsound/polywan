@@ -202,6 +202,15 @@ pub(crate) enum Owned {
     Started { unit: String, was_active: bool },
     /// A service the run enabled or disabled: its earlier state.
     Enabled { unit: String, was: bool },
+    /// A line configured in the distribution's network manager (the `vm`
+    /// level): `manager` is `nm` or `ifupdown`, `path` the file
+    /// written, `name` the connection's identifier (NetworkManager) or the
+    /// interface (ifupdown). Taken down, removed, the manager told.
+    NativeLine {
+        manager: String,
+        path: PathBuf,
+        name: String,
+    },
 }
 
 /// The record of a run directory.
@@ -371,6 +380,19 @@ fn undo_one(r: &Ns, entry: &Owned) -> Result<()> {
         Owned::Enabled { unit, was } => {
             netns::host("systemctl", [if *was { "enable" } else { "disable" }, unit])?;
         }
+        Owned::NativeLine { manager, path, name } => match manager.as_str() {
+            "nm" => {
+                // Not active (any more) is fine.
+                let _ = netns::host("nmcli", ["connection", "down", "id", name]);
+                remove_file(path)?;
+                netns::host("nmcli", ["connection", "reload"])?;
+            }
+            "ifupdown" => {
+                let _ = netns::host("ifdown", ["--force", name]);
+                remove_file(path)?;
+            }
+            other => bail!("unknown network manager {other}"),
+        },
     }
     Ok(())
 }
@@ -478,7 +500,8 @@ impl Topology {
 
     /// Takes the NIC pairs of [`Options::uplink_devices`] into the
     /// topology, and again after a NIC came back (hot-plug, a new slot):
-    /// each router-side NIC renamed to the topology's name and up, each
+    /// each router-side NIC renamed to the topology's name and up (left as
+    /// it was with [`LineManager::Distribution`]), each
     /// peer moved into its namespace as `wan` (`lan` in the client) and up;
     /// then the per-device settings of the router (none on the lines with
     /// [`LineManager::Distribution`]). Every change is recorded.
@@ -505,7 +528,13 @@ impl Topology {
                     up: nic.up,
                 })?;
             }
-            restore(&r, &nic.name, router_name, true)?;
+            // A line the distribution's manager configures keeps the state
+            // it had: brought up before the manager starts (a boot), it
+            // would carry the kernel's own IPv6 addresses, and
+            // NetworkManager takes such a device as configured by someone
+            // else and leaves it alone.
+            let up = self.options().lines == LineManager::Harness || nic.up;
+            restore(&r, &nic.name, router_name, up)?;
             let ns = self.ns(node);
             let current = match by_mac(&ns, &pair.peer)? {
                 Some(nic) => nic.name,

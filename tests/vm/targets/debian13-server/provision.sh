@@ -4,13 +4,16 @@
 # stock kernel, ifupdown configuring the lines; strongSwan for IPsec on an
 # uplink, Tailscale and headscale (a subnet router), the harness's tools;
 # the `.deb`. strongSwan, Tailscale and headscale are installed but off: a
-# case starts what it exercises.
+# case starts what it exercises. No `udhcpc` in PATH (BusyBox's client is
+# run as `busybox udhcpc`): ifupdown runs the first DHCP client it finds in
+# PATH, and a `udhcpc` would take the lines from the installer's dhcpcd
+# (one default route for all DHCP uplinks, `metric` ignored).
 set -eu
 . "$(dirname "$0")/../common.sh"
 first_boot_done
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q --no-install-recommends curl ca-certificates iproute2 nftables dnsmasq-base ppp pppoe udhcpc iputils-ping conntrack tcpdump kea-dhcp6-server dhcpcd-base msmtp wireguard-tools openvpn jq ethtool util-linux socat hostapd iw strongswan-swanctl charon-systemd
+apt-get install -y -q --no-install-recommends curl ca-certificates iproute2 nftables dnsmasq-base ppp pppoe busybox iputils-ping conntrack tcpdump kea-dhcp6-server dhcpcd-base msmtp wireguard-tools openvpn jq ethtool util-linux socat hostapd iw strongswan-swanctl charon-systemd
 TS_DIST=debian TS_CODENAME=trixie
 install -d -m 0755 /etc/apt/keyrings
 curl -fsSL "https://pkgs.tailscale.com/stable/$TS_DIST/$TS_CODENAME.noarmor.gpg" -o /etc/apt/keyrings/tailscale.gpg

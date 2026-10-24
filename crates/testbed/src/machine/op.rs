@@ -17,6 +17,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::{case, lines};
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
     pub run: String,
@@ -43,7 +45,8 @@ pub fn main(name: &str) -> Result<()> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     let request: Request = serde_json::from_str(&text).context("the operation's request")?;
-    let result = match dispatch(name, request.input) {
+    // A degraded fixture fails the case at its next step (PK8-D13).
+    let result = match super::fixture::gate(name).and_then(|()| dispatch(name, request.input)) {
         Ok(v) => Outcome::Ok(v),
         Err(e) => Outcome::Err(format!("{e:#}")),
     };
@@ -58,7 +61,9 @@ pub fn main(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Runs operation `name`.
+/// Runs operation `name` ([`main`] first passes every operation but the
+/// fixture's own, `fixture.*` and `case.*`, through
+/// [`super::fixture::gate`]).
 pub fn dispatch(name: &str, input: Value) -> Result<Value> {
     match name {
         "vm.identity" => call(identity, input),
@@ -68,6 +73,16 @@ pub fn dispatch(name: &str, input: Value) -> Result<Value> {
         "vm.durable_write" => call(durable_write, input),
         "vm.read" => call(read, input),
         "vm.fail" => call(fail, input),
+        "vm.traffic" => call(case::traffic, input),
+        "fixture.install" => call(case::install_fixture, input),
+        "fixture.status" => call(case::fixture_status, input),
+        "fixture.wait" => call(case::fixture_wait, input),
+        "lines.configure" => call(lines::configure, input),
+        "installed.install" => call(case::install_package, input),
+        "installed.require_fixture" => call(case::require_fixture, input),
+        "installed.configure" => call(case::configure, input),
+        "installed.status" => call(case::service_status, input),
+        "case.teardown" => call(case::teardown, input),
         _ => bail!("no guest operation {name}"),
     }
 }
@@ -159,7 +174,7 @@ impl NicInfo {
     }
 }
 
-fn nics(_: ()) -> Result<Vec<NicInfo>> {
+pub(crate) fn nics(_: ()) -> Result<Vec<NicInfo>> {
     let links: Value = serde_json::from_str(&output("ip", &["-j", "link", "show"])?)?;
     let mut v = Vec::new();
     for l in links.as_array().into_iter().flatten() {

@@ -61,6 +61,16 @@ impl Topology {
 }
 
 impl InstalledService {
+    /// The installed service recording its changes in `dir` (created if
+    /// absent), apart from any topology run: the `vm` level's case
+    /// directory, which outlives the fixture's runs across boots
+    /// ([`crate::machine::fixture`]).
+    pub fn at(dir: &Path) -> Result<InstalledService> {
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        Ok(InstalledService { dir: dir.to_owned() })
+    }
+
     /// Writes the case's configuration to [`CONFIG`] (root-owned; mode
     /// 0644, or the mode of the file it replaces).
     pub fn write_config(&self, text: &str) -> Result<()> {
@@ -86,16 +96,7 @@ impl InstalledService {
         fs::copy(binary, target).with_context(|| format!("copying {} to {INSTRUMENTED}", binary.display()))?;
         fs::set_permissions(target, fs::Permissions::from_mode(0o755))?;
         // Labelled as a system binary where SELinux is (Fedora, AlmaLinux).
-        match Command::new("restorecon").arg(target).stdin(Stdio::null()).output() {
-            Ok(out) if !out.status.success() => {
-                bail!(
-                    "restorecon {INSTRUMENTED}: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )
-            }
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
+        restorecon(target)?;
         let texts = unit_texts()?;
         let start = effective(&texts, "ExecStart")?;
         let reload = effective(&texts, "ExecReload")?;
@@ -124,37 +125,7 @@ impl InstalledService {
     /// before them: the run's teardown stops a service that was not active
     /// (restarts one that was) and puts the enablement back.
     pub fn systemctl(&self, verb: &[&str]) -> Result<Output> {
-        let known = root::read_record(&self.dir)?;
-        let starts = verb.iter().any(|v| {
-            matches!(
-                *v,
-                "start" | "restart" | "try-restart" | "reload-or-restart" | "try-reload-or-restart"
-            )
-        }) || verb.contains(&"--now");
-        if starts && !known.iter().any(|e| matches!(e, Owned::Started { .. })) {
-            let was_active = self.property("ActiveState")? == "active";
-            root::record(
-                &self.dir,
-                &Owned::Started {
-                    unit: UNIT.into(),
-                    was_active,
-                },
-            )?;
-        }
-        let enables = verb.iter().any(|v| matches!(*v, "enable" | "disable" | "reenable"));
-        if enables && !known.iter().any(|e| matches!(e, Owned::Enabled { .. })) {
-            let state = Command::new("systemctl")
-                .args(["is-enabled", UNIT])
-                .stdin(Stdio::null())
-                .output()?;
-            let was = String::from_utf8_lossy(&state.stdout).trim() == "enabled";
-            root::record(&self.dir, &Owned::Enabled { unit: UNIT.into(), was })?;
-        }
-        Ok(Command::new("systemctl")
-            .args(verb)
-            .arg(UNIT)
-            .stdin(Stdio::null())
-            .output()?)
+        systemctl_recorded(&self.dir, UNIT, verb)
     }
 
     /// Starts the service; returns once the daemon sent `READY=1`, or fails
@@ -211,57 +182,130 @@ impl InstalledService {
         Ok(Command::new(BINARY).args(args).stdin(Stdio::null()).output()?)
     }
 
-    /// Records `entry` unless the record holds it already.
     fn record_once(&self, entry: Owned) -> Result<()> {
-        if !root::read_record(&self.dir)?.contains(&entry) {
-            root::record(&self.dir, &entry)?;
-        }
-        Ok(())
+        record_once(&self.dir, entry)
     }
 
-    /// Records the first change of `path` in this run: a copy of the file
-    /// as it was in the run directory, or its absence.
     fn keep(&self, path: &Path) -> Result<()> {
-        let known = root::read_record(&self.dir)?;
-        if known
-            .iter()
-            .any(|e| matches!(e, Owned::File { path: p, .. } if p == path))
-        {
-            return Ok(());
-        }
-        let backup = if path.exists() {
-            let backups = self.dir.join("backups");
-            fs::create_dir_all(&backups)?;
-            let n = fs::read_dir(&backups)?.count();
-            let b = backups.join(n.to_string());
-            // Mode, owner and group as well: the restoration copies them.
-            fs::copy(path, &b).with_context(|| format!("keeping {}", path.display()))?;
-            let meta = fs::metadata(path)?;
-            std::os::unix::fs::chown(&b, Some(meta.uid()), Some(meta.gid()))?;
-            Some(b)
-        } else {
-            None
-        };
-        root::record(
-            &self.dir,
-            &Owned::File {
-                path: path.into(),
-                backup,
-            },
-        )
+        keep(&self.dir, path)
     }
 
-    /// Creates `dir` and its missing parents, each recorded before it is
-    /// made, so that teardown removes what the run made (if left empty).
     fn make_dirs(&self, dir: &Path) -> Result<()> {
-        let missing: Vec<&Path> = dir.ancestors().take_while(|d| !d.exists()).collect();
-        for d in missing.into_iter().rev() {
-            root::record(&self.dir, &Owned::Dir { path: d.into() })?;
-            fs::create_dir(d).with_context(|| format!("creating {}", d.display()))?;
-            fs::set_permissions(d, fs::Permissions::from_mode(0o755))?;
-        }
-        Ok(())
+        make_dirs(&self.dir, dir)
     }
+}
+
+/// `systemctl VERB... UNIT`, recorded in the record of `dir` first: the
+/// first start of `unit` and its first change of enablement, each with the
+/// state before it, so that the record's undo stops a unit that was not
+/// active (restarts one that was) and puts the enablement back.
+pub(crate) fn systemctl_recorded(dir: &Path, unit: &str, verb: &[&str]) -> Result<Output> {
+    let known = root::read_record(dir)?;
+    let starts = verb.iter().any(|v| {
+        matches!(
+            *v,
+            "start" | "restart" | "try-restart" | "reload-or-restart" | "try-reload-or-restart"
+        )
+    }) || verb.contains(&"--now");
+    if starts
+        && !known
+            .iter()
+            .any(|e| matches!(e, Owned::Started { unit: u, .. } if u == unit))
+    {
+        let was_active = unit::property(unit, "ActiveState")? == "active";
+        root::record(
+            dir,
+            &Owned::Started {
+                unit: unit.into(),
+                was_active,
+            },
+        )?;
+    }
+    let enables = verb.iter().any(|v| matches!(*v, "enable" | "disable" | "reenable"));
+    if enables
+        && !known
+            .iter()
+            .any(|e| matches!(e, Owned::Enabled { unit: u, .. } if u == unit))
+    {
+        let state = Command::new("systemctl")
+            .args(["is-enabled", unit])
+            .stdin(Stdio::null())
+            .output()?;
+        let was = String::from_utf8_lossy(&state.stdout).trim() == "enabled";
+        root::record(dir, &Owned::Enabled { unit: unit.into(), was })?;
+    }
+    Ok(Command::new("systemctl")
+        .args(verb)
+        .arg(unit)
+        .stdin(Stdio::null())
+        .output()?)
+}
+
+/// Labels `path` as its location says, where SELinux is (Fedora,
+/// AlmaLinux); nothing elsewhere.
+pub(crate) fn restorecon(path: &Path) -> Result<()> {
+    match Command::new("restorecon").arg(path).stdin(Stdio::null()).output() {
+        Ok(out) if !out.status.success() => bail!(
+            "restorecon {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Records `entry` in the record of `dir` unless it holds it already.
+pub(crate) fn record_once(dir: &Path, entry: Owned) -> Result<()> {
+    if !root::read_record(dir)?.contains(&entry) {
+        root::record(dir, &entry)?;
+    }
+    Ok(())
+}
+
+/// Records the first change of `path` in the record of `dir`: a copy of
+/// the file as it was (in `dir/backups`), or its absence.
+pub(crate) fn keep(dir: &Path, path: &Path) -> Result<()> {
+    let known = root::read_record(dir)?;
+    if known
+        .iter()
+        .any(|e| matches!(e, Owned::File { path: p, .. } if p == path))
+    {
+        return Ok(());
+    }
+    let backup = if path.exists() {
+        let backups = dir.join("backups");
+        fs::create_dir_all(&backups)?;
+        let n = fs::read_dir(&backups)?.count();
+        let b = backups.join(n.to_string());
+        // Mode, owner and group as well: the restoration copies them.
+        fs::copy(path, &b).with_context(|| format!("keeping {}", path.display()))?;
+        let meta = fs::metadata(path)?;
+        std::os::unix::fs::chown(&b, Some(meta.uid()), Some(meta.gid()))?;
+        Some(b)
+    } else {
+        None
+    };
+    root::record(
+        dir,
+        &Owned::File {
+            path: path.into(),
+            backup,
+        },
+    )
+}
+
+/// Creates `path` and its missing parents, each recorded in the record of
+/// `dir` before it is made, so that the undo removes what was made (if
+/// left empty).
+pub(crate) fn make_dirs(dir: &Path, path: &Path) -> Result<()> {
+    let missing: Vec<&Path> = path.ancestors().take_while(|d| !d.exists()).collect();
+    for d in missing.into_iter().rev() {
+        root::record(dir, &Owned::Dir { path: d.into() })?;
+        fs::create_dir(d).with_context(|| format!("creating {}", d.display()))?;
+        fs::set_permissions(d, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
 }
 
 /// The texts of the unit's fragment and drop-ins, in systemd's order,
