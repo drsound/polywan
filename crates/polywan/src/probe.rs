@@ -276,6 +276,10 @@ async fn tcp_attempt(spec: &Spec, target: SocketAddr, deadline: Instant) -> Opti
         Err(e) if e.raw_os_error() == Some(EINPROGRESS) => {}
         Err(_) => return None,
     }
+    // Tokio 1.53.3 deprecates the safe constructors (RUSTSEC-2026-0386: an
+    // `AsyncFd` over a borrowed or closed descriptor); this one owns its
+    // socket for its whole life, and `register` would need unsafe code.
+    #[allow(deprecated)]
     let fd = AsyncFd::with_interest(s, Interest::WRITABLE).ok()?;
     let mut guard = timeout_at(deadline, fd.writable()).await.ok()?.ok()?;
     let rtt = start.elapsed();
@@ -311,6 +315,8 @@ impl Icmp {
         s.attach_filter(&icmp_filter(!v6, if v6 { ECHO_REPLY_V6 } else { ECHO_REPLY_V4 }))?;
         // A raw socket is a datagram socket for send_to/recv_from; std's
         // UdpSocket offers them on initialised buffers.
+        // Owned, as in `tcp_attempt` (RUSTSEC-2026-0386).
+        #[allow(deprecated)]
         let fd = AsyncFd::new(UdpSocket::from(s))?;
         let [a, b, c, d] = random::<4>();
         Ok(Icmp {

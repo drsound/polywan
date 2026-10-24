@@ -39,6 +39,8 @@ pub fn spawn(tx: mpsc::UnboundedSender<u32>) -> io::Result<JoinHandle<()>> {
     // replies and neighbour discovery included, are dropped in the kernel.
     s.attach_filter(&crate::probe::icmp_filter(false, ROUTER_ADVERTISEMENT))?;
     // A raw socket is a datagram socket for recv_from (see probe.rs).
+    // Owned for the listener's life (RUSTSEC-2026-0386, see probe.rs).
+    #[allow(deprecated)]
     let fd = AsyncFd::new(UdpSocket::from(s))?;
     Ok(tokio::spawn(listen(fd, tx)))
 }

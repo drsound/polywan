@@ -2843,8 +2843,15 @@ fn ks_core_withdrawn_state_passes_only_the_exceptions() -> Result<()> {
         assert_ne!(t.ping(Node::Client, testbed::plan::server(fam, 1))?, PingOutcome::Reply);
         std::thread::sleep(Duration::from_millis(300));
         no_server_traffic(&egress.since(&mark)?, &format!("{fam}: unpoliced flows"));
-        for (stage, id) in [("forward", 1), ("output", 1), ("output", 2)] {
-            let name = format!("ks_{stage}_{id}_{fam}");
+        // The forwarded flows take the uplinks the kernel's multipath hash
+        // gives them (on Ubuntu 26.04's 7.0 all of them can take B): the
+        // forward stage is counted on either; the router's flows include
+        // one bound to each uplink.
+        let forwarded = r.counter("inet", "polywan", &format!("ks_forward_1_{fam}"))?
+            + r.counter("inet", "polywan", &format!("ks_forward_2_{fam}"))?;
+        assert!(forwarded > 0, "{fam}: forward stage");
+        for id in [1, 2] {
+            let name = format!("ks_output_{id}_{fam}");
             assert!(r.counter("inet", "polywan", &name)? > 0, "{name}");
         }
 
