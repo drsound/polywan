@@ -210,7 +210,13 @@ pub enum Retirement {
 /// the table is replaced again, the change neither counted nor reported
 /// (only once a forking script was found, or in another pid namespace).
 pub fn retire(pid: u32, succeeded: bool) -> Retirement {
-    let r = retire_in(initial_pid_namespace(), pid, succeeded);
+    retire_learning(initial_pid_namespace(), pid, succeeded)
+}
+
+/// [`retire_in`], with what it tells of how `nft_path` runs `nft` kept
+/// for the next transactions.
+fn retire_learning(initial: bool, pid: u32, succeeded: bool) -> Retirement {
+    let r = retire_in(initial, pid, succeeded);
     match r {
         Retirement::Forked => FORKING.store(true, std::sync::atomic::Ordering::SeqCst),
         Retirement::Exact => FORKING.store(false, std::sync::atomic::Ordering::SeqCst),
@@ -879,11 +885,12 @@ mod tests {
         forget_forking();
         own(4_000_021, true);
         attribute_in(true, false, 77, 4_000_921);
-        assert_eq!(retire(4_000_021, true), Retirement::Forked);
+        assert_eq!(retire_learning(true, 4_000_021, true), Retirement::Forked);
         assert!(FORKING.load(std::sync::atomic::Ordering::SeqCst));
         own(4_000_022, true);
         attribute_in(true, true, 79, 4_000_022);
-        assert_eq!(retire_in(true, 4_000_022, true), Retirement::Exact);
+        assert_eq!(retire_learning(true, 4_000_022, true), Retirement::Exact);
+        assert!(!FORKING.load(std::sync::atomic::Ordering::SeqCst));
         forget_forking();
     }
 
