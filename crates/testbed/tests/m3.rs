@@ -753,14 +753,9 @@ fn impl4_slow_nft_and_persistence_do_not_delay_withdrawals() -> Result<()> {
         let withdrawn = Instant::now();
         // The monitor's line can reach its reader after the daemon acted on
         // the same notification; a later one counts as no delay.
-        t.wait_for(
-            &format!("{what}: the carrier notification for wanb"),
-            Duration::from_secs(2),
-            || Ok(monitor.first(&["wanb", "NO-CARRIER"]).is_some()),
-        )?;
         let notified = monitor
-            .first(&["wanb", "NO-CARRIER"])
-            .ok_or_else(|| anyhow::anyhow!("{what}: no carrier notification for wanb"))?;
+            .wait_first(&["wanb", "NO-CARRIER"], Duration::from_secs(2))
+            .with_context(|| format!("{what}: the carrier notification for wanb"))?;
         let took = withdrawn.saturating_duration_since(notified);
         assert!(
             took <= Duration::from_secs(1),
@@ -1260,9 +1255,7 @@ fn as60_strategies_select_by_tier(fam: Family) -> Result<()> {
     );
     // (2) A fails: a-first moves to B, b-first stays, and flows opened
     // before (servers 56 to 61 of block 1) stay on A, never on B.
-    let flows: Vec<_> = (56..62)
-        .map(|n| t.start_flow(Node::Client, testbed::plan::server(fam, n), Duration::from_millis(50)))
-        .collect::<Result<_>>()?;
+    let flows = start_flows(&t, fam, 56, 6)?;
     std::thread::sleep(Duration::from_millis(500));
     let ipk = ip(fam);
     let flow_servers: Vec<String> = (56..62).map(|n| testbed::plan::server(fam, n).to_string()).collect();
@@ -2246,8 +2239,8 @@ fn as51_socket_access() -> Result<()> {
     // A change of the status socket's access closes its connections, also
     // one whose request is still arriving: it gets no answer.
     let status_path = status.display().to_string();
-    let pending = || {
-        t.agent_child(&[
+    let pending = || -> Result<_> {
+        let held = t.agent_child(&[
             "hold",
             &status_path,
             "--count",
@@ -2256,7 +2249,21 @@ fn as51_socket_access() -> Result<()> {
             "GET /v1/status HTTP/1.1\\r\\n",
             "--seconds",
             "15",
-        ])
+        ])?;
+        // Connected means queued: a connection the daemon accepts after the
+        // change belongs to the new access and stays open. The daemon's
+        // listeners keep the name they were bound to (a staging path),
+        // so they are found by process; Recv-Q counts the queue.
+        t.wait_for("the held connections accepted", Duration::from_secs(5), || {
+            let out = t.router().run("ss", ["-xlnpH"])?;
+            let queues: Vec<_> = out
+                .lines()
+                .filter(|l| l.contains("((\"polywan\","))
+                .map(|l| l.split_whitespace().nth(2))
+                .collect();
+            Ok(!queues.is_empty() && queues.iter().all(|q| *q == Some("0")))
+        })?;
+        Ok(held)
     };
     let closed = |child| -> Result<()> {
         let list: Vec<Held> = t.agent_lines(child)?;

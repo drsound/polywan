@@ -12,7 +12,7 @@ use polywan::probe::{self, Report, Spec};
 use tokio::sync::mpsc;
 
 mod common;
-use common::{private_netns, sh};
+use common::{private_netns, sh, unshared_sleeper};
 
 /// A peer namespace on the other end of veth `p0`, with the targets on its
 /// loopback interface.
@@ -24,11 +24,7 @@ impl Peer {
             .args(["link", "del", "p0"])
             .stderr(Stdio::null())
             .status();
-        let child = Command::new("unshare")
-            .args(["-n", "sleep", "120"])
-            .spawn()
-            .expect("unshare");
-        std::thread::sleep(Duration::from_millis(200));
+        let child = unshared_sleeper();
         let pid = child.id();
         let peer = |c: &str| sh(&format!("nsenter -t {pid} -n sh -c '{c}'"));
         sh(&format!(

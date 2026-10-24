@@ -291,6 +291,7 @@ fn run(cli: Cli) -> Result<()> {
                     dst,
                     Duration::from_millis(interval_ms),
                     duration_ms.map(Duration::from_millis),
+                    || println!("{}", agent::READY),
                 );
                 println!("{}", serde_json::to_string(&r)?);
             }

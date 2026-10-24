@@ -25,7 +25,7 @@ use polywan::nftctl;
 use polywan::state::boottime_ms;
 
 mod common;
-use common::{private_netns, sh};
+use common::{private_netns, sh, unshared_sleeper};
 
 const GOLDENS: [(&str, &str); 7] = [
     ("ipv4", include_str!("golden/ipv4.nft")),
@@ -367,11 +367,7 @@ impl Client {
             .args(["link", "del", "krlan"])
             .stderr(Stdio::null())
             .status();
-        let child = Command::new("unshare")
-            .args(["-n", "sleep", "120"])
-            .spawn()
-            .expect("unshare");
-        std::thread::sleep(Duration::from_millis(200));
+        let child = unshared_sleeper();
         let pid = child.id();
         sh(&format!(
             "ip link add krlan type veth peer name krc && ip link set krc netns {pid}"

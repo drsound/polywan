@@ -234,12 +234,9 @@ fn as13_all_probes_failing_keeps_the_best_group(fam: Family) -> Result<()> {
         t.upstream_down(u)?;
     }
     f.wait_log(&t, "to=Down reason=probe_failed", 3, Duration::from_secs(15))?;
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(
-        balancing_members(&t, fam)?,
-        ["wana", "wanb"],
-        "group 1 candidates regardless of health"
-    );
+    // Group 1 candidates regardless of health, once the pass after the
+    // third transition is applied.
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(5))?;
     for u in Uplink::ALL {
         t.upstream_up(u)?;
     }
@@ -1067,32 +1064,14 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
         // From the notification, as a subscriber (`nft monitor`) receives
         // it, to the repaired table seen by the check, whose polling adds up
         // to its interval (FR-COEX-3, PK7-R10).
-        let mut monitor = r.command("nft");
-        monitor
-            .arg("monitor")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        let mut monitor = monitor.spawn()?;
-        let lines = monitor.stdout.take().context("monitor output")?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            for l in std::io::BufReader::new(lines).lines().map_while(Result::ok) {
-                if tx.send((Instant::now(), l)).is_err() {
-                    break;
-                }
-            }
-        });
-        std::thread::sleep(Duration::from_millis(300));
+        let monitor = r.monitor_nft()?;
         // The third party's command runs beside the check: on Linux 6.1 it
         // may spend long destroying what it removed after its commit.
         let mut third = r.command("nft").args(change.split_whitespace()).spawn()?;
-        let (start, first) = rx
-            .recv_timeout(Duration::from_secs(2))
+        let start = monitor
+            .wait_first(&["polywan"], Duration::from_secs(2))
             .context("the change's notification")?;
-        let _ = monitor.kill();
-        let _ = monitor.wait();
-        assert!(first.contains("polywan"), "{first}");
+        drop(monitor);
         t.wait_for("the same table back", Duration::from_secs(3), || {
             Ok(table()? == installed)
         })
@@ -2017,11 +1996,10 @@ fn as37_removed_uplink_connections_are_rejected_not_moved(fam: Family) -> Result
     t.router().nft(&format!(
         "table inet t_tries {{\n  counter c {{}}\n  chain pre {{\n    type filter hook prerouting priority -300; policy accept;\n    iifname \"lan\" {ipk} daddr {s77} counter name c\n  }}\n}}\n",
     ))?;
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(
-        t.router().counter("inet", "t_tries", "c")? > 0,
-        "the connection keeps sending"
-    );
+    // Only retransmissions arrive, their backoff doubling from 200 ms.
+    t.wait_for("the connection keeps sending", Duration::from_secs(15), || {
+        Ok(t.router().counter("inet", "t_tries", "c")? > 0)
+    })?;
     assert_eq!(
         counter_value(&t, "via_c")?,
         0,
@@ -3344,9 +3322,7 @@ fn as36_active_set_updates_under_new_connections(fam: Family) -> Result<()> {
     f.wait_installed(&t)?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
     t.reset_counters()?;
-    let flows: Vec<_> = (80..86)
-        .map(|n| t.start_flow(Node::Client, testbed::plan::server(fam, n), Duration::from_millis(50)))
-        .collect::<Result<_>>()?;
+    let flows = start_flows(&t, fam, 80, 6)?;
     // Stops the stream also when an assertion below panics: the scope joins
     // the stream thread before it propagates the panic.
     struct StopOnDrop<'a>(&'a AtomicBool);

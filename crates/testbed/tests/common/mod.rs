@@ -5,7 +5,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use testbed::plan::{Family, Node, Uplink};
@@ -103,38 +103,14 @@ pub fn unmanaged_link(t: &Topology, fam: Family) -> Result<IpAddr> {
 /// Starts the test servers in another node (ports 7000/tcp and 7001/udp).
 pub fn serve_in(t: &Topology, node: Node) -> Result<std::process::Child> {
     let log = t.dir().join(format!("server-{}.log", node.short()));
-    // The log is appended to: only what this agent writes counts.
-    let start = std::fs::metadata(&log).map_or(0, |m| m.len() as usize);
-    let mut child = t
-        .ns(node)
-        .spawn(&t.agent_bin().to_string_lossy(), ["agent", "serve"], &log)?;
     // The servers listen once the agent says so: a connection made before
     // would be refused (seen on a loaded 6.1 machine, AS-16).
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if std::fs::read(&log).is_ok_and(|s| {
-            s.get(start..)
-                .is_some_and(|new| new.windows(14).any(|w| w == b"agent: serving"))
-        }) {
-            return Ok(child);
-        }
-        if let Some(status) = child.try_wait()? {
-            anyhow::bail!(
-                "the agent server in {} exited ({status}): see {}",
-                node.short(),
-                log.display()
-            );
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            anyhow::bail!(
-                "the agent server in {} is not serving after 10 s: see {}",
-                node.short(),
-                log.display()
-            );
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    t.ns(node).spawn_ready(
+        &t.agent_bin().to_string_lossy(),
+        ["agent", "serve"],
+        &log,
+        "agent: serving",
+    )
 }
 
 /// The configuration of a scenario variant over `uplinks`: IPv4 alone for
@@ -264,9 +240,11 @@ pub fn wait_members(t: &Topology, f: Family, expected: &[&str], timeout: Duratio
 
 /// Long-lived flows from the client to test servers `first..first+count`.
 pub fn start_flows(t: &Topology, f: Family, first: u8, count: u8) -> Result<Vec<testbed::traffic::Flow>> {
-    (first..first + count)
-        .map(|n| t.start_flow(Node::Client, testbed::plan::server(f, n), Duration::from_millis(50)))
-        .collect()
+    t.start_flows(
+        Node::Client,
+        (first..first + count).map(|n| testbed::plan::server(f, n)),
+        Duration::from_millis(50),
+    )
 }
 
 /// Stops `flows` and checks, for each of `uplinks`, that at least one ran on

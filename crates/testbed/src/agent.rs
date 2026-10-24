@@ -349,7 +349,6 @@ pub fn connect(
     v.into_iter().map(|(_, r)| r).collect()
 }
 
-/// A long-lived TCP flow; stops when standard input closes or after `duration`.
 /// Sends `bytes` bytes to a test server and reads them back (the server
 /// echoes), in full-size segments both ways (path MTU discovery, AS-31).
 pub fn bulk(dst: SocketAddr, bytes: usize, timeout: Duration) -> FlowReport {
@@ -400,7 +399,11 @@ pub fn bulk(dst: SocketAddr, bytes: usize, timeout: Duration) -> FlowReport {
     rep
 }
 
-pub fn flow(dst: SocketAddr, interval: Duration, duration: Option<Duration>) -> FlowReport {
+/// A long-lived TCP flow to `dst`: one counter every `interval`, echoed by
+/// the server, until standard input closes or `duration` passes. Calls
+/// `ready` once the first echo came back.
+pub fn flow(dst: SocketAddr, interval: Duration, duration: Option<Duration>, ready: impl FnOnce()) -> FlowReport {
+    let mut ready = Some(ready);
     let stop = Arc::new(AtomicBool::new(false));
     {
         let stop = stop.clone();
@@ -434,6 +437,9 @@ pub fn flow(dst: SocketAddr, interval: Duration, duration: Option<Duration>) -> 
                 return Err(io::Error::other("echo out of sequence"));
             }
             rep.received += 1;
+            if let Some(ready) = ready.take() {
+                ready();
+            }
             let gap = last_ok.elapsed().as_millis() as u64;
             rep.max_gap_ms = rep.max_gap_ms.max(gap);
             last_ok = Instant::now();
@@ -569,8 +575,9 @@ fn api_stream(socket: &Path) -> Result<Box<dyn ReadWrite>> {
     })
 }
 
-/// The line that `hold` and `flood` print once under way, before their
-/// results ([`crate::Topology::agent_child`] waits for it).
+/// The line that `hold`, `flood` and `flow` print once under way, before
+/// their results ([`crate::Topology::agent_child`] and
+/// [`crate::Topology::start_flows`] wait for it).
 pub const READY: &str = "ready";
 
 /// When a held connection ended.

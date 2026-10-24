@@ -358,19 +358,16 @@ impl Topology {
         let dir = self.dir().join("smtp");
         fs::create_dir_all(&dir)?;
         let server = Server {
-            child: self.inet().spawn(
+            child: self.inet().spawn_ready(
                 &self.agent_bin().to_string_lossy(),
                 ["agent".as_ref(), "smtp".as_ref(), dir.as_os_str()],
                 &self.dir().join("smtp.log"),
+                "SMTP on",
             )?,
             dir,
         };
         server.serve(pki)?;
         server.password(password)?;
-        let log = self.dir().join("smtp.log");
-        self.wait_for("the SMTP server", Duration::from_secs(10), || {
-            Ok(fs::read_to_string(&log).is_ok_and(|l| l.contains("SMTP on")))
-        })?;
         Ok(server)
     }
 

@@ -212,11 +212,17 @@ fn lan_traffic_is_attributed_to_the_steered_uplink() -> Result<()> {
         5,
         Duration::from_millis(20),
     )?;
-    let seen: Vec<_> = t
-        .server_events()?
-        .into_iter()
-        .filter(|e| e.proto == "udp" && e.port == plan::UDP_SINK_PORT)
-        .collect();
+    // The server's thread logs each datagram when it gets to run, possibly
+    // after the sender has exited.
+    let mut seen = Vec::new();
+    t.wait_for("the 5 datagrams in the server log", Duration::from_secs(5), || {
+        seen = t
+            .server_events()?
+            .into_iter()
+            .filter(|e| e.proto == "udp" && e.port == plan::UDP_SINK_PORT)
+            .collect();
+        Ok(seen.len() >= 5)
+    })?;
     assert_eq!(seen.len(), 5);
     assert!(seen.iter().all(|e| e.uplink() == Some(Uplink::B)));
 

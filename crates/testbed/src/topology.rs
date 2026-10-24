@@ -572,10 +572,11 @@ impl Topology {
         let log = self.dir.join("server.log");
         let events = self.dir.join("server-events.jsonl");
         let bin = self.opts.agent_bin.clone();
-        let child = ns.spawn(
+        let child = ns.spawn_ready(
             &bin.to_string_lossy(),
             ["agent", "serve", "--log", &events.to_string_lossy()],
             &log,
+            "agent: serving",
         )?;
         self.server = Some(child);
         Ok(())

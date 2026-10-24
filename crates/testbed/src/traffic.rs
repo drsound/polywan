@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::net::{IpAddr, SocketAddr};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -108,26 +108,57 @@ pub fn tally(results: &[ConnResult]) -> BTreeMap<Option<Uplink>, usize> {
 
 /// A running long-lived flow; [`Flow::stop`] ends it and returns the report.
 pub struct Flow {
-    child: Option<Child>,
     stdin: Option<ChildStdin>,
+    agent: Option<AgentChild>,
 }
 
 impl Flow {
     /// Closes the agent's standard input, which ends the flow, and returns its report.
     pub fn stop(mut self) -> Result<FlowReport> {
         drop(self.stdin.take());
-        let child = self.child.take().context("flow already stopped")?;
-        let out = child.wait_with_output()?;
-        serde_json::from_slice(&out.stdout)
-            .with_context(|| format!("flow agent output: {}", String::from_utf8_lossy(&out.stderr)))
+        let agent = self.agent.take().context("flow already stopped")?;
+        let mut reports: Vec<FlowReport> = agent.lines()?;
+        anyhow::ensure!(reports.len() == 1, "flow agent output: {reports:?}");
+        Ok(reports.remove(0))
     }
 }
 
 impl Drop for Flow {
     fn drop(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
+        if let Some(mut a) = self.agent.take() {
+            let _ = a.child.kill();
+            let _ = a.child.wait();
+        }
+    }
+}
+
+/// Reads the [`crate::agent::READY`] line of `child`'s standard output,
+/// until `deadline`, and returns the output that follows it. Fails with
+/// what the child printed instead (killed then), or when the deadline
+/// passes (killed too).
+pub(crate) fn read_ready(child: &mut Child, deadline: Instant) -> Result<BufReader<ChildStdout>> {
+    let stdout = child.stdout.take().context("agent output")?;
+    // A thread reads the line: a blocking read has no deadline.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdout = BufReader::new(stdout);
+        let mut line = String::new();
+        let read = stdout.read_line(&mut line);
+        let _ = tx.send((stdout, read.map(|_| line)));
+    });
+    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok((stdout, Ok(line))) if line.trim_end() == crate::agent::READY => Ok(stdout),
+        got => {
+            let _ = child.kill();
+            let status = child.wait()?;
+            let mut stderr = String::new();
+            if let Some(mut e) = child.stderr.take() {
+                let _ = e.read_to_string(&mut stderr);
+            }
+            match got {
+                Ok((_, line)) => anyhow::bail!("not ready ({status}): {}{stderr}", line.unwrap_or_default()),
+                Err(_) => anyhow::bail!("not ready in time: {stderr}"),
+            }
         }
     }
 }
@@ -255,20 +286,48 @@ impl Topology {
         serde_json::from_str(&out).context("parsing bulk agent output")
     }
 
-    /// Starts a long-lived TCP flow from `node` to `dst`.
+    /// Starts a long-lived TCP flow from `node` to `dst`; it is established
+    /// once this returns ([`Topology::start_flows`]).
     pub fn start_flow(&self, node: Node, dst: IpAddr, interval: Duration) -> Result<Flow> {
-        let mut c = self.ns(node).command(self.agent_bin());
-        c.args(["agent", "flow", "--interval-ms", &interval.as_millis().to_string()])
-            .arg(SocketAddr::new(dst, plan::TCP_PORT).to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = c.spawn().context("spawning flow agent")?;
-        let stdin = child.stdin.take();
-        Ok(Flow {
-            child: Some(child),
-            stdin,
-        })
+        let mut flows = self.start_flows(node, [dst], interval)?;
+        Ok(flows.remove(0))
+    }
+
+    /// Starts long-lived TCP flows from `node`, one to each of `dsts`, all
+    /// at once, and returns when each has exchanged its first message: a
+    /// flow still connecting when a scenario changes the routing would
+    /// connect after the change.
+    pub fn start_flows(
+        &self,
+        node: Node,
+        dsts: impl IntoIterator<Item = IpAddr>,
+        interval: Duration,
+    ) -> Result<Vec<Flow>> {
+        let mut children = dsts
+            .into_iter()
+            .map(|dst| {
+                let dst = SocketAddr::new(dst, plan::TCP_PORT);
+                let mut c = self.ns(node).command(self.agent_bin());
+                c.args(["agent", "flow", "--interval-ms", &interval.as_millis().to_string()])
+                    .arg(dst.to_string())
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                Ok((dst, c.spawn().context("spawning flow agent")?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut flows = Vec::with_capacity(children.len());
+        for (dst, mut child) in children.drain(..) {
+            let stdin = child.stdin.take();
+            let stdout = read_ready(&mut child, deadline)
+                .with_context(|| format!("the flow to {dst}, before its first message came back"))?;
+            flows.push(Flow {
+                stdin,
+                agent: Some(AgentChild { child, stdout }),
+            });
+        }
+        Ok(flows)
     }
 
     /// Sends a one-way UDP flow from `node` (fixed source port) to the UDP sink at `dst`.
@@ -320,24 +379,15 @@ impl Topology {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let mut stdout = BufReader::new(child.stdout.take().context("agent output")?);
-        let mut line = String::new();
-        stdout.read_line(&mut line)?;
-        if line.trim_end() != crate::agent::READY {
-            let out = child.wait_with_output()?;
-            anyhow::bail!("agent {args:?}: {line}{}", String::from_utf8_lossy(&out.stderr));
-        }
+        let stdout = read_ready(&mut child, Instant::now() + Duration::from_secs(10))
+            .with_context(|| format!("agent {args:?}"))?;
         Ok(AgentChild { child, stdout })
     }
 
     /// The JSON lines a child of [`Topology::agent_child`] printed after
     /// its ready line.
-    pub fn agent_lines<T: serde::de::DeserializeOwned>(&self, mut agent: AgentChild) -> Result<Vec<T>> {
-        let mut text = String::new();
-        agent.stdout.read_to_string(&mut text)?;
-        let out = agent.child.wait_with_output()?;
-        anyhow::ensure!(out.status.success(), "agent: {}", String::from_utf8_lossy(&out.stderr));
-        text.lines().map(|l| Ok(serde_json::from_str(l)?)).collect()
+    pub fn agent_lines<T: serde::de::DeserializeOwned>(&self, agent: AgentChild) -> Result<Vec<T>> {
+        agent.lines()
     }
 
     /// A copy of the agent that any user can run: the agent itself may live
@@ -474,4 +524,15 @@ impl Topology {
 pub struct AgentChild {
     child: Child,
     stdout: BufReader<ChildStdout>,
+}
+
+impl AgentChild {
+    /// The JSON lines printed after the ready line, once the agent ends.
+    fn lines<T: serde::de::DeserializeOwned>(mut self) -> Result<Vec<T>> {
+        let mut text = String::new();
+        self.stdout.read_to_string(&mut text)?;
+        let out = self.child.wait_with_output()?;
+        anyhow::ensure!(out.status.success(), "agent: {}", String::from_utf8_lossy(&out.stderr));
+        text.lines().map(|l| Ok(serde_json::from_str(l)?)).collect()
+    }
 }

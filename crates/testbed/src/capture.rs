@@ -766,14 +766,8 @@ impl Topology {
             .spawn()
             .context("spawning the capture agent")?;
         let stdin = child.stdin.take();
-        let mut stdout = BufReader::new(child.stdout.take().context("capture output")?);
-        let mut line = String::new();
-        stdout.read_line(&mut line)?;
-        if line.trim_end() != crate::agent::READY {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("capture agent in {}: {line:?}", node.short());
-        }
+        let stdout = crate::traffic::read_ready(&mut child, Instant::now() + Duration::from_secs(10))
+            .with_context(|| format!("capture agent in {}: see {}", node.short(), log.display()))?;
         Ok(Capture {
             child,
             stdin,

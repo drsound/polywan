@@ -488,8 +488,9 @@ fn api_events_follow_across_a_restart_and_an_eviction() -> Result<()> {
 
     // An eviction while the follower does not read.
     let latest = f.latest_event()?;
+    // At or past it: more events can follow (a probe lost under load).
     t.wait_for("the follower at the latest event", Duration::from_secs(10), || {
-        Ok(follower.last_seq() == Some(latest))
+        Ok(follower.last_seq().is_some_and(|s| s >= latest))
     })?;
     follower.signal("-STOP")?;
     let control = f.control_socket();
@@ -507,7 +508,7 @@ fn api_events_follow_across_a_restart_and_an_eviction() -> Result<()> {
     follower.signal("-CONT")?;
     let end = f.latest_event()?;
     t.wait_for("the follower at the latest event", Duration::from_secs(20), || {
-        Ok(follower.last_seq() == Some(end))
+        Ok(follower.last_seq().is_some_and(|s| s >= end))
     })?;
     let lines = follower.lines()[before..].to_vec();
     let at = lines

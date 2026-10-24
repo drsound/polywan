@@ -166,6 +166,41 @@ impl Ns {
         self.spawn_env(program, args, &[], log)
     }
 
+    /// [`Ns::spawn`] for a server that writes `ready` to `log` once it
+    /// serves: returns then, and fails with the log's path if the process
+    /// exits first or is not ready in 10 s. The log is appended to: only
+    /// what this process writes counts.
+    pub fn spawn_ready<I, S>(&self, program: &str, args: I, log: &Path, ready: &str) -> Result<Child>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let start = std::fs::metadata(log).map_or(0, |m| m.len() as usize);
+        let mut child = self.spawn(program, args, log)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if std::fs::read(log).is_ok_and(|s| {
+                s.get(start..)
+                    .is_some_and(|new| new.windows(ready.len()).any(|w| w == ready.as_bytes()))
+            }) {
+                return Ok(child);
+            }
+            if let Some(status) = child.try_wait()? {
+                bail!("{program} in {} exited ({status}): see {}", self.name, log.display());
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!(
+                    "{program} in {} did not write {ready:?} in 10 s: see {}",
+                    self.name,
+                    log.display()
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     /// [`Ns::spawn`] with environment variables.
     pub fn spawn_env<I, S>(&self, program: &str, args: I, env: &[(String, String)], log: &Path) -> Result<Child>
     where
@@ -304,17 +339,17 @@ pub fn with_stdin(mut c: Command, input: &[u8]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Link notifications of a namespace as a netlink listener receives them
-/// (`ip -o monitor link`), each with the instant it arrived: deadlines that
-/// start at the kernel's notification, which the kernel itself can delay
-/// (its link-state work waits for the locks that tearing down other
-/// namespaces holds).
-pub struct LinkMonitor {
+/// Notifications of a namespace as a netlink listener receives them (`ip -o
+/// monitor link`, `nft monitor`), each with the instant it arrived:
+/// deadlines that start at the kernel's notification, which the kernel
+/// itself can delay (its link-state work waits for the locks that tearing
+/// down other namespaces holds).
+pub struct Monitor {
     child: Child,
     lines: std::sync::Arc<std::sync::Mutex<Vec<(std::time::Instant, String)>>>,
 }
 
-impl LinkMonitor {
+impl Monitor {
     /// The arrival of the first notification whose line contains every one
     /// of `words`.
     pub fn first(&self, words: &[&str]) -> Option<std::time::Instant> {
@@ -325,9 +360,24 @@ impl LinkMonitor {
             .find(|(_, l)| words.iter().all(|w| l.contains(w)))
             .map(|(at, _)| *at)
     }
+
+    /// [`Monitor::first`], waited for up to `timeout`.
+    pub fn wait_first(&self, words: &[&str], timeout: std::time::Duration) -> Result<std::time::Instant> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if let Some(at) = self.first(words) {
+                return Ok(at);
+            }
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "no notification with {words:?} in {timeout:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 }
 
-impl Drop for LinkMonitor {
+impl Drop for Monitor {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -335,18 +385,31 @@ impl Drop for LinkMonitor {
 }
 
 impl Ns {
-    /// Starts a [`LinkMonitor`]; it listens once this returns.
-    pub fn monitor_links(&self) -> Result<LinkMonitor> {
+    /// Starts a [`Monitor`] of links; it listens once this returns.
+    pub fn monitor_links(&self) -> Result<Monitor> {
+        self.monitor("ip", &["-o", "monitor", "link"], 0)
+    }
+
+    /// Starts a [`Monitor`] of nftables changes; it listens once this
+    /// returns (`nft monitor` subscribes only after reading the whole
+    /// ruleset).
+    pub fn monitor_nft(&self) -> Result<Monitor> {
+        self.monitor("nft", &["monitor"], 12)
+    }
+
+    /// `program args` subscribing to notifications of netlink `protocol`.
+    fn monitor(&self, program: &str, args: &[&str], protocol: u8) -> Result<Monitor> {
         use std::io::BufRead;
 
+        let what = format!("{program} {}", args.join(" "));
         let mut child = self
-            .command("ip")
-            .args(["-o", "monitor", "link"])
+            .command(program)
+            .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .context("ip monitor link")?;
-        let stdout = child.stdout.take().context("ip monitor output")?;
+            .context(what.clone())?;
+        let stdout = child.stdout.take().context("monitor output")?;
         let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = std::sync::Arc::clone(&lines);
         std::thread::spawn(move || {
@@ -359,12 +422,12 @@ impl Ns {
                     .push((std::time::Instant::now(), line));
             }
         });
-        let monitor = LinkMonitor { child, lines };
+        let monitor = Monitor { child, lines };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !subscribed(monitor.child.id()) {
+        while !subscribed(monitor.child.id(), protocol) {
             anyhow::ensure!(
                 std::time::Instant::now() < deadline,
-                "ip monitor link did not subscribe in {}",
+                "{what} did not subscribe in {}",
                 self.name
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -373,10 +436,11 @@ impl Ns {
     }
 }
 
-/// Whether process `pid` holds a routing netlink socket bound to multicast
-/// groups (`ip monitor` once subscribed): its namespace's
-/// `/proc/net/netlink` lists the socket's protocol (0), groups and inode.
-fn subscribed(pid: u32) -> bool {
+/// Whether process `pid` holds a netlink socket of `protocol` (0 routing,
+/// 12 netfilter) bound to multicast groups (a monitor once subscribed): its
+/// namespace's `/proc/net/netlink` lists the socket's protocol, groups and
+/// inode.
+fn subscribed(pid: u32, protocol: u8) -> bool {
     let inodes: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
         .into_iter()
         .flatten()
@@ -392,5 +456,7 @@ fn subscribed(pid: u32) -> bool {
         .lines()
         .skip(1)
         .map(|l| l.split_whitespace().collect::<Vec<_>>())
-        .any(|w| w.len() >= 10 && w[1] == "0" && w[3] != "00000000" && inodes.iter().any(|i| i == w[9]))
+        .any(|w| {
+            w.len() >= 10 && w[1].parse() == Ok(protocol) && w[3] != "00000000" && inodes.iter().any(|i| i == w[9])
+        })
 }
