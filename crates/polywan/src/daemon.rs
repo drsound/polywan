@@ -470,6 +470,10 @@ struct Daemon {
     inspection: Option<(u64, u64)>,
     /// The inspection queued or in flight serves a full reconciliation.
     inspection_full: bool,
+    /// An inspection asked for while one was in flight, and whether it
+    /// serves a full reconciliation: it follows the completion, whose
+    /// listing may predate the change that asked (CG-R3).
+    inspect_after: Option<bool>,
     /// Scopes whose settings the persistence lane is applying, with the
     /// job's sequence number; a reload forgets them, so that a completion of
     /// superseded settings only updates the manifest.
@@ -928,6 +932,7 @@ pub async fn run(opts: Options) -> Result<()> {
         nft_flight: None,
         inspection: None,
         inspection_full: false,
+        inspect_after: None,
         sysctls_flight: BTreeMap::new(),
         sysctls_applied: BTreeMap::new(),
         installing: true,
@@ -3537,10 +3542,18 @@ impl Daemon {
         // before it), a route's only itself (routes of different tables are
         // independent). Backoffs of operations no longer wanted are dropped.
         // (The keys are formatted only when a backoff exists.)
+        // A confirming read's backoff lasts while a read is owed or in
+        // flight (CG-R2): only its success ends it.
         if !self.backoffs.is_empty() {
             let wanted: BTreeSet<String> = ops.iter().map(op_key).collect();
+            let reading = !self.reread.is_empty()
+                || self.reread_flight.is_some()
+                || self.rules_reread.is_some()
+                || self.rules_flight.is_some();
             self.backoffs.retain(|k, _| {
-                wanted.contains(k) || [SYSCTL_ATTEMPT, NFT_ATTEMPT, RELINQUISH_ATTEMPT].contains(&k.as_str())
+                wanted.contains(k)
+                    || [SYSCTL_ATTEMPT, NFT_ATTEMPT, RELINQUISH_ATTEMPT].contains(&k.as_str())
+                    || (reading && k == CONFIRM_ATTEMPT)
             });
         }
         if !nft_pending {
@@ -3978,8 +3991,10 @@ impl Daemon {
     /// lane, after any application already queued there (IMPL-4); `full`:
     /// for a full reconciliation (FR-CT-2, FR-COEX-4).
     fn inspect_nft(&mut self, full: bool) {
-        self.inspection_full |= full;
-        if self.inspection.is_none() {
+        if self.inspection.is_some() {
+            self.inspect_after = Some(self.inspect_after.unwrap_or(false) || full);
+        } else {
+            self.inspection_full |= full;
             let seq = self.next_seq();
             let job = NftJob::Inspect {
                 seq,
@@ -4515,21 +4530,28 @@ impl Daemon {
             Done::NftInspected { seq, table, ruleset } => {
                 if let Some((_, changes)) = self.inspection.take_if(|(s, _)| *s == seq) {
                     let full = std::mem::take(&mut self.inspection_full);
+                    let after = self.inspect_after.take();
                     // The lane runs its jobs in order: a listing that arrives
                     // while a transaction is in flight was taken before it,
                     // and is discarded (design D10); one more follows. A
                     // listing taken before a third party's change that the
                     // State has seen since is stale: it must not cancel the
                     // repair that change requires (PK7-R1); it is taken again.
+                    // One asked for meanwhile follows (CG-R3).
                     let inspected = ruleset.is_ok() && table.is_ok();
                     let stale = changes != self.table_changes;
                     if self.nft_flight.is_some() {
                         self.inspect_again = true;
-                        self.inspection_full |= full;
+                        self.inspection_full |= full || after == Some(true);
                     } else if stale {
-                        self.inspect_nft(full);
+                        self.inspect_nft(full || after == Some(true));
                     } else {
                         self.check_nft(table);
+                        // A full reconciliation this listing completes
+                        // needs no second one.
+                        if let Some(f) = after {
+                            self.inspect_nft(f && !(full && inspected));
+                        }
                     }
                     self.record_flowtables(&ruleset, full);
                     self.record_writers(&ruleset);

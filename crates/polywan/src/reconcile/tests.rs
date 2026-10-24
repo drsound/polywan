@@ -1204,10 +1204,29 @@ fn orders_match_the_golden() {
     // FR-REC-1: a cold installation.
     let cfg = config::resolved(CONFIG);
     let both = plan::plan(&cfg, &input(&[1, 2]));
-    let install = diff_for(&System::default(), &cfg, &both, &both, true);
+    let none = BTreeSet::new();
+    let install = diff_in(&System::default(), &cfg, &both, Phase::Installing, true, true, &none);
     section("cold installation, two uplinks (FR-REC-1)", &install);
     let mut s = System::default();
     apply(&mut s, &cfg, &install);
+    // With local policies and a derived overlay: the policies' pairs and
+    // the overlay's rules in FR-REC-1 step 5's order before the table,
+    // which brings the transport's element (no gate, no guard).
+    let locals = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
+    let mut i = input(&[1, 2]);
+    i.interfaces = Input::configured_interfaces(&locals);
+    i.overlays = vec![plan::OverlayInput {
+        id: id(6),
+        derived: Some(Derivation {
+            transport: TRANSPORT,
+            table: 51820,
+        }),
+    }];
+    let d = plan::plan(&locals, &i);
+    section(
+        "cold installation, local policies and a derived overlay (FR-REC-1)",
+        &diff_in(&System::default(), &locals, &d, Phase::Installing, true, true, &none),
+    );
     // An uplink no longer ready, then FR-REC-4's cleanup.
     let one = plan::plan(&cfg, &input(&[1]));
     section(
@@ -1218,7 +1237,6 @@ fn orders_match_the_golden() {
     // FR-REC-9: IPv6 handed back.
     let dual = config::resolved(DUAL);
     let before = plan::plan(&dual, &dual_input());
-    let none = BTreeSet::new();
     let mut s = System::default();
     let install = diff(
         &System::default(),
