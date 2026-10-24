@@ -71,6 +71,13 @@ table inet polywan {
 		elements = { "wana", "wanb" }
 	}
 
+	set user_fields {
+		type mark
+		flags interval
+		comment "the field values a user policy sees: none or a group's (FR-POL-6)"
+		elements = { 0x00000000, 0x00a00000-0x00bf0000 }
+	}
+
 	set transport_ff00ffff {
 		type mark
 		comment "the overlays' transport selectors under mask 0xff00ffff (FR-KS-5)"
@@ -320,15 +327,15 @@ table inet polywan {
 		udp sport 546 udp dport 547 return
 		ct state related meta l4proto { icmp, ipv6-icmp } return
 		# Local policies in declaration order: the first match ends their evaluation.
-		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } ct direction original ct mark & 0x00ff0000 == 0x00000000 ct label set 65 comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
-		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } oifname "wana" return comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
-		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" meta l4proto tcp reject with tcp reset comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
-		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" reject with icmpx admin-prohibited comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
-		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } return comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
-		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } oifname "wana" return comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
-		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" meta l4proto tcp reject with tcp reset comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
-		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" reject with icmpx admin-prohibited comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
-		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 { 0x00000000, 0x00a00000-0x00bf0000 } return comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
+		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 @user_fields ct direction original ct mark & 0x00ff0000 == 0x00000000 ct label set 65 comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 @user_fields oifname "wana" return comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 @user_fields ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" meta l4proto tcp reject with tcp reset comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 @user_fields ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" reject with icmpx admin-prohibited comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv4 meta skuid 34 meta mark & 0x00ff0000 @user_fields return comment "local policy backups only via a: selection uplink:a (1), ipv4, terminal"
+		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 @user_fields oifname "wana" return comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
+		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 @user_fields ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" meta l4proto tcp reject with tcp reset comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
+		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 @user_fields ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" reject with icmpx admin-prohibited comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
+		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 @user_fields return comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
 		# Unclaimed connections during a portal-login window (FR-KS-4).
 		meta nfproto ipv4 ct direction original ct mark & 0x00ff0000 == 0x00000000 meta nfproto @portal_1 ct label set 65 comment "uplink a (id 1): portal-login window"
 		meta nfproto ipv4 ct direction original ct mark & 0x00ff0000 == 0x00000000 meta nfproto @portal_2 ct label set 66 comment "uplink b (id 2): portal-login window"

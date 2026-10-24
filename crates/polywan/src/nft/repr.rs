@@ -71,6 +71,11 @@ pub enum SetKind {
     Ifname,
     /// Marks (transport selectors, FR-KS-5).
     Mark,
+    /// Constant mark values and ranges, regenerated with the table: one
+    /// named set instead of an anonymous one in every rule that tests them
+    /// (Linux 6.1 destroys each interval set of a replaced table after an
+    /// RCU barrier that every `nft` of the host waits for).
+    MarkIntervals,
     /// Address intervals of a family (local networks, FR-KS-12).
     Addresses(Family),
     /// Families with a kernel timeout (portal-login and bootstrap windows,
@@ -83,13 +88,14 @@ impl SetKind {
     /// transactions (FR-FW-5): they are compared with the desired elements,
     /// never with a recorded listing (FR-REC-6).
     pub fn runtime(self) -> bool {
-        self != SetKind::Ifname
+        matches!(self, SetKind::Mark | SetKind::Addresses(_) | SetKind::Window)
     }
 
     fn declaration(self) -> (&'static str, Option<&'static str>) {
         match self {
             SetKind::Ifname => ("ifname", None),
             SetKind::Mark => ("mark", None),
+            SetKind::MarkIntervals => ("mark", Some("interval")),
             SetKind::Addresses(Family::V4) => ("ipv4_addr", Some("interval")),
             SetKind::Addresses(Family::V6) => ("ipv6_addr", Some("interval")),
             SetKind::Window => ("nf_proto", Some("timeout")),
@@ -105,6 +111,8 @@ impl SetKind {
 pub enum Element {
     Name(String),
     Mark(u32),
+    /// An inclusive range of marks (a value is a range of one).
+    MarkRange(u32, u32),
     Net(IpNet),
     Window {
         family: Family,
@@ -565,6 +573,8 @@ impl Element {
         Some(match self {
             Element::Name(n) => quote(n),
             Element::Mark(m) => hex(*m),
+            Element::MarkRange(a, b) if a == b => hex(*a),
+            Element::MarkRange(a, b) => format!("{}-{}", hex(*a), hex(*b)),
             Element::Net(n) => net(n),
             Element::Window {
                 family,

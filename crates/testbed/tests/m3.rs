@@ -2652,6 +2652,34 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
         "u3 on B after the restart"
     );
 
+    // All 39 slots: 39 users alternating between A and B, then the same
+    // policies in reverse order with their uplinks swapped (every slot
+    // changes), under traffic of the first and the last user.
+    let all = |reversed: bool| {
+        let mut v: Vec<String> = (1..=39u32)
+            .map(|k| {
+                let a = (k % 2 == 1) != reversed;
+                policy(&format!("p{k}"), 2000 + k, if a { "a" } else { "b" })
+            })
+            .collect();
+        if reversed {
+            v.reverse();
+        }
+        config(&v)
+    };
+    f.reload_with(&all(false))?;
+    assert!(local(2001)?.iter().all(|c| c.uplink() == Some(Uplink::A)), "p1 on A");
+    assert!(local(2039)?.iter().all(|c| c.uplink() == Some(Uplink::A)), "p39 on A");
+    assert!(local(2038)?.iter().all(|c| c.uplink() == Some(Uplink::B)), "p38 on B");
+    under_traffic(&[2001, 2038, 2039], &|| f.reload_with(&all(true)).map(|_| ()), &|_| {
+        vec![Uplink::A, Uplink::B]
+    })?;
+    assert!(local(2001)?.iter().all(|c| c.uplink() == Some(Uplink::B)), "p1 on B");
+    assert!(local(2038)?.iter().all(|c| c.uplink() == Some(Uplink::A)), "p38 on A");
+    assert!(
+        !polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1468:")),
+        "the guard is gone"
+    );
     f.stop()?;
     Ok(())
 }

@@ -42,6 +42,10 @@ fn portal_set(id: UplinkId) -> String {
     format!("portal_{id}")
 }
 
+/// The field values a `user` local policy sees (FR-POL-6), one named set
+/// that every such policy's filter rules test.
+pub(super) const USER_FIELDS: &str = "user_fields";
+
 fn local_set(id: UplinkId, f: Family) -> String {
     format!("local_{id}_{}", if f == Family::V4 { "v4" } else { "v6" })
 }
@@ -580,9 +584,28 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// The elements of [`USER_FIELDS`]: the zero field and the group
+    /// values (0xa0–0xbf).
+    fn user_fields(&self) -> Vec<Element> {
+        vec![
+            Element::MarkRange(0, 0),
+            Element::MarkRange(self.enc(FieldValue::raw(0xa0)), self.enc(FieldValue::raw(0xbf))),
+        ]
+    }
+
+    /// Whether the local policies' chain tests [`USER_FIELDS`].
+    fn has_user_policy(&self) -> bool {
+        (self.has_terminal_local() || self.kill_switch)
+            && self
+                .cfg
+                .local_policies
+                .iter()
+                .any(|p| matches!(p.who, LocalWho::Uid(_)))
+    }
+
     /// The who and what of a local policy, as its routing rules select them
     /// (FR-POL-4): a `user` policy sees the zero field and the group values
-    /// (0xa0–0xbf), a group policy its group's value.
+    /// ([`USER_FIELDS`]), a group policy its group's value.
     pub(super) fn local_selectors(&self, p: &ResolvedLocalPolicy) -> Vec<Match> {
         let mut m = vec![Match::NfProto(p.family)];
         match p.who {
@@ -590,10 +613,7 @@ impl<'a> Gen<'a> {
                 Match::Skuid(u),
                 Match::Mark(MarkTest {
                     mask: self.field(),
-                    op: MarkOp::In(vec![
-                        (0, 0),
-                        (self.enc(FieldValue::raw(0xa0)), self.enc(FieldValue::raw(0xbf))),
-                    ]),
+                    op: MarkOp::InSet(USER_FIELDS.into()),
                 }),
             ]),
             LocalWho::Group(g) => m.push(Match::Mark(MarkTest {
@@ -1057,6 +1077,14 @@ impl<'a> Gen<'a> {
                 elements: names(self.uplinks.iter().map(|(_, n)| *n).collect()),
             });
         }
+        if self.has_user_policy() {
+            v.push(Set {
+                name: USER_FIELDS.into(),
+                kind: SetKind::MarkIntervals,
+                comment: "the field values a user policy sees: none or a group's (FR-POL-6)".into(),
+                elements: self.user_fields(),
+            });
+        }
         for m in &self.transports {
             v.push(Set {
                 name: transport_set(*m),
@@ -1154,9 +1182,32 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
     }
 }
 
-/// The local policies' who and what, as the filter matches them (FR-MARK-5's
-/// test compares them with the routing rules' selectors).
+/// The local policies' who and what, as the filter matches them, with
+/// [`USER_FIELDS`] replaced by its elements (FR-MARK-5's test compares them
+/// with the routing rules' selectors).
 #[cfg(test)]
 pub(super) fn local_selectors(config: &Resolved, p: &ResolvedLocalPolicy) -> Vec<Match> {
-    Gen::new(config, &Snapshot::from_config(config)).local_selectors(p)
+    let snap = Snapshot::from_config(config);
+    let g = Gen::new(config, &snap);
+    let user: Vec<(u32, u32)> = g
+        .user_fields()
+        .into_iter()
+        .map(|e| match e {
+            Element::MarkRange(a, b) => (a, b),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    g.local_selectors(p)
+        .into_iter()
+        .map(|m| match m {
+            Match::Mark(MarkTest {
+                mask,
+                op: MarkOp::InSet(s),
+            }) if s == USER_FIELDS => Match::Mark(MarkTest {
+                mask,
+                op: MarkOp::In(user.clone()),
+            }),
+            m => m,
+        })
+        .collect()
 }

@@ -514,7 +514,7 @@ pub fn element_drift(desired: &nft::Table, listed: &BTreeMap<String, Vec<Value>>
                 });
                 have.collect::<Option<Vec<_>>>().is_some_and(|h| merged(h) == want)
             }
-            nft::SetKind::Mark | nft::SetKind::Ifname => {
+            nft::SetKind::Mark | nft::SetKind::MarkIntervals | nft::SetKind::Ifname => {
                 let want: BTreeSet<Canonical> = set
                     .elements
                     .iter()

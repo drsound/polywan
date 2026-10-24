@@ -114,6 +114,42 @@ fn golden_rulesets() {
     }
 }
 
+/// Every `user` policy's filter rules test one named set of the field
+/// values, never an anonymous interval set each: Linux 6.1 destroys each
+/// interval set of a replaced table after an RCU barrier that every `nft`
+/// of the host waits for, which made a 39-policy table's replacement take
+/// seconds under namespace churn.
+#[test]
+fn user_policies_share_one_field_set() {
+    let mut text = String::from(
+        "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv4]\n",
+    );
+    for k in 1..=39 {
+        text.push_str(&format!(
+            "[[policy]]\nname = \"p{k}\"\nscope = \"local\"\nuser = {}\nuplink = \"{}\"\nfallback = \"block\"\n",
+            2000 + k,
+            if k % 2 == 1 { "a" } else { "b" }
+        ));
+    }
+    let t = table(&config::resolved(&text));
+    let set = t.set(generate::USER_FIELDS).expect("declared");
+    assert_eq!(set.kind, SetKind::MarkIntervals);
+    assert_eq!(
+        set.elements_text(NOW).as_deref(),
+        Some("{ 0x00000000, 0xa0000000-0xbf000000 }")
+    );
+    let rendered = t.render(NOW);
+    let local = rendered.split("chain local_policies").nth(1).unwrap();
+    let users = local.matches("meta skuid").count();
+    assert!(users >= 39 * 4, "{users}");
+    assert_eq!(local.matches("meta mark & 0xff000000 @user_fields").count(), users);
+    assert!(!local.contains("{ 0x"), "{local}");
+    // Without a user policy, no set.
+    let none = config::resolved(text.split("[[policy]]").next().unwrap());
+    assert!(table(&none).set(generate::USER_FIELDS).is_none());
+}
+
 #[test]
 fn dual_stack_skips_no_family() {
     let cfg = config::resolved(&config_text("dual"));

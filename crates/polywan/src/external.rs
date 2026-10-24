@@ -388,10 +388,26 @@ fn hook_word(h: Hook) -> &'static str {
     }
 }
 
+/// The constant sets a table's rules refer to, by name: interface names,
+/// and mark values and ranges ([`nft::SetKind::MarkIntervals`]).
+#[derive(Default)]
+struct Sets {
+    names: BTreeMap<String, BTreeSet<String>>,
+    marks: BTreeMap<String, Vec<(u32, u32)>>,
+}
+
 /// Replaces each named interface set in `c`'s interface matches with its
 /// members, so that a set holding other names than the derivation's
-/// differs (a downlink renamed after the export).
-fn expand(c: &mut Canon, sets: &BTreeMap<String, BTreeSet<String>>) {
+/// differs (a downlink renamed after the export), and each constant mark
+/// set with its values, so that a rule testing it compares as the values
+/// would.
+fn expand(c: &mut Canon, sets: &Sets) {
+    for t in [c.mark.as_mut(), c.ct_mark.as_mut()].into_iter().flatten() {
+        if let Some(values) = t.set.as_ref().and_then(|s| sets.marks.get(s)) {
+            *t = Test::new(t.mask, t.negated, values.clone(), None);
+        }
+    }
+    let sets = &sets.names;
     for names in [c.iif.as_mut(), c.oif.as_mut()].into_iter().flatten() {
         *names = names
             .iter()
@@ -414,22 +430,35 @@ struct Chains {
 
 impl Chains {
     fn of_table(t: &Table) -> Chains {
-        let sets: BTreeMap<String, BTreeSet<String>> = t
-            .sets
-            .iter()
-            .filter(|s| s.kind == nft::SetKind::Ifname)
-            .map(|s| {
-                let names = s
-                    .elements
-                    .iter()
-                    .filter_map(|e| match e {
-                        nft::Element::Name(n) => Some(n.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                (s.name.clone(), names)
-            })
-            .collect();
+        let mut sets = Sets::default();
+        for s in &t.sets {
+            match s.kind {
+                nft::SetKind::Ifname => {
+                    let names = s
+                        .elements
+                        .iter()
+                        .filter_map(|e| match e {
+                            nft::Element::Name(n) => Some(n.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    sets.names.insert(s.name.clone(), names);
+                }
+                nft::SetKind::MarkIntervals => {
+                    let values = s
+                        .elements
+                        .iter()
+                        .filter_map(|e| match e {
+                            nft::Element::MarkRange(a, b) => Some((*a, *b)),
+                            nft::Element::Mark(v) => Some((*v, *v)),
+                            _ => None,
+                        })
+                        .collect();
+                    sets.marks.insert(s.name.clone(), values);
+                }
+                _ => {}
+            }
+        }
         let rules = |c: &Chain| {
             c.lines
                 .iter()
@@ -474,17 +503,27 @@ impl Chains {
                 .into_iter()
                 .flatten()
         };
-        let sets: BTreeMap<String, BTreeSet<String>> = objects()
-            .filter_map(|o| o.get("set"))
-            .filter(|s| s["type"] == "ifname")
-            .filter_map(|s| {
-                let names = match s.get("elem") {
-                    None => BTreeSet::new(),
-                    Some(e) => strings(&serde_json::json!({ "set": e })).or_else(|| strings(e))?,
+        let mut sets = Sets::default();
+        for s in objects().filter_map(|o| o.get("set")) {
+            let Some(name) = s["name"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let elem = s.get("elem");
+            if s["type"] == "ifname" {
+                let names = match elem {
+                    None => Some(BTreeSet::new()),
+                    Some(e) => strings(&serde_json::json!({ "set": e })).or_else(|| strings(e)),
                 };
-                Some((s["name"].as_str()?.to_owned(), names))
-            })
-            .collect();
+                sets.names.extend(names.map(|n| (name, n)));
+            } else if s["type"] == "mark" && !nft::runtime_set(&name) {
+                // Unreadable elements leave the reference: it then differs.
+                let values = match elem {
+                    None => Some(Vec::new()),
+                    Some(e) => ranges(&serde_json::json!({ "set": e })).or_else(|| ranges(e)),
+                };
+                sets.marks.extend(values.map(|v| (name, v)));
+            }
+        }
         let mut base = Vec::new();
         let mut rules: BTreeMap<String, Vec<Canon>> = BTreeMap::new();
         for o in structure

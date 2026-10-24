@@ -561,6 +561,23 @@ async fn external_comparison_finds_stale_tables() {
         let cfg = resolved(text);
         assert_eq!(compare(&cfg, &cfg).await, [], "{name}");
     }
+    // The user policies' field values edited in the loaded table.
+    let laptop = resolved(include_str!("golden/ks-laptop.toml"));
+    let snap = Snapshot::from_config(&laptop);
+    install(&nft::generate(&laptop, &snap));
+    nft("flush set inet polywan user_fields\nadd element inet polywan user_fields { 0x00000000 }\n").unwrap();
+    let listing = nftctl::table(&nft_path()).await.unwrap().unwrap();
+    let found = external::compare(
+        &laptop,
+        &snap,
+        &nft::generate(&laptop, &snap),
+        &listing.structure,
+        false,
+    );
+    assert!(
+        found.iter().any(|m| matches!(m, Mismatch::Policies { .. })),
+        "{found:?}"
+    );
     let base = "[[downlink]]\ninterface = \"pk6lan\"\n\
         [[uplink]]\nname = \"a\"\ninterface = \"pk6a\"\npriority = 1\n[uplink.ipv4]\n\
         [[uplink]]\nname = \"b\"\ninterface = \"pk6b\"\npriority = 1\n[uplink.ipv4]\n";
