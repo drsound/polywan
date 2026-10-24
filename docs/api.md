@@ -234,7 +234,7 @@ Degradation reasons:
 |---|---|
 | `apply_failed` | a kernel, sysctl or nftables operation failed and is being retried; the log and the `apply_failed` events say which |
 | `ownership_conflict` | another program keeps removing PolyWAN's rules, routes or nftables table; repairs happen only at full reconciliations |
-| `flow_offload` | a flowtable covers a configured uplink or downlink (see [how it works](how-it-works.md#living-with-your-own-ruleset)) |
+| `foreign_flowtable` | a flowtable covers a configured uplink or downlink (see [how it works](how-it-works.md#living-with-your-own-ruleset)) |
 | `external_ruleset_missing` | in external firewall mode, the table exported by `polywan export-nft` is not loaded |
 
 Path fields:

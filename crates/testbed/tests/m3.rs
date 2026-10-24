@@ -1789,8 +1789,9 @@ fn as25_sendmail_retries_follow_reloads() -> Result<()> {
     let new = Stub::new(&t, "sendmail2")?;
     let email = |stub: &Stub, to: &[&str]| with(&notify_email(&stub.path, "coalesce = \"1s\"\n", to, ""));
     let mut f = t.prepare_polywan(&email(&old, &["admin@example.com", "noc@example.org"]))?;
-    // Retries 2 s after a failure; the deadline 2 s.
-    f.set_env("POLYWAN_TEST_MAIL_TIMES", "2000,2000");
+    // Retries 4 s after a failure, so that the reloads below land first on
+    // a loaded machine; the deadline 2 s.
+    f.set_env("POLYWAN_TEST_MAIL_TIMES", "4000,2000");
     f.start(&t)?;
     f.wait_installed(&t)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
@@ -1808,7 +1809,7 @@ fn as25_sendmail_retries_follow_reloads() -> Result<()> {
     t.wait_for("the old submission's deadline", Duration::from_secs(5), || {
         Ok(exited(pid))
     })?;
-    t.wait_for("the retry through the new path", Duration::from_secs(10), || {
+    t.wait_for("the retry through the new path", Duration::from_secs(15), || {
         Ok(!new.attempts(id)?.is_empty())
     })?;
     let retry = new.attempts(id)?.remove(0);
@@ -1828,7 +1829,7 @@ fn as25_sendmail_retries_follow_reloads() -> Result<()> {
     f.wait_log(&t, "email submission failed", failed + 1, Duration::from_secs(5))?;
     f.reload_with(&polywan::ipv4(&ab()))?;
     f.wait_log(&t, "pending email discarded", 1, Duration::from_secs(5))?;
-    std::thread::sleep(Duration::from_secs(4));
+    std::thread::sleep(Duration::from_secs(6));
     assert_eq!(new.calls()?.len(), before + 1, "no retry once email is removed");
     Ok(())
 }

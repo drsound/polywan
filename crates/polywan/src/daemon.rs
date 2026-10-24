@@ -601,13 +601,17 @@ struct Daemon {
     inspect_again: bool,
     /// nftables overruns (lost notifications) so far; `overrun_due`: a
     /// replacement started after the last one is owed (no comparison can
-    /// discharge it, since a lost change may be in the recorded listing),
-    /// not before `overrun_wait` (consecutive overruns space it out); the
-    /// last overrun and its spacing (PK7-N1, PK7-R14 to R19).
+    /// discharge it, since a lost change may be in the recorded listing);
+    /// such replacements are spaced from the previous one's start
+    /// (`overrun_attempt`) by `overrun_spacing`, which consecutive overruns
+    /// (the last at `last_overrun`) double from 1 s to 60 s, so that one
+    /// whose own notifications overflow is not repeated without end and
+    /// none is postponed by later overruns (PK7-N1, PK7-R14 to R21).
     overruns: u64,
     overrun_due: bool,
-    overrun_wait: Option<Instant>,
-    overrun_spacing: Option<(Instant, Duration)>,
+    overrun_attempt: Option<Instant>,
+    overrun_spacing: Duration,
+    last_overrun: Option<Instant>,
     /// The kill switch's routing artifacts (design note 7 D11).
     kill_switch_kinds: BTreeSet<RuleKind>,
     /// The next pass is part of a full reconciliation: no repair is held.
@@ -995,8 +999,9 @@ pub async fn run(opts: Options) -> Result<()> {
         inspect_again: false,
         overruns: 0,
         overrun_due: false,
-        overrun_wait: None,
-        overrun_spacing: None,
+        overrun_attempt: None,
+        overrun_spacing: Duration::ZERO,
+        last_overrun: None,
         kill_switch_kinds: reconcile::kill_switch_kinds(layout),
         full_pass: false,
         sysctls_pending: BTreeSet::new(),
@@ -3344,6 +3349,12 @@ impl Daemon {
         }
     }
 
+    /// When the replacement an overrun owes may start: its spacing after the
+    /// previous such replacement's start.
+    fn overrun_next(&self) -> Option<Instant> {
+        self.overrun_attempt.map(|a| a + self.overrun_spacing)
+    }
+
     /// Whether the attempt `key` is waiting for its backoff (FR-REC-5).
     fn backing_off(&self, key: &str) -> bool {
         self.backoffs.get(key).is_some_and(|r| Instant::now() < r.at)
@@ -3437,7 +3448,7 @@ impl Daemon {
         // A transaction in flight keeps the nftables step as the barrier
         // until its outcome is known, also when the configuration went back
         // to the applied one meanwhile (FR-REC-3, FR-REC-9).
-        let overrun_ready = self.overrun_due && self.overrun_wait.is_none_or(|w| Instant::now() >= w);
+        let overrun_ready = self.overrun_due && self.overrun_next().is_none_or(|w| Instant::now() >= w);
         let nft_pending = managed
             && (self.nft_missing
                 || overrun_ready
@@ -3574,7 +3585,7 @@ impl Daemon {
         // closed, a missing filter leaks.
         let repair = managed
             && self.cfg.routing.overlay_kill_switch
-            && self.nft_missing
+            && (self.nft_missing || overrun_ready)
             && self.nft_applied.as_ref().is_some_and(|(t, _)| *t == table);
         // Nor for FR-DISC-7's gate on the global settings (PK7-R12).
         if (chain_held && with_table || gated) && repair && !self.backing_off(NFT_ATTEMPT) {
@@ -3619,6 +3630,9 @@ impl Daemon {
             };
             match self.lanes.nft(job) {
                 Ok(()) => {
+                    if self.overrun_due {
+                        self.overrun_attempt = Some(Instant::now());
+                    }
                     self.nft_flight = Some(NftFlight {
                         seq,
                         table,
@@ -4025,14 +4039,13 @@ impl Daemon {
                 self.overruns += 1;
                 self.overrun_due = true;
                 let now = Instant::now();
-                let spacing = match self.overrun_spacing {
-                    Some((last, s)) if now < last + Duration::from_secs(60) => {
-                        (s * 2).clamp(Duration::from_secs(1), Duration::from_secs(60))
+                self.overrun_spacing = match self.last_overrun {
+                    Some(last) if now < last + Duration::from_secs(60) => {
+                        (self.overrun_spacing * 2).clamp(Duration::from_secs(1), Duration::from_secs(60))
                     }
                     _ => Duration::ZERO,
                 };
-                self.overrun_spacing = Some((now, spacing));
-                self.overrun_wait = Some(now + spacing);
+                self.last_overrun = Some(now);
                 self.inspect_nft(false);
                 self.dirty = true;
             }
@@ -4617,7 +4630,7 @@ impl Daemon {
                 .map(|r| r.at)
                 .filter(|at| *at > self.last_pass)
                 .chain(self.notify_retry)
-                .chain(self.overrun_wait.filter(|w| self.overrun_due && *w > self.last_pass))
+                .chain(self.overrun_next().filter(|w| self.overrun_due && *w > self.last_pass))
                 .chain(self.next_trial())
                 .chain(self.next_expiry())
                 .chain(self.paths.values().filter_map(|p| match p.gateway_wait {
