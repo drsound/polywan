@@ -1186,3 +1186,107 @@ fn an_interrupted_append_needs_no_guard() {
     let changed = desired(&local_config(&[("a", 34, "a"), ("b", 35, "a")]));
     assert_eq!(guards(&s, &changed, Some(&old.rules)), [Family::V4].into(), "a change");
 }
+
+/// The orders of FR-REC-1 to FR-REC-4 and FR-REC-9 over representative
+/// changes, as the operations' text: the golden file
+/// `tests/golden/orders.ops` pins them for the core freeze (a change to an
+/// order is a named diff; `POLYWAN_BLESS=1` rewrites the file).
+#[test]
+fn orders_match_the_golden() {
+    let mut out = String::new();
+    let mut section = |title: &str, ops: &[Op]| {
+        out.push_str(&format!("## {title}\n"));
+        for op in ops {
+            out.push_str(&format!("{op}\n"));
+        }
+        out.push('\n');
+    };
+    // FR-REC-1: a cold installation.
+    let cfg = config::resolved(CONFIG);
+    let both = plan::plan(&cfg, &input(&[1, 2]));
+    let install = diff_for(&System::default(), &cfg, &both, &both, true);
+    section("cold installation, two uplinks (FR-REC-1)", &install);
+    let mut s = System::default();
+    apply(&mut s, &cfg, &install);
+    // An uplink no longer ready, then FR-REC-4's cleanup.
+    let one = plan::plan(&cfg, &input(&[1]));
+    section(
+        "uplink b no longer ready (FR-REC-3)",
+        &diff_for(&s, &cfg, &one, &one, true),
+    );
+    section("cleanup (FR-REC-4)", &teardown(&s, &[(Layout::of(&cfg), 249)]));
+    // FR-REC-9: IPv6 handed back.
+    let dual = config::resolved(DUAL);
+    let before = plan::plan(&dual, &dual_input());
+    let none = BTreeSet::new();
+    let mut s = System::default();
+    let install = diff(
+        &System::default(),
+        &DiffInput {
+            layout: Layout::of(&dual),
+            protocol: 249,
+            families: &[Family::V4, Family::V6],
+            before_nft: &before,
+            desired: &before,
+            nft_pending: true,
+            phase: Phase::Active,
+            managed: true,
+            elements: &none,
+            withdrawals_only: false,
+        },
+    );
+    apply(&mut s, &dual, &install);
+    let v4_only = config::resolved(&DUAL.replace("[uplink.ipv6]\nnat = \"masquerade\"\n", ""));
+    let mut i = dual_input();
+    i.paths.retain(|k, _| k.family == Family::V4);
+    i.active.remove(&Family::V6);
+    let after = plan::plan(&v4_only, &i);
+    section(
+        "IPv6 handed back (FR-REC-9)",
+        &diff(
+            &s,
+            &DiffInput {
+                layout: Layout::of(&v4_only),
+                protocol: 249,
+                families: &[Family::V4],
+                before_nft: &after,
+                desired: &after,
+                nft_pending: true,
+                phase: Phase::Active,
+                managed: true,
+                elements: &none,
+                withdrawals_only: false,
+            },
+        ),
+    );
+    // FR-REC-3's transition guard: a local policy inserted first.
+    let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
+    let s = installed(&before);
+    let after = local_config(&[("z", 36, "b"), ("a", 34, "a"), ("b", 35, "b")]);
+    let d = guarded(&s, &after, Phase::Active);
+    section(
+        "local policy inserted first, guarded (FR-REC-3)",
+        &diff_in(&s, &after, &d, Phase::Active, true, true, &BTreeSet::new()),
+    );
+    // FR-REC-2: an overlay derived, then lost.
+    let mut s = installed(&cfg);
+    let d = with_overlay(&cfg, true);
+    let ops = diff_in(&s, &cfg, &d, Phase::Active, true, false, &[TRANSPORT].into());
+    section("overlay derived, element present (FR-REC-2)", &ops);
+    apply(&mut s, &cfg, &ops);
+    let lost = with_overlay(&cfg, false);
+    section(
+        "overlay lost (FR-REC-2)",
+        &diff_in(&s, &cfg, &lost, Phase::Active, true, true, &[TRANSPORT].into()),
+    );
+    let path = format!("{}/tests/golden/orders.ops", env!("CARGO_MANIFEST_DIR"));
+    if std::env::var_os("POLYWAN_BLESS").is_some() {
+        std::fs::write(&path, &out).unwrap();
+        return;
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_default();
+    if out != expected {
+        eprintln!("{out}");
+    }
+    assert_eq!(out, expected, "the orders differ from tests/golden/orders.ops");
+}

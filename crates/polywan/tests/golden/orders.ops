@@ -1,0 +1,148 @@
+## cold installation, two uplinks (FR-REC-1)
+replace ipv4 route of table 1000
+replace ipv4 route of table 1001
+replace ipv4 route of table 1002
+add ipv4 rule 1064 (ProbeGuard)
+add ipv4 rule 1104 (BypassLanding)
+add ipv4 rule 1199 (EscapeLanding)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1464 (TerminalGuard)
+add ipv4 rule 1578 (DefaultLanding)
+add ipv4 rule 1583 (DefaultLocalLanding)
+add ipv4 rule 1601 (DefaultEscapeLanding)
+add ipv4 rule 1001 (ProbeLookup(UplinkId(1)))
+add ipv4 rule 1002 (ProbeLookup(UplinkId(2)))
+add ipv4 rule 1100 (MainBypass)
+add ipv4 rule 1102 (BypassLocal)
+add ipv4 rule 1103 (BypassForeign)
+add ipv4 rule 1201 (PinnedLookup(UplinkId(1)))
+add ipv4 rule 1202 (PinnedLookup(UplinkId(2)))
+add ipv4 rule 1301 (SourceLookup(UplinkId(1)))
+add ipv4 rule 1364 (SourceGuard)
+add ipv4 rule 1302 (SourceLookup(UplinkId(2)))
+add ipv4 rule 1364 (SourceGuard)
+add ipv4 rule 1465 (StopRule)
+add ipv4 rule 1579 (PortalLookup)
+add ipv4 rule 1581 (DefaultLocal)
+add ipv4 rule 1582 (DefaultForeign)
+add ipv4 rule 1600 (VpnDefault)
+add ipv4 rule 1602 (Balance)
+add ipv4 rule 1699 (FinalGuard)
+apply the nftables table
+
+## uplink b no longer ready (FR-REC-3)
+delete ipv4 route of table 1002
+replace ipv4 route of table 1000
+apply the nftables table
+delete ipv4 rule 1364
+delete ipv4 rule 1302
+
+## cleanup (FR-REC-4)
+delete ipv4 rule 1699
+delete ipv4 rule 1602
+delete ipv4 rule 1600
+delete ipv4 rule 1582
+delete ipv4 rule 1581
+delete ipv4 rule 1579
+delete ipv4 rule 1465
+delete ipv4 rule 1364
+delete ipv4 rule 1301
+delete ipv4 rule 1364
+delete ipv4 rule 1302
+delete ipv4 rule 1202
+delete ipv4 rule 1201
+delete ipv4 rule 1103
+delete ipv4 rule 1102
+delete ipv4 rule 1100
+delete ipv4 rule 1002
+delete ipv4 rule 1001
+delete ipv4 rule 1601
+delete ipv4 rule 1583
+delete ipv4 rule 1578
+delete ipv4 rule 1464
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1199
+delete ipv4 rule 1104
+delete ipv4 rule 1064
+delete ipv4 route of table 1000
+delete ipv4 route of table 1001
+delete ipv4 route of table 1002
+
+## IPv6 handed back (FR-REC-9)
+delete ipv6 route of table 1000
+delete ipv6 rule 1602
+delete ipv6 rule 1600
+delete ipv6 rule 1579
+apply the nftables table
+delete ipv6 rule 1699
+delete ipv6 rule 1582
+delete ipv6 rule 1581
+delete ipv6 rule 1465
+delete ipv6 rule 1364
+delete ipv6 rule 1301
+delete ipv6 rule 1364
+delete ipv6 rule 1302
+delete ipv6 rule 1202
+delete ipv6 rule 1201
+delete ipv6 rule 1103
+delete ipv6 rule 1102
+delete ipv6 rule 1100
+delete ipv6 rule 1002
+delete ipv6 rule 1001
+delete ipv6 rule 1601
+delete ipv6 rule 1583
+delete ipv6 rule 1578
+delete ipv6 rule 1464
+delete ipv6 rule 1264
+delete ipv6 rule 1264
+delete ipv6 rule 1264
+delete ipv6 rule 1264
+delete ipv6 rule 1264
+delete ipv6 rule 1264
+delete ipv6 rule 1199
+delete ipv6 rule 1104
+delete ipv6 rule 1064
+delete ipv6 route of table 1001
+delete ipv6 route of table 1002
+
+## local policy inserted first, guarded (FR-REC-3)
+add ipv4 rule 1468 (TransitionGuard)
+apply the nftables table
+add ipv4 rule 1501 (LocalPolicyEnd(0))
+add ipv4 rule 1500 (LocalPolicyLookup(0))
+add ipv4 rule 1503 (LocalPolicyEnd(1))
+add ipv4 rule 1502 (LocalPolicyLookup(1))
+add ipv4 rule 1505 (LocalPolicyEnd(2))
+add ipv4 rule 1504 (LocalPolicyLookup(2))
+delete ipv4 rule 1502
+delete ipv4 rule 1503
+delete ipv4 rule 1500
+delete ipv4 rule 1501
+
+## overlay derived, element present (FR-REC-2)
+add ipv4 rule 1101 (BypassEscape)
+add ipv4 rule 1467 (LocalEscape)
+add ipv4 rule 1580 (DefaultEscape)
+add ipv4 rule 1105 (OverlayBypass(0))
+add ipv4 rule 1206 (PinnedLookup(UplinkId(6)))
+add ipv4 rule 1584 (OverlayDefault(0))
+
+## overlay lost (FR-REC-2)
+delete ipv4 rule 1584
+delete ipv4 rule 1206
+delete ipv4 rule 1105
+delete ipv4 rule 1580
+delete ipv4 rule 1467
+delete ipv4 rule 1101
+apply the nftables table
+
