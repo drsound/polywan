@@ -129,9 +129,10 @@ EON
       chmod 0600 /etc/NetworkManager/system-connections/polywan-mgmt.nmconnection
       # Any other connection on the management NIC (an installer's DHCP
       # profile) stops autoconnecting: the next boot brings up this one. Not
-      # deleted now: the provisioning session may be running over it.
+      # deleted now: the provisioning session may be running over it. On a
+      # refresh the active one is polywan-mgmt itself, which keeps its own.
       if systemctl -q is-active NetworkManager.service; then
-        nmcli -t -f UUID,DEVICE connection show | awk -F: -v d="$dev" '$2 == d {print $1}' |
+        nmcli -t -f UUID,NAME,DEVICE connection show | awk -F: -v d="$dev" '$3 == d && $2 != "polywan-mgmt" {print $1}' |
           while read -r c; do nmcli connection modify "$c" connection.autoconnect no; done
       fi
       systemctl enable NetworkManager.service
