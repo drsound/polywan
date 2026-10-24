@@ -230,6 +230,9 @@ impl Topology {
     /// (for example `run --config PATH`) and environment variables (its test
     /// hooks), logging to `daemon.log` in the run directory.
     pub fn start_daemon(&self, binary: &Path, args: &[&str], env: &[(String, String)]) -> Result<Daemon> {
+        // A killed daemon would leave its rules, routes and table in a
+        // borrowed namespace: the machine's runs the installed service.
+        self.owned_router("the daemon under test as a child (use the installed service)")?;
         let log = self.dir().join("daemon.log");
         let child = self.router().spawn_env(&binary.to_string_lossy(), args, env, &log)?;
         Ok(Daemon {
@@ -249,6 +252,7 @@ impl Topology {
         env: &[(String, String)],
         options: &UnitOptions,
     ) -> Result<Daemon> {
+        self.owned_router("the daemon under test as a copy of the unit (use the installed service)")?;
         Ok(Daemon {
             process: Process::Unit(self.start_unit(unit, binary, args, reload, env, options)?),
         })

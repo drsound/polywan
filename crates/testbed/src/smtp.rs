@@ -381,6 +381,8 @@ impl Topology {
     /// `/etc/netrc` are created empty on the host when absent (mount
     /// points).
     pub fn msmtp_system(&self, trusted: &str, password: &str) -> Result<()> {
+        // A borrowed namespace has the machine's own /etc.
+        self.owned_router("the router's /etc/netns entries")?;
         for p in ["/etc/msmtprc", "/etc/netrc"] {
             if !Path::new(p).exists() {
                 fs::write(p, "")?;

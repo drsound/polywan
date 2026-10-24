@@ -125,6 +125,7 @@ impl Topology {
     /// address and a delegated prefix whose first /64 it assigns to `lan`,
     /// as a router's operating system does.
     pub fn start_dhcpv6_client(&self, client: Dhcpv6Client) -> Result<()> {
+        self.owned_router("the harness's DHCPv6 client")?;
         let ifc = Uplink::B.carrier_iface();
         let r = self.router();
         // Both clients send from the link-local address; dhclient gives up

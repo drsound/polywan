@@ -19,7 +19,6 @@
 //! kills and removes what is left of the subtree ([`teardown_cgroups`]).
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command};
 use std::thread::sleep;
@@ -29,7 +28,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::netns;
 use crate::plan::Node;
-use crate::topology::{Topology, write_new};
+use crate::topology::{Topology, trusted_record, write_new};
 
 /// A local user and, optionally, the control group its processes join.
 #[derive(Clone, Debug)]
@@ -158,22 +157,14 @@ impl Topology {
     /// exec. Every value reaches the script as a positional parameter, never
     /// as script text.
     pub fn command_as(&self, node: Node, local: &Local, program: &str) -> Result<Command> {
-        let procs = match &local.cgroup {
-            Some(c) => self.cgroup(c)?.join("cgroup.procs"),
-            None => PathBuf::new(),
+        let ns = match &local.cgroup {
+            Some(c) => self.ns(node).joining(self.cgroup(c)?.join("cgroup.procs")),
+            None => self.ns(node),
         };
-        let mut c = Command::new("sh");
-        c.arg("-c")
-            .arg(
-                r#"procs=$1; ns=$2; uid=$3; gid=$4; prog=$5; shift 5
-if [ -n "$procs" ]; then echo $$ > "$procs" || exit 125; fi
-exec ip netns exec "$ns" setpriv --reuid="$uid" --regid="$gid" --clear-groups -- "$prog" "$@""#,
-            )
-            .arg("sh")
-            .arg(procs)
-            .arg(self.ns(node).name())
-            .arg(local.uid.to_string())
-            .arg(local.gid.to_string())
+        let mut c = ns.command("setpriv");
+        c.arg(format!("--reuid={}", local.uid))
+            .arg(format!("--regid={}", local.gid))
+            .args(["--clear-groups", "--"])
             .arg(program);
         Ok(c)
     }
@@ -196,11 +187,8 @@ exec ip netns exec "$ns" setpriv --reuid="$uid" --regid="$gid" --clear-groups --
 /// record and nothing is done.
 pub(crate) fn teardown_cgroups(run_id: &str, run_dir: &Path) -> Result<()> {
     let record = run_dir.join(ROOT_RECORD);
-    let Ok(meta) = fs::symlink_metadata(&record) else {
+    if !trusted_record(&record)? {
         return Ok(());
-    };
-    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
-        bail!("{} is not a root-owned file only root can write", record.display());
     }
     let unit = unit_name(run_id);
     if systemd_is_init() && netns::host("systemctl", ["stop", &format!("{unit}.service")]).is_err() {

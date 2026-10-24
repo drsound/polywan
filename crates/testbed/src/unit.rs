@@ -193,7 +193,7 @@ impl Unit {
 
     /// Its main process according to systemd.
     pub fn main_pid(&self) -> Result<Option<u32>> {
-        Ok(self.property("MainPID")?.parse().ok().filter(|p| *p != 0))
+        main_pid(&self.name)
     }
 
     /// Whether its main process has ended.
@@ -215,32 +215,18 @@ impl Unit {
 
     /// `ActiveState/SubState`, for example `active/running`.
     pub fn active_state(&self) -> Result<String> {
-        Ok(format!(
-            "{}/{}",
-            self.property("ActiveState")?,
-            self.property("SubState")?
-        ))
+        active_state(&self.name)
     }
 
     /// `systemctl stop` (SIGTERM to the main process, IMPL-10's
     /// `KillMode=mixed`) and the main process's exit status.
     pub fn stop(&self) -> Result<ExitStatus> {
-        netns::host("systemctl", ["stop", &self.name])?;
-        use std::os::unix::process::ExitStatusExt;
-        let status: i32 = self.property("ExecMainStatus")?.parse()?;
-        // CLD_EXITED, CLD_KILLED, CLD_DUMPED (waitid(2)).
-        Ok(match self.property("ExecMainCode")?.as_str() {
-            "2" => ExitStatus::from_raw(status),
-            "3" => ExitStatus::from_raw(status | 0x80),
-            _ => ExitStatus::from_raw((status & 0xff) << 8),
-        })
+        stop(&self.name)
     }
 
     /// A property, as `systemctl show --value` prints it.
     pub fn property(&self, name: &str) -> Result<String> {
-        Ok(netns::host("systemctl", ["show", "--value", "-p", name, &self.name])?
-            .trim()
-            .to_owned())
+        property(&self.name, name)
     }
 
     /// Its state, for the record.
@@ -272,6 +258,40 @@ impl Drop for Unit {
     }
 }
 
+/// `systemctl stop UNIT` and the exit status of its last main process.
+pub(crate) fn stop(unit: &str) -> Result<ExitStatus> {
+    netns::host("systemctl", ["stop", unit])?;
+    use std::os::unix::process::ExitStatusExt;
+    let status: i32 = property(unit, "ExecMainStatus")?.parse()?;
+    // CLD_EXITED, CLD_KILLED, CLD_DUMPED (waitid(2)).
+    Ok(match property(unit, "ExecMainCode")?.as_str() {
+        "2" => ExitStatus::from_raw(status),
+        "3" => ExitStatus::from_raw(status | 0x80),
+        _ => ExitStatus::from_raw((status & 0xff) << 8),
+    })
+}
+
+/// The main process of a unit, if any.
+pub(crate) fn main_pid(unit: &str) -> Result<Option<u32>> {
+    Ok(property(unit, "MainPID")?.parse().ok().filter(|p| *p != 0))
+}
+
+/// `ActiveState/SubState` of a unit, for example `active/running`.
+pub(crate) fn active_state(unit: &str) -> Result<String> {
+    Ok(format!(
+        "{}/{}",
+        property(unit, "ActiveState")?,
+        property(unit, "SubState")?
+    ))
+}
+
+/// A property of a unit, as `systemctl show --value` prints it.
+pub(crate) fn property(unit: &str, name: &str) -> Result<String> {
+    Ok(netns::host("systemctl", ["show", "--value", "-p", name, unit])?
+        .trim()
+        .to_owned())
+}
+
 fn dropin_dir(name: &str) -> PathBuf {
     Path::new(UNIT_DIR).join(format!("{name}.d"))
 }
@@ -279,7 +299,7 @@ fn dropin_dir(name: &str) -> PathBuf {
 /// One word of a unit file setting: double-quoted, with specifiers (`%`)
 /// escaped (systemd.unit(5)); command lines also escape `$`
 /// (systemd.service(5)), which other settings take literally.
-fn quote(word: &str) -> String {
+pub(crate) fn quote(word: &str) -> String {
     let mut s = String::from("\"");
     for c in word.chars() {
         match c {

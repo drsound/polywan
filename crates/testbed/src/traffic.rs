@@ -426,13 +426,22 @@ impl Topology {
 
     /// IPv4 packets routed by an operating-system default route of the router
     /// (realm match) since the last [`Topology::reset_counters`]. Any non-zero
-    /// value while PolyWAN is installed is a leak (INV-3).
+    /// value while PolyWAN is installed is a leak (INV-3). Refused when the
+    /// distribution's network manager configures the lines: its routes
+    /// carry no realm, and the counter would stay at zero through a leak.
     pub fn ipv4_leaks(&self) -> Result<u64> {
+        anyhow::ensure!(
+            self.options().lines == crate::LineManager::Harness,
+            "IPv4 leaks are counted by the realm of the harness's own default routes, which the \
+             distribution's network manager does not set: count egress packets on the provider side \
+             (Topology::capture_uplinks) instead"
+        );
         self.router().counter("ip", "tb_observe", "leak4")
     }
 
     /// IPv6 packets routed by the main table's default route (through the
-    /// harness's `leak6` device) since the last [`Topology::reset_counters`].
+    /// harness's leak sink, [`Topology::leak_sink`]) since the last
+    /// [`Topology::reset_counters`].
     /// Any non-zero value while PolyWAN manages IPv6 is a leak (INV-3).
     pub fn ipv6_leaks(&self) -> Result<u64> {
         self.router().counter("inet", "tb_egress", "leak6")

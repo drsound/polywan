@@ -37,8 +37,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
-use crate::netns::{self, Ns};
+use crate::netns::{self, Ns, NsId};
 use crate::plan::{self, Family, Node, OS_ROUTE_REALM, Uplink};
+use crate::root::{self, Devices, LineManager, Owned, RouterNs};
 
 /// Build options.
 #[derive(Clone, Debug)]
@@ -61,7 +62,8 @@ pub struct Options {
     /// How long to wait for leases, addresses and default routes.
     pub ready_timeout: Duration,
     /// Value of `net.ipv4.conf.default.rp_filter` in the router namespace
-    /// before its interfaces are created (2 is the systemd default).
+    /// before its interfaces are created (2 is the systemd default); a
+    /// borrowed router keeps its own.
     pub router_default_rp_filter: u8,
     /// Keep the kernel's ICMP rate limits. Disabled by default, so that every
     /// rejected packet produces its ICMP error and tests stay deterministic.
@@ -84,6 +86,15 @@ pub struct Options {
     /// that capture on the provider side, or that look at a tunnel's default
     /// route at a worse metric, need.
     pub ipv6_leak_sink: bool,
+    /// Which namespace the router is: its own (the namespace level), or a
+    /// borrowed one, the machine's root namespace in a virtual machine
+    /// (see [`crate::root`]).
+    pub router: RouterNs,
+    /// The NIC pairs that replace the router's veth pairs (a borrowed
+    /// router only, which requires them).
+    pub uplink_devices: Option<Devices>,
+    /// Who configures the router's lines.
+    pub lines: LineManager,
 }
 
 /// The router's downlink.
@@ -127,6 +138,9 @@ impl Default for Options {
             keep: std::env::var_os("POLYWAN_TESTBED_KEEP").is_some_and(|v| v == "1"),
             downlink: Downlink::Veth,
             ipv6_leak_sink: true,
+            router: RouterNs::Own,
+            uplink_devices: None,
+            lines: LineManager::Harness,
         }
     }
 }
@@ -146,6 +160,9 @@ pub struct Topology {
     opts: Options,
     server: Option<Child>,
     torn_down: bool,
+    /// The `cgroup.procs` of the helpers started in a borrowed router
+    /// namespace ([`Topology::borrow`]).
+    helpers: Option<PathBuf>,
 }
 
 /// Where scenarios keep the daemon's configuration and state: the daemon
@@ -233,6 +250,7 @@ impl Topology {
         if !crate::is_root() {
             bail!("the test harness needs root (network namespaces, nftables, PPPoE)");
         }
+        root::check_options(&opts)?;
         let (run_id, dir) = match &opts.run_id {
             Some(id) => {
                 if !id.chars().all(|c| c.is_ascii_alphanumeric()) || id.is_empty() || id.len() > 12 {
@@ -254,6 +272,7 @@ impl Topology {
             opts,
             server: None,
             torn_down: false,
+            helpers: None,
         };
         if let Err(e) = topo.setup() {
             let diag = topo.diagnostics();
@@ -278,9 +297,14 @@ impl Topology {
         &self.opts
     }
 
-    /// The namespace of a node.
+    /// The namespace of a node. A borrowed router's commands join the
+    /// run's cgroup of helpers.
     pub fn ns(&self, node: Node) -> Ns {
-        Ns::new(format!("{}{}", prefix(&self.run_id), node.short()))
+        let ns = Ns::new(format!("{}{}", prefix(&self.run_id), node.short()));
+        match &self.helpers {
+            Some(procs) if node == Node::Router => ns.joining(procs.clone()),
+            _ => ns,
+        }
     }
 
     pub fn router(&self) -> Ns {
@@ -313,6 +337,14 @@ impl Topology {
         if self.opts.downlink == Downlink::Bridge {
             nodes.push(Node::Container);
         }
+        nodes
+    }
+
+    /// The nodes whose namespaces the run creates: all of
+    /// [`Topology::nodes`] but a borrowed router.
+    fn owned_nodes(&self) -> Vec<Node> {
+        let mut nodes = self.nodes();
+        nodes.retain(|n| *n != Node::Router || !self.borrowed());
         nodes
     }
 
@@ -382,7 +414,10 @@ impl Topology {
             // Best effort: the module may be built in, or loaded already.
             let _ = netns::host("modprobe", [m]);
         }
-        for node in self.nodes() {
+        if let Some(pid) = self.opts.router.borrowed() {
+            self.helpers = Some(self.borrow(pid)?);
+        }
+        for node in self.owned_nodes() {
             netns::host("ip", ["netns", "add", self.ns(node).name()])?;
         }
         self.sysctls()?;
@@ -396,16 +431,24 @@ impl Topology {
         self.lan()?;
         self.router_uplink_settings()?;
         self.observability()?;
-        if self.opts.uplink_clients {
-            self.start_uplink_clients()?;
-            self.wait_ready()?;
+        // The distribution's manager configures the lines once the case
+        // told it how.
+        if self.opts.lines == LineManager::Harness {
+            if self.opts.uplink_clients {
+                self.start_uplink_clients()?;
+                self.wait_ready()?;
+            }
+            self.warm_up()?;
         }
-        self.warm_up()?;
+        if self.borrowed() {
+            self.record_prerequisites()?;
+        }
         Ok(())
     }
 
+    /// The settings of every node; a borrowed router keeps its own.
     fn sysctls(&self) -> Result<()> {
-        for node in self.nodes() {
+        for node in self.owned_nodes() {
             self.node_sysctls(node)?;
         }
         Ok(())
@@ -478,13 +521,21 @@ impl Topology {
         Ok(())
     }
 
+    /// The links: veth pairs between the internet and the providers, and
+    /// between the router and the providers and client unless NIC pairs
+    /// replace them ([`Topology::adopt_devices`]).
     fn links(&self) -> Result<()> {
         self.veth(Node::Inet, "isp-a", Node::IspA, "core")?;
         self.veth(Node::Inet, "isp-b", Node::IspB, "core")?;
+        if self.opts.pppoe {
+            self.veth(Node::Inet, "isp-c", Node::IspC, "core")?;
+        }
+        if self.opts.uplink_devices.is_some() {
+            return self.adopt_nics();
+        }
         self.veth(Node::Router, "wana", Node::IspA, "wan")?;
         self.veth(Node::Router, "wanb", Node::IspB, "wan")?;
         if self.opts.pppoe {
-            self.veth(Node::Inet, "isp-c", Node::IspC, "core")?;
             self.veth(Node::Router, "wanc", Node::IspC, "wan")?;
         }
         if self.opts.downlink == Downlink::Veth {
@@ -710,18 +761,29 @@ exec dnsmasq {common} \
         match self.opts.downlink {
             Downlink::None => Ok(()),
             Downlink::Veth => {
-                self.router_lan_addresses()?;
+                if self.opts.lines == LineManager::Harness {
+                    self.router_lan_addresses()?;
+                }
                 self.lan_host(Node::Client, "lan", plan::LAN_CLIENT_V4, plan::LAN_CLIENT_V6)
             }
             Downlink::Bridge => self.add_bridge_downlink(),
         }
     }
 
-    /// The router's LAN addresses on `lan` (the veth end or the bridge).
+    /// The router's LAN addresses on `lan` (the veth end, the NIC or the
+    /// bridge).
     fn router_lan_addresses(&self) -> Result<()> {
         let r = self.router();
-        r.ip(&format!("addr add {}/24 dev lan", plan::LAN_ROUTER_V4))?;
-        r.ip(&format!("addr add {}/64 dev lan nodad", plan::LAN_ROUTER_V6))?;
+        for (address, flags) in [
+            (format!("{}/24", plan::LAN_ROUTER_V4), ""),
+            (format!("{}/64", plan::LAN_ROUTER_V6), " nodad"),
+        ] {
+            self.own(Owned::Address {
+                dev: "lan".into(),
+                address: address.clone(),
+            })?;
+            r.ip(&format!("addr add {address} dev lan{flags}"))?;
+        }
         Ok(())
     }
 
@@ -762,6 +824,7 @@ exec dnsmasq {common} \
     /// and to the client namespace when it exists. Fails when the router
     /// already has a `lan`. Returns once the container reaches the router.
     pub fn add_bridge_downlink(&self) -> Result<()> {
+        self.owned_router("the bridge downlink")?;
         let r = self.router();
         if iface_exists(&r, "lan")? {
             bail!("the router already has a lan interface");
@@ -819,7 +882,7 @@ exec dnsmasq {common} \
             let _ = r.output("ip", ["link", "del", ifc])?;
         }
         if self.ns_exists(Node::Container)? {
-            kill_processes(&[self.container()]);
+            kill_processes(&[self.container()], NsId::init()?)?;
             netns::host("ip", ["netns", "del", self.container().name()])?;
         }
         let etc = self.netns_etc(Node::Container);
@@ -829,37 +892,57 @@ exec dnsmasq {common} \
         Ok(())
     }
 
-    fn router_uplink_settings(&self) -> Result<()> {
-        let r = self.router();
+    /// The per-device settings of the router's lines (none when the
+    /// distribution's manager configures them: Router Advertisements are
+    /// its business, FR-SYS-3).
+    pub(crate) fn router_uplink_settings(&self) -> Result<()> {
+        if self.opts.lines == LineManager::Distribution {
+            return Ok(());
+        }
         for u in [Uplink::A, Uplink::B] {
             let ifc = u.carrier_iface();
-            if self.opts.ipv6 {
-                r.sysctl(&[&format!("net.ipv6.conf.{ifc}.accept_ra=2")])?;
-            } else {
-                r.sysctl(&[
-                    &format!("net.ipv6.conf.{ifc}.accept_ra=0"),
-                    &format!("net.ipv6.conf.{ifc}.autoconf=0"),
-                ])?;
+            self.router_sysctl(&format!("net.ipv6.conf.{ifc}.accept_ra"), self.accept_ra())?;
+            if !self.opts.ipv6 {
+                self.router_sysctl(&format!("net.ipv6.conf.{ifc}.autoconf"), "0")?;
             }
         }
         if self.opts.pppoe {
-            r.sysctl(&["net.ipv6.conf.wanc.disable_ipv6=1"])?;
-            // ppp0 does not exist yet: it inherits the defaults.
-            let ra = if self.opts.ipv6 { "2" } else { "0" };
-            r.sysctl(&[&format!("net.ipv6.conf.default.accept_ra={ra}")])?;
+            self.router_sysctl("net.ipv6.conf.wanc.disable_ipv6", "1")?;
+            // ppp0 does not exist yet: it inherits the defaults, which a
+            // borrowed namespace keeps (the ip-up script sets ppp0's own).
+            if !self.borrowed() {
+                self.router_sysctl("net.ipv6.conf.default.accept_ra", self.accept_ra())?;
+            }
         }
         Ok(())
+    }
+
+    /// The `accept_ra` of the harness's lines: 2 (Router Advertisements
+    /// also while forwarding) with IPv6, else 0.
+    fn accept_ra(&self) -> &'static str {
+        if self.opts.ipv6 { "2" } else { "0" }
+    }
+
+    /// `accept_ra` of each new `ppp0`, which a borrowed namespace's
+    /// defaults do not give it.
+    fn ppp_accept_ra(&self) -> Option<&'static str> {
+        self.borrowed().then(|| self.accept_ra())
     }
 
     /// Starts the router's DHCPv4 clients and, with provider C, `pppd`; the
     /// build does it unless [`Options::uplink_clients`] is false. Use
     /// [`Topology::wait_ready`] to wait for their configuration.
     pub fn start_uplink_clients(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.opts.lines == LineManager::Harness,
+            "the distribution's network manager configures the lines"
+        );
         let r = self.router();
         let script = self.dir.join("udhcpc-script");
         write_executable(&script, udhcpc_script())?;
         for u in [Uplink::A, Uplink::B] {
             let ifc = u.carrier_iface();
+            self.own(Owned::Line { dev: ifc.to_owned() })?;
             let mut c = r.command("env");
             c.arg(format!("TB_METRIC={}", u.os_metric()))
                 .arg(format!("TB_REALM={OS_ROUTE_REALM}"))
@@ -876,7 +959,7 @@ exec dnsmasq {common} \
         }
         if self.opts.pppoe {
             let up = self.dir.join("pppd-ip-up");
-            write_executable(&up, &ppp_ip_up_script(Uplink::C.os_metric()))?;
+            write_executable(&up, &ppp_ip_up_script(Uplink::C.os_metric(), self.ppp_accept_ra()))?;
             r.run(
                 "pppd",
                 [
@@ -940,14 +1023,22 @@ exec dnsmasq {common} \
     ///   through each uplink, by family.
     fn observability(&self) -> Result<()> {
         let sink = self.opts.ipv6 && self.opts.ipv6_leak_sink;
+        let leak = self.leak_sink();
         if sink {
             let r = self.router();
-            r.ip("link add leak6 type dummy")?;
+            self.own(Owned::Link { name: leak.into() })?;
+            r.ip(&format!("link add {leak} type dummy"))?;
             // No Router Solicitations from it (it inherits accept_ra = 2,
             // which sends them while forwarding).
-            r.sysctl(&["net.ipv6.conf.leak6.accept_ra=0"])?;
-            r.ip("link set leak6 up")?;
-            r.ip("-6 route add default dev leak6 metric 1")?;
+            r.sysctl_set(&format!("net.ipv6.conf.{leak}.accept_ra"), "0")?;
+            r.ip(&format!("link set {leak} up"))?;
+            r.ip(&format!("-6 route add default dev {leak} metric 1"))?;
+        }
+        for (family, name) in [("ip", "tb_observe"), ("inet", "tb_egress")] {
+            self.own(Owned::Table {
+                family: family.into(),
+                name: name.into(),
+            })?;
         }
         let mut rules = String::from(
             "table ip tb_observe {\n  counter leak4 {}\n  chain post {\n    type filter hook postrouting priority 400; policy accept;\n",
@@ -965,7 +1056,9 @@ exec dnsmasq {common} \
         // Multicast never takes the main table's default route; the
         // device's own control traffic (DAD, MLD) is not a leak.
         if sink {
-            rules.push_str("    oifname \"leak6\" meta nfproto ipv6 ip6 daddr != ff00::/8 counter name \"leak6\"\n");
+            rules.push_str(&format!(
+                "    oifname \"{leak}\" meta nfproto ipv6 ip6 daddr != ff00::/8 counter name \"leak6\"\n"
+            ));
         }
         for u in Uplink::ALL {
             for f in Family::ALL {
@@ -979,6 +1072,14 @@ exec dnsmasq {common} \
         }
         rules.push_str("  }\n}\n");
         self.router().nft(&rules)
+    }
+
+    /// The device of the IPv6 leak sink: `leak6`, or `tbxleak6` in a
+    /// borrowed namespace, where every device the fixture creates carries
+    /// the prefix that the distributions' network managers are told to
+    /// leave alone.
+    pub fn leak_sink(&self) -> &'static str {
+        if self.borrowed() { "tbxleak6" } else { "leak6" }
     }
 
     /// Resolves the neighbours between the LAN hosts (client, container) and
@@ -1242,11 +1343,16 @@ pub fn runs() -> Result<Vec<String>> {
     Ok(ids)
 }
 
-/// Terminates, then kills, every process of the namespaces.
-fn kill_processes(spaces: &[Ns]) {
+/// Terminates, then kills, every process of the namespaces, but refuses
+/// the namespace `init` (the root one, PID 1's): its processes are the
+/// machine's, never a run's.
+fn kill_processes(spaces: &[Ns], init: NsId) -> Result<()> {
+    let (refused, spaces): (Vec<&Ns>, Vec<&Ns>) = spaces
+        .iter()
+        .partition(|ns| NsId::named(ns.name()).is_ok_and(|id| id == init));
     for signal in ["-TERM", "-KILL"] {
         let mut any = false;
-        for ns in spaces {
+        for ns in &spaces {
             let pids = ns.pids().unwrap_or_default();
             for pid in pids {
                 any = true;
@@ -1257,28 +1363,92 @@ fn kill_processes(spaces: &[Ns]) {
             sleep(Duration::from_millis(500));
         }
     }
+    if !refused.is_empty() {
+        let names: Vec<&str> = refused.iter().map(|ns| ns.name()).collect();
+        bail!(
+            "refusing to kill the processes of {}: the root network namespace",
+            names.join(", ")
+        );
+    }
+    Ok(())
 }
 
-/// Destroys a run: kills its processes, deletes its namespaces, removes its files.
+/// Destroys a run: kills its processes, deletes its namespaces, removes its
+/// files. In a borrowed router namespace (`root.rs`) only what the run
+/// recorded is undone and only its helpers are killed; a namespace that is
+/// PID 1's never loses a process.
 pub fn destroy(run_id: &str, work_root: &Path) -> Result<()> {
+    destroy_protecting(run_id, work_root, NsId::init()?)
+}
+
+/// [`destroy`] with `init` standing for the root namespace: the harness's
+/// own test of the protection, which must not risk the host's processes.
+#[doc(hidden)]
+pub fn destroy_protecting(run_id: &str, work_root: &Path, init: NsId) -> Result<()> {
     let pre = prefix(run_id);
     let names: Vec<String> = netns::list()?.into_iter().filter(|n| n.starts_with(&pre)).collect();
-    let spaces: Vec<Ns> = names.iter().map(Ns::new).collect();
-    kill_processes(&spaces);
-    let mut errors = Vec::new();
-    // The processes are gone: the control groups of `local.rs` can be
-    // removed. If they cannot, the run directory keeps their record, so
-    // that a later `down` retries.
     let dir = work_root.join(run_id);
-    let mut keep_dir = false;
-    if dir.exists() {
+    let record = if dir.exists() {
         check_work_root(work_root)?;
-        if let Err(e) = crate::local::teardown_cgroups(run_id, &dir) {
-            errors.push(format!("{e:#}"));
-            keep_dir = true;
+        root::read_record(&dir)?
+    } else {
+        Vec::new()
+    };
+    let borrowed = root::borrowed(&record);
+    let mut errors = Vec::new();
+    // The namespaces the run owns, and the name of the one it borrowed.
+    let (mut spaces, mut lent) = (Vec::new(), None);
+    let router = format!("{pre}{}", Node::Router.short());
+    if borrowed.is_some() && borrowed == Some(init) && !names.contains(&router) {
+        // A reboot emptied /run/netns: the root namespace is named again,
+        // for the record's undo.
+        netns::host("ip", ["netns", "attach", &router, "1"])?;
+        lent = Some(router.as_str());
+    }
+    for name in &names {
+        let id = NsId::named(name).ok();
+        if id.is_some() && id == borrowed {
+            lent = Some(name.as_str());
+        } else if id == Some(init) {
+            errors.push(format!(
+                "{name} names the root network namespace but the run has no record of borrowing it: \
+                 its processes were not killed; check it and remove the name with `ip netns del {name}`"
+            ));
+        } else {
+            spaces.push(Ns::new(name));
         }
     }
-    for ns in &spaces {
+    if let Err(e) = kill_processes(&spaces, init) {
+        errors.push(format!("{e:#}"));
+    }
+    // The processes are gone: the control groups of `local.rs` (with the
+    // helpers of a borrowed namespace) can be removed. If they cannot, the
+    // run directory keeps their record, so that a later `down` retries.
+    let mut keep_dir = false;
+    if dir.exists()
+        && let Err(e) = crate::local::teardown_cgroups(run_id, &dir)
+    {
+        errors.push(format!("{e:#}"));
+        keep_dir = true;
+    }
+    // Before the owned namespaces go: NICs moved into them come back. Not
+    // while the helpers may still run on the lines.
+    let undone = if keep_dir && !record.is_empty() {
+        errors.push("the record is kept for a retry: the run's helpers may still run".into());
+        false
+    } else {
+        let undo = root::undo(run_id, &record);
+        let undone = undo.is_empty();
+        errors.extend(undo);
+        undone
+    };
+    keep_dir |= !undone;
+    // A namespace that may still hold a NIC is kept for the retry: a veth
+    // peer dies with it, a physical NIC returns to the initial namespace
+    // under another name.
+    let holders = root::holders(&record);
+    let deleted = spaces.iter().filter(|ns| undone || !holders.contains(ns.name()));
+    for ns in deleted.chain(lent.filter(|_| undone).map(Ns::new).as_ref()) {
         if let Err(e) = netns::host("ip", ["netns", "del", ns.name()]) {
             errors.push(format!("{e:#}"));
         }
@@ -1317,12 +1487,7 @@ pub(crate) fn write_executable(p: &Path, text: &str) -> Result<()> {
 pub(crate) fn write_new(p: &Path, text: &str, mode: u32) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    match fs::remove_file(p) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(e).with_context(|| format!("removing {}", p.display()));
-        }
-        _ => {}
-    }
+    remove_file(p)?;
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1331,6 +1496,29 @@ pub(crate) fn write_new(p: &Path, text: &str, mode: u32) -> Result<()> {
         .with_context(|| format!("creating {}", p.display()))?;
     f.write_all(text.as_bytes())?;
     Ok(())
+}
+
+/// Removes a file; an absent one is fine.
+pub(crate) fn remove_file(p: &Path) -> Result<()> {
+    match fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", p.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether a record of the run directory exists; an error unless it is a
+/// root-owned file only root can write: teardown acts as root on what a
+/// record names.
+pub(crate) fn trusted_record(p: &Path) -> Result<bool> {
+    let Ok(meta) = fs::symlink_metadata(p) else {
+        return Ok(false);
+    };
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+        bail!("{} is not a root-owned file only root can write", p.display());
+    }
+    Ok(true)
 }
 
 /// The DHCPv4 client script: what a distribution's DHCP client does with a
@@ -1361,9 +1549,15 @@ exit 0
 "#
 }
 
-fn ppp_ip_up_script(metric: u32) -> String {
+/// The router's pppd `ip-up`: the operating-system default route and, in
+/// a borrowed namespace, the link's `accept_ra` (IPv6CP runs alongside
+/// IPCP; a Router Advertisement missed meanwhile comes again).
+fn ppp_ip_up_script(metric: u32, accept_ra: Option<&str>) -> String {
+    let ra = accept_ra
+        .map(|v| format!("sysctl -qw \"net.ipv6.conf.$1.accept_ra={v}\"\n"))
+        .unwrap_or_default();
     format!(
-        "#!/bin/sh\n# polywan-testbed pppd ip-up: $1 is the interface.\nip -4 route replace default dev \"$1\" metric {metric} realm {OS_ROUTE_REALM} proto static\n"
+        "#!/bin/sh\n# polywan-testbed pppd ip-up: $1 is the interface.\n{ra}ip -4 route replace default dev \"$1\" metric {metric} realm {OS_ROUTE_REALM} proto static\n"
     )
 }
 

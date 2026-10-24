@@ -229,6 +229,7 @@ impl Topology {
     /// allowed to carry any address, and the default routes in `table` when
     /// the client asks for one.
     pub fn wireguard_client(&self, peer: &WgPeer, c: &WgClient) -> Result<()> {
+        self.owned_router("the harness's WireGuard client")?;
         let (n, ifc) = (peer.n, &c.ifname);
         let r = self.router();
         r.ip(&format!("link add {ifc} type wireguard"))?;
@@ -435,6 +436,7 @@ impl Topology {
     /// Starts the router's OpenVPN client for `server`, once the tunnel is
     /// up (the log says "Initialization Sequence Completed").
     pub fn openvpn_client(&self, server: &OvpnServer, pki: &OvpnPki, c: &OvpnClient) -> Result<OvpnTunnel> {
+        self.owned_router("the harness's OpenVPN client")?;
         let n = server.n;
         let bin = self.tool("openvpn")?;
         let dir = &server.dir;

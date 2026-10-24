@@ -858,3 +858,210 @@ fn a_cgroup_record_naming_another_cgroup_is_refused() -> Result<()> {
     std::fs::remove_dir_all(&base)?;
     Ok(())
 }
+
+/// A namespace standing for a machine's root namespace, with what its
+/// system set up before a run: loopback up, four NIC pairs (veth pairs
+/// with fixed addresses, as a virtual machine's pairs on one network
+/// each), a device, address, route, rule and nftables table of its own, a
+/// per-device setting that differs from the run's, and a process.
+struct Machine {
+    ns: testbed::Ns,
+    sleeper: std::process::Child,
+}
+
+impl Machine {
+    fn new(tag: &str) -> Result<Machine> {
+        let name = format!("tbt-{}-{tag}", std::process::id());
+        netns::host("ip", ["netns", "add", &name])?;
+        let ns = testbed::Ns::new(name);
+        ns.ip("link set lo up")?;
+        for (nic, n) in [("a", 1), ("b", 2), ("c", 3), ("l", 4)] {
+            ns.ip(&format!(
+                "link add nic{nic}1 address 02:00:00:00:{n:02x}:01 type veth peer name nic{nic}2 address 02:00:00:00:{n:02x}:02"
+            ))?;
+        }
+        ns.sysctl_set("net.ipv6.conf.nica1.accept_ra", "0")?;
+        ns.ip("link add sys0 type dummy")?;
+        ns.ip("addr add 10.99.0.1/24 dev sys0")?;
+        ns.ip("link set sys0 up")?;
+        ns.ip("route add 10.98.0.0/24 dev sys0")?;
+        ns.ip("rule add pref 1234 lookup 1234")?;
+        ns.nft(
+            "table inet system {\n  chain input {\n    type filter hook input priority 0; policy accept;\n  }\n}\n",
+        )?;
+        let sleeper = ns
+            .command("sleep")
+            .arg("600")
+            .stdin(std::process::Stdio::null())
+            .spawn()?;
+        Ok(Machine { ns, sleeper })
+    }
+
+    fn pid(&self) -> u32 {
+        self.sleeper.id()
+    }
+
+    /// Everything a run must leave as it found it: links (names, states,
+    /// addresses), addresses, routes and rules of both families, the
+    /// nftables ruleset, the IPv4 and IPv6 settings.
+    fn snapshot(&self) -> Result<String> {
+        let mut s = String::new();
+        for cmd in [
+            "-br link",
+            "-br addr",
+            "route show table all",
+            "-6 route show table all",
+            "rule",
+            "-6 rule",
+        ] {
+            s += &format!("== ip {cmd}\n{}", self.ns.ip(cmd)?);
+        }
+        s += &format!("== nft\n{}", self.ns.run("nft", ["list", "ruleset"])?);
+        s += &self
+            .ns
+            .sh(r"sysctl -a 2>/dev/null | grep -E '^net\.(ipv4\.(conf\.|ip_forward|icmp)|ipv6\.(conf\.|icmp\.))'")?;
+        Ok(s)
+    }
+
+    /// The settings of the whole namespace (`all`, `default`, forwarding,
+    /// ICMP), which a run never writes in a borrowed namespace.
+    fn globals(&self) -> Result<String> {
+        self.ns.sh(
+            r"sysctl -a 2>/dev/null | grep -E '^net\.(ipv4\.(conf\.(all|default)\.|ip_forward|icmp)|ipv6\.(conf\.(all|default)\.|icmp\.))'",
+        )
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = self.sleeper.kill();
+        let _ = self.sleeper.wait();
+        let _ = netns::host("ip", ["netns", "del", self.ns.name()]);
+    }
+}
+
+/// The NIC pairs of [`Machine`].
+fn machine_devices() -> testbed::Devices {
+    let pair = |n: u8| testbed::Pair {
+        router: format!("02:00:00:00:{n:02x}:01"),
+        peer: format!("02:00:00:00:{n:02x}:02"),
+    };
+    testbed::Devices {
+        a: pair(1),
+        b: pair(2),
+        c: Some(pair(3)),
+        lan: Some(pair(4)),
+    }
+}
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn a_borrowed_router_namespace_is_left_as_found() -> Result<()> {
+    let m = Machine::new("borrowed")?;
+    let before = m.snapshot()?;
+    let globals = m.globals()?;
+    let mut t = build_with(Options {
+        router: testbed::RouterNs::Process(m.pid()),
+        uplink_devices: Some(machine_devices()),
+        ..Options::default()
+    });
+    let r = t.router();
+    assert_eq!(
+        netns::NsId::named(r.name())?,
+        netns::NsId::named(m.ns.name())?,
+        "the router is the borrowed namespace"
+    );
+    // The NIC pairs: router sides renamed, peers moved into the providers
+    // and the client under the topology's names.
+    for (dev, mac) in [("wana", 1), ("wanb", 2), ("wanc", 3), ("lan", 4)] {
+        let link = r.ip_json(&format!("link show dev {dev}"))?;
+        assert_eq!(link[0]["address"], format!("02:00:00:00:{mac:02x}:01"), "{dev}");
+    }
+    for (node, mac) in [(Node::IspA, 1), (Node::IspB, 2), (Node::IspC, 3)] {
+        let link = t.ns(node).ip_json("link show dev wan")?;
+        assert_eq!(link[0]["address"], format!("02:00:00:00:{mac:02x}:02"), "{node:?}");
+    }
+    let link = t.client().ip_json("link show dev lan")?;
+    assert_eq!(link[0]["address"], "02:00:00:00:04:02");
+    // The fixture's own device carries the prefix the managers ignore.
+    assert_eq!(t.leak_sink(), "tbxleak6");
+    assert!(r.output("ip", ["link", "show", "dev", "tbxleak6"])?.status.success());
+    assert!(!r.output("ip", ["link", "show", "dev", "leak6"])?.status.success());
+    // The harness's lines came up (DHCP, SLAAC with per-device accept_ra,
+    // PPPoE with ppp0's own) without a namespace-wide setting.
+    assert_eq!(m.globals()?, globals, "namespace-wide settings changed");
+    let pre: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(t.dir().join("prerequisites.json"))?)?;
+    assert_eq!(pre["devices"]["wana"]["accept_ra"], "2", "{pre:#}");
+    assert_eq!(pre["devices"]["ppp0"]["accept_ra"], "2", "{pre:#}");
+    assert!(
+        router_ping(&t, Uplink::A, "1.1.1.1".parse()?)?,
+        "the router reaches the internet over A"
+    );
+    assert!(router_ping(&t, Uplink::C, "1.1.1.1".parse()?)?, "and over C");
+    let helpers = m.ns.pids()?;
+    assert!(
+        helpers.len() > 1,
+        "udhcpc and pppd run in the borrowed namespace: {helpers:?}"
+    );
+    let dir = t.dir().to_owned();
+    t.teardown()?;
+    assert!(!dir.exists(), "the run directory is removed");
+    assert_eq!(m.ns.pids()?, vec![m.pid()], "only the machine's own process is left");
+    assert!(!netns::exited(m.pid()), "the machine's process lives");
+    assert!(
+        !netns::list()?
+            .iter()
+            .any(|n| n.starts_with(&topology::prefix(t.run_id()))),
+        "no name of the run is left"
+    );
+    // Lines compared as sets: a device that came back may have another
+    // index, and so another place in the listings.
+    let after = m.snapshot()?;
+    let diff: Vec<String> = after
+        .lines()
+        .filter(|l| !before.lines().any(|b| b == *l))
+        .map(|l| format!("+ {l}"))
+        .chain(
+            before
+                .lines()
+                .filter(|b| !after.lines().any(|l| l == *b))
+                .map(|l| format!("- {l}")),
+        )
+        .collect();
+    assert!(diff.is_empty(), "the borrowed namespace changed:\n{}", diff.join("\n"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn the_root_namespace_without_a_record_is_never_emptied() -> Result<()> {
+    assert!(testbed::is_root(), "this test needs root");
+    // PID 1's namespace through a name of its own is the root namespace.
+    let probe = format!("tbt-{}-init", std::process::id());
+    netns::host("ip", ["netns", "attach", &probe, "1"])?;
+    let same = netns::NsId::named(&probe)? == netns::NsId::init()?;
+    netns::host("ip", ["netns", "del", &probe])?;
+    assert!(same, "a name attached to PID 1 is the root namespace");
+    // A run whose router name holds the "root" namespace (a machine
+    // standing for it) and whose record is lost: its processes stay, its
+    // own namespaces go.
+    let m = Machine::new("lost")?;
+    let run = format!("lost{:x}", std::process::id() & 0xffff);
+    let router = format!("{}router", topology::prefix(&run));
+    let owned = format!("{}ispa", topology::prefix(&run));
+    netns::host("ip", ["netns", "attach", &router, &m.pid().to_string()])?;
+    netns::host("ip", ["netns", "add", &owned])?;
+    let base = PathBuf::from(format!("/tmp/polywan-testbed-lost-{}", std::process::id()));
+    std::fs::create_dir_all(&base)?;
+    let err = topology::destroy_protecting(&run, &base, netns::NsId::named(m.ns.name())?)
+        .err()
+        .context("destroyed")?;
+    let kept = netns::list()?;
+    let _ = netns::host("ip", ["netns", "del", &router]);
+    std::fs::remove_dir_all(&base)?;
+    assert!(format!("{err:#}").contains("no record of borrowing it"), "{err:#}");
+    assert!(!netns::exited(m.pid()), "the root namespace's process lives");
+    assert!(kept.contains(&router), "its name is left for the operator");
+    assert!(!kept.contains(&owned), "the run's own namespace is deleted");
+    Ok(())
+}

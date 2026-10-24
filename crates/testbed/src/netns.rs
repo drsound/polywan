@@ -6,20 +6,40 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Write;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+/// Where `ip netns` keeps the names of namespaces.
+pub const RUN_DIR: &str = "/run/netns";
 
 /// A network namespace, addressed by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ns {
     name: String,
+    /// The `cgroup.procs` file that every command joins first: the helpers
+    /// a run starts in a borrowed namespace (`root.rs`).
+    cgroup: Option<PathBuf>,
 }
 
 impl Ns {
     pub fn new(name: impl Into<String>) -> Ns {
-        Ns { name: name.into() }
+        Ns {
+            name: name.into(),
+            cgroup: None,
+        }
+    }
+
+    /// The same namespace, its commands first joining the cgroup whose
+    /// `cgroup.procs` is `procs`.
+    pub(crate) fn joining(self, procs: PathBuf) -> Ns {
+        Ns {
+            cgroup: Some(procs),
+            ..self
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -27,10 +47,29 @@ impl Ns {
     }
 
     /// A command that runs `program` inside the namespace.
+    ///
+    /// With a cgroup to join, a host-side `sh -c` writes its own pid to the
+    /// cgroup's `cgroup.procs` and then becomes `ip netns exec ...` (as
+    /// [`crate::Topology::command_as`] does): every process the command
+    /// starts belongs to the cgroup, daemons that detach included.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
-        let mut c = Command::new("ip");
-        c.args(["netns", "exec", &self.name]).arg(program);
-        c
+        match &self.cgroup {
+            None => {
+                let mut c = Command::new("ip");
+                c.args(["netns", "exec", &self.name]).arg(program);
+                c
+            }
+            Some(procs) => {
+                let mut c = Command::new("sh");
+                c.arg("-c")
+                    .arg(r#"echo $$ > "$1" || exit 125; shift; exec ip netns exec "$@""#)
+                    .arg("sh")
+                    .arg(procs)
+                    .arg(&self.name)
+                    .arg(program);
+                c
+            }
+        }
     }
 
     /// Runs `program args...` and returns its standard output; fails on a
@@ -144,6 +183,40 @@ impl Ns {
     pub fn pids(&self) -> Result<Vec<u32>> {
         let out = host("ip", ["netns", "pids", &self.name])?;
         Ok(out.split_whitespace().filter_map(|p| p.parse().ok()).collect())
+    }
+}
+
+/// The identity of a network namespace: the device and inode of its
+/// namespace file, the same through every name or `/proc/PID/ns/net` link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NsId {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+impl NsId {
+    /// The identity of the namespace file at `path`.
+    pub fn of(path: &Path) -> Result<NsId> {
+        let m = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
+        Ok(NsId {
+            dev: m.dev(),
+            ino: m.ino(),
+        })
+    }
+
+    /// The namespace of a name of `ip netns`.
+    pub fn named(name: &str) -> Result<NsId> {
+        NsId::of(&Path::new(RUN_DIR).join(name))
+    }
+
+    /// The namespace of a process.
+    pub fn of_pid(pid: u32) -> Result<NsId> {
+        NsId::of(Path::new(&format!("/proc/{pid}/ns/net")))
+    }
+
+    /// The root network namespace: PID 1's.
+    pub fn init() -> Result<NsId> {
+        NsId::of_pid(1)
     }
 }
 
