@@ -19,7 +19,15 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 socket2 = { version = "=0.6.5", features = ["all"] }
-nix.workspace = true
+nix = { workspace = true, features = ["signal"] }
+toml.workspace = true
+# The vm level (src/machine/): the Proxmox API over HTTPS with the host's
+# public key pinned (rustls with ring, already the SMTP server's), and the
+# lease service's pidfd on its driver.
+base64 = "=0.23.1"
+ring = "=0.17.14"
+rustls-webpki = { version = "=0.103.16", default-features = false, features = ["alloc"] }
+rustix = { version = "=1.1.5", default-features = false, features = ["std", "process", "event", "time"] }
 # The test SMTP server of AS-34 (src/smtp.rs): STARTTLS with a test
 # certificate authority.
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }

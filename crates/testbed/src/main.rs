@@ -68,12 +68,37 @@ enum Command {
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
+    /// The vm test level's machines (`POLYWAN_VM_CONFIG`).
+    Vm {
+        #[command(subcommand)]
+        vm: VmCommand,
+    },
     /// Test agents (used by the harness inside namespaces).
     #[command(hide = true)]
     Agent {
         #[command(subcommand)]
         agent: AgentCommand,
     },
+}
+
+#[derive(Subcommand)]
+enum VmCommand {
+    /// The level's machines through the API, read-only: status,
+    /// snapshots, the node's free memory.
+    Status,
+    /// Acquires TARGET through a lease, prints `ready RUN BOOT_ID`, and
+    /// holds it until standard input ends; then releases it.
+    Hold {
+        target: String,
+        #[arg(long, default_value = "hold")]
+        case: String,
+    },
+    /// A guest operation (in the guest): the request on standard input,
+    /// one reply line on standard output.
+    Op { name: String },
+    /// The lease service (started by the driver through systemd-run).
+    #[command(hide = true)]
+    Lease(testbed::machine::lease::ServeArgs),
 }
 
 #[derive(Subcommand)]
@@ -267,6 +292,7 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("command exited with {status}");
             }
         }
+        Command::Vm { vm } => vm_command(vm)?,
         Command::Agent { agent: a } => match a {
             AgentCommand::Serve { log } => agent::serve(log.as_deref())?,
             AgentCommand::Connect {
@@ -360,6 +386,38 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{sent}");
             }
         },
+    }
+    Ok(())
+}
+
+fn vm_command(vm: VmCommand) -> Result<()> {
+    use testbed::machine::{self, Config, Lease};
+    match vm {
+        VmCommand::Status => print!(
+            "{}",
+            machine::proxmox::report(&Config::load(&Config::path_from_env()?)?)?
+        ),
+        VmCommand::Hold { target, case } => {
+            let l = Lease::acquire(&Config::path_from_env()?, &target, &case, &std::env::current_exe()?)?;
+            println!("ready {} {}", l.run_id(), l.boot_id().unwrap_or_default());
+            use std::io::Write as _;
+            std::io::stdout().flush()?;
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                let _ = tx.send(());
+            });
+            while rx.try_recv().is_err() {
+                l.sleep(Duration::from_secs(1));
+            }
+            let r = l.release()?;
+            eprintln!("released: {}", r.reason);
+            if !r.errors.is_empty() {
+                bail!("{}", r.errors.join("; "));
+            }
+        }
+        VmCommand::Op { name } => machine::op::main(&name)?,
+        VmCommand::Lease(args) => machine::lease::serve(args)?,
     }
     Ok(())
 }

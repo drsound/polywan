@@ -18,6 +18,7 @@ pub mod dhcpv6;
 pub mod inject;
 pub mod installed;
 pub mod local;
+pub mod machine;
 pub mod netns;
 pub mod plan;
 pub mod polywan;

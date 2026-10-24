@@ -308,13 +308,19 @@ fn describe(c: &Command) -> String {
         .join(" ")
 }
 
-fn checked(mut c: Command) -> Result<String> {
+pub(crate) fn checked(mut c: Command) -> Result<String> {
     c.stdin(Stdio::null());
     let what = describe(&c);
     let out = c.output().with_context(|| format!("spawning `{what}`"))?;
+    check_output(&format!("`{what}`"), out)
+}
+
+/// A finished command's standard output; an error naming `what`, with its
+/// standard error, unless it succeeded.
+pub(crate) fn check_output(what: &str, out: Output) -> Result<String> {
     if !out.status.success() {
         bail!(
-            "`{what}` failed ({}): {}",
+            "{what} failed ({}): {}",
             out.status,
             String::from_utf8_lossy(&out.stderr).trim()
         );

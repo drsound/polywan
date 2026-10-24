@@ -85,6 +85,18 @@ sudo target/debug/polywan-testbed down RUN      # or: down --all
 
 Environment variables: `POLYWAN_TESTBED_BIN` (path of `polywan-testbed`, used to run the test agents inside namespaces), `POLYWAN_TESTBED_DIR` (root of the working directories, default `/var/lib/polywan-testbed`; the harness refuses a root that is not a directory owned by root, is a symbolic link, or is writable by group or others without the sticky bit, because it writes there the scripts it runs as root), `POLYWAN_TESTBED_KEEP=1` (keep the namespaces of a failed test for inspection), `POLYWAN_TEST_UNIT` (the shipped unit file the daemon starts as).
 
+## The vm level
+
+`src/machine/` drives the target machines of the `vm` level (SPEC.md §14.1 item 3): one persistent virtual machine per target, restored to its clean snapshot before every case. A `Machine` is a target behind a backend, Proxmox (`proxmox.rs`: the API over HTTPS with the host's public key pinned and an API token whose role covers the test machines only; every action waits for its task and checks the resulting state) or a QEMU process on the driving host (`qemu.rs`, a skeleton for the emulated armv7 target), reached over SSH (`ssh.rs`: per-target host keys, a new connection after every restart, one multiplexed connection per boot for targets whose firewall limits new connections). Its actions: `ssh`/`sh`, `push`/`pull`, `plug`/`unplug` on the slots setup preflighted (refused after a suspend in the same boot), `link_down`/`link_up`, `hard_stop`, `start`, `reset`, `reboot`, `suspend` (with the proof of deep sleep), `journal`, `wait_for`, and typed guest operations (`op`, `src/machine/op.rs`: `polywan-testbed vm op NAME` in the guest, JSON in and out, the run and the boot checked).
+
+A case acquires a machine through a lease (`lease.rs`): `polywan-testbed vm lease`, started by the case as a transient systemd unit, takes the level's lock, admits the target against the host's memory and the other machines, restores and starts it, copies the static testbed binary into it, collects the kernel's log over netconsole, and stops and restores the machine when the case releases it, exits or dies (a pidfd), or stops beating its heartbeat; a machine a killed service left running is recovered by the next one. Results go to `RESULTS/<revision>/<target>/<case>/<run>/` (`lease.log`, `lease.json`, `netconsole.log`, `journal-release.log`, `ops.jsonl`).
+
+The configuration is a TOML file named by `POLYWAN_VM_CONFIG` (`tests/vm/machines.example.toml`, every key commented). `polywan-testbed vm status` reports the machines read-only; `vm hold TARGET` acquires one and holds it until its standard input ends. The level's own cases are `tests/vm.rs` (`#[ignore]`, root on the driving host, the static build, one test thread; `POLYWAN_VM_TARGETS` chooses targets, `POLYWAN_VM_KEEP=1` keeps a machine's disk for inspection):
+
+```sh
+cargo test -p testbed --test vm --target x86_64-unknown-linux-musl -- --ignored --test-threads 1
+```
+
 ## Environment notes
 
 - ICMP errors for packets rejected by routing rules (`unreachable` guards) are rate-limited per source host by `ip_error()`, configured by the host-wide sysctls `net.ipv4.route.error_cost` and `net.ipv4.route.error_burst` (one per second after a small burst by default), which cannot be changed from a namespace. On Linux 6.1 a burst of three rejected connections already loses ICMP errors (7.1 delivered them in the same test); tests that expect an ICMP error for every rejected IPv4 connection must space them or set these sysctls on a disposable test host. The harness disables the per-namespace ICMP rate limits (`icmp_ratelimit`, `icmp_msgs_per_sec`) in every node unless `Options::icmp_ratelimit` is set.

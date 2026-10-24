@@ -226,7 +226,7 @@ pub fn prefix(run_id: &str) -> String {
     format!("tb-{run_id}-")
 }
 
-fn random_run_id() -> String {
+pub(crate) fn random_run_id() -> String {
     // Parallel tests can read the same clock value (a coarse clock source
     // in a virtual machine): a per-process sequence number tells them apart.
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

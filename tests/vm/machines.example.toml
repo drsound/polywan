@@ -1,0 +1,95 @@
+# The vm test level's machines (crates/testbed/src/machine/), named by
+# POLYWAN_VM_CONFIG. Every key is required unless marked optional. The
+# addresses below are documentation ranges: the real file, with a host's
+# values, is kept outside the repository.
+
+[driver]
+# The level's lock: one machine runs at a time on the driving host; the
+# lease service of the running machine holds it.
+lock = "/run/lock/polywan-vmlevel"
+# The leases' state directories (and the SSH multiplexing sockets).
+state_dir = "/run/polywan-vmlevel"
+# Results: RESULTS/<revision>/<target>/<case>/<run>/ (the revision is
+# POLYWAN_VM_REVISION, "dev" by default).
+results = "/var/lib/polywan-vm-results"
+# Optional: the netconsole collector's address, the driving host's
+# management address and the port the targets' netconsole sends to.
+netconsole = "192.0.2.1:6666"
+# Admission: the host's free memory minus the machine's configured memory
+# and this overhead must stay above the reserve.
+reserve_mib = 2048
+overhead_mib = 512
+# How long a lease service waits for the lock.
+lock_wait_s = 120
+# The longest lease: the machine is collected and stopped after it.
+max_lease_s = 7200
+# A driver silent for longer than this is taken as hung: its machine is
+# collected and stopped.
+heartbeat_s = 60
+# The bound of the collection before the machine is stopped.
+collect_s = 120
+
+# Optional: the Proxmox host of the `proxmox` targets.
+[proxmox]
+url = "https://192.0.2.10:8006"
+node = "pve"
+# The host's public key, in curl's --pinnedpubkey form: sha256// and the
+# base64 SHA-256 of its SubjectPublicKeyInfo.
+pubkey = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+# The API token, JSON with "full-tokenid" and "value" (root-only file). Its
+# role covers the pool, the bridge and the node's status only: power,
+# network configuration and snapshots of the pool's machines.
+token_file = "/root/.config/polywan-vmlevel/token.json"
+# The pool holding the test machines only.
+pool = "polywan-vmlevel"
+# The bridge of the test networks: management on VLAN 10, the NIC pairs
+# on VLANs 11 to 14, spare VLANs 15 to 20 for hot-plug.
+bridge = "vmbr980"
+
+[ssh]
+# Every target's management address (one runs at a time).
+address = "192.0.2.2"
+user = "root"
+key = "/root/.config/polywan-vmlevel/id_ed25519"
+# known_hosts.<target> for each target: the host key says which machine
+# answers at the shared address.
+known_hosts_dir = "/root/.config/polywan-vmlevel"
+
+[targets.debian13-server]
+backend = "proxmox"
+vmid = 9211
+# The clean snapshot every acquisition restores.
+snapshot = "clean"
+# Optional: the slots setup preflighted for hot-plug (PCI bridge present,
+# add and remove through the token, the guest's event, name and permanent
+# address); a case plugs only into these.
+hotplug_slots = ["net9", "net10"]
+
+[targets.omarchy]
+backend = "proxmox"
+vmid = 9216
+snapshot = "clean"
+hotplug_slots = ["net9", "net10"]
+# Optional: the target's firewall limits new SSH connections (Omarchy's
+# ufw allows six in 30 s): one multiplexed connection per boot.
+ssh_rate_limited = true
+
+# A machine run by QEMU on the driving host (the emulated armv7 target).
+[targets.armv7]
+backend = "qemu"
+binary = "qemu-system-arm"
+machine = "virt"
+# Optional.
+cpu = "cortex-a15"
+cpus = 2
+memory_mib = 1024
+kernel = "/var/lib/polywan-vm/armv7/vmlinuz"
+# Optional.
+initrd = "/var/lib/polywan-vm/armv7/initrd.img"
+append = "root=/dev/vda rw console=ttyAMA0"
+# Never written: every boot starts from the image (-snapshot).
+disk = "/var/lib/polywan-vm/armv7/rootfs.qcow2"
+# The guest's SSH, forwarded to this port of the driving host's loopback.
+ssh_port = 10022
+# QEMU's pid file and the serial console's log.
+run_dir = "/run/polywan-vmlevel"
