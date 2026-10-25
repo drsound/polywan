@@ -4,7 +4,7 @@
 use netlink_packet_route::route::RouteType;
 
 use super::*;
-use crate::netlink::msg::{self, ObservedHop};
+use crate::netlink::msg::{self, ObservedHop, ObservedRule};
 use crate::plan::{Rule, RuleKind};
 
 const WG: u32 = 9;

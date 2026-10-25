@@ -2766,25 +2766,6 @@ fn provider_address(t: &Topology, uplink: Uplink) -> Result<String> {
         .context("the provider's global IPv6 address")
 }
 
-/// Nothing a failed attempt sent reached a provider: no TCP SYN, UDP
-/// datagram or ICMP echo request to a test server on any uplink.
-fn no_server_traffic(all: &[(Uplink, testbed::capture::Packet)], what: &str) {
-    let servers: [testbed::plan::Prefix; 2] = [
-        testbed::plan::SERVERS_V4.parse().unwrap(),
-        testbed::plan::SERVERS_V6.parse().unwrap(),
-    ];
-    let leaked: Vec<&testbed::capture::Packet> = all
-        .iter()
-        .map(|(_, p)| p)
-        .filter(|p| servers.iter().any(|s| p.to(s)) && !p.is_plumbing())
-        .collect();
-    assert!(
-        leaked.is_empty(),
-        "{what}: {}",
-        testbed::capture::listing(leaked.into_iter())
-    );
-}
-
 /// Every attempt failed, within 1 s (AS-68: new local TCP and UDP fail
 /// within 1 s, downlink hosts receive a reset or an ICMP error).
 fn assert_blocked(r: &[testbed::traffic::ConnResult], what: &str) {

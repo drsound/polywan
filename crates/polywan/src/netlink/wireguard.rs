@@ -18,20 +18,16 @@ use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::time::{Duration, SystemTime};
 
+use netlink_packet_core::{
+    NLM_F_ACK, NLM_F_DUMP, NLM_F_DUMP_INTR, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR, NLMSG_OVERRUN,
+};
 use netlink_sys::protocols::NETLINK_GENERIC;
 use netlink_sys::{AsyncSocket, AsyncSocketExt, TokioSocket};
 
-use super::attributes;
+use super::{ENOENT, attributes};
 
 const NLMSG_HEADER: usize = 16;
 const GENL_HEADER: usize = 4;
-const NLMSG_ERROR: u16 = 2;
-const NLMSG_DONE: u16 = 3;
-const NLMSG_OVERRUN: u16 = 4;
-const NLM_F_REQUEST: u16 = 1;
-const NLM_F_ACK: u16 = 4;
-const NLM_F_DUMP: u16 = 0x300;
-const NLM_F_DUMP_INTR: u16 = 0x10;
 
 const GENL_ID_CTRL: u16 = 0x10;
 const CTRL_CMD_GETFAMILY: u8 = 3;
@@ -53,8 +49,6 @@ const WGPEER_A_TX_BYTES: u16 = 8;
 
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
-
-const ENOENT: i32 = 2;
 
 /// How long one read may take, and how many bytes its replies may hold
 /// (PK9-D15): a slower or larger read fails.
@@ -166,11 +160,20 @@ impl Reader {
             Ok(r) => r,
             Err(_) => {
                 // Late replies of the abandoned request must not be taken
-                // for the next one's: a fresh socket.
-                *self = Reader::new().map_err(|e| ReadError::Io(e.to_string()))?;
+                // for the next one's.
+                self.reset()?;
                 Err(ReadError::TimedOut)
             }
         }
+    }
+
+    /// A fresh socket, the family id kept: what is left of an answer
+    /// abandoned on the old one never reaches the next request.
+    fn reset(&mut self) -> Result<(), ReadError> {
+        let family = self.family;
+        *self = Reader::new().map_err(|e| ReadError::Io(e.to_string()))?;
+        self.family = family;
+        Ok(())
     }
 
     async fn read_unbounded(&mut self, ifindex: u32, peers: bool) -> Result<Device, ReadError> {
@@ -265,6 +268,7 @@ impl Reader {
         loop {
             let mut datagram = self.recv().await?;
             bytes += datagram.len();
+            // Whether the dump is read (completely, or its first part).
             let outcome = (|| {
                 if bytes > MAX_BYTES {
                     return Err(ReadError::TooLarge);
@@ -277,7 +281,7 @@ impl Reader {
                         return Err(ReadError::Interrupted);
                     }
                     match part.kind {
-                        NLMSG_DONE => return Ok(Some(())),
+                        NLMSG_DONE => return Ok(true),
                         NLMSG_ERROR => {
                             return Err(match error_code(part.payload)? {
                                 // ENODEV: no device of that index;
@@ -291,35 +295,29 @@ impl Reader {
                             let body = part.payload.get(GENL_HEADER..).ok_or(ReadError::Malformed("short"))?;
                             dump.part(body)?;
                             if !peers {
-                                return Ok(Some(()));
+                                return Ok(true);
                             }
                         }
                         _ => {}
                     }
                 }
-                Ok(None)
+                Ok(false)
             })();
             // The answer holds the device's private key: cleared before it
             // is dropped (best effort, without unsafe code).
             datagram.fill(0);
             std::hint::black_box(&datagram);
             match outcome {
-                Ok(Some(())) if !peers => {
-                    // The rest of the dump, unread, must not reach the next
-                    // request: a fresh socket.
-                    *self = Reader {
-                        family: self.family,
-                        ..Reader::new().map_err(|e| ReadError::Io(e.to_string()))?
-                    };
-                    return dump.finish(false);
+                Ok(true) => {
+                    // The rest of a dump read in part stays unread.
+                    if !peers {
+                        self.reset()?;
+                    }
+                    return dump.finish(peers);
                 }
-                Ok(Some(())) => return dump.finish(true),
-                Ok(None) => {}
+                Ok(false) => {}
                 Err(e) => {
-                    *self = Reader {
-                        family: self.family,
-                        ..Reader::new().map_err(|e| ReadError::Io(e.to_string()))?
-                    };
+                    self.reset()?;
                     return Err(e);
                 }
             }
@@ -421,15 +419,15 @@ fn u64_of(v: &[u8]) -> Option<u64> {
 #[derive(Default)]
 struct Dump {
     header: Option<Header>,
-    parts: usize,
     peers: Vec<Peer>,
 }
 
 impl Dump {
     /// One message's attributes (after the generic netlink header).
     fn part(&mut self, body: &[u8]) -> Result<(), ReadError> {
-        let first = self.parts == 0;
-        self.parts += 1;
+        // A first part without the device is an error: only the first
+        // leaves no header.
+        let first = self.header.is_none();
         let (mut fwmark, mut port) = (None, None);
         for a in attributes(body, 0) {
             let (kind, value) = a.map_err(|_| ReadError::Malformed("device attribute"))?;
@@ -463,24 +461,17 @@ impl Dump {
     /// One peer entry; a continuation (the same key as an earlier entry)
     /// carries only allowed addresses and changes nothing.
     fn peer(&mut self, entry: &[u8]) -> Result<(), ReadError> {
-        let mut key = None;
-        let mut peer = Peer {
-            key: PeerKey([0; 32]),
-            endpoint: None,
-            last_handshake: None,
-            rx_bytes: 0,
-            tx_bytes: 0,
-        };
+        let (mut key, mut endpoint_at, mut last_handshake, mut rx_bytes, mut tx_bytes) = (None, None, None, 0, 0);
         for a in attributes(entry, 0) {
             let (kind, value) = a.map_err(|_| ReadError::Malformed("peer attribute"))?;
             match kind {
                 WGPEER_A_PUBLIC_KEY => {
                     key = Some(<[u8; 32]>::try_from(value).map_err(|_| ReadError::Malformed("public key"))?)
                 }
-                WGPEER_A_ENDPOINT => peer.endpoint = endpoint(value),
-                WGPEER_A_LAST_HANDSHAKE_TIME => peer.last_handshake = handshake(value)?,
-                WGPEER_A_RX_BYTES => peer.rx_bytes = u64_of(value).ok_or(ReadError::Malformed("rx bytes"))?,
-                WGPEER_A_TX_BYTES => peer.tx_bytes = u64_of(value).ok_or(ReadError::Malformed("tx bytes"))?,
+                WGPEER_A_ENDPOINT => endpoint_at = endpoint(value),
+                WGPEER_A_LAST_HANDSHAKE_TIME => last_handshake = handshake(value)?,
+                WGPEER_A_RX_BYTES => rx_bytes = u64_of(value).ok_or(ReadError::Malformed("rx bytes"))?,
+                WGPEER_A_TX_BYTES => tx_bytes = u64_of(value).ok_or(ReadError::Malformed("tx bytes"))?,
                 // The preshared key, the flags, the keepalive interval,
                 // the allowed addresses and the protocol version: skipped.
                 _ => {}
@@ -488,8 +479,13 @@ impl Dump {
         }
         let key = PeerKey(key.ok_or(ReadError::Malformed("peer without a public key"))?);
         if !self.peers.iter().any(|p| p.key == key) {
-            peer.key = key;
-            self.peers.push(peer);
+            self.peers.push(Peer {
+                key,
+                endpoint: endpoint_at,
+                last_handshake,
+                rx_bytes,
+                tx_bytes,
+            });
         }
         Ok(())
     }

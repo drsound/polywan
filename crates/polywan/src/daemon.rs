@@ -876,7 +876,7 @@ pub async fn run(opts: Options) -> Result<()> {
     let scope = Scope::of(&cfg);
     let observer::View {
         mut system,
-        mut interrupted,
+        interrupted,
     } = observer::full(&dumper, &scope)
         .await
         .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
@@ -888,10 +888,13 @@ pub async fn run(opts: Options) -> Result<()> {
     // more look before refusing a tun device as another VPN's (FR-CFG-16).
     if derived.iter().any(crate::overlay::Overlay::maybe_starting) {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let again = observer::full(&dumper, &scope)
+        let rules = observer::rules(&dumper, &[])
             .await
-            .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
-        (system, interrupted) = (again.system, again.interrupted);
+            .map_err(|e| anyhow::anyhow!("reading the rules: {e}"))?;
+        system.rules.clear();
+        for m in &rules {
+            system.apply(&scope, m);
+        }
         derived = crate::overlay::derive(&cfg, &system, &devices);
     }
 
@@ -2220,6 +2223,20 @@ impl Daemon {
             _ => None,
         };
         let mut removed_route = None;
+        // A link deleted or set down, or an IPv4 address removed: its
+        // index, read against the view before the message is applied.
+        let flushed = match &message {
+            RouteNetlinkMessage::DelLink(l) => Some(l.header.index),
+            RouteNetlinkMessage::NewLink(l) => {
+                let i = l.header.index;
+                let down = !l.header.flags.contains(netlink_packet_route::link::LinkFlags::Up);
+                (down && self.system.links.get(&i).is_some_and(|o| o.up)).then_some(i)
+            }
+            RouteNetlinkMessage::DelAddress(a) if a.header.family == netlink_packet_route::AddressFamily::Inet => {
+                Some(a.header.index)
+            }
+            _ => None,
+        };
         let change = match &message {
             RouteNetlinkMessage::NewRoute(r) | RouteNetlinkMessage::DelRoute(r) => {
                 let deleted = matches!(message, RouteNetlinkMessage::DelRoute(_));
@@ -2237,10 +2254,7 @@ impl Daemon {
                         }
                         // A WireGuard overlay's routes or table: its device
                         // is read again (design note 9 D5).
-                        let hops: Vec<u32> = r.nexthops.iter().map(|h| h.ifindex).collect();
-                        for i in self.overlays.concerned_by_route(r.table, &hops) {
-                            self.overlays.touched(&i);
-                        }
+                        self.overlays.touch_route(&r);
                         self.system.apply_route(&self.scope, r, deleted)
                     }
                     None => Change::None,
@@ -2252,21 +2266,23 @@ impl Daemon {
             debug!(ifindex = i, "link changed");
         }
         // A WireGuard overlay's link, or another program's rule (D5, PK9-F14).
-        let concerned = match &change {
-            Change::Link(i) => self.overlays.concerned_by_link(&self.system, Some(*i)),
-            Change::Rule { .. } if port != self.own_port => self.overlays.concerned_by_link(&self.system, None),
-            _ => Vec::new(),
-        };
-        // The kernel deletes a device's IPv4 routes without notifying them:
-        // an overlay's link change re-reads the tables of its routes.
-        if let Change::Link(i) = &change
-            && !concerned.is_empty()
-        {
-            let tables = self.overlays.tables_of(&self.system, *i);
-            self.reread.extend(tables);
+        match &change {
+            Change::Link(i) => self.overlays.touch_link(&self.system, Some(*i)),
+            Change::Rule { .. } if port != self.own_port => self.overlays.touch_link(&self.system, None),
+            _ => {}
         }
-        for i in concerned {
-            self.overlays.touched(&i);
+        // The kernel deletes a device's IPv4 routes without notifying them
+        // when the device goes, goes down or loses its IPv4 addresses: the
+        // tables of the view's routes through it are read again.
+        if let Some(i) = flushed {
+            let tables: BTreeSet<(Family, u32)> = self
+                .system
+                .routes
+                .values()
+                .filter(|r| r.nexthops.iter().any(|h| h.ifindex == i))
+                .map(|r| (r.family, r.table))
+                .collect();
+            self.reread.extend(tables);
         }
         let third_party = port != 0 && port != self.own_port;
         if third_party && let Some(r) = removed_rule {
@@ -3871,14 +3887,12 @@ impl Daemon {
 
     /// Hands the WireGuard reads due to their lane (design note 9 D3).
     fn dispatch_wireguard(&mut self) {
-        let mut seq = self.seq;
         let jobs = self
             .overlays
             .jobs(std::time::Instant::now(), self.cfg.routing.overlay_kill_switch, || {
-                seq += 1;
-                seq
+                self.seq += 1;
+                self.seq
             });
-        self.seq = seq;
         for job in jobs {
             match self.lanes.wireguard(job.clone()) {
                 Ok(()) => {}
@@ -4402,7 +4416,7 @@ impl Daemon {
         self.inspect_nft(true);
         // WireGuard sends no notification for a change of its settings
         // (design note 9 D3).
-        self.overlays.touch_all(&self.system);
+        self.overlays.touch_all();
         if self.full_round.is_none() {
             self.full_round = Some(FullRound {
                 dumped: false,
@@ -4898,10 +4912,9 @@ impl Daemon {
                 self.forgotten(seq, result);
             }
             Done::Wireguard { job, result } => {
-                self.overlays
-                    .completed(job.seq, &job.interface, job.ifindex, result, std::time::Instant::now());
-                // The next pass derives with it and schedules the next poll.
-                self.dirty = true;
+                if self.overlays.completed(&job, result, std::time::Instant::now()) {
+                    self.dirty = true;
+                }
             }
         }
     }

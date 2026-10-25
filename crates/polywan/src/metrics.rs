@@ -173,7 +173,8 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
                 o.families.iter().map(|(f, st)| {
                     (
                         format!("overlay=\"{}\",family=\"{f}\"", label(&o.interface)),
-                        flag(o.derivation == "derived" && st.coverage != "none"),
+                        // Only a derived overlay offers coverage.
+                        flag(st.coverage != crate::overlay::Coverage::None.as_str()),
                     )
                 })
             })

@@ -141,6 +141,13 @@ pub enum Change {
     None,
 }
 
+/// The smallest key of a family, table, destination and metric: `Via::Table`
+/// and the default shape sort first, so that a range from it holds every
+/// route of that destination and metric (and of the tables that follow).
+fn first_key(family: Family, table: u32, destination: Option<(IpAddr, u8)>, metric: u32) -> RouteKey {
+    (family, table, destination, metric, Via::Table, Shape::default())
+}
+
 fn route_key(scope: &Scope, r: &ObservedRoute) -> RouteKey {
     let shape = Shape {
         source: r.source_prefix,
@@ -334,7 +341,7 @@ impl System {
             // map, whose keys start with them (`Via::Table` and the default
             // shape sort first).
             self.routes
-                .range((key.0, key.1, key.2, key.3, Via::Table, Shape::default())..)
+                .range(first_key(key.0, key.1, key.2, key.3)..)
                 .take_while(|(k, _)| (k.0, k.1, k.2, k.3) == (key.0, key.1, key.2, key.3))
                 .any(|(k, _)| k.5 == key.5 && (*k != key || !kept))
         } else {
@@ -356,12 +363,23 @@ impl System {
             .collect()
     }
 
-    /// The routes of one table, in key order: a range of the map, whose
-    /// keys start with the family and the table.
+    /// The routes of one table, in key order.
     pub fn routes_in(&self, family: Family, table: u32) -> impl Iterator<Item = &ObservedRoute> {
+        self.routes_in_tables(family, table..=table)
+    }
+
+    /// The routes of a family's tables `tables`, in key order: a range of
+    /// the map, whose keys start with the family and the table, so that the
+    /// other tables' routes cost nothing.
+    pub fn routes_in_tables(
+        &self,
+        family: Family,
+        tables: std::ops::RangeInclusive<u32>,
+    ) -> impl Iterator<Item = &ObservedRoute> {
+        let last = *tables.end();
         self.routes
-            .range((family, table, None, 0, Via::Table, Shape::default())..)
-            .take_while(move |(k, _)| k.0 == family && k.1 == table)
+            .range(first_key(family, *tables.start(), None, 0)..)
+            .take_while(move |(k, _)| k.0 == family && k.1 <= last)
             .map(|(_, r)| r)
     }
 }
@@ -686,6 +704,26 @@ mod tests {
         // A dump within the last clock tick shows no expiry; one that shows
         // none a minute before the known expiry is a refresh without one.
         assert_eq!(expiries, [Some(soon), None]);
+    }
+
+    #[test]
+    fn the_first_key_sorts_before_every_route_of_its_destination() {
+        let d = Some(("10.0.0.0".parse().unwrap(), 8));
+        let first = first_key(Family::V4, 100, d, 5);
+        let shapes = [
+            Shape::default(),
+            Shape {
+                source: Some(("0.0.0.0".parse().unwrap(), 0)),
+                tos: 0,
+            },
+            Shape { source: None, tos: 1 },
+        ];
+        for via in [Via::Table, Via::Object(0), Via::Hop(0, None), Via::Other] {
+            for shape in shapes {
+                assert!(first <= (Family::V4, 100, d, 5, via, shape), "{via:?} {shape:?}");
+            }
+        }
+        assert!(first_key(Family::V4, 100, None, 0) <= first, "the table's first key");
     }
 
     #[test]

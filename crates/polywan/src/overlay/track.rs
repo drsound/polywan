@@ -17,7 +17,8 @@ use crate::config::Resolved;
 use crate::doc::finding::logged;
 use crate::doc::{Code, Finding, ObjectKind, Severity};
 use crate::events::{EventBody, FindingChange, NewEvent};
-use crate::model::Family;
+use crate::model::{Family, UplinkId};
+use crate::netlink::msg::ObservedRoute;
 use crate::netlink::wireguard::{self, ReadError};
 use crate::plan::{Layout, OverlayInput};
 use crate::system::System;
@@ -67,6 +68,27 @@ struct Tunnel {
     /// authorisation; a growth means the tunnel carried traffic.
     rx: Option<u64>,
     up: bool,
+    /// A WireGuard tunnel, whose traffic the reads show (Tailscale's state
+    /// is tailscaled's to report, package 9c).
+    wireguard: bool,
+}
+
+impl Tunnel {
+    fn new(ifindex: u32, transport: (u32, u32), wireguard: bool) -> Tunnel {
+        Tunnel {
+            ifindex,
+            transport,
+            authorised: None,
+            rx: None,
+            up: false,
+            wireguard,
+        }
+    }
+
+    /// Authorised, its first traffic awaited.
+    fn waiting(&self) -> bool {
+        self.wireguard && self.authorised.is_some() && !self.up
+    }
 }
 
 /// FR-API-6's state of an overlay in a family.
@@ -101,9 +123,10 @@ pub struct Tracker {
     reads: BTreeMap<String, Read>,
     /// The overlays of the last derivation, in declaration order.
     pub current: Vec<Overlay>,
-    /// Since when each present overlay is refused.
-    refused: BTreeMap<String, Instant>,
-    had_default: BTreeSet<(String, Family)>,
+    /// Since when each present overlay is refused, on both clocks (the
+    /// finding's time stays the same across passes).
+    refused: BTreeMap<String, (Instant, SystemTime)>,
+    had_default: BTreeSet<(UplinkId, Family)>,
     tunnels: BTreeMap<String, Tunnel>,
     published: BTreeMap<String, Published>,
     /// The `overlay_not_derived` findings.
@@ -122,14 +145,14 @@ impl Tracker {
     /// Derives every overlay from the view (the producers' snapshot of a
     /// pass, PK9-D13) and asks for the reads it lacks: a WireGuard device
     /// not read on its current incarnation.
-    pub fn derive(&mut self, cfg: &Resolved, system: &System) -> &[Overlay] {
+    pub fn derive(&mut self, cfg: &Resolved, system: &System) {
         self.current = super::derive(cfg, system, &self.devices);
         let configured: BTreeSet<&str> = cfg.overlays.iter().map(|o| o.interface.as_str()).collect();
         self.devices.retain(|i, _| configured.contains(i.as_str()));
         self.reads.retain(|i, _| configured.contains(i.as_str()));
         for o in &self.current {
-            if let (Some(i), Some(l)) = (o.ifindex, system.link_by_name(&o.interface))
-                && l.is_wireguard()
+            if let Some(i) = o.ifindex
+                && o.is_wireguard()
                 && self.devices.get(&o.interface).is_none_or(|(at, _)| *at != i)
             {
                 let r = self.reads.entry(o.interface.clone()).or_default();
@@ -138,7 +161,6 @@ impl Tracker {
                 }
             }
         }
-        &self.current
     }
 
     /// The planner's overlays (FR-ROUTE-7).
@@ -162,76 +184,51 @@ impl Tracker {
 
     /// A notification concerns the WireGuard overlay on `interface`: a
     /// read is owed (D5).
+    #[cfg(test)]
     pub fn touched(&mut self, interface: &str) {
         let r = self.reads.entry(interface.to_owned()).or_default();
         r.wanted = true;
         r.retry = None;
     }
 
+    /// Marks a read owed for the overlays `which` selects.
+    fn touch_where(&mut self, which: impl Fn(&Overlay) -> bool) {
+        for o in self.current.iter().filter(|o| which(o)) {
+            let r = self.reads.entry(o.interface.clone()).or_default();
+            r.wanted = true;
+            r.retry = None;
+        }
+    }
+
     /// Every declared WireGuard overlay present is read again (a full
     /// reconciliation, D5).
-    pub fn touch_all(&mut self, system: &System) {
-        let present: Vec<String> = self
-            .current
-            .iter()
-            .filter(|o| system.link_by_name(&o.interface).is_some_and(|l| l.is_wireguard()))
-            .map(|o| o.interface.clone())
-            .collect();
-        for i in present {
-            self.touched(&i);
+    pub fn touch_all(&mut self) {
+        self.touch_where(Overlay::is_wireguard);
+    }
+
+    /// A route notification: the WireGuard overlays whose link it goes
+    /// through, or whose derived table it is in, are read again (D5).
+    pub fn touch_route(&mut self, r: &ObservedRoute) {
+        if self.current.is_empty() {
+            return;
         }
+        self.touch_where(|o| {
+            o.is_wireguard()
+                && (o.ifindex.is_some_and(|i| r.nexthops.iter().any(|h| h.ifindex == i))
+                    || o.outcome.derived().is_some_and(|d| d.table == r.table))
+        });
     }
 
-    /// The interfaces of the WireGuard overlays a route notification
-    /// concerns: one through their link, or of their derived table.
-    pub fn concerned_by_route(&self, table: u32, ifindexes: &[u32]) -> Vec<String> {
-        self.current
-            .iter()
-            .filter(|o| {
-                o.ifindex.is_some_and(|i| ifindexes.contains(&i))
-                    || o.outcome.derived().is_some_and(|d| d.table == table)
-            })
-            .filter(|o| self.is_wireguard(o))
-            .map(|o| o.interface.clone())
-            .collect()
-    }
-
-    /// The WireGuard overlays present (a rule notification concerns them
-    /// all, D5) or on the link of `ifindex` (by name or by the index last
-    /// seen).
-    pub fn concerned_by_link(&self, system: &System, ifindex: Option<u32>) -> Vec<String> {
-        let name = ifindex.and_then(|i| system.links.get(&i)).map(|l| l.name.as_str());
-        self.current
-            .iter()
-            .filter(|o| match ifindex {
-                None => self.is_wireguard(o),
-                Some(i) => name == Some(o.interface.as_str()) || o.ifindex == Some(i),
-            })
-            .map(|o| o.interface.clone())
-            .collect()
-    }
-
-    /// The tables, in both families, of the routes through `ifindex` and
-    /// of the overlays on it: re-read after a change of its link.
-    pub fn tables_of(&self, system: &System, ifindex: u32) -> BTreeSet<(Family, u32)> {
-        let mut out: BTreeSet<(Family, u32)> = system
-            .routes
-            .values()
-            .filter(|r| r.nexthops.iter().any(|h| h.ifindex == ifindex))
-            .map(|r| (r.family, r.table))
-            .collect();
-        for o in self.current.iter().filter(|o| o.ifindex == Some(ifindex)) {
-            if let Some(d) = o.outcome.derived() {
-                out.extend(Family::ALL.into_iter().map(|f| (f, d.table)));
-            }
-        }
-        out
-    }
-
-    fn is_wireguard(&self, o: &Overlay) -> bool {
-        o.outcome.kind() == Some(Kind::WireGuard)
-            || matches!(o.outcome, Outcome::Waiting)
-            || self.devices.contains_key(&o.interface)
+    /// A link notification of `ifindex` (by name or by the index last
+    /// seen), or another program's rule (`None`): the WireGuard overlays it
+    /// concerns are read again (D5, PK9-F14). A new incarnation is read
+    /// once a derivation finds it unread.
+    pub fn touch_link(&mut self, system: &System, ifindex: Option<u32>) {
+        let name = ifindex.and_then(|i| system.links.get(&i)).map(|l| l.name.clone());
+        self.touch_where(|o| {
+            o.is_wireguard()
+                && ifindex.is_none_or(|i| name.as_deref() == Some(o.interface.as_str()) || o.ifindex == Some(i))
+        });
     }
 
     /// The reads to start now: owed ones, failed ones due for their retry,
@@ -274,23 +271,20 @@ impl Tracker {
         }
     }
 
-    /// A read completed; whether what the derivation reads changed.
-    pub fn completed(
-        &mut self,
-        seq: u64,
-        interface: &str,
-        ifindex: u32,
-        result: Result<wireguard::Device, ReadError>,
-        now: Instant,
-    ) -> bool {
+    /// A read completed; whether a pass is due: what the derivation reads
+    /// changed, or the tunnel came up. A tunnel still awaited is polled
+    /// again.
+    pub fn completed(&mut self, job: &Job, result: Result<wireguard::Device, ReadError>, now: Instant) -> bool {
+        let (interface, ifindex) = (job.interface.as_str(), job.ifindex);
         let Some(r) = self.reads.get_mut(interface) else {
             return false;
         };
-        if r.flight != Some(seq) {
+        if r.flight != Some(job.seq) {
             return false;
         }
         r.flight = None;
         let before = self.devices.get(interface).copied();
+        let mut came_up = false;
         match result {
             Ok(d) => {
                 r.retry = None;
@@ -302,10 +296,14 @@ impl Tracker {
                 {
                     let rx: u64 = peers.iter().map(|p| p.rx_bytes).sum();
                     let handshake = peers.iter().filter_map(|p| p.last_handshake).max();
-                    if handshake.is_some_and(|h| h > at) || t.rx.is_some_and(|base| rx > base) {
+                    if !t.up && (handshake.is_some_and(|h| h > at) || t.rx.is_some_and(|base| rx > base)) {
                         t.up = true;
+                        came_up = true;
                     }
                     t.rx.get_or_insert(rx);
+                    if t.waiting() {
+                        r.poll = Some(now + TUNNEL_POLL);
+                    }
                 }
             }
             // The device is gone or is not WireGuard: the link
@@ -325,7 +323,7 @@ impl Tracker {
                 }
             }
         }
-        self.devices.get(interface).copied() != before
+        came_up || self.devices.get(interface).copied() != before
     }
 
     /// Updates what lasts across passes from the last derivation and the
@@ -338,34 +336,35 @@ impl Tracker {
         authorised: &BTreeSet<(u32, u32)>,
     ) -> (Vec<NewEvent>, bool) {
         let kill_switch = cfg.routing.overlay_kill_switch;
-        let configured: BTreeSet<String> = cfg.overlays.iter().map(|o| o.interface.clone()).collect();
-        self.refused.retain(|i, _| configured.contains(i));
-        self.had_default.retain(|(i, _)| configured.contains(i));
-        self.tunnels.retain(|i, _| configured.contains(i));
-        self.published.retain(|i, _| configured.contains(i));
+        let configured: BTreeSet<&str> = cfg.overlays.iter().map(|o| o.interface.as_str()).collect();
+        let ids: BTreeSet<UplinkId> = cfg.overlays.iter().map(|o| o.id).collect();
+        self.refused.retain(|i, _| configured.contains(i.as_str()));
+        self.had_default.retain(|(id, _)| ids.contains(id));
+        self.tunnels.retain(|i, _| configured.contains(i.as_str()));
+        self.published.retain(|i, _| configured.contains(i.as_str()));
         let wall = SystemTime::now();
         let mut events = Vec::new();
         let mut findings = Vec::new();
-        let final_guard = Layout::of(cfg).priority_base + crate::plan::Layout::PRIORITY_SPAN;
+        let final_guard = *Layout::of(cfg).priorities().end();
         for o in &self.current {
             let i = &o.interface;
             for (f, offer) in &o.offers {
                 if offer.default_route {
-                    self.had_default.insert((i.clone(), *f));
+                    self.had_default.insert((o.id, *f));
                 }
             }
             // The grace of a refusal, measured from the first refusal
             // whatever its reasons (PK9-D14).
             let since = match o.outcome {
-                Outcome::Refused(..) => Some(*self.refused.entry(i.clone()).or_insert(now)),
+                Outcome::Refused(..) => Some(*self.refused.entry(i.clone()).or_insert((now, wall))),
                 _ => {
                     self.refused.remove(i);
                     None
                 }
             };
-            let reported = since.is_some_and(|s| now.duration_since(s) >= GRACE);
+            let reported = since.is_some_and(|(s, _)| now.duration_since(s) >= GRACE);
             if reported && let Some((summary, detail)) = super::message(o, cfg) {
-                let at = wall - now.duration_since(since.expect("refused"));
+                let at = since.expect("refused").1;
                 let mut f = Finding::new(
                     Code::OverlayNotDerived,
                     Severity::Degraded,
@@ -384,28 +383,21 @@ impl Tracker {
             // The authorisation and the tunnel's first traffic (FR-KS-5).
             match (o.outcome.derived(), o.ifindex) {
                 (Some(d), Some(ifindex)) if kill_switch => {
-                    let t = self.tunnels.entry(i.clone()).or_insert(Tunnel {
-                        ifindex,
-                        transport: d.transport,
-                        authorised: None,
-                        rx: None,
-                        up: false,
-                    });
-                    if t.ifindex != ifindex || t.transport != d.transport {
-                        *t = Tunnel {
-                            ifindex,
-                            transport: d.transport,
-                            authorised: None,
-                            rx: None,
-                            up: false,
-                        };
+                    if self
+                        .tunnels
+                        .get(i)
+                        .is_none_or(|t| t.ifindex != ifindex || t.transport != d.transport)
+                    {
+                        let wireguard = o.outcome.kind() == Some(Kind::WireGuard);
+                        self.tunnels
+                            .insert(i.clone(), Tunnel::new(ifindex, d.transport, wireguard));
                     }
+                    let t = self.tunnels.get_mut(i).expect("inserted");
                     if t.authorised.is_none() && authorised.contains(&d.transport) {
                         t.authorised = Some(wall);
                     }
-                    // A WireGuard tunnel awaited is polled; Tailscale's
-                    // state is tailscaled's to report (package 9c).
-                    let waiting = t.authorised.is_some() && !t.up && o.outcome.kind() == Some(Kind::WireGuard);
+                    // A WireGuard tunnel awaited is polled.
+                    let waiting = t.waiting();
                     let r = self.reads.entry(i.clone()).or_default();
                     if waiting && r.poll.is_none() && r.flight.is_none() {
                         r.poll = Some(now + TUNNEL_POLL);
@@ -471,7 +463,7 @@ impl Tracker {
                     let offer = o.offers.get(&f);
                     let default_route = if offer.is_some_and(|o| o.default_route) {
                         "present"
-                    } else if self.had_default.contains(&(o.interface.clone(), f)) {
+                    } else if self.had_default.contains(&(o.id, f)) {
                         "withdrawn"
                     } else {
                         "never_present"
@@ -503,15 +495,7 @@ impl Tracker {
         }
         match self.tunnels.get(interface) {
             None | Some(Tunnel { authorised: None, .. }) => Some("waiting_for_derivation"),
-            Some(t)
-                if !t.up
-                    && self
-                        .current
-                        .iter()
-                        .any(|o| o.interface == interface && o.outcome.kind() == Some(Kind::WireGuard)) =>
-            {
-                Some("waiting_for_tunnel")
-            }
+            Some(t) if t.waiting() => Some("waiting_for_tunnel"),
             Some(_) => None,
         }
     }
@@ -527,7 +511,7 @@ impl Tracker {
             .refused
             .iter()
             .filter(|(i, _)| !self.findings.iter().any(|f| f.object().name.as_str() == i.as_str()))
-            .map(|(_, s)| *s + GRACE);
+            .map(|(_, (s, _))| *s + GRACE);
         reads.chain(graces).min()
     }
 }

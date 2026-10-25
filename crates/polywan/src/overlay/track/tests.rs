@@ -65,6 +65,16 @@ fn system(default: bool) -> System {
     s
 }
 
+/// The read numbered `seq` of wg0.
+fn job(seq: u64) -> Job {
+    Job {
+        seq,
+        interface: "wg0".into(),
+        ifindex: WG,
+        peers: true,
+    }
+}
+
 fn device(fwmark: u32, peers: Option<Vec<Peer>>) -> wireguard::Device {
     wireguard::Device {
         header: Header {
@@ -92,21 +102,18 @@ fn reads_are_coalesced_and_follow_their_completion() {
     assert!(!jobs[0].peers, "the header only without the kill switch");
     t.touched("wg0");
     assert!(t.jobs(now, false, &mut seq).is_empty(), "one in flight");
-    assert!(t.completed(1, "wg0", WG, Ok(device(0xca6c, None)), now));
+    assert!(t.completed(&job(1), Ok(device(0xca6c, None)), now));
     let again = t.jobs(now, false, &mut seq);
     assert_eq!(again.len(), 1, "the read asked for meanwhile follows");
-    assert!(
-        !t.completed(99, "wg0", WG, Ok(device(1, None)), now),
-        "a stale completion"
-    );
-    assert!(!t.completed(again[0].seq, "wg0", WG, Ok(device(0xca6c, None)), now));
+    assert!(!t.completed(&job(99), Ok(device(1, None)), now), "a stale completion");
+    assert!(!t.completed(&job(again[0].seq), Ok(device(0xca6c, None)), now));
     t.derive(&c, &s);
     assert!(t.current[0].outcome.derived().is_some());
     // A failed read keeps what the incarnation's last read gave, and
     // retries after a second.
     t.touched("wg0");
     let j = t.jobs(now, false, &mut seq);
-    assert!(!t.completed(j[0].seq, "wg0", WG, Err(ReadError::TimedOut), now));
+    assert!(!t.completed(&job(j[0].seq), Err(ReadError::TimedOut), now));
     assert!(t.jobs(now, false, &mut seq).is_empty());
     assert_eq!(t.next_wake(), Some(now + Duration::from_secs(1)));
     assert_eq!(t.jobs(now + Duration::from_secs(1), false, &mut seq).len(), 1);
@@ -120,7 +127,7 @@ fn only_the_finding_waits_for_the_grace() {
     t.derive(&c, &s);
     let now = Instant::now();
     let j = t.jobs(now, false, || 1);
-    t.completed(j[0].seq, "wg0", WG, Ok(device(0, None)), now);
+    t.completed(&job(j[0].seq), Ok(device(0, None)), now);
     t.derive(&c, &s);
     assert!(t.inputs()[0].derived.is_none(), "the refusal withdraws at once");
     let (events, changed) = t.observe(&c, now, &BTreeSet::new());
@@ -192,7 +199,7 @@ fn under_the_kill_switch_an_overlay_waits_for_its_transport_then_its_tunnel() {
         rx_bytes: rx,
         tx_bytes: 0,
     };
-    t.completed(1, "wg0", WG, Ok(device(0xca6c, Some(vec![peer(None, 0)]))), now);
+    t.completed(&job(1), Ok(device(0xca6c, Some(vec![peer(None, 0)]))), now);
     t.derive(&c, &s);
     t.observe(&c, now, &BTreeSet::new());
     assert_eq!(
@@ -206,15 +213,13 @@ fn under_the_kill_switch_an_overlay_waits_for_its_transport_then_its_tunnel() {
     assert_eq!(t.next_wake(), Some(now + TUNNEL_POLL));
     let j = t.jobs(now + TUNNEL_POLL, true, || 2);
     assert_eq!(j.len(), 1);
-    t.completed(2, "wg0", WG, Ok(device(0xca6c, Some(vec![peer(None, 0)]))), now);
+    t.completed(&job(2), Ok(device(0xca6c, Some(vec![peer(None, 0)]))), now);
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
     t.observe(&c, now, &t.transports());
     let j = t.jobs(now + TUNNEL_POLL * 2, true, || 3);
     let later = SystemTime::now() + Duration::from_secs(1);
     t.completed(
-        j[0].seq,
-        "wg0",
-        WG,
+        &job(j[0].seq),
         Ok(device(0xca6c, Some(vec![peer(Some(later), 92)]))),
         now,
     );

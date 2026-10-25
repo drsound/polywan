@@ -574,3 +574,30 @@ impl Faults {
         self.steps().iter().any(|l| l.ends_with(" failed"))
     }
 }
+
+/// Nothing a failed attempt sent reached a provider: no TCP SYN, UDP
+/// datagram or ICMP echo request to a test server on any uplink.
+pub fn no_server_traffic(all: &[(Uplink, testbed::capture::Packet)], what: &str) {
+    let servers: [testbed::plan::Prefix; 2] = [
+        testbed::plan::SERVERS_V4.parse().unwrap(),
+        testbed::plan::SERVERS_V6.parse().unwrap(),
+    ];
+    let leaked: Vec<&testbed::capture::Packet> = all
+        .iter()
+        .map(|(_, p)| p)
+        .filter(|p| servers.iter().any(|s| p.to(s)) && !p.is_plumbing())
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "{what}: {}",
+        testbed::capture::listing(leaked.into_iter())
+    );
+}
+
+/// The active finding of `code` in a status document.
+pub fn finding(status: &serde_json::Value, code: ::polywan::doc::Code) -> Option<&serde_json::Value> {
+    status["findings"]
+        .as_array()?
+        .iter()
+        .find(|f| f["code"] == code.as_str())
+}
