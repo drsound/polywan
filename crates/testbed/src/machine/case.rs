@@ -42,8 +42,9 @@ fn case_dir() -> Result<&'static Path> {
     Ok(dir)
 }
 
-/// Writes `text` to `path` (mode `mode`), its first change recorded.
-fn write_recorded(path: &str, text: &str, mode: u32) -> Result<()> {
+/// Writes `text` to `path` (mode `mode`), its first change recorded in
+/// the case's record (SELinux label restored).
+pub(crate) fn write_recorded(path: &str, text: &str, mode: u32) -> Result<()> {
     let dir = case_dir()?;
     let path = Path::new(path);
     installed::make_dirs(dir, path.parent().context("a file's directory")?)?;

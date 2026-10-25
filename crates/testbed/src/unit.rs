@@ -278,11 +278,16 @@ pub(crate) fn main_pid(unit: &str) -> Result<Option<u32>> {
 
 /// `ActiveState/SubState` of a unit, for example `active/running`.
 pub(crate) fn active_state(unit: &str) -> Result<String> {
-    Ok(format!(
-        "{}/{}",
-        property(unit, "ActiveState")?,
-        property(unit, "SubState")?
-    ))
+    // One `systemctl show` for both (it prints them in its own order, by
+    // name).
+    let out = netns::host("systemctl", ["show", "-p", "ActiveState,SubState", unit])?;
+    let value = |name: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+            .unwrap_or_default()
+            .trim()
+    };
+    Ok(format!("{}/{}", value("ActiveState"), value("SubState")))
 }
 
 /// A property of a unit, as `systemctl show --value` prints it.

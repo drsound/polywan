@@ -85,8 +85,8 @@ fn targets() -> Vec<String> {
 
 /// An architecture's build of a binary: `x86_64` from `x86_64`, armv7's
 /// from the environment variable `armv7` names.
-fn for_arch(target: &str, x86_64: PathBuf, armv7: &str) -> Result<PathBuf> {
-    match caps(target).arch {
+fn for_arch(c: &Capabilities, target: &str, x86_64: PathBuf, armv7: &str) -> Result<PathBuf> {
+    match c.arch {
         Arch::X86_64 => Ok(x86_64),
         Arch::Armv7 => std::env::var_os(armv7)
             .map(PathBuf::from)
@@ -94,9 +94,9 @@ fn for_arch(target: &str, x86_64: PathBuf, armv7: &str) -> Result<PathBuf> {
     }
 }
 
-fn acquire(target: &str, case: &str) -> Result<Lease> {
+fn acquire(c: &Capabilities, target: &str, case: &str) -> Result<Lease> {
     assert!(testbed::is_root(), "the vm level needs root on the driving host");
-    let guest = for_arch(target, bin(), "POLYWAN_TESTBED_BIN_ARMV7")?;
+    let guest = for_arch(c, target, bin(), "POLYWAN_TESTBED_BIN_ARMV7")?;
     Lease::acquire(&config_path(), target, case, &bin(), &guest)
 }
 
@@ -117,13 +117,13 @@ fn release(l: Lease) -> Result<()> {
 
 /// Runs `f` on every target, each acquired and released; every target's
 /// failure is reported.
-fn each(case: &str, f: impl Fn(&mut Lease) -> Result<()>) {
+fn each(case: &str, f: impl Fn(&mut Lease, &Capabilities) -> Result<()>) {
     each_where(case, |_| true, f);
 }
 
 /// [`each`] on the targets whose capabilities `keep` accepts (the others
 /// are named and skipped).
-fn each_where(case: &str, keep: impl Fn(&Capabilities) -> bool, f: impl Fn(&mut Lease) -> Result<()>) {
+fn each_where(case: &str, keep: impl Fn(&Capabilities) -> bool, f: impl Fn(&mut Lease, &Capabilities) -> Result<()>) {
     let manifest = manifest();
     let mut failures = Vec::new();
     for t in targets() {
@@ -135,8 +135,8 @@ fn each_where(case: &str, keep: impl Fn(&Capabilities) -> bool, f: impl Fn(&mut 
             eprintln!("{case}: {t} skipped");
             continue;
         }
-        let r = acquire(&t, case).and_then(|mut l| {
-            let outcome = f(&mut l).with_context(|| format!("results in {}", l.results().display()));
+        let r = acquire(c, &t, case).and_then(|mut l| {
+            let outcome = f(&mut l, c).with_context(|| format!("results in {}", l.results().display()));
             let released = release(l);
             outcome.and(released)
         });
@@ -147,10 +147,10 @@ fn each_where(case: &str, keep: impl Fn(&Capabilities) -> bool, f: impl Fn(&mut 
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// The NIC pairs' interfaces (VLANs 11 to 14, both sides).
-fn pairs(m: &Machine) -> Result<Vec<NicInfo>> {
+/// The guest's interfaces of `wanted`, by hardware address.
+fn nics_by_mac(m: &Machine, wanted: &[Nic]) -> Result<Vec<NicInfo>> {
     let nics: Vec<NicInfo> = m.op("vm.nics", &())?;
-    Nic::pairs()
+    wanted
         .iter()
         .map(|p| {
             nics.iter()
@@ -159,6 +159,11 @@ fn pairs(m: &Machine) -> Result<Vec<NicInfo>> {
                 .with_context(|| format!("no interface with {}", p.mac))
         })
         .collect()
+}
+
+/// The NIC pairs' interfaces (VLANs 11 to 14, both sides).
+fn pairs(m: &Machine) -> Result<Vec<NicInfo>> {
+    nics_by_mac(m, &Nic::pairs())
 }
 
 /// What a pair's interface looks like to a case: its name, address and
@@ -172,25 +177,26 @@ fn shape(v: &[NicInfo]) -> Vec<(String, String, Option<bool>)> {
 /// The NIC pairs' router-side interfaces (VLANs 11 to 14), which stay in
 /// the root namespace whatever the fixture adopts.
 fn router_nics(m: &Machine) -> Result<Vec<NicInfo>> {
-    let nics: Vec<NicInfo> = m.op("vm.nics", &())?;
-    Nic::PAIR_VLANS
-        .map(Nic::router)
-        .map(|p| {
-            nics.iter()
-                .find(|n| n.has_mac(&p.mac))
-                .cloned()
-                .with_context(|| format!("no interface with {}", p.mac))
-        })
-        .collect()
+    nics_by_mac(m, &Nic::PAIR_VLANS.map(Nic::router).collect::<Vec<_>>())
 }
 
 fn manifest() -> Manifest {
     Manifest::get().unwrap_or_else(|e| panic!("{e:#}"))
 }
 
-/// `target`'s capabilities (the manifest compiled into the testbed).
-fn caps(target: &str) -> Capabilities {
-    manifest().target(target).unwrap_or_else(|e| panic!("{e:#}")).clone()
+/// The case's teardown (`case.teardown`), which must leave nothing: every
+/// record entry undone, no namespace of the fixture, its unit and
+/// PolyWAN's inactive.
+fn teardown_clean(m: &Machine) -> Result<()> {
+    let t: Teardown = m.op("case.teardown", &())?;
+    ensure!(
+        t.errors.is_empty()
+            && t.namespaces.is_empty()
+            && t.fixture_unit.starts_with("inactive")
+            && t.polywan_unit.starts_with("inactive"),
+        "the case's teardown: {t:?}"
+    );
+    Ok(())
 }
 
 /// The fixture a case with PolyWAN installed uses on `c`'s target: both
@@ -198,13 +204,6 @@ fn caps(target: &str) -> Capabilities {
 /// left alone), host mode as the target's entry says.
 fn fixture_spec(c: &Capabilities) -> Spec {
     Spec::pairs(true, c.pppoe != Pppoe::None, c.mode == Mode::Host)
-}
-
-/// The static `polywan` binary to install, built without the test hooks.
-fn daemon_bin() -> Result<PathBuf> {
-    std::env::var_os("POLYWAN_DAEMON_BIN")
-        .map(PathBuf::from)
-        .context("POLYWAN_DAEMON_BIN must name the static polywan binary to install")
 }
 
 /// PolyWAN's configuration for the fixture's `uplinks`, both families;
@@ -231,12 +230,10 @@ fn polywan_config(uplinks: &[Uplink], host: bool) -> String {
 /// the LAN) configured by the machine's network manager, PolyWAN made to
 /// require the fixture, configured, enabled and started, and routing
 /// checked ([`routes`]).
-fn install_polywan(m: &Machine) -> Result<Spec> {
-    let c = caps(m.name());
-    let spec = fixture_spec(&c);
-    let st: fixture::State = m.op("fixture.install", &spec)?;
-    ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
-    let i = install_package(m)?;
+fn install_polywan(m: &Machine, c: &Capabilities) -> Result<Spec> {
+    let spec = fixture_spec(c);
+    install_fixture(m, &spec)?;
+    let i = install_package(m, c)?;
     let l: Configured = m.op(
         "lines.configure",
         &Lines {
@@ -294,17 +291,19 @@ fn package_file(dir: &std::path::Path, prefix: &str, suffix: &str) -> Result<Pat
 /// PolyWAN's package in the target's format, from [`packages`] (the
 /// `.deb`, the `.rpm`, or the AUR package's directory, built in the
 /// guest); without them, the installed-binary path.
-fn install_package(m: &Machine) -> Result<Installed> {
+fn install_package(m: &Machine, c: &Capabilities) -> Result<Installed> {
     let dir = std::path::Path::new(GUEST_BIN)
         .parent()
         .context("guest path")?
         .display()
         .to_string();
-    let c = caps(m.name());
     let package = match packages() {
         None => {
             let remote = format!("{dir}/polywan");
-            m.push(&for_arch(m.name(), daemon_bin()?, "POLYWAN_DAEMON_BIN_ARMV7")?, &remote)?;
+            m.push(
+                &for_arch(c, m.name(), testbed::polywan::daemon_bin()?, "POLYWAN_DAEMON_BIN_ARMV7")?,
+                &remote,
+            )?;
             Package::Binary(remote)
         }
         Some(p) => match c.package {
@@ -376,9 +375,15 @@ fn balancing(m: &Machine, devices: &[&str], when: &str) -> Result<ServiceStatus>
     .with_context(|| format!("PolyWAN's last status: {:?}", last.borrow()))
 }
 
-/// After a boot: the fixture rebuilt and ready, PolyWAN started by its
-/// enablement and routing again.
-fn after_boot(m: &Machine, when: &str) -> Result<()> {
+/// Installs and starts the fixture of `spec`, which must be ready.
+fn install_fixture(m: &Machine, spec: &Spec) -> Result<fixture::State> {
+    let st: fixture::State = m.op("fixture.install", spec)?;
+    ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
+    Ok(st)
+}
+
+/// Waits for the fixture rebuilt at a boot, which must be ready.
+fn fixture_back(m: &Machine, when: &str) -> Result<()> {
     let st: fixture::State = m.op(
         "fixture.wait",
         &Wait {
@@ -386,6 +391,13 @@ fn after_boot(m: &Machine, when: &str) -> Result<()> {
         },
     )?;
     ensure!(st.phase == Phase::Ready, "the fixture {when}: {st:?}");
+    Ok(())
+}
+
+/// After a boot: the fixture rebuilt and ready, PolyWAN started by its
+/// enablement and routing again.
+fn after_boot(m: &Machine, when: &str) -> Result<()> {
+    fixture_back(m, when)?;
     let s = routes(m, when)?;
     ensure!(s.active == "active/running", "PolyWAN {when}: {s:?}");
     Ok(())
@@ -426,8 +438,7 @@ fn vm_targets_match_their_description() {
         }
     }
     let address = cfg.ssh.address;
-    each("vm_targets_match_their_description", |m| {
-        let c = caps(m.name());
+    each("vm_targets_match_their_description", |m, c| {
         let id: Identity = m.op("vm.identity", &())?;
         let env = id.environment.clone().context("no environment record")?;
         ensure!(env["target"] == m.name(), "environment record of {}", env["target"]);
@@ -457,7 +468,7 @@ fn vm_targets_match_their_description() {
         };
         // Every check is bounded; together they may take minutes (a boot
         // still finishing, servers started and stopped).
-        let findings: Vec<Finding> = m.op_bounded("caps.check", &c, Duration::from_secs(900))?;
+        let findings: Vec<Finding> = m.op_bounded("caps.check", c, Duration::from_secs(900))?;
         for f in findings {
             report(
                 &f.capability,
@@ -472,14 +483,11 @@ fn vm_targets_match_their_description() {
 
         // The fixture: its probes prove provider C's PPPoE server and the
         // simulated Wi-Fi where declared.
-        let mut spec = fixture_spec(&c);
+        let mut spec = fixture_spec(c);
         if c.wifi {
             spec = spec.with_wifi();
         }
-        let fixture = m.op::<_, fixture::State>("fixture.install", &spec).and_then(|st| {
-            ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
-            Ok(st)
-        });
+        let fixture = install_fixture(m, &spec);
         match fixture {
             Err(e) => report("the fixture", Err(e.context(format!("{spec:?}")))),
             Ok(st) => {
@@ -510,14 +518,7 @@ fn vm_targets_match_their_description() {
                     );
                 }
                 report("lines (a NIC pair)", line_by_manager(m, c.lines));
-                let t: Result<Teardown> = m.op("case.teardown", &());
-                report(
-                    "the case's teardown",
-                    t.and_then(|t| {
-                        ensure!(t.errors.is_empty() && t.namespaces.is_empty(), "{t:?}");
-                        Ok("nothing left".into())
-                    }),
-                );
+                report("the case's teardown", teardown_clean(m).map(|()| "nothing left".into()));
             }
         }
         if c.hotplug {
@@ -650,7 +651,7 @@ fn vm_uplinks_have_permanent_addresses() {
     // D8 2: the router-side NICs have a permanent hardware address
     // (`addr_assign_type` 0, IFLA_PERM_ADDRESS kept across an address
     // change); a veth has neither.
-    each("vm_uplinks_have_permanent_addresses", |m| {
+    each("vm_uplinks_have_permanent_addresses", |m, _| {
         for vlan in Nic::PAIR_VLANS {
             let nic = Nic::router(vlan);
             let p: PermanentAddress = m.op("vm.permanent_address", &Mac { mac: nic.mac.clone() })?;
@@ -686,7 +687,7 @@ fn vm_nic_unplug_replug_and_another_port() {
     each_where(
         "vm_nic_unplug_replug_and_another_port",
         |c| c.hotplug,
-        |m| {
+        |m, _| {
             let slots = m.hotplug_slots().to_vec();
             ensure!(
                 slots.len() >= 2,
@@ -735,8 +736,8 @@ fn vm_suspend_and_resume() {
     each_where(
         "vm_suspend_and_resume",
         |c| c.suspend,
-        |m| {
-            install_polywan(m)?;
+        |m, c| {
+            install_polywan(m, c)?;
             let service: ServiceStatus = m.op("installed.status", &())?;
             let before = shape(&router_nics(m)?);
             let boot = m.boot_id().map(str::to_owned);
@@ -809,8 +810,8 @@ fn vm_power_loss_and_reboot() {
     // fixture rebuilt its run at boot, PolyWAN started at boot and routes
     // over the NIC pairs again. The case's teardown then leaves nothing
     // running.
-    each("vm_power_loss_and_reboot", |m| {
-        install_polywan(m)?;
+    each("vm_power_loss_and_reboot", |m, c| {
+        install_polywan(m, c)?;
         let path = "/root/polywan-vmlevel-durable".to_owned();
         let content = m.run_id().to_owned();
         m.op::<_, ()>(
@@ -840,14 +841,7 @@ fn vm_power_loss_and_reboot() {
         m.reset()?;
         ensure!(!ended_cleanly(m, &reset)?, "the reset boot was shut down");
         after_boot(m, "after the reset")?;
-        let t: Teardown = m.op("case.teardown", &())?;
-        ensure!(
-            t.errors.is_empty()
-                && t.namespaces.is_empty()
-                && t.fixture_unit.starts_with("inactive")
-                && t.polywan_unit.starts_with("inactive"),
-            "the case's teardown: {t:?}"
-        );
+        teardown_clean(m)?;
         Ok(())
     });
 }
@@ -881,12 +875,10 @@ fn vm_packaged_unit_routes_over_the_pairs() {
         packages().is_some(),
         "D8 6 installs the packages: POLYWAN_VM_PACKAGES must name the directory tests/vm/run-vm.sh builds"
     );
-    each("vm_packaged_unit_routes_over_the_pairs", |m| {
-        let c = caps(m.name());
-        let spec = fixture_spec(&c);
-        let st: fixture::State = m.op("fixture.install", &spec)?;
-        ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
-        let i = install_package(m)?;
+    each("vm_packaged_unit_routes_over_the_pairs", |m, c| {
+        let spec = fixture_spec(c);
+        install_fixture(m, &spec)?;
+        let i = install_package(m, c)?;
         let format = serde_json::to_value(c.package)?;
         ensure!(
             format.as_str() == Some(i.method.as_str()),
@@ -962,22 +954,9 @@ fn vm_packaged_unit_routes_over_the_pairs() {
         // Every line, the fixture and PolyWAN back by themselves after
         // a reboot.
         m.reboot()?;
-        let st: fixture::State = m.op(
-            "fixture.wait",
-            &Wait {
-                timeout_s: m.scaled(Duration::from_secs(180)).as_secs(),
-            },
-        )?;
-        ensure!(st.phase == Phase::Ready, "the fixture after the reboot: {st:?}");
+        fixture_back(m, "after the reboot")?;
         routed(m, "after the reboot")?;
-        let t: Teardown = m.op("case.teardown", &())?;
-        ensure!(
-            t.errors.is_empty()
-                && t.namespaces.is_empty()
-                && t.fixture_unit.starts_with("inactive")
-                && t.polywan_unit.starts_with("inactive"),
-            "the case's teardown: {t:?}"
-        );
+        teardown_clean(m)?;
         Ok(())
     });
 }
@@ -1027,7 +1006,7 @@ fn vm_fixture_supervises_its_helpers() {
     // guest operation fails; the case's teardown stops it, destroys its
     // run (the NICs back under their names, no namespace left) and removes
     // its unit, after which operations pass again.
-    each("vm_fixture_supervises_its_helpers", |m| {
+    each("vm_fixture_supervises_its_helpers", |m, c| {
         let names = |m: &Machine| -> Result<Vec<(String, String)>> {
             let nics: Vec<NicInfo> = m.op("vm.nics", &())?;
             Ok(Nic::pairs()
@@ -1039,9 +1018,8 @@ fn vm_fixture_supervises_its_helpers() {
                 .collect())
         };
         let before = names(m)?;
-        let spec = fixture_spec(&caps(m.name()));
-        let st: fixture::State = m.op("fixture.install", &spec)?;
-        ensure!(st.phase == Phase::Ready, "{st:?}");
+        let spec = fixture_spec(c);
+        let st = install_fixture(m, &spec)?;
         let mut probes = vec![
             "provider A reaches the test server",
             "provider A answers DHCPv4",
@@ -1088,11 +1066,7 @@ fn vm_fixture_supervises_its_helpers() {
             journal.contains(&format!("degraded: {name}")),
             "the fixture's journal:\n{journal}"
         );
-        let t: Teardown = m.op("case.teardown", &())?;
-        ensure!(
-            t.errors.is_empty() && t.namespaces.is_empty() && t.fixture_unit.starts_with("inactive"),
-            "the case's teardown: {t:?}"
-        );
+        teardown_clean(m)?;
         ensure!(
             m.ssh(&format!("test -e {}", fixture::UNIT_PATH))?.status.code() == Some(1),
             "{} left",
@@ -1144,10 +1118,9 @@ fn vm_wifi_roams_and_survives_a_carrier_loss() {
     each_where(
         "vm_wifi_roams_and_survives_a_carrier_loss",
         |c| c.wifi,
-        |m| {
+        |m, c| {
             let spec = Spec::pairs(true, false, true).with_wifi();
-            let st: fixture::State = m.op("fixture.install", &spec)?;
-            ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
+            let st = install_fixture(m, &spec)?;
             for n in 1..=2 {
                 for p in [
                     format!("access point {n} associates a station"),
@@ -1161,11 +1134,11 @@ fn vm_wifi_roams_and_survives_a_carrier_loss() {
                 st.probes.iter().any(|p| p == "provider W reaches the test server") && st.helpers.len() == 7,
                 "{st:?}"
             );
-            let i = install_package(m)?;
+            let i = install_package(m, c)?;
             let l: Configured = m.op(
                 "lines.configure",
                 &Lines {
-                    manager: caps(m.name()).lines,
+                    manager: c.lines,
                     uplinks: vec![Uplink::A, Uplink::B],
                     pppoe: Pppoe::None,
                     lan: false,
@@ -1260,14 +1233,7 @@ fn vm_wifi_roams_and_survives_a_carrier_loss() {
                 balancing(m, &devices, &format!("after the carrier loss of {ms} ms"))?;
             }
 
-            let t: Teardown = m.op("case.teardown", &())?;
-            ensure!(
-                t.errors.is_empty()
-                    && t.namespaces.is_empty()
-                    && t.fixture_unit.starts_with("inactive")
-                    && t.polywan_unit.starts_with("inactive"),
-                "the case's teardown: {t:?}"
-            );
+            teardown_clean(m)?;
             let left = m.sh(&format!(
             "ls -d /sys/module/mac80211_hwsim {} /etc/NetworkManager/system-connections/polywan-testbed-wifi.nmconnection 2>/dev/null; true",
             wifi::NM_EXCLUSION
@@ -1288,10 +1254,15 @@ fn vm_machinery_recovers_from_failures() {
     // disk and the NIC configuration, has its machine collected and
     // stopped within 3 min, its diagnostics kept; the next acquisition
     // succeeds, on a machine the rollback restored (disk and NICs).
-    let target = targets().into_iter().next().expect("a target");
+    // The first target that can hot-plug a NIC (the case dirties one).
+    let manifest = manifest();
+    let (target, c) = targets()
+        .into_iter()
+        .find_map(|t| manifest.target(&t).ok().filter(|c| c.hotplug).map(|c| (t, c)))
+        .expect("a target with hot-plug");
     let r = (|| -> Result<()> {
         const CASE: &str = "vm_machinery_recovers_from_failures";
-        let m = acquire(&target, CASE)?;
+        let m = acquire(c, &target, CASE)?;
         let e = m
             .op::<_, ()>(
                 "vm.fail",
@@ -1363,7 +1334,7 @@ fn vm_machinery_recovers_from_failures() {
         ensure!(journal > 0, "no journal in {}", results.display());
         let _ = std::fs::remove_dir_all(&dir);
 
-        let m = acquire(&target, CASE)?;
+        let m = acquire(c, &target, CASE)?;
         ensure!(
             m.backend().nic(&slot)?.is_none(),
             "{slot} still configured after the rollback"
@@ -1395,8 +1366,8 @@ fn vm_armv7_control_group_ids_exceed_32_bits() {
     each_where(
         "vm_armv7_control_group_ids_exceed_32_bits",
         |c| c.arch == Arch::Armv7,
-        |m| {
-            install_polywan(m)?;
+        |m, c| {
+            install_polywan(m, c)?;
             let version = m.sh("polywan --version")?;
             ensure!(
                 version.trim() == format!("polywan {}", env!("CARGO_PKG_VERSION")),
@@ -1436,11 +1407,7 @@ fn vm_armv7_control_group_ids_exceed_32_bits() {
                 g.id >> 32,
                 g.inode
             );
-            let t: Teardown = m.op("case.teardown", &())?;
-            ensure!(
-                t.errors.is_empty() && t.namespaces.is_empty(),
-                "the case's teardown: {t:?}"
-            );
+            teardown_clean(m)?;
             Ok(())
         },
     );

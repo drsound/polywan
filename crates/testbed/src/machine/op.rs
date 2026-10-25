@@ -105,7 +105,8 @@ pub fn boot_id() -> Result<String> {
     Ok(fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim().to_owned())
 }
 
-fn read_trimmed(p: impl AsRef<Path>) -> Option<String> {
+/// A small file's content, trimmed; `None` when it cannot be read.
+pub(crate) fn read_trimmed(p: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(p).ok().map(|s| s.trim().to_owned())
 }
 

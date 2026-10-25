@@ -23,7 +23,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::Ipv4Addr;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Backend, Nic};
+use crate::topology::remove_file;
 
 /// A QEMU target.
 #[derive(Clone, Debug, Deserialize)]
@@ -237,14 +238,6 @@ fn qmp_read(r: &mut BufReader<UnixStream>) -> Result<Value> {
     }
 }
 
-/// Removes a file, absent or not.
-fn remove(p: &Path) -> Result<()> {
-    match std::fs::remove_file(p) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("{}", p.display())),
-        _ => Ok(()),
-    }
-}
-
 impl Backend for Qemu {
     fn describe(&self) -> String {
         format!("local QEMU machine {}", self.name)
@@ -285,8 +278,8 @@ impl Backend for Qemu {
         );
         std::fs::create_dir_all(&self.t.run_dir)?;
         let overlay = self.overlay();
-        remove(&overlay)?;
-        remove(&self.serial_log())?;
+        remove_file(&overlay)?;
+        remove_file(&self.serial_log())?;
         let mut c = Command::new("qemu-img");
         c.args(["create", "-q", "-f", "qcow2", "-F", "raw", "-b"])
             .arg(&self.t.disk)
@@ -301,7 +294,7 @@ impl Backend for Qemu {
             "{}: no overlay: the machine is restored (rolled back) before its first start",
             self.name
         );
-        remove(&self.qmp_socket())?;
+        remove_file(&self.qmp_socket())?;
         crate::netns::checked(self.command())?;
         ensure!(self.running()?, "{} did not stay up", self.describe());
         Ok(())
@@ -318,8 +311,8 @@ impl Backend for Qemu {
             ensure!(Instant::now() < end, "QEMU {pid} still running after SIGKILL");
             std::thread::sleep(Duration::from_millis(100));
         }
-        remove(&self.pid_file())?;
-        remove(&self.qmp_socket())
+        remove_file(&self.pid_file())?;
+        remove_file(&self.qmp_socket())
     }
 
     fn reset(&self) -> Result<()> {

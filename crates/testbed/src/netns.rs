@@ -334,15 +334,7 @@ pub fn with_stdin(mut c: Command, input: &[u8]) -> Result<String> {
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().with_context(|| format!("spawning `{what}`"))?;
     child.stdin.take().context("stdin")?.write_all(input)?;
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        bail!(
-            "`{what}` failed ({}): {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    check_output(&format!("`{what}`"), child.wait_with_output()?)
 }
 
 /// Notifications of a namespace as a netlink listener receives them (`ip -o

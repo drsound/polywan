@@ -37,7 +37,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::capabilities::Pppoe;
-use super::case::CASE_DIR;
+use super::case::{self, CASE_DIR};
 use super::{fixture, wifi};
 use crate::installed;
 use crate::netns;
@@ -322,18 +322,6 @@ fn ifupdown(l: &Line) -> Result<String> {
     Ok(i.to_owned())
 }
 
-/// A file of a line's configuration that is not the line itself (a peer,
-/// a script, a unit), its first change recorded: removed (or restored) at
-/// the teardown after what uses it.
-fn write_part(path: &str, text: &str, mode: u32) -> Result<()> {
-    let dir = Path::new(CASE_DIR);
-    let path = Path::new(path);
-    installed::make_dirs(dir, path.parent().context("a file's directory")?)?;
-    installed::keep(dir, path)?;
-    write_new(path, text, mode)?;
-    installed::restorecon(path)
-}
-
 /// netplan files for the lines, one per line matched by the NIC's
 /// address, applied together after PK8-D19's remedy.
 fn netplan(lines: &[Line]) -> Result<Vec<String>> {
@@ -394,7 +382,7 @@ fn networkd_remedy() -> Result<()> {
             },
         )?;
     }
-    write_part(
+    case::write_recorded(
         NETWORKD_DROPIN,
         "# polywan-testbed: PolyWAN's routes and rules are not systemd-networkd's to remove (FR-COEX-1).\n\
          [Network]\nManageForeignRoutingPolicyRules=no\nManageForeignRoutes=no\n",
@@ -472,7 +460,7 @@ fn nm_activated(id: &str) -> Result<()> {
 /// and the script that lets the PPP link take Router Advertisements while
 /// forwarding.
 fn ppp_peer() -> Result<()> {
-    write_part(
+    case::write_recorded(
         &format!("/etc/ppp/peers/{PPP_PEER}"),
         &format!(
             "# polywan-testbed: provider C's PPPoE line of the vm level's fixture, removed at the case's teardown.\n\
@@ -482,7 +470,7 @@ fn ppp_peer() -> Result<()> {
         ),
         0o640,
     )?;
-    write_part(
+    case::write_recorded(
         "/etc/ppp/ipv6-up.d/polywan-testbed",
         "#!/bin/sh\n# polywan-testbed: the PPP link takes Router Advertisements while forwarding.\n\
          iface=${PPP_IFACE:-$1}\nsysctl -q -w \"net.ipv6.conf.$iface.accept_ra=2\"\n",
@@ -512,7 +500,7 @@ fn pppd_unit() -> Result<String> {
     ppp_peer()?;
     let ppp = Uplink::C.l3_iface();
     let parent = ppp_parent();
-    write_part(
+    case::write_recorded(
         &format!("/etc/systemd/network/10-{PPP_PEER}.network"),
         &format!(
             "# polywan-testbed: the PPP link is pppd's, not systemd-networkd's.\n[Match]\nName={ppp}\n[Link]\nUnmanaged=yes\n"
@@ -520,7 +508,7 @@ fn pppd_unit() -> Result<String> {
         0o644,
     )?;
     let _ = netns::host("networkctl", ["reload"]);
-    write_part(
+    case::write_recorded(
         &format!("/etc/systemd/system/{PPP_UNIT}"),
         &format!(
             "# polywan-testbed: provider C's PPPoE line of the vm level's fixture, removed at the case's teardown.\n\

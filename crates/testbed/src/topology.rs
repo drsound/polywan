@@ -1490,6 +1490,8 @@ pub fn destroy_protecting(run_id: &str, work_root: &Path, init: NsId) -> Result<
             )),
         }
     }
+    // `kill_processes` checks the same identities again: the guard holds
+    // for every caller even if this classification goes wrong.
     if let Err(e) = kill_processes(&spaces, init) {
         errors.push(format!("{e:#}"));
     }

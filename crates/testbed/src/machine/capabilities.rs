@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::fixture::{self, RUN_ID};
 use super::lines::Manager;
+use super::op::read_trimmed as read;
 use crate::netns::{self, Ns};
 use crate::topology::prefix;
 
@@ -263,10 +264,6 @@ fn output<const N: usize>(program: &str, args: [&str; N]) -> Result<std::process
 
 fn has(program: &str) -> bool {
     succeeds(&format!("command -v {program}"))
-}
-
-fn read(path: &str) -> Option<String> {
-    fs::read_to_string(path).ok().map(|s| s.trim().to_owned())
 }
 
 /// The name of the interface with hardware address `mac`.
@@ -861,7 +858,7 @@ pub fn pppoe_session(_: ()) -> Result<PppoeSession> {
     let linkname = "tb-vmfx-pppcheck";
     // A line its manager has not brought up is up for the session only
     // (as the fixture's probes leave it).
-    let flags = read(&format!("/sys/class/net/{line}/flags")).with_context(|| format!("no {line}"))?;
+    let flags = read(format!("/sys/class/net/{line}/flags")).with_context(|| format!("no {line}"))?;
     let was_up = u32::from_str_radix(flags.trim_start_matches("0x"), 16).is_ok_and(|f| f & 1 != 0);
     let _ = netns::host("ip", ["netns", "del", scratch.name()]);
     netns::host("ip", ["netns", "add", scratch.name()])?;
@@ -936,7 +933,7 @@ pub fn pppoe_session(_: ()) -> Result<PppoeSession> {
         }
     })();
     // pppd ends with the session; the namespace takes the macvlan.
-    if let Some(pid) = read(&format!("/run/ppp-{linkname}.pid")).and_then(|p| p.lines().next().map(str::to_owned)) {
+    if let Some(pid) = read(format!("/run/ppp-{linkname}.pid")).and_then(|p| p.lines().next().map(str::to_owned)) {
         let _ = netns::host("kill", [pid.as_str()]);
         let _ = netns::host("rm", ["-f", &format!("/run/ppp-{linkname}.pid")]);
     }
