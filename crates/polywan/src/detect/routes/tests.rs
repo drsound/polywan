@@ -167,13 +167,30 @@ fn an_automatic_mode_after_the_guard_names_its_device_and_settings() {
     ));
     let declared = after_guard(&declared_cfg, &s, &devices, &overlays);
     assert!(declared.is_empty(), "{declared:?}");
-    // A conditional lookup of main is lost too; the kernel's are not.
+    // Not the group's (PK9-R10): a conditional lookup of main, an
+    // administrator's lookup of default at another priority than the
+    // kernel's, a suppress rule of an unrelated table.
     let mut s = s;
     s.rules
         .push(rule(30001, Selector::mark(0x5, u32::MAX), Action::Lookup(TABLE_MAIN)));
+    s.rules
+        .push(rule(20000, Selector::default(), Action::Lookup(TABLE_DEFAULT)));
+    s.rules.push(rule(
+        30002,
+        Selector::default(),
+        Action::LookupSuppress {
+            table: 300,
+            prefixlen: 0,
+        },
+    ));
     let d = after_guard(&declared_cfg, &s, &devices, &overlays);
-    assert_eq!(d.len(), 1, "{d:?}");
-    assert_eq!(d[0].object.name.as_str(), "ipv4 priority 30001");
+    let mut names: Vec<&str> = d.iter().map(|d| d.object.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["ipv4 priority 20000", "ipv4 priority 30001", "ipv4 priority 30002"],
+        "{d:?}"
+    );
 }
 
 #[test]
@@ -194,6 +211,14 @@ fn tailscale_rules_are_reported_only_without_its_overlay() {
     let overlays = crate::overlay::derive(&declared, &s, &Devices::new());
     assert!(matches!(overlays[0].outcome, Outcome::Derived(Kind::Tailscale, _)));
     assert!(after_guard(&declared, &s, &Devices::new(), &overlays).is_empty());
+    // A rule with Tailscale's mask but neither its mark nor its lookups.
+    let mut other = s.clone();
+    other
+        .rules
+        .push(rule(5300, Selector::mark(0x10000, TAILSCALE_MASK), Action::Lookup(300)));
+    let d = after_guard(&declared, &other, &Devices::new(), &overlays);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].object.name.as_str(), "ipv4 priority 5300");
     // An unknown table: the generic remedy.
     let s = system(
         vec![route(300, Some("10.0.0.0/8"), ETH, 0)],

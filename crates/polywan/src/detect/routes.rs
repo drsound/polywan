@@ -21,9 +21,8 @@ use crate::plan::{Action, Layout, Selector};
 use crate::system::System;
 use crate::vpn::{choice_key, describe, link_name, main_short, route_object};
 
-/// The kernel's `default` and `local` tables.
+/// The kernel's `default` table.
 const TABLE_DEFAULT: u32 = 253;
-const TABLE_LOCAL: u32 = 255;
 
 /// The table a rule looks up, whatever its selectors.
 fn lookup_table(r: &ObservedRule) -> Option<u32> {
@@ -63,71 +62,73 @@ pub fn observed(
     v
 }
 
+/// The kernel's own rules: `32766: lookup main`, `32767: lookup default`.
+fn kernel_rule(r: &ObservedRule) -> bool {
+    matches!(
+        (r.priority, &r.shape),
+        (32766, Some((s, Action::Lookup(TABLE_MAIN)))) | (32767, Some((s, Action::Lookup(TABLE_DEFAULT))))
+            if *s == Selector::default()
+    )
+}
+
+/// An automatic mode's inverted rule, `not fwmark V/M lookup T`: (V, M, T).
+fn inverted(r: &ObservedRule) -> Option<(u32, u32, u32)> {
+    match &r.shape {
+        Some((s, Action::Lookup(t))) if s.invert => {
+            let (v, m) = s.fwmark?;
+            (*s == Selector {
+                invert: true,
+                ..Selector::mark(v, m)
+            })
+            .then_some((v, m, *t))
+        }
+        _ => None,
+    }
+}
+
+/// An unconditional `suppress_prefixlength 0` lookup: its table.
+fn suppress_all(r: &ObservedRule) -> Option<u32> {
+    match &r.shape {
+        Some((s, Action::LookupSuppress { table, prefixlen: 0 })) if *s == Selector::default() => Some(*table),
+        _ => None,
+    }
+}
+
+/// tailscaled's bypass rules, `fwmark V/0x00ff0000 lookup main` or
+/// `lookup default`: V.
+fn tailscale_bypass(r: &ObservedRule) -> Option<u32> {
+    match &r.shape {
+        Some((s, Action::Lookup(TABLE_MAIN | TABLE_DEFAULT))) => match s.fwmark {
+            Some((v, TAILSCALE_MASK)) if v != 0 && *s == Selector::mark(v, TAILSCALE_MASK) => Some(v),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Lookup rules of other software after PolyWAN's final guard
 /// (`foreign_rule_after_guard`), in the managed families. Not reported
-/// (PK9-R10): the kernel's rules (an unconditional lookup of `main` or
-/// `default`) and the rules of a declared overlay's tool: tailscaled's
-/// (its byte of the mark, its table) while its overlay is derived, and a
-/// WireGuard overlay's automatic mode, which `overlay_not_derived` reports
-/// with this code as related (the inverted rule of its device's mark and
-/// the family's `suppress_prefixlength 0` rule). An undeclared device's
-/// automatic mode is one finding, on its inverted rule, naming the device
-/// with FR-ROUTE-7's settings; `overlays` gives the remedies the overlays
-/// already propose, so that the pairs differ.
+/// (PK9-R10), each rule identified by its whole shape and family: the
+/// kernel's rules at their priorities; the rules of a declared overlay's
+/// tool: tailscaled's (its bypass mark's lookups of `main` and `default`,
+/// the unconditional lookup of its table) while its overlay is derived, and
+/// a declared WireGuard overlay's automatic mode, which
+/// `overlay_not_derived` reports with this code as related (the inverted
+/// rule of its device's mark looking up a table with its routes, and the
+/// family's `suppress_prefixlength 0` lookup of `main` or of that table).
+/// An undeclared tool's group is one finding, on its inverted rule (an
+/// automatic mode, naming the device with FR-ROUTE-7's settings) or on the
+/// lookup of its table (tailscaled's); `overlays` gives the remedies the
+/// overlays already propose, so that the pairs differ.
 pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays: &[Overlay]) -> Vec<Detection> {
     let layout = Layout::of(cfg);
     let guard = *layout.priorities().end();
     let protocol = cfg.routing.route_protocol;
-    let tailscale_tables: BTreeSet<u32> = overlays
-        .iter()
-        .filter_map(|o| match o.outcome {
-            Outcome::Derived(Kind::Tailscale, d) => Some(d.table),
-            _ => None,
-        })
-        .collect();
-    let automatic: BTreeSet<u32> = overlays
-        .iter()
-        .filter(|o| matches!(o.outcome, Outcome::Refused(_, Refusal::AutomaticMode { .. })))
-        .filter_map(|o| match devices.get(&o.interface) {
-            Some((_, Device::Read(h))) => Some(h.fwmark),
-            _ => None,
-        })
-        .collect();
-    let inverted_mark = |r: &ObservedRule| match &r.shape {
-        Some((s, Action::Lookup(_))) if s.invert => s.fwmark.map(|(v, _)| v),
-        _ => None,
-    };
-    let suppress_all = |r: &ObservedRule| matches!(&r.shape, Some((s, Action::LookupSuppress { prefixlen: 0, .. })) if *s == Selector::default());
-    let tailscale_rules = system.rules.iter().any(|q| {
-        matches!(&q.shape, Some((s, Action::Lookup(TABLE_MAIN)))
-            if s.fwmark.is_some_and(|(v, m)| v != 0 && m == TAILSCALE_MASK))
-    });
-    let candidates: Vec<(&ObservedRule, u32)> = system
-        .rules
-        .iter()
-        .filter(|r| {
-            cfg.manages(r.family)
-                && r.priority > guard
-                && !r.l3mdev
-                && !crate::reconcile::is_own_rule(r, layout, protocol)
-        })
-        .filter_map(|r| Some((r, lookup_table(r)?)))
-        .filter(|(r, table)| {
-            let kernel =
-                matches!(&r.shape, Some((s, Action::Lookup(TABLE_MAIN | TABLE_DEFAULT))) if *s == Selector::default());
-            let tailscaled = !tailscale_tables.is_empty()
-                && (tailscale_tables.contains(table)
-                    || r.shape
-                        .as_ref()
-                        .is_some_and(|(s, _)| s.fwmark.is_some_and(|(_, m)| m == TAILSCALE_MASK)));
-            !kernel && *table != TABLE_LOCAL && !tailscaled && !inverted_mark(r).is_some_and(|m| automatic.contains(&m))
-        })
-        .collect();
-    // The interfaces each table's routes of a family go through, read once
+    // The interfaces a table's routes of a family go through, read once
     // and only for the rules concerned: another table may hold a full
     // routing table.
     let mut through: BTreeMap<(Family, u32), BTreeSet<u32>> = BTreeMap::new();
-    let mut through_of = |f: Family, table: u32| -> Vec<&crate::netlink::msg::ObservedLink> {
+    let mut through_of = |f: Family, table: u32| -> BTreeSet<u32> {
         through
             .entry((f, table))
             .or_insert_with(|| {
@@ -136,44 +137,87 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
                     .flat_map(|r| r.nexthops.iter().map(|h| h.ifindex))
                     .collect()
             })
-            .iter()
-            .filter_map(|i| system.links.get(i))
-            .collect()
+            .clone()
     };
-    let mut free: Option<Free<'_>> = None;
-    let mut proposals: BTreeMap<String, Option<(u32, u32)>> = BTreeMap::new();
-    let mut out = Vec::new();
-    // The families of an automatic mode, whose suppress rule is part of it.
-    let mut automatic_families: BTreeSet<Family> = system
+    let derived_tailscale: Vec<(u32, u32)> = overlays
+        .iter()
+        .filter_map(|o| match o.outcome {
+            Outcome::Derived(Kind::Tailscale, d) => Some((d.transport.0, d.table)),
+            _ => None,
+        })
+        .collect();
+    // Declared WireGuard overlays in automatic mode: their link and mark.
+    let automatic: Vec<(u32, u32)> = overlays
+        .iter()
+        .filter(|o| matches!(o.outcome, Outcome::Refused(_, Refusal::AutomaticMode { .. })))
+        .filter_map(|o| match devices.get(&o.interface) {
+            Some((i, Device::Read(h))) if o.ifindex == Some(*i) => Some((*i, h.fwmark)),
+            _ => None,
+        })
+        .collect();
+    let bypass_values: BTreeSet<(Family, u32)> = system
         .rules
         .iter()
-        .filter(|r| inverted_mark(r).is_some_and(|m| automatic.contains(&m)))
-        .map(|r| r.family)
+        .filter_map(|q| Some((q.family, tailscale_bypass(q)?)))
         .collect();
-    // The families of tailscaled's rules found, whose mark rules are part
-    // of that finding.
-    let mut tailscale_families: BTreeSet<Family> = BTreeSet::new();
+    let after: Vec<&ObservedRule> = system
+        .rules
+        .iter()
+        .filter(|r| {
+            cfg.manages(r.family)
+                && r.priority > guard
+                && !r.l3mdev
+                && !kernel_rule(r)
+                && !crate::reconcile::is_own_rule(r, layout, protocol)
+        })
+        .collect();
+    // The groups' tables per family: an automatic mode's (declared or
+    // not) and tailscaled's; their companion rules belong to them.
+    let mut automatic_tables: BTreeSet<(Family, u32)> = BTreeSet::new();
+    let mut tailscale_found: BTreeSet<(Family, u32)> = BTreeSet::new();
+    let mut free: Option<Free<'_>> = None;
+    let mut proposals: BTreeMap<String, Option<(u32, u32)>> = BTreeMap::new();
     let mut found: Vec<(&ObservedRule, String, String)> = Vec::new();
-    for &(r, table) in &candidates {
+    for &r in &after {
+        let Some(table) = lookup_table(r) else {
+            continue;
+        };
+        let f = r.family;
+        // A derived Tailscale overlay's own rules.
+        if derived_tailscale.iter().any(|(v, t)| {
+            tailscale_bypass(r) == Some(*v)
+                || (r
+                    .shape
+                    .as_ref()
+                    .is_some_and(|(s, a)| *s == Selector::default() && *a == Action::Lookup(*t)))
+        }) {
+            continue;
+        }
+        let links = through_of(f, table);
+        if let Some((v, m, t)) = inverted(r) {
+            // A declared overlay's automatic mode.
+            if automatic.iter().any(|(i, mark)| mark & m == v && links.contains(i)) {
+                automatic_tables.insert((f, t));
+                continue;
+            }
+        }
         let p = r.priority;
         let why = format!(
             "the rule at priority {p} looks up table {table}, but PolyWAN's rules end at priority {guard} with a rule that stops every lookup, so the rule never sees the traffic PolyWAN routes"
         );
-        let links = through_of(r.family, table);
-        let found_one = if let Some(l) = links
-            .iter()
-            .find(|l| l.is_wireguard())
-            .filter(|_| inverted_mark(r).is_some())
-        {
+        let link_of = |pred: &dyn Fn(&crate::netlink::msg::ObservedLink) -> bool| {
+            links.iter().filter_map(|i| system.links.get(i)).find(|l| pred(l))
+        };
+        let (tool, detail) = if let (Some(l), Some(_)) = (link_of(&|l| l.is_wireguard()), inverted(r)) {
             let i = &l.name;
-            automatic_families.insert(r.family);
+            automatic_tables.insert((f, table));
             let pair = *proposals.entry(i.clone()).or_insert_with(|| {
-                let f = free.get_or_insert_with(|| {
-                    let mut f = Free::new(cfg, system, devices);
-                    overlays.iter().filter_map(|o| o.remedy).for_each(|p| f.reserve(p));
-                    f
+                let fr = free.get_or_insert_with(|| {
+                    let mut fr = Free::new(cfg, system, devices);
+                    overlays.iter().filter_map(|o| o.remedy).for_each(|p| fr.reserve(p));
+                    fr
                 });
-                f.take()
+                fr.take()
             });
             let remedy = pair.map_or_else(
                 || format!("To route through {i} with PolyWAN, declare it as an [[overlay]] and give it its own table and a firewall mark outside PolyWAN's bits"),
@@ -185,13 +229,12 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
                     "{remedy}; to route without it, remove the rule. Why: {why}; it is the automatic mode of wg-quick (Table = auto) or of NetworkManager for {i}."
                 ),
             )
-        } else if let Some(l) = links
-            .iter()
-            .find(|l| l.kind.as_deref() == Some("tun"))
-            .filter(|_| tailscale_rules)
+        } else if let Some(l) = link_of(&|l| l.kind.as_deref() == Some("tun"))
+            .filter(|_| bypass_values.iter().any(|(bf, _)| *bf == f))
+            .filter(|_| r.shape.as_ref().is_some_and(|(s, _)| *s == Selector::default()))
         {
             let i = &l.name;
-            tailscale_families.insert(r.family);
+            tailscale_found.insert((f, table));
             (
                 format!("Tailscale's rule for {i}"),
                 format!(
@@ -207,21 +250,24 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
                 ),
             )
         };
-        found.push((r, found_one.0, found_one.1));
+        found.push((r, tool, detail));
     }
-    for (r, tool, detail) in found {
-        // An automatic mode's suppress rule, and tailscaled's mark rules,
-        // belong to their tool's finding.
-        let tailscale_mark = r
-            .shape
-            .as_ref()
-            .is_some_and(|(s, _)| s.fwmark.is_some_and(|(_, m)| m == TAILSCALE_MASK));
-        if (suppress_all(r) && automatic_families.contains(&r.family))
-            || (tailscale_mark && tailscale_families.contains(&r.family))
-        {
-            continue;
-        }
-        out.push(Detection {
+    found
+        .into_iter()
+        .filter(|(r, _, _)| {
+            // An automatic mode's suppress rule (of main or of its table),
+            // and tailscaled's bypass rules beside its table's rule, belong
+            // to their group.
+            let f = r.family;
+            let automatic_companion = suppress_all(r).is_some_and(|t| {
+                automatic_tables
+                    .iter()
+                    .any(|(af, at)| *af == f && (t == TABLE_MAIN || t == *at))
+            });
+            let tailscale_companion = tailscale_bypass(r).is_some() && tailscale_found.iter().any(|(tf, _)| *tf == f);
+            !automatic_companion && !tailscale_companion
+        })
+        .map(|(r, tool, detail)| Detection {
             code: Code::ForeignRuleAfterGuard,
             object: rule_object(r),
             summary: format!(
@@ -230,9 +276,8 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
                 r.priority
             ),
             detail,
-        });
-    }
-    out
+        })
+        .collect()
 }
 
 /// Main-table routes PolyWAN's rules never use (INV-1): a default route
