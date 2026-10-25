@@ -206,13 +206,11 @@ flatpak = true
 [targets.fedora44-workstation]
 # Fedora 44 Workstation: SELinux enforcing, firewalld (FedoraWorkstation
 # zone), NetworkManager, systemd-resolved, Secure Boot, the VPN plugins
-# Fedora installs. Not yet a desktop: the kickstart's text install left
-# multi-user.target as the default, so no display manager runs (the
-# provisioning's fix, setting graphical.target, waits for the machine's
-# next provisioning).
+# Fedora installs. A desktop: the provisioning sets graphical.target (the
+# kickstart's text install leaves multi-user.target), so GDM's greeter runs.
 arch = "x86_64"
 mode = "host"
-desktop = false
+desktop = true
 lines = "nm"
 package = "rpm"
 kernel_series = "7.2"
