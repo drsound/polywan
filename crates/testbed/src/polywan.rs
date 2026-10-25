@@ -328,6 +328,11 @@ impl Polywan {
         self.unit_options = options;
     }
 
+    /// The daemon's process, if it runs.
+    pub fn pid(&self) -> Option<u32> {
+        self.daemon.as_ref().and_then(Daemon::pid)
+    }
+
     /// The unit the daemon runs as: an error unless it was started under one.
     pub fn unit(&self) -> Result<&crate::unit::Unit> {
         self.daemon

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use testbed::agent::Held;
-use testbed::netns::exited;
+use testbed::netns::{self, exited};
 use testbed::plan::{Family, Node, TCP_PORT, TCP_PORT_HTTPS, Uplink};
 use testbed::polywan::{self, HealthSpec, succeeded};
 use testbed::sendmail::{Call, Mode, Stub};
@@ -2239,6 +2239,10 @@ fn as51_socket_access() -> Result<()> {
     // A change of the status socket's access closes its connections, also
     // one whose request is still arriving: it gets no answer.
     let status_path = status.display().to_string();
+    // The daemon's process: its listeners are found by it (they keep the
+    // staging name they were bound to), in the router namespace or, under
+    // the unit, in the host's, whatever its threads are called.
+    let owner = format!("pid={},", f.pid().context("the daemon's process")?);
     let pending = || -> Result<_> {
         let held = t.agent_child(&[
             "hold",
@@ -2251,14 +2255,13 @@ fn as51_socket_access() -> Result<()> {
             "15",
         ])?;
         // Connected means queued: a connection the daemon accepts after the
-        // change belongs to the new access and stays open. The daemon's
-        // listeners keep the name they were bound to (a staging path),
-        // so they are found by process; Recv-Q counts the queue.
+        // change belongs to the new access and stays open. Recv-Q of its
+        // listening stream sockets counts the queue.
         t.wait_for("the held connections accepted", Duration::from_secs(5), || {
-            let out = t.router().run("ss", ["-xlnpH"])?;
+            let out = t.router().run("ss", ["-xlnpH"])? + &netns::host("ss", ["-xlnpH"])?;
             let queues: Vec<_> = out
                 .lines()
-                .filter(|l| l.contains("((\"polywan\","))
+                .filter(|l| l.starts_with("u_str") && l.contains(&owner))
                 .map(|l| l.split_whitespace().nth(2))
                 .collect();
             Ok(!queues.is_empty() && queues.iter().all(|q| *q == Some("0")))

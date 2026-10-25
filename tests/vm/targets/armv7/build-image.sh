@@ -54,7 +54,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mmdebstrap --mode=root --arch=armhf --variant=standard \
+# In a mount namespace of its own: mmdebstrap makes every mount private in
+# root mode (`mount --make-rprivate /`), which would stop the driving
+# host's mounts from propagating, network namespaces' included
+# (tests/package/lifecycle.sh refuses a host whose / is not shared).
+unshare --mount mmdebstrap --mode=root --arch=armhf --variant=standard \
   --include=linux-image-armmp-lpae,openssh-server,ifupdown,dhcpcd-base,apparmor,ca-certificates \
   --dpkgopt='path-exclude=/usr/share/doc/*' --dpkgopt='path-exclude=/usr/share/man/*' \
   --dpkgopt='path-include=/usr/share/doc/*/copyright' \
