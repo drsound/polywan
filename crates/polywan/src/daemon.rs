@@ -2274,6 +2274,20 @@ impl Daemon {
             }
             _ => None,
         };
+        // A link change of a VPN-type interface (FR-ROUTE-9, §12.2): the
+        // kernel changes its routes' flags, and removes its IPv4 routes
+        // when it goes down, without notifications.
+        let vpn_link = match &message {
+            RouteNetlinkMessage::NewLink(l) => {
+                crate::netlink::msg::ObservedLink::parse(l).is_some_and(|l| crate::vpn::vpn_interface(&self.cfg, &l))
+            }
+            RouteNetlinkMessage::DelLink(l) => self
+                .system
+                .links
+                .get(&l.header.index)
+                .is_some_and(|l| crate::vpn::vpn_interface(&self.cfg, l)),
+            _ => false,
+        };
         let change = match &message {
             RouteNetlinkMessage::NewRoute(r) | RouteNetlinkMessage::DelRoute(r) => {
                 let deleted = matches!(message, RouteNetlinkMessage::DelRoute(_));
@@ -2324,6 +2338,12 @@ impl Daemon {
                 .map(|r| (r.family, r.table))
                 .collect();
             self.reread.extend(tables);
+        }
+        if vpn_link {
+            for f in Family::ALL {
+                self.reread.insert((f, crate::netlink::msg::TABLE_MAIN));
+                self.reread.insert((f, self.layout.vpn_default_table()));
+            }
         }
         let third_party = port != 0 && port != self.own_port;
         if third_party && let Some(r) = removed_rule {
