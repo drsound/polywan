@@ -351,3 +351,39 @@ fn a_failing_device_touched_by_notifications_keeps_its_backoff() {
     assert!(t.jobs(now, false, || 2).is_empty(), "the hint waits for the retry");
     assert_eq!(t.jobs(now + Duration::from_secs(1), false, || 3).len(), 1);
 }
+
+#[test]
+fn a_tunnel_poll_waits_for_a_failures_retry() {
+    // PK9-R8: a waiting tunnel's 5 s poll never reads before the backoff.
+    let c = cfg(true);
+    let s = system(true);
+    let mut t = Tracker::new(
+        [(
+            "wg0".to_owned(),
+            (
+                WG,
+                Device::Read(Header {
+                    fwmark: 0xca6c,
+                    listen_port: 1,
+                }),
+            ),
+        )]
+        .into(),
+    );
+    let now = Instant::now();
+    t.derive(&c, &s);
+    let applied = t.transports();
+    t.observe(&c, now, &applied);
+    // Failures until the backoff exceeds the poll's 5 s.
+    let mut at = now;
+    for n in 1..=4 {
+        let j = t.jobs(at + TUNNEL_POLL, true, || n);
+        t.completed(&j[0], Err(ReadError::TimedOut), at + TUNNEL_POLL);
+        at += TUNNEL_POLL;
+    }
+    t.observe(&c, at, &applied);
+    let wake = t.next_wake().unwrap();
+    assert!(wake > at + TUNNEL_POLL, "the retry's time, not the poll's");
+    assert!(t.jobs(at + TUNNEL_POLL, true, || 9).is_empty());
+    assert_eq!(t.jobs(wake, true, || 10).len(), 1);
+}

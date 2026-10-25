@@ -58,8 +58,8 @@ struct Read {
     retry: Option<(Instant, Duration)>,
     /// The next poll of a tunnel awaited.
     poll: Option<Instant>,
-    /// Counts the device's incarnations: a deletion of its link, or lost
-    /// notifications, start a new one (PK9-R3).
+    /// Counts the device's incarnations: a deletion of its link starts a
+    /// new one (PK9-R3; lost notifications only read it again, PK9-F34).
     incarnation: u64,
 }
 
@@ -270,9 +270,10 @@ impl Tracker {
             if r.flight.is_some() {
                 continue;
             }
-            // An owed read waits for a failure's retry (PK9-F35).
+            // An owed read and a poll wait for a failure's retry (PK9-F35,
+            // PK9-R8).
             let retry_due = r.retry.is_none_or(|(at, _)| now >= at);
-            let due = (r.wanted || r.retry.is_some()) && retry_due || r.poll.is_some_and(|at| now >= at);
+            let due = retry_due && (r.wanted || r.retry.is_some() || r.poll.is_some_and(|at| now >= at));
             if !due {
                 continue;
             }
@@ -548,7 +549,9 @@ impl Tracker {
             .reads
             .values()
             .filter(|r| r.flight.is_none())
-            .flat_map(|r| r.retry.map(|(at, _)| at).into_iter().chain(r.poll));
+            // A failure's retry comes first: an owed read or a poll waits
+            // for it.
+            .filter_map(|r| r.retry.map(|(at, _)| at).or(r.poll));
         let graces = self
             .refused
             .iter()
