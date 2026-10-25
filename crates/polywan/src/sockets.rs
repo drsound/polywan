@@ -50,20 +50,34 @@ fn sanitise(s: &str, max: usize) -> String {
 /// A process's start time (field 22 of `/proc/PID/stat`), which tells a
 /// process from a later one with the same identifier.
 fn start_time(pid: u32) -> Option<u64> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The name in parentheses may hold spaces: the fields after it.
-    let rest = &stat[stat.rfind(')')? + 2..];
-    rest.split(' ').nth(19)?.parse().ok()
+    let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    // The name in parentheses may hold spaces and bytes of any kind: the
+    // fields after it, ASCII.
+    let rest = stat.get(stat.iter().rposition(|b| *b == b')')? + 2..)?;
+    std::str::from_utf8(rest).ok()?.split(' ').nth(19)?.parse().ok()
 }
 
 /// The systemd unit of a process, from its unified control group.
 fn unit(pid: u32) -> Option<String> {
-    let text = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    unit_of(&fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?)
+}
+
+/// The systemd unit in a `/proc/PID/cgroup` text.
+fn unit_of(text: &str) -> Option<String> {
     let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
     let last = path
         .rsplit('/')
         .find(|c| c.ends_with(".service") || c.ends_with(".scope"))?;
-    Some(sanitise(last, 128))
+    // A user's own unit is named with its manager's, which its user cannot
+    // choose: `user@1000.service/sshd.service`.
+    let unit = match path
+        .split('/')
+        .find(|c| c.starts_with("user@") && c.ends_with(".service"))
+    {
+        Some(manager) if manager != last => format!("{manager}/{last}"),
+        _ => last.to_owned(),
+    };
+    Some(sanitise(&unit, 128))
 }
 
 /// The holders of `inodes` among the processes, scanned from where the
@@ -155,7 +169,9 @@ fn reported<'a>(field: u32, transports: &BTreeSet<(u32, u32)>, sockets: &'a [Soc
         .iter()
         .filter(|s| s.mark & !field != 0 && !transports.iter().any(|(value, mask)| s.mark & mask == *value))
         .collect();
-    v.sort_by_key(|s| (s.protocol, s.local, s.remote, s.inode));
+    // Listening and unconnected sockets first: connections accepted on a
+    // marked listener inherit its mark, and must not crowd out the others.
+    v.sort_by_key(|s| (s.remote.is_some(), s.protocol, s.local, s.remote, s.inode));
     v.truncate(REPORTED);
     v
 }
@@ -251,6 +267,19 @@ mod tests {
         );
         let unknown = detections(&cfg, &BTreeSet::new(), &[socket(4, 0x2)], &BTreeMap::new());
         assert!(unknown[0].summary.contains("owner unknown (uid 998)"));
+    }
+
+    #[test]
+    fn units_of_users_are_named_with_their_manager() {
+        assert_eq!(
+            unit_of("0::/system.slice/openvpn-client@x.service\n").as_deref(),
+            Some("openvpn-client@x.service")
+        );
+        assert_eq!(
+            unit_of("0::/user.slice/user-1000.slice/user@1000.service/app.slice/sshd.service\n").as_deref(),
+            Some("user@1000.service/sshd.service")
+        );
+        assert_eq!(unit_of("0::/\n"), None);
     }
 
     #[test]
