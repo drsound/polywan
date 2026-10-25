@@ -1,22 +1,35 @@
 //! The local QEMU backend: a machine run as a QEMU process on the driving
-//! host, for the emulated armv7 target (TCG, no nested KVM), and what a
-//! KVM CI runner would use.
+//! host, for the emulated armv7 target (TCG, no nested KVM; the level's one
+//! emulated machine), and what a KVM CI runner would use.
 //!
-//! A skeleton for now: the configuration, the command line and the
-//! process's power (start, power cut, running) are here, the rest refuses.
-//! Every start boots the image with `-snapshot` (writes go to a temporary
-//! overlay), so the clean state is the image itself and a rollback has
-//! nothing to do; management is QEMU's user network with the guest's SSH
-//! forwarded to a port on the driving host's loopback, and the serial
-//! console goes to a file (the armv7 machine's pre-SSH diagnostics,
-//! PK8-D14).
+//! The machine has the targets' shape (`tests/vm/targets/common.sh`):
+//! management on `net0` with the management MAC and address, QEMU's user
+//! network with the guest's SSH forwarded to a port of the driving host's
+//! loopback and nothing else reachable (`restrict=on`: no route to the host
+//! or beyond, PK8-D10); the four NIC pairs on `net1` to `net8` with the
+//! pairs' MACs, each pair's two NICs joined like a cable by UDP on the
+//! loopback (ports `ssh_port + 1` to `ssh_port + 8`). Every device has a
+//! fixed PCI slot, so that the guest's names never change.
+//!
+//! The clean state is a pristine disk image, never written: a rollback
+//! replaces the machine's overlay with an empty one backed by it (the
+//! analogue of a snapshot rollback); the overlay keeps what the guest
+//! writes across power cuts and resets until the next rollback. Power is
+//! the QEMU process (started daemonized, cut by SIGKILL); reset and the
+//! NICs' links go through QMP. No hot-plug (the manifest says so). The
+//! serial console goes to a file, the machine's pre-SSH log (PK8-D14),
+//! which the lease keeps with the results.
 
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
+use std::net::Ipv4Addr;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use super::{Backend, Nic};
 
@@ -31,38 +44,79 @@ pub struct Target {
     pub cpu: Option<String>,
     pub cpus: u32,
     pub memory_mib: u64,
+    /// The kernel QEMU loads in place of a boot loader (the image's own).
     pub kernel: PathBuf,
     pub initrd: Option<PathBuf>,
     /// The kernel command line.
     pub append: String,
-    /// The root disk image (never written: `-snapshot`).
+    /// The pristine root disk, a raw image: never written, the backing
+    /// file of the machine's overlay.
     pub disk: PathBuf,
-    /// The driving host's loopback port forwarded to the guest's SSH.
+    /// The driving host's loopback port forwarded to the guest's SSH; the
+    /// NIC pairs use the eight UDP ports after it, on the loopback.
     pub ssh_port: u16,
-    /// Where QEMU's pid file and the serial log go.
+    /// QEMU's pid file, QMP socket, serial log and the machine's overlay.
     pub run_dir: PathBuf,
+    /// The factor by which the driver's bounds on this machine (boot,
+    /// commands, operations, collection) grow: emulation is slower than
+    /// the hardware it stands for. 1 by default.
+    pub time_scale: Option<u32>,
 }
 
 pub struct Qemu {
     name: String,
     t: Target,
+    /// The guest's management address (the configuration's SSH address).
+    guest: Ipv4Addr,
+}
+
+/// The management NIC's MAC (`net0`, VLAN 10 on the Proxmox targets).
+fn management_nic() -> Nic {
+    Nic::of(10, 2)
+}
+
+/// The NIC of a pair slot: `net1` to `net8`, in [`Nic::pairs`]' order.
+fn pair_slot(slot: &str) -> Option<Nic> {
+    let n: usize = slot.strip_prefix("net")?.parse().ok()?;
+    Nic::pairs().get(n.checked_sub(1)?).cloned()
 }
 
 impl Qemu {
-    pub fn new(name: &str, t: &Target) -> Qemu {
-        Qemu {
+    /// `guest` is the guest's management address, the targets' common one.
+    pub fn new(name: &str, t: &Target, guest: &str) -> Result<Qemu> {
+        let guest: Ipv4Addr = guest
+            .parse()
+            .with_context(|| format!("{name}: the management address {guest:?} (an IPv4 address)"))?;
+        for p in [&t.kernel, &t.disk, &t.run_dir].into_iter().chain(t.initrd.as_ref()) {
+            ensure!(p.is_absolute(), "{name}: {} is not an absolute path", p.display());
+        }
+        Ok(Qemu {
             name: name.to_owned(),
             t: t.clone(),
-        }
+            guest,
+        })
+    }
+
+    fn file(&self, what: &str, ext: &str) -> PathBuf {
+        self.t.run_dir.join(format!("{what}-{}.{ext}", self.name))
     }
 
     fn pid_file(&self) -> PathBuf {
-        self.t.run_dir.join(format!("qemu-{}.pid", self.name))
+        self.file("qemu", "pid")
+    }
+
+    fn qmp_socket(&self) -> PathBuf {
+        self.file("qmp", "sock")
     }
 
     /// The serial console's log.
-    fn serial_log(&self) -> PathBuf {
-        self.t.run_dir.join(format!("serial-{}.log", self.name))
+    pub fn serial_log(&self) -> PathBuf {
+        self.file("serial", "log")
+    }
+
+    /// What the guest writes, on the pristine disk.
+    fn overlay(&self) -> PathBuf {
+        self.file("overlay", "qcow2")
     }
 
     /// QEMU's command line.
@@ -84,16 +138,60 @@ impl Qemu {
         if let Some(i) = &t.initrd {
             c.arg("-initrd").arg(i);
         }
-        c.args(["-append", &t.append, "-snapshot", "-nographic", "-daemonize"]);
+        c.args(["-append", &t.append]);
         c.arg("-drive")
-            .arg(format!("file={},if=virtio,format=qcow2", t.disk.display()));
-        c.arg("-netdev")
-            .arg(format!("user,id=mgmt,hostfwd=tcp:127.0.0.1:{}-:22", t.ssh_port))
-            .args(["-device", "virtio-net-device,netdev=mgmt"]);
-        c.arg("-serial").arg(format!("file:{}", self.serial_log().display()));
-        c.arg("-monitor").arg("none");
-        c.arg("-pidfile").arg(self.pid_file());
+            .arg(format!(
+                "file={},if=none,id=disk,format=qcow2",
+                self.overlay().display()
+            ))
+            .args(["-device", "virtio-blk-pci,drive=disk,addr=0x1"]);
+        // Management: the guest's address on a /24 whose .1 is the host
+        // side, as on the targets' management VLAN.
+        let [a, b, n, _] = self.guest.octets();
+        c.arg("-netdev").arg(format!(
+            "user,id=mgmt,net={a}.{b}.{n}.0/24,host={a}.{b}.{n}.1,restrict=on,hostfwd=tcp:127.0.0.1:{}-{}:22",
+            t.ssh_port, self.guest
+        ));
+        c.arg("-device").arg(format!(
+            "virtio-net-pci,netdev=mgmt,id=net0,mac={},addr=0x2",
+            management_nic().mac
+        ));
+        // Each pair is a cable: its two NICs exchange frames over UDP on
+        // the loopback (`net1` with `net2`, …), so that a NIC whose far
+        // side is down loses its frames as on a wire. A QEMU hub instead
+        // holds the sender's queue while a receiver cannot take frames
+        // (its interface down), and the guest's transmit watchdog fires.
+        for (i, nic) in Nic::pairs().iter().enumerate() {
+            let slot = i + 1;
+            let peer = if slot % 2 == 1 { slot + 1 } else { slot - 1 };
+            c.arg("-netdev").arg(format!(
+                "dgram,id=pair{slot},local.type=inet,local.host=127.0.0.1,local.port={},\
+                 remote.type=inet,remote.host=127.0.0.1,remote.port={}",
+                self.pair_port(slot),
+                self.pair_port(peer)
+            ));
+            c.arg("-device").arg(format!(
+                "virtio-net-pci,netdev=pair{slot},id=net{slot},mac={},addr={:#x}",
+                nic.mac,
+                slot + 2
+            ));
+        }
+        c.args(["-device", "virtio-rng-pci,addr=0xb"]);
+        c.args(["-display", "none", "-monitor", "none"]);
+        // Every boot of the lease in one log (a rollback starts it anew).
+        c.arg("-chardev")
+            .arg(format!("file,id=serial,path={},append=on", self.serial_log().display()))
+            .args(["-serial", "chardev:serial"]);
+        c.arg("-qmp")
+            .arg(format!("unix:{},server=on,wait=off", self.qmp_socket().display()));
+        c.arg("-daemonize").arg("-pidfile").arg(self.pid_file());
         c
+    }
+
+    /// The loopback UDP port of a pair slot's NIC: the SSH port plus the
+    /// slot (`net1` to `net8`).
+    fn pair_port(&self, slot: usize) -> u16 {
+        self.t.ssh_port + u16::try_from(slot).unwrap_or(0)
     }
 
     fn pid(&self) -> Option<u32> {
@@ -101,7 +199,49 @@ impl Qemu {
     }
 
     fn unsupported<T>(&self, what: &str) -> Result<T> {
-        bail!("{}: {what} is not supported by the local QEMU backend yet", self.name)
+        bail!("{}: {what} is not supported by the local QEMU backend", self.name)
+    }
+
+    /// One QMP command; its `return`.
+    fn qmp(&self, command: &str, arguments: Value) -> Result<Value> {
+        ensure!(self.running()?, "{} is not running", self.describe());
+        let s = UnixStream::connect(self.qmp_socket())
+            .with_context(|| format!("{}: QMP at {}", self.name, self.qmp_socket().display()))?;
+        s.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut w = s.try_clone()?;
+        let mut r = BufReader::new(s);
+        let greeting = qmp_read(&mut r)?;
+        ensure!(greeting.get("QMP").is_some(), "QMP greeting: {greeting}");
+        let mut call = |cmd: &str, args: Value| -> Result<Value> {
+            writeln!(w, "{}", json!({"execute": cmd, "arguments": args}))?;
+            let v = qmp_read(&mut r)?;
+            if let Some(e) = v.get("error") {
+                bail!("{}: QMP {cmd}: {e}", self.name);
+            }
+            v.get("return").cloned().context("QMP: no return")
+        };
+        call("qmp_capabilities", json!({}))?;
+        call(command, arguments)
+    }
+}
+
+/// QMP's next message that is not an asynchronous event.
+fn qmp_read(r: &mut BufReader<UnixStream>) -> Result<Value> {
+    loop {
+        let mut line = String::new();
+        ensure!(r.read_line(&mut line)? > 0, "QMP closed the connection");
+        let v: Value = serde_json::from_str(&line).with_context(|| format!("QMP: {line:?}"))?;
+        if v.get("event").is_none() {
+            return Ok(v);
+        }
+    }
+}
+
+/// Removes a file, absent or not.
+fn remove(p: &Path) -> Result<()> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("{}", p.display())),
+        _ => Ok(()),
     }
 }
 
@@ -133,37 +273,66 @@ impl Backend for Qemu {
         Ok(self.pid().is_some_and(|p| !crate::netns::exited(p)))
     }
 
+    /// A fresh overlay on the pristine disk.
     fn rollback(&self) -> Result<()> {
-        // Every start is from the image itself (`-snapshot`).
         ensure!(!self.running()?, "{} is running", self.describe());
+        ensure!(
+            self.t.disk.is_file(),
+            "{}: no pristine disk at {} (tests/vm/targets/{}/build-image.sh builds it)",
+            self.name,
+            self.t.disk.display(),
+            self.name
+        );
+        std::fs::create_dir_all(&self.t.run_dir)?;
+        let overlay = self.overlay();
+        remove(&overlay)?;
+        remove(&self.serial_log())?;
+        let mut c = Command::new("qemu-img");
+        c.args(["create", "-q", "-f", "qcow2", "-F", "raw", "-b"])
+            .arg(&self.t.disk)
+            .arg(&overlay);
+        crate::netns::checked(c).context("creating the machine's overlay")?;
         Ok(())
     }
 
     fn start(&self) -> Result<()> {
-        std::fs::create_dir_all(&self.t.run_dir)?;
+        ensure!(
+            self.overlay().is_file(),
+            "{}: no overlay: the machine is restored (rolled back) before its first start",
+            self.name
+        );
+        remove(&self.qmp_socket())?;
         crate::netns::checked(self.command())?;
         ensure!(self.running()?, "{} did not stay up", self.describe());
         Ok(())
     }
 
+    /// Power cut: the process killed, the overlay kept.
     fn stop(&self) -> Result<()> {
         let Some(pid) = self.pid() else { return Ok(()) };
-        crate::netns::host("kill", ["-KILL", &pid.to_string()])?;
+        if !crate::netns::exited(pid) {
+            crate::netns::host("kill", ["-KILL", &pid.to_string()])?;
+        }
         let end = Instant::now() + Duration::from_secs(10);
         while self.running()? {
             ensure!(Instant::now() < end, "QEMU {pid} still running after SIGKILL");
             std::thread::sleep(Duration::from_millis(100));
         }
-        let _ = std::fs::remove_file(self.pid_file());
-        Ok(())
+        remove(&self.pid_file())?;
+        remove(&self.qmp_socket())
     }
 
     fn reset(&self) -> Result<()> {
-        self.unsupported("reset")
+        self.qmp("system_reset", json!({}))?;
+        Ok(())
     }
 
-    fn nic(&self, _slot: &str) -> Result<Option<Nic>> {
-        Ok(None)
+    fn console_log(&self) -> Option<PathBuf> {
+        Some(self.serial_log())
+    }
+
+    fn nic(&self, slot: &str) -> Result<Option<Nic>> {
+        Ok(pair_slot(slot))
     }
 
     fn plug(&self, _slot: &str, _nic: &Nic) -> Result<()> {
@@ -174,8 +343,14 @@ impl Backend for Qemu {
         self.unsupported("NIC hot-unplug")
     }
 
-    fn set_link(&self, _slot: &str, _up: bool) -> Result<()> {
-        self.unsupported("NIC link changes")
+    fn set_link(&self, slot: &str, up: bool) -> Result<()> {
+        ensure!(
+            pair_slot(slot).is_some(),
+            "{}: {slot} is not a NIC pair's slot (net1 to net8)",
+            self.name
+        );
+        self.qmp("set_link", json!({"name": slot, "up": up}))?;
+        Ok(())
     }
 }
 
@@ -183,9 +358,8 @@ impl Backend for Qemu {
 mod tests {
     use super::*;
 
-    #[test]
-    fn command_line_boots_the_image_read_only() {
-        let t = Target {
+    fn target() -> Target {
+        Target {
             binary: "qemu-system-arm".into(),
             machine: "virt".into(),
             cpu: Some("cortex-a15".into()),
@@ -194,22 +368,49 @@ mod tests {
             kernel: "/k".into(),
             initrd: None,
             append: "root=/dev/vda console=ttyAMA0".into(),
-            disk: "/d.qcow2".into(),
+            disk: "/d.img".into(),
             ssh_port: 10022,
             run_dir: "/run/x".into(),
-        };
-        let q = Qemu::new("armv7", &t);
+            time_scale: None,
+        }
+    }
+
+    #[test]
+    fn command_line_has_the_targets_shape() {
+        let q = Qemu::new("armv7", &target(), "192.0.2.2").unwrap();
         let args: Vec<String> = q
             .command()
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         let line = args.join(" ");
-        assert!(
-            line.contains("-snapshot") && line.contains("hostfwd=tcp:127.0.0.1:10022-:22"),
-            "{line}"
-        );
-        assert!(line.contains("-serial file:/run/x/serial-armv7.log"), "{line}");
+        for want in [
+            "file=/run/x/overlay-armv7.qcow2,if=none,id=disk,format=qcow2",
+            "user,id=mgmt,net=192.0.2.0/24,host=192.0.2.1,restrict=on,hostfwd=tcp:127.0.0.1:10022-192.0.2.2:22",
+            "id=net0,mac=BC:24:11:F8:0A:02,addr=0x2",
+            "dgram,id=pair1,local.type=inet,local.host=127.0.0.1,local.port=10023,remote.type=inet,remote.host=127.0.0.1,remote.port=10024",
+            "id=net1,mac=BC:24:11:F8:0B:01,addr=0x3",
+            "dgram,id=pair2,local.type=inet,local.host=127.0.0.1,local.port=10024,remote.type=inet,remote.host=127.0.0.1,remote.port=10023",
+            "id=net2,mac=BC:24:11:F8:0B:02,addr=0x4",
+            "remote.port=10029",
+            "id=net8,mac=BC:24:11:F8:0E:02,addr=0xa",
+            "file,id=serial,path=/run/x/serial-armv7.log,append=on",
+            "unix:/run/x/qmp-armv7.sock,server=on,wait=off",
+        ] {
+            assert!(line.contains(want), "{want} in {line}");
+        }
+        assert!(!line.contains("-snapshot") && !line.contains("-nographic"), "{line}");
+    }
+
+    #[test]
+    fn slots_follow_the_pairs() {
+        assert_eq!(pair_slot("net1"), Some(Nic::router(11)));
+        assert_eq!(pair_slot("net8"), Some(Nic::peer(14)));
+        assert_eq!(pair_slot("net0"), None);
+        assert_eq!(pair_slot("net9"), None);
+        let q = Qemu::new("armv7", &target(), "192.0.2.2").unwrap();
         assert!(q.plug("net9", &Nic::router(15)).is_err());
+        assert!(q.set_link("net0", false).is_err());
+        assert!(Qemu::new("armv7", &target(), "host.example").is_err());
     }
 }

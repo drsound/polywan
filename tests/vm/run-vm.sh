@@ -12,6 +12,10 @@
 # package's directory (packaging/aur/build.sh, built by makepkg in the
 # guest), in DIR/packages; the static testbed binary, which also goes into
 # the guests, and the cases' test executable (crates/testbed/tests/vm.rs).
+# For the emulated armv7 machine, the same from the release's armv7 target
+# in DIR/armv7 (polywan, polywan-testbed) and the armhf .deb in
+# DIR/packages; the testbed's TLS crate compiles its C parts with clang
+# (clang and llvm-ar on the building host).
 # DIR is the target directory's vm-level/ unless --bindir names one built
 # earlier, which skips the build. Running needs root (sudo otherwise).
 # Arguments after "--" go to the test executable (a case's name, --exact,
@@ -47,6 +51,15 @@ if [ -n "$build" ]; then
   packaging/aur/build.sh "$bindir/packages/aur" "$bindir"/packages/polywan_*_amd64.deb
   cargo build --target $target -p testbed --bin polywan-testbed
   cp "$target_dir/$target/debug/polywan-testbed" "$bindir/"
+  arm=armv7-unknown-linux-musleabihf
+  mkdir -p "$bindir/armv7"
+  cargo build --release --locked --target $arm -p polywan --config "target.$arm.linker=\"rust-lld\""
+  cp "$target_dir/$arm/release/polywan" "$bindir/armv7/polywan"
+  packaging/deb/build.sh armhf "$bindir/armv7/polywan" "$bindir/packages"
+  CC_armv7_unknown_linux_musleabihf=clang CFLAGS_armv7_unknown_linux_musleabihf=--target=$arm \
+    AR_armv7_unknown_linux_musleabihf=llvm-ar \
+    cargo build --target $arm -p testbed --bin polywan-testbed --config "target.$arm.linker=\"rust-lld\""
+  cp "$target_dir/$arm/debug/polywan-testbed" "$bindir/armv7/"
   cargo test --target $target -p testbed --test vm --no-run --message-format=json \
     | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true) | .executable' \
     | while read -r exe; do cp "$exe" "$bindir/vm"; done
@@ -60,5 +73,6 @@ sudo=
 exec $sudo env POLYWAN_VM_CONFIG="$POLYWAN_VM_CONFIG" ${POLYWAN_VM_TARGETS:+POLYWAN_VM_TARGETS="$POLYWAN_VM_TARGETS"} \
   ${POLYWAN_VM_REVISION:+POLYWAN_VM_REVISION="$POLYWAN_VM_REVISION"} ${POLYWAN_VM_KEEP:+POLYWAN_VM_KEEP="$POLYWAN_VM_KEEP"} \
   POLYWAN_TESTBED_BIN="$bindir/polywan-testbed" POLYWAN_DAEMON_BIN="$bindir/polywan" \
+  POLYWAN_TESTBED_BIN_ARMV7="$bindir/armv7/polywan-testbed" POLYWAN_DAEMON_BIN_ARMV7="$bindir/armv7/polywan" \
   POLYWAN_VM_PACKAGES="$bindir/packages" \
   "$bindir/vm" --ignored --test-threads=1 "$@"

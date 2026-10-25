@@ -5,17 +5,18 @@
 //! They need root on the driving host, the level's configuration
 //! (`POLYWAN_VM_CONFIG`, `tests/vm/machines.example.toml`) and the static
 //! testbed binary, which also goes into the guests (`POLYWAN_TESTBED_BIN`,
-//! or this build's when it is static). `POLYWAN_VM_TARGETS` (comma
-//! separated) chooses the targets, every Proxmox target of the
-//! configuration by default. One test thread: one machine runs at a time.
+//! or this build's when it is static); the armv7 machine gets the armv7
+//! build (`POLYWAN_TESTBED_BIN_ARMV7`). `POLYWAN_VM_TARGETS` (comma
+//! separated) chooses the targets, every target of the configuration by
+//! default. One test thread: one machine runs at a time.
 //!
 //! The cases with PolyWAN installed take its package in each target's
 //! format from `POLYWAN_VM_PACKAGES`, the directory `tests/vm/run-vm.sh`
 //! builds from the revision as the release builds them: the `.deb`, the
 //! `.rpm` and the AUR package's build directory (`aur/`). Without it, they
 //! install the static `polywan` binary built without the test hooks
-//! (`POLYWAN_DAEMON_BIN`) by the installed-binary path; D8 6, which is
-//! about the packages, needs them.
+//! (`POLYWAN_DAEMON_BIN`, `POLYWAN_DAEMON_BIN_ARMV7` on armv7) by the
+//! installed-binary path; D8 6, which is about the packages, needs them.
 //!
 //! Cases choose their targets by capability (the manifest
 //! `tests/vm/targets/capabilities.toml`, [`each_where`]), never by name:
@@ -25,8 +26,14 @@
 //! target's entry says. `vm_targets_match_their_description` proves every
 //! entry on its machine.
 //!
-//! What these cases leave to later packages: the armv7 machine (D8 7); the
-//! packages' lifecycle (AS-96, package 18).
+//! The armv7 machine is emulated (QEMU with TCG on the driving host: no
+//! x86 hypervisor runs armv7), the level's one substitute for real
+//! hardware; it has the other targets' shape (management, four NIC pairs)
+//! and runs the same cases where its manifest entry allows.
+//!
+//! What these cases leave to later packages: the packages' lifecycle
+//! (AS-96, package 18); the group programs on the 32-bit kernel (AS-88,
+//! packages 14 to 16), whose machine and control group IDs D8 7 proves.
 
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -41,9 +48,11 @@ use testbed::machine::case::{
 use testbed::machine::fixture::{self, Phase, Spec};
 use testbed::machine::lease::{self, State};
 use testbed::machine::lines::{Configured, Lines, Manager};
-use testbed::machine::op::{Clocks, FileWrite, Identity, Mac, Message, NicInfo, PathInput, PermanentAddress};
+use testbed::machine::op::{
+    Clocks, ControlGroup, FileWrite, Identity, Mac, Message, NicInfo, PathInput, PermanentAddress, Unit,
+};
 use testbed::machine::wifi;
-use testbed::machine::{Config, GUEST_BIN, Heartbeat, Lease, Machine, Nic, SuspendedHotplug, Target};
+use testbed::machine::{Config, GUEST_BIN, Heartbeat, Lease, Machine, Nic, SuspendedHotplug};
 use testbed::polywan::{HealthSpec, UplinkSpec};
 use testbed::traffic::{ConnResult, FlowReport, Outcome};
 use testbed::{Family, Uplink};
@@ -70,18 +79,25 @@ fn targets() -> Vec<String> {
             .filter(|t| !t.is_empty())
             .map(str::to_owned)
             .collect(),
-        Err(_) => config()
-            .targets
-            .iter()
-            .filter(|(_, t)| matches!(t, Target::Proxmox(_)))
-            .map(|(n, _)| n.clone())
-            .collect(),
+        Err(_) => config().targets.keys().cloned().collect(),
+    }
+}
+
+/// An architecture's build of a binary: `x86_64` from `x86_64`, armv7's
+/// from the environment variable `armv7` names.
+fn for_arch(target: &str, x86_64: PathBuf, armv7: &str) -> Result<PathBuf> {
+    match caps(target).arch {
+        Arch::X86_64 => Ok(x86_64),
+        Arch::Armv7 => std::env::var_os(armv7)
+            .map(PathBuf::from)
+            .with_context(|| format!("{target} is armv7: {armv7} must name the armv7 build (tests/vm/run-vm.sh)")),
     }
 }
 
 fn acquire(target: &str, case: &str) -> Result<Lease> {
     assert!(testbed::is_root(), "the vm level needs root on the driving host");
-    Lease::acquire(&config_path(), target, case, &bin())
+    let guest = for_arch(target, bin(), "POLYWAN_TESTBED_BIN_ARMV7")?;
+    Lease::acquire(&config_path(), target, case, &bin(), &guest)
 }
 
 /// Releases a lease; an error unless its service collected nothing wrong
@@ -284,16 +300,21 @@ fn install_package(m: &Machine) -> Result<Installed> {
         .context("guest path")?
         .display()
         .to_string();
+    let c = caps(m.name());
     let package = match packages() {
         None => {
             let remote = format!("{dir}/polywan");
-            m.push(&daemon_bin()?, &remote)?;
+            m.push(&for_arch(m.name(), daemon_bin()?, "POLYWAN_DAEMON_BIN_ARMV7")?, &remote)?;
             Package::Binary(remote)
         }
-        Some(p) => match caps(m.name()).package {
+        Some(p) => match c.package {
             PackageFormat::Deb => {
                 let remote = format!("{dir}/polywan.deb");
-                m.push(&package_file(&p, "polywan_", "_amd64.deb")?, &remote)?;
+                let arch = match c.arch {
+                    Arch::X86_64 => "amd64",
+                    Arch::Armv7 => "armhf",
+                };
+                m.push(&package_file(&p, "polywan_", &format!("_{arch}.deb"))?, &remote)?;
                 Package::Deb(remote)
             }
             PackageFormat::Rpm => {
@@ -358,7 +379,12 @@ fn balancing(m: &Machine, devices: &[&str], when: &str) -> Result<ServiceStatus>
 /// After a boot: the fixture rebuilt and ready, PolyWAN started by its
 /// enablement and routing again.
 fn after_boot(m: &Machine, when: &str) -> Result<()> {
-    let st: fixture::State = m.op("fixture.wait", &Wait { timeout_s: 180 })?;
+    let st: fixture::State = m.op(
+        "fixture.wait",
+        &Wait {
+            timeout_s: m.scaled(Duration::from_secs(180)).as_secs(),
+        },
+    )?;
     ensure!(st.phase == Phase::Ready, "the fixture {when}: {st:?}");
     let s = routes(m, when)?;
     ensure!(s.active == "active/running", "PolyWAN {when}: {s:?}");
@@ -657,38 +683,42 @@ fn vm_nic_unplug_replug_and_another_port() {
     // D8 3: a NIC unplugged and plugged back into its slot comes back with
     // its name; plugged into another slot it gets another name and keeps
     // its permanent address; the NIC pairs are unaffected.
-    each("vm_nic_unplug_replug_and_another_port", |m| {
-        let slots = m.hotplug_slots().to_vec();
-        ensure!(
-            slots.len() >= 2,
-            "two preflighted hot-plug slots needed, the target has {slots:?}"
-        );
-        let before = shape(&pairs(m)?);
-        let nic = Nic::spare(0);
-        let first = m.plug(&slots[0], &nic)?;
-        m.unplug(&slots[0])?;
-        let again = m.plug(&slots[0], &nic)?;
-        ensure!(again == first, "replugged into {} as {again}, first {first}", slots[0]);
-        m.unplug(&slots[0])?;
-        let other = m.plug(&slots[1], &nic)?;
-        ensure!(
-            other != first,
-            "{} in another slot ({}) kept the name {first}",
-            nic.mac,
-            slots[1]
-        );
-        let p: PermanentAddress = m.op("vm.permanent_address", &Mac { mac: nic.mac.clone() })?;
-        ensure!(
-            p.addr_assign_type == Some(0) && p.permaddr_after_change.as_deref() == Some(nic.mac_lower().as_str()),
-            "{other}: addr_assign_type {:?}, permanent address {:?}",
-            p.addr_assign_type,
-            p.permaddr_after_change
-        );
-        m.unplug(&slots[1])?;
-        let after = shape(&pairs(m)?);
-        ensure!(after == before, "the pairs changed: {before:?} then {after:?}");
-        Ok(())
-    });
+    each_where(
+        "vm_nic_unplug_replug_and_another_port",
+        |c| c.hotplug,
+        |m| {
+            let slots = m.hotplug_slots().to_vec();
+            ensure!(
+                slots.len() >= 2,
+                "two preflighted hot-plug slots needed, the target has {slots:?}"
+            );
+            let before = shape(&pairs(m)?);
+            let nic = Nic::spare(0);
+            let first = m.plug(&slots[0], &nic)?;
+            m.unplug(&slots[0])?;
+            let again = m.plug(&slots[0], &nic)?;
+            ensure!(again == first, "replugged into {} as {again}, first {first}", slots[0]);
+            m.unplug(&slots[0])?;
+            let other = m.plug(&slots[1], &nic)?;
+            ensure!(
+                other != first,
+                "{} in another slot ({}) kept the name {first}",
+                nic.mac,
+                slots[1]
+            );
+            let p: PermanentAddress = m.op("vm.permanent_address", &Mac { mac: nic.mac.clone() })?;
+            ensure!(
+                p.addr_assign_type == Some(0) && p.permaddr_after_change.as_deref() == Some(nic.mac_lower().as_str()),
+                "{other}: addr_assign_type {:?}, permanent address {:?}",
+                p.addr_assign_type,
+                p.permaddr_after_change
+            );
+            m.unplug(&slots[1])?;
+            let after = shape(&pairs(m)?);
+            ensure!(after == before, "the pairs changed: {before:?} then {after:?}");
+            Ok(())
+        },
+    );
 }
 
 #[test]
@@ -702,49 +732,53 @@ fn vm_suspend_and_resume() {
     // refused for the rest of the boot; the fixture kept every helper (no
     // operation fails on a degraded fixture), the daemon survived (same
     // process, no restart), its status answers and routing works again.
-    each("vm_suspend_and_resume", |m| {
-        install_polywan(m)?;
-        let service: ServiceStatus = m.op("installed.status", &())?;
-        let before = shape(&router_nics(m)?);
-        let boot = m.boot_id().map(str::to_owned);
-        let s = m.suspend(Duration::from_secs(10))?;
-        ensure!(s.slept_s >= 9.0, "slept {:.1} s", s.slept_s);
-        ensure!(
-            boot.as_deref() == Some(s.boot_id.as_str()),
-            "boot {:?}, then {}",
-            boot,
-            s.boot_id
-        );
-        let c: Clocks = m.op("vm.clocks", &())?;
-        ensure!(c.sleep() >= 9.0, "{c:?}");
-        m.wait_for(
-            "the NIC pairs' router-side interfaces back as before the suspend",
-            Duration::from_secs(15),
-            Duration::from_secs(1),
-            || Ok((shape(&router_nics(m)?) == before).then_some(())),
-        )?;
-        if let Some(slot) = m.hotplug_slots().first().cloned() {
-            match m.plug(&slot, &Nic::spare(0)) {
-                Err(e) if e.is::<SuspendedHotplug>() => {}
-                Err(e) => bail!("plug after the suspend failed for another reason: {e:#}"),
-                Ok(name) => {
-                    let _ = m.unplug(&slot);
-                    bail!("plugged as {name} after a suspend in the same boot");
+    each_where(
+        "vm_suspend_and_resume",
+        |c| c.suspend,
+        |m| {
+            install_polywan(m)?;
+            let service: ServiceStatus = m.op("installed.status", &())?;
+            let before = shape(&router_nics(m)?);
+            let boot = m.boot_id().map(str::to_owned);
+            let s = m.suspend(Duration::from_secs(10))?;
+            ensure!(s.slept_s >= 9.0, "slept {:.1} s", s.slept_s);
+            ensure!(
+                boot.as_deref() == Some(s.boot_id.as_str()),
+                "boot {:?}, then {}",
+                boot,
+                s.boot_id
+            );
+            let c: Clocks = m.op("vm.clocks", &())?;
+            ensure!(c.sleep() >= 9.0, "{c:?}");
+            m.wait_for(
+                "the NIC pairs' router-side interfaces back as before the suspend",
+                Duration::from_secs(15),
+                Duration::from_secs(1),
+                || Ok((shape(&router_nics(m)?) == before).then_some(())),
+            )?;
+            if let Some(slot) = m.hotplug_slots().first().cloned() {
+                match m.plug(&slot, &Nic::spare(0)) {
+                    Err(e) if e.is::<SuspendedHotplug>() => {}
+                    Err(e) => bail!("plug after the suspend failed for another reason: {e:#}"),
+                    Ok(name) => {
+                        let _ = m.unplug(&slot);
+                        bail!("plugged as {name} after a suspend in the same boot");
+                    }
                 }
             }
-        }
-        let f: FixtureStatus = m.op("fixture.status", &())?;
-        ensure!(
-            f.state.as_ref().is_some_and(|s| s.phase == Phase::Ready),
-            "the fixture after the resume: {f:?}"
-        );
-        let after = routes(m, "after the resume")?;
-        ensure!(
-            after.main_pid.is_some() && after.main_pid == service.main_pid && after.restarts == service.restarts,
-            "PolyWAN did not survive the suspend: before {service:?}, after {after:?}"
-        );
-        Ok(())
-    });
+            let f: FixtureStatus = m.op("fixture.status", &())?;
+            ensure!(
+                f.state.as_ref().is_some_and(|s| s.phase == Phase::Ready),
+                "the fixture after the resume: {f:?}"
+            );
+            let after = routes(m, "after the resume")?;
+            ensure!(
+                after.main_pid.is_some() && after.main_pid == service.main_pid && after.restarts == service.restarts,
+                "PolyWAN did not survive the suspend: before {service:?}, after {after:?}"
+            );
+            Ok(())
+        },
+    );
 }
 
 /// Whether boot `boot` was shut down: logind's "system shutdown
@@ -839,111 +873,113 @@ fn vm_packaged_unit_routes_over_the_pairs() {
     // it. Again after the provider ends the PPPoE session (the line's own
     // configuration reconnects, PK8-D21) and after a reboot (the lines, the
     // fixture and PolyWAN come back by themselves). Where the target has no
-    // PPPoE (alma10: no PPPoE server on RHEL 10), A and B only. The machines with NIC pairs (x86_64; armv7's
-    // router runs in namespaces, D3). The case's teardown then leaves
-    // nothing running.
+    // PPPoE (alma10: no PPPoE server on RHEL 10), A and B only. Every
+    // target, the emulated armv7 machine included (its NIC pairs are QEMU's
+    // NICs joined by UDP on the driving host's loopback). The case's
+    // teardown then leaves nothing running.
     assert!(
         packages().is_some(),
         "D8 6 installs the packages: POLYWAN_VM_PACKAGES must name the directory tests/vm/run-vm.sh builds"
     );
-    each_where(
-        "vm_packaged_unit_routes_over_the_pairs",
-        |c| c.arch == Arch::X86_64,
-        |m| {
-            let c = caps(m.name());
-            let spec = fixture_spec(&c);
-            let st: fixture::State = m.op("fixture.install", &spec)?;
-            ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
-            let i = install_package(m)?;
-            let format = serde_json::to_value(c.package)?;
-            ensure!(
-                format.as_str() == Some(i.method.as_str()),
-                "installed by {}, the target takes {format}",
-                i.method
-            );
-            let uplinks = spec.uplinks();
-            let l: Configured = m.op(
-                "lines.configure",
-                &Lines {
-                    manager: c.lines,
-                    uplinks: uplinks.clone(),
-                    pppoe: c.pppoe,
-                    lan: !spec.host,
-                    wifi: false,
+    each("vm_packaged_unit_routes_over_the_pairs", |m| {
+        let c = caps(m.name());
+        let spec = fixture_spec(&c);
+        let st: fixture::State = m.op("fixture.install", &spec)?;
+        ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
+        let i = install_package(m)?;
+        let format = serde_json::to_value(c.package)?;
+        ensure!(
+            format.as_str() == Some(i.method.as_str()),
+            "installed by {}, the target takes {format}",
+            i.method
+        );
+        let uplinks = spec.uplinks();
+        let l: Configured = m.op(
+            "lines.configure",
+            &Lines {
+                manager: c.lines,
+                uplinks: uplinks.clone(),
+                pppoe: c.pppoe,
+                lan: !spec.host,
+                wifi: false,
+            },
+        )?;
+        eprintln!(
+            "{}: {} ({}, {}), lines by {:?}: {}",
+            m.name(),
+            i.package,
+            i.method,
+            i.version,
+            l.manager,
+            l.names.join(", ")
+        );
+        m.op::<_, ()>("installed.require_fixture", &())?;
+        m.op::<_, ()>(
+            "installed.configure",
+            &Configure {
+                config: polywan_config(&uplinks, spec.host),
+                enable: true,
+            },
+        )?;
+        let devices: Vec<&str> = uplinks.iter().map(|u| u.l3_iface()).collect();
+        let routed = |m: &Machine, when: &str| -> Result<()> {
+            let s = balancing(m, &devices, when)?;
+            ensure!(s.active == "active/running", "PolyWAN {when}: {s:?}");
+            let r: EgressReport = m.op(
+                "vm.egress",
+                &EgressInput {
+                    count: 60,
+                    destinations: 30,
                 },
             )?;
-            eprintln!(
-                "{}: {} ({}, {}), lines by {:?}: {}",
-                m.name(),
-                i.package,
-                i.method,
-                i.version,
-                l.manager,
-                l.names.join(", ")
-            );
-            m.op::<_, ()>("installed.require_fixture", &())?;
-            m.op::<_, ()>(
-                "installed.configure",
-                &Configure {
-                    config: polywan_config(&uplinks, spec.host),
-                    enable: true,
-                },
-            )?;
-            let devices: Vec<&str> = uplinks.iter().map(|u| u.l3_iface()).collect();
-            let routed = |m: &Machine, when: &str| -> Result<()> {
-                let s = balancing(m, &devices, when)?;
-                ensure!(s.active == "active/running", "PolyWAN {when}: {s:?}");
-                let r: EgressReport = m.op(
-                    "vm.egress",
-                    &EgressInput {
-                        count: 60,
-                        destinations: 30,
-                    },
-                )?;
-                let counted = egress_counted(&r, &uplinks).with_context(|| when.to_owned())?;
-                eprintln!("{}: egress at the providers {when}: {counted}", m.name());
-                Ok(())
-            };
-            routed(m, "after the installation")?;
-            if uplinks.contains(&Uplink::C) {
-                // PK8-D21: the line's own configuration reconnects, dual
-                // stack, after the provider ends the session.
-                let ppp = Uplink::C.l3_iface();
-                let ifindex = |m: &Machine| -> Result<String> {
-                    Ok(m.sh(&format!("cat /sys/class/net/{ppp}/ifindex 2>/dev/null || true"))?
-                        .trim()
-                        .to_owned())
-                };
-                let before = ifindex(m)?;
-                m.op::<_, ()>("fixture.pppoe_reset", &())?;
-                m.wait_for(
-                    "a new PPP session after the provider ended the last one",
-                    Duration::from_secs(120),
-                    Duration::from_secs(1),
-                    || {
-                        let now = ifindex(m)?;
-                        Ok((!now.is_empty() && now != before).then_some(()))
-                    },
-                )?;
-                routed(m, "after the PPPoE session's end")?;
-            }
-            // Every line, the fixture and PolyWAN back by themselves after
-            // a reboot.
-            m.reboot()?;
-            let st: fixture::State = m.op("fixture.wait", &Wait { timeout_s: 180 })?;
-            ensure!(st.phase == Phase::Ready, "the fixture after the reboot: {st:?}");
-            routed(m, "after the reboot")?;
-            let t: Teardown = m.op("case.teardown", &())?;
-            ensure!(
-                t.errors.is_empty()
-                    && t.namespaces.is_empty()
-                    && t.fixture_unit.starts_with("inactive")
-                    && t.polywan_unit.starts_with("inactive"),
-                "the case's teardown: {t:?}"
-            );
+            let counted = egress_counted(&r, &uplinks).with_context(|| when.to_owned())?;
+            eprintln!("{}: egress at the providers {when}: {counted}", m.name());
             Ok(())
-        },
-    );
+        };
+        routed(m, "after the installation")?;
+        if uplinks.contains(&Uplink::C) {
+            // PK8-D21: the line's own configuration reconnects, dual
+            // stack, after the provider ends the session.
+            let ppp = Uplink::C.l3_iface();
+            let ifindex = |m: &Machine| -> Result<String> {
+                Ok(m.sh(&format!("cat /sys/class/net/{ppp}/ifindex 2>/dev/null || true"))?
+                    .trim()
+                    .to_owned())
+            };
+            let before = ifindex(m)?;
+            m.op::<_, ()>("fixture.pppoe_reset", &())?;
+            m.wait_for(
+                "a new PPP session after the provider ended the last one",
+                Duration::from_secs(120),
+                Duration::from_secs(1),
+                || {
+                    let now = ifindex(m)?;
+                    Ok((!now.is_empty() && now != before).then_some(()))
+                },
+            )?;
+            routed(m, "after the PPPoE session's end")?;
+        }
+        // Every line, the fixture and PolyWAN back by themselves after
+        // a reboot.
+        m.reboot()?;
+        let st: fixture::State = m.op(
+            "fixture.wait",
+            &Wait {
+                timeout_s: m.scaled(Duration::from_secs(180)).as_secs(),
+            },
+        )?;
+        ensure!(st.phase == Phase::Ready, "the fixture after the reboot: {st:?}");
+        routed(m, "after the reboot")?;
+        let t: Teardown = m.op("case.teardown", &())?;
+        ensure!(
+            t.errors.is_empty()
+                && t.namespaces.is_empty()
+                && t.fixture_unit.starts_with("inactive")
+                && t.polywan_unit.starts_with("inactive"),
+            "the case's teardown: {t:?}"
+        );
+        Ok(())
+    });
 }
 
 /// Every connection succeeded, every uplink of `uplinks` carried some in
@@ -1339,4 +1375,73 @@ fn vm_machinery_recovers_from_failures() {
     if let Err(e) = r {
         panic!("{target}: {e:#}");
     }
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_armv7_control_group_ids_exceed_32_bits() {
+    // D8 7, the machine for AS-88's 32-bit kernel (SPEC.md §14.1 item 3,
+    // FR-GRP-1): on the emulated armv7 machine, a 32-bit kernel and
+    // userland, PolyWAN's armv7 release binary (an ELF for 32-bit ARM),
+    // installed by its armhf package as the release builds it, answers
+    // `--version` and routes over two uplinks (the fixture, the lines by
+    // the machine's own network manager, the unit as packaged); the
+    // control group of its running unit has an ID above 2^32 as the system
+    // manager reads it from the directory's file handle, whose lower half
+    // is the inode number `stat` gives and whose upper half is a
+    // generation of at least 1, lost by anything that takes the inode
+    // number for the ID. The group programs on that kernel are AS-88's
+    // (packages 14 to 16).
+    each_where(
+        "vm_armv7_control_group_ids_exceed_32_bits",
+        |c| c.arch == Arch::Armv7,
+        |m| {
+            install_polywan(m)?;
+            let version = m.sh("polywan --version")?;
+            ensure!(
+                version.trim() == format!("polywan {}", env!("CARGO_PKG_VERSION")),
+                "polywan --version: {version}"
+            );
+            // The ELF header: class 1 (32-bit), machine 40 (ARM).
+            let header = m.sh("head -c 20 \"$(command -v polywan)\" | od -An -tx1")?;
+            let bytes: Vec<&str> = header.split_whitespace().collect();
+            ensure!(
+                bytes.get(4) == Some(&"01") && bytes.get(18..20) == Some(&["28", "00"][..]),
+                "the installed polywan is not a 32-bit ARM executable: {header}"
+            );
+            let g: ControlGroup = m.op(
+                "vm.control_group",
+                &Unit {
+                    unit: "polywan.service".into(),
+                },
+            )?;
+            ensure!(
+                g.machine.starts_with("armv7") && g.pointer_bits == 32,
+                "not a 32-bit armv7 machine: {g:?}"
+            );
+            ensure!(
+                g.id > u64::from(u32::MAX) && g.id >> 32 >= 1 && g.id & 0xffff_ffff == g.inode,
+                "polywan.service's control group {}: ID {:#x}, inode {:#x}",
+                g.path,
+                g.id,
+                g.inode
+            );
+            eprintln!(
+                "{}: {} ({}) in {}: control group ID {:#x} (generation {}, inode {})",
+                m.name(),
+                version.trim(),
+                g.machine,
+                g.path,
+                g.id,
+                g.id >> 32,
+                g.inode
+            );
+            let t: Teardown = m.op("case.teardown", &())?;
+            ensure!(
+                t.errors.is_empty() && t.namespaces.is_empty(),
+                "the case's teardown: {t:?}"
+            );
+            Ok(())
+        },
+    );
 }

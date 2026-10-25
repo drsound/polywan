@@ -278,7 +278,9 @@ ExecStart={GUEST_BIN} vm fixture run
 ExecStop={GUEST_BIN} vm fixture stop
 # The stop destroys the run (its helpers with it); then the main process.
 KillMode=mixed
-TimeoutStartSec=180s
+# The probes take 15 to 25 s on the x86_64 targets, about 180 s on the
+# emulated armv7 machine.
+TimeoutStartSec=600s
 TimeoutStopSec=60s
 
 [Install]

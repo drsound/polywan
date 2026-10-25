@@ -293,12 +293,14 @@ firefox_snap = false
 flatpak = false
 
 [targets.armv7]
-# Debian 13 armhf emulated by QEMU (TCG) on the driving host (`-M virt`,
-# the LPAE kernel): the 32-bit kernel for AS-88 and the armv7 release
-# binary. Its router runs in namespaces with veths (no NIC pairs). Not yet
-# checked: its machine (tests/vm/build-rootfs.sh, the QEMU backend) is
-# configured once the image is built, and until then
-# `vm_targets_match_their_description` names it as skipped.
+# Debian 13 armhf emulated by QEMU with TCG on the driving host (`-M virt`,
+# a Cortex-A15, Debian's generic LPAE kernel): the 32-bit kernel and
+# userland for AS-88 and the armv7 release binary, the level's one
+# emulated machine. Built by tests/vm/targets/armv7/build-image.sh; the
+# machine has the other targets' shape (management, the four NIC pairs
+# joined by UDP on the loopback), its pristine disk restored at every
+# acquisition. No hot-plug, suspend or netconsole (QEMU's user network
+# reaches no collector: the serial console is its pre-SSH log).
 arch = "armv7"
 mode = "router"
 desktop = false
@@ -315,7 +317,7 @@ netconsole = false
 suspend = false
 hotplug = false
 wifi = false
-pppoe = "none"
+pppoe = "ifupdown"
 docker = false
 tailscale = false
 headscale = false

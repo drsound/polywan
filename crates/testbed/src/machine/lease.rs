@@ -18,7 +18,8 @@
 //!
 //! Files: the lease's state directory (`STATE_DIR/<run>`: `state.json`,
 //! `heartbeat`, `release`, `suspended-boot`) and the case's results
-//! (`lease.log`, `lease.json`, `netconsole.log`, `journal-*.log`,
+//! (`lease.log`, `lease.json`, `netconsole.log`, `journal-*.log`, the
+//! console log `console.log` where the backend keeps one,
 //! `ops.jsonl`). `STATE_DIR/current.json` names the machine a service holds,
 //! so that the next service can recover it if this one is killed.
 
@@ -97,6 +98,10 @@ pub struct ServeArgs {
     /// Stop the machine without restoring its disk.
     #[arg(long)]
     pub keep: bool,
+    /// The testbed binary copied into the guest: the static build for the
+    /// target's architecture (the service's own executable by default).
+    #[arg(long)]
+    pub guest_bin: Option<PathBuf>,
 }
 
 /// What `current.json` records.
@@ -217,7 +222,7 @@ pub fn serve(a: ServeArgs) -> Result<()> {
     if let Err(e) = machine.admit(&cfg.driver) {
         return fail(&mut log, format!("not admitted: {e:#}"), vec![]);
     }
-    let bin = match std::env::current_exe() {
+    let bin = match a.guest_bin.clone().map_or_else(std::env::current_exe, Ok) {
         Ok(b) => b,
         Err(e) => return fail(&mut log, format!("the service's own executable: {e}"), vec![]),
     };
@@ -300,6 +305,11 @@ fn end_lease(m: &mut Machine, cfg: &Config, log: &mut Log, reason: String, keep:
                 std::thread::sleep(Duration::from_secs(5));
             }
         }
+    }
+    if let Some(log) = m.backend().console_log().filter(|l| stopped && l.exists())
+        && let Err(e) = fs::copy(&log, m.results().join("console.log"))
+    {
+        r.errors.push(format!("keeping the console log {}: {e}", log.display()));
     }
     if stopped && keep {
         log.say("machine stopped, disk kept (POLYWAN_VM_KEEP=1)");
@@ -482,14 +492,16 @@ pub struct Lease {
 
 impl Lease {
     /// Acquires `target` for `case` through a lease service running `bin`
-    /// (the static testbed binary, which also goes into the guest), with
+    /// (the static testbed binary), which copies `guest_bin` into the guest
+    /// (`bin` itself on an x86_64 target, the armv7 build on armv7), with
     /// the configuration at `config`. Results go to
     /// `RESULTS/<revision>/<target>/<case>/<run>/`, the revision being
     /// `POLYWAN_VM_REVISION` (default `dev`).
-    pub fn acquire(config: &Path, target: &str, case: &str, bin: &Path) -> Result<Lease> {
+    pub fn acquire(config: &Path, target: &str, case: &str, bin: &Path, guest_bin: &Path) -> Result<Lease> {
         // The service runs from `/`: absolute paths only.
         let config = &fs::canonicalize(config).with_context(|| format!("{}", config.display()))?;
         let bin = &fs::canonicalize(bin).with_context(|| format!("{}", bin.display()))?;
+        let guest_bin = &fs::canonicalize(guest_bin).with_context(|| format!("{}", guest_bin.display()))?;
         let cfg = Config::load(config)?;
         cfg.target(target)?;
         let run = crate::topology::random_run_id();
@@ -531,10 +543,13 @@ impl Lease {
         if keep {
             c.arg("--keep");
         }
+        if guest_bin != bin {
+            c.arg("--guest-bin").arg(guest_bin);
+        }
         checked(c).context("starting the lease service")?;
         let beat = Heartbeat::new(Some(dir.join("heartbeat")));
         let machine = Machine::new(&cfg, target, &run, &dir, &results, beat)?;
-        let wait = Duration::from_secs(cfg.driver.collect_s + 300);
+        let wait = machine.scaled(Duration::from_secs(cfg.driver.collect_s + 300));
         let mut lease = Lease {
             machine,
             dir,
@@ -542,7 +557,8 @@ impl Lease {
             wait,
             done: false,
         };
-        let bound = Duration::from_secs(cfg.driver.lock_wait_s + 600);
+        // The lock, then the acquisition (a boot at the machine's pace).
+        let bound = Duration::from_secs(cfg.driver.lock_wait_s) + lease.machine.scaled(Duration::from_secs(600));
         match lease.wait_for(bound, |s| !matches!(s, State::Starting))? {
             State::Ready { boot_id } => {
                 lease.machine.set_boot(boot_id);

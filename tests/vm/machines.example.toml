@@ -74,22 +74,33 @@ hotplug_slots = ["net9", "net10"]
 # ufw allows six in 30 s): one multiplexed connection per boot.
 ssh_rate_limited = true
 
-# A machine run by QEMU on the driving host (the emulated armv7 target).
+# A machine run by QEMU on the driving host: the emulated armv7 target
+# (TCG), built once by tests/vm/targets/armv7/build-image.sh DIR PUBKEY,
+# whose DIR/known_hosts goes to known_hosts.armv7. It has the targets'
+# shape: management on QEMU's user network with the [ssh] address (only its
+# SSH forwarded, to the port below), the four NIC pairs, each joined like a
+# cable by UDP on the loopback (the eight ports after ssh_port).
 [targets.armv7]
 backend = "qemu"
 binary = "qemu-system-arm"
 machine = "virt"
 # Optional.
 cpu = "cortex-a15"
-cpus = 2
-memory_mib = 1024
+cpus = 4
+memory_mib = 2048
+# The image's own kernel and initramfs (build-image.sh extracts them).
 kernel = "/var/lib/polywan-vm/armv7/vmlinuz"
 # Optional.
 initrd = "/var/lib/polywan-vm/armv7/initrd.img"
-append = "root=/dev/vda rw console=ttyAMA0"
-# Never written: every boot starts from the image (-snapshot).
-disk = "/var/lib/polywan-vm/armv7/rootfs.qcow2"
+append = "root=/dev/vda ro console=ttyAMA0"
+# The pristine disk, a raw image never written: every acquisition boots a
+# fresh overlay of it (the analogue of a snapshot rollback).
+disk = "/var/lib/polywan-vm/armv7/rootfs.img"
 # The guest's SSH, forwarded to this port of the driving host's loopback.
 ssh_port = 10022
-# QEMU's pid file and the serial console's log.
-run_dir = "/run/polywan-vmlevel"
+# QEMU's pid file, QMP socket, serial console log and the overlay.
+run_dir = "/var/lib/polywan-vm/armv7/run"
+# Optional: the driver's bounds on this machine (boot, commands, guest
+# operations) multiplied by this factor (TCG is several times slower than
+# the hardware it emulates; the guest's own bounds stay as they are).
+time_scale = 8

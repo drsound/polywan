@@ -92,6 +92,10 @@ enum VmCommand {
         target: String,
         #[arg(long, default_value = "hold")]
         case: String,
+        /// The testbed binary for the guest (the static build of its
+        /// architecture); this one by default.
+        #[arg(long)]
+        guest_bin: Option<std::path::PathBuf>,
     },
     /// A guest operation (in the guest): the request on standard input,
     /// one reply line on standard output.
@@ -416,8 +420,14 @@ fn vm_command(vm: VmCommand) -> Result<()> {
             "{}",
             machine::proxmox::report(&Config::load(&Config::path_from_env()?)?)?
         ),
-        VmCommand::Hold { target, case } => {
-            let l = Lease::acquire(&Config::path_from_env()?, &target, &case, &std::env::current_exe()?)?;
+        VmCommand::Hold {
+            target,
+            case,
+            guest_bin,
+        } => {
+            let me = std::env::current_exe()?;
+            let guest = guest_bin.unwrap_or_else(|| me.clone());
+            let l = Lease::acquire(&Config::path_from_env()?, &target, &case, &me, &guest)?;
             println!("ready {} {}", l.run_id(), l.boot_id().unwrap_or_default());
             use std::io::Write as _;
             std::io::stdout().flush()?;

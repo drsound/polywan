@@ -319,6 +319,11 @@ pub trait Backend {
     fn unplug(&self, slot: &str) -> Result<()>;
     /// The link of a slot's NIC (the cable), down or up.
     fn set_link(&self, slot: &str, up: bool) -> Result<()>;
+    /// The machine's console log on the driving host, where the backend
+    /// keeps one (the lease copies it into the results).
+    fn console_log(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Beats the lease's heartbeat file while the driver makes progress: every
@@ -379,6 +384,10 @@ pub struct Machine {
     results: PathBuf,
     beat: Heartbeat,
     boot: Option<String>,
+    /// The driver's bounds on this machine (boot, commands, operations,
+    /// collection) are multiplied by it: an emulated machine is several
+    /// times slower than the hardware it stands for. 1 elsewhere.
+    time_scale: u32,
 }
 
 impl Machine {
@@ -392,7 +401,7 @@ impl Machine {
         results: &Path,
         beat: Heartbeat,
     ) -> Result<Machine> {
-        let (backend, hotplug_slots, address, port, rate_limited): (Box<dyn Backend>, _, _, _, _) =
+        let (backend, hotplug_slots, address, port, rate_limited, time_scale): (Box<dyn Backend>, _, _, _, _, _) =
             match cfg.target(name)? {
                 Target::Proxmox(t) => (
                     Box::new(proxmox::Proxmox::new(
@@ -404,16 +413,26 @@ impl Machine {
                     cfg.ssh.address.clone(),
                     22,
                     t.ssh_rate_limited,
+                    1,
                 ),
                 Target::Qemu(t) => (
-                    Box::new(qemu::Qemu::new(name, t)),
+                    Box::new(qemu::Qemu::new(name, t, &cfg.ssh.address)?),
                     Vec::new(),
                     "127.0.0.1".to_owned(),
                     t.ssh_port,
                     false,
+                    t.time_scale.unwrap_or(1).max(1),
                 ),
             };
-        let ssh = Ssh::new(&cfg.ssh, name, address, port, rate_limited, &cfg.driver.state_dir)?;
+        let ssh = Ssh::new(
+            &cfg.ssh,
+            name,
+            address,
+            port,
+            rate_limited,
+            &cfg.driver.state_dir,
+            time_scale,
+        )?;
         Ok(Machine {
             name: name.to_owned(),
             hotplug_slots,
@@ -424,6 +443,7 @@ impl Machine {
             results: results.to_owned(),
             beat,
             boot: None,
+            time_scale,
         })
     }
 
@@ -464,13 +484,19 @@ impl Machine {
         self.boot = Some(boot);
     }
 
+    /// A driver's bound on this machine: `d` times its time scale.
+    pub fn scaled(&self, d: Duration) -> Duration {
+        d * self.time_scale
+    }
+
     /// The slots preflighted for hot-plug.
     pub fn hotplug_slots(&self) -> &[String] {
         &self.hotplug_slots
     }
 
     /// Waits until `ready` gives a value, beating, every `interval` up to
-    /// `bound`; an error naming `what` at the bound.
+    /// `bound` (scaled by the machine's time scale); an error naming `what`
+    /// at the bound.
     pub fn wait_for<T>(
         &self,
         what: &str,
@@ -478,6 +504,7 @@ impl Machine {
         interval: Duration,
         mut ready: impl FnMut() -> Result<Option<T>>,
     ) -> Result<T> {
+        let bound = self.scaled(bound);
         let end = Instant::now() + bound;
         loop {
             if let Some(v) = ready()? {
@@ -544,7 +571,7 @@ impl Machine {
         let bytes = fs::read(bin).with_context(|| format!("reading {}", bin.display()))?;
         ensure!(
             is_static_elf(&bytes)?,
-            "{} is dynamically linked: the guests need the static build (cargo build --target x86_64-unknown-linux-musl)",
+            "{} is dynamically linked: the guests need the static build of their architecture (cargo build --target x86_64-unknown-linux-musl or armv7-unknown-linux-musleabihf)",
             bin.display()
         );
         let dir = Path::new(GUEST_BIN).parent().context("guest path")?;
@@ -557,7 +584,7 @@ impl Machine {
 
     /// Runs a shell command in the guest (bounded).
     pub fn ssh(&self, command: &str) -> Result<std::process::Output> {
-        self.ssh.run(command, None, SSH_TIMEOUT, &self.beat)
+        self.ssh.run(command, None, self.scaled(SSH_TIMEOUT), &self.beat)
     }
 
     /// Runs a shell command in the guest; its standard output, or an error
@@ -582,7 +609,10 @@ impl Machine {
         self.op_bounded(name, input, OP_TIMEOUT)
     }
 
+    /// [`Machine::op`] with its own bound (scaled by the machine's time
+    /// scale).
     pub fn op_bounded<I: Serialize, O: DeserializeOwned>(&self, name: &str, input: &I, timeout: Duration) -> Result<O> {
+        let timeout = self.scaled(timeout);
         let request = op::Request {
             run: self.run.clone(),
             input: serde_json::to_value(input)?,

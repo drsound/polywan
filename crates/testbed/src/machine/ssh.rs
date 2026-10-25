@@ -54,6 +54,9 @@ pub struct Ssh {
     /// When the last new connection started: they keep the target's
     /// spacing whoever opens them.
     last_new: Cell<Option<Instant>>,
+    /// The machine's time scale ([`super::Machine::scaled`]): the
+    /// connection and keepalive bounds grow with it.
+    time_scale: u32,
 }
 
 impl Ssh {
@@ -64,6 +67,7 @@ impl Ssh {
         port: u16,
         rate_limited: bool,
         state_dir: &Path,
+        time_scale: u32,
     ) -> Result<Ssh> {
         let known_hosts = c.known_hosts_dir.join(format!("known_hosts.{target}"));
         anyhow::ensure!(
@@ -80,6 +84,7 @@ impl Ssh {
             control_dir: rate_limited.then(|| state_dir.to_owned()),
             boot: None,
             last_new: Cell::new(None),
+            time_scale,
         })
     }
 
@@ -87,7 +92,9 @@ impl Ssh {
         // OpenSSH keeps the first value of a repeated option: the
         // multiplexing options and the connection timeout come first.
         let connect = if matches!(control, Control::Probe) { 3 } else { 5 };
-        c.arg("-o").arg(format!("ConnectTimeout={connect}"));
+        c.arg("-o").arg(format!("ConnectTimeout={}", connect * self.time_scale));
+        // A guest silent for 10 s (times the scale) has lost the session.
+        c.arg("-o").arg(format!("ServerAliveCountMax={}", 2 * self.time_scale));
         match control {
             Control::None | Control::Probe => {
                 c.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
@@ -107,7 +114,6 @@ impl Ssh {
             "GlobalKnownHostsFile=/dev/null",
             "IdentitiesOnly=yes",
             "ServerAliveInterval=5",
-            "ServerAliveCountMax=2",
             "LogLevel=ERROR",
         ] {
             c.arg("-o").arg(o);

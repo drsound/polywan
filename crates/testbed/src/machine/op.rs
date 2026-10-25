@@ -73,6 +73,7 @@ pub fn dispatch(name: &str, input: Value) -> Result<Value> {
         "vm.durable_write" => call(durable_write, input),
         "vm.read" => call(read, input),
         "vm.fail" => call(fail, input),
+        "vm.control_group" => call(control_group, input),
         "vm.traffic" => call(case::traffic, input),
         "vm.egress" => call(case::egress, input),
         "fixture.install" => call(case::install_fixture, input),
@@ -291,6 +292,62 @@ fn permanent_address(m: Mac) -> Result<PermanentAddress> {
         permaddr_after_change: after,
         veth_addr_assign_type: veth_type,
         veth_permaddr_after_change: veth_perm,
+    })
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Unit {
+    pub unit: String,
+}
+
+/// A system unit's control group, seen by the system manager and by this
+/// program (D8 7, AS-88's 32-bit kernel).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ControlGroup {
+    pub unit: String,
+    /// The unit's control group as the system manager reports it.
+    pub path: String,
+    /// The kernel's full control group ID as the system manager reports it
+    /// (`ControlGroupId`, read from the directory's file handle): on a
+    /// 32-bit kernel its upper half is a generation, at least 1.
+    pub id: u64,
+    /// The directory's inode number as `stat` gives it here: the ID's
+    /// lower half on a 32-bit kernel.
+    pub inode: u64,
+    /// This program's pointer width: 32 on a 32-bit userland.
+    pub pointer_bits: u32,
+    /// `uname -m`.
+    pub machine: String,
+}
+
+fn control_group(u: Unit) -> Result<ControlGroup> {
+    use std::os::unix::fs::MetadataExt;
+    let shown = output(
+        "systemctl",
+        &["show", "--property=ControlGroup,ControlGroupId", &u.unit],
+    )?;
+    let get = |k: &str| {
+        shown
+            .lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .map(str::to_owned)
+    };
+    let path = get("ControlGroup")
+        .filter(|p| !p.is_empty())
+        .with_context(|| format!("{}: no control group (not running?): {shown}", u.unit))?;
+    let id = get("ControlGroupId")
+        .context("no ControlGroupId (systemd 250 or later reports it)")?
+        .parse()
+        .context("ControlGroupId")?;
+    let dir = Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
+    let inode = fs::metadata(&dir).with_context(|| format!("{}", dir.display()))?.ino();
+    Ok(ControlGroup {
+        unit: u.unit,
+        path,
+        id,
+        inode,
+        pointer_bits: usize::BITS,
+        machine: output("uname", &["-m"])?.trim().to_owned(),
     })
 }
 
