@@ -8,10 +8,7 @@ use crate::model::{FieldValue, FwMask, Number};
 /// The goldens' `CLOCK_BOOTTIME` (milliseconds).
 const NOW: u64 = 1_000_000;
 
-const LIFT: Lift = Lift {
-    groups: true,
-    overlays: true,
-};
+const LIFT: Lift = Lift { groups: true };
 
 fn golden_path(name: &str) -> String {
     format!("{}/tests/golden/{name}.nft", env!("CARGO_MANIFEST_DIR"))

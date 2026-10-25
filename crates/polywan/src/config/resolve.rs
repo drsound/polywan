@@ -364,12 +364,10 @@ pub fn resolve(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec
 
 /// The refusals a test-only resolution lifts, so that the planner and the
 /// generator can be tested on features whose runtime later packages
-/// deliver: group policies (package 14), overlays and the kill switch
-/// (package 9).
+/// deliver: group policies (package 14).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Lift {
     pub groups: bool,
-    pub overlays: bool,
 }
 
 /// [`resolve`], with the refusals of `lift` lifted: for tests only, the
@@ -379,14 +377,6 @@ pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> 
     let c = &*config;
     let groups = lift.groups;
     let mut errors = Vec::new();
-    if !lift.overlays {
-        if !c.overlays.is_empty() {
-            errors.push(pending("overlay", "[[overlay]]", 9));
-        }
-        if c.routing.overlay_kill_switch {
-            errors.push(pending("routing.overlay_kill_switch", "the kill switch", 9));
-        }
-    }
     let mac = |i: &Identity| matches!(i, Identity::PermanentMac(_));
     if c.uplinks.iter().any(|u| mac(&u.identity)) || c.downlinks.iter().any(|d| mac(&d.identity)) {
         errors.push(pending("permanent_mac", "identifying a device by permanent_mac", 12));

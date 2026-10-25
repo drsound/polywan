@@ -2737,12 +2737,10 @@ fn network(a: std::net::IpAddr, len: u8) -> String {
     }
 }
 
-/// Starts the daemon with the overlay and kill-switch refusals lifted and
-/// A's on-link networks as the local network's elements (design note 7
-/// D16; package 9 derives them).
+/// Starts the daemon with A's on-link networks as the local network's
+/// elements (design note 7 D16; package 9c derives them).
 fn ks_core_start(t: &Topology, config: &str, families: &[Family]) -> Result<polywan::Polywan> {
     let mut f = t.prepare_polywan(config)?;
-    f.set_env("POLYWAN_TEST_LIFT", "overlays");
     let mut elements = Vec::new();
     for fam in families {
         for a in t.addresses("wana", *fam, "global")? {

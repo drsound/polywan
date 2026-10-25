@@ -162,6 +162,23 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
         "Lost probe samples over the quality window.",
         per_path(&|p| p.statistics.loss.map(|v| v.to_string())),
     );
+    family(
+        "polywan_overlay_usable",
+        "gauge",
+        "1 while the overlay is usable for some destination of the family.",
+        status
+            .overlays
+            .iter()
+            .flat_map(|o| {
+                o.families.iter().map(|(f, st)| {
+                    (
+                        format!("overlay=\"{}\",family=\"{f}\"", label(&o.interface)),
+                        flag(o.derivation == "derived" && st.coverage != "none"),
+                    )
+                })
+            })
+            .collect(),
+    );
     let names: BTreeMap<UplinkId, &str> = status
         .uplinks
         .iter()
@@ -292,6 +309,26 @@ mod tests {
             ],
             paths: vec![path("a", "down", None), path("b\"x", "up", Some(0.02))],
             active: [("ipv4", vec!["b\"x".to_owned()])].into_iter().collect(),
+            overlays: vec![crate::status::OverlayStatus {
+                interface: "wg0".into(),
+                kind: Some("wireguard"),
+                id: 3,
+                derivation: "derived",
+                reason: None,
+                selector: Some("0xca6c/0x00ffffff".into()),
+                table: Some(51820),
+                families: [(
+                    "ipv4",
+                    crate::status::OverlayFamily {
+                        coverage: "partial",
+                        default_route: "never_present",
+                        rejecting: Vec::new(),
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                kill_switch: None,
+            }],
             ..Status::default()
         }
     }
@@ -321,6 +358,7 @@ mod tests {
             "polywan_path_active{uplink=\"a\",family=\"ipv4\"} 0",
             "polywan_path_active{uplink=\"b\\\"x\",family=\"ipv4\"} 1",
             "polywan_uplink_drained{uplink=\"a\"} 1",
+            "polywan_overlay_usable{overlay=\"wg0\",family=\"ipv4\"} 1",
             "polywan_path_rtt_seconds{uplink=\"b\\\"x\",family=\"ipv4\"} 0.02",
             "polywan_path_loss_ratio{uplink=\"a\",family=\"ipv4\"} 0.25",
             "polywan_path_transitions_total{uplink=\"a\",family=\"ipv4\",to=\"down\"} 2",

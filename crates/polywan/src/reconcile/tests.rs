@@ -1483,6 +1483,60 @@ fn orders_match_the_golden() {
         "overlay derived (FR-REC-2)",
         &p.run(&mut t, &fixed(with_overlay(&cfg, true))),
     );
+    // Design note 9 (PK9-D13): an overlay derived from the view, the pass's
+    // one producer snapshot giving both the planner's overlays and the
+    // table's transport element: the element in the deriving pass, the
+    // escapes and lookups once it is applied.
+    let wg = config::resolved(&format!("{CONFIG}[[overlay]]\ninterface = \"wg0\"\n"));
+    let mut w = installed(&wg);
+    w.links.insert(
+        9,
+        crate::netlink::msg::ObservedLink {
+            index: 9,
+            name: "wg0".into(),
+            up: true,
+            lower_up: true,
+            point_to_point: true,
+            kind: Some("wireguard".into()),
+            ppp: false,
+            mtu: Some(1420),
+        },
+    );
+    let mut tunnel = crate::netlink::msg::ObservedRoute::parse(&crate::netlink::msg::route_message(
+        &plan::Route {
+            family: Family::V4,
+            table: 51820,
+            destination: None,
+            source: None,
+            nexthops: vec![plan::NextHop {
+                ifindex: 9,
+                gateway: None,
+                onlink: false,
+                weight: 1,
+            }],
+        },
+        3,
+    ))
+    .unwrap();
+    tunnel.metric = 0;
+    w.insert_route(&crate::system::Scope::of(&wg), tunnel);
+    let header = crate::netlink::wireguard::Header {
+        fwmark: 0xca6c,
+        listen_port: 51820,
+    };
+    let mut producers =
+        crate::overlay::track::Tracker::new([("wg0".to_owned(), (9, crate::overlay::Device::Read(header)))].into());
+    producers.derive(&wg, &w);
+    let mut i = input(&[1, 2]);
+    i.interfaces = Input::configured_interfaces(&wg);
+    i.overlays = producers.inputs();
+    let mut p = Passes::new(&wg, Phase::Active, &yes);
+    p.elements.1 = producers.transports();
+    assert_eq!(p.elements.1, [(0xca6c, 0x00ff_ffff)].into());
+    section(
+        "overlay derived from the view, one producer snapshot (PK9-D13)",
+        &p.run(&mut w, &fixed(plan::plan(&wg, &i))),
+    );
     let layout = Layout::of(&cfg);
     let escapes_gone = |s: &System| escaped_transports(s, layout, 249).is_empty();
     let mut p = Passes::new(&cfg, Phase::Active, &escapes_gone);
@@ -1544,10 +1598,7 @@ fn orders_match_the_golden() {
     // and a repair.
     let lifted = config::resolved_lifting(
         &format!("{CONFIG}[[overlay]]\ninterface = \"wg0\"\n"),
-        config::Lift {
-            groups: false,
-            overlays: true,
-        },
+        config::Lift { groups: false },
     );
     let mut snapshot = crate::nft::Snapshot::from_config(&lifted);
     let applied = crate::nft::generate(&lifted, &snapshot);

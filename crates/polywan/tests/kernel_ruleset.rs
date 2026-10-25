@@ -37,10 +37,7 @@ const GOLDENS: [(&str, &str); 7] = [
     ("external", include_str!("golden/external.nft")),
 ];
 
-const LIFT: Lift = Lift {
-    groups: true,
-    overlays: true,
-};
+const LIFT: Lift = Lift { groups: true };
 
 fn nft_path() -> PathBuf {
     ["/usr/local/sbin/nft", "/usr/sbin/nft", "/sbin/nft"]

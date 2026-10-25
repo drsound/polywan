@@ -4,12 +4,14 @@
 //! the State task, which keeps handling discovery, probe results and
 //! routing deadlines meanwhile.
 //!
-//! Two lanes keep their own orders: the nftables lane applies transactions
-//! and inspects the ruleset one at a time, so that an inspection never
-//! races an application; the persistence lane owns the manifest (every
-//! change of it is a job of the lane, so that no write can overwrite a newer
-//! one) and runs its jobs one at a time, health checkpoints after every
-//! administrative job and only the latest of them.
+//! Three lanes keep their own orders: the nftables lane applies
+//! transactions and inspects the ruleset one at a time, so that an
+//! inspection never races an application; the persistence lane owns the
+//! manifest (every change of it is a job of the lane, so that no write can
+//! overwrite a newer one) and runs its jobs one at a time, health
+//! checkpoints after every administrative job and only the latest of them;
+//! the WireGuard lane reads the overlays' devices through generic netlink,
+//! never behind slow work of the others (design note 9 D3).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -221,6 +223,11 @@ pub enum Done {
         seq: u64,
         result: Result<(), crate::api::PrepareError>,
     },
+    /// A WireGuard device read (design note 9 D3).
+    Wireguard {
+        job: crate::overlay::track::Job,
+        result: Result<crate::netlink::wireguard::Device, crate::netlink::wireguard::ReadError>,
+    },
 }
 
 /// A validated reload, or the findings that rejected it; the digest of the
@@ -247,6 +254,7 @@ pub struct Lanes {
     handle: Handle,
     nft: mpsc::Sender<NftJob>,
     persist: mpsc::Sender<PersistJob>,
+    wireguard: mpsc::Sender<crate::overlay::track::Job>,
     done: mpsc::Sender<Item>,
 }
 
@@ -272,7 +280,7 @@ impl<T> From<mpsc::error::TrySendError<T>> for Lost {
 const LANE_QUEUE: usize = 64;
 
 impl Lanes {
-    /// Starts both lanes on the I/O runtime; completions arrive in the
+    /// Starts the lanes on the I/O runtime; completions arrive in the
     /// State's inbox `done`. The lanes' handles let the State see one end
     /// (FR-REC-7).
     pub fn start(
@@ -280,19 +288,22 @@ impl Lanes {
         state_dir: StateDir,
         manifest: Manifest,
         done: mpsc::Sender<Item>,
-    ) -> (Lanes, [tokio::task::JoinHandle<()>; 2]) {
+    ) -> (Lanes, [tokio::task::JoinHandle<()>; 3]) {
         let (nft, nft_rx) = mpsc::channel(LANE_QUEUE);
         let (persist, persist_rx) = mpsc::channel(LANE_QUEUE);
+        let (wireguard, wireguard_rx) = mpsc::channel(LANE_QUEUE);
         let handles = [
             io.handle().spawn(nft_lane(nft_rx, done.clone())),
             io.handle()
                 .spawn(persist_lane(persist_rx, done.clone(), state_dir, manifest)),
+            io.handle().spawn(wireguard_lane(wireguard_rx, done.clone())),
         ];
         (
             Lanes {
                 handle: io.handle().clone(),
                 nft,
                 persist,
+                wireguard,
                 done,
             },
             handles,
@@ -307,6 +318,11 @@ impl Lanes {
     /// Queues a job of the persistence lane.
     pub fn persist(&self, job: PersistJob) -> Result<(), Lost> {
         self.persist.try_send(job).map_err(Lost::from)
+    }
+
+    /// Queues a read of the WireGuard lane.
+    pub fn wireguard(&self, job: crate::overlay::track::Job) -> Result<(), Lost> {
+        self.wireguard.try_send(job).map_err(Lost::from)
     }
 
     /// Prepares the API and metrics listeners of a reloaded configuration.
@@ -642,6 +658,26 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
             },
         };
         if done.send(report.into()).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The WireGuard lane: one read at a time, each within its deadline, on a
+/// socket made again after any failure.
+async fn wireguard_lane(mut jobs: mpsc::Receiver<crate::overlay::track::Job>, done: mpsc::Sender<Item>) {
+    use crate::netlink::wireguard::{ReadError, Reader};
+    let mut reader: Option<Reader> = None;
+    while let Some(job) = jobs.recv().await {
+        let result = match reader.take().map_or_else(Reader::new, Ok) {
+            Ok(mut r) => {
+                let result = r.read(job.ifindex, job.peers).await;
+                reader = Some(r);
+                result
+            }
+            Err(e) => Err(ReadError::Io(e.to_string())),
+        };
+        if done.send(Done::Wireguard { job, result }.into()).await.is_err() {
             return;
         }
     }

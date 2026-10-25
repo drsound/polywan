@@ -72,11 +72,11 @@ else
   # its executable without the hooks.
   cp "$target_dir/$target/debug/polywan-testbed" "$target_dir/$target/debug/polywan" "$bindir/"
   cp packaging/polywan.service "$bindir/"
-  # netns: the harness's own checks; m1 to m4: the acceptance scenarios;
+  # netns: the harness's own checks; m1 to m5: the acceptance scenarios;
   # unit: those that need the packaged unit (run with --unit only).
-  { test_exes testbed netns m1 m2 m3 m4 unit; test_exes polywan $kernel_tests; } \
+  { test_exes testbed netns m1 m2 m3 m4 m5 unit; test_exes polywan $kernel_tests; } \
     | while read -r name exe; do cp "$exe" "$bindir/$name"; done
-  for t in netns m1 m2 m3 m4 unit $kernel_tests; do
+  for t in netns m1 m2 m3 m4 m5 unit $kernel_tests; do
     [ -x "$bindir/$t" ] || { echo "test executable $t was not built" >&2; exit 1; }
   done
 fi
@@ -84,7 +84,7 @@ if [ "$mode" = build ]; then
   echo "$bindir"
   exit 0
 fi
-scenarios="m1 m2 m3 m4"
+scenarios="m1 m2 m3 m4 m5"
 sudo=
 [ "$(id -u)" -eq 0 ] || sudo=sudo
 daemon=$bindir/polywan

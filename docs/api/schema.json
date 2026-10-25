@@ -1764,6 +1764,98 @@
       ],
       "type": "string"
     },
+    "OverlayFamily": {
+      "properties": {
+        "coverage": {
+          "description": "`whole_family`, `partial` or `none`.",
+          "type": "string"
+        },
+        "default_route": {
+          "description": "`present`, `never_present` (since the daemon started) or `withdrawn`.",
+          "type": "string"
+        },
+        "rejecting": {
+          "description": "The prefixes of the table's reject routes, rejected at the overlay\nbypass when a lookup selects them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "coverage",
+        "default_route"
+      ],
+      "type": "object"
+    },
+    "OverlayStatus": {
+      "description": "A declared overlay: its derivation and what its table offers, routing\ncoverage, never a statement of connectivity.",
+      "properties": {
+        "derivation": {
+          "description": "`derived`, `interface_absent`, `pending` or `not_derived` (with the\nfinding `overlay_not_derived`).",
+          "type": "string"
+        },
+        "families": {
+          "additionalProperties": {
+            "$ref": "#/$defs/OverlayFamily"
+          },
+          "description": "Per managed family.",
+          "type": "object"
+        },
+        "id": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interface": {
+          "type": "string"
+        },
+        "kill_switch": {
+          "description": "With the kill switch on: `waiting_for_derivation` or\n`waiting_for_tunnel` while it applies.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "The sub-reason of a refusal (FR-API-8).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selector": {
+          "description": "The transport selector, `MARK/MASK`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "table": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "`wireguard` or `tailscale`, once the system shows which.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "interface",
+        "id",
+        "derivation",
+        "families"
+      ],
+      "type": "object"
+    },
     "PathStatus": {
       "properties": {
         "addresses": {
@@ -2275,6 +2367,13 @@
         "instance": {
           "type": "string"
         },
+        "overlays": {
+          "description": "FR-API-6's `overlays` (FR-ROUTE-7, FR-KS-5); package 17 normalises\nthe names.",
+          "items": {
+            "$ref": "#/$defs/OverlayStatus"
+          },
+          "type": "array"
+        },
         "paths": {
           "items": {
             "$ref": "#/$defs/PathStatus"
@@ -2331,6 +2430,7 @@
         "findings",
         "bindings",
         "selections",
+        "overlays",
         "uptime_seconds"
       ],
       "type": "object"

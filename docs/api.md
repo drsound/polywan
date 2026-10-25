@@ -209,6 +209,19 @@ Status and event requests are served from snapshots and never wait for the routi
       }
     }
   ],
+  "overlays": [
+    {
+      "interface": "wg0",
+      "type": "wireguard",
+      "id": 3,
+      "derivation": "derived",
+      "selector": "0xca6c/0x00ffffff",
+      "table": 51820,
+      "families": {
+        "ipv4": { "coverage": "whole_family", "default_route": "present" }
+      }
+    }
+  ],
   "findings": []
 }
 ```
@@ -226,6 +239,7 @@ Status and event requests are served from snapshots and never wait for the routi
 | `paths[]` | every configured path, see below |
 | `active` | for each managed family (`ipv4`, `ipv6`), the names of the uplinks in its active set |
 | `selections` | every selection that has a number (each strategy a policy names, and each uplink named by a policy's `uplink`, as `uplink:NAME`): its `key`, its `number` and, for each managed family, the selected `tier` (counted from 1, absent when none), the selected `members`, the `reason` (`healthy`, `last_resort_ready` or `empty`), with `empty` what its policies then do (`when_empty`: `default`, the default stage, or `block`), and a `message` saying why |
+| `overlays` | every declared overlay, in the order of its `[[overlay]]` block: its `interface`, its `type` once the system shows it (`wireguard` or `tailscale`), its path `id`; its `derivation`: `derived` with the transport `selector` (`MARK/MASK`) and the `table` PolyWAN routes it through, `interface_absent`, `pending` (just appeared, or refused for less than half a second) or `not_derived` with the `reason` and the finding `overlay_not_derived` that says what to change; for each managed family, what its table offers, `coverage` (`whole_family`: a default route, or split-default routes covering the family; `partial`; `none`) and `default_route` (`present`, `never_present` since the daemon started, or `withdrawn`), and the prefixes of its reject routes (`rejecting`), whose destinations are rejected; with the kill switch on, `kill_switch` says `waiting_for_derivation` (its transport is not allowed yet) or `waiting_for_tunnel` (allowed, no handshake yet). Coverage describes routes, never connectivity |
 | `bindings` | the numbers PolyWAN has given out (see [forget](#forget)): for each kind (`uplink`, `overlay`, `selection`, `group`), every key with its `number` and whether the running configuration uses it (`in_use`; otherwise reserved until `polywan forget`), and the counts of `used`, `reserved` and `free` numbers (uplinks and overlays share the path ids); `pending_clears` lists the uplinks whose `forget` waits for their label clear, with the `number` and `since` when it was asked |
 
 Degradation reasons:
@@ -236,6 +250,7 @@ Degradation reasons:
 | `ownership_conflict` | another program keeps removing PolyWAN's rules, routes or nftables table; repairs happen only at full reconciliations |
 | `foreign_flowtable` | a flowtable covers a configured uplink or downlink (see [how it works](how-it-works.md#living-with-your-own-ruleset)) |
 | `external_ruleset_missing` | in external firewall mode, the table exported by `polywan export-nft` is not loaded |
+| `overlay_not_derived` | a declared VPN interface is present but PolyWAN cannot derive its routing; its finding says what to change |
 
 Path fields:
 

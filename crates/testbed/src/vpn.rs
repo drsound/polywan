@@ -264,6 +264,12 @@ impl Topology {
         Ok(())
     }
 
+    /// Runs the copied `wg` in the router's namespace, `args` split on
+    /// whitespace (for example `set wg0 fwmark 0x1000000`).
+    pub fn router_wg(&self, args: &str) -> Result<String> {
+        self.wg_in(&self.router(), args)
+    }
+
     /// Seconds since the epoch of the latest handshake on the router's
     /// interface `ifname`; `None` before the first one.
     pub fn wg_latest_handshake(&self, ifname: &str) -> Result<Option<u64>> {

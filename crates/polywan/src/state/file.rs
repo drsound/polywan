@@ -155,6 +155,13 @@ pub fn read(path: &Path, kind: Kind) -> Result<Option<Framed>, StateError> {
 /// link, a regular file of the daemon's user that others cannot write,
 /// within the kind's bound.
 pub(super) fn read_trusted(path: &Path, kind: Kind) -> Result<Option<Vec<u8>>, StateError> {
+    read_bounded(path, kind.bound())
+}
+
+/// Reads a trusted file of at most `bound` bytes, as [`read_trusted`]: the
+/// state files, and the configuration files of other software that
+/// PolyWAN inspects (design note 9 D11).
+pub fn read_bounded(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, StateError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     let file = match OpenOptions::new()
@@ -186,11 +193,11 @@ pub(super) fn read_trusted(path: &Path, kind: Kind) -> Result<Option<Vec<u8>>, S
         return untrusted("writable by group or others".into());
     }
     let mut text = Vec::new();
-    file.take(kind.bound() + 1)
+    file.take(bound + 1)
         .read_to_end(&mut text)
         .map_err(StateError::io(path))?;
-    if text.len() as u64 > kind.bound() {
-        return untrusted(format!("longer than {} bytes", kind.bound()));
+    if text.len() as u64 > bound {
+        return untrusted(format!("longer than {bound} bytes"));
     }
     Ok(Some(text))
 }

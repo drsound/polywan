@@ -33,6 +33,51 @@ pub struct Status {
     pub bindings: Bindings,
     /// FR-API-6's `selections` (FR-SEL-5): every selection with a number.
     pub selections: Vec<SelectionStatus>,
+    /// FR-API-6's `overlays` (FR-ROUTE-7, FR-KS-5); package 17 normalises
+    /// the names.
+    pub overlays: Vec<OverlayStatus>,
+}
+
+/// A declared overlay: its derivation and what its table offers, routing
+/// coverage, never a statement of connectivity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct OverlayStatus {
+    pub interface: String,
+    /// `wireguard` or `tailscale`, once the system shows which.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
+    pub id: u8,
+    /// `derived`, `interface_absent`, `pending` or `not_derived` (with the
+    /// finding `overlay_not_derived`).
+    pub derivation: &'static str,
+    /// The sub-reason of a refusal (FR-API-8).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    /// The transport selector, `MARK/MASK`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<u32>,
+    /// Per managed family.
+    pub families: BTreeMap<&'static str, OverlayFamily>,
+    /// With the kill switch on: `waiting_for_derivation` or
+    /// `waiting_for_tunnel` while it applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kill_switch: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct OverlayFamily {
+    /// `whole_family`, `partial` or `none`.
+    pub coverage: &'static str,
+    /// `present`, `never_present` (since the daemon started) or `withdrawn`.
+    pub default_route: &'static str,
+    /// The prefixes of the table's reject routes, rejected at the overlay
+    /// bypass when a lookup selects them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rejecting: Vec<String>,
 }
 
 /// A selection with a number and its outcome per managed family.

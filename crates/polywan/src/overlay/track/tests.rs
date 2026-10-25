@@ -1,0 +1,227 @@
+//! The tracker: coalesced reads, the refusal's grace, the default-route
+//! history, the kill switch's waiting states, `overlay_changed`.
+
+use std::time::{Duration, Instant, SystemTime};
+
+use super::*;
+use crate::netlink::msg::{ObservedHop, ObservedLink, ObservedRoute};
+use crate::netlink::wireguard::{Header, Peer};
+
+const WG: u32 = 9;
+
+fn cfg(kill_switch: bool) -> Resolved {
+    let ks = if kill_switch {
+        "overlay_kill_switch = true\n"
+    } else {
+        ""
+    };
+    crate::config::resolved(&format!(
+        "[routing]\n{ks}[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n[[overlay]]\ninterface = \"wg0\"\n"
+    ))
+}
+
+fn system(default: bool) -> System {
+    let mut s = System::default();
+    s.links.insert(
+        WG,
+        ObservedLink {
+            index: WG,
+            name: "wg0".into(),
+            up: true,
+            lower_up: true,
+            point_to_point: true,
+            kind: Some("wireguard".into()),
+            ppp: false,
+            mtu: Some(1420),
+        },
+    );
+    let route = |dst: Option<(std::net::IpAddr, u8)>| ObservedRoute {
+        family: Family::V4,
+        table: 51820,
+        protocol: 3,
+        metric: 0,
+        destination: dst,
+        kind: netlink_packet_route::route::RouteType::Unicast,
+        source: None,
+        source_prefix: None,
+        tos: 0,
+        nexthops: vec![ObservedHop {
+            ifindex: WG,
+            gateway: None,
+            weight: 1,
+            onlink: false,
+            dead: false,
+            linkdown: false,
+        }],
+        nexthop_id: None,
+        preference: 0,
+        expires_at: None,
+    };
+    let scope = crate::system::Scope::default();
+    s.insert_route(&scope, route(Some(("10.9.0.0".parse().unwrap(), 24))));
+    if default {
+        s.insert_route(&scope, route(None));
+    }
+    s
+}
+
+fn device(fwmark: u32, peers: Option<Vec<Peer>>) -> wireguard::Device {
+    wireguard::Device {
+        header: Header {
+            fwmark,
+            listen_port: 51820,
+        },
+        peers,
+    }
+}
+
+#[test]
+fn reads_are_coalesced_and_follow_their_completion() {
+    let c = cfg(false);
+    let s = system(true);
+    let mut t = Tracker::default();
+    t.derive(&c, &s);
+    let now = Instant::now();
+    let mut n = 0;
+    let mut seq = || {
+        n += 1;
+        n
+    };
+    let jobs = t.jobs(now, false, &mut seq);
+    assert_eq!(jobs.len(), 1, "a device not read yet is read");
+    assert!(!jobs[0].peers, "the header only without the kill switch");
+    t.touched("wg0");
+    assert!(t.jobs(now, false, &mut seq).is_empty(), "one in flight");
+    assert!(t.completed(1, "wg0", WG, Ok(device(0xca6c, None)), now));
+    let again = t.jobs(now, false, &mut seq);
+    assert_eq!(again.len(), 1, "the read asked for meanwhile follows");
+    assert!(
+        !t.completed(99, "wg0", WG, Ok(device(1, None)), now),
+        "a stale completion"
+    );
+    assert!(!t.completed(again[0].seq, "wg0", WG, Ok(device(0xca6c, None)), now));
+    t.derive(&c, &s);
+    assert!(t.current[0].outcome.derived().is_some());
+    // A failed read keeps what the incarnation's last read gave, and
+    // retries after a second.
+    t.touched("wg0");
+    let j = t.jobs(now, false, &mut seq);
+    assert!(!t.completed(j[0].seq, "wg0", WG, Err(ReadError::TimedOut), now));
+    assert!(t.jobs(now, false, &mut seq).is_empty());
+    assert_eq!(t.next_wake(), Some(now + Duration::from_secs(1)));
+    assert_eq!(t.jobs(now + Duration::from_secs(1), false, &mut seq).len(), 1);
+}
+
+#[test]
+fn only_the_finding_waits_for_the_grace() {
+    let c = cfg(false);
+    let s = system(true);
+    let mut t = Tracker::default();
+    t.derive(&c, &s);
+    let now = Instant::now();
+    let j = t.jobs(now, false, || 1);
+    t.completed(j[0].seq, "wg0", WG, Ok(device(0, None)), now);
+    t.derive(&c, &s);
+    assert!(t.inputs()[0].derived.is_none(), "the refusal withdraws at once");
+    let (events, changed) = t.observe(&c, now, &BTreeSet::new());
+    assert!(!changed && t.findings.is_empty());
+    assert_eq!(t.published("wg0").unwrap().derivation, "pending");
+    assert_eq!(events.len(), 1);
+    assert_eq!(t.next_wake(), Some(now + GRACE));
+    let (events, changed) = t.observe(&c, now + GRACE, &BTreeSet::new());
+    assert!(changed);
+    assert_eq!(t.findings[0].code(), Code::OverlayNotDerived);
+    let p = t.published("wg0").unwrap();
+    assert_eq!((p.derivation, p.reason), ("not_derived", Some("zero_mark")));
+    assert_eq!(
+        events[0].findings.len(),
+        1,
+        "the finding's change rides on overlay_changed"
+    );
+}
+
+#[test]
+fn the_default_route_is_present_withdrawn_or_never_present() {
+    let c = cfg(false);
+    let mut t = Tracker::new(
+        [(
+            "wg0".to_owned(),
+            (
+                WG,
+                Device::Read(Header {
+                    fwmark: 0xca6c,
+                    listen_port: 1,
+                }),
+            ),
+        )]
+        .into(),
+    );
+    let now = Instant::now();
+    t.derive(&c, &system(false));
+    t.observe(&c, now, &BTreeSet::new());
+    assert_eq!(
+        t.published("wg0").unwrap().families["ipv4"].default_route,
+        "never_present"
+    );
+    t.derive(&c, &system(true));
+    t.observe(&c, now, &BTreeSet::new());
+    let f = &t.published("wg0").unwrap().families["ipv4"];
+    assert_eq!((f.coverage, f.default_route), ("whole_family", "present"));
+    t.derive(&c, &system(false));
+    let (events, _) = t.observe(&c, now, &BTreeSet::new());
+    assert_eq!(t.published("wg0").unwrap().families["ipv4"].default_route, "withdrawn");
+    assert_eq!(events.len(), 1);
+    let (events, _) = t.observe(&c, now, &BTreeSet::new());
+    assert!(events.is_empty(), "nothing changed");
+}
+
+#[test]
+fn under_the_kill_switch_an_overlay_waits_for_its_transport_then_its_tunnel() {
+    let c = cfg(true);
+    let s = system(true);
+    let mut t = Tracker::default();
+    let now = Instant::now();
+    t.derive(&c, &s);
+    assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_derivation"));
+    let j = t.jobs(now, true, || 1);
+    assert!(j[0].peers, "the peers are read under the kill switch");
+    let peer = |handshake: Option<SystemTime>, rx: u64| Peer {
+        key: test_key(),
+        endpoint: None,
+        last_handshake: handshake,
+        rx_bytes: rx,
+        tx_bytes: 0,
+    };
+    t.completed(1, "wg0", WG, Ok(device(0xca6c, Some(vec![peer(None, 0)]))), now);
+    t.derive(&c, &s);
+    t.observe(&c, now, &BTreeSet::new());
+    assert_eq!(
+        t.waiting(&c, "wg0"),
+        Some("waiting_for_derivation"),
+        "its element not applied yet"
+    );
+    t.observe(&c, now, &t.transports());
+    assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
+    // Polled every 5 s while it waits.
+    assert_eq!(t.next_wake(), Some(now + TUNNEL_POLL));
+    let j = t.jobs(now + TUNNEL_POLL, true, || 2);
+    assert_eq!(j.len(), 1);
+    t.completed(2, "wg0", WG, Ok(device(0xca6c, Some(vec![peer(None, 0)]))), now);
+    assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
+    t.observe(&c, now, &t.transports());
+    let j = t.jobs(now + TUNNEL_POLL * 2, true, || 3);
+    let later = SystemTime::now() + Duration::from_secs(1);
+    t.completed(
+        j[0].seq,
+        "wg0",
+        WG,
+        Ok(device(0xca6c, Some(vec![peer(Some(later), 92)]))),
+        now,
+    );
+    assert_eq!(t.waiting(&c, "wg0"), None, "a handshake after the authorisation");
+}
+
+/// A peer key for the tests.
+fn test_key() -> wireguard::PeerKey {
+    wireguard::PeerKey::for_tests(7)
+}

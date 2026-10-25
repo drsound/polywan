@@ -330,9 +330,13 @@ impl System {
             // an entry of the new route's identity is replaced exactly, and
             // only when the new route is kept.
             let kept = scope.keeps(r);
+            // The routes of that destination and metric: a range of the
+            // map, whose keys start with them (`Via::Table` and the default
+            // shape sort first).
             self.routes
-                .keys()
-                .any(|k| (k.0, k.1, k.2, k.3, k.5) == (key.0, key.1, key.2, key.3, key.5) && (*k != key || !kept))
+                .range((key.0, key.1, key.2, key.3, Via::Table, Shape::default())..)
+                .take_while(|(k, _)| (k.0, k.1, k.2, k.3) == (key.0, key.1, key.2, key.3))
+                .any(|(k, _)| k.5 == key.5 && (*k != key || !kept))
         } else {
             false
         };

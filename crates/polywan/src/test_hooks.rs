@@ -176,18 +176,13 @@ pub fn hidden_deletion(family: Family, table: u32) -> bool {
 }
 
 /// `POLYWAN_TEST_LIFT`: the refusals of features whose runtime later
-/// packages deliver that a scenario lifts (`overlays`, `groups`, separated
-/// by commas), so that the core's tests can exercise the kill switch's
-/// filter with a declared overlay whose interface is absent (design note 7
-/// D16).
+/// packages deliver that a scenario lifts (`groups`, separated by commas;
+/// design note 7 D16).
 #[cfg(feature = "test-hooks")]
 pub fn lift() -> crate::config::Lift {
     let v = std::env::var("POLYWAN_TEST_LIFT").unwrap_or_default();
     let has = |w: &str| v.split(',').any(|x| x.trim() == w);
-    crate::config::Lift {
-        groups: has("groups"),
-        overlays: has("overlays"),
-    }
+    crate::config::Lift { groups: has("groups") }
 }
 
 /// `POLYWAN_TEST_LOCAL_NETWORKS`: elements of the kill switch's local-network

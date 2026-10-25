@@ -338,6 +338,17 @@ add ipv4 rule 1105 (OverlayBypass(0))
 add ipv4 rule 1206 (PinnedLookup(UplinkId(6)))
 add ipv4 rule 1584 (OverlayDefault(0))
 
+## overlay derived from the view, one producer snapshot (PK9-D13)
+# pass 1
+apply the nftables table
+# pass 2
+add ipv4 rule 1101 (BypassEscape)
+add ipv4 rule 1467 (LocalEscape)
+add ipv4 rule 1580 (DefaultEscape)
+add ipv4 rule 1105 (OverlayBypass(0))
+add ipv4 rule 1203 (PinnedLookup(UplinkId(3)))
+add ipv4 rule 1584 (OverlayDefault(0))
+
 ## overlay lost (FR-REC-2)
 # pass 1
 delete ipv4 rule 1584

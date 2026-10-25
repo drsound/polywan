@@ -1,0 +1,916 @@
+//! Overlays (SPEC.md FR-ROUTE-7, FR-ROUTE-8, FR-KS-5; design note 9 D4):
+//! the derivation of each declared overlay's transport selector and table
+//! from the observed system, the refusals with their exact remedy, and what
+//! its table offers in each family. Pure: the State calls it in every pass
+//! with the view and the WireGuard devices last read (no I/O), and keeps
+//! the state that lasts across passes (the default-route history, the
+//! refusal grace, the events).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use ipnet::IpNet;
+use netlink_packet_route::route::RouteType;
+
+use crate::config::Resolved;
+use crate::model::{Family, UplinkId};
+use crate::netlink::msg::{ObservedLink, ObservedRoute, ObservedRule, TABLE_MAIN};
+use crate::netlink::wireguard::Header;
+use crate::plan::{Action, Derivation, Layout, Selector};
+use crate::system::System;
+
+/// The mask of Tailscale's transport selector: tailscaled keeps its own
+/// marks in this byte (FR-ROUTE-7, S6a).
+pub const TAILSCALE_MASK: u32 = 0x00ff_0000;
+
+/// The `local` and `default` tables, which hold no overlay's routes.
+const TABLE_LOCAL: u32 = 255;
+const TABLE_DEFAULT: u32 = 253;
+
+/// wg-quick's own default mark and table, where the free mark and table
+/// of a remedy start (design note 9 D4).
+const FREE_FROM: u32 = 51820;
+
+/// The kind of an overlay, as the running system shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    WireGuard,
+    Tailscale,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::WireGuard => "wireguard",
+            Kind::Tailscale => "tailscale",
+        }
+    }
+}
+
+/// What the State knows of a WireGuard device's settings, for the
+/// incarnation it was read on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Device {
+    /// No read has completed yet.
+    #[default]
+    Unread,
+    Read(Header),
+    /// Reads failed and none succeeded: retried.
+    Unreadable,
+}
+
+/// The WireGuard devices of the declared overlays, by interface name: the
+/// index they were read on and what was read.
+pub type Devices = BTreeMap<String, (u32, Device)>;
+
+/// Why an overlay present in the system is not derived (FR-ROUTE-7,
+/// FR-API-8's sub-reasons).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The tool's own rules for the overlay (wg-quick's or NetworkManager's
+    /// automatic mode), with the highest of their priorities.
+    AutomaticMode {
+        priority: u32,
+    },
+    ZeroMark,
+    MarkInField {
+        mark: u32,
+    },
+    NoTable,
+    SeveralTables(Vec<u32>),
+    /// The table also routes through another interface.
+    SharedTable {
+        table: u32,
+        other: String,
+    },
+    NexthopObjects {
+        table: u32,
+    },
+    /// A reject route of `/1` or shorter (`/7` for IPv6).
+    RejectDefault {
+        table: u32,
+        family: Family,
+        route: String,
+    },
+    /// Tailscale's marks are not in `0x00ff0000`, or the PolyWAN field
+    /// overlaps that byte.
+    TailscaleMask {
+        mask: u32,
+    },
+    /// Several groups of Tailscale's rules, or several candidate tables.
+    Ambiguous,
+    /// Neither a WireGuard device nor a `tun` device with Tailscale's rules.
+    Type {
+        kind: Option<String>,
+    },
+    /// Its WireGuard settings cannot be read.
+    Unreadable,
+}
+
+impl Refusal {
+    /// The sub-reason's word (FR-API-8).
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Refusal::AutomaticMode { .. } => "automatic_mode",
+            Refusal::ZeroMark => "zero_mark",
+            Refusal::MarkInField { .. } => "mark_in_field",
+            Refusal::NoTable => "no_table",
+            Refusal::SeveralTables(_) => "several_tables",
+            Refusal::SharedTable { .. } => "shared_table",
+            Refusal::NexthopObjects { .. } => "nexthop_objects",
+            Refusal::RejectDefault { .. } => "reject_default",
+            Refusal::TailscaleMask { .. } => "tailscale_mask",
+            Refusal::Ambiguous => "ambiguous",
+            Refusal::Type { .. } => "type",
+            Refusal::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// An overlay's derivation, or why there is none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Absent,
+    /// A WireGuard device whose settings were not read yet.
+    Waiting,
+    Derived(Kind, Derivation),
+    Refused(Option<Kind>, Refusal),
+}
+
+impl Outcome {
+    pub fn derived(&self) -> Option<Derivation> {
+        match self {
+            Outcome::Derived(_, d) => Some(*d),
+            _ => None,
+        }
+    }
+
+    pub fn kind(&self) -> Option<Kind> {
+        match self {
+            Outcome::Derived(k, _) => Some(*k),
+            Outcome::Refused(k, _) => *k,
+            _ => None,
+        }
+    }
+}
+
+/// How much of a family an overlay's table covers (FR-ROUTE-7, FR-API-6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Coverage {
+    #[default]
+    None,
+    Partial,
+    WholeFamily,
+}
+
+impl Coverage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Coverage::None => "none",
+            Coverage::Partial => "partial",
+            Coverage::WholeFamily => "whole_family",
+        }
+    }
+}
+
+/// What a derived overlay's table offers in one family.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Offer {
+    pub coverage: Coverage,
+    /// A default route through the interface.
+    pub default_route: bool,
+    /// The prefixes of its accepted reject routes (longer than `/1` or
+    /// `/7`), rejected at the overlay bypass when a lookup selects them.
+    pub rejecting: Vec<IpNet>,
+}
+
+/// One declared overlay as derived in a pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overlay {
+    pub id: UplinkId,
+    pub interface: String,
+    /// Its link's index, when present.
+    pub ifindex: Option<u32>,
+    pub outcome: Outcome,
+    /// Per family, for a derived overlay only.
+    pub offers: BTreeMap<Family, Offer>,
+    /// The mark and table a remedy proposes (WireGuard refusals).
+    pub remedy: Option<(u32, u32)>,
+}
+
+impl Overlay {
+    /// Usable for some destination of `family`: derived, with a default or
+    /// split-default route (FR-ROUTE-7, `polywan_overlay_usable`).
+    pub fn usable(&self, family: Family) -> bool {
+        self.offers.get(&family).is_some_and(|o| o.coverage != Coverage::None)
+    }
+
+    /// A `tun` device without Tailscale's rules, which tailscaled installs
+    /// milliseconds after creating its device.
+    pub fn maybe_starting(&self) -> bool {
+        matches!(&self.outcome, Outcome::Refused(None, Refusal::Type { kind }) if kind.as_deref() == Some("tun"))
+    }
+}
+
+/// Derives every declared overlay, in declaration order.
+pub fn derive(cfg: &Resolved, system: &System, devices: &Devices) -> Vec<Overlay> {
+    let layout = Layout::of(cfg);
+    let mut out: Vec<Overlay> = cfg
+        .overlays
+        .iter()
+        .map(|o| {
+            let link = system.link_by_name(&o.interface);
+            let outcome = match link {
+                None => Outcome::Absent,
+                Some(l) => one(cfg, layout, system, l, devices.get(&o.interface)),
+            };
+            let offers = match (&outcome, link) {
+                (Outcome::Derived(_, d), Some(l)) => Family::ALL
+                    .into_iter()
+                    .map(|f| (f, offer(system, f, d.table, l.index)))
+                    .collect(),
+                _ => BTreeMap::new(),
+            };
+            Overlay {
+                id: o.id,
+                interface: o.interface.clone(),
+                ifindex: link.map(|l| l.index),
+                outcome,
+                offers,
+                remedy: None,
+            }
+        })
+        .collect();
+    remedies(cfg, layout, system, devices, &mut out);
+    out
+}
+
+/// The derivation of one present overlay.
+fn one(
+    cfg: &Resolved,
+    layout: Layout,
+    system: &System,
+    link: &ObservedLink,
+    device: Option<&(u32, Device)>,
+) -> Outcome {
+    if link.is_wireguard() {
+        let device = match device {
+            Some((i, d)) if *i == link.index => *d,
+            _ => Device::Unread,
+        };
+        return match device {
+            Device::Unread => Outcome::Waiting,
+            Device::Unreadable => Outcome::Refused(Some(Kind::WireGuard), Refusal::Unreadable),
+            Device::Read(h) => match wireguard(cfg, layout, system, link, h) {
+                Ok(d) => Outcome::Derived(Kind::WireGuard, d),
+                Err(r) => Outcome::Refused(Some(Kind::WireGuard), r),
+            },
+        };
+    }
+    if link.kind.as_deref() == Some("tun") {
+        return match tailscale(cfg, layout, system, link) {
+            Some(Ok(d)) => Outcome::Derived(Kind::Tailscale, d),
+            Some(Err(r)) => Outcome::Refused(Some(Kind::Tailscale), r),
+            None => Outcome::Refused(
+                None,
+                Refusal::Type {
+                    kind: link.kind.clone(),
+                },
+            ),
+        };
+    }
+    Outcome::Refused(
+        None,
+        Refusal::Type {
+            kind: link.kind.clone(),
+        },
+    )
+}
+
+/// The longest prefix that never bypasses PolyWAN (INV-1).
+fn short_len(f: Family) -> u8 {
+    match f {
+        Family::V4 => 1,
+        Family::V6 => 7,
+    }
+}
+
+fn is_short(r: &ObservedRoute) -> bool {
+    r.destination.is_none_or(|(_, l)| l <= short_len(r.family))
+}
+
+fn rejecting(r: &ObservedRoute) -> bool {
+    matches!(
+        r.kind,
+        RouteType::Unreachable | RouteType::BlackHole | RouteType::Prohibit
+    )
+}
+
+/// A table another tool could route an overlay through: not `local`,
+/// `main`, `default` for Tailscale's lookups, nor PolyWAN's.
+fn foreign_table(layout: Layout, table: u32) -> bool {
+    table != TABLE_LOCAL && table != TABLE_MAIN && !layout.tables().contains(&table)
+}
+
+/// The routes of every table but `main` and `local`: ranges of the view,
+/// so that `main`'s routes cost nothing.
+fn other_tables(system: &System) -> impl Iterator<Item = &ObservedRoute> {
+    Family::ALL.into_iter().flat_map(move |f| {
+        // Tables `from` to `last`, both included.
+        let range = |from: u32, last: u32| {
+            system
+                .routes
+                .range(
+                    (
+                        f,
+                        from,
+                        None,
+                        0,
+                        crate::system::Via::Table,
+                        crate::system::Shape::default(),
+                    )..,
+                )
+                .take_while(move |(k, _)| k.0 == f && k.1 <= last)
+                .map(|(_, r)| r)
+        };
+        range(0, TABLE_MAIN - 1).chain(range(TABLE_LOCAL + 1, u32::MAX))
+    })
+}
+
+/// The tables holding unicast routes through `ifindex`.
+fn tables_through(layout: Layout, system: &System, ifindex: u32) -> BTreeSet<u32> {
+    other_tables(system)
+        .filter(|r| foreign_table(layout, r.table) && r.kind == RouteType::Unicast)
+        .filter(|r| r.nexthops.iter().any(|h| h.ifindex == ifindex))
+        .map(|r| r.table)
+        .collect()
+}
+
+/// The routes of `table` in both families.
+fn routes_of(system: &System, table: u32) -> impl Iterator<Item = &ObservedRoute> {
+    Family::ALL.into_iter().flat_map(move |f| system.routes_in(f, table))
+}
+
+/// A route as `ip route` writes it, for the messages.
+fn describe(r: &ObservedRoute) -> String {
+    let kind = match r.kind {
+        RouteType::Unreachable => "unreachable",
+        RouteType::BlackHole => "blackhole",
+        RouteType::Prohibit => "prohibit",
+        _ => "unicast",
+    };
+    match r.prefix() {
+        Some(p) => format!("{kind} {p}"),
+        None => format!("{kind} default"),
+    }
+}
+
+/// FR-ROUTE-7's WireGuard derivation, refusals in design note 9 D4's order.
+fn wireguard(
+    cfg: &Resolved,
+    layout: Layout,
+    system: &System,
+    link: &ObservedLink,
+    h: Header,
+) -> Result<Derivation, Refusal> {
+    let field = cfg.routing.fwmark_mask.mask();
+    if let Some(priority) = automatic_mode(cfg, layout, system, h.fwmark) {
+        return Err(Refusal::AutomaticMode { priority });
+    }
+    if h.fwmark == 0 {
+        return Err(Refusal::ZeroMark);
+    }
+    if h.fwmark & field != 0 {
+        return Err(Refusal::MarkInField { mark: h.fwmark });
+    }
+    let tables = tables_through(layout, system, link.index);
+    let table = match tables.iter().copied().collect::<Vec<_>>().as_slice() {
+        [] => return Err(Refusal::NoTable),
+        [t] => *t,
+        many => return Err(Refusal::SeveralTables(many.to_vec())),
+    };
+    for r in routes_of(system, table) {
+        if r.kind == RouteType::Unicast
+            && let Some(other) = r.nexthops.iter().find(|h| h.ifindex != link.index)
+        {
+            let other = system
+                .links
+                .get(&other.ifindex)
+                .map_or_else(|| format!("interface {}", other.ifindex), |l| l.name.clone());
+            return Err(Refusal::SharedTable { table, other });
+        }
+    }
+    if routes_of(system, table).any(|r| r.nexthop_id.is_some()) {
+        return Err(Refusal::NexthopObjects { table });
+    }
+    if let Some(r) = routes_of(system, table).find(|r| rejecting(r) && is_short(r)) {
+        return Err(Refusal::RejectDefault {
+            table,
+            family: r.family,
+            route: describe(r),
+        });
+    }
+    Ok(Derivation {
+        transport: (h.fwmark, !field),
+        table,
+    })
+}
+
+/// The automatic mode of wg-quick and of NetworkManager's WireGuard
+/// profiles: a rule looking up some table for every mark but the device's
+/// (`not fwmark V lookup T`) and a same-family rule with
+/// `suppress_prefixlength 0` looking up a table not PolyWAN's (design note
+/// 9, rounds 1 and 2): the highest priority of the pair. PolyWAN's own
+/// rules never count.
+fn automatic_mode(cfg: &Resolved, layout: Layout, system: &System, mark: u32) -> Option<u32> {
+    if mark == 0 {
+        return None;
+    }
+    let protocol = cfg.routing.route_protocol;
+    let shape = |r: &ObservedRule| {
+        let own = r.protocol == protocol && layout.priorities().contains(&r.priority);
+        r.shape.as_ref().filter(|_| !own).map(|(s, a)| (s.clone(), *a))
+    };
+    let inverted = system.rules.iter().filter(|r| {
+        shape(r).is_some_and(|(s, a)| {
+            s.invert
+                && s.fwmark.is_some_and(|(v, m)| v == mark & m)
+                && s == Selector {
+                    invert: true,
+                    fwmark: s.fwmark,
+                    ..Selector::default()
+                }
+                && matches!(a, Action::Lookup(_))
+        })
+    });
+    inverted
+        .filter_map(|inv| {
+            let suppress = system.rules.iter().find(|r| {
+                r.family == inv.family
+                    && shape(r).is_some_and(|(s, a)| {
+                        s == Selector::default()
+                            && matches!(a, Action::LookupSuppress { table, prefixlen: 0 } if !layout.tables().contains(&table))
+                    })
+            })?;
+            Some(inv.priority.max(suppress.priority))
+        })
+        .max()
+}
+
+/// Tailscale's derivation: `None` when tailscaled's rules are not there
+/// (not a Tailscale interface, as far as the system shows).
+fn tailscale(
+    cfg: &Resolved,
+    layout: Layout,
+    system: &System,
+    link: &ObservedLink,
+) -> Option<Result<Derivation, Refusal>> {
+    let through = tables_through(layout, system, link.index);
+    // The unconditional lookups of a table holding the interface's routes.
+    let tables: BTreeSet<u32> = system
+        .rules
+        .iter()
+        .filter_map(|r| match &r.shape {
+            Some((s, Action::Lookup(t))) if *s == Selector::default() && *t != TABLE_DEFAULT => Some(*t),
+            _ => None,
+        })
+        .filter(|t| through.contains(t))
+        .collect();
+    if tables.is_empty() {
+        return None;
+    }
+    // The bypass rules: `fwmark V/M lookup main`.
+    let bypass: BTreeSet<(u32, u32)> = system
+        .rules
+        .iter()
+        .filter_map(|r| match &r.shape {
+            Some((s, Action::Lookup(TABLE_MAIN)))
+                if s.fwmark.is_some()
+                    && *s
+                        == Selector {
+                            fwmark: s.fwmark,
+                            ..Selector::default()
+                        } =>
+            {
+                s.fwmark
+            }
+            _ => None,
+        })
+        .collect();
+    let field = cfg.routing.fwmark_mask.mask();
+    if field & TAILSCALE_MASK != 0 {
+        return Some(Err(Refusal::TailscaleMask { mask: field }));
+    }
+    let ours: BTreeSet<u32> = bypass
+        .iter()
+        .filter(|(v, m)| *m == TAILSCALE_MASK && *v != 0)
+        .map(|(v, _)| *v)
+        .collect();
+    Some(match (ours.iter().collect::<Vec<_>>().as_slice(), tables.len()) {
+        ([v], 1) => Ok(Derivation {
+            transport: (**v, TAILSCALE_MASK),
+            table: *tables.first().expect("one table"),
+        }),
+        ([], _) => match bypass.iter().find(|(v, _)| *v != 0) {
+            Some((_, m)) => Err(Refusal::TailscaleMask { mask: *m }),
+            None => return None,
+        },
+        _ => Err(Refusal::Ambiguous),
+    })
+}
+
+/// What `table` offers in `family` through `ifindex`.
+fn offer(system: &System, family: Family, table: u32, ifindex: u32) -> Offer {
+    let len = short_len(family);
+    let mut o = Offer::default();
+    // The `/len` blocks the split-default routes cover.
+    let blocks = 1usize << len;
+    let mut covered = vec![false; blocks];
+    for r in system.routes_in(family, table) {
+        if rejecting(r) {
+            if !is_short(r)
+                && let Some(p) = r.prefix()
+            {
+                o.rejecting.push(p);
+            }
+            continue;
+        }
+        if r.kind != RouteType::Unicast || !r.nexthops.iter().any(|h| h.ifindex == ifindex) {
+            continue;
+        }
+        match r.destination {
+            None => o.default_route = true,
+            Some((a, l)) if l <= len => {
+                let first = block(a, len);
+                let span = 1usize << (len - l);
+                let start = first & !(span - 1);
+                covered[start..start + span].iter_mut().for_each(|c| *c = true);
+            }
+            _ => {}
+        }
+    }
+    o.coverage = if o.default_route || covered.iter().all(|c| *c) {
+        Coverage::WholeFamily
+    } else if covered.iter().any(|c| *c) {
+        Coverage::Partial
+    } else {
+        Coverage::None
+    };
+    o
+}
+
+/// The index of the `/len` block holding `a`.
+fn block(a: std::net::IpAddr, len: u8) -> usize {
+    let top = match a {
+        std::net::IpAddr::V4(v) => v.octets()[0],
+        std::net::IpAddr::V6(v) => v.octets()[0],
+    };
+    usize::from(top >> (8 - len))
+}
+
+/// The smallest value at least `v` with no bit of `forbidden`.
+fn clear_of(mut v: u32, forbidden: u32) -> Option<u32> {
+    while v & forbidden != 0 {
+        let b = 31 - (v & forbidden).leading_zeros();
+        v = ((v >> b).checked_add(1)?).checked_shl(b)?;
+    }
+    Some(v)
+}
+
+/// The free mark and table each WireGuard refusal proposes (design note 9
+/// D4): the lowest from 51820 that no other overlay has or is proposed and
+/// no observed rule uses (the mark outside the PolyWAN field and
+/// Tailscale's byte; the table outside PolyWAN's range and 253 to 255, with
+/// no route and no rule looking it up), in declaration order.
+fn remedies(cfg: &Resolved, layout: Layout, system: &System, devices: &Devices, out: &mut [Overlay]) {
+    if !out
+        .iter()
+        .any(|o| matches!(&o.outcome, Outcome::Refused(Some(Kind::WireGuard), r) if wants_remedy(r)))
+    {
+        return;
+    }
+    let forbidden = cfg.routing.fwmark_mask.mask() | TAILSCALE_MASK;
+    let mut marks: BTreeSet<u32> = devices
+        .values()
+        .filter_map(|(_, d)| match d {
+            Device::Read(h) => Some(h.fwmark),
+            _ => None,
+        })
+        .collect();
+    marks.extend(
+        system
+            .rules
+            .iter()
+            .filter_map(|r| r.shape.as_ref().and_then(|(s, _)| s.fwmark).map(|(v, _)| v)),
+    );
+    let mut tables: BTreeSet<u32> = system.routes.values().map(|r| r.table).collect();
+    tables.extend(system.rules.iter().filter_map(|r| match &r.shape {
+        Some((_, Action::Lookup(t) | Action::LookupSuppress { table: t, .. })) => Some(*t),
+        _ => None,
+    }));
+    for o in out.iter_mut() {
+        if !matches!(&o.outcome, Outcome::Refused(Some(Kind::WireGuard), r) if wants_remedy(r)) {
+            continue;
+        }
+        let mut mark = FREE_FROM;
+        let mark = loop {
+            match clear_of(mark, forbidden) {
+                Some(m) if marks.contains(&m) => mark = m + 1,
+                Some(m) => break Some(m),
+                None => break None,
+            }
+        };
+        let mut table = FREE_FROM;
+        while tables.contains(&table) || layout.tables().contains(&table) || (253..=255).contains(&table) {
+            table += 1;
+        }
+        if let Some(m) = mark {
+            marks.insert(m);
+            tables.insert(table);
+            o.remedy = Some((m, table));
+        }
+    }
+}
+
+/// The WireGuard refusals whose remedy sets a mark and a table.
+fn wants_remedy(r: &Refusal) -> bool {
+    matches!(
+        r,
+        Refusal::AutomaticMode { .. }
+            | Refusal::ZeroMark
+            | Refusal::MarkInField { .. }
+            | Refusal::NoTable
+            | Refusal::SeveralTables(_)
+            | Refusal::SharedTable { .. }
+            | Refusal::NexthopObjects { .. }
+    )
+}
+
+/// The settings that make a WireGuard overlay derivable, for wg-quick and
+/// for a NetworkManager profile (FR-ROUTE-7).
+fn settings(interface: &str, mark: u32, table: u32) -> String {
+    format!(
+        "for wg-quick, set these two lines under [Interface] in /etc/wireguard/{interface}.conf: Table = {table} and FwMark = {mark:#x}; for a NetworkManager profile, run: nmcli connection modify {interface} wireguard.fwmark {mark:#x} ipv4.route-table {table} ipv6.route-table {table} wireguard.ip4-auto-default-route false wireguard.ip6-auto-default-route false. Then restart the VPN"
+    )
+}
+
+/// The finding's summary and detail for a refusal: remedy first, then why
+/// (FR-ROUTE-7's message).
+pub fn message(o: &Overlay, cfg: &Resolved) -> Option<(String, String)> {
+    let Outcome::Refused(_, r) = &o.outcome else {
+        return None;
+    };
+    let i = &o.interface;
+    let summary = format!("{i}: VPN not used, PolyWAN cannot derive its routing ({})", r.reason());
+    let mut detail = String::new();
+    let remedy = o
+        .remedy
+        .map(|(m, t)| format!("To use {i}, {}. ", settings(i, m, t)))
+        .unwrap_or_default();
+    let field = cfg.routing.fwmark_mask.mask();
+    let _ = match r {
+        Refusal::AutomaticMode { .. } => write!(
+            detail,
+            "{remedy}Why: the VPN's tool installed its own routing rules for {i} (the automatic mode of wg-quick, Table = auto, or of NetworkManager), which bypass PolyWAN's rules."
+        ),
+        Refusal::ZeroMark => write!(
+            detail,
+            "{remedy}Why: {i} has no firewall mark, so PolyWAN cannot keep the VPN's own encrypted traffic on the lines."
+        ),
+        Refusal::MarkInField { mark } => write!(
+            detail,
+            "{remedy}Why: {i}'s firewall mark {mark:#x} uses bits that PolyWAN reserves (fwmark_mask = {field:#010x})."
+        ),
+        Refusal::NoTable => write!(
+            detail,
+            "{remedy}Why: no routing table of its own holds {i}'s routes, so PolyWAN has no table to send traffic into the VPN with."
+        ),
+        Refusal::SeveralTables(t) => write!(
+            detail,
+            "{remedy}Why: several tables ({}) hold routes through {i}; PolyWAN needs exactly one.",
+            t.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+        ),
+        Refusal::SharedTable { table, other } => write!(
+            detail,
+            "{remedy}Why: table {table}, which holds {i}'s routes, also routes through {other}, so its traffic would not stay inside the VPN."
+        ),
+        Refusal::NexthopObjects { table } => write!(
+            detail,
+            "{remedy}Why: table {table} holds routes through nexthop objects, whose interface PolyWAN cannot establish."
+        ),
+        Refusal::RejectDefault { table, family, route } => write!(
+            detail,
+            "Remove the route {route} from table {table} ({family}; for wg-quick, the PostUp line that adds it), and to keep traffic from leaving outside the VPN set overlay_kill_switch = true in [routing] instead: it gives the same protection without blocking policies and the replies of the router's services. Why: a lookup that selects that route ends there, before PolyWAN's pinned connections, source rules and policies, so the whole router would stop working whenever the tunnel's own default route is gone."
+        ),
+        Refusal::TailscaleMask { mask } if *mask == field => write!(
+            detail,
+            "Set fwmark_mask in [routing] to a value disjoint from 0x00ff0000, such as 0xff000000 (the default; changing it needs polywan cleanup with PolyWAN stopped). Why: Tailscale keeps its own marks in 0x00ff0000, which the PolyWAN field {field:#010x} overlaps."
+        ),
+        Refusal::TailscaleMask { mask } => write!(
+            detail,
+            "Use a Tailscale version whose rules mark with the mask 0x00ff0000 (the tested versions are in the documentation). Why: tailscaled's rules on this system use the mask {mask:#010x}."
+        ),
+        Refusal::Ambiguous => write!(
+            detail,
+            "Make sure only one tailscaled runs and that {i} is its interface. Why: the system holds several groups of Tailscale's routing rules or tables, so PolyWAN cannot tell which belongs to {i}."
+        ),
+        Refusal::Type { kind } => write!(
+            detail,
+            "Remove the [[overlay]] block of {i}: overlays are WireGuard or Tailscale interfaces. Why: {i} is {}; other VPNs are routed through their VPN default while the kill switch is off and are blocked while it is on.",
+            match kind.as_deref() {
+                Some("tun") => "a tun device without Tailscale's routing rules".to_owned(),
+                Some(k) => format!("a device of kind {k}"),
+                None => "a device of no VPN kind".to_owned(),
+            }
+        ),
+        Refusal::Unreadable => write!(
+            detail,
+            "PolyWAN retries. Why: {i}'s WireGuard settings cannot be read through the kernel's WireGuard interface."
+        ),
+    };
+    Some((summary, detail))
+}
+
+/// Reads the WireGuard devices of the declared overlays present, once
+/// (startup, before the first pass, so that a restart's first table
+/// carries their transports, CG-F2; online `check-config`).
+pub async fn read_devices(cfg: &Resolved, system: &System) -> Devices {
+    let mut out = Devices::new();
+    let present: Vec<(String, u32)> = cfg
+        .overlays
+        .iter()
+        .filter_map(|o| {
+            system
+                .link_by_name(&o.interface)
+                .filter(|l| l.is_wireguard())
+                .map(|l| (o.interface.clone(), l.index))
+        })
+        .collect();
+    if present.is_empty() {
+        return out;
+    }
+    let mut reader = match crate::netlink::wireguard::Reader::new() {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("cannot read WireGuard devices: {e}");
+            return out;
+        }
+    };
+    for (interface, ifindex) in present {
+        let device = match reader.read(ifindex, false).await {
+            Ok(d) => Device::Read(d.header),
+            Err(crate::netlink::wireguard::ReadError::Absent) => Device::Unread,
+            Err(e) => {
+                tracing::warn!(overlay = %interface, "reading the WireGuard device: {e}");
+                Device::Unreadable
+            }
+        };
+        out.insert(interface, (ifindex, device));
+    }
+    out
+}
+
+/// The overlays' checks against the observed system (FR-CFG-16,
+/// FR-ROUTE-7): the refusals of startup, `reload` and `check-config` (a
+/// present interface that is neither WireGuard nor Tailscale; a Tailscale
+/// overlay with a PolyWAN field overlapping its byte); with `listing`
+/// (startup and `check-config`), the policies that bypass a usable overlay
+/// and the missing MTU; with `check_config`, the other refusals as
+/// warnings.
+pub fn checks(
+    cfg: &Resolved,
+    system: &System,
+    derived: &[Overlay],
+    listing: bool,
+    check_config: bool,
+) -> crate::checks::Findings {
+    use crate::doc::{Code, Object, ObjectKind};
+    let mut f = crate::checks::Findings::default();
+    let field = cfg.routing.fwmark_mask.mask();
+    for o in derived {
+        let object = Object::new(ObjectKind::Overlay, &o.interface);
+        match &o.outcome {
+            Outcome::Refused(None, Refusal::Type { kind }) => f.error(
+                Code::OverlayTypeUnsupported,
+                object,
+                format!(
+                    "remove the [[overlay]] block of {i}, or name a WireGuard or Tailscale interface: {i} is {}. Other VPNs are routed through their VPN default while the kill switch is off and are blocked while it is on (FR-CFG-16)",
+                    match kind.as_deref() {
+                        Some("tun") => "a tun device without Tailscale's routing rules".to_owned(),
+                        Some(k) => format!("a device of kind {k}"),
+                        None => "a device of no VPN kind".to_owned(),
+                    },
+                    i = o.interface
+                ),
+            ),
+            Outcome::Refused(Some(Kind::Tailscale), Refusal::TailscaleMask { mask }) if *mask == field => {
+                f.items.push(crate::config::Diagnostic::invalid(
+                    None,
+                    "routing.fwmark_mask",
+                    format!(
+                        "{} is a Tailscale interface: set fwmark_mask to a value disjoint from 0x00ff0000, such as 0xff000000 (the default), where Tailscale keeps its own marks (FR-CFG-16)",
+                        o.interface
+                    ),
+                ))
+            }
+            Outcome::Refused(..) if check_config => {
+                if let Some((_, detail)) = message(o, cfg) {
+                    f.warning(Code::OverlayNotDerived, object, detail);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !listing {
+        return f;
+    }
+    // FR-ROUTE-7, FR-POL-5: policies keep precedence over overlays.
+    if let Some(usable) = derived
+        .iter()
+        .find(|o| Family::ALL.into_iter().any(|fam| o.usable(fam)))
+    {
+        let names = cfg
+            .policies
+            .iter()
+            .map(|p| (&p.name, p.selection, p.family))
+            .chain(cfg.local_policies.iter().map(|p| (&p.name, p.selection, p.family)));
+        for (name, selection, family) in names {
+            let lines = cfg
+                .selection(selection)
+                .map(|s| s.tiers.iter().flatten().copied().collect::<Vec<_>>())
+                .unwrap_or_default();
+            f.info(
+                Code::PolicyBypassesOverlay,
+                Object::new(ObjectKind::Policy, name),
+                format!(
+                    "policy {name:?} sends its {family} connections directly through {}, outside the VPN {}, which is usable: policies keep precedence over overlays. To send them into the VPN, remove the policy or narrow it (FR-ROUTE-7)",
+                    cfg.uplink_names(lines.iter()).join(", "),
+                    usable.interface
+                ),
+            );
+        }
+    }
+    // FR-ROUTE-7: a wg-quick tunnel without MTU beside Tailscale.
+    let tailscale = derived.iter().any(|o| o.outcome.kind() == Some(Kind::Tailscale));
+    if tailscale {
+        let mtu = cfg
+            .uplinks
+            .iter()
+            .filter_map(|u| system.link_by_name(&u.interface)?.mtu)
+            .min()
+            .unwrap_or(1500)
+            .saturating_sub(80);
+        for o in derived.iter().filter(|o| {
+            o.outcome.kind() == Some(Kind::WireGuard)
+                || system.link_by_name(&o.interface).is_some_and(|l| l.is_wireguard())
+        }) {
+            if wg_quick_has_mtu(&o.interface) == Some(false) {
+                let i = &o.interface;
+                let ipv6 = if mtu < 1280 {
+                    " On these lines IPv6 cannot run inside the tunnel: the size is below IPv6's minimum of 1280."
+                } else {
+                    ""
+                };
+                f.warning(
+                    Code::OverlayMtuMissing,
+                    Object::new(ObjectKind::Overlay, i),
+                    format!(
+                        "WireGuard ({i}) may fail to start while a Tailscale exit node is active. To prevent it, add this line under [Interface] in /etc/wireguard/{i}.conf: MTU = {mtu}. Why: wg-quick picks its packet size from the route it sees when it starts, which then goes through Tailscale and gives a size too small for IPv6.{ipv6}"
+                    ),
+                );
+            }
+        }
+    }
+    f
+}
+
+/// Whether wg-quick's file of `interface` sets `MTU` under `[Interface]`;
+/// `None` without a trusted file (design note 9 D11: owner, mode, no link,
+/// at most 64 KiB; nothing of it is kept or printed).
+fn wg_quick_has_mtu(interface: &str) -> Option<bool> {
+    if interface.is_empty() || interface.contains('/') || interface.starts_with('.') {
+        return None;
+    }
+    let path = std::path::PathBuf::from(format!("/etc/wireguard/{interface}.conf"));
+    let text = crate::state::file::read_bounded(&path, 64 << 10).ok()??;
+    Some(has_mtu(&String::from_utf8_lossy(&text)))
+}
+
+/// Whether an `MTU` key is set in the `[Interface]` section.
+fn has_mtu(text: &str) -> bool {
+    let mut interface = false;
+    text.lines().map(str::trim).any(|l| {
+        if l.starts_with('[') {
+            interface = l.eq_ignore_ascii_case("[interface]");
+            return false;
+        }
+        interface
+            && l.split_once('=')
+                .is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("mtu") && !v.trim().is_empty())
+    })
+}
+
+pub mod track;
+
+#[cfg(test)]
+mod tests;

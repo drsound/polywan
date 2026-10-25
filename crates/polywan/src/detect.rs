@@ -1,8 +1,8 @@
 //! Detections that wait for their feature's runtime (design D13): pure
 //! functions over the resolved configuration and the observed system,
 //! wired into startup, reload validation, the status and `check-config`.
-//! FR-POL-6's lists apply to the local policies; those of the kill switch
-//! (FR-KS-1, FR-KS-6) stay unreachable until package 9 lifts its refusal.
+//! FR-POL-6's lists apply to the local policies, those of the kill switch
+//! (FR-KS-1, FR-KS-6) while it is on.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -400,10 +400,7 @@ mod tests {
     use netlink_packet_route::address::AddressFlags;
     use netlink_packet_route::route::RouteType;
 
-    const LIFT: Lift = Lift {
-        groups: true,
-        overlays: true,
-    };
+    const LIFT: Lift = Lift { groups: true };
 
     fn link(index: u32, name: &str) -> ObservedLink {
         ObservedLink {

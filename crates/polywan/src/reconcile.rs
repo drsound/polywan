@@ -33,7 +33,7 @@ use crate::model::{Family, UplinkId};
 use crate::netlink::msg::{self, ObservedRule};
 use crate::netlink::{Client, EEXIST, ENOENT, ESRCH, KernelError, Mutation};
 use crate::plan::{Action, Derivation, Desired, Layout, Route, RouteKey, Rule, RuleKind, Selector};
-use crate::system::System;
+use crate::system::{Shape, System, Via};
 
 /// One kernel or nftables operation.
 #[derive(Clone, Debug)]
@@ -590,9 +590,18 @@ pub fn escaped_transports(system: &System, layout: Layout, protocol: u8) -> BTre
 /// The routes of `layout`'s tables shaped like PolyWAN's, tagged with
 /// `protocol`.
 fn observed_routes(system: &System, layout: Layout, protocol: u8) -> BTreeSet<RouteKey> {
-    system
-        .routes
-        .values()
+    // The range of PolyWAN's tables in each family: the other tables'
+    // routes cost nothing (design note 9 D2).
+    let (first, last) = (*layout.tables().start(), *layout.tables().end());
+    Family::ALL
+        .into_iter()
+        .flat_map(|f| {
+            system
+                .routes
+                .range((f, first, None, 0, Via::Table, Shape::default())..)
+                .take_while(move |(k, _)| k.0 == f && k.1 <= last)
+                .map(|(_, r)| r)
+        })
         .filter(|r| is_own_route(r, layout, protocol) && r.as_planned().is_some())
         .map(|r| r.key())
         .collect()

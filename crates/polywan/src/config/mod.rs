@@ -770,13 +770,7 @@ pub(crate) fn resolved(text: &str) -> Resolved {
 /// Tests: [`resolved`] with group policies planned (until package 14).
 #[cfg(test)]
 pub(crate) fn resolved_local(text: &str) -> Resolved {
-    resolved_lifting(
-        text,
-        resolve::Lift {
-            groups: true,
-            overlays: false,
-        },
-    )
+    resolved_lifting(text, resolve::Lift { groups: true })
 }
 
 /// Tests: [`resolved`] with the refusals of `lift` lifted.

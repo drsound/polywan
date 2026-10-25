@@ -589,9 +589,13 @@ struct Daemon {
     route_failed: BTreeMap<PathKey, String>,
     /// The table of the configuration and the observed snapshot (FR-FW-5).
     nft_table: Arc<nft::Table>,
-    /// The transport selectors with an observed escape, kept in the table
-    /// until the escapes are gone (FR-REC-2, design note 7 D5).
-    escaped: BTreeSet<(u32, u32)>,
+    /// The transport selectors of that table: those derived, and those
+    /// with an observed escape, kept until the escapes are gone (FR-REC-2,
+    /// design note 7 D5, CG-F2).
+    nft_transports: BTreeSet<(u32, u32)>,
+    /// The overlays (design note 9): their derivation in every pass, the
+    /// WireGuard reads, and what lasts across passes.
+    overlays: crate::overlay::track::Tracker,
     /// The table last applied and the assignments it holds.
     nft_applied: Option<(Arc<nft::Table>, BTreeSet<Assignment>)>,
     nft_listing: Option<nftctl::Listing>,
@@ -870,11 +874,30 @@ pub async fn run(opts: Options) -> Result<()> {
     let dumper = Client::new().context("netlink socket")?;
     let layout = Layout::of(&cfg);
     let scope = Scope::of(&cfg);
-    let observer::View { system, interrupted } = observer::full(&dumper, &scope)
+    let observer::View {
+        mut system,
+        mut interrupted,
+    } = observer::full(&dumper, &scope)
         .await
         .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
+    // Design note 9: the WireGuard devices are read before the first pass,
+    // whose table then carries their transports (CG-F2).
+    let devices = crate::overlay::read_devices(&cfg, &system).await;
+    let mut derived = crate::overlay::derive(&cfg, &system, &devices);
+    // tailscaled installs its rules milliseconds after its tun device: one
+    // more look before refusing a tun device as another VPN's (FR-CFG-16).
+    if derived.iter().any(crate::overlay::Overlay::maybe_starting) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let again = observer::full(&dumper, &scope)
+            .await
+            .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
+        (system, interrupted) = (again.system, again.interrupted);
+        derived = crate::overlay::derive(&cfg, &system, &devices);
+    }
 
     let mut findings = system_findings(&system, &cfg).await;
+    // FR-CFG-16, FR-ROUTE-7: the overlays as the system shows them.
+    findings.extend(crate::overlay::checks(&cfg, &system, &derived, true, false));
     // FR-KS-1, FR-KS-6: startup continues.
     findings.extend(detect::unmanaged_egress(&cfg, &system));
     findings.extend(detect::kill_switch_families(&cfg, &system, false));
@@ -1008,7 +1031,8 @@ pub async fn run(opts: Options) -> Result<()> {
         drained,
         route_failed: BTreeMap::new(),
         nft_table: nft_table(&cfg, &BTreeSet::new()),
-        escaped: BTreeSet::new(),
+        nft_transports: BTreeSet::new(),
+        overlays: crate::overlay::track::Tracker::new(devices),
         nft_applied: None,
         nft_listing: None,
         nft_missing: false,
@@ -1064,13 +1088,14 @@ pub async fn run(opts: Options) -> Result<()> {
         inbox_tx.clone(),
     ));
     let reconciler = tokio::spawn(reconcile::run(client, d.protocol, reconciler_rx, observer_tx));
-    let [nft_lane, persist_lane] = lane_handles;
+    let [nft_lane, persist_lane, wireguard_lane] = lane_handles;
     let supervised = supervise(vec![
         ("the observer", watch_result(observer)),
         ("the reconciler", watch_result(reconciler)),
         ("the router advertisement listener", watch_unit(listener)),
         ("the nftables lane", watch_unit(nft_lane)),
         ("the persistence lane", watch_unit(persist_lane)),
+        ("the WireGuard lane", watch_unit(wireguard_lane)),
     ]);
     d.notifier = sdnotify::Notifier::from_env().map(sdnotify::Notifications::new);
     // The API sockets (FR-API-1), served on the I/O runtime.
@@ -1282,17 +1307,17 @@ fn same_table(a: &Arc<nft::Table>, b: &Arc<nft::Table>) -> bool {
     Arc::ptr_eq(a, b) || **a == **b
 }
 
-/// The selectors of `escaped` stay in it whatever the derivations show,
-/// so that an observed escape never outlives its element: at a restart
-/// before a derivation, and while a lost overlay's escapes are withdrawn
-/// (FR-REC-2, CG-F2).
-fn nft_table(cfg: &Resolved, escaped: &BTreeSet<(u32, u32)>) -> Arc<nft::Table> {
+/// `transports` are the derived selectors and those of the observed
+/// escapes, which stay whatever the derivations show, so that an observed
+/// escape never outlives its element: at a restart before a derivation,
+/// and while a lost overlay's escapes are withdrawn (FR-REC-2, CG-F2).
+fn nft_table(cfg: &Resolved, transports: &BTreeSet<(u32, u32)>) -> Arc<nft::Table> {
     let mut snapshot = nft::Snapshot::from_config(cfg);
     // A scenario's local networks, until package 9 derives them.
     for (id, family, net) in crate::test_hooks::local_networks() {
         snapshot.local_networks.entry((id, family)).or_default().push(net);
     }
-    for &(value, mask) in escaped {
+    for &(value, mask) in transports {
         snapshot.transports.entry(mask).or_default().insert(value);
     }
     Arc::new(nft::generate(cfg, &snapshot))
@@ -1373,6 +1398,9 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
         .map_err(|e| anyhow::anyhow!("dump: {e}"))?
         .system;
     f.extend(system_findings(&system, cfg).await);
+    let devices = crate::overlay::read_devices(cfg, &system).await;
+    let derived = crate::overlay::derive(cfg, &system, &devices);
+    f.extend(crate::overlay::checks(cfg, &system, &derived, true, true));
     if without_manifest {
         f.extend(orphaned(&system, layout, cfg).await);
     }
@@ -2207,6 +2235,12 @@ impl Daemon {
                         if deleted && reconcile::is_own_route(&r, self.layout, self.protocol) {
                             removed_route = Some(((r.family, r.table), r.as_planned()));
                         }
+                        // A WireGuard overlay's routes or table: its device
+                        // is read again (design note 9 D5).
+                        let hops: Vec<u32> = r.nexthops.iter().map(|h| h.ifindex).collect();
+                        for i in self.overlays.concerned_by_route(r.table, &hops) {
+                            self.overlays.touched(&i);
+                        }
                         self.system.apply_route(&self.scope, r, deleted)
                     }
                     None => Change::None,
@@ -2216,6 +2250,23 @@ impl Daemon {
         };
         if let Change::Link(i) = &change {
             debug!(ifindex = i, "link changed");
+        }
+        // A WireGuard overlay's link, or another program's rule (D5, PK9-F14).
+        let concerned = match &change {
+            Change::Link(i) => self.overlays.concerned_by_link(&self.system, Some(*i)),
+            Change::Rule { .. } if port != self.own_port => self.overlays.concerned_by_link(&self.system, None),
+            _ => Vec::new(),
+        };
+        // The kernel deletes a device's IPv4 routes without notifying them:
+        // an overlay's link change re-reads the tables of its routes.
+        if let Change::Link(i) = &change
+            && !concerned.is_empty()
+        {
+            let tables = self.overlays.tables_of(&self.system, *i);
+            self.reread.extend(tables);
+        }
+        for i in concerned {
+            self.overlays.touched(&i);
         }
         let third_party = port != 0 && port != self.own_port;
         if third_party && let Some(r) = removed_rule {
@@ -2353,11 +2404,17 @@ impl Daemon {
         self.dirty = true;
     }
 
-    /// The default routes of the discovery tables, which make paths ready.
+    /// The default routes of the discovery tables, which make paths ready:
+    /// the first routes of each table's range in the view, so that the
+    /// other tables' routes cost nothing (design note 9 D2).
     fn discovery_defaults(&self) -> impl Iterator<Item = &crate::netlink::msg::ObservedRoute> {
-        self.system.routes.values().filter(|r| {
-            r.is_default() && r.protocol != self.protocol && self.cfg.routing.discovery_tables.contains(&r.table)
-        })
+        self.cfg
+            .routing
+            .discovery_tables
+            .iter()
+            .flat_map(|t| Family::ALL.into_iter().map(move |f| (f, *t)))
+            .flat_map(|(f, t)| self.system.routes_in(f, t).take_while(|r| r.is_default()))
+            .filter(|r| r.protocol != self.protocol)
     }
 
     /// The next expiry of a discovery-table default route (Router
@@ -2906,10 +2963,12 @@ impl Daemon {
                 .iter()
                 .chain(&self.file_findings)
                 .chain(self.nft_findings.all())
+                .chain(&self.overlays.findings)
                 .chain(&self.bindings.1)
                 .cloned()
                 .collect(),
             bindings: self.bindings.0.clone(),
+            overlays: self.overlay_status(),
             selections: self
                 .cfg
                 .selections
@@ -2927,6 +2986,47 @@ impl Daemon {
                 })
                 .collect(),
         }
+    }
+
+    /// FR-API-6's `overlays`, in declaration order.
+    fn overlay_status(&self) -> Vec<status::OverlayStatus> {
+        self.overlays
+            .current
+            .iter()
+            .filter_map(|o| {
+                let p = self.overlays.published(&o.interface)?;
+                Some(status::OverlayStatus {
+                    interface: o.interface.clone(),
+                    kind: o.outcome.kind().map(crate::overlay::Kind::as_str),
+                    id: o.id.get(),
+                    derivation: p.derivation,
+                    reason: p.reason,
+                    selector: p.selector.clone(),
+                    table: p.table,
+                    families: p
+                        .families
+                        .iter()
+                        .map(|(f, st)| {
+                            let rejecting = o
+                                .offers
+                                .iter()
+                                .find(|(fam, _)| fam.key() == *f)
+                                .map(|(_, offer)| offer.rejecting.iter().map(ToString::to_string).collect())
+                                .unwrap_or_default();
+                            (
+                                *f,
+                                status::OverlayFamily {
+                                    coverage: st.coverage,
+                                    default_route: st.default_route,
+                                    rejecting,
+                                },
+                            )
+                        })
+                        .collect(),
+                    kill_switch: self.overlays.waiting(&self.cfg, &o.interface),
+                })
+            })
+            .collect()
     }
 
     fn set_manifest(&mut self, manifest: Manifest) {
@@ -3486,11 +3586,18 @@ impl Daemon {
                 Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
             }
         }
+        // The producers' snapshot of the pass (design note 9, PK9-D13,
+        // PK9-D17): derived once from the view, before the table and the
+        // repair below, it gives both the table's transports and the
+        // planner's overlays.
+        self.overlays.derive(&self.cfg, &self.system);
+        self.observe_overlays();
         // The observed escapes' selectors stay in the table (FR-REC-2).
-        let escaped = reconcile::escaped_transports(&self.system, self.layout, self.protocol);
-        if escaped != self.escaped {
-            self.escaped = escaped;
-            self.nft_table = nft_table(&self.cfg, &self.escaped);
+        let mut transports = reconcile::escaped_transports(&self.system, self.layout, self.protocol);
+        transports.extend(self.overlays.transports());
+        if transports != self.nft_transports {
+            self.nft_transports = transports;
+            self.nft_table = nft_table(&self.cfg, &self.nft_transports);
         }
         let managed = self.cfg.firewall.mode == FirewallMode::Managed;
         let table = Arc::clone(&self.nft_table);
@@ -3513,7 +3620,8 @@ impl Daemon {
             }
             return;
         }
-        let input = self.evaluate();
+        let mut input = self.evaluate();
+        input.overlays = self.overlays.inputs();
         let configured = self.assignments();
         // A transaction in flight keeps the nftables step as the barrier
         // until its outcome is known, also when the configuration went back
@@ -3735,6 +3843,51 @@ impl Daemon {
             Ok(()) => self.batch_flight = Some(seq),
             Err(mpsc::error::TrySendError::Full(_)) => self.dirty = true,
             Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
+        }
+    }
+
+    /// The overlays' state after a derivation: findings, events, the
+    /// degradation (FR-ROUTE-7, FR-KS-5).
+    fn observe_overlays(&mut self) {
+        let authorised = match &self.nft_applied {
+            Some((t, _)) if !self.nft_missing => t.transport_elements(),
+            _ => BTreeSet::new(),
+        };
+        let (events, changed) = self.overlays.observe(&self.cfg, std::time::Instant::now(), &authorised);
+        for e in events {
+            info!("overlay_changed: {}", e.message);
+            self.pending_events.push(e);
+            self.status_dirty = true;
+        }
+        if changed {
+            self.status_dirty = true;
+            if self.overlays.findings.is_empty() {
+                self.recover("overlay_not_derived");
+            } else {
+                self.degrade("overlay_not_derived");
+            }
+        }
+    }
+
+    /// Hands the WireGuard reads due to their lane (design note 9 D3).
+    fn dispatch_wireguard(&mut self) {
+        let mut seq = self.seq;
+        let jobs = self
+            .overlays
+            .jobs(std::time::Instant::now(), self.cfg.routing.overlay_kill_switch, || {
+                seq += 1;
+                seq
+            });
+        self.seq = seq;
+        for job in jobs {
+            match self.lanes.wireguard(job.clone()) {
+                Ok(()) => {}
+                Err(Lost::Full) => {
+                    self.overlays.unsent(&job);
+                    self.dirty = true;
+                }
+                Err(Lost::Closed) => self.lost(),
+            }
         }
     }
 
@@ -4247,6 +4400,9 @@ impl Daemon {
         }
         self.request_resync();
         self.inspect_nft(true);
+        // WireGuard sends no notification for a change of its settings
+        // (design note 9 D3).
+        self.overlays.touch_all(&self.system);
         if self.full_round.is_none() {
             self.full_round = Some(FullRound {
                 dumped: false,
@@ -4491,6 +4647,13 @@ impl Daemon {
             return self.reload_failed(digest, errors);
         }
         v.warnings.extend(families.items);
+        // FR-CFG-16: the declared interfaces as the system shows them.
+        let derived = crate::overlay::derive(&v.config, &self.system, &self.overlays.devices);
+        let refused = crate::overlay::checks(&v.config, &self.system, &derived, false, false);
+        if refused.has_errors() {
+            let errors = refused.items.into_iter().filter(Diagnostic::is_error).collect();
+            return self.reload_failed(digest, errors);
+        }
         for w in &v.warnings {
             warn!("{} {w}", w.code.as_str());
         }
@@ -4604,7 +4767,7 @@ impl Daemon {
         self.refresh_bindings();
         self.refresh_forwarding();
         self.refresh_kill_switch();
-        self.nft_table = nft_table(&self.cfg, &self.escaped);
+        self.nft_table = nft_table(&self.cfg, &self.nft_transports);
         // FR-FW-2: the loaded table against the new derivation at once.
         if self.cfg.firewall.mode == FirewallMode::External {
             self.inspect_nft(false);
@@ -4734,6 +4897,12 @@ impl Daemon {
                 self.set_manifest(manifest);
                 self.forgotten(seq, result);
             }
+            Done::Wireguard { job, result } => {
+                self.overlays
+                    .completed(job.seq, &job.interface, job.ifindex, result, std::time::Instant::now());
+                // The next pass derives with it and schedules the next poll.
+                self.dirty = true;
+            }
         }
     }
 
@@ -4762,6 +4931,7 @@ impl Daemon {
                 }
             }
             self.check_command();
+            self.dispatch_wireguard();
             if let Some(e) = self.fatal.take() {
                 bail!("{e}");
             }
@@ -4785,6 +4955,12 @@ impl Daemon {
                 .chain(self.overrun_next().filter(|w| self.overrun_due && *w > self.last_pass))
                 .chain(self.next_trial())
                 .chain(self.next_expiry())
+                .chain(
+                    self.overlays
+                        .next_wake()
+                        .map(Instant::from_std)
+                        .filter(|at| *at > self.last_pass),
+                )
                 .chain(self.paths.values().filter_map(|p| match p.gateway_wait {
                     Some((since, false)) => Some(since + gateway_warning()),
                     _ => None,

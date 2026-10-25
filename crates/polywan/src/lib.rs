@@ -38,6 +38,7 @@ pub mod nftctl;
 pub mod nftscan;
 pub mod notifytest;
 pub mod observer;
+pub mod overlay;
 pub mod plan;
 pub mod probe;
 pub mod quality;
