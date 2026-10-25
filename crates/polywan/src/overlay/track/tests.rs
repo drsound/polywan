@@ -71,6 +71,7 @@ fn job(seq: u64) -> Job {
         seq,
         interface: "wg0".into(),
         ifindex: WG,
+        incarnation: 0,
         peers: true,
     }
 }
@@ -229,4 +230,109 @@ fn under_the_kill_switch_an_overlay_waits_for_its_transport_then_its_tunnel() {
 /// A peer key for the tests.
 fn test_key() -> wireguard::PeerKey {
     wireguard::PeerKey::for_tests(7)
+}
+
+#[test]
+fn a_device_unread_at_startup_is_read_without_a_notification() {
+    // PK9-R1: startup's read failed, or found no device yet.
+    let c = cfg(false);
+    let s = system(true);
+    for d in [Device::Unreadable, Device::Unread] {
+        let mut t = Tracker::new([("wg0".to_owned(), (WG, d))].into());
+        t.derive(&c, &s);
+        let now = Instant::now();
+        let j = t.jobs(now, false, || 1);
+        assert_eq!(j.len(), 1, "{d:?}: read at once");
+        // Absent again: retried after a second, not in every pass.
+        t.completed(&j[0], Err(ReadError::Absent), now);
+        t.derive(&c, &s);
+        assert!(t.jobs(now, false, || 2).is_empty());
+        assert_eq!(t.jobs(now + Duration::from_secs(1), false, || 3).len(), 1);
+    }
+}
+
+#[test]
+fn a_new_incarnation_drops_the_old_read_and_its_completion() {
+    // PK9-R3: the link deleted and created again with the same index.
+    let c = cfg(false);
+    let s = system(true);
+    let mut t = Tracker::new(
+        [(
+            "wg0".to_owned(),
+            (
+                WG,
+                Device::Read(Header {
+                    fwmark: 0xca6c,
+                    listen_port: 1,
+                }),
+            ),
+        )]
+        .into(),
+    );
+    t.derive(&c, &s);
+    assert!(t.current[0].outcome.derived().is_some());
+    t.touch_all();
+    let now = Instant::now();
+    let old = t.jobs(now, false, || 1);
+    t.new_incarnation(Some(WG));
+    t.derive(&c, &s);
+    assert_eq!(t.current[0].outcome, Outcome::Waiting, "the old header is gone");
+    assert!(
+        !t.completed(&old[0], Ok(device(0xca6c, None)), now),
+        "the late completion is dropped"
+    );
+    let new = t.jobs(now, false, || 2);
+    assert_eq!(new[0].incarnation, 1);
+    assert!(t.completed(&new[0], Ok(device(0xca6c, None)), now));
+}
+
+#[test]
+fn traffic_is_a_growth_on_one_peer_and_authorisation_follows_the_element() {
+    let c = cfg(true);
+    let s = system(true);
+    let mut t = Tracker::new(
+        [(
+            "wg0".to_owned(),
+            (
+                WG,
+                Device::Read(Header {
+                    fwmark: 0xca6c,
+                    listen_port: 1,
+                }),
+            ),
+        )]
+        .into(),
+    );
+    let now = Instant::now();
+    t.derive(&c, &s);
+    let applied = t.transports();
+    t.observe(&c, now, &applied);
+    assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
+    let peer = |key: u8, rx: u64| Peer {
+        key: wireguard::PeerKey::for_tests(key),
+        endpoint: None,
+        last_handshake: None,
+        rx_bytes: rx,
+        tx_bytes: 0,
+    };
+    let mut seq = 0;
+    let mut read = |t: &mut Tracker, peers: Vec<Peer>| {
+        seq += 1;
+        t.touch_all();
+        let j = t.jobs(now, true, || seq);
+        t.completed(&j[0], Ok(device(0xca6c, Some(peers))), now);
+    };
+    // A peer with a large counter goes; the other's traffic stays below
+    // the old total (PK9-R6).
+    read(&mut t, vec![peer(1, 1_000_000), peer(2, 10)]);
+    read(&mut t, vec![peer(2, 10)]);
+    assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
+    read(&mut t, vec![peer(2, 500)]);
+    assert_eq!(t.waiting(&c, "wg0"), None, "peer 2 received traffic");
+    // The element lost (a missing table): the evidence starts again
+    // (PK9-R7).
+    t.observe(&c, now, &BTreeSet::new());
+    assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_derivation"));
+    t.observe(&c, now, &applied);
+    assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
 }

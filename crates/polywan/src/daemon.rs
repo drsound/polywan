@@ -873,10 +873,10 @@ pub async fn run(opts: Options) -> Result<()> {
     let own_port = client.port();
     let dumper = Client::new().context("netlink socket")?;
     let layout = Layout::of(&cfg);
-    let scope = Scope::of(&cfg);
+    let mut scope = Scope::of(&cfg);
     let observer::View {
         mut system,
-        interrupted,
+        mut interrupted,
     } = observer::full(&dumper, &scope)
         .await
         .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
@@ -888,16 +888,17 @@ pub async fn run(opts: Options) -> Result<()> {
     // more look before refusing a tun device as another VPN's (FR-CFG-16).
     if derived.iter().any(crate::overlay::Overlay::maybe_starting) {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let rules = observer::rules(&dumper, &[])
+        // Its routes may have come meanwhile too (PK9-R2).
+        let again = observer::full(&dumper, &scope)
             .await
-            .map_err(|e| anyhow::anyhow!("reading the rules: {e}"))?;
-        system.rules.clear();
-        for m in &rules {
-            system.apply(&scope, m);
-        }
+            .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
+        (system, interrupted) = (again.system, again.interrupted);
         derived = crate::overlay::derive(&cfg, &system, &devices);
     }
 
+    // The State's scope follows the uplinks' indexes from the start (the
+    // dump resolved only its own copy, PK9-R4).
+    scope.resolve(&system.links);
     let mut findings = system_findings(&system, &cfg).await;
     // FR-CFG-16, FR-ROUTE-7: the overlays as the system shows them.
     findings.extend(crate::overlay::checks(&cfg, &system, &derived, true, false));
@@ -2264,6 +2265,10 @@ impl Daemon {
         };
         if let Change::Link(i) = &change {
             debug!(ifindex = i, "link changed");
+        }
+        // A deleted link ends its device's incarnation (PK9-R3).
+        if let RouteNetlinkMessage::DelLink(l) = &message {
+            self.overlays.new_incarnation(Some(l.header.index));
         }
         // A WireGuard overlay's link, or another program's rule (D5, PK9-F14).
         match &change {
@@ -4478,6 +4483,9 @@ impl Daemon {
                         Notification::Message { message, port, flags } => self.notification(message, port, flags),
                         Notification::Overrun => {
                             warn!("netlink notifications were lost (ENOBUFS): full resynchronisation");
+                            // What a lost notification changed is unknown,
+                            // the devices' incarnations included (PK9-R3).
+                            self.overlays.new_incarnation(None);
                             self.full_reconciliation();
                         }
                     }

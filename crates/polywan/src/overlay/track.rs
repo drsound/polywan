@@ -40,6 +40,9 @@ pub struct Job {
     pub seq: u64,
     pub interface: String,
     pub ifindex: u32,
+    /// The device's incarnation as the tracker counts them: a completion
+    /// of an earlier one is dropped (PK9-R3).
+    pub incarnation: u64,
     /// The peers too (the dump completes); otherwise the first part only.
     pub peers: bool,
 }
@@ -55,6 +58,9 @@ struct Read {
     retry: Option<(Instant, Duration)>,
     /// The next poll of a tunnel awaited.
     poll: Option<Instant>,
+    /// Counts the device's incarnations: a deletion of its link, or lost
+    /// notifications, start a new one (PK9-R3).
+    incarnation: u64,
 }
 
 /// A derived overlay's transport under the kill switch.
@@ -64,9 +70,10 @@ struct Tunnel {
     transport: (u32, u32),
     /// When its element was first seen applied (the authorisation, FR-KS-5).
     authorised: Option<SystemTime>,
-    /// The peers' received bytes at the first read after the
-    /// authorisation; a growth means the tunnel carried traffic.
-    rx: Option<u64>,
+    /// Each peer's received bytes at the last read since the
+    /// authorisation; a growth on a peer seen twice means the tunnel
+    /// carried traffic (PK9-R6).
+    rx: BTreeMap<wireguard::PeerKey, u64>,
     up: bool,
     /// A WireGuard tunnel, whose traffic the reads show (Tailscale's state
     /// is tailscaled's to report, package 9c).
@@ -79,7 +86,7 @@ impl Tunnel {
             ifindex,
             transport,
             authorised: None,
-            rx: None,
+            rx: BTreeMap::new(),
             up: false,
             wireguard,
         }
@@ -150,10 +157,13 @@ impl Tracker {
         let configured: BTreeSet<&str> = cfg.overlays.iter().map(|o| o.interface.as_str()).collect();
         self.devices.retain(|i, _| configured.contains(i.as_str()));
         self.reads.retain(|i, _| configured.contains(i.as_str()));
+        // A device not read on its current incarnation, or whose reads
+        // gave nothing yet (at startup too), is read, unless one is in
+        // flight or waits for its retry (PK9-R1).
         for o in &self.current {
             if let Some(i) = o.ifindex
                 && o.is_wireguard()
-                && self.devices.get(&o.interface).is_none_or(|(at, _)| *at != i)
+                && !matches!(self.devices.get(&o.interface), Some((at, Device::Read(_))) if *at == i)
             {
                 let r = self.reads.entry(o.interface.clone()).or_default();
                 if r.flight.is_none() && r.retry.is_none() {
@@ -197,6 +207,26 @@ impl Tracker {
             let r = self.reads.entry(o.interface.clone()).or_default();
             r.wanted = true;
             r.retry = None;
+        }
+    }
+
+    /// The link of `ifindex` was deleted, or notifications were lost
+    /// (`None`): the overlays on it (all of them) start a new incarnation,
+    /// whose device is read again before it is derived (PK9-R3).
+    pub fn new_incarnation(&mut self, ifindex: Option<u32>) {
+        for o in self
+            .current
+            .iter()
+            .filter(|o| ifindex.is_none_or(|i| o.ifindex == Some(i)))
+        {
+            self.devices.remove(&o.interface);
+            self.tunnels.remove(&o.interface);
+            let r = self.reads.entry(o.interface.clone()).or_default();
+            r.incarnation += 1;
+            r.flight = None;
+            r.retry = None;
+            r.poll = None;
+            r.wanted = true;
         }
     }
 
@@ -255,6 +285,7 @@ impl Tracker {
                 seq: s,
                 interface: o.interface.clone(),
                 ifindex,
+                incarnation: r.incarnation,
                 peers: kill_switch,
             });
         }
@@ -279,7 +310,7 @@ impl Tracker {
         let Some(r) = self.reads.get_mut(interface) else {
             return false;
         };
-        if r.flight != Some(job.seq) {
+        if r.flight != Some(job.seq) || r.incarnation != job.incarnation {
             return false;
         }
         r.flight = None;
@@ -294,22 +325,29 @@ impl Tracker {
                     && t.ifindex == ifindex
                     && let Some(at) = t.authorised
                 {
-                    let rx: u64 = peers.iter().map(|p| p.rx_bytes).sum();
                     let handshake = peers.iter().filter_map(|p| p.last_handshake).max();
-                    if !t.up && (handshake.is_some_and(|h| h > at) || t.rx.is_some_and(|base| rx > base)) {
+                    // Per peer: a growth since its last read; new peers
+                    // start their baseline, removed ones leave it, a reset
+                    // starts it again.
+                    let grew = peers
+                        .iter()
+                        .any(|p| t.rx.get(&p.key).is_some_and(|before| p.rx_bytes > *before));
+                    t.rx = peers.iter().map(|p| (p.key, p.rx_bytes)).collect();
+                    if !t.up && (handshake.is_some_and(|h| h > at) || grew) {
                         t.up = true;
                         came_up = true;
                     }
-                    t.rx.get_or_insert(rx);
                     if t.waiting() {
                         r.poll = Some(now + TUNNEL_POLL);
                     }
                 }
             }
             // The device is gone or is not WireGuard: the link
-            // notification that follows tells which.
+            // notification that follows tells which; meanwhile it is read
+            // again after the retry's delay.
             Err(ReadError::Absent) => {
-                r.retry = None;
+                let backoff = r.retry.map_or(RETRY_FIRST, |(_, b)| (b * 2).min(RETRY_MAX));
+                r.retry = Some((now + backoff, backoff));
                 self.devices.insert(interface.to_owned(), (ifindex, Device::Unread));
             }
             Err(e) => {
@@ -393,7 +431,12 @@ impl Tracker {
                             .insert(i.clone(), Tunnel::new(ifindex, d.transport, wireguard));
                     }
                     let t = self.tunnels.get_mut(i).expect("inserted");
-                    if t.authorised.is_none() && authorised.contains(&d.transport) {
+                    // The authorisation follows the applied table's element:
+                    // lost (a missing table), the evidence starts again
+                    // (PK9-R7).
+                    if !authorised.contains(&d.transport) {
+                        *t = Tunnel::new(ifindex, d.transport, t.wireguard);
+                    } else if t.authorised.is_none() {
                         t.authorised = Some(wall);
                     }
                     // A WireGuard tunnel awaited is polled.

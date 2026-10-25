@@ -220,7 +220,15 @@ impl Overlay {
 pub fn derive(cfg: &Resolved, system: &System, devices: &Devices) -> Vec<Overlay> {
     let layout = Layout::of(cfg);
     let links: Vec<Option<&ObservedLink>> = cfg.overlays.iter().map(|o| system.link_by_name(&o.interface)).collect();
-    let through = tables_through(layout, system, links.iter().flatten().map(|l| l.index).collect());
+    // Tailscale's candidate tables come from its rules: the WireGuard
+    // links' only.
+    let wireguard = links
+        .iter()
+        .flatten()
+        .filter(|l| l.is_wireguard())
+        .map(|l| l.index)
+        .collect();
+    let through = tables_through(layout, system, wireguard);
     let mut out: Vec<Overlay> = cfg
         .overlays
         .iter()

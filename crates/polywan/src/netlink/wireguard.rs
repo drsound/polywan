@@ -281,7 +281,14 @@ impl Reader {
                         return Err(ReadError::Interrupted);
                     }
                     match part.kind {
-                        NLMSG_DONE => return Ok(true),
+                        // The dump's terminal status: an error after
+                        // earlier parts fails the whole read (PK9-R5).
+                        NLMSG_DONE => {
+                            return match error_code(part.payload)? {
+                                0 => Ok(true),
+                                e => Err(ReadError::Kernel(e)),
+                            };
+                        }
                         NLMSG_ERROR => {
                             return Err(match error_code(part.payload)? {
                                 // ENODEV: no device of that index;
@@ -393,7 +400,8 @@ fn parts(datagram: &[u8]) -> Result<Vec<Part<'_>>, ReadError> {
     Ok(out)
 }
 
-/// The (negative) error code of an `NLMSG_ERROR`, as a positive errno.
+/// The (negative) error code of an `NLMSG_ERROR` or of an `NLMSG_DONE`'s
+/// status, as a positive errno.
 fn error_code(payload: &[u8]) -> Result<i32, ReadError> {
     let code = payload
         .get(..4)
@@ -675,6 +683,28 @@ mod tests {
         v6.extend_from_slice(&0u32.to_ne_bytes());
         assert_eq!(endpoint(&v6), Some("[2001:db8::1]:51820".parse().unwrap()));
         assert_eq!(endpoint(&[0; 16]), None, "AF_UNSPEC: no endpoint");
+    }
+
+    #[test]
+    fn a_dump_ending_with_an_error_is_refused() {
+        // NLMSG_DONE carries the dump's status: 0, or the negative errno.
+        let done = |status: i32| {
+            let mut m = Vec::new();
+            m.extend_from_slice(&20u32.to_ne_bytes());
+            m.extend_from_slice(&NLMSG_DONE.to_ne_bytes());
+            m.extend_from_slice(&0u16.to_ne_bytes());
+            m.extend_from_slice(&3u32.to_ne_bytes());
+            m.extend_from_slice(&0u32.to_ne_bytes());
+            m.extend_from_slice(&status.to_ne_bytes());
+            m
+        };
+        let ok = done(0);
+        let p = parts(&ok).unwrap();
+        assert_eq!(error_code(p[0].payload), Ok(0));
+        let failed = done(-90);
+        let p = parts(&failed).unwrap();
+        assert_eq!(error_code(p[0].payload), Ok(90), "EMSGSIZE after earlier parts");
+        assert!(error_code(&[]).is_err(), "a status that is missing is malformed");
     }
 
     #[test]
