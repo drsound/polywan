@@ -233,8 +233,7 @@ fn nm_wifi() -> Result<String> {
     let path = format!("/etc/NetworkManager/system-connections/{id}.nmconnection");
     write_line(Manager::Nm, &path, &id, &s, 0o600)?;
     netns::host("nmcli", ["connection", "reload"])?;
-    netns::host("nmcli", ["--wait", "60", "connection", "up", "id", &id])
-        .with_context(|| format!("activating {id}"))?;
+    nm_activated(&id)?;
     Ok(id)
 }
 
@@ -283,8 +282,7 @@ fn nm(l: &Line) -> Result<String> {
     let path = format!("/etc/NetworkManager/system-connections/{id}.nmconnection");
     write_line(Manager::Nm, &path, &id, &s, 0o600)?;
     netns::host("nmcli", ["connection", "reload"])?;
-    netns::host("nmcli", ["--wait", "60", "connection", "up", "id", &id])
-        .with_context(|| format!("activating {id}"))?;
+    nm_activated(&id)?;
     Ok(id)
 }
 

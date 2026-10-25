@@ -963,9 +963,15 @@ fn vm_packaged_unit_routes_over_the_pairs() {
 
 /// Every connection succeeded, every uplink of `uplinks` carried some in
 /// each family as its provider counted them, and each provider counted
-/// exactly the connections the servers attribute to it (so none left
-/// unseen, none through another provider).
+/// exactly the connections the servers attribute to it, each from the
+/// router's address on its line (so none left unseen, none through
+/// another provider).
 fn egress_counted(r: &EgressReport, uplinks: &[Uplink]) -> Result<String> {
+    ensure!(
+        r.foreign.is_empty(),
+        "connections left by another uplink than their source's: {:?}",
+        r.foreign
+    );
     let mut seen = Vec::new();
     for (f, conns) in &r.connections {
         let failed: Vec<&ConnResult> = conns.iter().filter(|c| c.outcome != Outcome::Ok).collect();

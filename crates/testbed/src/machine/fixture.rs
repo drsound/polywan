@@ -42,6 +42,7 @@ use crate::plan::{self, Family, Uplink};
 use crate::root::{Devices, LineManager, Owned, Pair, RouterNs};
 use crate::topology::{self, Downlink, Options, Topology, prefix};
 use crate::traffic::{ConnResult, Outcome};
+use crate::unit;
 
 /// The fixture's unit.
 pub const UNIT: &str = "polywan-testbed-fixture.service";
@@ -239,13 +240,43 @@ fn write_state(s: &State) -> Result<()> {
 }
 
 /// Fails unless operation `op` may run: the fixture's own operations
-/// always may; any other fails while an installed fixture is degraded or
-/// failed in this boot (PK8-D13: the case fails at its next step).
+/// (install, status, wait) and the case's always may; any other fails while an installed fixture is degraded or
+/// failed in this boot (PK8-D13: the case fails at its next step), and
+/// the operations that use the fixture's networks ([`uses_fixture`])
+/// also unless it is ready in this boot (its state lives in `/run`) with
+/// its supervisor running.
 pub fn gate(op: &str) -> Result<()> {
-    if op.starts_with("fixture.") || op.starts_with("case.") || !Path::new(SPEC_PATH).exists() {
+    let own = (op.starts_with("fixture.") && !uses_fixture(op)) || op.starts_with("case.");
+    if own || !Path::new(SPEC_PATH).exists() {
         return Ok(());
     }
-    check(read_state().as_ref())
+    let state = read_state();
+    check(state.as_ref())?;
+    if uses_fixture(op) {
+        ready(state.as_ref(), &unit::active_state(UNIT)?)?;
+    }
+    Ok(())
+}
+
+/// The operations that need the fixture's providers, lines or radios
+/// (the others look at the machine itself, also while the fixture
+/// starts after a boot).
+fn uses_fixture(op: &str) -> bool {
+    ["lines.", "installed.", "wifi."].iter().any(|p| op.starts_with(p))
+        || matches!(op, "vm.traffic" | "vm.egress" | "caps.pppoe" | "fixture.pppoe_reset")
+}
+
+/// Fails unless the fixture is ready and its unit (the supervisor) active.
+fn ready(state: Option<&State>, unit: &str) -> Result<()> {
+    match state {
+        None => bail!("the fixture has not started in this boot"),
+        Some(s) if s.phase != Phase::Ready => bail!("the fixture is {}, not ready (fixture.wait first)", s.phase),
+        Some(_) => ensure!(
+            unit.starts_with("active"),
+            "the fixture's supervisor is not running ({UNIT} {unit})"
+        ),
+    }
+    Ok(())
 }
 
 fn check(state: Option<&State>) -> Result<()> {
@@ -648,6 +679,22 @@ mod tests {
             let e = check(Some(&state(p))).unwrap_err().to_string();
             assert!(e.contains(&format!("the fixture is {p}")) && e.contains("pid 9"), "{e}");
         }
+    }
+
+    #[test]
+    fn operations_on_the_fixture_need_it_ready_and_supervised() {
+        assert!(ready(Some(&state(Phase::Ready)), "active/running").is_ok());
+        let e = ready(Some(&state(Phase::Ready)), "failed/failed")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("supervisor is not running"), "{e}");
+        for p in [Phase::Starting, Phase::Stopping, Phase::Stopped] {
+            let e = ready(Some(&state(p)), "active/running").unwrap_err().to_string();
+            assert!(e.contains(&format!("the fixture is {p}, not ready")), "{e}");
+        }
+        assert!(ready(None, "inactive/dead").is_err());
+        assert!(uses_fixture("vm.egress") && uses_fixture("lines.configure") && uses_fixture("caps.pppoe"));
+        assert!(!uses_fixture("vm.read") && !uses_fixture("vm.nics") && !uses_fixture("caps.check"));
     }
 
     #[test]

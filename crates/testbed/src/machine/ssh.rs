@@ -123,6 +123,12 @@ impl Ssh {
         c.arg("-i").arg(&self.key);
     }
 
+    /// `seconds` times the machine's time scale: the outer bound of an
+    /// SSH command whose own timeouts are scaled.
+    fn scaled(&self, seconds: u64) -> Duration {
+        Duration::from_secs(seconds * u64::from(self.time_scale))
+    }
+
     /// Commands go through this boot's master where the target has one
     /// and the boot is known.
     fn usual(&self) -> Control {
@@ -169,13 +175,13 @@ impl Ssh {
         }
         let mut check = self.ssh(Control::Use);
         check.args(["-O", "check", &self.destination]);
-        if bounded(check, None, Stdio::null(), Duration::from_secs(10), beat).is_ok_and(|o| o.status.success()) {
+        if bounded(check, None, Stdio::null(), self.scaled(10), beat).is_ok_and(|o| o.status.success()) {
             return Ok(());
         }
         self.gate(beat);
         let mut m = self.ssh(Control::Master);
         m.args(["-N", "-f", &self.destination]);
-        let out = bounded(m, None, Stdio::null(), Duration::from_secs(30), beat)?;
+        let out = bounded(m, None, Stdio::null(), self.scaled(30), beat)?;
         check_output(&format!("{}: opening the SSH master", self.target), out)?;
         Ok(())
     }
@@ -211,7 +217,7 @@ impl Ssh {
         self.gate(beat);
         let mut c = self.ssh(Control::Probe);
         c.arg(&self.destination).arg("cat /proc/sys/kernel/random/boot_id");
-        let out = bounded(c, None, Stdio::piped(), Duration::from_secs(10), beat).ok()?;
+        let out = bounded(c, None, Stdio::piped(), self.scaled(10), beat).ok()?;
         let boot = check_output("probe", out).ok()?.trim().to_owned();
         (!boot.is_empty()).then_some(boot)
     }
@@ -223,7 +229,7 @@ impl Ssh {
         }
         let mut c = self.ssh(Control::Use);
         c.args(["-O", "exit", &self.destination]);
-        let _ = bounded(c, None, Stdio::null(), Duration::from_secs(10), &Heartbeat::new(None));
+        let _ = bounded(c, None, Stdio::null(), self.scaled(10), &Heartbeat::new(None));
         let _ = std::fs::remove_file(self.control_path());
     }
 
@@ -262,7 +268,7 @@ impl Ssh {
         let mut c = self.scp();
         c.arg(from).arg(to);
         let what = format!("{}: copying {} to {}", self.target, from.display(), to.display());
-        check_output(&what, bounded(c, None, Stdio::piped(), Duration::from_secs(300), beat)?)?;
+        check_output(&what, bounded(c, None, Stdio::piped(), self.scaled(300), beat)?)?;
         Ok(())
     }
 }
@@ -313,9 +319,13 @@ pub(crate) fn bounded(
         if let Some(s) = child.try_wait()? {
             break s;
         }
-        if Instant::now() >= end {
+        let ended = beat.driver_ended();
+        if ended || Instant::now() >= end {
             let _ = child.kill();
             let _ = child.wait();
+            if ended {
+                bail!("{program} stopped: the driver ended");
+            }
             bail!("{program} timed out after {} s", timeout.as_secs());
         }
         beat.beat();
@@ -356,5 +366,27 @@ mod tests {
         let t = Instant::now();
         assert!(bounded(c, None, Stdio::piped(), Duration::from_millis(200), &beat).is_err());
         assert!(t.elapsed() < Duration::from_secs(2));
+    }
+
+    /// The lease's acquisition (an SSH command, a copy) stops when the
+    /// driver ends, long before the command's own bound.
+    #[test]
+    fn bounded_stops_when_the_driver_ends() {
+        use rustix::process::{Pid, PidfdFlags, pidfd_open};
+        let mut driver = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = Pid::from_raw(i32::try_from(driver.id()).unwrap()).unwrap();
+        let beat = Heartbeat::new(None).watching(pidfd_open(pid, PidfdFlags::empty()).unwrap());
+        let killer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            driver.kill().unwrap();
+            driver.wait().unwrap();
+        });
+        let mut c = Command::new("sleep");
+        c.arg("30");
+        let t = Instant::now();
+        let e = bounded(c, None, Stdio::piped(), Duration::from_secs(60), &beat).unwrap_err();
+        killer.join().unwrap();
+        assert!(e.to_string().contains("the driver ended"), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(5));
     }
 }

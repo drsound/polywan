@@ -1507,8 +1507,24 @@ pub fn destroy_protecting(run_id: &str, work_root: &Path, init: NsId) -> Result<
     }
     // Before the owned namespaces go: NICs moved into them come back. Not
     // while the helpers may still run on the lines.
+    // The record's network entries are undone in the namespace the router
+    // name holds: only when that is the one the run borrowed (or, without
+    // a borrowed one, not the root namespace), else nothing is undone.
+    let undo_safe = match borrowed {
+        Some(_) => lent == Some(router.as_str()),
+        None => {
+            !Path::new(netns::RUN_DIR).join(&router).exists()
+                || NsId::named(&router).is_ok_and(|id| id != init && id != real)
+        }
+    };
     let undone = if keep_dir && !record.is_empty() {
         errors.push("the record is kept for a retry: the run's helpers may still run".into());
+        false
+    } else if !undo_safe && !record.is_empty() {
+        errors.push(format!(
+            "{router} does not name the network namespace the run recorded: nothing of its record was undone; \
+             the record is kept for a retry"
+        ));
         false
     } else {
         let undo = root::undo(run_id, &record);

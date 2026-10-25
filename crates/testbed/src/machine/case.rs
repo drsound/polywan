@@ -365,6 +365,19 @@ pub struct EgressReport {
     /// connections to the test servers (opening segments, retransmissions
     /// counted once) that the uplink's provider received from the router.
     pub counted: Vec<(Uplink, Family, usize)>,
+    /// Opening segments a provider received with a source that is not the
+    /// router's on that provider's line (traffic leaving by the wrong
+    /// uplink, which per-provider totals alone could hide).
+    #[serde(default)]
+    pub foreign: Vec<String>,
+}
+
+/// Whether `src` is an address the router can have on `u`'s line: the
+/// uplink's public prefixes, and for provider B its CGNAT customer link
+/// (`plan`'s address table).
+fn from_line(u: Uplink, src: std::net::IpAddr) -> bool {
+    plan::attribute(src) == Some(u)
+        || (u == Uplink::B && "100.64.0.0/24".parse::<plan::Prefix>().is_ok_and(|p| p.contains(src)))
 }
 
 /// `vm.egress`: [`traffic`] with every provider capturing what it
@@ -384,12 +397,16 @@ pub fn egress(e: EgressInput) -> Result<EgressReport> {
     // Late frames included.
     let packets = captures.packets_after(Duration::from_millis(500))?;
     let mut seen = std::collections::BTreeSet::new();
+    let mut foreign = std::collections::BTreeSet::new();
     for (u, p) in packets {
         if p.is_syn()
             && p.dport == Some(plan::TCP_PORT)
             && let (Some(f), Some(src), Some(sport), Some(dst)) = (p.family(), p.src, p.sport, p.dst)
         {
             seen.insert((u, f, src, sport, dst));
+            if !from_line(u, src) {
+                foreign.insert(format!("{src} port {sport} to {dst} at provider {u}"));
+            }
         }
     }
     let mut counted = Vec::new();
@@ -399,7 +416,11 @@ pub fn egress(e: EgressInput) -> Result<EgressReport> {
             counted.push((u, f, n));
         }
     }
-    Ok(EgressReport { connections, counted })
+    Ok(EgressReport {
+        connections,
+        counted,
+        foreign: foreign.into_iter().collect(),
+    })
 }
 
 /// `fixture.pppoe_reset`: provider C ends the PPPoE session (its pppd

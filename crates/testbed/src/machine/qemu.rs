@@ -22,12 +22,15 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::Ipv4Addr;
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -195,8 +198,107 @@ impl Qemu {
         self.t.ssh_port + u16::try_from(slot).unwrap_or(0)
     }
 
-    fn pid(&self) -> Option<u32> {
-        std::fs::read_to_string(self.pid_file()).ok()?.trim().parse().ok()
+    /// The machine's QEMU process, with a pidfd on it: the pid file's
+    /// process while its command line names this machine's pid file (after
+    /// a crash or a host reboot the file can name another process, or
+    /// none). A pid file that cannot be read or parsed is an error, never
+    /// "stopped".
+    fn process(&self) -> Result<Option<(u32, OwnedFd)>> {
+        let path = self.pid_file();
+        let text = match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            r => r.with_context(|| format!("reading {}", path.display()))?,
+        };
+        let pid: u32 = text
+            .trim()
+            .parse()
+            .with_context(|| format!("{}: {text:?} is no process identifier", path.display()))?;
+        let raw = i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .with_context(|| format!("{}: {pid}", path.display()))?;
+        // The pidfd first: the check below is then about the process it
+        // names, whatever happens to the identifier.
+        let fd = match pidfd_open(raw, PidfdFlags::empty()) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::SRCH) => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("opening a pidfd on QEMU {pid}")),
+        };
+        // A read that fails because the process ended is no error; one
+        // that fails while it runs is no answer.
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"));
+        if ended(&fd) {
+            return Ok(None);
+        }
+        let cmdline = cmdline.with_context(|| format!("reading the command line of process {pid}"))?;
+        Ok(self.is_ours(&cmdline).then_some((pid, fd)))
+    }
+
+    /// The QEMU processes this service launched for the machine, with
+    /// pidfds: in the service's own control group (the lease's unit, which
+    /// a daemonized QEMU never leaves), started as the configured binary
+    /// with this machine's `-pidfile`. Found whether or not QEMU wrote its
+    /// pid file yet. A live candidate whose files cannot be read is an
+    /// error.
+    fn launched(&self) -> Result<Vec<(i32, OwnedFd)>> {
+        let own = std::fs::read("/proc/self/cgroup").context("reading this process's control group")?;
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir("/proc").context("listing /proc")? {
+            let Some(pid) = entry?.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
+                continue;
+            };
+            let Some(raw) = Pid::from_raw(pid) else { continue };
+            let fd = match pidfd_open(raw, PidfdFlags::empty()) {
+                Ok(fd) => fd,
+                Err(rustix::io::Errno::SRCH) => continue,
+                Err(e) => return Err(e).with_context(|| format!("opening a pidfd on process {pid}")),
+            };
+            let cgroup = std::fs::read(format!("/proc/{pid}/cgroup"));
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"));
+            if ended(&fd) {
+                continue;
+            }
+            if cgroup.with_context(|| format!("reading the control group of process {pid}"))? != own {
+                continue;
+            }
+            let cmdline = cmdline.with_context(|| format!("reading the command line of process {pid}"))?;
+            if self.is_ours(&cmdline) {
+                found.push((pid, fd));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether a command line is this machine's QEMU: the configured
+    /// binary with this machine's `-pidfile`.
+    fn is_ours(&self, cmdline: &[u8]) -> bool {
+        let pidfile = self.pid_file();
+        let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
+        args.first() == Some(&self.t.binary.as_bytes())
+            && args
+                .windows(2)
+                .any(|w| w[0] == b"-pidfile" && w[1] == pidfile.as_os_str().as_bytes())
+    }
+
+    /// Kills the machine's QEMU: the pid file's process and those this
+    /// service launched; an error unless all have exited within 10 s.
+    fn kill_all(&self) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut left: Vec<(i32, OwnedFd)> = self.launched()?;
+            if let Some((pid, fd)) = self.process()? {
+                left.push((i32::try_from(pid).unwrap_or(0), fd));
+            }
+            if left.is_empty() {
+                return Ok(());
+            }
+            let pids: Vec<i32> = left.iter().map(|(p, _)| *p).collect();
+            ensure!(Instant::now() < end, "QEMU {pids:?} still running after SIGKILL");
+            for (pid, fd) in &left {
+                pidfd_send_signal(fd, Signal::KILL).with_context(|| format!("killing QEMU {pid}"))?;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn unsupported<T>(&self, what: &str) -> Result<T> {
@@ -224,6 +326,25 @@ impl Qemu {
         call("qmp_capabilities", json!({}))?;
         call(command, arguments)
     }
+}
+
+/// `c` under coreutils' `timeout`, killed 10 s after its SIGTERM: a local
+/// command that cannot hang the lease.
+fn within(seconds: u32, c: &Command) -> Command {
+    let mut t = Command::new("timeout");
+    t.args(["-k", "10"])
+        .arg(seconds.to_string())
+        .arg(c.get_program())
+        .args(c.get_args());
+    t
+}
+
+/// Whether the process of `pidfd` has ended (the pidfd readable; a zombie
+/// has).
+fn ended(pidfd: &OwnedFd) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut fds = [PollFd::new(pidfd, PollFlags::IN)];
+    poll(&mut fds, Some(&Timespec { tv_sec: 0, tv_nsec: 0 })).is_ok_and(|n| n > 0)
 }
 
 /// QMP's next message that is not an asynchronous event.
@@ -263,7 +384,7 @@ impl Backend for Qemu {
     }
 
     fn running(&self) -> Result<bool> {
-        Ok(self.pid().is_some_and(|p| !crate::netns::exited(p)))
+        Ok(self.process()?.is_some() || !self.launched()?.is_empty())
     }
 
     /// A fresh overlay on the pristine disk.
@@ -284,7 +405,7 @@ impl Backend for Qemu {
         c.args(["create", "-q", "-f", "qcow2", "-F", "raw", "-b"])
             .arg(&self.t.disk)
             .arg(&overlay);
-        crate::netns::checked(c).context("creating the machine's overlay")?;
+        crate::netns::checked(within(60, &c)).context("creating the machine's overlay")?;
         Ok(())
     }
 
@@ -295,22 +416,27 @@ impl Backend for Qemu {
             self.name
         );
         remove_file(&self.qmp_socket())?;
-        crate::netns::checked(self.command())?;
+        // `-daemonize`: QEMU returns once the machine runs. Its output goes
+        // to a file, not to pipes, which a daemonized child hanging in its
+        // initialisation would hold open; such a child is killed.
+        let log_path = self.file("start", "log");
+        let log = std::fs::File::create(&log_path).with_context(|| format!("creating {}", log_path.display()))?;
+        let mut c = within(120, &self.command());
+        c.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+        let status = c.status().context("starting QEMU")?;
+        if !status.success() {
+            let out = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let killed = self.kill_all().err().map_or(String::new(), |e| format!("; {e:#}"));
+            bail!("{}: QEMU did not start ({status}): {}{killed}", self.name, out.trim());
+        }
         ensure!(self.running()?, "{} did not stay up", self.describe());
         Ok(())
     }
 
     /// Power cut: the process killed, the overlay kept.
     fn stop(&self) -> Result<()> {
-        let Some(pid) = self.pid() else { return Ok(()) };
-        if !crate::netns::exited(pid) {
-            crate::netns::host("kill", ["-KILL", &pid.to_string()])?;
-        }
-        let end = Instant::now() + Duration::from_secs(10);
-        while self.running()? {
-            ensure!(Instant::now() < end, "QEMU {pid} still running after SIGKILL");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        self.kill_all()?;
+        // Nothing of the machine runs: the pid file (stale or not) goes.
         remove_file(&self.pid_file())?;
         remove_file(&self.qmp_socket())
     }
@@ -366,6 +492,22 @@ mod tests {
             run_dir: "/run/x".into(),
             time_scale: None,
         }
+    }
+
+    /// Only the machine's own QEMU is ever killed: never another program
+    /// naming its pid file, never another machine's QEMU.
+    #[test]
+    fn only_the_machines_qemu_is_its_own() {
+        let q = Qemu::new("armv7", &target(), "192.0.2.2").unwrap();
+        let mut line: Vec<u8> = Vec::new();
+        for a in std::iter::once(q.command().get_program()).chain(q.command().get_args()) {
+            line.extend_from_slice(a.as_bytes());
+            line.push(0);
+        }
+        assert!(q.is_ours(&line));
+        assert!(!q.is_ours(b"tail\0-f\0/run/x/qemu-armv7.pid\0"));
+        assert!(!q.is_ours(b"qemu-system-arm\0-pidfile\0/run/x/qemu-other.pid\0"));
+        assert!(!q.is_ours(b"qemu-system-arm\0/run/x/qemu-armv7.pid\0"));
     }
 
     #[test]

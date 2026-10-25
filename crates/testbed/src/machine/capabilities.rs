@@ -932,17 +932,12 @@ pub fn pppoe_session(_: ()) -> Result<PppoeSession> {
             std::thread::sleep(Duration::from_millis(250));
         }
     })();
-    // pppd ends with the session; the namespace takes the macvlan.
-    if let Some(pid) = read(format!("/run/ppp-{linkname}.pid")).and_then(|p| p.lines().next().map(str::to_owned)) {
-        let _ = netns::host("kill", [pid.as_str()]);
-        let _ = netns::host("rm", ["-f", &format!("/run/ppp-{linkname}.pid")]);
-    }
-    let _ = netns::host("pkill", ["-f", &format!("linkname {linkname}")]);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    // The pattern's bracket keeps it from matching the shell running it.
-    while succeeds(&format!("pgrep -f '[l]inkname {linkname}'")) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    // pppd ends with the session: every process of the scratch namespace
+    // ended (never the root namespace's), their exit required.
+    let ended = end_processes(&scratch);
+    let _ = fs::remove_file(format!("/run/ppp-{linkname}.pid"));
+    // Where setup stopped before the move, the macvlan is still here.
+    let _ = netns::host("ip", ["link", "del", "dev", dev]);
     let deleted = netns::host("ip", ["netns", "del", scratch.name()]);
     let downed = if was_up {
         Ok(String::new())
@@ -950,9 +945,36 @@ pub fn pppoe_session(_: ()) -> Result<PppoeSession> {
         netns::host("ip", ["link", "set", "dev", line, "down"])
     };
     let r = r?;
+    ended?;
     deleted?;
     downed?;
     Ok(r)
+}
+
+/// Ends every process of `ns`, a scratch namespace of the check: SIGTERM,
+/// then SIGKILL, until none is left (10 s); refused for the root
+/// namespace or one whose identity cannot be read.
+fn end_processes(ns: &Ns) -> Result<()> {
+    let id = netns::NsId::named(ns.name())?;
+    ensure!(
+        id != netns::NsId::init()?,
+        "{} names the root network namespace",
+        ns.name()
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut signal = "-TERM";
+    loop {
+        let pids = ns.pids()?;
+        if pids.is_empty() {
+            return Ok(());
+        }
+        ensure!(Instant::now() < deadline, "processes left in {}: {pids:?}", ns.name());
+        for pid in &pids {
+            let _ = netns::host("kill", [signal, &pid.to_string()]);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        signal = "-KILL";
+    }
 }
 
 #[cfg(test)]

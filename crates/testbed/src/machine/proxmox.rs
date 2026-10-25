@@ -292,6 +292,12 @@ pub struct Proxmox {
 }
 
 impl Proxmox {
+    /// The pool's machines that are not stopped (admission of a machine of
+    /// another backend).
+    pub fn pool_running(c: &ProxmoxConfig) -> Result<Vec<String>> {
+        pool_running(&Api::new(c, Heartbeat::new(None))?, &c.pool, None)
+    }
+
     pub fn new(c: &ProxmoxConfig, t: &Target, beat: Heartbeat) -> Result<Proxmox> {
         Ok(Proxmox::with(Api::new(c, beat)?, c, t))
     }
@@ -380,17 +386,7 @@ impl Backend for Proxmox {
     }
 
     fn others_running(&self) -> Result<Vec<String>> {
-        let mut on = Vec::new();
-        for (id, name) in self.api.pool(&self.pool)? {
-            if id == self.vmid {
-                continue;
-            }
-            let status = self.api.status(id)?;
-            if status != "stopped" {
-                on.push(format!("{id} {name} ({status})"));
-            }
-        }
-        Ok(on)
+        pool_running(&self.api, &self.pool, Some(self.vmid))
     }
 
     fn running(&self) -> Result<bool> {
@@ -510,6 +506,21 @@ pub fn report(cfg: &Config) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// The machines of `pool` but `except` that are not stopped.
+fn pool_running(api: &Api, pool: &str, except: Option<u32>) -> Result<Vec<String>> {
+    let mut on = Vec::new();
+    for (id, name) in api.pool(pool)? {
+        if Some(id) == except {
+            continue;
+        }
+        let status = api.status(id)?;
+        if status != "stopped" {
+            on.push(format!("{id} {name} ({status})"));
+        }
+    }
+    Ok(on)
 }
 
 #[cfg(test)]

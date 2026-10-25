@@ -110,6 +110,43 @@ struct Current {
     run: String,
     target: String,
     results: PathBuf,
+    /// The service's control group (cgroup v2 path), where whatever it
+    /// launched stays until its unit has killed it.
+    #[serde(default)]
+    cgroup: Option<String>,
+}
+
+/// This process's control group in the unified hierarchy.
+fn own_cgroup() -> Option<String> {
+    fs::read_to_string("/proc/self/cgroup")
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .map(str::to_owned)
+}
+
+/// Waits until control group `cgroup` (a cgroup v2 path) is gone or
+/// empty, until `end`; an error if it is not, or cannot be read.
+fn wait_emptied(cgroup: &str, end: Instant) -> Result<()> {
+    let procs = Path::new("/sys/fs/cgroup")
+        .join(cgroup.trim_start_matches('/'))
+        .join("cgroup.procs");
+    loop {
+        let left = match fs::read_to_string(&procs) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            r => r.with_context(|| format!("reading {}", procs.display()))?,
+        };
+        if left.trim().is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < end,
+            "processes still in {}: {}",
+            procs.display(),
+            left.split_whitespace().collect::<Vec<_>>().join(", ")
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// Replaces a file atomically.
@@ -215,11 +252,17 @@ pub fn serve(a: ServeArgs) -> Result<()> {
             vec![],
         );
     }
-    let mut machine = match Machine::new(&cfg, &a.target, &a.run, &dir, &a.results, Heartbeat::new(None)) {
+    // Its waits end with the driver: a driver gone during acquisition
+    // does not keep the machine booting.
+    let beat = match pidfd.try_clone() {
+        Ok(fd) => Heartbeat::new(None).watching(fd),
+        Err(e) => return fail(&mut log, format!("the driver's pidfd: {e}"), vec![]),
+    };
+    let mut machine = match Machine::new(&cfg, &a.target, &a.run, &dir, &a.results, beat) {
         Ok(m) => m,
         Err(e) => return fail(&mut log, format!("{e:#}"), vec![]),
     };
-    if let Err(e) = machine.admit(&cfg.driver) {
+    if let Err(e) = machine.admit(&cfg) {
         return fail(&mut log, format!("not admitted: {e:#}"), vec![]);
     }
     let bin = match a.guest_bin.clone().map_or_else(std::env::current_exe, Ok) {
@@ -233,6 +276,7 @@ pub fn serve(a: ServeArgs) -> Result<()> {
             run: a.run.clone(),
             target: a.target.clone(),
             results: a.results.clone(),
+            cgroup: own_cgroup(),
         })?,
     )?;
     let stop = Arc::new(AtomicBool::new(false));
@@ -290,6 +334,8 @@ fn end_lease(m: &mut Machine, cfg: &Config, log: &mut Log, reason: String, keep:
         reason,
         ..Released::default()
     };
+    // Diagnostics are wanted most when the driver died.
+    m.detach_driver();
     r.collected = collect(m, cfg, log, &mut r.errors);
     // A transient API failure must not leave the machine running.
     let mut stopped = false;
@@ -381,6 +427,18 @@ fn recover(cfg: &Config, log: &mut Log) -> Result<()> {
         "run {} lost its lease service: collecting, stopping and restoring {}",
         c.run, c.target
     ));
+    // The lost service's unit kills what the service left as it stops (a
+    // QEMU child that never wrote its pid file included): its control
+    // group must be empty first (a unit can fail with survivors).
+    let cgroup = c
+        .cgroup
+        .clone()
+        .unwrap_or_else(|| format!("/system.slice/{}.service", lease_unit(&c.run)));
+    wait_emptied(
+        &cgroup,
+        Instant::now() + Duration::from_secs(cfg.driver.collect_s + 150),
+    )
+    .context("the lost lease's processes")?;
     let old = cfg.driver.lease_dir(&c.run);
     let mut m = Machine::new(cfg, &c.target, &c.run, &old, &c.results, Heartbeat::new(None))?;
     let (r, stopped) = end_lease(&mut m, cfg, log, "recovered by the next lease".into(), false);
@@ -522,11 +580,14 @@ impl Lease {
         fs::write(dir.join("heartbeat"), b"")?;
         write_state(&dir, &State::Starting)?;
         let me = std::process::id();
-        let unit = format!("polywan-vmlevel-lease-{run}");
+        let unit = lease_unit(&run);
         let keep = std::env::var_os("POLYWAN_VM_KEEP").is_some_and(|v| v == "1");
         let mut c = Command::new("systemd-run");
         c.arg(format!("--unit={unit}"))
             .args(["--collect", "--quiet"])
+            // Whatever the service leaves when it ends (killed included),
+            // its unit kills: a QEMU child among them.
+            .arg("--property=KillMode=control-group")
             .arg(format!("--property=TimeoutStopSec={}", cfg.driver.collect_s + 120))
             .arg("--")
             .arg(bin)
@@ -640,6 +701,11 @@ impl Lease {
     }
 }
 
+/// The transient unit of run `run`'s lease service.
+fn lease_unit(run: &str) -> String {
+    format!("polywan-vmlevel-lease-{run}")
+}
+
 fn unit_active(unit: &str) -> bool {
     Command::new("systemctl")
         .args(["is-active", "--quiet", unit])
@@ -678,6 +744,15 @@ impl Drop for Lease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_lease_is_recovered_only_once_its_cgroup_is_empty() {
+        assert!(wait_emptied("/polywan-testbed-no-such-cgroup", Instant::now()).is_ok());
+        // This test's own control group holds this process.
+        let own = own_cgroup().expect("a cgroup v2 path");
+        let e = wait_emptied(&own, Instant::now()).unwrap_err().to_string();
+        assert!(e.contains("processes still in"), "{e}");
+    }
 
     #[test]
     fn states_round_trip() {

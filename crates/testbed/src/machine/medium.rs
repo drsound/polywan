@@ -20,7 +20,7 @@
 //! a silenced radio's frames reach nobody and nothing reaches it (the
 //! injected carrier loss, [`super::wifi::carrier_loss`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
@@ -172,6 +172,8 @@ impl Msg {
 struct Received<'a> {
     ty: u16,
     payload: &'a [u8],
+    /// The whole message, its header included.
+    raw: &'a [u8],
 }
 
 fn messages(mut buf: &[u8]) -> Vec<Received<'_>> {
@@ -184,6 +186,7 @@ fn messages(mut buf: &[u8]) -> Vec<Received<'_>> {
         v.push(Received {
             ty: u16::from_ne_bytes([buf[4], buf[5]]),
             payload: &buf[16..len],
+            raw: &buf[..len],
         });
         buf = &buf[len.next_multiple_of(4).min(buf.len())..];
     }
@@ -236,6 +239,56 @@ impl Socket {
     fn send(&self, msg: &[u8]) -> Result<()> {
         sendto(self.fd.as_raw_fd(), msg, &NetlinkAddr::new(0, 0), MsgFlags::empty())?;
         Ok(())
+    }
+
+    /// The radios whose delivery (`wanted`: sequence number to radio, sent
+    /// with an acknowledgement asked) the kernel accepted. The kernel
+    /// answers within the send; other messages read meanwhile go to
+    /// `pending`, in order. An answer lost (a receive buffer overrun) or
+    /// late counts as a refusal.
+    fn delivered(&self, wanted: &BTreeMap<u32, u8>, pending: &mut VecDeque<Vec<u8>>) -> BTreeSet<u8> {
+        let mut left: BTreeSet<u32> = wanted.keys().copied().collect();
+        let mut accepted = BTreeSet::new();
+        let deadline = std::time::Instant::now() + Duration::from_millis(200);
+        let mut buf = vec![0u8; 1 << 17];
+        while !left.is_empty() && std::time::Instant::now() < deadline {
+            let n = match recv(self.fd.as_raw_fd(), &mut buf, MsgFlags::empty()) {
+                Ok(n) => n,
+                Err(nix::errno::Errno::EAGAIN | nix::errno::Errno::EINTR | nix::errno::Errno::ENOBUFS) => continue,
+                Err(_) => break,
+            };
+            let mut other = Vec::new();
+            for r in messages(&buf[..n]) {
+                // An answer: the error, then the request's header (its
+                // sequence number at byte 8).
+                let answer = (r.ty == NLMSG_ERROR)
+                    .then(|| r.payload.get(..4).zip(r.payload.get(12..16)))
+                    .flatten()
+                    .map(|(e, q)| {
+                        (
+                            i32::from_ne_bytes(e.try_into().unwrap_or_default()),
+                            u32::from_ne_bytes(q.try_into().unwrap_or_default()),
+                        )
+                    });
+                match answer {
+                    Some((err, seq)) if left.remove(&seq) => {
+                        if err == 0
+                            && let Some(radio) = wanted.get(&seq)
+                        {
+                            accepted.insert(*radio);
+                        }
+                    }
+                    _ => {
+                        other.extend_from_slice(r.raw);
+                        other.resize(other.len().next_multiple_of(4), 0);
+                    }
+                }
+            }
+            if !other.is_empty() {
+                pending.push_back(other);
+            }
+        }
+        accepted
     }
 
     /// Sends a request with an acknowledgement asked, and returns the
@@ -313,6 +366,8 @@ pub fn run(radios: u8) -> Result<()> {
     // The addresses each radio's frames came from (a station's may be
     // randomised), for the acknowledgements.
     let mut learned: BTreeMap<[u8; 6], u8> = BTreeMap::new();
+    // Messages read while waiting for deliveries' answers, not handled yet.
+    let mut pending: VecDeque<Vec<u8>> = VecDeque::new();
     loop {
         if checked.elapsed() >= Duration::from_millis(5) {
             checked = std::time::Instant::now();
@@ -324,18 +379,20 @@ pub fn run(radios: u8) -> Result<()> {
                 started.retain(|r, _| control.silence_after_disassociation_ms.contains_key(r));
             }
         }
-        let n = match recv(s.fd.as_raw_fd(), &mut buf, MsgFlags::empty()) {
-            Ok(n) => n,
-            // The timeout (the control file is read again), a signal, or
-            // more frames than the buffer held: hwsim retries nothing, the
-            // senders' upper layers do.
-            Err(nix::errno::Errno::EAGAIN | nix::errno::Errno::EINTR | nix::errno::Errno::ENOBUFS) => continue,
-            Err(e) => return Err(e).context("receiving from mac80211_hwsim"),
+        let batch = match pending.pop_front() {
+            Some(b) => b,
+            None => match recv(s.fd.as_raw_fd(), &mut buf, MsgFlags::empty()) {
+                Ok(n) => buf[..n].to_vec(),
+                // The timeout (the control file is read again), a signal,
+                // or more frames than the buffer held: hwsim retries
+                // nothing, the senders' upper layers do.
+                Err(nix::errno::Errno::EAGAIN | nix::errno::Errno::EINTR | nix::errno::Errno::ENOBUFS) => continue,
+                Err(e) => return Err(e).context("receiving from mac80211_hwsim"),
+            },
         };
-        for r in messages(&buf[..n]) {
+        for r in messages(&batch) {
             if r.ty != family || r.payload.first() != Some(&HWSIM_CMD_FRAME) {
-                // Errors of deliveries to radios on another channel or
-                // idle: hwsim drops those frames, as a radio would.
+                // Answers to nothing waited for (a status's refusal).
                 continue;
             }
             frames += 1;
@@ -354,7 +411,7 @@ pub fn run(radios: u8) -> Result<()> {
             {
                 learned.insert(addr2, radio);
             }
-            if let Err(e) = carry(&s, family, &a, radios, &effective, &learned) {
+            if let Err(e) = carry(&mut s, family, &a, radios, &effective, &learned, &mut pending) {
                 eprintln!("medium: a frame not carried: {e:#}");
             }
             if a.get(&HWSIM_ATTR_FRAME).is_some_and(|f| disassociation(f)) {
@@ -380,12 +437,13 @@ fn disassociation(frame: &[u8]) -> bool {
 /// Delivers one transmitted frame to every other radio in reach, and tells
 /// the sender whether its unicast frame was acknowledged.
 fn carry(
-    s: &Socket,
+    s: &mut Socket,
     family: u16,
     a: &BTreeMap<u16, &[u8]>,
     radios: u8,
     control: &Control,
     learned: &BTreeMap<[u8; 6], u8>,
+    pending: &mut VecDeque<Vec<u8>>,
 ) -> Result<()> {
     let transmitter = *a.get(&HWSIM_ATTR_ADDR_TRANSMITTER).context("no transmitter")?;
     let frame = *a.get(&HWSIM_ATTR_FRAME).context("no frame")?;
@@ -399,10 +457,13 @@ fn carry(
     let from_silenced = control.silenced(from, now);
     // The first rate tried (struct hwsim_tx_rate: s8 index, u8 count).
     let rate = tx_info.first().map_or(0, |&i| (i as i8).max(0) as u32);
-    let mut reached = false;
+    // Each delivery asks for the kernel's answer: hwsim refuses a frame
+    // for a radio that is stopped, idle or on another channel.
+    let mut deliveries = BTreeMap::new();
     if !from_silenced {
         for to in (0..radios).filter(|&r| r != from && !control.silenced(r, now)) {
-            let mut m = Msg::new(family, NLM_F_REQUEST, 0, HWSIM_CMD_FRAME)
+            s.seq = s.seq.wrapping_add(1);
+            let mut m = Msg::new(family, NLM_F_REQUEST | NLM_F_ACK, s.seq, HWSIM_CMD_FRAME)
                 .attr(HWSIM_ATTR_ADDR_RECEIVER, &medium_addr(to))
                 .attr(HWSIM_ATTR_FRAME, frame)
                 .u32(HWSIM_ATTR_RX_RATE, rate)
@@ -411,12 +472,13 @@ fn carry(
                 m = m.u32(HWSIM_ATTR_FREQ, f);
             }
             s.send(&m.done())?;
-            reached = true;
+            deliveries.insert(s.seq, to);
         }
     }
-    // A unicast frame is acknowledged when its receiver is in reach: the
-    // radio of its address (its own, or one its frames came from), else
-    // any radio in reach (an address not seen yet).
+    let delivered = s.delivered(&deliveries, pending);
+    // A unicast frame is acknowledged when its receiver got it: the radio
+    // of its address (its own, or one its frames came from) accepted the
+    // delivery. An address no radio has is acknowledged by nobody.
     let receiver = frame.get(4..10).unwrap_or_default();
     let unicast = receiver.first().is_some_and(|b| b & 1 == 0);
     let known = radio_of_mac(receiver, radios).or_else(|| {
@@ -424,10 +486,7 @@ fn carry(
             .ok()
             .and_then(|r| learned.get(&r).copied())
     });
-    let acked = flags & HWSIM_TX_CTL_NO_ACK == 0
-        && unicast
-        && reached
-        && known.is_none_or(|r| r != from && !control.silenced(r, now));
+    let acked = flags & HWSIM_TX_CTL_NO_ACK == 0 && unicast && known.is_some_and(|r| delivered.contains(&r));
     let status = Msg::new(family, NLM_F_REQUEST, 0, HWSIM_CMD_TX_INFO_FRAME)
         .attr(HWSIM_ATTR_ADDR_TRANSMITTER, transmitter)
         .u32(HWSIM_ATTR_FLAGS, if acked { flags | HWSIM_TX_STAT_ACK } else { flags })

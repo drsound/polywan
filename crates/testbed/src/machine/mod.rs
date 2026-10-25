@@ -333,6 +333,9 @@ pub trait Backend {
 pub struct Heartbeat {
     path: Option<PathBuf>,
     last: std::cell::Cell<Option<Instant>>,
+    /// The lease service's pidfd on the driver: a machine's waits end
+    /// when the driver does, so that acquisition stops at once.
+    driver: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
 }
 
 impl Heartbeat {
@@ -340,7 +343,29 @@ impl Heartbeat {
         Heartbeat {
             path,
             last: std::cell::Cell::new(None),
+            driver: None,
         }
+    }
+
+    /// Waits that end when the process of `pidfd` ends.
+    pub fn watching(mut self, pidfd: std::os::fd::OwnedFd) -> Heartbeat {
+        self.driver = Some(std::sync::Arc::new(pidfd));
+        self
+    }
+
+    /// Stops watching the driver: the lease's cleanup (collection, power
+    /// off, rollback) runs to its own bounds after the driver ended.
+    pub fn detach(&mut self) {
+        self.driver = None;
+    }
+
+    /// Whether the watched process has ended (its pidfd readable).
+    pub fn driver_ended(&self) -> bool {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        self.driver.as_ref().is_some_and(|fd| {
+            let mut fds = [PollFd::new(&**fd, PollFlags::IN)];
+            poll(&mut fds, Some(&Timespec { tv_sec: 0, tv_nsec: 0 })).is_ok_and(|n| n > 0)
+        })
     }
 
     pub fn beat(&self) {
@@ -507,6 +532,11 @@ impl Machine {
         let bound = self.scaled(bound);
         let end = Instant::now() + bound;
         loop {
+            ensure!(
+                !self.beat.driver_ended(),
+                "{}: the driver ended while waiting for {what}",
+                self.name
+            );
             if let Some(v) = ready()? {
                 return Ok(v);
             }
@@ -523,8 +553,23 @@ impl Machine {
     /// Admission (D9, PK8-D23): no other machine of the level running, this
     /// one stopped, and the host's free memory minus the machine's memory
     /// and the overhead above the reserve.
-    pub(crate) fn admit(&self, d: &DriverConfig) -> Result<()> {
-        let others = self.backend.others_running()?;
+    pub(crate) fn admit(&self, cfg: &Config) -> Result<()> {
+        let d = &cfg.driver;
+        // Every backend of the configuration: a local QEMU machine and the
+        // pool's machines exclude each other too.
+        let mut others = self.backend.others_running()?;
+        for name in cfg.targets.keys().filter(|n| **n != self.name) {
+            if let Target::Qemu(t) = cfg.target(name)?
+                && qemu::Qemu::new(name, t, &cfg.ssh.address)?.running()?
+            {
+                others.push(format!("{name} (local QEMU)"));
+            }
+        }
+        if matches!(cfg.target(&self.name)?, Target::Qemu(_))
+            && let Some(p) = &cfg.proxmox
+        {
+            others.extend(proxmox::Proxmox::pool_running(p)?);
+        }
         ensure!(
             others.is_empty(),
             "another machine of the level is running ({}): a build or another run uses the host; nothing is started",
@@ -554,6 +599,11 @@ impl Machine {
         let boot = self.wait_boot(None)?;
         self.set_boot(boot);
         self.install(bin)
+    }
+
+    /// The lease's cleanup begins: its waits no longer end with the driver.
+    pub(crate) fn detach_driver(&mut self) {
+        self.beat.detach();
     }
 
     /// Stops the machine if it runs (a power cut: the lease collected what
@@ -928,6 +978,22 @@ pub fn is_static_elf(b: &[u8]) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_heartbeat_sees_its_driver_end() {
+        use rustix::process::{Pid, PidfdFlags, pidfd_open};
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+        let beat = Heartbeat::new(None).watching(pidfd_open(pid, PidfdFlags::empty()).unwrap());
+        assert!(!beat.driver_ended());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(beat.driver_ended());
+        let mut cleanup = beat.clone();
+        cleanup.detach();
+        assert!(!cleanup.driver_ended(), "the cleanup's waits outlive the driver");
+        assert!(!Heartbeat::new(None).driver_ended());
+    }
 
     #[test]
     fn example_configuration_parses() {
