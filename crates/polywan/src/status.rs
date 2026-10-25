@@ -36,6 +36,10 @@ pub struct Status {
     /// FR-API-6's `overlays` (FR-ROUTE-7, FR-KS-5); package 17 normalises
     /// the names.
     pub overlays: Vec<OverlayStatus>,
+    /// FR-API-6's `vpn_default` per managed family (FR-ROUTE-9, FR-KS-9):
+    /// `in_use` with the interface and the prefixes copied, `none`, or
+    /// `not_used` with the codes of the findings that say why.
+    pub vpn_default: BTreeMap<&'static str, crate::vpn::Published>,
 }
 
 /// A declared overlay: its derivation and what its table offers, routing

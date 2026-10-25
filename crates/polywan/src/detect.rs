@@ -10,12 +10,62 @@ use std::net::IpAddr;
 use ipnet::IpNet;
 
 use crate::checks::Findings;
-use crate::config::Resolved;
+use crate::config::{Diagnostic, Resolved};
 use crate::discover;
-use crate::doc::{Code, Object, ObjectKind};
+use crate::doc::finding::logged;
+use crate::doc::{Code, Finding, Object, ObjectKind};
 use crate::model::{Family, UplinkId};
 use crate::netlink::msg::{ObservedRoute, TABLE_MAIN};
 use crate::system::System;
+
+pub mod routes;
+
+/// A detection over the observed system before it has a time (FR-ROUTE-9,
+/// FR-ROUTE-10): the status takes it with its runtime severity,
+/// `check-config` with its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Detection {
+    pub code: Code,
+    pub object: Object,
+    pub summary: String,
+    /// Remedy first, then why; complete without the summary.
+    pub detail: String,
+}
+
+impl Detection {
+    /// Its runtime finding, with the one runtime severity its row gives.
+    pub fn finding(&self, since: &str) -> Option<Finding> {
+        let severity = *self.code.meta().runtime.first()?;
+        logged(Finding::new(
+            self.code,
+            severity,
+            self.object.clone(),
+            self.summary.clone(),
+            self.detail.clone(),
+            since.to_owned(),
+        ))
+    }
+
+    /// Its finding in `check-config`, with the severity its row gives there.
+    pub fn diagnostic(&self) -> Option<Diagnostic> {
+        let severity = *self.code.meta().check_config.first()?;
+        Some(Diagnostic::new(
+            self.code,
+            severity,
+            self.object.clone(),
+            "",
+            self.detail.clone(),
+        ))
+    }
+}
+
+/// The `check-config` findings of `detections`.
+pub fn findings(detections: &[Detection]) -> Findings {
+    Findings {
+        items: detections.iter().filter_map(Detection::diagnostic).collect(),
+        notes: Vec::new(),
+    }
+}
 
 /// Ranges that hold no global destination.
 const NOT_GLOBAL: [&str; 13] = [

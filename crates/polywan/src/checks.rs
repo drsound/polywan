@@ -409,6 +409,20 @@ pub fn orphans(system: &System, layout: Layout, protocol: u8) -> Option<String> 
     })
 }
 
+/// [`routing`] for a configuration: each managed family with the lowest
+/// priority at which it requires a rule.
+pub fn routing_of(system: &System, cfg: &Resolved) -> Findings {
+    let layout = Layout::of(cfg);
+    let families: Vec<(crate::model::Family, u32)> = crate::model::Family::ALL
+        .into_iter()
+        .filter_map(|f| {
+            let ids = cfg.uplinks.iter().filter(|u| u.path(f).is_some()).map(|u| u.id);
+            Some((f, layout.lowest_required(ids)?))
+        })
+        .collect();
+    routing(system, layout, cfg.routing.route_protocol, &families)
+}
+
 /// FR-ROUTE-6: collisions in PolyWAN's ranges, the local rule, and foreign rules
 /// that precede PolyWAN. `families` gives, for each managed family, the
 /// lowest priority at which the configuration requires a rule there
@@ -448,11 +462,7 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[(crate
                 ));
             }
         }
-        for r in system
-            .routes
-            .values()
-            .filter(|r| r.family == family && layout.tables().contains(&r.table))
-        {
+        for r in system.routes_in_tables(family, layout.tables()) {
             if r.protocol != protocol {
                 f.error(Code::ForeignRouteInRange, Object::new(ObjectKind::Route, &format!("{family} table {}", r.table)), format!(
                     "{family}: table {} contains a route with protocol {} that PolyWAN did not install (FR-ROUTE-6)",

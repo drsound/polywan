@@ -2,18 +2,22 @@
 //! default and the kill switch at run time, with the daemon under test
 //! (`POLYWAN_DAEMON_BIN`) in the router namespace. Session 9a: WireGuard
 //! overlays derived from the running system, their refusals, the overlay
-//! types at startup and reload, the kill switch's waiting states.
+//! types at startup and reload, the kill switch's waiting states. Session
+//! 9b: the VPN default (AS-65's namespace part) and the detections of
+//! other software's rules, routes, marks and sockets (AS-66).
 //! Tailscale's own daemon runs in package 9c's scenarios; here its rule
 //! shapes are written by hand.
 //!
 //! They need root and the harness tools: `tests/vm/run-suite.sh`.
 
+use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use testbed::plan::{Family, Node, TCP_PORT, TCP_PORT_HTTPS, Tunnel, Uplink, tunnel_of};
 use testbed::polywan::{self, HealthSpec};
-use testbed::vpn::WgClient;
+use testbed::vpn::{OvpnClient, OvpnPki, OvpnRoutes, OvpnServer, OvpnTunnel, WgClient};
 use testbed::{Outcome, Topology};
 
 #[macro_use]
@@ -633,5 +637,821 @@ fn a_large_foreign_table_under_churn() -> Result<()> {
     assert!(churned < Duration::from_secs(2), "{churned:?} under churn");
     assert!(busy * 10 < 3000, "the daemon used {} ms of CPU in 4 s", busy * 10);
     assert_eq!(overlay(&f.status()?)["derivation"], "derived");
+    Ok(())
+}
+
+/// Table T + 97, the VPN default's, with the default bases.
+const VPN_TABLE: u32 = 1097;
+
+/// The status's VPN default of `fam`.
+fn vpn_default(s: &serde_json::Value, fam: Family) -> &serde_json::Value {
+    &s["vpn_default"][fam.to_string().as_str()]
+}
+
+/// The routes of table T + 97 of `fam`, as `ip route` lists them.
+fn copies(t: &Topology, fam: Family) -> Result<Vec<String>> {
+    Ok(t.router()
+        .ip(&format!("{} route show table {VPN_TABLE}", fam.flag()))?
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// OpenVPN server `n` and the router's client on `ifname`.
+fn openvpn(t: &Topology, pki: &OvpnPki, n: u8, ifname: &str, routes: OvpnRoutes) -> Result<(OvpnServer, OvpnTunnel)> {
+    let server = t.start_openvpn_server(n, pki)?;
+    let client = t.openvpn_client(
+        &server,
+        pki,
+        &OvpnClient {
+            ifname: ifname.to_owned(),
+            routes,
+            ..OvpnClient::default()
+        },
+    )?;
+    Ok((server, client))
+}
+
+/// Whether every connection succeeded through OpenVPN tunnel `n`.
+fn through_openvpn(r: &[testbed::traffic::ConnResult], n: u8) -> bool {
+    !r.is_empty()
+        && r.iter().all(|c| {
+            c.outcome == Outcome::Ok && c.observed.map(|o| tunnel_of(o.ip())) == Some(Some(Tunnel::Openvpn(n)))
+        })
+}
+
+/// The codes of the active findings.
+fn codes(s: &serde_json::Value) -> Vec<String> {
+    s["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["code"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Whether the VPN default of `fam` is not used, among its reasons
+/// `code` (the router's PPPoE line C, when not declared, is a VPN-type
+/// interface whose default route the main table does not choose).
+fn not_used_for(s: &serde_json::Value, fam: Family, code: Code) -> bool {
+    let v = vpn_default(s, fam);
+    v["state"] == "not_used"
+        && v["findings"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| c == code.as_str()))
+}
+
+/// Whether a finding of `code` names `object`.
+fn has(s: &serde_json::Value, code: Code, object: &str) -> bool {
+    s["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|f| f["code"] == code.as_str() && f["object"]["name"] == object)
+}
+
+per_family!(as65_an_openvpn_full_tunnel_is_the_vpn_default);
+
+/// AS-65 (namespace part), OpenVPN's full tunnel: `--redirect-gateway
+/// def1 ipv6` installs both families' split routes through vpn0, which
+/// PolyWAN copies together, equal to the main table's own choice (`ip
+/// route get` before PolyWAN starts); the router's unmatched new
+/// connections go through the tunnel, its transport on a line; forwarded
+/// ones only with the administrator's masquerade on vpn0 (the server does
+/// not route the LAN's prefix); a policy, bound and inbound flows keep
+/// their lines; a deleted split route loses its copy within 1 s, and the
+/// tunnel set down loses every copy at the re-read, after which traffic is
+/// balanced over the lines.
+fn as65_an_openvpn_full_tunnel_is_the_vpn_default(fam: Family) -> Result<()> {
+    let t = build();
+    let pki = OvpnPki::new()?;
+    let (_server, _client) = openvpn(&t, &pki, 1, "vpn0", OvpnRoutes::Def1)?;
+    let r = t.router();
+    // The main table's own choice, without PolyWAN: the oracle.
+    for n in 1..=3 {
+        let got = r.ip(&format!("{} route get {}", fam.flag(), testbed::plan::server(fam, n)))?;
+        assert!(got.contains("dev vpn0"), "{fam}: without PolyWAN through vpn0: {got}");
+    }
+    let longest = if fam == Family::V4 { 1 } else { 7 };
+    let split: BTreeSet<String> = r
+        .ip_json(&format!("{} route show table main dev vpn0", fam.flag()))?
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x["dst"].as_str())
+        .filter(|d| {
+            d.split_once('/')
+                .and_then(|(_, l)| l.parse::<u8>().ok())
+                .is_some_and(|l| l <= longest)
+        })
+        .map(str::to_owned)
+        .collect();
+    if fam == Family::V4 {
+        assert_eq!(
+            split,
+            BTreeSet::from(["0.0.0.0/1".to_owned(), "128.0.0.0/1".to_owned()])
+        );
+    }
+    assert!(!split.is_empty(), "{fam}: OpenVPN's split routes");
+    let policy = format!(
+        "[[policy]]\nname = \"web-a\"\nprotocol = \"tcp\"\ndestination_port = {TCP_PORT_HTTPS}\nuplink = \"a\"\n"
+    );
+    let config = polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", &policy);
+    let mut f = t.prepare_polywan(&config)?;
+    expect_code_in_log(
+        &polywan::output_text(&f.cli_config(&["check-config"])?),
+        Code::VpnDefaultInUse,
+    );
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "the VPN default in use", Duration::from_secs(5), |s| {
+        vpn_default(s, fam)["state"] == "in_use"
+    })?;
+    let s = f.status()?;
+    let v = vpn_default(&s, fam);
+    assert_eq!(v["interface"], "vpn0");
+    let prefixes: BTreeSet<String> = v["prefixes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(prefixes, split, "{fam}: copied together");
+    expect_code(&s, Code::VpnDefaultInUse);
+    let table = copies(&t, fam)?;
+    for p in &split {
+        assert!(
+            table
+                .iter()
+                .any(|l| l.starts_with(p.as_str()) && l.contains("dev vpn0") && l.contains("metric 100")),
+            "{fam}: {p} copied: {table:?}"
+        );
+    }
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let dsts = servers(fam, 1, 3, TCP_PORT);
+    let timeout = Duration::from_secs(3);
+    let rr = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
+    assert!(through_openvpn(&rr, 1), "{fam}: router traffic into vpn0: {rr:?}");
+    // Forwarded traffic needs the administrator's masquerade on vpn0.
+    let fwd = t.connect_to(Node::Client, &dsts, 2, false, Duration::from_secs(2))?;
+    assert!(
+        fwd.iter().all(|c| c.outcome != Outcome::Ok),
+        "{fam}: without the masquerade: {fwd:?}"
+    );
+    r.nft(
+        "table inet vpnnat {\n  chain post {\n    type nat hook postrouting priority 100; policy accept;\n    oifname \"vpn0\" masquerade\n  }\n}\n",
+    )?;
+    let fwd = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
+    assert!(through_openvpn(&fwd, 1), "{fam}: forwarded traffic into vpn0: {fwd:?}");
+    std::thread::sleep(Duration::from_millis(200));
+    let seen = egress.since(&mark)?;
+    no_server_traffic(&seen, &format!("{fam}: the tunnel's traffic"));
+    assert!(
+        seen.iter().any(|(_, p)| p.is_udp()
+            && p.dst == Some(testbed::plan::ovpn_endpoint(1, Family::V4))
+            && p.dport == Some(testbed::plan::ovpn_port(1))),
+        "{fam}: the transport on a line"
+    );
+    // A policy, bound and inbound flows keep their lines.
+    let web = servers(fam, 7, 2, TCP_PORT_HTTPS);
+    let r_web = t.connect_to(Node::Client, &web, 2, false, timeout)?;
+    assert!(
+        r_web
+            .iter()
+            .all(|c| c.outcome == Outcome::Ok && c.uplink() == Some(Uplink::A)),
+        "{fam}: the policy stays on A: {r_web:?}"
+    );
+    let a: IpAddr = address(&t, fam, Uplink::A)?.parse()?;
+    let bound = t.connect_bound(
+        Node::Router,
+        &dsts,
+        2,
+        false,
+        timeout,
+        &testbed::agent::Binding {
+            source: Some(a),
+            device: None,
+        },
+    )?;
+    assert!(
+        bound
+            .iter()
+            .all(|c| c.outcome == Outcome::Ok && c.uplink() == Some(Uplink::A)),
+        "{fam}: bound to A's address: {bound:?}"
+    );
+    let _served = serve_in(&t, Node::Router)?;
+    let inbound = t.connect_to(Node::Inet, &[endpoint(&a.to_string(), TCP_PORT)], 2, false, timeout)?;
+    assert!(
+        inbound.iter().all(|c| c.outcome == Outcome::Ok),
+        "{fam}: inbound through A: {inbound:?}"
+    );
+    // A deleted split route loses its copy within 1 s.
+    let first = split.first().expect("one").clone();
+    let start = Instant::now();
+    r.ip(&format!("{} route del {first} dev vpn0", fam.flag()))?;
+    t.wait_for("the copy withdrawn", Duration::from_secs(2), || {
+        Ok(!copies(&t, fam)?.iter().any(|l| l.starts_with(first.as_str())))
+    })?;
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(1), "{fam}: withdrawn in {took:?}");
+    // Set down: the kernel removes the IPv4 routes without a notification;
+    // the re-read after the link's notification finds it.
+    r.ip("link set vpn0 down")?;
+    f.wait_status(&t, "no VPN default", Duration::from_secs(3), |s| {
+        vpn_default(s, fam)["state"] != "in_use"
+    })?;
+    assert!(copies(&t, fam)?.is_empty(), "{fam}: {:?}", copies(&t, fam)?);
+    let rr = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
+    assert!(
+        rr.iter()
+            .all(|c| c.outcome == Outcome::Ok && matches!(c.uplink(), Some(Uplink::A | Uplink::B))),
+        "{fam}: balanced over the lines: {rr:?}"
+    );
+    Ok(())
+}
+
+/// AS-65 (namespace part): OpenVPN's full tunnel through the kernel's
+/// data channel offload, the `ovpn` device, is a VPN default like a `tun`
+/// device's; skipped where the kernel or OpenVPN lacks it (Linux 6.16,
+/// OpenVPN 2.7).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as65_an_offloaded_openvpn_tunnel_is_the_vpn_default() -> Result<()> {
+    let dco = testbed::netns::host("modprobe", ["ovpn"]).is_ok()
+        && std::process::Command::new("openvpn")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.stdout.starts_with(b"OpenVPN 2.") && !o.stdout.starts_with(b"OpenVPN 2.6"));
+    if !dco {
+        eprintln!("no kernel data channel offload for OpenVPN here: skipped");
+        return Ok(());
+    }
+    let fam = Family::V4;
+    let t = build();
+    let pki = OvpnPki::new()?;
+    let server = t.start_openvpn_server(3, &pki)?;
+    let _client = t.openvpn_client(
+        &server,
+        &pki,
+        &OvpnClient {
+            ifname: "vpn2".to_owned(),
+            routes: OvpnRoutes::Def1,
+            dco: true,
+            ..OvpnClient::default()
+        },
+    )?;
+    let link = t.router().ip("-d link show dev vpn2")?;
+    assert!(link.contains("ovpn"), "{link}");
+    let f = t.start_polywan(&polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", ""))?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "vpn2's VPN default", Duration::from_secs(5), |s| {
+        vpn_default(s, fam)["state"] == "in_use" && vpn_default(s, fam)["interface"] == "vpn2"
+    })?;
+    let rr = t.connect_to(
+        Node::Router,
+        &servers(fam, 1, 3, TCP_PORT),
+        3,
+        false,
+        Duration::from_secs(3),
+    )?;
+    assert!(through_openvpn(&rr, 3), "router traffic into vpn2: {rr:?}");
+    Ok(())
+}
+
+/// AS-65 (namespace part), the main table's choice: NetworkManager's
+/// shape (the tunnel's default at metric 50, its host route to the server
+/// through a line) is copied, equal to `ip route get` before the start;
+/// the default moved above the lines' metrics at runtime is not chosen,
+/// and chosen again, each within 1 s; a tie between the lines' own
+/// defaults beside it changes nothing; a tie with another tunnel, a
+/// multipath default, split routes through two VPN interfaces, a nexthop
+/// object and (IPv6) a source prefix copy nothing and say why; a route
+/// without a gateway through a device without an IPv4 address borrows a
+/// line's source; short routes through a GRE device and an Ethernet device
+/// that is not a line, and a bridge's default, are reported unused and
+/// left as they are.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as65_the_main_tables_choice_decides_the_copy() -> Result<()> {
+    let v4 = Family::V4;
+    let t = build();
+    let pki = OvpnPki::new()?;
+    let (_s1, _c1) = openvpn(&t, &pki, 1, "vpn0", OvpnRoutes::None)?;
+    let (_s2, _c2) = openvpn(&t, &pki, 2, "vpn1", OvpnRoutes::None)?;
+    let r = t.router();
+    let (gw_a, gw_b) = (gateway(&t, v4, Uplink::A)?, gateway(&t, v4, Uplink::B)?);
+    r.ip(&format!(
+        "route add {}/32 via {gw_a} dev wana metric 50",
+        testbed::plan::ovpn_endpoint(1, v4)
+    ))?;
+    r.ip("route add default dev vpn0 metric 50")?;
+    let oracle = r.ip(&format!("route get {}", testbed::plan::server(v4, 1)))?;
+    assert!(oracle.contains("dev vpn0"), "{oracle}");
+    let config = polywan::config(&ab(), &[Family::V4, Family::V6], &HealthSpec::fast(), "", "");
+    let mut f = t.prepare_polywan(&config)?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let in_use = |s: &serde_json::Value| vpn_default(s, v4)["state"] == "in_use";
+    f.wait_status(&t, "vpn0's default in use", Duration::from_secs(5), in_use)?;
+    let table = copies(&t, v4)?;
+    assert!(
+        matches!(table.as_slice(), [l] if l.starts_with("default dev vpn0") && l.contains("metric 100")),
+        "{table:?}"
+    );
+    let dsts = servers(v4, 1, 3, TCP_PORT);
+    let timeout = Duration::from_secs(3);
+    assert!(through_openvpn(
+        &t.connect_to(Node::Router, &dsts, 3, false, timeout)?,
+        1
+    ));
+
+    // Above the lines' metrics at runtime, then back, each within 1 s.
+    let start = Instant::now();
+    r.ip("route del default dev vpn0 metric 50")?;
+    r.ip("route add default dev vpn0 metric 500")?;
+    f.wait_status(&t, "not chosen", Duration::from_secs(2), |s| {
+        has(s, Code::VpnDefaultNotChosen, "ipv4 default dev vpn0 metric 500")
+    })?;
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(1), "not chosen after {took:?}");
+    assert!(copies(&t, v4)?.is_empty());
+    assert!(not_used_for(&f.status()?, v4, Code::VpnDefaultNotChosen));
+    let start = Instant::now();
+    r.ip("route del default dev vpn0 metric 500")?;
+    r.ip("route add default dev vpn0 metric 50")?;
+    f.wait_status(&t, "chosen again", Duration::from_secs(2), in_use)?;
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(1), "chosen again after {took:?}");
+
+    // A tie between the lines' own defaults beside it changes nothing.
+    r.ip(&format!("route append default via {gw_b} dev wanb metric 100"))?;
+    std::thread::sleep(Duration::from_millis(500));
+    let s = f.status()?;
+    assert!(
+        in_use(&s) && !codes(&s).iter().any(|c| c == Code::VpnDefaultNotCopied.as_str()),
+        "{s}"
+    );
+    r.ip(&format!("route del default via {gw_b} dev wanb metric 100"))?;
+
+    // Each refusal copies nothing and says why.
+    let refused = |fam: Family, setup: &[&str], undo: &[&str], reason: &str| -> Result<()> {
+        for c in setup {
+            r.ip(c)?;
+        }
+        f.wait_status(&t, reason, Duration::from_secs(2), |s| {
+            not_used_for(s, fam, Code::VpnDefaultNotCopied)
+        })?;
+        let s = f.status()?;
+        let summary = finding(&s, Code::VpnDefaultNotCopied)
+            .and_then(|x| x["summary"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        assert!(summary.ends_with(&format!("({reason})")), "{summary}");
+        assert!(copies(&t, fam)?.is_empty(), "{reason}: {:?}", copies(&t, fam)?);
+        for c in undo {
+            r.ip(c)?;
+        }
+        f.wait_status(&t, "back in use", Duration::from_secs(2), in_use)
+            .map(|_| ())
+    };
+    refused(
+        v4,
+        &["route append default dev vpn1 metric 50"],
+        &["route del default dev vpn1 metric 50"],
+        "tie",
+    )?;
+    let multipath = format!("route add default metric 50 nexthop dev vpn0 nexthop via {gw_a} dev wana");
+    refused(
+        v4,
+        &["route del default dev vpn0 metric 50", &multipath],
+        &["route del default metric 50", "route add default dev vpn0 metric 50"],
+        "multipath",
+    )?;
+    refused(
+        v4,
+        &[
+            "route del default dev vpn0 metric 50",
+            "route add 0.0.0.0/1 dev vpn0",
+            "route add 128.0.0.0/1 dev vpn1",
+        ],
+        &[
+            "route del 0.0.0.0/1 dev vpn0",
+            "route del 128.0.0.0/1 dev vpn1",
+            "route add default dev vpn0 metric 50",
+        ],
+        "several_interfaces",
+    )?;
+    refused(
+        v4,
+        &[
+            "route del default dev vpn0 metric 50",
+            "nexthop add id 9001 dev vpn0",
+            "route add default nhid 9001 metric 50",
+        ],
+        &[
+            "route del default nhid 9001 metric 50",
+            "nexthop del id 9001",
+            "route add default dev vpn0 metric 50",
+        ],
+        "unsupported_shape",
+    )?;
+    // IPv6: a source prefix (the IPv4 default stays in use meanwhile).
+    r.ip("-6 route add default from 2001:db8:77::/64 dev vpn0 metric 50")?;
+    f.wait_status(&t, "a source prefix", Duration::from_secs(2), |s| {
+        not_used_for(s, Family::V6, Code::VpnDefaultNotCopied)
+    })?;
+    assert!(copies(&t, Family::V6)?.is_empty());
+    r.ip("-6 route del default from 2001:db8:77::/64 dev vpn0")?;
+
+    // No IPv4 address on vpn1: its gateway-less default borrows a line's.
+    r.ip("-4 addr flush dev vpn1")?;
+    r.ip("route del default dev vpn0 metric 50")?;
+    r.ip("route add default dev vpn1 metric 50")?;
+    f.wait_status(&t, "the borrowed source", Duration::from_secs(2), |s| {
+        vpn_default(s, v4)["interface"] == "vpn1"
+            && has(s, Code::BorrowedSourceAddress, "ipv4 default dev vpn1 metric 50")
+    })?;
+    r.ip("route del default dev vpn1 metric 50")?;
+    r.ip("route add default dev vpn0 metric 50")?;
+    f.wait_status(&t, "vpn0 again", Duration::from_secs(2), |s| {
+        vpn_default(s, v4)["interface"] == "vpn0" && !codes(s).iter().any(|c| c == "borrowed_source_address")
+    })?;
+
+    // Devices that are neither lines nor VPNs; a GRE device where the
+    // kernel has its module (Ubuntu ships it in linux-modules-extra).
+    let a = address(&t, v4, Uplink::A)?;
+    let gre = r
+        .ip(&format!("link add gre9 type gre local {a} remote 203.0.113.77"))
+        .is_ok();
+    let short = if gre { "gre9" } else { "d8" };
+    if !gre {
+        eprintln!("no GRE device here: a dummy device stands in for it");
+        r.ip("link add d8 type dummy")?;
+    }
+    for c in [
+        "link add br9 type bridge".to_owned(),
+        "link add d9 type dummy".into(),
+        "link set d9 master br9".into(),
+        "link set d9 up".into(),
+        "link set br9 up".into(),
+        format!("link set {short} up"),
+        "link add eth9 type dummy".into(),
+        "link set eth9 up".into(),
+        format!("route add 0.0.0.0/1 dev {short}"),
+        "route add 128.0.0.0/1 dev eth9".into(),
+    ] {
+        r.ip(&c)?;
+    }
+    f.wait_status(&t, "short routes unused", Duration::from_secs(2), |s| {
+        has(
+            s,
+            Code::UnusedShortRoute,
+            &format!("ipv4 0.0.0.0/1 dev {short} metric 0"),
+        ) && has(s, Code::UnusedShortRoute, "ipv4 128.0.0.0/1 dev eth9 metric 0")
+    })?;
+    // INV-1: they route nothing; the VPN default still does.
+    assert!(through_openvpn(
+        &t.connect_to(Node::Router, &dsts, 3, false, timeout)?,
+        1
+    ));
+    r.ip("route add default dev br9 metric 10")?;
+    f.wait_status(&t, "a bridge's default unused", Duration::from_secs(2), |s| {
+        has(s, Code::UnusedDefaultRoute, "ipv4 default dev br9 metric 10")
+            && not_used_for(s, v4, Code::VpnDefaultNotChosen)
+    })?;
+    assert!(copies(&t, v4)?.is_empty(), "nothing copied for a bridge");
+    // Never deleted nor adopted; cleared once removed.
+    let main = r.ip("route show table main")?;
+    assert!(
+        main.contains("default dev br9") && main.contains(&format!("0.0.0.0/1 dev {short}")),
+        "{main}"
+    );
+    for c in [
+        "route del default dev br9 metric 10".to_owned(),
+        format!("route del 0.0.0.0/1 dev {short}"),
+        "route del 128.0.0.0/1 dev eth9".into(),
+    ] {
+        r.ip(&c)?;
+    }
+    f.wait_status(&t, "cleared", Duration::from_secs(2), |s| {
+        in_use(s)
+            && !has(s, Code::UnusedDefaultRoute, "ipv4 default dev br9 metric 10")
+            && !has(
+                s,
+                Code::UnusedShortRoute,
+                &format!("ipv4 0.0.0.0/1 dev {short} metric 0"),
+            )
+            && !has(s, Code::UnusedShortRoute, "ipv4 128.0.0.0/1 dev eth9 metric 0")
+    })?;
+    Ok(())
+}
+
+/// AS-65 (namespace part): a declared overlay precedes the VPN default
+/// while usable, the VPN default takes over while the overlay's default
+/// route is withdrawn; with the kill switch on, nothing is copied and
+/// FR-KS-9's text says why (status and `check-config`).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as65_an_overlay_precedes_it_and_the_kill_switch_blocks_it() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    wg_quick(&t, fam, Some(1))?;
+    let pki = OvpnPki::new()?;
+    let (_server, _client) = openvpn(&t, &pki, 1, "vpn0", OvpnRoutes::None)?;
+    let r = t.router();
+    let gw_a = gateway(&t, fam, Uplink::A)?;
+    r.ip(&format!(
+        "route add {}/32 via {gw_a} dev wana metric 50",
+        testbed::plan::ovpn_endpoint(1, fam)
+    ))?;
+    r.ip("route add default dev vpn0 metric 50")?;
+    let families = [Family::V4, Family::V6];
+    let mut f = t.prepare_polywan(&overlay_config(&families, &["wg0"], "", ""))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+    f.wait_status(&t, "the VPN default in use", Duration::from_secs(5), |s| {
+        vpn_default(s, fam)["state"] == "in_use"
+    })?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(10))?;
+    let dsts = servers(fam, 1, 3, TCP_PORT);
+    let timeout = Duration::from_secs(3);
+    let rr = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
+    assert!(through_tunnel(&rr), "the overlay first: {rr:?}");
+    r.ip(&format!("route del default dev wg0 table {TABLE}"))?;
+    f.wait_status(&t, "the overlay's default withdrawn", Duration::from_secs(2), |s| {
+        overlay(s)["families"]["ipv4"]["default_route"] == "withdrawn"
+    })?;
+    let rr = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
+    assert!(through_openvpn(&rr, 1), "then the VPN default: {rr:?}");
+    r.ip(&format!("route add default dev wg0 table {TABLE}"))?;
+    f.wait_status(&t, "the overlay's default back", Duration::from_secs(2), |s| {
+        overlay(s)["families"]["ipv4"]["default_route"] == "present"
+    })?;
+    let rr = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
+    assert!(through_tunnel(&rr), "the overlay again: {rr:?}");
+    // The kill switch on: nothing copied, FR-KS-9's report.
+    let ks = overlay_config(&families, &["wg0"], "overlay_kill_switch = true", "");
+    f.write_config(&ks)?;
+    let out = f.reload_cli()?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    f.wait_status(&t, "blocked", Duration::from_secs(3), |s| {
+        not_used_for(s, fam, Code::VpnDefaultBlocked)
+    })?;
+    assert!(copies(&t, fam)?.is_empty());
+    let s = f.status()?;
+    let detail = finding(&s, Code::VpnDefaultBlocked)
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(
+        detail,
+        "vpn0's IPv4 default route is not used: the kill switch is on and vpn0's VPN cannot reach its server; declare a WireGuard VPN as an [[overlay]] or turn the kill switch off."
+    );
+    expect_code_in_log(
+        &polywan::output_text(&f.cli_config(&["check-config"])?),
+        Code::VpnDefaultBlocked,
+    );
+    Ok(())
+}
+
+/// AS-66: a chain writing the whole mark at −150 and Tailscale's mark
+/// writer modified to write PolyWAN's field are reported, Tailscale's own
+/// shape is not (startup and `check-config`); a NetworkManager WireGuard
+/// profile in automatic mode (its rules after PolyWAN's) is `degraded`,
+/// naming the device and the settings; an undeclared WireGuard device
+/// marking inside the field is a warning; a wg-quick automatic mode
+/// started after PolyWAN puts its rules before the range (warnings); a
+/// foreign rule added at runtime before the range is a warning, one inside
+/// it and a foreign route in a PolyWAN table are `degraded`, each within
+/// 1 s, never changed, and cleared once removed; a socket marked outside
+/// the field names its program; controls: the declared Tailscale overlay's
+/// rules, `lo`, a bridge without a default route, a tie between the
+/// lines' defaults.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let r = t.router();
+    let field = polywan::mask();
+    let tailscale = field & TAILSCALE == 0;
+    // Mark writers: the whole mark at -150; Tailscale's byte with the
+    // rest kept, and the same modified to clear PolyWAN's field (regular
+    // chains, which the scan reads too, so that the router's own traffic
+    // keeps its marks).
+    let keep = !TAILSCALE;
+    r.nft(&format!(
+        "table inet foreign {{\n  chain whole {{\n    type filter hook prerouting priority -150; policy accept;\n    meta mark set 0x1\n  }}\n  chain tsown {{\n    meta mark set meta mark and {keep:#x} or 0x40000\n  }}\n  chain tsmod {{\n    meta mark set meta mark and {:#x} or 0x40000\n  }}\n}}\n",
+        keep & !field
+    ))?;
+    let mut overlays = Vec::new();
+    if tailscale {
+        // A declared Tailscale overlay with tailscaled's rules after PolyWAN's.
+        r.ip("tuntap add dev tun0 mode tun")?;
+        r.ip("link set tun0 up")?;
+        for c in [
+            "rule add fwmark 0x80000/0xff0000 table main priority 5210",
+            "rule add table 52 priority 5270",
+            "route add 100.64.0.0/10 dev tun0 table 52",
+        ] {
+            r.ip(c)?;
+        }
+        overlays.push("tun0");
+    }
+    // NetworkManager's WireGuard profile in automatic mode, wg1.
+    r.ip("link add wg1 type wireguard")?;
+    t.router_wg("set wg1 fwmark 0xcabd")?;
+    r.ip("link set wg1 up")?;
+    for c in [
+        "route add default dev wg1 table 51900",
+        "rule add not fwmark 0xcabd table 51900 priority 31900",
+        "rule add table main suppress_prefixlength 0 priority 31899",
+    ] {
+        r.ip(c)?;
+    }
+    // An undeclared WireGuard device marking inside the field.
+    let inside = field & field.wrapping_neg();
+    r.ip("link add wg2 type wireguard")?;
+    t.router_wg(&format!("set wg2 fwmark {inside:#x}"))?;
+    // Controls: a bridge without a default route, a tie between the
+    // lines' defaults.
+    for c in [
+        "link add br8 type bridge".to_owned(),
+        "link set br8 up".into(),
+        "addr add 10.88.0.1/24 dev br8".into(),
+        format!(
+            "route append default via {} dev wanb metric 100",
+            gateway(&t, fam, Uplink::B)?
+        ),
+    ] {
+        r.ip(&c)?;
+    }
+    // A program of the router marking its socket outside the field (the
+    // lowest bit outside it).
+    let outside = !field & (!field).wrapping_neg();
+    let log = t.dir().join("marked-socket.log");
+    let mut marked = r.spawn(
+        "python3",
+        [
+            "-c",
+            &format!(
+                "import socket, time\ns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\ns.setsockopt(socket.SOL_SOCKET, 36, {outside:#x})\ns.bind(('0.0.0.0', 4999))\nprint('bound', flush=True)\ntime.sleep(300)\n"
+            ),
+        ],
+        &log,
+    )?;
+    t.wait_for("the marked socket", Duration::from_secs(5), || {
+        Ok(std::fs::read_to_string(&log).unwrap_or_default().contains("bound"))
+    })?;
+    let config = overlay_config(&[fam], &overlays, "", "");
+    let mut f = t.prepare_polywan(&config)?;
+    let check = polywan::output_text(&f.cli_config(&["check-config"])?);
+    for code in [
+        Code::ForeignMarkWriter,
+        Code::ForeignRuleAfterGuard,
+        Code::WireguardMarkInField,
+    ] {
+        expect_code_in_log(&check, code);
+    }
+    assert!(check.contains("inet foreign whole"), "{check}");
+    if tailscale {
+        assert!(check.contains("inet foreign tsmod"), "{check}");
+        assert!(!check.contains("inet foreign tsown"), "Tailscale's own shape: {check}");
+        expect_code_in_log(&check, Code::ForeignMarkSocket);
+        assert!(check.contains("udp 0.0.0.0:4999"), "{check}");
+    }
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    expect_code_in_log(&f.log(), Code::ForeignMarkWriter);
+    f.wait_status(&t, "the automatic mode after the guard", Duration::from_secs(5), |s| {
+        s["status"] == "degraded"
+            && s["reasons"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|x| x == "foreign_rule_after_guard"))
+            && has(s, Code::ForeignRuleAfterGuard, "ipv4 priority 31900")
+            && has(s, Code::WireguardMarkInField, "wg2")
+    })?;
+    let s = f.status()?;
+    let detail = s["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|x| x["code"] == Code::ForeignRuleAfterGuard.as_str())
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        detail.starts_with("To route through wg1 with PolyWAN, declare it as an [[overlay]] and, for wg-quick"),
+        "{detail}"
+    );
+    // Controls: nothing reported for them.
+    for x in s["findings"].as_array().into_iter().flatten() {
+        let name = x["object"]["name"].as_str().unwrap_or_default();
+        assert!(
+            !(name.contains("5270")
+                || name.contains("5210")
+                || name.contains("31899")
+                || name.contains("br8")
+                || name.contains(" lo ")
+                || name.contains("wanb")),
+            "a control reported: {x}"
+        );
+    }
+    if tailscale {
+        f.wait_status(&t, "the marked socket", Duration::from_secs(5), |s| {
+            s["findings"].as_array().into_iter().flatten().any(|x| {
+                x["code"] == Code::ForeignMarkSocket.as_str()
+                    && x["object"]["name"] == "udp 0.0.0.0:4999"
+                    && x["summary"].as_str().is_some_and(|m| m.contains("python3"))
+            })
+        })?;
+    }
+    // wg-quick's automatic mode started after PolyWAN: rules without a
+    // priority land before PolyWAN's.
+    r.ip("link add wg3 type wireguard")?;
+    t.router_wg("set wg3 fwmark 0xca6c")?;
+    r.ip("link set wg3 up")?;
+    r.ip("route add default dev wg3 table 51820")?;
+    let before = |s: &serde_json::Value| {
+        codes(s)
+            .iter()
+            .filter(|c| *c == Code::ForeignRuleBeforeRange.as_str())
+            .count()
+    };
+    let base = before(&f.status()?);
+    let start = Instant::now();
+    r.ip("rule add not fwmark 0xca6c table 51820")?;
+    r.ip("rule add table main suppress_prefixlength 0")?;
+    f.wait_status(&t, "wg-quick's rules before the range", Duration::from_secs(2), |s| {
+        before(s) == base + 2
+    })?;
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    r.ip("rule del not fwmark 0xca6c table 51820")?;
+    r.ip("rule del table main suppress_prefixlength 0")?;
+    f.wait_status(&t, "cleared", Duration::from_secs(2), |s| before(s) == base)?;
+    // At runtime: before the range, inside it, a route in a PolyWAN table.
+    for (cmd, code, object) in [
+        (
+            "rule add from 10.99.0.0/16 table 300 priority 500",
+            Code::ForeignRuleBeforeRange,
+            "ipv4 priority 500",
+        ),
+        (
+            "rule add from 10.98.0.0/16 table 300 priority 1650",
+            Code::ForeignRuleInRange,
+            "ipv4 priority 1650",
+        ),
+        (
+            "route add 10.97.0.0/16 dev wana table 1050",
+            Code::ForeignRouteInRange,
+            "ipv4 table 1050",
+        ),
+    ] {
+        let start = Instant::now();
+        r.ip(cmd)?;
+        f.wait_status(&t, cmd, Duration::from_secs(2), |s| has(s, code, object))?;
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(1), "{cmd}: reported after {took:?}");
+    }
+    let s = f.status()?;
+    let reasons = s["reasons"].to_string();
+    assert!(
+        reasons.contains("foreign_rule_in_range") && reasons.contains("foreign_route_in_range"),
+        "{reasons}"
+    );
+    assert!(
+        f.events()?
+            .iter()
+            .any(|(_, kind, line)| kind == "detection_changed" && line.contains("foreign_rule_in_range")),
+        "detection_changed"
+    );
+    // Never changed by PolyWAN.
+    let rules = r.ip("rule show")?;
+    assert!(
+        rules.contains("500:") && rules.contains("1650:") && rules.contains("31900:"),
+        "{rules}"
+    );
+    assert!(r.ip("route show table 1050")?.contains("10.97.0.0/16"));
+    for c in [
+        "rule del priority 500",
+        "rule del priority 1650",
+        "route del 10.97.0.0/16 dev wana table 1050",
+        "rule del priority 31900",
+        "rule del priority 31899",
+    ] {
+        r.ip(c)?;
+    }
+    f.wait_status(&t, "cleared", Duration::from_secs(2), |s| {
+        !codes(s)
+            .iter()
+            .any(|c| c.starts_with("foreign_rule") || c == "foreign_route_in_range")
+            && !s["reasons"].to_string().contains("foreign_r")
+    })?;
+    let _ = marked.kill();
+    let _ = marked.wait();
     Ok(())
 }

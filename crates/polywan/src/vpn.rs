@@ -1,0 +1,605 @@
+//! The VPN default (SPEC.md FR-ROUTE-9, design note 9 D7 as amended in
+//! round 1): for each managed family, the main-table routes through a
+//! VPN-type interface (§2) that the main table itself chooses, copied into
+//! table T + 97 while the kill switch is off; why nothing is copied
+//! otherwise; the routes the main table does not choose. Pure: the State
+//! evaluates it in every pass from the view, and keeps only what it
+//! published (its events).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+use ipnet::IpNet;
+use netlink_packet_route::route::RouteType;
+use serde::Serialize;
+
+use crate::config::Resolved;
+use crate::detect::Detection;
+use crate::doc::{Code, Object, ObjectKind, VpnDefaultState};
+use crate::events::{EventBody, FindingChange, NewEvent};
+use crate::model::Family;
+use crate::netlink::msg::{ObservedLink, ObservedRoute, TABLE_MAIN};
+use crate::plan::NextHop;
+use crate::system::System;
+
+/// A VPN-type interface that is neither an uplink nor a declared overlay
+/// (§2): its default routes can form a VPN default.
+pub fn vpn_interface(cfg: &Resolved, link: &ObservedLink) -> bool {
+    link.vpn_type()
+        && !cfg.uplinks.iter().any(|u| u.interface == link.name)
+        && !cfg.overlays.iter().any(|o| o.interface == link.name)
+}
+
+/// Why nothing is copied for a family (FR-API-8's sub-reasons of
+/// `vpn_default_not_copied`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotCopied {
+    /// The main table's choice for `prefix` is a tie involving a VPN-type
+    /// interface: the routes tied.
+    Tie { prefix: String, routes: Vec<String> },
+    /// The main table's choice for `prefix` is a multipath route through a
+    /// VPN-type interface and the interfaces named.
+    Multipath { prefix: String, interfaces: Vec<String> },
+    /// The routes chosen go through several interfaces.
+    SeveralInterfaces { interfaces: Vec<String> },
+    /// A route through a VPN-type interface of a shape PolyWAN does not
+    /// reproduce: `shape` says which.
+    UnsupportedShape { route: String, shape: &'static str },
+}
+
+impl NotCopied {
+    /// The sub-reason's word (FR-API-8).
+    pub fn reason(&self) -> &'static str {
+        match self {
+            NotCopied::Tie { .. } => "tie",
+            NotCopied::Multipath { .. } => "multipath",
+            NotCopied::SeveralInterfaces { .. } => "several_interfaces",
+            NotCopied::UnsupportedShape { .. } => "unsupported_shape",
+        }
+    }
+}
+
+/// A route through a VPN-type interface that the main table chooses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chosen {
+    pub destination: Option<IpNet>,
+    pub hop: NextHop,
+    pub interface: String,
+    /// The route as `ip route` writes it, for the messages.
+    pub route: String,
+}
+
+/// A route through a VPN-type interface that the main table does not
+/// choose for its prefix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unchosen {
+    pub route: String,
+    pub interface: String,
+    /// What the main table chooses instead.
+    pub winner: String,
+}
+
+/// A family's VPN default as the main table shows it, whatever the kill
+/// switch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FamilyDefault {
+    pub chosen: Vec<Chosen>,
+    pub refusal: Option<NotCopied>,
+    /// The VPN-type interfaces of the routes a refusal concerns.
+    pub refused: Vec<String>,
+    pub unchosen: Vec<Unchosen>,
+}
+
+impl FamilyDefault {
+    /// The interfaces of the routes chosen, in order.
+    fn interfaces(&self) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for c in &self.chosen {
+            if !v.contains(&c.interface) {
+                v.push(c.interface.clone());
+            }
+        }
+        v
+    }
+
+    /// The prefixes copied, as `ip route` writes them.
+    fn prefixes(&self) -> Vec<String> {
+        self.chosen.iter().map(|c| prefix_text(c.destination)).collect()
+    }
+}
+
+fn prefix_text(p: Option<IpNet>) -> String {
+    p.map_or_else(|| "default".to_owned(), |p| p.to_string())
+}
+
+/// A route as `ip route` writes it, with its interfaces' names.
+pub fn describe(system: &System, r: &ObservedRoute) -> String {
+    let mut s = prefix_text(r.prefix());
+    match r.kind {
+        RouteType::Unicast => {}
+        RouteType::BlackHole => s = format!("blackhole {s}"),
+        RouteType::Unreachable => s = format!("unreachable {s}"),
+        RouteType::Prohibit => s = format!("prohibit {s}"),
+        _ => s = format!("{:?} {s}", r.kind).to_lowercase(),
+    }
+    if let Some(id) = r.nexthop_id {
+        s += &format!(" nhid {id}");
+    }
+    for h in &r.nexthops {
+        if let Some(g) = h.gateway {
+            s += &format!(" via {g}");
+        }
+        let name = system
+            .links
+            .get(&h.ifindex)
+            .map_or_else(|| format!("if{}", h.ifindex), |l| l.name.clone());
+        s += &format!(" dev {name}");
+    }
+    s + &format!(" metric {}", r.metric)
+}
+
+/// Whether a route can carry traffic as FR-DISC-3 counts it: a route
+/// without next hops (a reject route) always, one with next hops while one
+/// of them is neither `dead` nor `linkdown`.
+fn live(r: &ObservedRoute) -> bool {
+    r.nexthops.is_empty() || r.nexthops.iter().any(|h| !h.dead && !h.linkdown)
+}
+
+/// Each managed family's VPN default as the main table shows it (FR-ROUTE-9),
+/// at `now` (expired routes are gone).
+pub fn compute(cfg: &Resolved, system: &System, now: Instant) -> BTreeMap<Family, FamilyDefault> {
+    let vpn_links: BTreeSet<u32> = system
+        .links
+        .values()
+        .filter(|l| vpn_interface(cfg, l))
+        .map(|l| l.index)
+        .collect();
+    Family::ALL
+        .into_iter()
+        .filter(|f| cfg.manages(*f))
+        .map(|f| (f, family(cfg, system, &vpn_links, f, now)))
+        .collect()
+}
+
+fn family(cfg: &Resolved, system: &System, vpn_links: &BTreeSet<u32>, f: Family, now: Instant) -> FamilyDefault {
+    let mut out = FamilyDefault::default();
+    let protocol = cfg.routing.route_protocol;
+    let vpn = |r: &ObservedRoute| r.nexthops.iter().any(|h| vpn_links.contains(&h.ifindex));
+    let name = |i: u32| {
+        system
+            .links
+            .get(&i)
+            .map_or_else(|| format!("if{i}"), |l| l.name.clone())
+    };
+    let mut refused: Vec<String> = Vec::new();
+    let mut involve = |r: &ObservedRoute| {
+        for h in r.nexthops.iter().filter(|h| vpn_links.contains(&h.ifindex)) {
+            let n = name(h.ifindex);
+            if !refused.contains(&n) {
+                refused.push(n);
+            }
+        }
+    };
+    // The routes of the default and the split-default prefixes (FR-ROUTE-9:
+    // the default route or /1 for IPv4, up to /7 for IPv6).
+    let routes: Vec<&ObservedRoute> = system
+        .routes_in(f, TABLE_MAIN)
+        .filter(|r| r.short() && r.protocol != protocol && !r.expired(now) && live(r))
+        .collect();
+    let mut refusal = None;
+    // A source prefix or a TOS restricts the route to some traffic, where
+    // it wins whatever the other routes' metrics.
+    for r in routes.iter().filter(|r| vpn(r) && r.kind == RouteType::Unicast) {
+        let shape = if r.source_prefix.is_some() {
+            "a source prefix"
+        } else if r.tos != 0 {
+            "a TOS"
+        } else {
+            continue;
+        };
+        involve(r);
+        refusal.get_or_insert(NotCopied::UnsupportedShape {
+            route: describe(system, r),
+            shape,
+        });
+    }
+    let mut by_prefix: BTreeMap<Option<IpNet>, Vec<&ObservedRoute>> = BTreeMap::new();
+    for r in routes.iter().filter(|r| r.source_prefix.is_none() && r.tos == 0) {
+        by_prefix.entry(r.prefix()).or_default().push(r);
+    }
+    for (prefix, rs) in &by_prefix {
+        if !rs.iter().any(|r| vpn(r)) {
+            continue;
+        }
+        // The main table's own choice: lowest metric, then (IPv6) highest
+        // router preference; equal ones tie (FR-DISC-3).
+        let key = |r: &ObservedRoute| (r.metric, -i16::from(r.preference));
+        let best = rs.iter().map(|r| key(r)).min().expect("not empty");
+        let winners: Vec<&ObservedRoute> = rs.iter().copied().filter(|r| key(r) == best).collect();
+        let winner_text = if let [w] = winners.as_slice() {
+            describe(system, w)
+        } else {
+            format!(
+                "a tie between {}",
+                winners
+                    .iter()
+                    .map(|w| describe(system, w))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            )
+        };
+        for r in rs
+            .iter()
+            .filter(|r| vpn(r) && !winners.iter().any(|w| std::ptr::eq(*w, **r)))
+        {
+            out.unchosen.push(Unchosen {
+                route: describe(system, r),
+                interface: r
+                    .nexthops
+                    .iter()
+                    .find(|h| vpn_links.contains(&h.ifindex))
+                    .map_or_else(String::new, |h| name(h.ifindex)),
+                winner: winner_text.clone(),
+            });
+        }
+        match winners.as_slice() {
+            [w] if vpn(w) => {
+                if w.nexthops.len() > 1 || w.nexthop_id.is_some() {
+                    involve(w);
+                }
+                if w.nexthops.len() > 1 {
+                    refusal.get_or_insert(NotCopied::Multipath {
+                        prefix: prefix_text(*prefix),
+                        interfaces: w.nexthops.iter().map(|h| name(h.ifindex)).collect(),
+                    });
+                } else if w.nexthop_id.is_some() {
+                    refusal.get_or_insert(NotCopied::UnsupportedShape {
+                        route: describe(system, w),
+                        shape: "a nexthop object",
+                    });
+                } else {
+                    let h = w.nexthops[0];
+                    out.chosen.push(Chosen {
+                        destination: *prefix,
+                        hop: NextHop {
+                            ifindex: h.ifindex,
+                            gateway: h.gateway,
+                            onlink: h.onlink,
+                            weight: 1,
+                        },
+                        interface: name(h.ifindex),
+                        route: describe(system, w),
+                    });
+                }
+            }
+            [_] => {}
+            ws if ws.iter().any(|w| vpn(w)) => {
+                ws.iter().for_each(|w| involve(w));
+                refusal.get_or_insert(NotCopied::Tie {
+                    prefix: prefix_text(*prefix),
+                    routes: ws.iter().map(|w| describe(system, w)).collect(),
+                });
+            }
+            // A tie between other routes (the uplinks' defaults) is not
+            // reported and changes nothing.
+            _ => {}
+        }
+    }
+    let interfaces = out.interfaces();
+    if refusal.is_none() && interfaces.len() > 1 {
+        refused.clone_from(&interfaces);
+        refusal = Some(NotCopied::SeveralInterfaces { interfaces });
+    }
+    out.refusal = refusal;
+    out.refused = refused;
+    out
+}
+
+/// FR-API-6's `vpn_default` of a family, and what `vpn_default_changed`
+/// reports (FR-EV-1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Published {
+    pub state: VpnDefaultState,
+    /// While `in_use`: the interface and the prefixes copied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prefixes: Vec<String>,
+    /// While `not_used`: the codes of the findings that say why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Code>,
+}
+
+/// What the State takes from a family's VPN default in a pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// The copies for table T + 97 (`plan::Input::vpn_default`).
+    pub copies: Vec<(Option<IpNet>, NextHop)>,
+    pub published: Published,
+    pub detections: Vec<Detection>,
+}
+
+/// The outcome of a family's VPN default with the kill switch `kill_switch`.
+pub fn outcome(system: &System, f: Family, d: &FamilyDefault, kill_switch: bool) -> Outcome {
+    let mut detections = Vec::new();
+    let fam = f.title();
+    let interfaces = d.interfaces();
+    let who = interfaces.join(" and ");
+    for u in &d.unchosen {
+        let i = &u.interface;
+        detections.push(Detection {
+            code: Code::VpnDefaultNotChosen,
+            object: route_object(f, &u.route),
+            summary: format!("{i}'s {fam} route {} is not used: the main table prefers {}", u.route, u.winner),
+            detail: format!(
+                "To send the connections that no policy claims through {i}, give its route a lower metric than {} in the VPN's settings. Why: PolyWAN follows a VPN's default route only when the main table itself chooses it, so that it never routes differently from the system; the main table chooses {} over {i}'s route {}.",
+                u.winner, u.winner, u.route
+            ),
+        });
+    }
+    let used = !kill_switch && d.refusal.is_none() && !d.chosen.is_empty();
+    if kill_switch && (!d.chosen.is_empty() || d.refusal.is_some()) {
+        let who = if who.is_empty() {
+            refused_interfaces(d)
+        } else {
+            who.clone()
+        };
+        let route = if interfaces.len() > 1 {
+            "default routes are"
+        } else {
+            "default route is"
+        };
+        detections.push(Detection {
+            code: Code::VpnDefaultBlocked,
+            object: Object::family(f),
+            summary: format!("{who}'s {fam} {route} not used: the kill switch is on"),
+            detail: format!(
+                "{who}'s {fam} {route} not used: the kill switch is on and {who}'s VPN cannot reach its server; declare a WireGuard VPN as an [[overlay]] or turn the kill switch off."
+            ),
+        });
+    } else if let Some(r) = &d.refusal {
+        let who = if who.is_empty() {
+            refused_interfaces(d)
+        } else {
+            who.clone()
+        };
+        let lost = "so the connections that no policy claims leave through your lines without the VPN";
+        let detail = match r {
+            NotCopied::Tie { prefix, routes } => format!(
+                "Give the VPN's route for {prefix} a metric different from the other routes' in the VPN's settings. Why: the main table holds several routes for {prefix} with the same metric{}: {}; which one the kernel uses cannot be reproduced, {lost}.",
+                if f == Family::V6 { " and preference" } else { "" },
+                routes.join(", ")
+            ),
+            NotCopied::Multipath { prefix, interfaces } => format!(
+                "Configure the VPN to install a single route for {prefix}. Why: the main table's route for {prefix} is a multipath route through {}, which PolyWAN does not copy, {lost}.",
+                interfaces.join(" and ")
+            ),
+            NotCopied::SeveralInterfaces { interfaces } => format!(
+                "Keep the default routes of one VPN only. Why: the main table chooses routes through {} for {}; PolyWAN copies a VPN default only when it goes through one interface, {lost}.",
+                interfaces.join(" and "),
+                d.prefixes().join(", ")
+            ),
+            NotCopied::UnsupportedShape { route, shape } => format!(
+                "Configure the VPN to install its route {route} without {shape}. Why: PolyWAN does not reproduce a route with {shape}, so it copies none of the VPN's routes, {lost}."
+            ),
+        };
+        detections.push(Detection {
+            code: Code::VpnDefaultNotCopied,
+            object: Object::family(f),
+            summary: format!(
+                "{fam}: {who}'s VPN default is not used, PolyWAN cannot copy it ({})",
+                r.reason()
+            ),
+            detail,
+        });
+    }
+    let prefixes = d.prefixes();
+    if used {
+        let link = system.link_by_name(&who);
+        let ppp = link.is_some_and(|l| l.ppp);
+        let what = if ppp {
+            format!("{who}, a dial-up line or PPP-based VPN not declared as a line,")
+        } else {
+            format!("{who}'s VPN")
+        };
+        let hint = if ppp {
+            format!(" If {who} is a dial-up or PPPoE line rather than a VPN, declare it as an [[uplink]] instead.")
+        } else {
+            String::new()
+        };
+        detections.push(Detection {
+            code: Code::VpnDefaultInUse,
+            object: Object::family(f),
+            summary: format!(
+                "{fam}: the connections that no policy or overlay claims go through {what} ({})",
+                prefixes.join(", ")
+            ),
+            detail: format!(
+                "Nothing to do if this is intended; to make sure no traffic leaves outside a VPN when it fails, use a WireGuard or Tailscale VPN declared as an [[overlay]] with overlay_kill_switch = true.{hint} Why: PolyWAN follows the main table's {fam} default route through {who} for the connections that no policy claims; policies and rules placed before PolyWAN's keep precedence, and PolyWAN does not protect against the VPN failing: when {who}'s route goes, those connections leave through your lines without the VPN."
+            ),
+        });
+        // A route without a gateway through an interface without a global
+        // address of the family borrows a line's source address.
+        let own = link.is_some_and(|l| {
+            system
+                .addresses
+                .values()
+                .any(|a| a.index == l.index && a.family == f && a.global())
+        });
+        if !own {
+            for c in d.chosen.iter().filter(|c| c.hop.gateway.is_none()) {
+                detections.push(Detection {
+                    code: Code::BorrowedSourceAddress,
+                    object: route_object(f, &c.route),
+                    summary: format!(
+                        "{who} has no {fam} address of its own: connections through its route {} take a line's address",
+                        prefix_text(c.destination)
+                    ),
+                    detail: format!(
+                        "Give {who} an {fam} address in the VPN's settings. Why: {who}'s route {} has no gateway and {who} has no global {fam} address, so connections through it use the source address of one of your lines, and the kernel's own replies for them (TCP resets, ICMP errors) leave through that line, outside the VPN.",
+                        c.route
+                    ),
+                });
+            }
+        }
+    }
+    let codes: Vec<Code> = {
+        let mut v: Vec<Code> = detections
+            .iter()
+            .map(|d| d.code)
+            .filter(|c| {
+                matches!(
+                    c,
+                    Code::VpnDefaultNotChosen | Code::VpnDefaultNotCopied | Code::VpnDefaultBlocked
+                )
+            })
+            .collect();
+        v.dedup();
+        v
+    };
+    let published = if used {
+        Published {
+            state: VpnDefaultState::InUse,
+            interface: Some(who),
+            prefixes,
+            findings: Vec::new(),
+        }
+    } else if codes.is_empty() {
+        Published {
+            state: VpnDefaultState::None,
+            interface: None,
+            prefixes: Vec::new(),
+            findings: Vec::new(),
+        }
+    } else {
+        Published {
+            state: VpnDefaultState::NotUsed,
+            interface: None,
+            prefixes: Vec::new(),
+            findings: codes,
+        }
+    };
+    Outcome {
+        copies: if used {
+            d.chosen.iter().map(|c| (c.destination, c.hop)).collect()
+        } else {
+            Vec::new()
+        },
+        published,
+        detections,
+    }
+}
+
+/// The VPN-type interfaces a refusal concerns, when nothing was chosen.
+fn refused_interfaces(d: &FamilyDefault) -> String {
+    d.refused.join(" and ")
+}
+
+fn route_object(f: Family, route: &str) -> Object {
+    Object {
+        family: Some(f),
+        ..Object::new(ObjectKind::Route, &format!("{} {route}", f.key()))
+    }
+}
+
+/// The VPN default as the State tracks it across passes: what it published,
+/// for `vpn_default_changed`.
+#[derive(Debug, Default)]
+pub struct Tracker {
+    pub published: BTreeMap<Family, Published>,
+    /// The codes active per family at the last pass.
+    codes: BTreeMap<Family, Vec<Code>>,
+    /// The copies of the last pass, per family.
+    pub copies: BTreeMap<Family, Vec<(Option<IpNet>, NextHop)>>,
+    /// The findings of the last pass.
+    pub detections: Vec<Detection>,
+}
+
+impl Tracker {
+    /// Takes a pass's evaluation; returns the events of what changed.
+    pub fn observe(&mut self, cfg: &Resolved, system: &System, now: Instant) -> Vec<NewEvent> {
+        let kill_switch = cfg.routing.overlay_kill_switch;
+        let mut events = Vec::new();
+        let mut detections = Vec::new();
+        let mut copies = BTreeMap::new();
+        let mut published = BTreeMap::new();
+        let mut codes = BTreeMap::new();
+        for (f, d) in compute(cfg, system, now) {
+            let o = outcome(system, f, &d, kill_switch);
+            let active: Vec<Code> = o.detections.iter().map(|d| d.code).collect();
+            let before = self.codes.get(&f).cloned().unwrap_or_default();
+            let old = self.published.get(&f);
+            if old != Some(&o.published) || before != active {
+                let mut e = NewEvent::new(
+                    EventBody::VpnDefaultChanged {
+                        old: old.map(|p| p.state),
+                        new: Some(o.published.state),
+                    },
+                    event_message(f, &o.published),
+                )
+                .object(Object::family(f));
+                let all: BTreeSet<Code> = before.iter().chain(&active).copied().collect();
+                for c in all {
+                    let (was, is) = (before.contains(&c), active.contains(&c));
+                    if was != is {
+                        let severity = c.meta().runtime.first().copied();
+                        e.findings.push(FindingChange {
+                            code: c,
+                            object: Object::family(f),
+                            old: severity.filter(|_| was),
+                            new: severity.filter(|_| is),
+                        });
+                    }
+                }
+                events.push(e);
+            }
+            if !o.copies.is_empty() {
+                copies.insert(f, o.copies);
+            }
+            published.insert(f, o.published);
+            codes.insert(f, active);
+            detections.extend(o.detections);
+        }
+        // A family no longer managed ends what it had.
+        for (f, old) in &self.published {
+            if !published.contains_key(f) && old.state != VpnDefaultState::None {
+                events.push(
+                    NewEvent::new(
+                        EventBody::VpnDefaultChanged {
+                            old: Some(old.state),
+                            new: None,
+                        },
+                        format!("{} VPN default: no longer managed", f.title()),
+                    )
+                    .object(Object::family(*f)),
+                );
+            }
+        }
+        self.published = published;
+        self.codes = codes;
+        self.copies = copies;
+        self.detections = detections;
+        events
+    }
+}
+
+/// `vpn_default_changed`'s message.
+fn event_message(f: Family, p: &Published) -> String {
+    let fam = f.title();
+    match p.state {
+        VpnDefaultState::InUse => format!(
+            "{fam} VPN default in use through {} ({})",
+            p.interface.as_deref().unwrap_or_default(),
+            p.prefixes.join(", ")
+        ),
+        VpnDefaultState::None => format!("{fam} VPN default: none"),
+        VpnDefaultState::NotUsed => format!(
+            "{fam} VPN default not used ({})",
+            p.findings.iter().map(|c| c.as_str()).collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests;

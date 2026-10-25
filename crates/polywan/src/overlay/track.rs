@@ -130,6 +130,10 @@ pub struct Tracker {
     reads: BTreeMap<String, Read>,
     /// The overlays of the last derivation, in declaration order.
     pub current: Vec<Overlay>,
+    /// The WireGuard devices present that no overlay declares, by name and
+    /// index: their mark is read for FR-ROUTE-10's `wireguard_mark_in_field`
+    /// (the first part of a dump only).
+    undeclared: Vec<(String, u32)>,
     /// Since when each present overlay is refused, on both clocks (the
     /// finding's time stays the same across passes).
     refused: BTreeMap<String, (Instant, SystemTime)>,
@@ -155,17 +159,22 @@ impl Tracker {
     pub fn derive(&mut self, cfg: &Resolved, system: &System) {
         self.current = super::derive(cfg, system, &self.devices);
         let configured: BTreeSet<&str> = cfg.overlays.iter().map(|o| o.interface.as_str()).collect();
-        self.devices.retain(|i, _| configured.contains(i.as_str()));
-        self.reads.retain(|i, _| configured.contains(i.as_str()));
+        self.undeclared = undeclared(cfg, system);
+        let kept = |i: &String| configured.contains(i.as_str()) || self.undeclared.iter().any(|(n, _)| n == i);
+        self.devices.retain(|i, _| kept(i));
+        self.reads.retain(|i, _| kept(i));
         // A device not read on its current incarnation, or whose reads
         // gave nothing yet (at startup too), is read, unless one is in
         // flight or waits for its retry (PK9-R1).
-        for o in &self.current {
-            if let Some(i) = o.ifindex
-                && o.is_wireguard()
-                && !matches!(self.devices.get(&o.interface), Some((at, Device::Read(_))) if *at == i)
-            {
-                let r = self.reads.entry(o.interface.clone()).or_default();
+        let present = self
+            .current
+            .iter()
+            .filter(|o| o.is_wireguard())
+            .filter_map(|o| Some((o.interface.as_str(), o.ifindex?)))
+            .chain(self.undeclared.iter().map(|(n, i)| (n.as_str(), *i)));
+        for (interface, i) in present {
+            if !matches!(self.devices.get(interface), Some((at, Device::Read(_))) if *at == i) {
+                let r = self.reads.entry(interface.to_owned()).or_default();
                 if r.flight.is_none() && r.retry.is_none() {
                     r.wanted = true;
                 }
@@ -209,16 +218,45 @@ impl Tracker {
         }
     }
 
+    /// Marks a read owed for the undeclared WireGuard devices `which`
+    /// selects by name and index.
+    fn touch_undeclared(&mut self, which: impl Fn(&str, u32) -> bool) {
+        for (n, _) in self.undeclared.iter().filter(|(n, i)| which(n, *i)) {
+            self.reads.entry(n.clone()).or_default().wanted = true;
+        }
+    }
+
+    /// What the reads gave of the undeclared WireGuard devices, for
+    /// FR-ROUTE-10.
+    pub fn undeclared_devices(&self) -> Devices {
+        self.undeclared
+            .iter()
+            .filter_map(|(n, _)| Some((n.clone(), *self.devices.get(n)?)))
+            .collect()
+    }
+
     /// The link of `ifindex` was deleted: the overlays on it start a new
     /// incarnation, whose device is read again before it is derived
     /// (PK9-R3). Lost notifications only read every device again: a reset
     /// would withdraw every working overlay for a recreation with a reused
     /// index (PK9-F34).
     pub fn new_incarnation(&mut self, ifindex: u32) {
-        for o in self.current.iter().filter(|o| o.ifindex == Some(ifindex)) {
-            self.devices.remove(&o.interface);
-            self.tunnels.remove(&o.interface);
-            let r = self.reads.entry(o.interface.clone()).or_default();
+        let names = self
+            .current
+            .iter()
+            .filter(|o| o.ifindex == Some(ifindex))
+            .map(|o| o.interface.clone())
+            .chain(
+                self.undeclared
+                    .iter()
+                    .filter(|(_, i)| *i == ifindex)
+                    .map(|(n, _)| n.clone()),
+            )
+            .collect::<Vec<_>>();
+        for name in names {
+            self.devices.remove(&name);
+            self.tunnels.remove(&name);
+            let r = self.reads.entry(name).or_default();
             r.incarnation += 1;
             r.flight = None;
             r.retry = None;
@@ -231,6 +269,7 @@ impl Tracker {
     /// reconciliation, D5).
     pub fn touch_all(&mut self) {
         self.touch_where(Overlay::is_wireguard);
+        self.touch_undeclared(|_, _| true);
     }
 
     /// A route notification: the WireGuard overlays whose link it goes
@@ -256,15 +295,26 @@ impl Tracker {
             o.is_wireguard()
                 && ifindex.is_none_or(|i| name.as_deref() == Some(o.interface.as_str()) || o.ifindex == Some(i))
         });
+        // Another program's rule changes no undeclared device's mark.
+        if let Some(i) = ifindex {
+            self.touch_undeclared(|n, at| at == i || name.as_deref() == Some(n));
+        }
     }
 
     /// The reads to start now: owed ones, failed ones due for their retry,
     /// tunnels due for their poll; `seq` numbers them.
     pub fn jobs(&mut self, now: Instant, kill_switch: bool, mut seq: impl FnMut() -> u64) -> Vec<Job> {
         let mut out = Vec::new();
-        for o in &self.current {
-            let Some(ifindex) = o.ifindex else { continue };
-            let Some(r) = self.reads.get_mut(&o.interface) else {
+        // The overlays' devices, with their peers under the kill switch;
+        // the undeclared ones' first part only.
+        let devices = self
+            .current
+            .iter()
+            .filter_map(|o| Some((o.interface.clone(), o.ifindex?, kill_switch)))
+            .chain(self.undeclared.iter().map(|(n, i)| (n.clone(), *i, false)))
+            .collect::<Vec<_>>();
+        for (interface, ifindex, peers) in devices {
+            let Some(r) = self.reads.get_mut(&interface) else {
                 continue;
             };
             if r.flight.is_some() {
@@ -283,10 +333,10 @@ impl Tracker {
             r.flight = Some(s);
             out.push(Job {
                 seq: s,
-                interface: o.interface.clone(),
+                interface,
                 ifindex,
                 incarnation: r.incarnation,
-                peers: kill_switch,
+                peers,
             });
         }
         out
@@ -559,6 +609,16 @@ impl Tracker {
             .map(|(_, (s, _))| *s + GRACE);
         reads.chain(graces).min()
     }
+}
+
+/// The WireGuard devices present that no overlay declares.
+pub fn undeclared(cfg: &Resolved, system: &System) -> Vec<(String, u32)> {
+    system
+        .links
+        .values()
+        .filter(|l| l.is_wireguard() && !cfg.overlays.iter().any(|o| o.interface == l.name))
+        .map(|l| (l.name.clone(), l.index))
+        .collect()
 }
 
 /// `overlay_changed`'s message.

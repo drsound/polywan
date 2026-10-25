@@ -866,3 +866,37 @@ async fn wireguard_devices_are_read_in_parts() {
     ip("link del wgt");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The kernel's socket tables (design note 9 D9): the mark filter keeps
+/// the sockets with a bit outside the field, in both families and both
+/// protocols, and reports each one's mark and inode.
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn marked_sockets_are_read_through_the_kernels_filter() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    private_netns();
+    ip("link set lo up");
+    let inode = |fd: i32| u32::try_from(std::fs::metadata(format!("/proc/self/fd/{fd}")).unwrap().ino()).unwrap();
+    let mark = |fd: &dyn std::os::fd::AsFd, m: u32| {
+        nix::sys::socket::setsockopt(&fd, nix::sys::socket::sockopt::Mark, &m).unwrap();
+    };
+    let outside = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    mark(&outside, 0x1);
+    let inside = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    mark(&inside, 0x0100_0000);
+    let unmarked = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let tcp6 = std::net::TcpListener::bind("[::1]:0").unwrap();
+    mark(&tcp6, 0x0102_0000);
+    let found = polywan::netlink::sockdiag::marked(0x00ff_ffff).await.unwrap();
+    let by_inode = |fd: i32| found.iter().find(|s| s.inode == inode(fd));
+    let s = by_inode(outside.as_raw_fd()).expect("the socket marked outside the field");
+    assert_eq!(s.mark, 0x1);
+    assert_eq!(s.local, outside.local_addr().unwrap());
+    assert_eq!(s.protocol, polywan::netlink::sockdiag::Protocol::Udp);
+    let t = by_inode(tcp6.as_raw_fd()).expect("the IPv6 listener with a bit outside");
+    assert_eq!(t.mark, 0x0102_0000);
+    assert_eq!(t.local, tcp6.local_addr().unwrap());
+    assert!(by_inode(inside.as_raw_fd()).is_none(), "inside the field only");
+    assert!(by_inode(unmarked.as_raw_fd()).is_none(), "unmarked");
+}

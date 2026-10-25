@@ -1970,6 +1970,38 @@
       ],
       "type": "string"
     },
+    "Published": {
+      "description": "FR-API-6's `vpn_default` of a family, and what `vpn_default_changed`\nreports (FR-EV-1).",
+      "properties": {
+        "findings": {
+          "description": "While `not_used`: the codes of the findings that say why.",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "type": "array"
+        },
+        "interface": {
+          "description": "While `in_use`: the interface and the prefixes copied.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prefixes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/VpnDefaultState"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
     "Readiness": {
       "description": "A path's readiness, with the reason when it is not ready (FR-HEALTH-4).",
       "properties": {
@@ -2414,6 +2446,13 @@
         },
         "version": {
           "type": "string"
+        },
+        "vpn_default": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Published"
+          },
+          "description": "FR-API-6's `vpn_default` per managed family (FR-ROUTE-9, FR-KS-9):\n`in_use` with the interface and the prefixes copied, `none`, or\n`not_used` with the codes of the findings that say why.",
+          "type": "object"
         }
       },
       "required": [
@@ -2431,6 +2470,7 @@
         "bindings",
         "selections",
         "overlays",
+        "vpn_default",
         "uptime_seconds"
       ],
       "type": "object"

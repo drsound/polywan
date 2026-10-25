@@ -180,6 +180,21 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             })
             .collect(),
     );
+    family(
+        "polywan_vpn_default_active",
+        "gauge",
+        "1 while the family's VPN default is in use.",
+        status
+            .vpn_default
+            .iter()
+            .map(|(f, p)| {
+                (
+                    format!("family=\"{f}\""),
+                    flag(p.state == crate::doc::VpnDefaultState::InUse),
+                )
+            })
+            .collect(),
+    );
     let names: BTreeMap<UplinkId, &str> = status
         .uplinks
         .iter()
@@ -330,6 +345,17 @@ mod tests {
                 .collect(),
                 kill_switch: None,
             }],
+            vpn_default: [(
+                "ipv4",
+                crate::vpn::Published {
+                    state: crate::doc::VpnDefaultState::InUse,
+                    interface: Some("tun0".into()),
+                    prefixes: vec!["default".into()],
+                    findings: Vec::new(),
+                },
+            )]
+            .into_iter()
+            .collect(),
             ..Status::default()
         }
     }
@@ -360,6 +386,7 @@ mod tests {
             "polywan_path_active{uplink=\"b\\\"x\",family=\"ipv4\"} 1",
             "polywan_uplink_drained{uplink=\"a\"} 1",
             "polywan_overlay_usable{overlay=\"wg0\",family=\"ipv4\"} 1",
+            "polywan_vpn_default_active{family=\"ipv4\"} 1",
             "polywan_path_rtt_seconds{uplink=\"b\\\"x\",family=\"ipv4\"} 0.02",
             "polywan_path_loss_ratio{uplink=\"a\",family=\"ipv4\"} 0.25",
             "polywan_path_transitions_total{uplink=\"a\",family=\"ipv4\",to=\"down\"} 2",

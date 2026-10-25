@@ -258,7 +258,7 @@ pub fn derive(cfg: &Resolved, system: &System, devices: &Devices) -> Vec<Overlay
             }
         })
         .collect();
-    remedies(cfg, layout, system, devices, &mut out);
+    remedies(cfg, system, devices, &mut out);
     out
 }
 
@@ -582,53 +582,83 @@ fn free_mark(used: &BTreeSet<u32>, forbidden: u32) -> Option<u32> {
     }
 }
 
-/// The free mark and table each WireGuard refusal proposes (design note 9
-/// D4): the lowest from 51820 that no other overlay has or is proposed and
-/// no observed rule uses (the mark outside the PolyWAN field and
-/// Tailscale's byte; the table outside PolyWAN's range, with no route and
-/// no rule looking it up), in declaration order.
-fn remedies(cfg: &Resolved, layout: Layout, system: &System, devices: &Devices, out: &mut [Overlay]) {
+/// The free marks and tables remedies propose (design note 9 D4, PK9-F15):
+/// the lowest from 51820 that no overlay has or was proposed and no
+/// observed rule uses (the mark outside the PolyWAN field and Tailscale's
+/// byte; the table outside PolyWAN's range, with no route and no rule
+/// looking it up), one pair at a time.
+pub(crate) struct Free<'a> {
+    layout: Layout,
+    system: &'a System,
+    forbidden: u32,
+    marks: BTreeSet<u32>,
+    taken: BTreeSet<u32>,
+}
+
+impl<'a> Free<'a> {
+    pub(crate) fn new(cfg: &Resolved, system: &'a System, devices: &Devices) -> Free<'a> {
+        let mut marks: BTreeSet<u32> = devices
+            .values()
+            .filter_map(|(_, d)| match d {
+                Device::Read(h) => Some(h.fwmark),
+                _ => None,
+            })
+            .collect();
+        marks.extend(
+            system
+                .rules
+                .iter()
+                .filter_map(|r| r.shape.as_ref().and_then(|(s, _)| s.fwmark).map(|(v, _)| v)),
+        );
+        let taken: BTreeSet<u32> = system
+            .rules
+            .iter()
+            .filter_map(|r| match &r.shape {
+                Some((_, Action::Lookup(t) | Action::LookupSuppress { table: t, .. })) => Some(*t),
+                _ => None,
+            })
+            .collect();
+        Free {
+            layout: Layout::of(cfg),
+            system,
+            forbidden: cfg.routing.fwmark_mask.mask() | TAILSCALE_MASK,
+            marks,
+            taken,
+        }
+    }
+
+    /// A pair already proposed elsewhere.
+    pub(crate) fn reserve(&mut self, (mark, table): (u32, u32)) {
+        self.marks.insert(mark);
+        self.taken.insert(table);
+    }
+
+    /// The next free pair.
+    pub(crate) fn take(&mut self) -> Option<(u32, u32)> {
+        let mark = free_mark(&self.marks, self.forbidden)?;
+        let mut table = FREE_FROM;
+        while self.taken.contains(&table)
+            || self.layout.tables().contains(&table)
+            || Family::ALL
+                .into_iter()
+                .any(|f| self.system.routes_in(f, table).next().is_some())
+        {
+            table += 1;
+        }
+        self.reserve((mark, table));
+        Some((mark, table))
+    }
+}
+
+/// The free mark and table each WireGuard refusal proposes, in
+/// declaration order.
+fn remedies(cfg: &Resolved, system: &System, devices: &Devices, out: &mut [Overlay]) {
     if !out.iter().any(wants_remedy) {
         return;
     }
-    let forbidden = cfg.routing.fwmark_mask.mask() | TAILSCALE_MASK;
-    let mut marks: BTreeSet<u32> = devices
-        .values()
-        .filter_map(|(_, d)| match d {
-            Device::Read(h) => Some(h.fwmark),
-            _ => None,
-        })
-        .collect();
-    marks.extend(
-        system
-            .rules
-            .iter()
-            .filter_map(|r| r.shape.as_ref().and_then(|(s, _)| s.fwmark).map(|(v, _)| v)),
-    );
-    let mut taken: BTreeSet<u32> = system
-        .rules
-        .iter()
-        .filter_map(|r| match &r.shape {
-            Some((_, Action::Lookup(t) | Action::LookupSuppress { table: t, .. })) => Some(*t),
-            _ => None,
-        })
-        .collect();
-    let used = |t: u32, taken: &BTreeSet<u32>| {
-        taken.contains(&t)
-            || layout.tables().contains(&t)
-            || Family::ALL.into_iter().any(|f| system.routes_in(f, t).next().is_some())
-    };
+    let mut free = Free::new(cfg, system, devices);
     for o in out.iter_mut().filter(|o| wants_remedy(o)) {
-        let Some(mark) = free_mark(&marks, forbidden) else {
-            continue;
-        };
-        let mut table = FREE_FROM;
-        while used(table, &taken) {
-            table += 1;
-        }
-        marks.insert(mark);
-        taken.insert(table);
-        o.remedy = Some((mark, table));
+        o.remedy = free.take();
     }
 }
 
@@ -651,7 +681,7 @@ fn wants_remedy(o: &Overlay) -> bool {
 
 /// The settings that make a WireGuard overlay derivable, for wg-quick and
 /// for a NetworkManager profile (FR-ROUTE-7).
-fn settings(interface: &str, mark: u32, table: u32) -> String {
+pub(crate) fn settings(interface: &str, mark: u32, table: u32) -> String {
     format!(
         "for wg-quick, set these two lines under [Interface] in /etc/wireguard/{interface}.conf: Table = {table} and FwMark = {mark:#x}; for a NetworkManager profile, run: nmcli connection modify {interface} wireguard.fwmark {mark:#x} ipv4.route-table {table} ipv6.route-table {table} wireguard.ip4-auto-default-route false wireguard.ip6-auto-default-route false. Then restart the VPN"
     )
@@ -727,10 +757,11 @@ pub fn message(o: &Overlay, cfg: &Resolved) -> Option<(String, String)> {
 
 /// Reads the WireGuard devices of the declared overlays present, once
 /// (startup, before the first pass, so that a restart's first table
-/// carries their transports, CG-F2; online `check-config`).
+/// carries their transports, CG-F2; online `check-config`), and the
+/// undeclared ones' marks (FR-ROUTE-10).
 pub async fn read_devices(cfg: &Resolved, system: &System) -> Devices {
     let mut out = Devices::new();
-    let present: Vec<(String, u32)> = cfg
+    let mut present: Vec<(String, u32)> = cfg
         .overlays
         .iter()
         .filter_map(|o| {
@@ -740,6 +771,7 @@ pub async fn read_devices(cfg: &Resolved, system: &System) -> Devices {
                 .map(|l| (o.interface.clone(), l.index))
         })
         .collect();
+    present.extend(track::undeclared(cfg, system));
     if present.is_empty() {
         return out;
     }

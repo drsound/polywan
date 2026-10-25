@@ -387,3 +387,42 @@ fn a_tunnel_poll_waits_for_a_failures_retry() {
     assert!(t.jobs(at + TUNNEL_POLL, true, || 9).is_empty());
     assert_eq!(t.jobs(wake, true, || 10).len(), 1);
 }
+
+#[test]
+fn an_undeclared_wireguard_device_is_read_for_its_mark_only() {
+    // FR-ROUTE-10's `wireguard_mark_in_field` (design note 9 D8).
+    let c = cfg(false);
+    let mut s = system(true);
+    let other = ObservedLink {
+        index: 12,
+        name: "wg7".into(),
+        ..s.links[&WG].clone()
+    };
+    s.links.insert(12, other);
+    let mut t = Tracker::default();
+    t.derive(&c, &s);
+    let now = Instant::now();
+    let jobs = t.jobs(now, true, || 7);
+    let undeclared = jobs.iter().find(|j| j.interface == "wg7").expect("read");
+    assert!(!undeclared.peers, "the first part only, even under the kill switch");
+    assert!(t.completed(undeclared, Ok(device(0x0100_0000, None)), now));
+    assert_eq!(
+        t.undeclared_devices().get("wg7").map(|(i, d)| (*i, *d)),
+        Some((
+            12,
+            Device::Read(Header {
+                fwmark: 0x0100_0000,
+                listen_port: 51820
+            })
+        ))
+    );
+    assert!(!t.undeclared_devices().contains_key("wg0"), "a declared overlay");
+    // A full reconciliation reads it again; a deleted link forgets it.
+    t.touch_all();
+    assert!(t.jobs(now, false, || 8).iter().any(|j| j.interface == "wg7"));
+    t.new_incarnation(12);
+    assert!(t.undeclared_devices().is_empty());
+    s.links.remove(&12);
+    t.derive(&c, &s);
+    assert!(!t.devices.contains_key("wg7"));
+}
