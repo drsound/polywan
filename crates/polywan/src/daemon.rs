@@ -2313,19 +2313,18 @@ impl Daemon {
             }
             _ => None,
         };
-        // A VPN-type interface appearing, going, or changing its state or
-        // carrier (FR-ROUTE-9, §12.2): the kernel changes its routes' flags,
-        // and removes its IPv4 routes when it goes down, without
-        // notifications.
+        // A link notification of a VPN-type interface the view knows, or its
+        // deletion (FR-ROUTE-9, §12.2): the kernel changes its routes' flags
+        // on carrier and operational-state changes (IPv6 follows the
+        // operational state, PK9-F41), and removes its IPv4 routes when it
+        // goes down, without notifications. A device that just appeared
+        // holds no route yet (PK9-F40).
         let vpn_link = match &message {
-            RouteNetlinkMessage::NewLink(l) => crate::netlink::msg::ObservedLink::parse(l).is_some_and(|l| {
-                crate::vpn::vpn_interface(&self.cfg, &l)
-                    && self
-                        .system
-                        .links
-                        .get(&l.index)
-                        .is_none_or(|o| (o.up, o.lower_up) != (l.up, l.lower_up))
-            }),
+            RouteNetlinkMessage::NewLink(l) => {
+                self.system.links.contains_key(&l.header.index)
+                    && crate::netlink::msg::ObservedLink::parse(l)
+                        .is_some_and(|l| crate::vpn::vpn_interface(&self.cfg, &l))
+            }
             RouteNetlinkMessage::DelLink(l) => self
                 .system
                 .links
