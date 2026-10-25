@@ -51,8 +51,15 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
         info!("removed table inet {}", nft::TABLE);
     }
     let client = Client::new().context("netlink socket")?;
+    // The uplinks' names keep their gateway routes of main out of the
+    // view, as the daemon's (design note 9 D2, PK9-F37).
     let scope = Scope {
         polywan_tables: layouts.iter().map(|(l, _)| l.tables()).collect(),
+        uplinks: cfg
+            .uplinks
+            .iter()
+            .filter_map(|u| u.identity.interface().map(str::to_owned))
+            .collect(),
         ..Default::default()
     };
     let mut system = observer::full(&client, &scope)

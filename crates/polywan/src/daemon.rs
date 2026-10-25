@@ -2268,7 +2268,7 @@ impl Daemon {
         }
         // A deleted link ends its device's incarnation (PK9-R3).
         if let RouteNetlinkMessage::DelLink(l) = &message {
-            self.overlays.new_incarnation(Some(l.header.index));
+            self.overlays.new_incarnation(l.header.index);
         }
         // A WireGuard overlay's link, or another program's rule (D5, PK9-F14).
         match &change {
@@ -4483,9 +4483,6 @@ impl Daemon {
                         Notification::Message { message, port, flags } => self.notification(message, port, flags),
                         Notification::Overrun => {
                             warn!("netlink notifications were lost (ENOBUFS): full resynchronisation");
-                            // What a lost notification changed is unknown,
-                            // the devices' incarnations included (PK9-R3).
-                            self.overlays.new_incarnation(None);
                             self.full_reconciliation();
                         }
                     }

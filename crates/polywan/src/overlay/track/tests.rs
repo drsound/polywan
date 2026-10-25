@@ -274,7 +274,7 @@ fn a_new_incarnation_drops_the_old_read_and_its_completion() {
     t.touch_all();
     let now = Instant::now();
     let old = t.jobs(now, false, || 1);
-    t.new_incarnation(Some(WG));
+    t.new_incarnation(WG);
     t.derive(&c, &s);
     assert_eq!(t.current[0].outcome, Outcome::Waiting, "the old header is gone");
     assert!(
@@ -335,4 +335,19 @@ fn traffic_is_a_growth_on_one_peer_and_authorisation_follows_the_element() {
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_derivation"));
     t.observe(&c, now, &applied);
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
+}
+
+#[test]
+fn a_failing_device_touched_by_notifications_keeps_its_backoff() {
+    // PK9-F35.
+    let c = cfg(false);
+    let s = system(true);
+    let mut t = Tracker::default();
+    t.derive(&c, &s);
+    let now = Instant::now();
+    let j = t.jobs(now, false, || 1);
+    t.completed(&j[0], Err(ReadError::TimedOut), now);
+    t.touch_all();
+    assert!(t.jobs(now, false, || 2).is_empty(), "the hint waits for the retry");
+    assert_eq!(t.jobs(now + Duration::from_secs(1), false, || 3).len(), 1);
 }

@@ -203,22 +203,19 @@ impl Tracker {
 
     /// Marks a read owed for the overlays `which` selects.
     fn touch_where(&mut self, which: impl Fn(&Overlay) -> bool) {
+        // A failing read keeps its backoff (PK9-F35).
         for o in self.current.iter().filter(|o| which(o)) {
-            let r = self.reads.entry(o.interface.clone()).or_default();
-            r.wanted = true;
-            r.retry = None;
+            self.reads.entry(o.interface.clone()).or_default().wanted = true;
         }
     }
 
-    /// The link of `ifindex` was deleted, or notifications were lost
-    /// (`None`): the overlays on it (all of them) start a new incarnation,
-    /// whose device is read again before it is derived (PK9-R3).
-    pub fn new_incarnation(&mut self, ifindex: Option<u32>) {
-        for o in self
-            .current
-            .iter()
-            .filter(|o| ifindex.is_none_or(|i| o.ifindex == Some(i)))
-        {
+    /// The link of `ifindex` was deleted: the overlays on it start a new
+    /// incarnation, whose device is read again before it is derived
+    /// (PK9-R3). Lost notifications only read every device again: a reset
+    /// would withdraw every working overlay for a recreation with a reused
+    /// index (PK9-F34).
+    pub fn new_incarnation(&mut self, ifindex: u32) {
+        for o in self.current.iter().filter(|o| o.ifindex == Some(ifindex)) {
             self.devices.remove(&o.interface);
             self.tunnels.remove(&o.interface);
             let r = self.reads.entry(o.interface.clone()).or_default();
@@ -273,7 +270,9 @@ impl Tracker {
             if r.flight.is_some() {
                 continue;
             }
-            let due = r.wanted || r.retry.is_some_and(|(at, _)| now >= at) || r.poll.is_some_and(|at| now >= at);
+            // An owed read waits for a failure's retry (PK9-F35).
+            let retry_due = r.retry.is_none_or(|(at, _)| now >= at);
+            let due = (r.wanted || r.retry.is_some()) && retry_due || r.poll.is_some_and(|at| now >= at);
             if !due {
                 continue;
             }
