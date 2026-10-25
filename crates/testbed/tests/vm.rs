@@ -9,10 +9,13 @@
 //! separated) chooses the targets, every Proxmox target of the
 //! configuration by default. One test thread: one machine runs at a time.
 //!
-//! The cases with PolyWAN installed (D8 4 and 5, the fixture's own case)
-//! also need the static `polywan` binary built without the test hooks
-//! (`POLYWAN_DAEMON_BIN`), installed by the installed-binary path, and take
-//! the `.deb` (`POLYWAN_VM_DEB`) on the targets whose package format it is.
+//! The cases with PolyWAN installed take its package in each target's
+//! format from `POLYWAN_VM_PACKAGES`, the directory `tests/vm/run-vm.sh`
+//! builds from the revision as the release builds them: the `.deb`, the
+//! `.rpm` and the AUR package's build directory (`aur/`). Without it, they
+//! install the static `polywan` binary built without the test hooks
+//! (`POLYWAN_DAEMON_BIN`) by the installed-binary path; D8 6, which is
+//! about the packages, needs them.
 //!
 //! Cases choose their targets by capability (the manifest
 //! `tests/vm/targets/capabilities.toml`, [`each_where`]), never by name:
@@ -22,9 +25,8 @@
 //! target's entry says. `vm_targets_match_their_description` proves every
 //! entry on its machine.
 //!
-//! What these cases leave to later packages: the packages of every target
-//! (D8 6: `.rpm`, the AUR package, PPPoE and netplan lines), the armv7
-//! machine (D8 7).
+//! What these cases leave to later packages: the armv7 machine (D8 7); the
+//! packages' lifecycle (AS-96, package 18).
 
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -32,8 +34,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use testbed::machine::capabilities::{Capabilities, Finding, Manifest, Mode, PackageFormat, Pppoe, PppoeSession};
-use testbed::machine::case::{Configure, FixtureStatus, Installed, Package, ServiceStatus, Teardown, Traffic, Wait};
+use testbed::machine::capabilities::{Arch, Capabilities, Finding, Manifest, Mode, PackageFormat, Pppoe, PppoeSession};
+use testbed::machine::case::{
+    Configure, EgressInput, EgressReport, FixtureStatus, Installed, Package, ServiceStatus, Teardown, Traffic, Wait,
+};
 use testbed::machine::fixture::{self, Phase, Spec};
 use testbed::machine::lease::{self, State};
 use testbed::machine::lines::{Configured, Lines, Manager};
@@ -187,13 +191,13 @@ fn daemon_bin() -> Result<PathBuf> {
         .context("POLYWAN_DAEMON_BIN must name the static polywan binary to install")
 }
 
-/// PolyWAN's configuration for the fixture's uplinks A and B, both
-/// families; in host mode without the downlink and without IPv6
-/// translation (a host translates nothing, FR-CFG-11).
-fn polywan_config(host: bool) -> String {
-    let uplinks: Vec<UplinkSpec> = [Uplink::A, Uplink::B]
-        .into_iter()
-        .map(|u| {
+/// PolyWAN's configuration for the fixture's `uplinks`, both families;
+/// in host mode without the downlink and without IPv6 translation (a host
+/// translates nothing, FR-CFG-11).
+fn polywan_config(uplinks: &[Uplink], host: bool) -> String {
+    let uplinks: Vec<UplinkSpec> = uplinks
+        .iter()
+        .map(|&u| {
             let s = UplinkSpec::new(u);
             if host { s.ipv6_nat(None) } else { s }
         })
@@ -207,10 +211,10 @@ fn polywan_config(host: bool) -> String {
 }
 
 /// The fixture (PK8-D13, with provider C's server up but its line left
-/// alone), PolyWAN installed (the `.deb` where dpkg is, else the
-/// installed-binary path), the lines A, B (and the LAN) configured by the
-/// machine's network manager, PolyWAN made to require the fixture,
-/// configured, enabled and started, and routing checked ([`routes`]).
+/// alone), PolyWAN installed ([`install_package`]), the lines A, B (and
+/// the LAN) configured by the machine's network manager, PolyWAN made to
+/// require the fixture, configured, enabled and started, and routing
+/// checked ([`routes`]).
 fn install_polywan(m: &Machine) -> Result<Spec> {
     let c = caps(m.name());
     let spec = fixture_spec(&c);
@@ -222,6 +226,7 @@ fn install_polywan(m: &Machine) -> Result<Spec> {
         &Lines {
             manager: c.lines,
             uplinks: vec![Uplink::A, Uplink::B],
+            pppoe: c.pppoe,
             lan: !spec.host,
             wifi: false,
         },
@@ -238,7 +243,7 @@ fn install_polywan(m: &Machine) -> Result<Spec> {
     m.op::<_, ()>(
         "installed.configure",
         &Configure {
-            config: polywan_config(spec.host),
+            config: polywan_config(&[Uplink::A, Uplink::B], spec.host),
             enable: true,
         },
     )?;
@@ -246,33 +251,68 @@ fn install_polywan(m: &Machine) -> Result<Spec> {
     Ok(spec)
 }
 
-/// PolyWAN's package in the target's format: the `.deb` where the target
-/// takes it (and the driver has one), else the installed-binary path (the
-/// `.rpm` and the AUR package come with D8 6).
+/// The directory of PolyWAN's packages built from this revision
+/// (`tests/vm/run-vm.sh`), if given.
+fn packages() -> Option<PathBuf> {
+    std::env::var_os("POLYWAN_VM_PACKAGES").map(PathBuf::from)
+}
+
+/// The one file of `dir` whose name starts with `prefix` and ends with
+/// `suffix`.
+fn package_file(dir: &std::path::Path, prefix: &str, suffix: &str) -> Result<PathBuf> {
+    let found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(prefix) && n.ends_with(suffix))
+        })
+        .collect();
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => bail!("{}: {found:?} for {prefix}*{suffix}, one expected", dir.display()),
+    }
+}
+
+/// PolyWAN's package in the target's format, from [`packages`] (the
+/// `.deb`, the `.rpm`, or the AUR package's directory, built in the
+/// guest); without them, the installed-binary path.
 fn install_package(m: &Machine) -> Result<Installed> {
     let dir = std::path::Path::new(GUEST_BIN)
         .parent()
         .context("guest path")?
         .display()
         .to_string();
-    let deb = std::env::var_os("POLYWAN_VM_DEB").map(PathBuf::from);
-    let package = match deb.filter(|_| caps(m.name()).package == PackageFormat::Deb) {
-        Some(d) => {
-            let remote = format!("{dir}/polywan.deb");
-            m.push(&d, &remote)?;
-            Package {
-                deb: Some(remote),
-                binary: None,
-            }
-        }
+    let package = match packages() {
         None => {
             let remote = format!("{dir}/polywan");
             m.push(&daemon_bin()?, &remote)?;
-            Package {
-                deb: None,
-                binary: Some(remote),
-            }
+            Package::Binary(remote)
         }
+        Some(p) => match caps(m.name()).package {
+            PackageFormat::Deb => {
+                let remote = format!("{dir}/polywan.deb");
+                m.push(&package_file(&p, "polywan_", "_amd64.deb")?, &remote)?;
+                Package::Deb(remote)
+            }
+            PackageFormat::Rpm => {
+                let remote = format!("{dir}/polywan.rpm");
+                m.push(&package_file(&p, "polywan-", ".x86_64.rpm")?, &remote)?;
+                Package::Rpm(remote)
+            }
+            PackageFormat::Aur => {
+                let local = p.join("aur");
+                let remote = format!("{dir}/aur");
+                m.sh(&format!("rm -rf {remote} && mkdir {remote}"))?;
+                for e in std::fs::read_dir(&local).with_context(|| format!("reading {}", local.display()))? {
+                    let e = e?;
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    m.push(&e.path(), &format!("{remote}/{name}"))?;
+                }
+                Package::Aur(remote)
+            }
+        },
     };
     m.op("installed.install", &package)
 }
@@ -510,18 +550,14 @@ fn netconsole(m: &Machine, id: &Identity, want: bool) -> Result<String> {
 
 /// Line A configured by the machine's network manager in its native form
 /// gets an IPv4 address by DHCP, a global IPv6 address by Router
-/// Advertisements and both default routes, within 60 s. (netplan's lines
-/// are written with D8 6: there the `caps.check` proof that networkd
-/// configures the management NIC from netplan stands alone.)
+/// Advertisements and both default routes, within 60 s.
 fn line_by_manager(m: &Machine, manager: Manager) -> Result<String> {
-    if manager == Manager::Netplan {
-        return Ok("a line on a NIC pair by netplan: not written yet (D8 6)".into());
-    }
     let l: Configured = m.op(
         "lines.configure",
         &Lines {
             manager,
             uplinks: vec![Uplink::A],
+            pppoe: Pppoe::None,
             lan: false,
             wifi: false,
         },
@@ -784,6 +820,169 @@ fn vm_power_loss_and_reboot() {
 
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_packaged_unit_routes_over_the_pairs() {
+    // D8 6: PolyWAN's package in the target's format, built from this
+    // revision as the release builds it (`tests/vm/run-vm.sh`): the `.deb`
+    // installed by dpkg, the `.rpm` by dnf, the AUR package built by
+    // makepkg and installed by pacman. Its unit, as packaged, enabled and
+    // started with the configuration at its default path. The router (the
+    // host, on the targets used as hosts) is the machine's root namespace
+    // with three uplinks on the NIC pairs, both families: A and B by DHCPv4
+    // and Router Advertisements, C by PPPoE (IPCP, IPv6CP and Router
+    // Advertisements on the PPP link), each configured by the machine's
+    // own network manager in its native form (netplan with PK8-D19's remedy
+    // for networkd's foreign routes; PPPoE as the target's manifest says,
+    // PK8-D21). PolyWAN balances over the three in both families, and the
+    // traffic leaving the machine is counted where it arrives, at each
+    // provider: every uplink carries connections in both families, and
+    // each provider counts exactly the connections the servers attribute to
+    // it. Again after the provider ends the PPPoE session (the line's own
+    // configuration reconnects, PK8-D21) and after a reboot (the lines, the
+    // fixture and PolyWAN come back by themselves). Where the target has no
+    // PPPoE (alma10: no PPPoE server on RHEL 10), A and B only. The machines with NIC pairs (x86_64; armv7's
+    // router runs in namespaces, D3). The case's teardown then leaves
+    // nothing running.
+    assert!(
+        packages().is_some(),
+        "D8 6 installs the packages: POLYWAN_VM_PACKAGES must name the directory tests/vm/run-vm.sh builds"
+    );
+    each_where(
+        "vm_packaged_unit_routes_over_the_pairs",
+        |c| c.arch == Arch::X86_64,
+        |m| {
+            let c = caps(m.name());
+            let spec = fixture_spec(&c);
+            let st: fixture::State = m.op("fixture.install", &spec)?;
+            ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
+            let i = install_package(m)?;
+            let format = serde_json::to_value(c.package)?;
+            ensure!(
+                format.as_str() == Some(i.method.as_str()),
+                "installed by {}, the target takes {format}",
+                i.method
+            );
+            let uplinks = spec.uplinks();
+            let l: Configured = m.op(
+                "lines.configure",
+                &Lines {
+                    manager: c.lines,
+                    uplinks: uplinks.clone(),
+                    pppoe: c.pppoe,
+                    lan: !spec.host,
+                    wifi: false,
+                },
+            )?;
+            eprintln!(
+                "{}: {} ({}, {}), lines by {:?}: {}",
+                m.name(),
+                i.package,
+                i.method,
+                i.version,
+                l.manager,
+                l.names.join(", ")
+            );
+            m.op::<_, ()>("installed.require_fixture", &())?;
+            m.op::<_, ()>(
+                "installed.configure",
+                &Configure {
+                    config: polywan_config(&uplinks, spec.host),
+                    enable: true,
+                },
+            )?;
+            let devices: Vec<&str> = uplinks.iter().map(|u| u.l3_iface()).collect();
+            let routed = |m: &Machine, when: &str| -> Result<()> {
+                let s = balancing(m, &devices, when)?;
+                ensure!(s.active == "active/running", "PolyWAN {when}: {s:?}");
+                let r: EgressReport = m.op(
+                    "vm.egress",
+                    &EgressInput {
+                        count: 60,
+                        destinations: 30,
+                    },
+                )?;
+                let counted = egress_counted(&r, &uplinks).with_context(|| when.to_owned())?;
+                eprintln!("{}: egress at the providers {when}: {counted}", m.name());
+                Ok(())
+            };
+            routed(m, "after the installation")?;
+            if uplinks.contains(&Uplink::C) {
+                // PK8-D21: the line's own configuration reconnects, dual
+                // stack, after the provider ends the session.
+                let ppp = Uplink::C.l3_iface();
+                let ifindex = |m: &Machine| -> Result<String> {
+                    Ok(m.sh(&format!("cat /sys/class/net/{ppp}/ifindex 2>/dev/null || true"))?
+                        .trim()
+                        .to_owned())
+                };
+                let before = ifindex(m)?;
+                m.op::<_, ()>("fixture.pppoe_reset", &())?;
+                m.wait_for(
+                    "a new PPP session after the provider ended the last one",
+                    Duration::from_secs(120),
+                    Duration::from_secs(1),
+                    || {
+                        let now = ifindex(m)?;
+                        Ok((!now.is_empty() && now != before).then_some(()))
+                    },
+                )?;
+                routed(m, "after the PPPoE session's end")?;
+            }
+            // Every line, the fixture and PolyWAN back by themselves after
+            // a reboot.
+            m.reboot()?;
+            let st: fixture::State = m.op("fixture.wait", &Wait { timeout_s: 180 })?;
+            ensure!(st.phase == Phase::Ready, "the fixture after the reboot: {st:?}");
+            routed(m, "after the reboot")?;
+            let t: Teardown = m.op("case.teardown", &())?;
+            ensure!(
+                t.errors.is_empty()
+                    && t.namespaces.is_empty()
+                    && t.fixture_unit.starts_with("inactive")
+                    && t.polywan_unit.starts_with("inactive"),
+                "the case's teardown: {t:?}"
+            );
+            Ok(())
+        },
+    );
+}
+
+/// Every connection succeeded, every uplink of `uplinks` carried some in
+/// each family as its provider counted them, and each provider counted
+/// exactly the connections the servers attribute to it (so none left
+/// unseen, none through another provider).
+fn egress_counted(r: &EgressReport, uplinks: &[Uplink]) -> Result<String> {
+    let mut seen = Vec::new();
+    for (f, conns) in &r.connections {
+        let failed: Vec<&ConnResult> = conns.iter().filter(|c| c.outcome != Outcome::Ok).collect();
+        ensure!(failed.is_empty(), "{f}: failed connections: {failed:?}");
+        let mut total = 0;
+        for &u in uplinks {
+            let by_servers = conns.iter().filter(|c| c.uplink() == Some(u)).count();
+            let counted = r
+                .counted
+                .iter()
+                .find(|(cu, cf, _)| *cu == u && cf == f)
+                .map_or(0, |x| x.2);
+            ensure!(counted > 0, "{f}: provider {u} counted no connection: {:?}", r.counted);
+            ensure!(
+                counted == by_servers,
+                "{f}: provider {u} counted {counted} connections, the servers saw {by_servers} from it"
+            );
+            total += counted;
+            seen.push(format!("{u} {f} {counted}"));
+        }
+        ensure!(
+            total == conns.len(),
+            "{f}: the providers counted {total} of {} connections: {:?}",
+            conns.len(),
+            r.counted
+        );
+    }
+    Ok(seen.join(", "))
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_fixture_supervises_its_helpers() {
     // PK8-D13: the fixture's service is ready once its own probes passed
     // (the test server from every provider, DHCPv4 and Router
@@ -932,6 +1131,7 @@ fn vm_wifi_roams_and_survives_a_carrier_loss() {
                 &Lines {
                     manager: caps(m.name()).lines,
                     uplinks: vec![Uplink::A, Uplink::B],
+                    pppoe: Pppoe::None,
                     lan: false,
                     wifi: true,
                 },
@@ -955,7 +1155,7 @@ fn vm_wifi_roams_and_survives_a_carrier_loss() {
                 "the station after its association: {sta:?}"
             );
             m.op::<_, ()>("installed.require_fixture", &())?;
-            let config = polywan_config(true)
+            let config = polywan_config(&[Uplink::A, Uplink::B], true)
                 + &format!(
                     "[[uplink]]\nname = \"wifi\"\ninterface = \"{}\"\npriority = 1\nweight = 1\n[uplink.ipv4]\n[uplink.ipv6]\n",
                     sta.iface

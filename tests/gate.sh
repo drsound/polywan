@@ -11,6 +11,7 @@
 #   tests/gate.sh netns-current [RUN-SUITE-ARGS...] [-- TEST-ARGS...]
 #   tests/gate.sh netns-minimum (--vm ROOTFS | --host) [RUN-SUITE-ARGS...] [-- TEST-ARGS...]
 #   tests/gate.sh release TARGET [OUTDIR]
+#   tests/gate.sh vm-level [RUN-VM-ARGS...] [-- TEST-ARGS...]
 #
 # checks: formatting, clippy without and with every feature, the unit and
 # golden tests, the specification checks (`cargo spec`: the registries
@@ -32,6 +33,9 @@
 # release: the static release build of TARGET (PLAT-3), its checks, the
 # Debian package with lintian, and on amd64 the package's lifecycle; the
 # binary and the package are left in OUTDIR (default target/dist).
+# vm-level: the vm test level (§14.1 item 3) on the machines of
+# POLYWAN_VM_CONFIG, its build included (tests/vm/run-vm.sh): before every
+# release, part of no other job.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -178,6 +182,11 @@ case $job in
       step "package lifecycle"
       $sudo tests/package/lifecycle.sh "$out/deb-$arch"/*.deb
     fi
+    ;;
+
+  vm-level)
+    step "vm level"
+    tests/vm/run-vm.sh "$@"
     ;;
 
   *)

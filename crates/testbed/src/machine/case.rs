@@ -22,7 +22,7 @@ use super::fixture::{self, Phase, RUN_ID, SPEC_PATH, Spec, State, UNIT, UNIT_PAT
 use super::op;
 use crate::installed::{self, InstalledService};
 use crate::netns;
-use crate::plan::{Family, Node};
+use crate::plan::{self, Family, Node, Uplink};
 use crate::root::{self, Owned};
 use crate::topology::{prefix, write_new};
 use crate::traffic::ConnResult;
@@ -151,35 +151,65 @@ pub fn fixture_wait(w: Wait) -> Result<State> {
     }
 }
 
-/// How the package goes in: the distribution's package (`.deb` through
-/// dpkg), or the installed-binary path (the static binary and the
+/// How the package goes in: PolyWAN's package in the target's format,
+/// installed the way that distribution's users install a downloaded
+/// package, or the installed-binary path (the static binary and the
 /// package's unit and sysusers file where the package puts them).
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Package {
-    /// A `.deb` already copied into the guest.
-    pub deb: Option<String>,
+#[serde(rename_all = "lowercase")]
+pub enum Package {
+    /// A `.deb` already copied into the guest: `dpkg -i`.
+    Deb(String),
+    /// An `.rpm` already copied into the guest: `dnf install` of the file,
+    /// its dependencies from the installed packages (the repositories are
+    /// left out: the machine is offline during cases).
+    Rpm(String),
+    /// The AUR package's directory already copied into the guest (its
+    /// `PKGBUILD`, install script and sources, as the release builds
+    /// them): built by `makepkg` as an unprivileged user, as AUR users
+    /// build it, then `pacman -U`.
+    Aur(String),
     /// The static `polywan` binary already copied into the guest.
-    pub binary: Option<String>,
+    Binary(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Installed {
-    /// `deb` or `binary`.
+    /// `deb`, `rpm`, `aur` or `binary`.
     pub method: String,
     /// `polywan --version`.
     pub version: String,
+    /// What the package manager says it installed (`polywan` or
+    /// `polywan-bin` and its version); empty on the installed-binary path.
+    pub package: String,
 }
 
-/// `installed.install`. The `.deb` is left to the snapshot's rollback;
-/// the installed-binary path's files are recorded and removed at the
+/// Where the AUR package is built.
+const AUR_BUILD: &str = "/var/tmp/polywan-testbed-aur";
+
+/// `installed.install`. A package is left to the snapshot's rollback; the
+/// installed-binary path's files are recorded and removed at the
 /// teardown.
 pub fn install_package(p: Package) -> Result<Installed> {
-    let method = match (&p.deb, &p.binary) {
-        (Some(deb), _) => {
+    let (method, package) = match &p {
+        Package::Deb(deb) => {
             netns::host("dpkg", ["-i", deb.as_str()]).context("installing the .deb")?;
-            "deb"
+            ("deb", netns::host("dpkg-query", ["-W", "polywan"])?)
         }
-        (None, Some(bin)) => {
+        Package::Rpm(rpm) => {
+            netns::host("dnf", ["-y", "--disablerepo=*", "install", rpm.as_str()]).context("installing the .rpm")?;
+            ("rpm", netns::host("rpm", ["-q", "polywan"])?)
+        }
+        Package::Aur(dir) => {
+            let script = format!(
+                "set -e; rm -rf {AUR_BUILD}; cp -r {dir} {AUR_BUILD}; chown -R nobody: {AUR_BUILD}; cd {AUR_BUILD}; \
+                 runuser -u nobody -- env HOME={AUR_BUILD} makepkg --noconfirm --nocolor; \
+                 pacman -U --noconfirm {AUR_BUILD}/polywan-bin-*.pkg.tar.*; cd /; rm -rf {AUR_BUILD}"
+            );
+            netns::host("sh", ["-c", script.as_str()]).context("building and installing the AUR package")?;
+            ("aur", netns::host("pacman", ["-Q", "polywan-bin"])?)
+        }
+        Package::Binary(bin) => {
             let dir = case_dir()?;
             installed::keep(dir, Path::new(installed::BINARY))?;
             fs::copy(bin, installed::BINARY).with_context(|| format!("copying {bin}"))?;
@@ -189,14 +219,14 @@ pub fn install_package(p: Package) -> Result<Installed> {
             write_recorded("/usr/lib/sysusers.d/polywan.conf", PACKAGED_SYSUSERS, 0o644)?;
             netns::host("systemd-sysusers", ["polywan.conf"])?;
             netns::host("systemctl", ["daemon-reload"])?;
-            "binary"
+            ("binary", String::new())
         }
-        (None, None) => bail!("neither a .deb nor a binary to install"),
     };
     durable()?;
     Ok(Installed {
         method: method.into(),
         version: netns::host(installed::BINARY, ["--version"])?.trim().to_owned(),
+        package: package.trim().to_owned(),
     })
 }
 
@@ -315,6 +345,66 @@ pub fn traffic(t: Traffic) -> Result<Vec<(Family, Vec<ConnResult>)>> {
         .into_iter()
         .map(|f| Ok((f, topo.connect_many(node, f, 4, t.count, false)?)))
         .collect()
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EgressInput {
+    /// Connections per family.
+    pub count: usize,
+    /// Distinct test servers the connections cycle over.
+    pub destinations: u8,
+}
+
+/// What `vm.egress` saw: the connections as the servers saw them, and the
+/// router's egress as each provider counted it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EgressReport {
+    pub connections: Vec<(Family, Vec<ConnResult>)>,
+    /// For each uplink of the fixture and family: the distinct TCP
+    /// connections to the test servers (opening segments, retransmissions
+    /// counted once) that the uplink's provider received from the router.
+    pub counted: Vec<(Uplink, Family, usize)>,
+}
+
+/// `vm.egress`: [`traffic`] with every provider capturing what it
+/// receives from the router (PPPoE frames decoded), so that the traffic
+/// leaving the machine is counted where it arrives, per provider and
+/// family, not inferred from routes or from the servers' view.
+pub fn egress(e: EgressInput) -> Result<EgressReport> {
+    let spec = fixture::read_spec()?;
+    let topo = fixture::topology()?;
+    let node = if spec.host { Node::Router } else { Node::Client };
+    let mut captures = topo.capture_uplinks()?;
+    let connections = spec
+        .families()
+        .into_iter()
+        .map(|f| Ok((f, topo.connect_many(node, f, e.destinations, e.count, false)?)))
+        .collect::<Result<Vec<_>>>()?;
+    // Late frames included.
+    let packets = captures.packets_after(Duration::from_millis(500))?;
+    let mut seen = std::collections::BTreeSet::new();
+    for (u, p) in packets {
+        if p.is_syn()
+            && p.dport == Some(plan::TCP_PORT)
+            && let (Some(f), Some(src), Some(sport), Some(dst)) = (p.family(), p.src, p.sport, p.dst)
+        {
+            seen.insert((u, f, src, sport, dst));
+        }
+    }
+    let mut counted = Vec::new();
+    for u in spec.uplinks() {
+        for f in spec.families() {
+            let n = seen.iter().filter(|(su, sf, ..)| *su == u && *sf == f).count();
+            counted.push((u, f, n));
+        }
+    }
+    Ok(EgressReport { connections, counted })
+}
+
+/// `fixture.pppoe_reset`: provider C ends the PPPoE session (its pppd
+/// terminates the link); the line's own configuration must reconnect.
+pub fn pppoe_reset(_: ()) -> Result<()> {
+    fixture::topology()?.pppoe_reset()
 }
 
 /// What `case.teardown` leaves.

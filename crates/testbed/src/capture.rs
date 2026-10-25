@@ -749,7 +749,14 @@ impl Topology {
     /// `node` in `direction`; it listens once this returns.
     pub fn capture(&self, node: Node, ifaces: &[&str], direction: Direction) -> Result<Capture> {
         static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Named by this process too: the agent appends, and a topology
+        // attached again by another process (a vm level's guest operation)
+        // starts its own count.
+        let n = format!(
+            "{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let file = self.dir().join(format!("capture-{}-{n}.jsonl", node.short()));
         let mut cmd = self.ns(node).command(self.agent_bin());
         cmd.args(["agent", "capture", "--out"])

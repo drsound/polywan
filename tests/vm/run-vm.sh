@@ -1,0 +1,64 @@
+#!/bin/sh
+# Builds the vm test level (SPEC.md §14.1 item 3) from this revision and
+# runs its cases, one machine at a time, on the targets of the level's
+# configuration (POLYWAN_VM_CONFIG, tests/vm/machines.example.toml).
+#
+# Usage:
+#   tests/vm/run-vm.sh [--build-only] [--bindir DIR] [-- TEST-ARGS...]
+#
+# The build, as the invoking user: the static polywan binary as the
+# release builds it (no test hooks) and its packages, the .deb
+# (packaging/deb/build.sh), the .rpm (packaging/rpm/build.sh) and the AUR
+# package's directory (packaging/aur/build.sh, built by makepkg in the
+# guest), in DIR/packages; the static testbed binary, which also goes into
+# the guests, and the cases' test executable (crates/testbed/tests/vm.rs).
+# DIR is the target directory's vm-level/ unless --bindir names one built
+# earlier, which skips the build. Running needs root (sudo otherwise).
+# Arguments after "--" go to the test executable (a case's name, --exact,
+# --nocapture); POLYWAN_VM_TARGETS chooses the targets.
+set -eu
+
+build=1
+run=1
+prebuilt=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --build-only) run=; shift ;;
+    --bindir) prebuilt=${2:?--bindir needs a directory}; build=; shift 2 ;;
+    --) shift; break ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+target=x86_64-unknown-linux-musl
+target_dir=${CARGO_TARGET_DIR:-$repo/target}
+bindir=${prebuilt:-$target_dir/vm-level}
+cd "$repo"
+
+if [ -n "$build" ]; then
+  rm -rf "$bindir"
+  mkdir -p "$bindir/packages"
+  # The release build (tests/gate.sh release).
+  cargo build --release --locked --target $target -p polywan --config "target.$target.linker=\"rust-lld\""
+  cp "$target_dir/$target/release/polywan" "$bindir/polywan"
+  packaging/deb/build.sh amd64 "$bindir/polywan" "$bindir/packages"
+  packaging/rpm/build.sh x86_64 "$bindir/polywan" "$bindir/packages"
+  packaging/aur/build.sh "$bindir/packages/aur" "$bindir"/packages/polywan_*_amd64.deb
+  cargo build --target $target -p testbed --bin polywan-testbed
+  cp "$target_dir/$target/debug/polywan-testbed" "$bindir/"
+  cargo test --target $target -p testbed --test vm --no-run --message-format=json \
+    | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true) | .executable' \
+    | while read -r exe; do cp "$exe" "$bindir/vm"; done
+  [ -x "$bindir/vm" ] || { echo "the vm test executable was not built" >&2; exit 1; }
+fi
+
+[ -n "$run" ] || exit 0
+: "${POLYWAN_VM_CONFIG:?POLYWAN_VM_CONFIG must name the configuration of the vm level}"
+sudo=
+[ "$(id -u)" -eq 0 ] || sudo=sudo
+exec $sudo env POLYWAN_VM_CONFIG="$POLYWAN_VM_CONFIG" ${POLYWAN_VM_TARGETS:+POLYWAN_VM_TARGETS="$POLYWAN_VM_TARGETS"} \
+  ${POLYWAN_VM_REVISION:+POLYWAN_VM_REVISION="$POLYWAN_VM_REVISION"} ${POLYWAN_VM_KEEP:+POLYWAN_VM_KEEP="$POLYWAN_VM_KEEP"} \
+  POLYWAN_TESTBED_BIN="$bindir/polywan-testbed" POLYWAN_DAEMON_BIN="$bindir/polywan" \
+  POLYWAN_VM_PACKAGES="$bindir/packages" \
+  "$bindir/vm" --ignored --test-threads=1 "$@"

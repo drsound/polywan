@@ -203,9 +203,10 @@ pub(crate) enum Owned {
     /// A service the run enabled or disabled: its earlier state.
     Enabled { unit: String, was: bool },
     /// A line configured in the distribution's network manager (the `vm`
-    /// level): `manager` is `nm` or `ifupdown`, `path` the file
-    /// written, `name` the connection's identifier (NetworkManager) or the
-    /// interface (ifupdown). Taken down, removed, the manager told.
+    /// level): `manager` is `nm`, `ifupdown` or `netplan`, `path` the file
+    /// written, `name` the connection's identifier (NetworkManager), the
+    /// interface (ifupdown) or the netplan file's name. Taken down,
+    /// removed, the manager told (`netplan apply`).
     NativeLine {
         manager: String,
         path: PathBuf,
@@ -390,6 +391,10 @@ fn undo_one(r: &Ns, entry: &Owned) -> Result<()> {
             "ifupdown" => {
                 let _ = netns::host("ifdown", ["--force", name]);
                 remove_file(path)?;
+            }
+            "netplan" => {
+                remove_file(path)?;
+                netns::host("netplan", ["apply"])?;
             }
             other => bail!("unknown network manager {other}"),
         },

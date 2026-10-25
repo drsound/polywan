@@ -91,10 +91,10 @@ Environment variables: `POLYWAN_TESTBED_BIN` (path of `polywan-testbed`, used to
 
 A case acquires a machine through a lease (`lease.rs`): `polywan-testbed vm lease`, started by the case as a transient systemd unit, takes the level's lock, admits the target against the host's memory and the other machines, restores and starts it, copies the static testbed binary into it, collects the kernel's log over netconsole, and stops and restores the machine when the case releases it, exits or dies (a pidfd), or stops beating its heartbeat; a machine a killed service left running is recovered by the next one. Results go to `RESULTS/<revision>/<target>/<case>/<run>/` (`lease.log`, `lease.json`, `netconsole.log`, `journal-release.log`, `ops.jsonl`).
 
-The configuration is a TOML file named by `POLYWAN_VM_CONFIG` (`tests/vm/machines.example.toml`, every key commented). `polywan-testbed vm status` reports the machines read-only; `vm hold TARGET` acquires one and holds it until its standard input ends. The level's own cases are `tests/vm.rs` (`#[ignore]`, root on the driving host, the static build, one test thread; `POLYWAN_VM_TARGETS` chooses targets, `POLYWAN_VM_KEEP=1` keeps a machine's disk for inspection):
+The configuration is a TOML file named by `POLYWAN_VM_CONFIG` (`tests/vm/machines.example.toml`, every key commented). `polywan-testbed vm status` reports the machines read-only; `vm hold TARGET` acquires one and holds it until its standard input ends. The level's own cases are `tests/vm.rs` (`#[ignore]`, root on the driving host, the static build, one test thread; `POLYWAN_VM_TARGETS` chooses targets, `POLYWAN_VM_KEEP=1` keeps a machine's disk for inspection). `tests/vm/run-vm.sh` builds them with the release's static `polywan` and its packages, the `.deb`, the `.rpm` (`packaging/rpm/build.sh`, needs `rpmbuild`) and the AUR package's directory (`packaging/aur/build.sh`, built by `makepkg` in the guest), then runs them:
 
 ```sh
-cargo test -p testbed --test vm --target x86_64-unknown-linux-musl -- --ignored --test-threads 1
+POLYWAN_VM_CONFIG=/root/.config/polywan-vmlevel/machines.toml tests/vm/run-vm.sh -- --exact vm_packaged_unit_routes_over_the_pairs
 ```
 
 ## Environment notes

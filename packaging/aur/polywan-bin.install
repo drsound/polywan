@@ -1,0 +1,51 @@
+# The install script of the AUR package polywan-bin (SPEC.md DIST-1). The
+# polywan group and the system manager's reload come from pacman's own
+# hooks (systemd-sysusers and daemon-reload on the package's files). The
+# unit is installed neither enabled nor started; an upgrade keeps the
+# administrator's enablement and masking and, as Arch Linux's packages do,
+# leaves a running daemon running, saying that a restart applies the new
+# version. Removal requests the service's stop, then runs `polywan cleanup`
+# with the default configuration while the executable still exists;
+# cleanup is skipped when the daemon still runs or the networking is not
+# the target system's (a chroot or an alternative root), and a skipped or
+# failed cleanup is reported with recovery instructions, never preventing
+# the removal.
+
+_polywan_report() {
+	echo "polywan: $1; PolyWAN's rules, routes, nftables table and sysctl changes may remain." >&2
+	echo "polywan: to remove them, install PolyWAN again (the package or the static binary), make /etc/polywan/config.toml describe this installation and run: polywan cleanup" >&2
+}
+
+post_upgrade() {
+	if [ -d /run/systemd/system ] && systemctl is-active --quiet polywan.service; then
+		echo "polywan: restart the service to use the new version: systemctl restart polywan (it still runs the earlier one)"
+	fi
+}
+
+pre_remove() {
+	local state=/var/lib/polywan config=/etc/polywan/config.toml
+	if systemd-detect-virt --quiet --chroot; then
+		if [ -e "$state/manifest.json" ]; then
+			_polywan_report "cleanup skipped: the networking of this environment may not be the target system's (a chroot or an alternative root)"
+		fi
+		return 0
+	fi
+	if [ -d /run/systemd/system ]; then
+		systemctl --system stop polywan.service >/dev/null 2>&1 || true
+		if systemctl is-active --quiet polywan.service; then
+			_polywan_report "cleanup skipped: polywan.service is still running (its stop was denied or failed)"
+			return 0
+		fi
+	fi
+	if [ ! -e "$config" ]; then
+		if [ -e "$state/manifest.json" ]; then
+			_polywan_report "cleanup skipped: $config does not exist"
+		fi
+		return 0
+	fi
+	# The instance lock refuses cleanup while a daemon runs outside systemd.
+	if ! polywan cleanup --config "$config"; then
+		_polywan_report "cleanup failed (see above); the manifest in $state is kept"
+	fi
+	return 0
+}
