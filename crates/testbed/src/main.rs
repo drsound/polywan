@@ -115,6 +115,9 @@ enum FixtureCommand {
     Run,
     /// Destroys the fixture's run (the service's `ExecStop=`).
     Stop,
+    /// The simulated Wi-Fi's radio medium (a helper of the fixture):
+    /// carries mac80211_hwsim's frames between its first RADIOS radios.
+    Medium { radios: u8 },
 }
 
 #[derive(Subcommand)]
@@ -437,6 +440,7 @@ fn vm_command(vm: VmCommand) -> Result<()> {
         VmCommand::Fixture { fixture } => match fixture {
             FixtureCommand::Run => machine::fixture::run()?,
             FixtureCommand::Stop => machine::fixture::stop()?,
+            FixtureCommand::Medium { radios } => machine::medium::run(radios)?,
         },
     }
     Ok(())

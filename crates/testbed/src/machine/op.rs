@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{case, lines};
+use super::{case, lines, wifi};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -83,6 +83,10 @@ pub fn dispatch(name: &str, input: Value) -> Result<Value> {
         "installed.configure" => call(case::configure, input),
         "installed.status" => call(case::service_status, input),
         "case.teardown" => call(case::teardown, input),
+        "wifi.station" => call(wifi::station, input),
+        "wifi.tx_power" => call(wifi::tx_power, input),
+        "wifi.roam" => call(wifi::roam, input),
+        "wifi.carrier_loss" => call(wifi::carrier_loss, input),
         _ => bail!("no guest operation {name}"),
     }
 }

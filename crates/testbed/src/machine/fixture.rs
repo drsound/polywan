@@ -7,6 +7,9 @@
 //! probe client on each line's wire), sends `READY=1`, and stays running,
 //! watching its helpers. It never waits for PolyWAN or for the router's
 //! uplink clients: the lines are the distribution's network manager's.
+//! With [`Spec::wifi`] it also builds the simulated Wi-Fi ([`super::wifi`]:
+//! provider W, its access points and their medium, all watched, all
+//! probed before `READY=1`).
 //!
 //! A helper's death is logged and turns the fixture's state ([`State`],
 //! [`STATE_PATH`], this boot's) into `degraded`; every guest operation but
@@ -33,7 +36,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{GUEST_BIN, Nic, op};
+use super::{GUEST_BIN, Nic, op, wifi};
 use crate::netns::{self, Ns};
 use crate::plan::{self, Family, Uplink};
 use crate::root::{Devices, LineManager, Owned, Pair, RouterNs};
@@ -67,6 +70,10 @@ pub struct Spec {
     pub host: bool,
     pub lines: LineManager,
     pub devices: Devices,
+    /// The simulated Wi-Fi: provider W's two access points and the
+    /// station left to the machine's network manager ([`super::wifi`]).
+    #[serde(default)]
+    pub wifi: bool,
 }
 
 impl Spec {
@@ -89,7 +96,14 @@ impl Spec {
                 c: pppoe.then(|| pair(13)),
                 lan: (!host).then(|| pair(14)),
             },
+            wifi: false,
         }
+    }
+
+    /// With the simulated Wi-Fi.
+    pub fn with_wifi(mut self) -> Spec {
+        self.wifi = true;
+        self
     }
 
     /// The topology's options.
@@ -289,10 +303,13 @@ pub fn run() -> Result<()> {
             // A failed build or probe tore its topology down, unless kept
             // (POLYWAN_TESTBED_KEEP=1); what a failure before it left is
             // removed.
-            if !Options::default().keep
-                && let Err(d) = topology::destroy(RUN_ID, &work_root())
-            {
-                eprintln!("polywan-testbed fixture: removing the failed run: {d:#}");
+            if !Options::default().keep {
+                if let Err(d) = topology::destroy(RUN_ID, &work_root()) {
+                    eprintln!("polywan-testbed fixture: removing the failed run: {d:#}");
+                }
+                if let Err(d) = wifi::stop() {
+                    eprintln!("polywan-testbed fixture: removing the failed run's Wi-Fi: {d:#}");
+                }
             }
             bail!("{reason}");
         }
@@ -330,8 +347,14 @@ fn start() -> Result<Started> {
     }
     wait_for_nics(&spec.devices)?;
     let t = Topology::build(opts)?;
-    let helpers = t.helpers()?;
-    let probes = probe(&t, &spec)?;
+    let mut helpers = t.helpers()?;
+    if spec.wifi {
+        helpers.extend(wifi::start(&t, &spec)?);
+    }
+    let mut probes = probe(&t, &spec)?;
+    if spec.wifi {
+        probes.extend(wifi::probe(&t, &spec)?);
+    }
     // `vm fixture stop` destroys the run; nothing is torn down on exit.
     t.keep();
     Ok(Started { helpers, probes })
@@ -440,58 +463,10 @@ fn probe_line(t: &Topology, spec: &Spec, u: Uplink) -> Result<Vec<String>> {
             found.push("provider C answers PPPoE discovery".to_owned());
             return Ok(found);
         }
-        // One lease, then exit; nothing configured (`-s /bin/true`).
-        // Replies broadcast (`-B`): right after the build renamed the NIC,
-        // the machine's network manager may still be taking it over and a
-        // new address's unicast replies can be missed (seen on Fedora).
-        // Three seconds between tries, as real clients back off: dnsmasq
-        // checks an address with a ping (up to 3 s) before offering it, and
-        // a client that asks every second queues discoveries ahead of its
-        // own requests until it gives up. BusyBox's client, under its own
-        // name where the target has it in PATH, else through busybox: a
-        // `udhcpc` in PATH is what ifupdown runs for its DHCP lines, ahead
-        // of the distribution's client.
-        let args = [
-            "-B",
-            "-i",
-            &dev,
-            "-f",
-            "-q",
-            "-n",
-            "-t",
-            "5",
-            "-T",
-            "3",
-            "-s",
-            "/bin/true",
-        ];
-        let out = if in_path("udhcpc") {
-            scratch.output("udhcpc", args)?
-        } else {
-            scratch.output("busybox", std::iter::once("udhcpc").chain(args))?
-        };
-        ensure!(
-            out.status.success(),
-            "provider {u} gave no DHCPv4 lease to a probe client on its line: {}",
-            crate::polywan::output_text(&out)
-        );
+        dhcp_probe(&scratch, &dev).with_context(|| format!("provider {u}"))?;
         found.push(format!("provider {u} answers DHCPv4"));
         if spec.ipv6 {
-            let deadline = Instant::now() + Duration::from_secs(15);
-            loop {
-                let a = scratch.ip_json(&format!("-6 addr show dev {dev} scope global"))?;
-                if a.as_array().is_some_and(|l| {
-                    l.iter()
-                        .any(|i| i["addr_info"].as_array().is_some_and(|x| !x.is_empty()))
-                }) {
-                    break;
-                }
-                ensure!(
-                    Instant::now() < deadline,
-                    "provider {u}'s Router Advertisements gave a probe client on its line no address in 15 s"
-                );
-                std::thread::sleep(Duration::from_millis(250));
-            }
+            slaac_probe(&scratch, &dev).with_context(|| format!("provider {u}"))?;
             found.push(format!("provider {u} answers Router Solicitations"));
         }
         Ok(found)
@@ -507,6 +482,67 @@ fn probe_line(t: &Topology, spec: &Spec, u: Uplink) -> Result<Vec<String>> {
     deleted?;
     downed?;
     Ok(found)
+}
+
+/// A DHCPv4 client on `dev` of `ns` gets a lease (and exits, configuring
+/// nothing): the line's provider answers DHCP.
+pub(super) fn dhcp_probe(ns: &Ns, dev: &str) -> Result<()> {
+    // One lease, then exit; nothing configured (`-s /bin/true`).
+    // Replies broadcast (`-B`): right after the build renamed the NIC,
+    // the machine's network manager may still be taking it over and a
+    // new address's unicast replies can be missed (seen on Fedora).
+    // Three seconds between tries, as real clients back off: dnsmasq
+    // checks an address with a ping (up to 3 s) before offering it, and
+    // a client that asks every second queues discoveries ahead of its
+    // own requests until it gives up. BusyBox's client, under its own
+    // name where the target has it in PATH, else through busybox: a
+    // `udhcpc` in PATH is what ifupdown runs for its DHCP lines, ahead
+    // of the distribution's client.
+    let args = [
+        "-B",
+        "-i",
+        dev,
+        "-f",
+        "-q",
+        "-n",
+        "-t",
+        "5",
+        "-T",
+        "3",
+        "-s",
+        "/bin/true",
+    ];
+    let out = if in_path("udhcpc") {
+        ns.output("udhcpc", args)?
+    } else {
+        ns.output("busybox", std::iter::once("udhcpc").chain(args))?
+    };
+    ensure!(
+        out.status.success(),
+        "no DHCPv4 lease for a probe client: {}",
+        crate::polywan::output_text(&out)
+    );
+    Ok(())
+}
+
+/// `dev` of `ns` gets a global IPv6 address within 15 s: the line's
+/// provider answers Router Solicitations.
+pub(super) fn slaac_probe(ns: &Ns, dev: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let a = ns.ip_json(&format!("-6 addr show dev {dev} scope global"))?;
+        if a.as_array().is_some_and(|l| {
+            l.iter()
+                .any(|i| i["addr_info"].as_array().is_some_and(|x| !x.is_empty()))
+        }) {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Router Advertisements gave a probe client no address in 15 s"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// Whether `program` is an executable in a directory of `PATH`.
@@ -558,7 +594,9 @@ fn watch(mut state: State) -> Result<()> {
 pub fn stop() -> Result<()> {
     let mut state = read_state().map_or_else(|| State::new(Phase::Stopping), Ok)?;
     state.enter(Phase::Stopping, state.reason.clone())?;
-    let r = topology::destroy(RUN_ID, &work_root());
+    let destroyed = topology::destroy(RUN_ID, &work_root());
+    // The radios go after their namespaces, whatever became of those.
+    let r = wifi::stop().and(destroyed);
     state.enter(Phase::Stopped, r.as_ref().err().map(|e| format!("{e:#}")))?;
     r
 }
@@ -638,6 +676,11 @@ mod tests {
         crate::root::check_options(&h.options()).unwrap();
         let text = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Spec>(&text).unwrap(), s);
+        // The Wi-Fi is off unless asked, also in a spec written without it.
+        assert!(!s.wifi && h.clone().with_wifi().wifi);
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v.as_object_mut().unwrap().remove("wifi");
+        assert_eq!(serde_json::from_value::<Spec>(v).unwrap(), s);
     }
 
     #[test]

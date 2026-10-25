@@ -40,10 +40,12 @@ pub mod fixture;
 pub mod https;
 pub mod lease;
 pub mod lines;
+pub mod medium;
 pub mod op;
 pub mod proxmox;
 pub mod qemu;
 pub mod ssh;
+pub mod wifi;
 
 pub use lease::Lease;
 use ssh::Ssh;

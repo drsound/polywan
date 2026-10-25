@@ -14,6 +14,10 @@
 //! (`POLYWAN_DAEMON_BIN`), installed by the installed-binary path, and take
 //! the `.deb` (`POLYWAN_VM_DEB`) on the targets that have dpkg.
 //!
+//! The Wi-Fi case runs on the desktop targets only (the others are
+//! skipped): the fixture's simulated access points, the station in the
+//! machine's own NetworkManager, a roam and injected carrier losses.
+//!
 //! What these cases leave to later packages: the capability manifest's
 //! functional checks (D8 1), the packages of every target (D8 6: `.rpm`,
 //! the AUR package, PPPoE and netplan lines), the armv7 machine (D8 7).
@@ -29,9 +33,10 @@ use testbed::machine::fixture::{self, Phase, Spec};
 use testbed::machine::lease::{self, State};
 use testbed::machine::lines::{Configured, Lines};
 use testbed::machine::op::{Clocks, FileWrite, Identity, Mac, Message, NicInfo, PathInput, PermanentAddress};
+use testbed::machine::wifi;
 use testbed::machine::{Config, GUEST_BIN, Heartbeat, Lease, Machine, Nic, SuspendedHotplug, Target};
 use testbed::polywan::{HealthSpec, UplinkSpec};
-use testbed::traffic::{ConnResult, Outcome};
+use testbed::traffic::{ConnResult, FlowReport, Outcome};
 use testbed::{Family, Uplink};
 
 fn config_path() -> PathBuf {
@@ -88,8 +93,18 @@ fn release(l: Lease) -> Result<()> {
 /// Runs `f` on every target, each acquired and released; every target's
 /// failure is reported.
 fn each(case: &str, f: impl Fn(&mut Lease) -> Result<()>) {
+    each_where(case, |_| true, f);
+}
+
+/// [`each`] on the targets `keep` accepts (the others are named and
+/// skipped).
+fn each_where(case: &str, keep: impl Fn(&str) -> bool, f: impl Fn(&mut Lease) -> Result<()>) {
     let mut failures = Vec::new();
     for t in targets() {
+        if !keep(&t) {
+            eprintln!("{case}: {t} skipped");
+            continue;
+        }
         let r = acquire(&t, case).and_then(|mut l| {
             let outcome = f(&mut l).with_context(|| format!("results in {}", l.results().display()));
             let released = release(l);
@@ -181,6 +196,38 @@ fn install_polywan(m: &Machine) -> Result<Spec> {
     let spec = Spec::pairs(true, true, desktop(m.name()));
     let st: fixture::State = m.op("fixture.install", &spec)?;
     ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
+    let i = install_package(m)?;
+    let l: Configured = m.op(
+        "lines.configure",
+        &Lines {
+            uplinks: vec![Uplink::A, Uplink::B],
+            lan: !spec.host,
+            wifi: false,
+        },
+    )?;
+    eprintln!(
+        "{}: {} installed ({}), lines by {:?}: {}",
+        m.name(),
+        i.version,
+        i.method,
+        l.manager,
+        l.names.join(", ")
+    );
+    m.op::<_, ()>("installed.require_fixture", &())?;
+    m.op::<_, ()>(
+        "installed.configure",
+        &Configure {
+            config: polywan_config(spec.host),
+            enable: true,
+        },
+    )?;
+    routes(m, "after the installation")?;
+    Ok(spec)
+}
+
+/// PolyWAN's package: the `.deb` where dpkg is (and the driver has one),
+/// else the installed-binary path.
+fn install_package(m: &Machine) -> Result<Installed> {
     let dir = std::path::Path::new(GUEST_BIN)
         .parent()
         .context("guest path")?
@@ -205,32 +252,7 @@ fn install_polywan(m: &Machine) -> Result<Spec> {
             }
         }
     };
-    let i: Installed = m.op("installed.install", &package)?;
-    let l: Configured = m.op(
-        "lines.configure",
-        &Lines {
-            uplinks: vec![Uplink::A, Uplink::B],
-            lan: !spec.host,
-        },
-    )?;
-    eprintln!(
-        "{}: {} installed ({}), lines by {:?}: {}",
-        m.name(),
-        i.version,
-        i.method,
-        l.manager,
-        l.names.join(", ")
-    );
-    m.op::<_, ()>("installed.require_fixture", &())?;
-    m.op::<_, ()>(
-        "installed.configure",
-        &Configure {
-            config: polywan_config(spec.host),
-            enable: true,
-        },
-    )?;
-    routes(m, "after the installation")?;
-    Ok(spec)
+    m.op("installed.install", &package)
 }
 
 /// Waits until PolyWAN balances over `wana` and `wanb` in both families,
@@ -238,20 +260,7 @@ fn install_polywan(m: &Machine) -> Result<Spec> {
 /// host mode) reach the internet's test servers through A or B, as the
 /// servers see them. PolyWAN's status then.
 fn routes(m: &Machine, when: &str) -> Result<ServiceStatus> {
-    let last = std::cell::RefCell::new(None);
-    let s = m
-        .wait_for(
-            &format!("PolyWAN balancing over wana and wanb {when}"),
-            Duration::from_secs(120),
-            Duration::from_secs(2),
-            || {
-                let s: ServiceStatus = m.op("installed.status", &())?;
-                let up = s.balancing.iter().all(|(_, d)| d == &["wana", "wanb"]);
-                *last.borrow_mut() = Some(s.clone());
-                Ok(up.then_some(s))
-            },
-        )
-        .with_context(|| format!("PolyWAN's last status: {:?}", last.borrow()))?;
+    let s = balancing(m, &["wana", "wanb"], when)?;
     let traffic: Vec<(Family, Vec<ConnResult>)> = m.op("vm.traffic", &Traffic { count: 8 })?;
     for (f, r) in &traffic {
         ensure!(
@@ -262,6 +271,26 @@ fn routes(m: &Machine, when: &str) -> Result<ServiceStatus> {
         );
     }
     Ok(s)
+}
+
+/// Waits until PolyWAN balances over exactly `devices` in both families;
+/// its status then.
+fn balancing(m: &Machine, devices: &[&str], when: &str) -> Result<ServiceStatus> {
+    let mut want: Vec<String> = devices.iter().map(|d| (*d).to_owned()).collect();
+    want.sort();
+    let last = std::cell::RefCell::new(None);
+    m.wait_for(
+        &format!("PolyWAN balancing over {} {when}", devices.join(", ")),
+        Duration::from_secs(120),
+        Duration::from_secs(2),
+        || {
+            let s: ServiceStatus = m.op("installed.status", &())?;
+            let up = s.balancing.iter().all(|(_, d)| d == &want);
+            *last.borrow_mut() = Some(s.clone());
+            Ok(up.then_some(s))
+        },
+    )
+    .with_context(|| format!("PolyWAN's last status: {:?}", last.borrow()))
 }
 
 /// After a boot: the fixture rebuilt and ready, PolyWAN started by its
@@ -612,6 +641,179 @@ fn vm_fixture_supervises_its_helpers() {
         let after = names(m)?;
         ensure!(after == before, "the NICs' names: {before:?} before, {after:?} after");
         let _: Clocks = m.op("vm.clocks", &())?;
+        Ok(())
+    });
+}
+
+/// The simulated Wi-Fi's targets: the desktops, where hwsim, hostapd and
+/// the station's network manager are provisioned (pkg8-design.md PK8-D29).
+fn wifi_target(target: &str) -> bool {
+    desktop(target)
+}
+
+/// A flow across a Wi-Fi event ran without error, from the station's own
+/// address as the server saw it (provider W's, untranslated).
+fn wifi_flows_survived(what: &str, flows: &[(Family, FlowReport)]) -> Result<()> {
+    ensure!(flows.len() == 2, "{what}: flows {flows:?}");
+    for (f, r) in flows {
+        ensure!(
+            r.error.is_none() && r.received > 0 && r.observed.is_some_and(|o| wifi::is_w(o.ip())),
+            "{what}: the {f} flow: {r:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_wifi_roams_and_survives_a_carrier_loss() {
+    // PK8-D29, PK8-D30 on the desktops, PolyWAN installed and using the
+    // Wi-Fi with lines A and B. The fixture is ready once its probe station
+    // associated with each access point and got a DHCPv4 lease and a SLAAC
+    // address through it; the machine's station, configured as a desktop
+    // user does in its own NetworkManager, associates with IPv4, IPv6 and
+    // both default routes, and PolyWAN balances over it. Then two distinct
+    // events, each observed on its own:
+    // - a roam: the access point in use turned down from 20 to 0 dBm (still
+    //   running); the station's own supplicant moves to the other one,
+    //   keeping its addresses and default routes; flows from its addresses
+    //   keep going; the carrier losses the roam itself caused are reported;
+    // - injected carrier losses of 0.3 s and 3 s (the access point
+    //   disassociates the station, which then hears nothing that long, the
+    //   other access point out of reach): the carrier is down at least that
+    //   long (the station's supplicant decides how much longer), the
+    //   station comes back to the same access point, its addresses and
+    //   routes are those of before within 30 s, the flows survive; whether
+    //   they were kept all along is reported.
+    // After each, PolyWAN balances over the station again. The teardown
+    // leaves no namespace, no radio and no exclusion behind.
+    each_where("vm_wifi_roams_and_survives_a_carrier_loss", wifi_target, |m| {
+        let spec = Spec::pairs(true, false, true).with_wifi();
+        let st: fixture::State = m.op("fixture.install", &spec)?;
+        ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
+        for n in 1..=2 {
+            for p in [
+                format!("access point {n} associates a station"),
+                format!("provider W answers DHCPv4 through access point {n}"),
+                format!("provider W answers Router Solicitations through access point {n}"),
+            ] {
+                ensure!(st.probes.contains(&p), "probe {p:?} missing: {:?}", st.probes);
+            }
+        }
+        ensure!(
+            st.probes.iter().any(|p| p == "provider W reaches the test server") && st.helpers.len() == 7,
+            "{st:?}"
+        );
+        let i = install_package(m)?;
+        let l: Configured = m.op(
+            "lines.configure",
+            &Lines {
+                uplinks: vec![Uplink::A, Uplink::B],
+                lan: false,
+                wifi: true,
+            },
+        )?;
+        let sta: wifi::Station = m.op("wifi.station", &())?;
+        eprintln!(
+            "{}: {} installed ({}), lines by {:?}: {}; station {sta:?}",
+            m.name(),
+            i.version,
+            i.method,
+            l.manager,
+            l.names.join(", ")
+        );
+        ensure!(
+            sta.bssid.is_some()
+                && sta.ipv4.len() == 1
+                && sta.ipv4.iter().all(|a| a.starts_with("198.18.66."))
+                && sta.ipv6.iter().any(|a| a.starts_with("2001:db8:d:ffff:"))
+                && sta.default_v4 == [wifi::GATEWAY_V4.to_string()]
+                && !sta.default_v6.is_empty(),
+            "the station after its association: {sta:?}"
+        );
+        m.op::<_, ()>("installed.require_fixture", &())?;
+        let config = polywan_config(true)
+            + &format!(
+                "[[uplink]]\nname = \"wifi\"\ninterface = \"{}\"\npriority = 1\nweight = 1\n[uplink.ipv4]\n[uplink.ipv6]\n",
+                sta.iface
+            );
+        m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+        let devices = ["wana", "wanb", sta.iface.as_str()];
+        balancing(m, &devices, "after the association")?;
+        let traffic: Vec<(Family, Vec<ConnResult>)> = m.op("vm.traffic", &Traffic { count: 8 })?;
+        for (f, r) in &traffic {
+            ensure!(
+                r.iter().all(|c| c.outcome == Outcome::Ok
+                    && (c.uplink().is_some() || c.observed.is_some_and(|o| wifi::is_w(o.ip())))),
+                "{f}: {r:?}"
+            );
+        }
+
+        let roam: wifi::RoamReport = m.op("wifi.roam", &wifi::Roam { dbm: 0, timeout_s: 180 })?;
+        eprintln!(
+            "{}: roam from {} to {:?} in {:.2} s, {} carrier losses (longest {} ms), flows {:?}",
+            m.name(),
+            roam.from,
+            roam.to,
+            roam.seconds,
+            roam.carrier_losses,
+            roam.longest_carrier_loss_ms,
+            roam.flows
+        );
+        ensure!(
+            roam.to.as_ref().is_some_and(|t| *t != roam.from),
+            "no roam in 180 s: {roam:?}"
+        );
+        ensure!(
+            roam.after.configuration() == roam.before.configuration(),
+            "the roam changed the station's addresses or routes: {:?} then {:?}",
+            roam.before,
+            roam.after
+        );
+        wifi_flows_survived("the roam", &roam.flows)?;
+        balancing(m, &devices, "after the roam")?;
+
+        for ms in [300, 3000] {
+            let loss: wifi::LossReport = m.op("wifi.carrier_loss", &wifi::Loss { ms, timeout_s: 60 })?;
+            eprintln!(
+                "{}: carrier loss of {ms} ms: lost {} ms after the disassociation, down {:?} ms, on {:?} then {:?}, \
+                 addresses and routes kept throughout {}, back {:?} ms after the carrier, flows {:?}",
+                m.name(),
+                loss.to_loss_ms,
+                loss.down_ms,
+                loss.before.bssid,
+                loss.after.bssid,
+                loss.configuration_kept,
+                loss.configured_ms,
+                loss.flows
+            );
+            ensure!(
+                loss.down_ms.is_some_and(|d| d >= ms),
+                "the carrier loss of {ms} ms: {loss:?}"
+            );
+            ensure!(
+                loss.after.bssid == loss.before.bssid && loss.configured_ms.is_some(),
+                "the carrier loss of {ms} ms moved the station, or its addresses and routes did not come back: {:?} then {:?}",
+                loss.before,
+                loss.after
+            );
+            wifi_flows_survived(&format!("the carrier loss of {ms} ms"), &loss.flows)?;
+            balancing(m, &devices, &format!("after the carrier loss of {ms} ms"))?;
+        }
+
+        let t: Teardown = m.op("case.teardown", &())?;
+        ensure!(
+            t.errors.is_empty()
+                && t.namespaces.is_empty()
+                && t.fixture_unit.starts_with("inactive")
+                && t.polywan_unit.starts_with("inactive"),
+            "the case's teardown: {t:?}"
+        );
+        let left = m.sh(&format!(
+            "ls -d /sys/module/mac80211_hwsim {} /etc/NetworkManager/system-connections/polywan-testbed-wifi.nmconnection 2>/dev/null; true",
+            wifi::NM_EXCLUSION
+        ))?;
+        ensure!(left.trim().is_empty(), "left after the teardown: {left}");
         Ok(())
     });
 }

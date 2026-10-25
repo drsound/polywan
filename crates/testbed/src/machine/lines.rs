@@ -21,7 +21,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::case::CASE_DIR;
-use super::fixture;
+use super::{fixture, wifi};
 use crate::installed;
 use crate::netns;
 use crate::plan::{self, Uplink};
@@ -78,6 +78,10 @@ pub struct Lines {
     pub uplinks: Vec<Uplink>,
     /// The LAN's static addresses on `lan` (not in host mode).
     pub lan: bool,
+    /// The station's connection to the fixture's Wi-Fi network
+    /// (NetworkManager only, as the desktops ship it).
+    #[serde(default)]
+    pub wifi: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -130,15 +134,66 @@ pub fn configure(l: Lines) -> Result<Configured> {
         });
     }
     let manager = detect()?;
-    let names = match manager {
+    let mut names: Vec<String> = match manager {
         Manager::Nm => lines.iter().map(nm).collect::<Result<_>>()?,
         Manager::Ifupdown => lines.iter().map(ifupdown).collect::<Result<_>>()?,
         Manager::Netplan => {
             bail!("netplan lines (systemd-networkd, with PK8-D19's remedy for its foreign routes) are not written yet")
         }
     };
+    if l.wifi {
+        ensure!(spec.wifi, "the fixture has no Wi-Fi");
+        ensure!(
+            manager == Manager::Nm,
+            "the station's Wi-Fi is written for NetworkManager only (the desktops' manager)"
+        );
+        names.push(nm_wifi()?);
+    }
     super::case::durable()?;
     Ok(Configured { manager, names })
+}
+
+/// The station's connection, as a desktop user makes it (the network
+/// chosen once both access points are in the list, its passphrase, no
+/// other setting), in a keyfile tied to the station's radio; activated.
+fn nm_wifi() -> Result<String> {
+    let iface = wifi::station_iface()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let _ = netns::host("nmcli", ["device", "wifi", "rescan", "ifname", &iface]);
+        let list = netns::host(
+            "nmcli",
+            ["-t", "-f", "BSSID", "device", "wifi", "list", "ifname", &iface],
+        )
+        .unwrap_or_default()
+        .replace('\\', "")
+        .to_ascii_lowercase();
+        if (1..=2).all(|n| list.contains(&wifi::bssid(n))) {
+            break;
+        }
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "NetworkManager does not list both access points on {iface} in 60 s: {list}"
+        );
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    let id = "polywan-testbed-wifi".to_owned();
+    let s = format!(
+        "# polywan-testbed: the station of the vm level's Wi-Fi, removed at the case's teardown.\n\
+         [connection]\nid={id}\ntype=wifi\nautoconnect=true\n\
+         [wifi]\nmode=infrastructure\nssid={}\nmac-address={}\n\
+         [wifi-security]\nkey-mgmt=wpa-psk\npsk={}\n\
+         [ipv4]\nmethod=auto\n[ipv6]\nmethod=auto\n",
+        wifi::SSID,
+        wifi::mac(wifi::STATION).to_ascii_uppercase(),
+        wifi::PSK
+    );
+    let path = format!("/etc/NetworkManager/system-connections/{id}.nmconnection");
+    write_line(Manager::Nm, &path, &id, &s, 0o600)?;
+    netns::host("nmcli", ["connection", "reload"])?;
+    netns::host("nmcli", ["--wait", "60", "connection", "up", "id", &id])
+        .with_context(|| format!("activating {id}"))?;
+    Ok(id)
 }
 
 /// Records the line, then writes `text` at `path`.
