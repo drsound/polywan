@@ -1451,29 +1451,17 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
     f.extend(detect::shadowed(cfg, &system));
     // FR-ROUTE-9, FR-ROUTE-10 (design note 9 D7 to D9).
     let now = std::time::Instant::now();
-    let mut found = Vec::new();
-    let mut in_use = false;
-    for (family, d) in crate::vpn::compute(cfg, &system, now) {
-        let o = crate::vpn::outcome(&system, family, &d, cfg.routing.overlay_kill_switch);
-        in_use |= !o.copies.is_empty();
-        found.extend(o.detections);
-    }
-    found.extend(detect::routes::after_guard(cfg, &system, &devices, &derived));
-    found.extend(detect::routes::unused_routes(cfg, &system, now));
-    found.extend(detect::routes::wireguard_marks(cfg, &system, &devices));
-    if !cfg.overlays.is_empty() || in_use {
-        match crate::netlink::sockdiag::marked(!cfg.routing.fwmark_mask.mask()).await {
-            Ok(sockets) => {
-                let inodes = sockets.iter().map(|s| s.inode).collect();
-                let owners = tokio::task::spawn_blocking(move || crate::sockets::owners(&inodes))
-                    .await
-                    .unwrap_or_default();
-                let transports = derived
-                    .iter()
-                    .filter_map(|o| o.outcome.derived().map(|d| d.transport))
-                    .collect();
-                found.extend(crate::sockets::detections(cfg, &transports, &sockets, &owners));
-            }
+    let mut vpn = crate::vpn::Tracker::default();
+    vpn.observe(cfg, &system, now);
+    let mut found: Vec<detect::Detection> = vpn.detections().cloned().collect();
+    found.extend(detect::routes::observed(cfg, &system, &devices, &derived, now));
+    if !cfg.overlays.is_empty() || vpn.in_use() {
+        let transports: BTreeSet<(u32, u32)> = derived
+            .iter()
+            .filter_map(|o| o.outcome.derived().map(|d| d.transport))
+            .collect();
+        match crate::sockets::read(cfg.routing.fwmark_mask.mask(), transports.clone()).await {
+            Ok(r) => found.extend(crate::sockets::detections(cfg, &transports, &r.sockets, &r.owners)),
             Err(e) => f.notes.push(format!("cannot read the kernel's socket tables: {e}")),
         }
     }
@@ -1626,6 +1614,57 @@ fn keep_since(old: &[Finding], new: Vec<Finding>) -> Vec<Finding> {
                 None => f,
             },
         )
+        .collect()
+}
+
+/// Replaces `slot` with the runtime findings of `found`, each lasting one
+/// keeping its first time; the previous findings when anything changed.
+fn refresh(slot: &mut Vec<Finding>, found: &[detect::Detection]) -> Option<Vec<Finding>> {
+    let since = events::rfc3339(std::time::SystemTime::now());
+    let new = keep_since(slot, found.iter().filter_map(|d| d.finding(&since)).collect());
+    if new == *slot {
+        return None;
+    }
+    let old = slot.clone();
+    replace_findings(slot, new);
+    Some(old)
+}
+
+/// `detection_changed` for each finding that appears or clears between
+/// `old` and `new` (FR-EV-1; package 13 damps them, FR-EV-4), of the codes
+/// whose lifecycle event it is: the VPN default's have
+/// `vpn_default_changed`.
+fn detection_events(old: &[Finding], new: &[Finding]) -> Vec<NewEvent> {
+    let same = |a: &Finding, b: &Finding| a.code() == b.code() && a.object() == b.object();
+    let state = |on: bool| serde_json::Value::from(if on { "active" } else { "ended" });
+    let appeared = new
+        .iter()
+        .filter(|f| !old.iter().any(|o| same(o, f)))
+        .map(|f| (f, true));
+    let cleared = old
+        .iter()
+        .filter(|o| !new.iter().any(|f| same(o, f)))
+        .map(|f| (f, false));
+    appeared
+        .chain(cleared)
+        .filter(|(f, _)| f.code().meta().lifecycle == Some(crate::doc::EventType::DetectionChanged))
+        .map(|(f, active)| {
+            NewEvent::new(
+                EventBody::DetectionChanged {
+                    old: Some(state(!active)),
+                    new: Some(state(active)),
+                    changes: None,
+                },
+                format!(
+                    "{} {}: {}",
+                    f.code().as_str(),
+                    if active { "detected" } else { "cleared" },
+                    f.summary()
+                ),
+            )
+            .object(f.object().clone())
+            .code(f.code(), Vec::new())
+        })
         .collect()
 }
 
@@ -2274,13 +2313,19 @@ impl Daemon {
             }
             _ => None,
         };
-        // A link change of a VPN-type interface (FR-ROUTE-9, §12.2): the
-        // kernel changes its routes' flags, and removes its IPv4 routes
-        // when it goes down, without notifications.
+        // A VPN-type interface appearing, going, or changing its state or
+        // carrier (FR-ROUTE-9, §12.2): the kernel changes its routes' flags,
+        // and removes its IPv4 routes when it goes down, without
+        // notifications.
         let vpn_link = match &message {
-            RouteNetlinkMessage::NewLink(l) => {
-                crate::netlink::msg::ObservedLink::parse(l).is_some_and(|l| crate::vpn::vpn_interface(&self.cfg, &l))
-            }
+            RouteNetlinkMessage::NewLink(l) => crate::netlink::msg::ObservedLink::parse(l).is_some_and(|l| {
+                crate::vpn::vpn_interface(&self.cfg, &l)
+                    && self
+                        .system
+                        .links
+                        .get(&l.index)
+                        .is_none_or(|o| (o.up, o.lower_up) != (l.up, l.lower_up))
+            }),
             RouteNetlinkMessage::DelLink(l) => self
                 .system
                 .links
@@ -3048,7 +3093,7 @@ impl Daemon {
                 .collect(),
             bindings: self.bindings.0.clone(),
             overlays: self.overlay_status(),
-            vpn_default: self.vpn.published.iter().map(|(f, p)| (f.key(), p.clone())).collect(),
+            vpn_default: self.vpn.published().map(|(f, p)| (f.key(), p.clone())).collect(),
             selections: self
                 .cfg
                 .selections
@@ -3294,95 +3339,49 @@ impl Daemon {
             info!("vpn_default_changed: {}", e.message);
             self.pending_events.push(e);
         }
-        self.vpn.copies.clone()
+        self.vpn.copies()
     }
 
     /// FR-ROUTE-9's and FR-ROUTE-10's findings over the view (design note 9
     /// D8): every pass follows a notification or a full reconciliation.
+    /// Degraded ones are degradation reasons by their codes.
     fn observe_detections(&mut self) {
-        let now = std::time::Instant::now();
         let mut found: Vec<detect::Detection> = checks::routing_of(&self.system, &self.cfg)
             .items
             .into_iter()
-            .filter(|d| d.code != Code::LocalRuleMissing)
             .map(|d| detect::Detection {
                 code: d.code,
-                object: d.object.clone(),
+                object: d.object,
                 summary: d.message.clone(),
                 detail: d.message,
             })
             .collect();
-        found.extend(detect::routes::after_guard(
+        found.extend(detect::routes::observed(
             &self.cfg,
             &self.system,
             &self.overlays.devices,
             &self.overlays.current,
+            std::time::Instant::now(),
         ));
-        found.extend(detect::routes::unused_routes(&self.cfg, &self.system, now));
-        found.extend(detect::routes::wireguard_marks(
-            &self.cfg,
-            &self.system,
-            &self.overlays.undeclared_devices(),
-        ));
-        found.extend(self.vpn.detections.iter().cloned());
-        let since = events::rfc3339(std::time::SystemTime::now());
-        let findings: Vec<Finding> = found.iter().filter_map(|d| d.finding(&since)).collect();
-        let findings = keep_since(&self.route_findings, findings);
-        if findings == self.route_findings {
+        found.extend(self.vpn.detections().cloned());
+        let Some(old) = refresh(&mut self.route_findings, &found) else {
             return;
+        };
+        self.pending_events.extend(detection_events(&old, &self.route_findings));
+        let degraded = |v: &[Finding]| -> BTreeSet<Code> {
+            v.iter()
+                .filter(|f| f.severity() == Severity::Degraded)
+                .map(Finding::code)
+                .collect()
+        };
+        let (was, is) = (degraded(&old), degraded(&self.route_findings));
+        for c in is.difference(&was) {
+            self.degrade(c.as_str());
         }
-        self.detection_events(&self.route_findings.clone(), &findings);
-        for code in [
-            Code::ForeignRuleAfterGuard,
-            Code::ForeignRuleInRange,
-            Code::ForeignRouteInRange,
-        ] {
-            if findings.iter().any(|f| f.code() == code) {
-                self.degrade(code.as_str());
-            } else if self.degraded.contains(code.as_str()) {
-                self.recover(code.as_str());
-            }
+        for c in was.difference(&is) {
+            self.recover(c.as_str());
         }
-        replace_findings(&mut self.route_findings, findings);
         self.status_dirty = true;
-    }
-
-    /// `detection_changed` for each finding of a detection that appears or
-    /// clears (FR-EV-1; package 13 damps them, FR-EV-4); the VPN default's
-    /// own have `vpn_default_changed`.
-    fn detection_events(&mut self, old: &[Finding], new: &[Finding]) {
-        let same = |a: &Finding, b: &Finding| a.code() == b.code() && a.object() == b.object();
-        let state = |on: bool| serde_json::Value::from(if on { "active" } else { "ended" });
-        let appeared = new
-            .iter()
-            .filter(|f| !old.iter().any(|o| same(o, f)))
-            .map(|f| (f, true));
-        let cleared = old
-            .iter()
-            .filter(|o| !new.iter().any(|f| same(o, f)))
-            .map(|f| (f, false));
-        for (f, active) in appeared.chain(cleared) {
-            if f.code().meta().lifecycle != Some(crate::doc::EventType::DetectionChanged) {
-                continue;
-            }
-            self.pending_events.push(
-                NewEvent::new(
-                    EventBody::DetectionChanged {
-                        old: Some(state(!active)),
-                        new: Some(state(active)),
-                        changes: None,
-                    },
-                    format!(
-                        "{} {}: {}",
-                        f.code().as_str(),
-                        if active { "detected" } else { "cleared" },
-                        f.summary()
-                    ),
-                )
-                .object(f.object().clone())
-                .code(f.code(), Vec::new()),
-            );
-        }
     }
 
     /// Reads the sockets carrying mark bits outside the field when owed
@@ -3391,17 +3390,10 @@ impl Daemon {
     /// at each change of a derivation or of the VPN default; nothing
     /// otherwise.
     fn dispatch_sockets(&mut self) {
-        let wanted = !self.cfg.overlays.is_empty()
-            || self
-                .vpn
-                .published
-                .values()
-                .any(|p| p.state == crate::doc::VpnDefaultState::InUse);
-        if !wanted {
+        if self.cfg.overlays.is_empty() && !self.vpn.in_use() {
             self.sockets_due = false;
-            if !self.socket_findings.is_empty() {
-                let old = std::mem::take(&mut self.socket_findings);
-                self.detection_events(&old, &[]);
+            if let Some(old) = refresh(&mut self.socket_findings, &[]) {
+                self.pending_events.extend(detection_events(&old, &[]));
                 self.status_dirty = true;
             }
             return;
@@ -3412,28 +3404,27 @@ impl Daemon {
         let seq = self.next_seq();
         self.sockets_due = false;
         self.sockets_flight = Some(seq);
-        self.lanes.sockets(seq, !self.cfg.routing.fwmark_mask.mask());
+        self.lanes
+            .sockets(seq, self.cfg.routing.fwmark_mask.mask(), self.nft_transports.clone());
     }
 
     /// The sockets read (design note 9 D9).
-    fn sockets_read(&mut self, seq: u64, result: std::result::Result<crate::worker::SocketsRead, String>) {
+    fn sockets_read(&mut self, seq: u64, result: std::result::Result<crate::sockets::SocketsRead, String>) {
         if self.sockets_flight != Some(seq) {
             return;
         }
         self.sockets_flight = None;
-        let (sockets, owners) = match result {
-            Ok(r) => (r.sockets, r.owners),
+        match result {
+            Ok(r) => {
+                let found = crate::sockets::detections(&self.cfg, &self.nft_transports, &r.sockets, &r.owners);
+                if let Some(old) = refresh(&mut self.socket_findings, &found) {
+                    self.pending_events
+                        .extend(detection_events(&old, &self.socket_findings));
+                    self.status_dirty = true;
+                }
+            }
             // Kept as shown; the next trigger reads again.
-            Err(e) => return debug!("reading the sockets failed: {e}"),
-        };
-        let since = events::rfc3339(std::time::SystemTime::now());
-        let found = crate::sockets::detections(&self.cfg, &self.nft_transports, &sockets, &owners);
-        let findings: Vec<Finding> = found.iter().filter_map(|d| d.finding(&since)).collect();
-        let findings = keep_since(&self.socket_findings, findings);
-        if findings != self.socket_findings {
-            self.detection_events(&self.socket_findings.clone(), &findings);
-            replace_findings(&mut self.socket_findings, findings);
-            self.status_dirty = true;
+            Err(e) => debug!("reading the sockets failed: {e}"),
         }
         // A read owed meanwhile follows.
         self.dirty |= self.sockets_due;
@@ -5344,8 +5335,7 @@ impl Daemon {
         // The producers as a pass derives them.
         self.overlays.derive(&self.cfg, &self.system);
         input.overlays = self.overlays.inputs();
-        self.vpn.observe(&self.cfg, &self.system, std::time::Instant::now());
-        input.vpn_default = self.vpn.copies.clone();
+        input.vpn_default = self.observe_vpn_default();
         let desired = plan::plan(&self.cfg, &input);
         let families: Vec<Family> = Family::ALL.into_iter().filter(|f| self.cfg.manages(*f)).collect();
         let ops = reconcile::diff(

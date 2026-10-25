@@ -124,9 +124,11 @@ pub fn owners(inodes: &BTreeSet<u32>) -> BTreeMap<u32, Vec<Owner>> {
             continue;
         }
         for (inode, fd) in found {
-            let still = fs::read_link(&fd).is_ok_and(|t| t.to_str() == Some(&format!("socket:[{inode}]")));
+            if !fs::read_link(&fd).is_ok_and(|t| t.to_str() == Some(&format!("socket:[{inode}]"))) {
+                continue;
+            }
             let holders = out.entry(inode).or_default();
-            if still && !holders.iter().any(|o| o.pid == pid) {
+            if !holders.iter().any(|o| o.pid == pid) {
                 holders.push(Owner {
                     pid,
                     name: name.clone(),
@@ -139,26 +141,50 @@ pub fn owners(inodes: &BTreeSet<u32>) -> BTreeMap<u32, Vec<Owner>> {
     out
 }
 
-/// The `foreign_mark_socket` findings: the sockets whose mark has bits
-/// outside the field, other than a declared transport's
-/// (`transports`, value and mask), each with its holders.
+/// A read of the kernel's socket tables and of the sockets' owners.
+pub struct SocketsRead {
+    pub sockets: Vec<Socket>,
+    pub owners: BTreeMap<u32, Vec<Owner>>,
+}
+
+/// The sockets reported, in order: a mark with bits outside `field`, not a
+/// declared transport's (`transports`, value and mask), at most
+/// [`REPORTED`].
+fn reported<'a>(field: u32, transports: &BTreeSet<(u32, u32)>, sockets: &'a [Socket]) -> Vec<&'a Socket> {
+    let mut v: Vec<&Socket> = sockets
+        .iter()
+        .filter(|s| s.mark & !field != 0 && !transports.iter().any(|(value, mask)| s.mark & mask == *value))
+        .collect();
+    v.sort_by_key(|s| (s.protocol, s.local, s.remote, s.inode));
+    v.truncate(REPORTED);
+    v
+}
+
+/// Reads the sockets whose mark has bits outside `field` and the owners of
+/// those [`detections`] would report.
+pub async fn read(field: u32, transports: BTreeSet<(u32, u32)>) -> Result<SocketsRead, String> {
+    let sockets = crate::netlink::sockdiag::marked(!field)
+        .await
+        .map_err(|e| e.to_string())?;
+    let inodes: BTreeSet<u32> = reported(field, &transports, &sockets).iter().map(|s| s.inode).collect();
+    let owners = tokio::task::spawn_blocking(move || owners(&inodes))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(SocketsRead { sockets, owners })
+}
+
+/// The `foreign_mark_socket` findings of the sockets [`reported`], each
+/// with its holders.
 pub fn detections(
     cfg: &Resolved,
     transports: &BTreeSet<(u32, u32)>,
     sockets: &[Socket],
     owners: &BTreeMap<u32, Vec<Owner>>,
 ) -> Vec<Detection> {
-    let field = cfg.routing.fwmark_mask.mask();
-    let mut v: Vec<&Socket> = sockets
-        .iter()
-        .filter(|s| s.mark & !field != 0 && !transports.iter().any(|(value, mask)| s.mark & mask == *value))
-        .collect();
-    v.sort_by_key(|s| (s.protocol, s.local, s.remote, s.inode));
-    v.dedup_by_key(|s| s.inode);
-    v.into_iter()
-        .take(REPORTED)
+    reported(cfg.routing.fwmark_mask.mask(), transports, sockets)
+        .into_iter()
         .map(|s| {
-            let who = match owners.get(&s.inode).filter(|o| !o.is_empty()) {
+            let who = match owners.get(&s.inode) {
                 Some(o) => o
                     .iter()
                     .map(|o| match &o.unit {
@@ -238,17 +264,13 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let fd = std::os::fd::AsRawFd::as_raw_fd(&s);
-        let inode = fs::metadata(format!("/proc/self/fd/{fd}")).unwrap().ino();
-        let found = owners(&BTreeSet::from([u32::try_from(inode).unwrap()]));
+        let inode = u32::try_from(fs::metadata(format!("/proc/self/fd/{fd}")).unwrap().ino()).unwrap();
         // The scan rotates and is bounded: within a few scans it finds it.
-        let mut found = found;
-        for _ in 0..8 {
-            if !found.is_empty() {
-                break;
-            }
-            found = owners(&BTreeSet::from([u32::try_from(inode).unwrap()]));
-        }
-        let o = &found[&u32::try_from(inode).unwrap()];
+        let found = (0..8)
+            .map(|_| owners(&BTreeSet::from([inode])))
+            .find(|f| !f.is_empty())
+            .expect("found");
+        let o = &found[&inode];
         assert!(o.iter().any(|o| o.pid == std::process::id()), "{o:?}");
     }
 }

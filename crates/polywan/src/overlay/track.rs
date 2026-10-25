@@ -226,15 +226,6 @@ impl Tracker {
         }
     }
 
-    /// What the reads gave of the undeclared WireGuard devices, for
-    /// FR-ROUTE-10.
-    pub fn undeclared_devices(&self) -> Devices {
-        self.undeclared
-            .iter()
-            .filter_map(|(n, _)| Some((n.clone(), *self.devices.get(n)?)))
-            .collect()
-    }
-
     /// The link of `ifindex` was deleted: the overlays on it start a new
     /// incarnation, whose device is read again before it is derived
     /// (PK9-R3). Lost notifications only read every device again: a reset

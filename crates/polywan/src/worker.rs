@@ -13,7 +13,7 @@
 //! the WireGuard lane reads the overlays' devices through generic netlink,
 //! never behind slow work of the others (design note 9 D3).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -232,14 +232,8 @@ pub enum Done {
     /// (design note 9 D9).
     Sockets {
         seq: u64,
-        result: Result<SocketsRead, String>,
+        result: Result<crate::sockets::SocketsRead, String>,
     },
-}
-
-/// A read of the kernel's socket tables and of their owners.
-pub struct SocketsRead {
-    pub sockets: Vec<crate::netlink::sockdiag::Socket>,
-    pub owners: BTreeMap<u32, Vec<crate::sockets::Owner>>,
 }
 
 /// A validated reload, or the findings that rejected it; the digest of the
@@ -337,22 +331,13 @@ impl Lanes {
         self.wireguard.try_send(job).map_err(Lost::from)
     }
 
-    /// Reads the sockets whose mark has a bit of `outside` and their owners,
-    /// in a task of its own: never behind a lane's jobs (design note 9,
-    /// round 1).
-    pub fn sockets(&self, seq: u64, outside: u32) {
+    /// Reads the sockets whose mark has bits outside `field` and their
+    /// owners, in a task of its own: never behind a lane's jobs (design note
+    /// 9, round 1).
+    pub fn sockets(&self, seq: u64, field: u32, transports: std::collections::BTreeSet<(u32, u32)>) {
         let done = self.done.clone();
         self.handle.spawn(async move {
-            let result = match crate::netlink::sockdiag::marked(outside).await {
-                Ok(sockets) => {
-                    let inodes = sockets.iter().map(|s| s.inode).collect();
-                    match tokio::task::spawn_blocking(move || crate::sockets::owners(&inodes)).await {
-                        Ok(owners) => Ok(SocketsRead { sockets, owners }),
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
-                Err(e) => Err(e.to_string()),
-            };
+            let result = crate::sockets::read(field, transports).await;
             let _ = done.send(Done::Sockets { seq, result }.into()).await;
         });
     }

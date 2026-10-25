@@ -407,7 +407,7 @@ fn an_undeclared_wireguard_device_is_read_for_its_mark_only() {
     assert!(!undeclared.peers, "the first part only, even under the kill switch");
     assert!(t.completed(undeclared, Ok(device(0x0100_0000, None)), now));
     assert_eq!(
-        t.undeclared_devices().get("wg7").map(|(i, d)| (*i, *d)),
+        t.devices.get("wg7").copied(),
         Some((
             12,
             Device::Read(Header {
@@ -416,12 +416,11 @@ fn an_undeclared_wireguard_device_is_read_for_its_mark_only() {
             })
         ))
     );
-    assert!(!t.undeclared_devices().contains_key("wg0"), "a declared overlay");
     // A full reconciliation reads it again; a deleted link forgets it.
     t.touch_all();
     assert!(t.jobs(now, false, || 8).iter().any(|j| j.interface == "wg7"));
     t.new_incarnation(12);
-    assert!(t.undeclared_devices().is_empty());
+    assert!(!t.devices.contains_key("wg7"));
     s.links.remove(&12);
     t.derive(&c, &s);
     assert!(!t.devices.contains_key("wg7"));

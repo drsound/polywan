@@ -19,6 +19,7 @@ use crate::netlink::msg::{ObservedRoute, ObservedRule, TABLE_MAIN};
 use crate::overlay::{Device, Devices, Free, Overlay, TAILSCALE_MASK, settings};
 use crate::plan::{Action, Layout};
 use crate::system::System;
+use crate::vpn::{choice_key, describe, link_name, main_short, route_object};
 
 /// The kernel's `default` and `local` tables.
 const TABLE_DEFAULT: u32 = 253;
@@ -47,6 +48,21 @@ fn rule_object(r: &ObservedRule) -> Object {
     Object::new(ObjectKind::Rule, &format!("{} priority {}", r.family, r.priority))
 }
 
+/// The detections over the observed rules and routes besides FR-ROUTE-6's
+/// range checks: [`after_guard`], [`unused_routes`], [`wireguard_marks`].
+pub fn observed(
+    cfg: &Resolved,
+    system: &System,
+    devices: &Devices,
+    overlays: &[Overlay],
+    now: Instant,
+) -> Vec<Detection> {
+    let mut v = after_guard(cfg, system, devices, overlays);
+    v.extend(unused_routes(cfg, system, now));
+    v.extend(wireguard_marks(cfg, system, devices));
+    v
+}
+
 /// Lookup rules of other software after PolyWAN's final guard
 /// (`foreign_rule_after_guard`), in the managed families: never the
 /// lookups of `main` and `default` (the kernel's rules; PolyWAN's own
@@ -64,15 +80,26 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
         .iter()
         .filter_map(|o| system.link_by_name(&o.interface).map(|l| l.index))
         .collect();
-    // Only the tables of the rules concerned are read: another table may
-    // hold a full routing table.
-    let overlay_table = |table: u32| {
-        Family::ALL.into_iter().any(|f| {
-            system
-                .routes_in(f, table)
-                .any(|r| r.nexthops.iter().any(|h| declared.contains(&h.ifindex)))
-        })
+    // The interfaces each table's routes go through, read once per table
+    // and only for the rules concerned: another table may hold a full
+    // routing table.
+    let mut through: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut through_of = |table: u32| -> BTreeSet<u32> {
+        through
+            .entry(table)
+            .or_insert_with(|| {
+                Family::ALL
+                    .into_iter()
+                    .flat_map(|f| system.routes_in(f, table))
+                    .flat_map(|r| r.nexthops.iter().map(|h| h.ifindex))
+                    .collect()
+            })
+            .clone()
     };
+    let tailscale_rules = system.rules.iter().any(|q| {
+        matches!(&q.shape, Some((s, Action::Lookup(TABLE_MAIN)))
+            if s.fwmark.is_some_and(|(v, m)| v != 0 && m == TAILSCALE_MASK))
+    });
     let mut free: Option<Free<'_>> = None;
     let mut proposals: BTreeMap<String, Option<(u32, u32)>> = BTreeMap::new();
     let mut out = Vec::new();
@@ -82,7 +109,11 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
         let Some(table) = lookup_table(r) else {
             continue;
         };
-        if [TABLE_MAIN, TABLE_DEFAULT, TABLE_LOCAL].contains(&table) || overlay_table(table) {
+        if [TABLE_MAIN, TABLE_DEFAULT, TABLE_LOCAL].contains(&table) {
+            continue;
+        }
+        let ifindexes = through_of(table);
+        if !ifindexes.is_disjoint(&declared) {
             continue;
         }
         let (p, fam) = (r.priority, r.family.title());
@@ -90,20 +121,8 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
             "the rule at priority {p} looks up table {table}, but PolyWAN's rules end at priority {guard} with a rule that stops every lookup, so table {table} routes no traffic"
         );
         // The interfaces of the table's routes tell the tool.
-        let through: Vec<&crate::netlink::msg::ObservedLink> = {
-            let mut v: Vec<u32> = Family::ALL
-                .into_iter()
-                .flat_map(|f| system.routes_in(f, table))
-                .flat_map(|r| r.nexthops.iter().map(|h| h.ifindex))
-                .collect();
-            v.sort_unstable();
-            v.dedup();
-            v.iter().filter_map(|i| system.links.get(i)).collect()
-        };
-        let tailscale_rules = system.rules.iter().any(|q| {
-            matches!(&q.shape, Some((s, Action::Lookup(TABLE_MAIN)))
-                if s.fwmark.is_some_and(|(v, m)| v != 0 && m == TAILSCALE_MASK))
-        });
+        let through: Vec<&crate::netlink::msg::ObservedLink> =
+            ifindexes.iter().filter_map(|i| system.links.get(i)).collect();
         let (tool, detail) = if let Some(l) = through.iter().find(|l| l.is_wireguard()) {
             let i = &l.name;
             let pair = *proposals.entry(i.clone()).or_insert_with(|| {
@@ -161,7 +180,6 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
 /// and other routes of `/1` or shorter (`/7` for IPv6) through such
 /// interfaces or through uplinks (`unused_short_route`).
 pub fn unused_routes(cfg: &Resolved, system: &System, now: Instant) -> Vec<Detection> {
-    let protocol = cfg.routing.route_protocol;
     let uplink = |i: u32| {
         system
             .links
@@ -177,39 +195,25 @@ pub fn unused_routes(cfg: &Resolved, system: &System, now: Instant) -> Vec<Detec
                 && !cfg.overlays.iter().any(|o| o.interface == l.name)
         })
     };
-    let name = |i: u32| {
-        system
-            .links
-            .get(&i)
-            .map_or_else(|| format!("if{i}"), |l| l.name.clone())
-    };
+    let name = |i: u32| link_name(system, i);
     let mut out = Vec::new();
     for f in Family::ALL.into_iter().filter(|f| cfg.manages(*f)) {
         let fam = f.title();
         let short = if f == Family::V4 { "/1" } else { "/7" };
-        let routes: Vec<&ObservedRoute> = system
-            .routes_in(f, TABLE_MAIN)
-            .filter(|r| {
-                r.short()
-                    && r.protocol != protocol
-                    && !r.expired(now)
-                    && r.source_prefix.is_none()
-                    && r.tos == 0
-                    && (r.nexthops.is_empty() || r.nexthops.iter().any(|h| !h.dead && !h.linkdown))
-            })
+        let routes: Vec<&ObservedRoute> = main_short(cfg, system, f, now)
+            .filter(|r| r.source_prefix.is_none() && r.tos == 0)
             .collect();
         // The main table's choice of default route.
-        let key = |r: &ObservedRoute| (r.metric, -i16::from(r.preference));
         let defaults: Vec<&ObservedRoute> = routes.iter().copied().filter(|r| r.is_default()).collect();
-        if let Some(best) = defaults.iter().map(|r| key(r)).min() {
+        if let Some(best) = defaults.iter().map(|r| choice_key(r)).min() {
             for r in defaults
                 .iter()
-                .filter(|r| key(r) == best && r.kind == RouteType::Unicast)
+                .filter(|r| choice_key(r) == best && r.kind == RouteType::Unicast)
             {
                 let Some(h) = r.nexthops.iter().find(|h| other(h.ifindex)) else {
                     continue;
                 };
-                let (i, route) = (name(h.ifindex), crate::vpn::describe(system, r));
+                let (i, route) = (name(h.ifindex), describe(system, r));
                 out.push(Detection {
                     code: Code::UnusedDefaultRoute,
                     object: route_object(f, &route),
@@ -227,11 +231,11 @@ pub fn unused_routes(cfg: &Resolved, system: &System, now: Instant) -> Vec<Detec
             let Some(h) = r.nexthops.iter().find(|h| other(h.ifindex) || uplink(h.ifindex)) else {
                 continue;
             };
-            let (i, route) = (name(h.ifindex), crate::vpn::describe(system, r));
-            let declare = if other(h.ifindex) {
-                format!(", or declare {i} as an [[uplink]] to route through it")
-            } else {
+            let (i, route) = (name(h.ifindex), describe(system, r));
+            let declare = if uplink(h.ifindex) {
                 String::new()
+            } else {
+                format!(", or declare {i} as an [[uplink]] to route through it")
             };
             let p = r.prefix().map(|p| p.to_string()).unwrap_or_default();
             out.push(Detection {
@@ -245,13 +249,6 @@ pub fn unused_routes(cfg: &Resolved, system: &System, now: Instant) -> Vec<Detec
         }
     }
     out
-}
-
-fn route_object(f: Family, route: &str) -> Object {
-    Object {
-        family: Some(f),
-        ..Object::new(ObjectKind::Route, &format!("{} {route}", f.key()))
-    }
 }
 
 /// An undeclared WireGuard device whose firewall mark has bits of the

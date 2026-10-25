@@ -1077,7 +1077,7 @@ fn as65_the_main_tables_choice_decides_the_copy() -> Result<()> {
     r.ip("route del default dev vpn1 metric 50")?;
     r.ip("route add default dev vpn0 metric 50")?;
     f.wait_status(&t, "vpn0 again", Duration::from_secs(2), |s| {
-        vpn_default(s, v4)["interface"] == "vpn0" && !codes(s).iter().any(|c| c == "borrowed_source_address")
+        vpn_default(s, v4)["interface"] == "vpn0" && finding(s, Code::BorrowedSourceAddress).is_none()
     })?;
 
     // Devices that are neither lines nor VPNs; a GRE device where the
@@ -1336,11 +1336,7 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
             && has(s, Code::WireguardMarkInField, "wg2")
     })?;
     let s = f.status()?;
-    let detail = s["findings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|x| x["code"] == Code::ForeignRuleAfterGuard.as_str())
+    let detail = finding(&s, Code::ForeignRuleAfterGuard)
         .and_then(|x| x["detail"].as_str())
         .unwrap_or_default()
         .to_owned();

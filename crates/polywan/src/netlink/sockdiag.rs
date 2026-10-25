@@ -51,6 +51,13 @@ impl Protocol {
             Protocol::Udp => "udp",
         }
     }
+
+    fn number(self) -> u8 {
+        match self {
+            Protocol::Tcp => IPPROTO_TCP,
+            Protocol::Udp => IPPROTO_UDP,
+        }
+    }
 }
 
 /// A socket of the router whose mark has a bit outside the field.
@@ -84,6 +91,12 @@ pub enum ReadError {
     Malformed(&'static str),
     TooLarge,
     TimedOut,
+}
+
+impl From<io::Error> for ReadError {
+    fn from(e: io::Error) -> ReadError {
+        ReadError::Io(e.to_string())
+    }
 }
 
 impl std::fmt::Display for ReadError {
@@ -131,23 +144,19 @@ fn request(seq: u32, family: u8, protocol: u8, outside: u32) -> Vec<u8> {
 /// The TCP and UDP sockets of both families whose mark has a bit of
 /// `outside`, within [`DEADLINE`].
 pub async fn marked(outside: u32) -> Result<Vec<Socket>, ReadError> {
-    match tokio::time::timeout(DEADLINE, read_all(outside)).await {
-        Ok(r) => r,
-        Err(_) => Err(ReadError::TimedOut),
-    }
+    tokio::time::timeout(DEADLINE, read_all(outside))
+        .await
+        .unwrap_or(Err(ReadError::TimedOut))
 }
 
 async fn read_all(outside: u32) -> Result<Vec<Socket>, ReadError> {
-    let mut socket = TokioSocket::new(NETLINK_SOCK_DIAG).map_err(|e| ReadError::Io(e.to_string()))?;
-    socket
-        .socket_mut()
-        .bind_auto()
-        .map_err(|e| ReadError::Io(e.to_string()))?;
+    let mut socket = TokioSocket::new(NETLINK_SOCK_DIAG)?;
+    socket.socket_mut().bind_auto()?;
     let mut out = Vec::new();
     let mut bytes = 0usize;
     let mut seq = 0u32;
     for family in [AF_INET, AF_INET6] {
-        for protocol in [IPPROTO_TCP, IPPROTO_UDP] {
+        for protocol in [Protocol::Tcp, Protocol::Udp] {
             seq += 1;
             match dump(&mut socket, seq, family, protocol, outside, &mut bytes).await {
                 Ok(v) => out.extend(v),
@@ -164,20 +173,16 @@ async fn dump(
     socket: &mut TokioSocket,
     seq: u32,
     family: u8,
-    protocol: u8,
+    protocol: Protocol,
     outside: u32,
     bytes: &mut usize,
 ) -> Result<Vec<Socket>, ReadError> {
     socket
         .socket_ref()
-        .send(&request(seq, family, protocol, outside), 0)
-        .map_err(|e| ReadError::Io(e.to_string()))?;
+        .send(&request(seq, family, protocol.number(), outside), 0)?;
     let mut out = Vec::new();
     loop {
-        let (datagram, _) = socket
-            .recv_from_full()
-            .await
-            .map_err(|e| ReadError::Io(e.to_string()))?;
+        let (datagram, _) = socket.recv_from_full().await?;
         *bytes += datagram.len();
         if *bytes > MAX_BYTES {
             return Err(ReadError::TooLarge);
@@ -190,7 +195,7 @@ async fn dump(
 
 /// Parses one datagram of the dump of `seq` into `out`; whether the dump
 /// ended.
-fn parse(datagram: &[u8], seq: u32, protocol: u8, out: &mut Vec<Socket>) -> Result<bool, ReadError> {
+fn parse(datagram: &[u8], seq: u32, protocol: Protocol, out: &mut Vec<Socket>) -> Result<bool, ReadError> {
     let mut off = 0;
     while off + NLMSG_HEADER <= datagram.len() {
         let word = |at: usize| u32::from_ne_bytes(datagram[off + at..off + at + 4].try_into().expect("four bytes"));
@@ -231,7 +236,7 @@ fn parse(datagram: &[u8], seq: u32, protocol: u8, out: &mut Vec<Socket>) -> Resu
 
 /// One `inet_diag_msg` with its mark; `None` without a mark (an answer
 /// without `CAP_NET_ADMIN`).
-fn socket(m: &[u8], protocol: u8) -> Result<Option<Socket>, ReadError> {
+fn socket(m: &[u8], protocol: Protocol) -> Result<Option<Socket>, ReadError> {
     if m.len() < MESSAGE {
         return Err(ReadError::Malformed("short socket message"));
     }
@@ -263,11 +268,7 @@ fn socket(m: &[u8], protocol: u8) -> Result<Option<Socket>, ReadError> {
     };
     let (sport, dport) = (port(4), port(6));
     Ok(Some(Socket {
-        protocol: if protocol == IPPROTO_TCP {
-            Protocol::Tcp
-        } else {
-            Protocol::Udp
-        },
+        protocol,
         local: SocketAddr::new(src, sport),
         remote: (dport != 0).then_some(SocketAddr::new(dst, dport)),
         uid: word(64),
@@ -311,7 +312,7 @@ mod tests {
     #[test]
     fn an_answer_gives_the_marked_sockets() {
         let mut out = Vec::new();
-        assert_eq!(parse(&answer(7, Some(1)), 7, IPPROTO_UDP, &mut out), Ok(true));
+        assert_eq!(parse(&answer(7, Some(1)), 7, Protocol::Udp, &mut out), Ok(true));
         assert_eq!(
             out,
             [Socket {
@@ -326,8 +327,8 @@ mod tests {
         assert_eq!(out[0].describe(), "udp 0.0.0.0:1194");
         // Another request's parts are skipped; no mark, no socket.
         let mut out = Vec::new();
-        assert_eq!(parse(&answer(8, Some(1)), 7, IPPROTO_UDP, &mut out), Ok(false));
-        assert_eq!(parse(&answer(7, None), 7, IPPROTO_UDP, &mut out), Ok(true));
+        assert_eq!(parse(&answer(8, Some(1)), 7, Protocol::Udp, &mut out), Ok(false));
+        assert_eq!(parse(&answer(7, None), 7, Protocol::Udp, &mut out), Ok(true));
         assert!(out.is_empty());
     }
 

@@ -364,6 +364,6 @@ fn the_tracker_reports_each_change_once() {
     assert_eq!(e[0].object, Object::family(Family::V4));
     assert_eq!(e[0].message, "IPv4 VPN default in use through tun0 (default)");
     assert_eq!(e[0].findings.len(), 1, "vpn_default_in_use appeared");
-    assert_eq!(t.copies[&Family::V4].len(), 1);
-    assert!(!t.copies.contains_key(&Family::V6));
+    assert_eq!(t.copies()[&Family::V4].len(), 1);
+    assert!(!t.copies().contains_key(&Family::V6));
 }
