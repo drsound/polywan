@@ -12,7 +12,7 @@ The running daemon is controlled and observed through an HTTP API on two Unix so
 
 **Membership of `api.group` is full control of the daemon.** A member can drain every uplink with `--force` (which leaves the network without new connections), reload the configuration and run the notification commands as root. Grant it only to administrators; the package creates the `polywan` group with no members.
 
-**The status socket is readable by every local user by default.** It discloses current and historical operational information about the network: the uplinks' addresses and gateways, their health and drain state, the reasons of transitions and the messages of the last 1000 events. It discloses no configuration contents, notification addresses, credentials or output of hooks and sendmail. To restrict it to a group, name an existing group:
+**The status socket is readable by every local user by default.** It discloses current and historical operational information about the network: the uplinks' addresses and gateways, their health and drain state, the reasons of transitions and the messages of the last 1000 events; and, while an overlay is declared or a VPN default is in use, the router's sockets marked outside PolyWAN's field with the process, its systemd unit and its pid, also where `/proc` is mounted with `hidepid` to hide other users' processes. It discloses no configuration contents, notification addresses, credentials or output of hooks and sendmail. To restrict it to a group, name an existing group:
 
 ```toml
 [api]

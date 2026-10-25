@@ -122,6 +122,12 @@ pub fn describe(system: &System, r: &ObservedRoute) -> String {
         RouteType::Prohibit => s = format!("prohibit {s}"),
         _ => s = format!("{:?} {s}", r.kind).to_lowercase(),
     }
+    if let Some((a, len)) = r.source_prefix {
+        s += &format!(" from {a}/{len}");
+    }
+    if r.tos != 0 {
+        s += &format!(" tos {:#x}", r.tos);
+    }
     if let Some(id) = r.nexthop_id {
         s += &format!(" nhid {id}");
     }
@@ -189,7 +195,10 @@ pub fn compute(cfg: &Resolved, system: &System, now: Instant) -> BTreeMap<Family
 
 fn family(cfg: &Resolved, system: &System, vpn_links: &BTreeSet<u32>, f: Family, now: Instant) -> FamilyDefault {
     let mut out = FamilyDefault::default();
-    let vpn = |r: &ObservedRoute| r.nexthops.iter().any(|h| vpn_links.contains(&h.ifindex));
+    // A unicast route through a VPN-type interface: other types take part
+    // in the main table's choice, never as candidates (PK9-R9).
+    let vpn =
+        |r: &ObservedRoute| r.kind == RouteType::Unicast && r.nexthops.iter().any(|h| vpn_links.contains(&h.ifindex));
     let name = |i: u32| link_name(system, i);
     let mut refusal = None;
     // A refusal: the first one is reported, every one names its VPN-type
@@ -206,7 +215,7 @@ fn family(cfg: &Resolved, system: &System, vpn_links: &BTreeSet<u32>, f: Family,
     let routes: Vec<&ObservedRoute> = main_short(cfg, system, f, now).collect();
     // A source prefix or a TOS restricts the route to some traffic, where
     // it wins whatever the other routes' metrics.
-    for r in routes.iter().filter(|r| vpn(r) && r.kind == RouteType::Unicast) {
+    for r in routes.iter().filter(|r| vpn(r)) {
         let shape = if r.source_prefix.is_some() {
             "a source prefix"
         } else if r.tos != 0 {
@@ -349,7 +358,7 @@ pub fn outcome(system: &System, f: Family, d: &FamilyDefault, kill_switch: bool)
             object: route_object(f, &u.route),
             summary: format!("{i}'s {fam} route {} is not used: the main table prefers {}", u.route, u.winner),
             detail: format!(
-                "To send the connections that no policy claims through {i}, give its route a lower metric than {} in the VPN's settings. Why: PolyWAN follows a VPN's default route only when the main table itself chooses it, so that it never routes differently from the system; the main table chooses {} over {i}'s route {}.",
+                "To send the connections that no policy claims through {i}, give its route a lower metric than {} in the VPN's settings. Why: PolyWAN follows a VPN's default route only when the main table itself chooses it, so that it follows the main table's own choice for each prefix; the main table chooses {} over {i}'s route {}.",
                 u.winner, u.winner, u.route
             ),
         });
@@ -370,7 +379,7 @@ pub fn outcome(system: &System, f: Family, d: &FamilyDefault, kill_switch: bool)
             ),
         });
     } else if let Some(r) = &d.refusal {
-        let lost = "so the connections that no policy claims leave through your lines without the VPN";
+        let lost = "so new connections that no policy or overlay claims go through your lines without the VPN";
         let detail = match r {
             NotCopied::Tie { prefix, routes } => format!(
                 "Give the VPN's route for {prefix} a metric different from the other routes' in the VPN's settings. Why: the main table holds several routes for {prefix} with the same metric{}: {}; which one the kernel uses cannot be reproduced, {lost}.",
@@ -378,7 +387,7 @@ pub fn outcome(system: &System, f: Family, d: &FamilyDefault, kill_switch: bool)
                 routes.join(", ")
             ),
             NotCopied::Multipath { prefix, interfaces } => format!(
-                "Configure the VPN to install a single route for {prefix}. Why: the main table's route for {prefix} is a multipath route through {}, which PolyWAN does not copy, {lost}.",
+                "Configure the VPN's route for {prefix} with one next hop. Why: the main table's route for {prefix} is a multipath route through {}, which PolyWAN does not copy, {lost}.",
                 interfaces.join(" and ")
             ),
             NotCopied::SeveralInterfaces { interfaces } => format!(
@@ -422,7 +431,8 @@ pub fn outcome(system: &System, f: Family, d: &FamilyDefault, kill_switch: bool)
                 prefixes.join(", ")
             ),
             detail: format!(
-                "Nothing to do if this is intended; to make sure no traffic leaves outside a VPN when it fails, use a WireGuard or Tailscale VPN declared as an [[overlay]] with overlay_kill_switch = true.{hint} Why: PolyWAN follows the main table's {fam} default route through {who} for the connections that no policy claims; policies and rules placed before PolyWAN's keep precedence, and PolyWAN does not protect against the VPN failing: when {who}'s route goes, those connections leave through your lines without the VPN."
+                "Nothing to do if this is intended; to make sure no traffic leaves outside a VPN when it fails, use a WireGuard or Tailscale VPN declared as an [[overlay]] with overlay_kill_switch = true.{hint} Why: PolyWAN follows the main table's {fam} routes through {who} ({}) for the new connections that no policy or overlay claims; policies and rules placed before PolyWAN's keep precedence, and PolyWAN does not protect against the VPN failing: when {who}'s route goes, those connections leave through your lines without the VPN.",
+                prefixes.join(", ")
             ),
         });
         // A route without a gateway through an interface without a global

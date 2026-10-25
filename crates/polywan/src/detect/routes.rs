@@ -16,8 +16,8 @@ use crate::config::Resolved;
 use crate::doc::{Code, Object, ObjectKind};
 use crate::model::Family;
 use crate::netlink::msg::{ObservedRoute, ObservedRule, TABLE_MAIN};
-use crate::overlay::{Device, Devices, Free, Overlay, TAILSCALE_MASK, settings};
-use crate::plan::{Action, Layout};
+use crate::overlay::{Device, Devices, Free, Kind, Outcome, Overlay, Refusal, TAILSCALE_MASK, settings};
+use crate::plan::{Action, Layout, Selector};
 use crate::system::System;
 use crate::vpn::{choice_key, describe, link_name, main_short, route_object};
 
@@ -64,67 +64,109 @@ pub fn observed(
 }
 
 /// Lookup rules of other software after PolyWAN's final guard
-/// (`foreign_rule_after_guard`), in the managed families: never the
-/// lookups of `main` and `default` (the kernel's rules; PolyWAN's own
-/// rules look up `main`) nor of a table holding a declared overlay's
-/// routes (its tool's rules: tailscaled's, or an automatic mode that
-/// `overlay_not_derived` already reports). The tool is named where the
-/// table's routes show it, with FR-ROUTE-7's settings; `overlays` gives
-/// the remedies the overlays already propose, so that the pairs differ.
+/// (`foreign_rule_after_guard`), in the managed families. Not reported
+/// (PK9-R10): the kernel's rules (an unconditional lookup of `main` or
+/// `default`) and the rules of a declared overlay's tool: tailscaled's
+/// (its byte of the mark, its table) while its overlay is derived, and a
+/// WireGuard overlay's automatic mode, which `overlay_not_derived` reports
+/// with this code as related (the inverted rule of its device's mark and
+/// the family's `suppress_prefixlength 0` rule). An undeclared device's
+/// automatic mode is one finding, on its inverted rule, naming the device
+/// with FR-ROUTE-7's settings; `overlays` gives the remedies the overlays
+/// already propose, so that the pairs differ.
 pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays: &[Overlay]) -> Vec<Detection> {
     let layout = Layout::of(cfg);
     let guard = *layout.priorities().end();
     let protocol = cfg.routing.route_protocol;
-    let declared: BTreeSet<u32> = cfg
-        .overlays
+    let tailscale_tables: BTreeSet<u32> = overlays
         .iter()
-        .filter_map(|o| system.link_by_name(&o.interface).map(|l| l.index))
+        .filter_map(|o| match o.outcome {
+            Outcome::Derived(Kind::Tailscale, d) => Some(d.table),
+            _ => None,
+        })
         .collect();
-    // The interfaces each table's routes go through, read once per table
-    // and only for the rules concerned: another table may hold a full
-    // routing table.
-    let mut through: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-    let mut through_of = |table: u32| -> BTreeSet<u32> {
-        through
-            .entry(table)
-            .or_insert_with(|| {
-                Family::ALL
-                    .into_iter()
-                    .flat_map(|f| system.routes_in(f, table))
-                    .flat_map(|r| r.nexthops.iter().map(|h| h.ifindex))
-                    .collect()
-            })
-            .clone()
+    let automatic: BTreeSet<u32> = overlays
+        .iter()
+        .filter(|o| matches!(o.outcome, Outcome::Refused(_, Refusal::AutomaticMode { .. })))
+        .filter_map(|o| match devices.get(&o.interface) {
+            Some((_, Device::Read(h))) => Some(h.fwmark),
+            _ => None,
+        })
+        .collect();
+    let inverted_mark = |r: &ObservedRule| match &r.shape {
+        Some((s, Action::Lookup(_))) if s.invert => s.fwmark.map(|(v, _)| v),
+        _ => None,
     };
+    let suppress_all = |r: &ObservedRule| matches!(&r.shape, Some((s, Action::LookupSuppress { prefixlen: 0, .. })) if *s == Selector::default());
     let tailscale_rules = system.rules.iter().any(|q| {
         matches!(&q.shape, Some((s, Action::Lookup(TABLE_MAIN)))
             if s.fwmark.is_some_and(|(v, m)| v != 0 && m == TAILSCALE_MASK))
     });
+    let candidates: Vec<(&ObservedRule, u32)> = system
+        .rules
+        .iter()
+        .filter(|r| {
+            cfg.manages(r.family)
+                && r.priority > guard
+                && !r.l3mdev
+                && !crate::reconcile::is_own_rule(r, layout, protocol)
+        })
+        .filter_map(|r| Some((r, lookup_table(r)?)))
+        .filter(|(r, table)| {
+            let kernel =
+                matches!(&r.shape, Some((s, Action::Lookup(TABLE_MAIN | TABLE_DEFAULT))) if *s == Selector::default());
+            let tailscaled = !tailscale_tables.is_empty()
+                && (tailscale_tables.contains(table)
+                    || r.shape
+                        .as_ref()
+                        .is_some_and(|(s, _)| s.fwmark.is_some_and(|(_, m)| m == TAILSCALE_MASK)));
+            !kernel && *table != TABLE_LOCAL && !tailscaled && !inverted_mark(r).is_some_and(|m| automatic.contains(&m))
+        })
+        .collect();
+    // The interfaces each table's routes of a family go through, read once
+    // and only for the rules concerned: another table may hold a full
+    // routing table.
+    let mut through: BTreeMap<(Family, u32), BTreeSet<u32>> = BTreeMap::new();
+    let mut through_of = |f: Family, table: u32| -> Vec<&crate::netlink::msg::ObservedLink> {
+        through
+            .entry((f, table))
+            .or_insert_with(|| {
+                system
+                    .routes_in(f, table)
+                    .flat_map(|r| r.nexthops.iter().map(|h| h.ifindex))
+                    .collect()
+            })
+            .iter()
+            .filter_map(|i| system.links.get(i))
+            .collect()
+    };
     let mut free: Option<Free<'_>> = None;
     let mut proposals: BTreeMap<String, Option<(u32, u32)>> = BTreeMap::new();
     let mut out = Vec::new();
-    for r in system.rules.iter().filter(|r| {
-        cfg.manages(r.family) && r.priority > guard && !r.l3mdev && !crate::reconcile::is_own_rule(r, layout, protocol)
-    }) {
-        let Some(table) = lookup_table(r) else {
-            continue;
-        };
-        if [TABLE_MAIN, TABLE_DEFAULT, TABLE_LOCAL].contains(&table) {
-            continue;
-        }
-        let ifindexes = through_of(table);
-        if !ifindexes.is_disjoint(&declared) {
-            continue;
-        }
-        let (p, fam) = (r.priority, r.family.title());
+    // The families of an automatic mode, whose suppress rule is part of it.
+    let mut automatic_families: BTreeSet<Family> = system
+        .rules
+        .iter()
+        .filter(|r| inverted_mark(r).is_some_and(|m| automatic.contains(&m)))
+        .map(|r| r.family)
+        .collect();
+    // The families of tailscaled's rules found, whose mark rules are part
+    // of that finding.
+    let mut tailscale_families: BTreeSet<Family> = BTreeSet::new();
+    let mut found: Vec<(&ObservedRule, String, String)> = Vec::new();
+    for &(r, table) in &candidates {
+        let p = r.priority;
         let why = format!(
-            "the rule at priority {p} looks up table {table}, but PolyWAN's rules end at priority {guard} with a rule that stops every lookup, so table {table} routes no traffic"
+            "the rule at priority {p} looks up table {table}, but PolyWAN's rules end at priority {guard} with a rule that stops every lookup, so the rule never sees the traffic PolyWAN routes"
         );
-        // The interfaces of the table's routes tell the tool.
-        let through: Vec<&crate::netlink::msg::ObservedLink> =
-            ifindexes.iter().filter_map(|i| system.links.get(i)).collect();
-        let (tool, detail) = if let Some(l) = through.iter().find(|l| l.is_wireguard()) {
+        let links = through_of(r.family, table);
+        let found_one = if let Some(l) = links
+            .iter()
+            .find(|l| l.is_wireguard())
+            .filter(|_| inverted_mark(r).is_some())
+        {
             let i = &l.name;
+            automatic_families.insert(r.family);
             let pair = *proposals.entry(i.clone()).or_insert_with(|| {
                 let f = free.get_or_insert_with(|| {
                     let mut f = Free::new(cfg, system, devices);
@@ -143,12 +185,13 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
                     "{remedy}; to route without it, remove the rule. Why: {why}; it is the automatic mode of wg-quick (Table = auto) or of NetworkManager for {i}."
                 ),
             )
-        } else if let Some(l) = through
+        } else if let Some(l) = links
             .iter()
             .find(|l| l.kind.as_deref() == Some("tun"))
             .filter(|_| tailscale_rules)
         {
             let i = &l.name;
+            tailscale_families.insert(r.family);
             (
                 format!("Tailscale's rule for {i}"),
                 format!(
@@ -164,10 +207,28 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
                 ),
             )
         };
+        found.push((r, found_one.0, found_one.1));
+    }
+    for (r, tool, detail) in found {
+        // An automatic mode's suppress rule, and tailscaled's mark rules,
+        // belong to their tool's finding.
+        let tailscale_mark = r
+            .shape
+            .as_ref()
+            .is_some_and(|(s, _)| s.fwmark.is_some_and(|(_, m)| m == TAILSCALE_MASK));
+        if (suppress_all(r) && automatic_families.contains(&r.family))
+            || (tailscale_mark && tailscale_families.contains(&r.family))
+        {
+            continue;
+        }
         out.push(Detection {
             code: Code::ForeignRuleAfterGuard,
             object: rule_object(r),
-            summary: format!("{fam}: the rule at priority {p} comes after PolyWAN's rules and routes nothing ({tool})"),
+            summary: format!(
+                "{}: the rule at priority {} comes after PolyWAN's rules and is never reached ({tool})",
+                r.family.title(),
+                r.priority
+            ),
             detail,
         });
     }
@@ -200,11 +261,14 @@ pub fn unused_routes(cfg: &Resolved, system: &System, now: Instant) -> Vec<Detec
     for f in Family::ALL.into_iter().filter(|f| cfg.manages(*f)) {
         let fam = f.title();
         let short = if f == Family::V4 { "/1" } else { "/7" };
-        let routes: Vec<&ObservedRoute> = main_short(cfg, system, f, now)
-            .filter(|r| r.source_prefix.is_none() && r.tos == 0)
+        let routes: Vec<&ObservedRoute> = main_short(cfg, system, f, now).collect();
+        // The main table's choice of default route, among those without a
+        // source prefix or a TOS.
+        let defaults: Vec<&ObservedRoute> = routes
+            .iter()
+            .copied()
+            .filter(|r| r.is_default() && r.source_prefix.is_none() && r.tos == 0)
             .collect();
-        // The main table's choice of default route.
-        let defaults: Vec<&ObservedRoute> = routes.iter().copied().filter(|r| r.is_default()).collect();
         if let Some(best) = defaults.iter().map(|r| choice_key(r)).min() {
             for r in defaults
                 .iter()

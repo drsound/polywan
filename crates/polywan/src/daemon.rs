@@ -3390,7 +3390,7 @@ impl Daemon {
     /// at each change of a derivation or of the VPN default; nothing
     /// otherwise.
     fn dispatch_sockets(&mut self) {
-        if self.cfg.overlays.is_empty() && !self.vpn.in_use() {
+        if !self.sockets_wanted() {
             self.sockets_due = false;
             if let Some(old) = refresh(&mut self.socket_findings, &[]) {
                 self.pending_events.extend(detection_events(&old, &[]));
@@ -3408,13 +3408,21 @@ impl Daemon {
             .sockets(seq, self.cfg.routing.fwmark_mask.mask(), self.nft_transports.clone());
     }
 
-    /// The sockets read (design note 9 D9).
+    /// Whether the sockets are read: an overlay declared or a VPN default
+    /// in use (FR-ROUTE-10).
+    fn sockets_wanted(&self) -> bool {
+        !self.cfg.overlays.is_empty() || self.vpn.in_use()
+    }
+
+    /// The sockets read (design note 9 D9); a read that ends after neither
+    /// condition holds any longer publishes nothing (PK9-R12).
     fn sockets_read(&mut self, seq: u64, result: std::result::Result<crate::sockets::SocketsRead, String>) {
         if self.sockets_flight != Some(seq) {
             return;
         }
         self.sockets_flight = None;
         match result {
+            Ok(_) if !self.sockets_wanted() => {}
             Ok(r) => {
                 let found = crate::sockets::detections(&self.cfg, &self.nft_transports, &r.sockets, &r.owners);
                 if let Some(old) = refresh(&mut self.socket_findings, &found) {

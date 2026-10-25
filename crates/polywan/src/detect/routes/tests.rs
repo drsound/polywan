@@ -16,6 +16,10 @@ const WG1: u32 = 7;
 const TS: u32 = 8;
 const LO: u32 = 1;
 
+fn cfg_with(overlays: &[&str]) -> Resolved {
+    cfg(overlays)
+}
+
 fn cfg(overlays: &[&str]) -> Resolved {
     let mut text = "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n"
         .to_owned();
@@ -142,17 +146,34 @@ fn an_automatic_mode_after_the_guard_names_its_device_and_settings() {
     );
     // The free table skips 51820, which holds routes and is looked up.
     assert!(d[0].detail.contains("Table = 51821"), "{}", d[0].detail);
-    // Declared, the overlay's own refusal reports it.
-    let declared = after_guard(
-        &crate::config::resolved(&format!(
-            "{}[[overlay]]\ninterface = \"wg1\"\n",
-            "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n"
-        )),
-        &s,
-        &Devices::new(),
-        &[],
-    );
+    // Declared, the overlay's own refusal reports it (PK9-R10).
+    let declared_cfg = cfg_with(&["wg1"]);
+    let devices: Devices = [(
+        "wg1".to_owned(),
+        (
+            WG1,
+            Device::Read(Header {
+                fwmark: 0xca6c,
+                listen_port: 51820,
+            }),
+        ),
+    )]
+    .into_iter()
+    .collect();
+    let overlays = crate::overlay::derive(&declared_cfg, &s, &devices);
+    assert!(matches!(
+        overlays[0].outcome,
+        Outcome::Refused(_, Refusal::AutomaticMode { .. })
+    ));
+    let declared = after_guard(&declared_cfg, &s, &devices, &overlays);
     assert!(declared.is_empty(), "{declared:?}");
+    // A conditional lookup of main is lost too; the kernel's are not.
+    let mut s = s;
+    s.rules
+        .push(rule(30001, Selector::mark(0x5, u32::MAX), Action::Lookup(TABLE_MAIN)));
+    let d = after_guard(&declared_cfg, &s, &devices, &overlays);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].object.name.as_str(), "ipv4 priority 30001");
 }
 
 #[test]
@@ -169,7 +190,10 @@ fn tailscale_rules_are_reported_only_without_its_overlay() {
     let d = after_guard(&cfg(&[]), &s, &Devices::new(), &[]);
     assert_eq!(codes(&d), [Code::ForeignRuleAfterGuard]);
     assert!(d[0].detail.contains("interface = \"tailscale0\""), "{}", d[0].detail);
-    assert!(after_guard(&cfg(&["tailscale0"]), &s, &Devices::new(), &[]).is_empty());
+    let declared = cfg(&["tailscale0"]);
+    let overlays = crate::overlay::derive(&declared, &s, &Devices::new());
+    assert!(matches!(overlays[0].outcome, Outcome::Derived(Kind::Tailscale, _)));
+    assert!(after_guard(&declared, &s, &Devices::new(), &overlays).is_empty());
     // An unknown table: the generic remedy.
     let s = system(
         vec![route(300, Some("10.0.0.0/8"), ETH, 0)],
@@ -197,6 +221,12 @@ fn defaults_and_short_routes_that_polywan_never_uses() {
         // Longer prefixes win under INV-1: not reported.
         route(TABLE_MAIN, Some("10.0.0.0/8"), ETH, 0),
         route(TABLE_MAIN, Some("0.0.0.0/1"), LO, 9),
+        // A TOS-specific one too (PK9-R11).
+        {
+            let mut r = route(TABLE_MAIN, Some("128.0.0.0/1"), ETH, 9);
+            r.tos = 4;
+            r
+        },
     ];
     let s = system(routes, Vec::new());
     let d = unused_routes(&cfg, &s, Instant::now());
@@ -204,6 +234,7 @@ fn defaults_and_short_routes_that_polywan_never_uses() {
         codes(&d),
         [
             Code::UnusedDefaultRoute,
+            Code::UnusedShortRoute,
             Code::UnusedShortRoute,
             Code::UnusedShortRoute,
             Code::UnusedShortRoute
@@ -217,6 +248,7 @@ fn defaults_and_short_routes_that_polywan_never_uses() {
     );
     assert!(d[1].detail.contains("declare gre1 as an [[uplink]]"), "{}", d[1].detail);
     assert!(!d[2].detail.contains("declare wana"), "an uplink: {}", d[2].detail);
+    assert_eq!(d[4].object.name.as_str(), "ipv4 128.0.0.0/1 tos 0x4 dev eth1 metric 9");
     // Controls: the uplink's default alone, ties between uplinks.
     let s = system(vec![route(TABLE_MAIN, None, WANA, 100)], Vec::new());
     assert!(unused_routes(&cfg, &s, Instant::now()).is_empty());
