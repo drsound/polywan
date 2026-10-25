@@ -1396,12 +1396,13 @@ pub fn runs() -> Result<Vec<String>> {
 }
 
 /// Terminates, then kills, every process of the namespaces, but refuses
-/// the namespace `init` (the root one, PID 1's): its processes are the
-/// machine's, never a run's.
+/// the namespace `init` (the root one, PID 1's, or a namespace a test lets
+/// stand for it), always the real root namespace as well, and a namespace
+/// whose identity cannot be read: their processes are the machine's, never
+/// a run's.
 fn kill_processes(spaces: &[Ns], init: NsId) -> Result<()> {
-    let (refused, spaces): (Vec<&Ns>, Vec<&Ns>) = spaces
-        .iter()
-        .partition(|ns| NsId::named(ns.name()).is_ok_and(|id| id == init));
+    let real = NsId::init().context("refusing to kill any process: the root network namespace is unknown")?;
+    let (refused, spaces) = killable(spaces, &[init, real], NsId::named);
     for signal in ["-TERM", "-KILL"] {
         let mut any = false;
         for ns in &spaces {
@@ -1416,13 +1417,28 @@ fn kill_processes(spaces: &[Ns], init: NsId) -> Result<()> {
         }
     }
     if !refused.is_empty() {
-        let names: Vec<&str> = refused.iter().map(|ns| ns.name()).collect();
-        bail!(
-            "refusing to kill the processes of {}: the root network namespace",
-            names.join(", ")
-        );
+        bail!("refusing to kill the processes of {}", refused.join("; "));
     }
     Ok(())
+}
+
+/// Splits `spaces` into the refusals (a reason each) and the namespaces
+/// whose processes may be killed: those whose identity, by `id_of`, is
+/// readable and none of `protected`.
+fn killable<'a>(
+    spaces: &'a [Ns],
+    protected: &[NsId],
+    id_of: impl Fn(&str) -> Result<NsId>,
+) -> (Vec<String>, Vec<&'a Ns>) {
+    let (mut refused, mut kill) = (Vec::new(), Vec::new());
+    for ns in spaces {
+        match id_of(ns.name()) {
+            Ok(id) if protected.contains(&id) => refused.push(format!("{}: the root network namespace", ns.name())),
+            Ok(_) => kill.push(ns),
+            Err(e) => refused.push(format!("{}: its identity cannot be read ({e:#})", ns.name())),
+        }
+    }
+    (refused, kill)
 }
 
 /// Destroys a run: kills its processes, deletes its namespaces, removes its
@@ -1451,23 +1467,27 @@ pub fn destroy_protecting(run_id: &str, work_root: &Path, init: NsId) -> Result<
     // The namespaces the run owns, and the name of the one it borrowed.
     let (mut spaces, mut lent) = (Vec::new(), None);
     let router = format!("{pre}{}", Node::Router.short());
-    if borrowed.is_some() && borrowed == Some(init) && !names.contains(&router) {
+    // The real root namespace is protected even when a test lets `init`
+    // stand for it; unknown, nothing is killed.
+    let real = NsId::init().context("refusing to destroy the run: the root network namespace is unknown")?;
+    if borrowed.is_some() && borrowed == Some(init) && init == real && !names.contains(&router) {
         // A reboot emptied /run/netns: the root namespace is named again,
         // for the record's undo.
         netns::host("ip", ["netns", "attach", &router, "1"])?;
         lent = Some(router.as_str());
     }
     for name in &names {
-        let id = NsId::named(name).ok();
-        if id.is_some() && id == borrowed {
-            lent = Some(name.as_str());
-        } else if id == Some(init) {
-            errors.push(format!(
+        match NsId::named(name) {
+            Ok(id) if Some(id) == borrowed => lent = Some(name.as_str()),
+            Ok(id) if id == init || id == real => errors.push(format!(
                 "{name} names the root network namespace but the run has no record of borrowing it: \
                  its processes were not killed; check it and remove the name with `ip netns del {name}`"
-            ));
-        } else {
-            spaces.push(Ns::new(name));
+            )),
+            Ok(_) => spaces.push(Ns::new(name)),
+            Err(e) => errors.push(format!(
+                "the network namespace of {name} cannot be identified ({e:#}): its processes were not killed; \
+                 check it and remove the name with `ip netns del {name}`"
+            )),
         }
     }
     if let Err(e) = kill_processes(&spaces, init) {
@@ -1616,6 +1636,43 @@ fn ppp_ip_up_script(metric: u32, accept_ra: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The guard of `kill_processes`, without a process or namespace of
+    /// the host: the protected identities and an unreadable one are
+    /// refused, the others killed.
+    #[test]
+    fn the_root_namespace_and_an_unknown_one_are_never_killed() {
+        let (root, test, other) = (
+            NsId { dev: 4, ino: 1 },
+            NsId { dev: 4, ino: 2 },
+            NsId { dev: 4, ino: 3 },
+        );
+        let spaces: Vec<Ns> = ["root", "substitute", "owned", "unreadable"]
+            .into_iter()
+            .map(Ns::new)
+            .collect();
+        let (refused, kill) = killable(&spaces, &[test, root], |name| match name {
+            "root" => Ok(root),
+            "substitute" => Ok(test),
+            "owned" => Ok(other),
+            _ => bail!("gone"),
+        });
+        let kill: Vec<&str> = kill.iter().map(|ns| ns.name()).collect();
+        assert_eq!(kill, ["owned"]);
+        assert_eq!(refused.len(), 3, "{refused:?}");
+        assert!(
+            refused[0].starts_with("root: the root network namespace"),
+            "{refused:?}"
+        );
+        assert!(
+            refused[1].starts_with("substitute: the root network namespace"),
+            "{refused:?}"
+        );
+        assert!(
+            refused[2].contains("unreadable: its identity cannot be read (gone)"),
+            "{refused:?}"
+        );
+    }
 
     #[test]
     fn a_script_is_a_new_file_others_cannot_write() -> Result<()> {

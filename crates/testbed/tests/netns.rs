@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use testbed::plan::{self, Family, Node, Uplink};
 use testbed::traffic::tally;
 use testbed::{Options, Outcome, PingOutcome, Topology, netns, topology};
@@ -895,11 +895,23 @@ impl Machine {
         ns.nft(
             "table inet system {\n  chain input {\n    type filter hook input priority 0; policy accept;\n  }\n}\n",
         )?;
-        let sleeper = ns
+        let mut sleeper = ns
             .command("sleep")
             .arg("600")
             .stdin(std::process::Stdio::null())
             .spawn()?;
+        // `ip netns exec` enters the namespace after the spawn: until then
+        // the process is in the root namespace, which a test must never
+        // take for the machine's.
+        let id = netns::NsId::named(ns.name())?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while netns::NsId::of_pid(sleeper.id()).ok() != Some(id) {
+            if std::time::Instant::now() > deadline {
+                let _ = sleeper.kill();
+                bail!("the machine's process did not enter {}", ns.name());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         Ok(Machine { ns, sleeper })
     }
 
@@ -1056,6 +1068,10 @@ fn the_root_namespace_without_a_record_is_never_emptied() -> Result<()> {
     let router = format!("{}router", topology::prefix(&run));
     let owned = format!("{}ispa", topology::prefix(&run));
     netns::host("ip", ["netns", "attach", &router, &m.pid().to_string()])?;
+    if netns::NsId::named(&router).ok() != Some(netns::NsId::named(m.ns.name())?) {
+        let _ = netns::host("ip", ["netns", "del", &router]);
+        bail!("the router name does not hold the machine's namespace");
+    }
     netns::host("ip", ["netns", "add", &owned])?;
     let base = PathBuf::from(format!("/tmp/polywan-testbed-lost-{}", std::process::id()));
     std::fs::create_dir_all(&base)?;

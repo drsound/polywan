@@ -499,6 +499,14 @@ impl Topology {
     /// refused.
     pub(crate) fn borrow(&self, pid: u32) -> Result<PathBuf> {
         let id = NsId::of_pid(pid)?;
+        // A process standing for the root namespace in the harness's own
+        // tests must not be in the real one (yet, or any more).
+        if matches!(self.options().router, RouterNs::Process(_)) {
+            ensure!(
+                id != NsId::init()?,
+                "process {pid} is in the root network namespace: RouterNs::Process stands for it, RouterNs::Root borrows it"
+            );
+        }
         for name in netns::list()? {
             if name.starts_with("tb-") && NsId::named(&name).is_ok_and(|n| n == id) {
                 bail!("{name} already names the network namespace of process {pid}: another run borrows it");
