@@ -1,7 +1,9 @@
 //! The observed system: links, addresses, routes and rules as the kernel
 //! reports them through dumps and notifications (SPEC.md §12.2 Observer).
-//! Only what PolyWAN needs is kept: every route of PolyWAN's tables, default routes
-//! of the discovery tables, connected routes of `main` and every rule.
+//! Only what PolyWAN needs is kept ([`Scope::keeps`]): every route of
+//! PolyWAN's tables and of the tables of other software, the routes of
+//! `main` that discovery, the VPN default, the local networks and the
+//! detections read, and every rule.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -15,11 +17,20 @@ use crate::netlink::msg::{ObservedAddress, ObservedLink, ObservedRoute, Observed
 use crate::netlink::{Message, NexthopMessage};
 
 /// A route's identity in the kernel: (family, table, destination, metric,
-/// next hop). Outside PolyWAN's tables, routes with the same destination and
-/// metric coexist when their next hops differ: IPv6 keeps the Router
-/// Advertisement default routes of every interface, `fe80::/64` of every
-/// interface and routes using different nexthop objects.
-pub type RouteKey = (Family, u32, Option<(IpAddr, u8)>, u32, Via);
+/// next hop, shape). Outside PolyWAN's tables, routes with the same
+/// destination and metric coexist when their next hops differ: IPv6 keeps
+/// the Router Advertisement default routes of every interface, `fe80::/64`
+/// of every interface and routes using different nexthop objects; and when
+/// their source prefix or TOS differ.
+pub type RouteKey = (Family, u32, Option<(IpAddr, u8)>, u32, Via, Shape);
+
+/// The selectors of a route besides its destination (PK9-D3): a source
+/// prefix and a TOS. PolyWAN's own routes have neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Shape {
+    pub source: Option<(IpAddr, u8)>,
+    pub tos: u8,
+}
 
 /// The next-hop part of a route's identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -36,23 +47,75 @@ pub enum Via {
 }
 
 /// Which routes the model keeps.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Scope {
     /// PolyWAN's table ranges: the configured layout's, and for cleanup the
     /// installed one's too (IMPL-7).
     pub polywan_tables: Vec<std::ops::RangeInclusive<u32>>,
-    pub discovery_tables: Vec<u32>,
+    /// The configured uplinks' interface names, and their indexes in the
+    /// view last resolved ([`Scope::resolve`]): routes of `main` with a
+    /// gateway through an uplink are not kept, so that a router carrying a
+    /// full routing table on its lines keeps its view small.
+    pub uplinks: Vec<String>,
+    pub uplink_indexes: BTreeSet<u32>,
+    /// Every route of `main` (online `check-config`'s one-shot view, whose
+    /// FR-POL-6 lists read the routes through uplinks, PK9-D4).
+    pub all_main: bool,
 }
+
+/// The `local` table, whose routes PolyWAN never reads.
+const TABLE_LOCAL: u32 = 255;
 
 impl Scope {
     pub fn is_polywan(&self, table: u32) -> bool {
         self.polywan_tables.iter().any(|t| t.contains(&table))
     }
 
+    /// The scope of a configuration: its layout's tables and its uplinks'
+    /// interfaces, not resolved yet.
+    pub fn of(cfg: &crate::config::Resolved) -> Scope {
+        Scope {
+            polywan_tables: vec![crate::plan::Layout::of(cfg).tables()],
+            uplinks: cfg.uplinks.iter().map(|u| u.interface.clone()).collect(),
+            ..Scope::default()
+        }
+    }
+
+    /// Resolves the uplinks' names against `links`; whether the indexes
+    /// changed, which calls for a re-read of `main` (PK9-F21).
+    pub fn resolve(&mut self, links: &BTreeMap<u32, ObservedLink>) -> bool {
+        let indexes: BTreeSet<u32> = links
+            .values()
+            .filter(|l| self.uplinks.contains(&l.name))
+            .map(|l| l.index)
+            .collect();
+        let changed = indexes != self.uplink_indexes;
+        self.uplink_indexes = indexes;
+        changed
+    }
+
+    /// The routes the view keeps (design note 9 D2): those of PolyWAN's
+    /// tables and of every table but `local` and `main` (overlays' own
+    /// tables, other software's); of `main`, the default routes and those of
+    /// `/1` or shorter (`/7` for IPv6) whatever their next hop (discovery,
+    /// the VPN default, FR-ROUTE-10), the routes without a gateway (local
+    /// networks, connected destinations), those through a nexthop object
+    /// (whose gateway can change without a route notification), and those
+    /// with a gateway towards global destinations not through an uplink
+    /// (FR-KS-1's interfaces outside the kill switch).
     pub fn keeps(&self, r: &ObservedRoute) -> bool {
-        self.is_polywan(r.table)
-            || (r.is_default() && self.discovery_tables.contains(&r.table))
-            || (r.table == TABLE_MAIN && !r.is_default() && r.nexthops.iter().all(|h| h.gateway.is_none()))
+        match r.table {
+            TABLE_LOCAL => false,
+            TABLE_MAIN => {
+                self.all_main
+                    || r.short()
+                    || r.nexthop_id.is_some()
+                    || r.nexthops.iter().all(|h| h.gateway.is_none())
+                    || (crate::detect::global_prefix(r)
+                        && r.nexthops.iter().all(|h| !self.uplink_indexes.contains(&h.ifindex)))
+            }
+            _ => true,
+        }
     }
 }
 
@@ -79,6 +142,10 @@ pub enum Change {
 }
 
 fn route_key(scope: &Scope, r: &ObservedRoute) -> RouteKey {
+    let shape = Shape {
+        source: r.source_prefix,
+        tos: r.tos,
+    };
     let via = if scope.is_polywan(r.table) {
         Via::Table
     } else if let Some(id) = r.nexthop_id {
@@ -88,7 +155,7 @@ fn route_key(scope: &Scope, r: &ObservedRoute) -> RouteKey {
     } else {
         Via::Other
     };
-    (r.family, r.table, r.destination, r.metric, via)
+    (r.family, r.table, r.destination, r.metric, via, shape)
 }
 
 impl System {
@@ -265,7 +332,7 @@ impl System {
             let kept = scope.keeps(r);
             self.routes
                 .keys()
-                .any(|k| (k.0, k.1, k.2, k.3) == (key.0, key.1, key.2, key.3) && (*k != key || !kept))
+                .any(|k| (k.0, k.1, k.2, k.3, k.5) == (key.0, key.1, key.2, key.3, key.5) && (*k != key || !kept))
         } else {
             false
         };
@@ -289,7 +356,7 @@ impl System {
     /// keys start with the family and the table.
     pub fn routes_in(&self, family: Family, table: u32) -> impl Iterator<Item = &ObservedRoute> {
         self.routes
-            .range((family, table, None, 0, Via::Table)..)
+            .range((family, table, None, 0, Via::Table, Shape::default())..)
             .take_while(move |(k, _)| k.0 == family && k.1 == table)
             .map(|(_, r)| r)
     }
@@ -330,7 +397,7 @@ mod tests {
     fn a_rule_is_kept_once_whatever_its_source() {
         let scope = Scope {
             polywan_tables: std::iter::once(1000..=1191).collect(),
-            discovery_tables: vec![254],
+            ..Default::default()
         };
         let rule = Rule {
             family: Family::V4,
@@ -354,7 +421,7 @@ mod tests {
     fn scope() -> Scope {
         Scope {
             polywan_tables: std::iter::once(1000..=1191).collect(),
-            discovery_tables: vec![254],
+            ..Default::default()
         }
     }
 
@@ -371,6 +438,162 @@ mod tests {
             .push(RouteAttribute::Gateway(gw.parse::<IpAddr>().unwrap().into()));
         m.attributes.push(RouteAttribute::Oif(ifindex));
         m
+    }
+
+    /// An IPv4 route of `table` to `dst` (`None`: default) through
+    /// `ifindex`, with a gateway when given.
+    fn route4(table: u32, dst: Option<&str>, ifindex: u32, gw: Option<&str>) -> RouteMessage {
+        let mut m = RouteMessage::default();
+        m.header.address_family = AddressFamily::Inet;
+        m.header.table = RouteHeader::RT_TABLE_UNSPEC;
+        m.header.kind = RouteType::Unicast;
+        m.header.protocol = RouteProtocol::Static;
+        m.attributes.push(RouteAttribute::Table(table));
+        if let Some(d) = dst {
+            let n: ipnet::IpNet = d.parse().unwrap();
+            m.header.destination_prefix_length = n.prefix_len();
+            m.attributes.push(RouteAttribute::Destination(n.addr().into()));
+        }
+        if let Some(g) = gw {
+            m.attributes
+                .push(RouteAttribute::Gateway(g.parse::<IpAddr>().unwrap().into()));
+        }
+        m.attributes.push(RouteAttribute::Oif(ifindex));
+        m
+    }
+
+    #[test]
+    fn the_scope_keeps_what_overlays_and_the_vpn_default_read() {
+        // Design note 9 D2: uplink wana is ifindex 5, tun0 is 7.
+        let links: BTreeMap<u32, ObservedLink> = [(5, "wana"), (7, "tun0")]
+            .into_iter()
+            .map(|(i, n)| {
+                let l = ObservedLink {
+                    index: i,
+                    name: n.into(),
+                    up: true,
+                    lower_up: true,
+                    point_to_point: false,
+                    kind: None,
+                    ppp: false,
+                    mtu: None,
+                };
+                (i, l)
+            })
+            .collect();
+        let mut scope = Scope {
+            uplinks: vec!["wana".into()],
+            ..scope()
+        };
+        assert!(scope.resolve(&links), "the first resolution changes the indexes");
+        assert!(!scope.resolve(&links), "an unchanged one does not");
+        let keeps = |scope: &Scope, m: RouteMessage| scope.keeps(&ObservedRoute::parse(&m).unwrap());
+        let main = TABLE_MAIN;
+        assert!(
+            keeps(&scope, route4(main, None, 5, Some("192.0.2.1"))),
+            "a default through an uplink"
+        );
+        assert!(
+            keeps(&scope, route4(main, Some("0.0.0.0/1"), 7, Some("10.8.0.1"))),
+            "a VPN split"
+        );
+        assert!(
+            keeps(&scope, route4(main, Some("128.0.0.0/1"), 5, Some("192.0.2.1"))),
+            "a split through an uplink"
+        );
+        assert!(
+            keeps(&scope, route4(main, Some("192.168.1.0/24"), 5, None)),
+            "a connected route"
+        );
+        assert!(
+            !keeps(&scope, route4(main, Some("198.51.100.0/24"), 5, Some("192.0.2.1"))),
+            "a gateway route through an uplink: a full table on the lines stays out"
+        );
+        assert!(
+            keeps(&scope, route4(main, Some("198.51.100.0/24"), 7, Some("10.8.0.1"))),
+            "a global destination through another interface (FR-KS-1)"
+        );
+        assert!(
+            !keeps(&scope, route4(main, Some("10.20.0.0/16"), 7, Some("10.8.0.1"))),
+            "a private destination through another interface"
+        );
+        let mut object = route4(main, Some("198.51.100.0/24"), 5, Some("192.0.2.1"));
+        object.attributes.push(RouteAttribute::NhId(4));
+        assert!(keeps(&scope, object), "a route through a nexthop object");
+        assert!(
+            keeps(&scope, route4(51820, Some("10.0.0.0/8"), 9, Some("10.9.0.1"))),
+            "another table"
+        );
+        assert!(
+            !keeps(&scope, route4(255, Some("192.168.1.1/32"), 5, None)),
+            "the local table"
+        );
+        let all = Scope {
+            all_main: true,
+            ..scope.clone()
+        };
+        assert!(
+            keeps(&all, route4(main, Some("198.51.100.0/24"), 5, Some("192.0.2.1"))),
+            "check-config's view"
+        );
+        // The uplink renamed away: its gateway routes are now kept.
+        let renamed: BTreeMap<u32, ObservedLink> = links
+            .into_iter()
+            .map(|(i, mut l)| {
+                if i == 5 {
+                    l.name = "old".into();
+                }
+                (i, l)
+            })
+            .collect();
+        assert!(scope.resolve(&renamed));
+        assert!(keeps(
+            &scope,
+            route4(main, Some("198.51.100.0/24"), 5, Some("192.0.2.1"))
+        ));
+    }
+
+    #[test]
+    fn routes_that_differ_in_tos_or_source_prefix_coexist() {
+        // PK9-D3, PK9-F24: a TOS or a source prefix makes another route.
+        let scope = scope();
+        let plain = route4(51820, Some("10.0.0.0/8"), 9, Some("10.9.0.1"));
+        let mut tos = plain.clone();
+        tos.header.tos = 8;
+        let mut source = plain.clone();
+        source.header.address_family = AddressFamily::Inet;
+        source.header.source_prefix_length = 24;
+        source
+            .attributes
+            .push(RouteAttribute::Source("192.168.7.0".parse::<IpAddr>().unwrap().into()));
+        let mut s = System::default();
+        for m in [&plain, &tos, &source] {
+            s.apply(&scope, &RouteNetlinkMessage::NewRoute(m.clone()));
+        }
+        assert_eq!(s.routes_in(Family::V4, 51820).count(), 3);
+        let parsed = ObservedRoute::parse(&source).unwrap();
+        assert_eq!(parsed.source_prefix, Some(("192.168.7.0".parse().unwrap(), 24)));
+        // Replacing the TOS sibling with another next hop drops only an
+        // entry of its own shape.
+        let mut replaced = tos.clone();
+        replaced.attributes.retain(|a| !matches!(a, RouteAttribute::Oif(_)));
+        replaced.attributes.push(RouteAttribute::Oif(10));
+        let r = ObservedRoute::parse(&replaced).unwrap();
+        assert_eq!(s.stale_after(&scope, &r, false, 0x100), Some((Family::V4, 51820)));
+        let mut other_tos = replaced.clone();
+        other_tos.header.tos = 16;
+        let r = ObservedRoute::parse(&other_tos).unwrap();
+        assert_eq!(
+            s.stale_after(&scope, &r, false, 0x100),
+            None,
+            "no route of that shape to replace"
+        );
+        s.apply(&scope, &RouteNetlinkMessage::DelRoute(tos));
+        assert_eq!(
+            s.routes_in(Family::V4, 51820).count(),
+            2,
+            "the deletion matches its shape only"
+        );
     }
 
     #[test]

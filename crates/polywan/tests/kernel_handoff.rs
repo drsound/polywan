@@ -84,7 +84,7 @@ async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_p
     let layout = Layout::of(cfg);
     let scope = Scope {
         polywan_tables: vec![layout.tables()],
-        discovery_tables: cfg.routing.discovery_tables.clone(),
+        ..Default::default()
     };
     let client = Client::new().unwrap();
     let mut system = observer::full(&client, &scope).await.unwrap().system;

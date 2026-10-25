@@ -53,7 +53,7 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
     let client = Client::new().context("netlink socket")?;
     let scope = Scope {
         polywan_tables: layouts.iter().map(|(l, _)| l.tables()).collect(),
-        discovery_tables: Vec::new(),
+        ..Default::default()
     };
     let mut system = observer::full(&client, &scope)
         .await

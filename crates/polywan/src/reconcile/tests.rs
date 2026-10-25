@@ -56,7 +56,7 @@ fn input(ids: &[u8]) -> Input {
 fn scope(cfg: &Resolved) -> Scope {
     Scope {
         polywan_tables: vec![Layout::of(cfg).tables()],
-        discovery_tables: vec![254],
+        ..Default::default()
     }
 }
 
@@ -245,7 +245,7 @@ fn teardown_covers_the_union_of_layouts_and_keeps_other_protocols() {
     let layouts = [(Layout::of(&installed), 249), (Layout::of(&configured), 250)];
     let scope = Scope {
         polywan_tables: layouts.iter().map(|(l, _)| l.tables()).collect(),
-        discovery_tables: Vec::new(),
+        ..Default::default()
     };
     let mut s = System::default();
     let mut install = |cfg: &Resolved, protocol: u8, table: Option<u32>, priority: Option<u32>| {

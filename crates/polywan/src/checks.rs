@@ -1008,7 +1008,7 @@ mod tests {
         };
         let scope = crate::system::Scope {
             polywan_tables: vec![layout.tables()],
-            discovery_tables: Vec::new(),
+            ..Default::default()
         };
         let rule = |priority, protocol| {
             let r = Rule {
@@ -1050,7 +1050,7 @@ mod tests {
         let id = UplinkId::new(2).unwrap();
         let scope = crate::system::Scope {
             polywan_tables: vec![layout.tables()],
-            discovery_tables: Vec::new(),
+            ..Default::default()
         };
         let mut s = System::default();
         assert!(orphans(&s, layout, 249).is_none(), "nothing: a cold start");

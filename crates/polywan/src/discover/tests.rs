@@ -1,7 +1,7 @@
 use std::net::Ipv4Addr;
 
 use netlink_packet_route::address::AddressFlags;
-use netlink_packet_route::route::{RouteMessage, RouteType};
+use netlink_packet_route::route::RouteType;
 
 use super::*;
 use crate::config;
@@ -36,6 +36,9 @@ fn link(index: u32, name: &str, up: bool, ptp: bool) -> ObservedLink {
         up,
         lower_up: up,
         point_to_point: ptp,
+        kind: None,
+        ppp: false,
+        mtu: None,
     }
 }
 
@@ -59,6 +62,8 @@ fn default_route(table: u32, metric: u32, hops: &[(u32, [u8; 4])]) -> ObservedRo
         destination: None,
         kind: RouteType::Unicast,
         source: None,
+        source_prefix: None,
+        tos: 0,
         nexthops: hops
             .iter()
             .map(|(i, g)| ObservedHop {
@@ -73,7 +78,6 @@ fn default_route(table: u32, metric: u32, hops: &[(u32, [u8; 4])]) -> ObservedRo
         nexthop_id: None,
         preference: 0,
         expires_at: None,
-        message: RouteMessage::default(),
     }
 }
 
@@ -119,7 +123,7 @@ fn system() -> System {
 fn scope() -> crate::system::Scope {
     crate::system::Scope {
         polywan_tables: std::iter::once(1000..=1191).collect(),
-        discovery_tables: vec![254, 200],
+        ..Default::default()
     }
 }
 

@@ -99,11 +99,17 @@ pub async fn full<D: Dumper>(c: &D, scope: &Scope) -> Result<View, KernelError> 
         filters.push(msg::rule_dump(f).into());
         filters.push(msg::route_dump(f, None).into());
     }
-    for filter in filters {
+    // The links come first: the uplinks' indexes decide which routes of
+    // main are kept (PK9-D16).
+    let mut scope = scope.clone();
+    for (i, filter) in filters.into_iter().enumerate() {
         let d = dump(c, filter).await?;
         v.interrupted |= d.interrupted;
         for m in &d.messages {
-            v.system.apply_message(scope, m);
+            v.system.apply_message(&scope, m);
+        }
+        if i == 0 {
+            scope.resolve(&v.system.links);
         }
     }
     Ok(v)
@@ -116,6 +122,9 @@ pub async fn resync<D: Dumper>(c: &D, scope: &Scope, old: &System) -> Result<Vie
         system: mut new,
         mut interrupted,
     } = full(c, scope).await?;
+    let mut scope = scope.clone();
+    scope.resolve(&new.links);
+    let scope = &scope;
     let missing_tables: std::collections::BTreeSet<(Family, u32)> = old
         .routes
         .keys()

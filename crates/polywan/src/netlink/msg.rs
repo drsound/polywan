@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use netlink_packet_route::address::{AddressAttribute, AddressFlags, AddressMessage};
-use netlink_packet_route::link::{LinkAttribute, LinkFlags, LinkMessage};
+use netlink_packet_route::link::{LinkAttribute, LinkFlags, LinkInfo, LinkLayerType, LinkMessage};
 use netlink_packet_route::route::{
     RouteAddress, RouteAttribute, RouteFlags, RouteHeader, RouteMessage, RouteNextHop, RouteNextHopFlags,
     RoutePreference, RouteProtocol, RouteScope, RouteType,
@@ -23,6 +23,9 @@ use crate::model::Family;
 use crate::plan::{Action, NextHop, ROUTE_METRIC, Route, RouteKey, Rule, Selector};
 
 pub const TABLE_MAIN: u32 = 254;
+
+/// The link kind of WireGuard devices, as `InfoKind` displays it.
+const WIREGUARD: &str = "wireguard";
 
 pub fn address_family(f: Family) -> AddressFamily {
     match f {
@@ -362,6 +365,11 @@ pub struct ObservedRoute {
     pub destination: Option<(IpAddr, u8)>,
     pub kind: RouteType,
     pub source: Option<IpAddr>,
+    /// `RTA_SRC`: a source prefix the route is restricted to, a shape
+    /// PolyWAN never installs nor copies (FR-ROUTE-9).
+    pub source_prefix: Option<(IpAddr, u8)>,
+    /// The route's TOS, another shape PolyWAN never reproduces.
+    pub tos: u8,
     pub nexthops: Vec<ObservedHop>,
     /// `RTA_NH_ID`: the route uses a nexthop object (FR-DISC-3); the kernel
     /// also reports the resolved gateway and interface.
@@ -373,7 +381,6 @@ pub struct ObservedRoute {
     /// deletion notification and refreshes the expiry without a
     /// notification either (FR-DISC-5).
     pub expires_at: Option<Instant>,
-    pub message: RouteMessage,
 }
 
 impl ObservedRoute {
@@ -381,6 +388,7 @@ impl ObservedRoute {
         let family = family(m.header.address_family)?;
         let mut table = u32::from(m.header.table);
         let (mut metric, mut dst, mut source, mut gateway, mut oif, mut nh_id) = (0, None, None, None, None, None);
+        let mut src = None;
         let mut multipath = None;
         let mut preference = 0;
         let mut expires_at = None;
@@ -390,6 +398,7 @@ impl ObservedRoute {
                 RouteAttribute::Table(t) => table = *t,
                 RouteAttribute::Priority(p) => metric = *p,
                 RouteAttribute::Destination(d) => dst = ip(d),
+                RouteAttribute::Source(s) => src = ip(s),
                 RouteAttribute::PrefSource(s) => source = ip(s),
                 RouteAttribute::Gateway(g) => gateway = ip(g),
                 RouteAttribute::Oif(i) => oif = Some(*i),
@@ -453,11 +462,23 @@ impl ObservedRoute {
             destination,
             kind: m.header.kind,
             source,
+            source_prefix: match (src, m.header.source_prefix_length) {
+                (_, 0) => None,
+                (Some(a), len) => Some((a, len)),
+                (None, len) => Some((
+                    if family == Family::V4 {
+                        [0u8; 4].into()
+                    } else {
+                        [0u8; 16].into()
+                    },
+                    len,
+                )),
+            },
+            tos: m.header.tos,
             nexthops,
             nexthop_id: nh_id,
             preference,
             expires_at,
-            message: m.clone(),
         })
     }
 
@@ -469,6 +490,16 @@ impl ObservedRoute {
 
     pub fn is_default(&self) -> bool {
         self.destination.is_none()
+    }
+
+    /// Of `/1` or shorter (IPv4) or `/7` or shorter (IPv6), default routes
+    /// included: the routes of `main` that never bypass PolyWAN (INV-1).
+    pub fn short(&self) -> bool {
+        let longest = match self.family {
+            Family::V4 => 1,
+            Family::V6 => 7,
+        };
+        self.destination.is_none_or(|(_, len)| len <= longest)
     }
 
     /// The destination as a prefix; `None` for a default route.
@@ -523,6 +554,12 @@ pub struct ObservedLink {
     pub up: bool,
     pub lower_up: bool,
     pub point_to_point: bool,
+    /// `IFLA_INFO_KIND` as the kernel names it (`wireguard`, `tun`, `ovpn`,
+    /// …); `None` for devices without one (physical interfaces).
+    pub kind: Option<String>,
+    /// Link type `ppp` (`ARPHRD_PPP`).
+    pub ppp: bool,
+    pub mtu: Option<u32>,
 }
 
 impl ObservedLink {
@@ -532,13 +569,38 @@ impl ObservedLink {
             _ => None,
         })?;
         let f = m.header.flags;
+        let kind = m.attributes.iter().find_map(|a| match a {
+            LinkAttribute::LinkInfo(infos) => infos.iter().find_map(|i| match i {
+                LinkInfo::Kind(k) => Some(k.to_string()),
+                _ => None,
+            }),
+            _ => None,
+        });
         Some(ObservedLink {
             index: m.header.index,
             name,
             up: f.contains(LinkFlags::Up),
             lower_up: f.contains(LinkFlags::LowerUp),
             point_to_point: f.contains(LinkFlags::Pointopoint),
+            kind,
+            ppp: m.header.link_layer_type == LinkLayerType::Ppp,
+            mtu: m.attributes.iter().find_map(|a| match a {
+                LinkAttribute::Mtu(n) => Some(*n),
+                _ => None,
+            }),
         })
+    }
+
+    /// A WireGuard device (FR-ROUTE-7).
+    pub fn is_wireguard(&self) -> bool {
+        self.kind.as_deref() == Some(WIREGUARD)
+    }
+
+    /// Of a VPN-type kind or type (SPEC.md §2): `tun` (TAP devices
+    /// included), `ovpn` or `ppp`. Whether it is an uplink or an overlay is
+    /// the caller's question.
+    pub fn vpn_type(&self) -> bool {
+        self.ppp || matches!(self.kind.as_deref(), Some("tun" | "ovpn"))
     }
 
     /// Up with carrier (SPEC.md §2, "ready").
@@ -636,6 +698,37 @@ mod tests {
 
     use super::*;
     use crate::plan::RuleKind;
+
+    #[test]
+    fn links_carry_their_kind_type_and_mtu() {
+        // Design note 9 D2: what the derivation and the VPN default read.
+        let link = |kind: Option<netlink_packet_route::link::InfoKind>, ppp: bool| {
+            let mut m = LinkMessage::default();
+            m.header.index = 7;
+            if ppp {
+                m.header.link_layer_type = LinkLayerType::Ppp;
+            }
+            m.attributes.push(LinkAttribute::IfName("x0".into()));
+            m.attributes.push(LinkAttribute::Mtu(1420));
+            if let Some(k) = kind {
+                m.attributes.push(LinkAttribute::LinkInfo(vec![LinkInfo::Kind(k)]));
+            }
+            let RouteNetlinkMessage::NewLink(m) = reparse(RouteNetlinkMessage::NewLink(m)) else {
+                panic!("a link");
+            };
+            ObservedLink::parse(&m).unwrap()
+        };
+        use netlink_packet_route::link::InfoKind;
+        let wg = link(Some(InfoKind::Wireguard), false);
+        assert!(wg.is_wireguard() && !wg.vpn_type());
+        assert_eq!(wg.mtu, Some(1420));
+        assert!(link(Some(InfoKind::Tun), false).vpn_type());
+        let ovpn = link(Some(InfoKind::Other("ovpn".into())), false);
+        assert_eq!(ovpn.kind.as_deref(), Some("ovpn"));
+        assert!(ovpn.vpn_type());
+        assert!(link(None, true).vpn_type(), "a PPP device");
+        assert!(!link(None, false).vpn_type(), "an Ethernet device");
+    }
 
     /// Serialises and parses a message, as the kernel would see and echo it.
     fn reparse(m: RouteNetlinkMessage) -> RouteNetlinkMessage {

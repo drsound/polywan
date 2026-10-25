@@ -235,7 +235,7 @@ mod tests {
         let desired = plan::plan(&cfg, &input);
         let scope = Scope {
             polywan_tables: vec![layout.tables()],
-            discovery_tables: vec![254],
+            ..Default::default()
         };
         let mut system = System::default();
         for r in desired.routes.values() {

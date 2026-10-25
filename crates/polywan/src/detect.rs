@@ -51,6 +51,11 @@ fn global(n: &IpNet) -> bool {
     !NOT_GLOBAL_NETS.iter().any(|r| r.contains(n))
 }
 
+/// Whether a route's destination holds a global destination.
+pub(crate) fn global_prefix(r: &ObservedRoute) -> bool {
+    global(&prefix(r))
+}
+
 /// Whether a main-table route of this length bypasses PolyWAN (INV-1).
 fn bypasses(n: &IpNet) -> bool {
     n.prefix_len() > if n.addr().is_ipv4() { 1 } else { 7 }
@@ -393,7 +398,7 @@ mod tests {
     use crate::config::{self, Lift};
     use crate::netlink::msg::{ObservedAddress, ObservedHop, ObservedLink};
     use netlink_packet_route::address::AddressFlags;
-    use netlink_packet_route::route::{RouteMessage, RouteType};
+    use netlink_packet_route::route::RouteType;
 
     const LIFT: Lift = Lift {
         groups: true,
@@ -407,6 +412,9 @@ mod tests {
             up: true,
             lower_up: true,
             point_to_point: false,
+            kind: None,
+            ppp: false,
+            mtu: None,
         }
     }
 
@@ -425,6 +433,8 @@ mod tests {
             destination: net.map(|n| (n.addr(), n.prefix_len())),
             kind: RouteType::Unicast,
             source: None,
+            source_prefix: None,
+            tos: 0,
             nexthops: vec![ObservedHop {
                 ifindex,
                 gateway: gateway.map(|g| g.parse().unwrap()),
@@ -436,14 +446,13 @@ mod tests {
             nexthop_id: None,
             preference: 0,
             expires_at: None,
-            message: RouteMessage::default(),
         }
     }
 
     fn system(routes: Vec<ObservedRoute>, addresses: &[(u32, &str)]) -> System {
         let scope = crate::system::Scope {
             polywan_tables: std::iter::once(1000..=1191).collect(),
-            discovery_tables: vec![TABLE_MAIN],
+            ..Default::default()
         };
         let mut s = System::default();
         for (i, n) in [(2, "wana"), (3, "wanb"), (4, "lan"), (5, "tun0"), (6, "wg0")] {

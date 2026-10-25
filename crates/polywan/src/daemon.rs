@@ -869,10 +869,7 @@ pub async fn run(opts: Options) -> Result<()> {
     let own_port = client.port();
     let dumper = Client::new().context("netlink socket")?;
     let layout = Layout::of(&cfg);
-    let scope = Scope {
-        polywan_tables: vec![layout.tables()],
-        discovery_tables: cfg.routing.discovery_tables.clone(),
-    };
+    let scope = Scope::of(&cfg);
     let observer::View { system, interrupted } = observer::full(&dumper, &scope)
         .await
         .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
@@ -1365,9 +1362,10 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
         f.extend(checks::nftables(&v));
     }
     let layout = Layout::of(cfg);
+    // FR-POL-6's lists read every route of main (PK9-D4).
     let scope = Scope {
-        polywan_tables: vec![layout.tables()],
-        discovery_tables: cfg.routing.discovery_tables.clone(),
+        all_main: true,
+        ..Scope::of(cfg)
     };
     let client = Client::new().context("netlink socket")?;
     let system = observer::full(&client, &scope)
@@ -2250,6 +2248,11 @@ impl Daemon {
                 self.held_routes.push(route);
             }
         }
+        // Routes of main through an uplink are kept or not by the uplinks'
+        // indexes: a change of them re-reads main (PK9-F21).
+        if matches!(change, Change::Link(_)) && self.scope.resolve(&self.system.links) {
+            self.reread_main();
+        }
         match change {
             Change::Link(i) | Change::Address(i) => {
                 if let Some(u) = self.uplink_on(i) {
@@ -2278,6 +2281,14 @@ impl Daemon {
             }
             Change::Route { .. } | Change::Rule { .. } | Change::Nexthop { .. } => self.dirty = true,
             Change::None => {}
+        }
+    }
+
+    /// Re-reads main in both families, whose kept routes follow the uplinks'
+    /// indexes (design note 9 D2).
+    fn reread_main(&mut self) {
+        for f in Family::ALL {
+            self.reread.insert((f, crate::netlink::msg::TABLE_MAIN));
         }
     }
 
@@ -4310,6 +4321,8 @@ impl Daemon {
                 match v {
                     Ok(v) => {
                         self.system = v.system;
+                        // The dump resolved the uplinks itself (PK9-D16).
+                        self.scope.resolve(&self.system.links);
                         self.resync_due |= v.interrupted;
                     }
                     Err(e) => warn!("full reconciliation dump failed: {e}"),
@@ -4602,7 +4615,10 @@ impl Daemon {
         let configured: BTreeSet<UplinkId> = self.cfg.uplinks.iter().map(|u| u.id).collect();
         self.totals().retain_uplinks(|id| configured.contains(&id));
         self.prune_paths(|k| configured.contains(&k.uplink));
-        self.scope.discovery_tables = self.cfg.routing.discovery_tables.clone();
+        self.scope.uplinks = Scope::of(&self.cfg).uplinks;
+        if self.scope.resolve(&self.system.links) {
+            self.reread_main();
+        }
         // The settings of removed uplinks' interfaces are no longer PolyWAN's
         // to apply, nor their retries to keep: re-added, they start afresh.
         // Every scope is checked again; settings applied earlier keep their
