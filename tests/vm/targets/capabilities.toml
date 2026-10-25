@@ -1,0 +1,325 @@
+# The capability manifest of the vm test level's targets (SPEC.md §14.1
+# item 3): what each target has, as its clean snapshot boots. A `vm` case
+# selects its targets by capability, never by name; the test
+# `vm_targets_match_their_description` (crates/testbed/tests/vm.rs)
+# exercises every capability declared here on every target, so that an
+# entry that says more, or less, than the machine has fails. The testbed
+# compiles this file in (crates/testbed/src/machine/capabilities.rs).
+#
+# A capability a case needs and no target has is added here together with
+# its provisioning (tests/vm/targets/<target>/) and its check; a new target
+# is a new machine, created once.
+#
+# Every key is required, absences included:
+#
+#   arch           x86_64 | armv7
+#   mode           how the cases run PolyWAN there, by the target's use
+#                  (not a capability, nothing to check): router (of the
+#                  fixture's LAN) | host (the machine's own traffic, no
+#                  LAN: desktops and workstations)
+#   desktop        a graphical session (a display manager's greeter or a
+#                  user's) runs after boot
+#   lines          the network manager that configures the lines, written
+#                  in its native form by the cases: nm (NetworkManager),
+#                  ifupdown, netplan (rendered by systemd-networkd)
+#   package        PolyWAN's package format there: deb | rpm | aur
+#   kernel_series  the kernel's major.minor as booted
+#   ovpn           the kernel has the ovpn module (OpenVPN's data channel
+#                  offload)
+#   lsm            selinux (enforcing) | apparmor (profiles loaded) | none
+#   secure_boot    booted with UEFI Secure Boot, the kernel locked down
+#   firewalls      the firewall frontends installed, each "active" or
+#                  "inactive" as shipped ({} for none)
+#   resolved       systemd-resolved runs and owns /etc/resolv.conf
+#   users          the test users alice and bob, lingering, their user
+#                  managers running
+#   netconsole     the kernel's log reaches the driving host (the shipped
+#                  console log level lets it through)
+#   suspend        suspend to RAM (deep sleep) with an RTC wake
+#   hotplug        NIC hot-plug through the hypervisor
+#   wifi           the simulated Wi-Fi: mac80211_hwsim, the fixture's
+#                  access points, the station in the machine's
+#                  NetworkManager (desktops only, by the owner's choice)
+#   pppoe          the target's PPPoE configuration: nm (NetworkManager's
+#                  PPPoE connection), ifupdown (its ppp provider, pon/poff),
+#                  pppd (a pppd peer under a systemd unit, where netplan has
+#                  no PPPoE), none (no PPPoE server for the fixture's
+#                  provider on this distribution)
+#   docker         Docker's engine
+#   tailscale      tailscaled and its command line
+#   headscale      the headscale server
+#   strongswan     strongSwan (swanctl) and the kernel's IPsec
+#   nm_vpn         NetworkManager's VPN plugins: openvpn, openconnect
+#   firefox_snap   Firefox as a snap
+#   flatpak        Flatpak
+#
+# Capabilities that the owning packages add with their checks when they
+# write their cases (pkg8-design.md PK8-D8, PK8-D15): an IPv6-capable PPP
+# VPN (AS-65); NetworkManager's connectivity checks against a local
+# endpoint and its CLAT with an IPv6-only provider offering NAT64 and
+# PREF64 (AS-98); two users with session buses, relogin, manager restarts
+# and scope-moving fixtures (AS-90, AS-91); the Firefox snap's launch path
+# (AS-99); previous releases' packages and data-format fixtures, offline
+# (AS-96); BPF and cgroup v2 with control group IDs above 32 bits (AS-88,
+# armv7).
+
+[targets.debian13-server]
+# Debian 13 as a router administrator installs it (netinst, standard
+# utilities, SSH), its stock kernel, ifupdown.
+arch = "x86_64"
+mode = "router"
+desktop = false
+lines = "ifupdown"
+package = "deb"
+kernel_series = "6.12"
+ovpn = false
+lsm = "apparmor"
+secure_boot = false
+firewalls = {}
+resolved = false
+users = true
+netconsole = true
+suspend = true
+hotplug = true
+wifi = false
+pppoe = "ifupdown"
+docker = false
+tailscale = true
+headscale = true
+strongswan = true
+nm_vpn = []
+firefox_snap = false
+flatpak = false
+
+[targets.debian12-k6127]
+# Debian 12 booting Linux 6.1.27 (below PLAT-6's 6.1.32), nftables 1.0.6:
+# the minimum platform under a real boot; router profile, ifupdown.
+arch = "x86_64"
+mode = "router"
+desktop = false
+lines = "ifupdown"
+package = "deb"
+kernel_series = "6.1"
+ovpn = false
+lsm = "apparmor"
+secure_boot = false
+firewalls = {}
+resolved = false
+users = true
+netconsole = true
+suspend = true
+hotplug = true
+wifi = false
+pppoe = "ifupdown"
+docker = false
+tailscale = false
+headscale = false
+strongswan = false
+nm_vpn = []
+firefox_snap = false
+flatpak = false
+
+[targets.ubuntu2404-server]
+# Ubuntu Server 24.04 with the installer's defaults: netplan with
+# systemd-networkd and systemd-resolved, ufw installed and inactive, snapd.
+arch = "x86_64"
+mode = "router"
+desktop = false
+lines = "netplan"
+package = "deb"
+kernel_series = "6.8"
+ovpn = false
+lsm = "apparmor"
+secure_boot = false
+firewalls = { ufw = "inactive" }
+resolved = true
+users = true
+netconsole = true
+suspend = true
+hotplug = true
+wifi = false
+pppoe = "pppd"
+docker = false
+tailscale = false
+headscale = false
+strongswan = false
+nm_vpn = []
+firefox_snap = false
+flatpak = false
+
+[targets.ubuntu2604-server]
+# Ubuntu Server 26.04, as 24.04.
+arch = "x86_64"
+mode = "router"
+desktop = false
+lines = "netplan"
+package = "deb"
+kernel_series = "7.0"
+ovpn = true
+lsm = "apparmor"
+secure_boot = false
+firewalls = { ufw = "inactive" }
+resolved = true
+users = true
+netconsole = true
+suspend = true
+hotplug = true
+wifi = false
+pppoe = "pppd"
+docker = false
+tailscale = false
+headscale = false
+strongswan = false
+nm_vpn = []
+firefox_snap = false
+flatpak = false
+
+[targets.ubuntu2604-desktop]
+# Ubuntu Desktop 26.04 with the installer's default installation (GNOME,
+# NetworkManager, systemd-resolved, Firefox as a snap), Secure Boot; the
+# VPN plugins a user adds, Tailscale and headscale, Flatpak.
+arch = "x86_64"
+mode = "host"
+desktop = true
+lines = "nm"
+package = "deb"
+kernel_series = "7.0"
+ovpn = true
+lsm = "apparmor"
+secure_boot = true
+firewalls = { ufw = "inactive" }
+resolved = true
+users = true
+netconsole = true
+suspend = true
+hotplug = true
+wifi = true
+pppoe = "nm"
+docker = false
+tailscale = true
+headscale = true
+strongswan = false
+nm_vpn = ["openvpn", "openconnect"]
+firefox_snap = true
+flatpak = true
+
+[targets.fedora44-workstation]
+# Fedora 44 Workstation: SELinux enforcing, firewalld (FedoraWorkstation
+# zone), NetworkManager, systemd-resolved, Secure Boot, the VPN plugins
+# Fedora installs. Not yet a desktop: the kickstart's text install left
+# multi-user.target as the default, so no display manager runs (the
+# provisioning's fix, setting graphical.target, waits for the machine's
+# next provisioning).
+arch = "x86_64"
+mode = "host"
+desktop = false
+lines = "nm"
+package = "rpm"
+kernel_series = "7.2"
+ovpn = true
+lsm = "selinux"
+secure_boot = true
+firewalls = { firewalld = "active" }
+resolved = true
+users = true
+netconsole = true
+suspend = true
+hotplug = true
+wifi = true
+pppoe = "nm"
+docker = false
+tailscale = false
+headscale = false
+strongswan = false
+nm_vpn = ["openvpn", "openconnect"]
+firefox_snap = false
+flatpak = true
+
+[targets.alma10]
+# AlmaLinux 10 Server: SELinux enforcing, firewalld, NetworkManager. RHEL 10
+# and EPEL 10 have no PPPoE server: no PPPoE provider in the fixture here.
+arch = "x86_64"
+mode = "router"
+desktop = false
+lines = "nm"
+package = "rpm"
+kernel_series = "6.12"
+ovpn = false
+lsm = "selinux"
+secure_boot = false
+firewalls = { firewalld = "active" }
+resolved = false
+users = true
+netconsole = true
+suspend = true
+hotplug = true
+wifi = false
+pppoe = "none"
+docker = false
+tailscale = false
+headscale = false
+strongswan = false
+nm_vpn = []
+firefox_snap = false
+flatpak = false
+
+[targets.omarchy]
+# Omarchy as it ships (Arch Linux, Hyprland under uwsm, its own kernel),
+# NetworkManager, systemd-resolved, ufw on, Docker socket-activated; UEFI
+# without Secure Boot; console log level 0 (no kernel log over netconsole).
+arch = "x86_64"
+mode = "host"
+desktop = true
+lines = "nm"
+package = "aur"
+kernel_series = "7.2"
+ovpn = true
+lsm = "none"
+secure_boot = false
+firewalls = { ufw = "active" }
+resolved = true
+users = true
+netconsole = false
+suspend = true
+hotplug = true
+wifi = true
+pppoe = "nm"
+docker = true
+tailscale = false
+headscale = false
+strongswan = false
+nm_vpn = []
+firefox_snap = false
+flatpak = false
+
+[targets.armv7]
+# Debian 13 armhf emulated by QEMU (TCG) on the driving host (`-M virt`,
+# the LPAE kernel): the 32-bit kernel for AS-88 and the armv7 release
+# binary. Its router runs in namespaces with veths (no NIC pairs). Not yet
+# checked: its machine (tests/vm/build-rootfs.sh, the QEMU backend) is
+# configured once the image is built, and until then
+# `vm_targets_match_their_description` names it as skipped.
+arch = "armv7"
+mode = "router"
+desktop = false
+lines = "ifupdown"
+package = "deb"
+kernel_series = "6.12"
+ovpn = false
+lsm = "apparmor"
+secure_boot = false
+firewalls = {}
+resolved = false
+users = false
+netconsole = false
+suspend = false
+hotplug = false
+wifi = false
+pppoe = "none"
+docker = false
+tailscale = false
+headscale = false
+strongswan = false
+nm_vpn = []
+firefox_snap = false
+flatpak = false

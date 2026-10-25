@@ -50,30 +50,12 @@ impl Manager {
     }
 }
 
-/// The manager that configures the machine's networks: NetworkManager if
-/// it runs, else netplan if it has configuration, else ifupdown.
-pub fn detect() -> Result<Manager> {
-    let nm = std::process::Command::new("systemctl")
-        .args(["-q", "is-active", "NetworkManager.service"])
-        .status()
-        .is_ok_and(|s| s.success());
-    if nm {
-        return Ok(Manager::Nm);
-    }
-    let netplan = std::fs::read_dir("/etc/netplan")
-        .is_ok_and(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "yaml")));
-    if netplan {
-        return Ok(Manager::Netplan);
-    }
-    if Path::new("/etc/network/interfaces").exists() {
-        return Ok(Manager::Ifupdown);
-    }
-    bail!("no network manager found (NetworkManager, netplan or ifupdown)")
-}
-
 /// The lines a case configures.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Lines {
+    /// The machine's network manager, as the target's capability manifest
+    /// says ([`super::capabilities`]).
+    pub manager: Manager,
     /// DHCPv4 and Router Advertisements on each (A and B).
     pub uplinks: Vec<Uplink>,
     /// The LAN's static addresses on `lan` (not in host mode).
@@ -133,7 +115,7 @@ pub fn configure(l: Lines) -> Result<Configured> {
             kind: Kind::Lan,
         });
     }
-    let manager = detect()?;
+    let manager = l.manager;
     let mut names: Vec<String> = match manager {
         Manager::Nm => lines.iter().map(nm).collect::<Result<_>>()?,
         Manager::Ifupdown => lines.iter().map(ifupdown).collect::<Result<_>>()?,

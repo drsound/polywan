@@ -12,15 +12,19 @@
 //! The cases with PolyWAN installed (D8 4 and 5, the fixture's own case)
 //! also need the static `polywan` binary built without the test hooks
 //! (`POLYWAN_DAEMON_BIN`), installed by the installed-binary path, and take
-//! the `.deb` (`POLYWAN_VM_DEB`) on the targets that have dpkg.
+//! the `.deb` (`POLYWAN_VM_DEB`) on the targets whose package format it is.
 //!
-//! The Wi-Fi case runs on the desktop targets only (the others are
-//! skipped): the fixture's simulated access points, the station in the
-//! machine's own NetworkManager, a roam and injected carrier losses.
+//! Cases choose their targets by capability (the manifest
+//! `tests/vm/targets/capabilities.toml`, [`each_where`]), never by name:
+//! the Wi-Fi case runs where the simulated Wi-Fi is (the others are
+//! skipped); PolyWAN runs as a host or as a router, its lines are written
+//! for the machine's network manager and its package is chosen as each
+//! target's entry says. `vm_targets_match_their_description` proves every
+//! entry on its machine.
 //!
-//! What these cases leave to later packages: the capability manifest's
-//! functional checks (D8 1), the packages of every target (D8 6: `.rpm`,
-//! the AUR package, PPPoE and netplan lines), the armv7 machine (D8 7).
+//! What these cases leave to later packages: the packages of every target
+//! (D8 6: `.rpm`, the AUR package, PPPoE and netplan lines), the armv7
+//! machine (D8 7).
 
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -28,10 +32,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use testbed::machine::capabilities::{Capabilities, Finding, Manifest, Mode, PackageFormat, Pppoe, PppoeSession};
 use testbed::machine::case::{Configure, FixtureStatus, Installed, Package, ServiceStatus, Teardown, Traffic, Wait};
 use testbed::machine::fixture::{self, Phase, Spec};
 use testbed::machine::lease::{self, State};
-use testbed::machine::lines::{Configured, Lines};
+use testbed::machine::lines::{Configured, Lines, Manager};
 use testbed::machine::op::{Clocks, FileWrite, Identity, Mac, Message, NicInfo, PathInput, PermanentAddress};
 use testbed::machine::wifi;
 use testbed::machine::{Config, GUEST_BIN, Heartbeat, Lease, Machine, Nic, SuspendedHotplug, Target};
@@ -96,12 +101,17 @@ fn each(case: &str, f: impl Fn(&mut Lease) -> Result<()>) {
     each_where(case, |_| true, f);
 }
 
-/// [`each`] on the targets `keep` accepts (the others are named and
-/// skipped).
-fn each_where(case: &str, keep: impl Fn(&str) -> bool, f: impl Fn(&mut Lease) -> Result<()>) {
+/// [`each`] on the targets whose capabilities `keep` accepts (the others
+/// are named and skipped).
+fn each_where(case: &str, keep: impl Fn(&Capabilities) -> bool, f: impl Fn(&mut Lease) -> Result<()>) {
+    let manifest = manifest();
     let mut failures = Vec::new();
     for t in targets() {
-        if !keep(&t) {
+        let Ok(c) = manifest.target(&t) else {
+            failures.push(format!("{t}: no entry in tests/vm/targets/capabilities.toml"));
+            continue;
+        };
+        if !keep(c) {
             eprintln!("{case}: {t} skipped");
             continue;
         }
@@ -154,11 +164,20 @@ fn router_nics(m: &Machine) -> Result<Vec<NicInfo>> {
         .collect()
 }
 
-/// Whether PolyWAN runs on `target` as a host (the machine's own traffic
-/// over its uplinks), as on the desktops, rather than as the router of a
-/// LAN.
-fn desktop(target: &str) -> bool {
-    ["workstation", "desktop", "omarchy"].iter().any(|k| target.contains(k))
+fn manifest() -> Manifest {
+    Manifest::get().unwrap_or_else(|e| panic!("{e:#}"))
+}
+
+/// `target`'s capabilities (the manifest compiled into the testbed).
+fn caps(target: &str) -> Capabilities {
+    manifest().target(target).unwrap_or_else(|e| panic!("{e:#}")).clone()
+}
+
+/// The fixture a case with PolyWAN installed uses on `c`'s target: both
+/// families, provider C's PPPoE server where the target has one (its line
+/// left alone), host mode as the target's entry says.
+fn fixture_spec(c: &Capabilities) -> Spec {
+    Spec::pairs(true, c.pppoe != Pppoe::None, c.mode == Mode::Host)
 }
 
 /// The static `polywan` binary to install, built without the test hooks.
@@ -193,13 +212,15 @@ fn polywan_config(host: bool) -> String {
 /// machine's network manager, PolyWAN made to require the fixture,
 /// configured, enabled and started, and routing checked ([`routes`]).
 fn install_polywan(m: &Machine) -> Result<Spec> {
-    let spec = Spec::pairs(true, true, desktop(m.name()));
+    let c = caps(m.name());
+    let spec = fixture_spec(&c);
     let st: fixture::State = m.op("fixture.install", &spec)?;
     ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
     let i = install_package(m)?;
     let l: Configured = m.op(
         "lines.configure",
         &Lines {
+            manager: c.lines,
             uplinks: vec![Uplink::A, Uplink::B],
             lan: !spec.host,
             wifi: false,
@@ -225,8 +246,9 @@ fn install_polywan(m: &Machine) -> Result<Spec> {
     Ok(spec)
 }
 
-/// PolyWAN's package: the `.deb` where dpkg is (and the driver has one),
-/// else the installed-binary path.
+/// PolyWAN's package in the target's format: the `.deb` where the target
+/// takes it (and the driver has one), else the installed-binary path (the
+/// `.rpm` and the AUR package come with D8 6).
 fn install_package(m: &Machine) -> Result<Installed> {
     let dir = std::path::Path::new(GUEST_BIN)
         .parent()
@@ -234,7 +256,7 @@ fn install_package(m: &Machine) -> Result<Installed> {
         .display()
         .to_string();
     let deb = std::env::var_os("POLYWAN_VM_DEB").map(PathBuf::from);
-    let package = match deb.filter(|_| m.ssh("command -v dpkg").is_ok_and(|o| o.status.success())) {
+    let package = match deb.filter(|_| caps(m.name()).package == PackageFormat::Deb) {
         Some(d) => {
             let remote = format!("{dir}/polywan.deb");
             m.push(&d, &remote)?;
@@ -306,12 +328,40 @@ fn after_boot(m: &Machine, when: &str) -> Result<()> {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_targets_match_their_description() {
-    // D8 1: each target boots from its clean snapshot as its environment
-    // record describes it, with management only on its address, the NIC
-    // pairs present, SELinux enforcing where it is, and the kernel's log
-    // reaching the driving host over netconsole (PK8-D14).
-    let address = config().ssh.address;
+    // D8 1, PK8-D8: each target boots from its clean snapshot as its
+    // environment record describes it, with management only on its
+    // address and the NIC pairs present, and has exactly what its entry in
+    // the capability manifest says, each capability exercised: the guest's
+    // own checks (`caps.check`), the kernel's log over netconsole
+    // (PK8-D14), the fixture with the target's PPPoE provider and
+    // simulated Wi-Fi ready (their probes are the check), a PPPoE session
+    // from the target's PPP stack, a line on a NIC pair configured by the
+    // target's network manager getting both families' addresses and
+    // default routes, NIC hot-plug, suspend to RAM. Every configured
+    // target must have an entry; entries without a machine in this run
+    // are named.
+    let cfg = config();
+    let manifest = manifest();
+    let run = targets();
+    let undescribed: Vec<&String> = cfg
+        .targets
+        .keys()
+        .filter(|t| !manifest.targets.contains_key(*t))
+        .collect();
+    assert!(
+        undescribed.is_empty(),
+        "configured targets without an entry in tests/vm/targets/capabilities.toml: {undescribed:?}"
+    );
+    for t in manifest.targets.keys().filter(|t| !run.contains(t)) {
+        if cfg.targets.contains_key(t) {
+            eprintln!("vm_targets_match_their_description: {t} not in this run, not checked");
+        } else {
+            eprintln!("vm_targets_match_their_description: {t} has no machine in POLYWAN_VM_CONFIG, not checked");
+        }
+    }
+    let address = cfg.ssh.address;
     each("vm_targets_match_their_description", |m| {
+        let c = caps(m.name());
         let id: Identity = m.op("vm.identity", &())?;
         let env = id.environment.clone().context("no environment record")?;
         ensure!(env["target"] == m.name(), "environment record of {}", env["target"]);
@@ -324,9 +374,6 @@ fn vm_targets_match_their_description() {
         if let Some(nft) = env["nft"].as_str().filter(|n| !n.is_empty()) {
             ensure!(id.nft.as_deref() == Some(nft), "nft {:?}, {nft} recorded", id.nft);
         }
-        if let Some(s) = &id.selinux {
-            ensure!(s == "enforcing", "SELinux {s}");
-        }
         let global = m.sh("ip -o addr show scope global | awk '{print $4}'")?;
         ensure!(
             global.split_whitespace().collect::<Vec<_>>() == [format!("{address}/24")],
@@ -335,23 +382,115 @@ fn vm_targets_match_their_description() {
         let defaults = m.sh("ip route show default; ip -6 route show default")?;
         ensure!(defaults.trim().is_empty(), "default routes on management: {defaults}");
         pairs(m)?;
-        // The console receives (and netconsole sends) the levels below the
-        // console log level, as the distribution ships it: Fedora
-        // Workstation's 3 passes levels 0 to 2, Omarchy's 0 nothing. The
-        // marker goes at level 3 where that passes (Ubuntu's 4 does), lower
-        // where needed, never at 0 (journald would broadcast it to
-        // terminals).
-        let level = match id.console_loglevel {
-            Some(l) if l >= 2 => l.min(4) - 1,
-            other => {
-                eprintln!("{}: console log level {other:?}, netconsole not checked", m.name());
-                return Ok(());
-            }
+
+        let name = m.name().to_owned();
+        let mut failures = Vec::new();
+        let mut report = |capability: &str, r: Result<String>| match r {
+            Ok(detail) => eprintln!("{name}: {capability}: {detail}"),
+            Err(e) => failures.push(format!("{capability}: {e:#}")),
         };
-        let marker = format!("polywan-vmlevel-marker-{}", m.run_id());
-        m.sh(&format!("echo '<{level}>{marker}' > /dev/kmsg"))?;
-        let log = m.results().join("netconsole.log");
-        m.wait_for(
+        // Every check is bounded; together they may take minutes (a boot
+        // still finishing, servers started and stopped).
+        let findings: Vec<Finding> = m.op_bounded("caps.check", &c, Duration::from_secs(900))?;
+        for f in findings {
+            report(
+                &f.capability,
+                if f.ok {
+                    Ok(f.detail)
+                } else {
+                    Err(anyhow::anyhow!(f.detail))
+                },
+            );
+        }
+        report("netconsole", netconsole(m, &id, c.netconsole));
+
+        // The fixture: its probes prove provider C's PPPoE server and the
+        // simulated Wi-Fi where declared.
+        let mut spec = fixture_spec(&c);
+        if c.wifi {
+            spec = spec.with_wifi();
+        }
+        let fixture = m.op::<_, fixture::State>("fixture.install", &spec).and_then(|st| {
+            ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
+            Ok(st)
+        });
+        match fixture {
+            Err(e) => report("the fixture", Err(e.context(format!("{spec:?}")))),
+            Ok(st) => {
+                let probed = |p: &str| {
+                    if st.probes.iter().any(|x| x == p) {
+                        Ok(format!("the fixture's probe: {p}"))
+                    } else {
+                        Err(anyhow::anyhow!("probe {p:?} missing: {:?}", st.probes))
+                    }
+                };
+                if c.wifi {
+                    report(
+                        "wifi",
+                        probed("access point 1 associates a station")
+                            .and(probed("access point 2 associates a station")),
+                    );
+                }
+                if c.pppoe != Pppoe::None {
+                    report(
+                        "pppoe",
+                        probed("provider C answers PPPoE discovery").and_then(|_| {
+                            let s: PppoeSession = m.op("caps.pppoe", &())?;
+                            Ok(format!(
+                                "a session from {}: {} and {} ({:?} configuration: D8 6)",
+                                s.pppd, s.ipv4, s.ipv6_link_local, c.pppoe
+                            ))
+                        }),
+                    );
+                }
+                report("lines (a NIC pair)", line_by_manager(m, c.lines));
+                let t: Result<Teardown> = m.op("case.teardown", &());
+                report(
+                    "the case's teardown",
+                    t.and_then(|t| {
+                        ensure!(t.errors.is_empty() && t.namespaces.is_empty(), "{t:?}");
+                        Ok("nothing left".into())
+                    }),
+                );
+            }
+        }
+        if c.hotplug {
+            let r = hotplug(m);
+            report("hotplug", r);
+        }
+        // Last: no hot-plug after a resume in the same boot.
+        if c.suspend {
+            let r = m.suspend(Duration::from_secs(10)).and_then(|s| {
+                ensure!(s.slept_s >= 9.0, "slept {:.1} s", s.slept_s);
+                Ok(format!("deep sleep, {:.1} s asleep", s.slept_s))
+            });
+            report("suspend", r);
+        }
+        drop(report);
+        ensure!(failures.is_empty(), "{}", failures.join("\n"));
+        Ok(())
+    });
+}
+
+/// The kernel's log reaches the driving host over netconsole, or (where
+/// the manifest says it does not) a marker never arrives. The console
+/// receives (and netconsole sends) the levels below the console log level
+/// as the distribution ships it: Fedora Workstation's 3 passes levels 0 to
+/// 2, Omarchy's 0 nothing. The marker goes at level 3 where that passes
+/// (Ubuntu's 4 does), lower where needed, never at 0 (journald would
+/// broadcast it to terminals): below level 2 nothing can be sent.
+fn netconsole(m: &Machine, id: &Identity, want: bool) -> Result<String> {
+    let level = id.console_loglevel.context("no console log level")?;
+    if level < 2 {
+        ensure!(!want, "console log level {level}: nothing reaches netconsole");
+        return Ok(format!("console log level {level}: nothing sent"));
+    }
+    let level = level.min(4) - 1;
+    let marker = format!("polywan-vmlevel-marker-{}", m.run_id());
+    m.sh(&format!("echo '<{level}>{marker}' > /dev/kmsg"))?;
+    let log = m.results().join("netconsole.log");
+    let arrived = m
+        .wait_for(
             "netconsole marker in the collector's log",
             Duration::from_secs(10),
             Duration::from_millis(500),
@@ -361,7 +500,86 @@ fn vm_targets_match_their_description() {
                     .then_some(()))
             },
         )
-    });
+        .is_ok();
+    ensure!(arrived == want, "a level {level} marker arrived: {arrived}");
+    Ok(format!(
+        "a level {level} marker {}",
+        if arrived { "received" } else { "not received" }
+    ))
+}
+
+/// Line A configured by the machine's network manager in its native form
+/// gets an IPv4 address by DHCP, a global IPv6 address by Router
+/// Advertisements and both default routes, within 60 s. (netplan's lines
+/// are written with D8 6: there the `caps.check` proof that networkd
+/// configures the management NIC from netplan stands alone.)
+fn line_by_manager(m: &Machine, manager: Manager) -> Result<String> {
+    if manager == Manager::Netplan {
+        return Ok("a line on a NIC pair by netplan: not written yet (D8 6)".into());
+    }
+    let l: Configured = m.op(
+        "lines.configure",
+        &Lines {
+            manager,
+            uplinks: vec![Uplink::A],
+            lan: false,
+            wifi: false,
+        },
+    )?;
+    let iface = Uplink::A.carrier_iface();
+    let shown = m.wait_for(
+        &format!("{iface}'s addresses and default routes by {manager:?}"),
+        Duration::from_secs(60),
+        Duration::from_secs(2),
+        || {
+            let s = m.sh(&format!(
+                "ip -4 -o addr show dev {iface} scope global; ip -6 -o addr show dev {iface} scope global; \
+                 ip -4 route show default dev {iface}; ip -6 route show default dev {iface}"
+            ))?;
+            let ok = s.contains("inet ")
+                && s.contains("inet6 ")
+                && s.lines().filter(|l| l.starts_with("default")).count() >= 2;
+            Ok(ok.then_some(s))
+        },
+    )?;
+    let words: Vec<&str> = shown.split_whitespace().collect();
+    let addr = |k: &str| {
+        words
+            .iter()
+            .position(|w| *w == k)
+            .and_then(|i| words.get(i + 1))
+            .copied()
+            .unwrap_or_default()
+    };
+    Ok(format!(
+        "{} by {manager:?}: {} and {}, both default routes",
+        l.names.join(", "),
+        addr("inet"),
+        addr("inet6")
+    ))
+}
+
+/// A spare NIC plugged into a preflighted slot appears with its address,
+/// and is gone once unplugged.
+fn hotplug(m: &mut Machine) -> Result<String> {
+    let slot = m
+        .hotplug_slots()
+        .first()
+        .cloned()
+        .context("no preflighted hot-plug slot")?;
+    let nic = Nic::spare(0);
+    let name = m.plug(&slot, &nic)?;
+    let seen: Vec<NicInfo> = m.op("vm.nics", &())?;
+    let present = seen.iter().any(|n| n.name == name && n.has_mac(&nic.mac));
+    m.unplug(&slot)?;
+    ensure!(present, "{} plugged as {name}, not among the interfaces", nic.mac);
+    let after: Vec<NicInfo> = m.op("vm.nics", &())?;
+    ensure!(
+        !after.iter().any(|n| n.has_mac(&nic.mac)),
+        "{} still present after the unplug",
+        nic.mac
+    );
+    Ok(format!("{} plugged into {slot} as {name}, then unplugged", nic.mac))
 }
 
 #[test]
@@ -586,21 +804,28 @@ fn vm_fixture_supervises_its_helpers() {
                 .collect())
         };
         let before = names(m)?;
-        let spec = Spec::pairs(true, true, desktop(m.name()));
+        let spec = fixture_spec(&caps(m.name()));
         let st: fixture::State = m.op("fixture.install", &spec)?;
         ensure!(st.phase == Phase::Ready, "{st:?}");
-        for p in [
+        let mut probes = vec![
             "provider A reaches the test server",
             "provider A answers DHCPv4",
             "provider A answers Router Solicitations",
             "provider B answers DHCPv4",
             "provider B answers Router Solicitations",
-            "provider C reaches the test server",
-            "provider C answers PPPoE discovery",
-        ] {
+        ];
+        if spec.pppoe {
+            probes.extend([
+                "provider C reaches the test server",
+                "provider C answers PPPoE discovery",
+            ]);
+        }
+        for p in probes {
             ensure!(st.probes.iter().any(|x| x == p), "probe {p:?} missing: {:?}", st.probes);
         }
-        ensure!(st.helpers.len() == 4, "helpers: {:?}", st.helpers);
+        // The internet's test server, A's and B's dnsmasq, C's PPPoE server.
+        let helpers = if spec.pppoe { 4 } else { 3 };
+        ensure!(st.helpers.len() == helpers, "helpers: {:?}", st.helpers);
         let (name, pid) = st
             .helpers
             .iter()
@@ -645,12 +870,6 @@ fn vm_fixture_supervises_its_helpers() {
     });
 }
 
-/// The simulated Wi-Fi's targets: the desktops, where hwsim, hostapd and
-/// the station's network manager are provisioned (pkg8-design.md PK8-D29).
-fn wifi_target(target: &str) -> bool {
-    desktop(target)
-}
-
 /// A flow across a Wi-Fi event ran without error, from the station's own
 /// address as the server saw it (provider W's, untranslated).
 fn wifi_flows_survived(what: &str, flows: &[(Family, FlowReport)]) -> Result<()> {
@@ -687,135 +906,140 @@ fn vm_wifi_roams_and_survives_a_carrier_loss() {
     //   they were kept all along is reported.
     // After each, PolyWAN balances over the station again. The teardown
     // leaves no namespace, no radio and no exclusion behind.
-    each_where("vm_wifi_roams_and_survives_a_carrier_loss", wifi_target, |m| {
-        let spec = Spec::pairs(true, false, true).with_wifi();
-        let st: fixture::State = m.op("fixture.install", &spec)?;
-        ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
-        for n in 1..=2 {
-            for p in [
-                format!("access point {n} associates a station"),
-                format!("provider W answers DHCPv4 through access point {n}"),
-                format!("provider W answers Router Solicitations through access point {n}"),
-            ] {
-                ensure!(st.probes.contains(&p), "probe {p:?} missing: {:?}", st.probes);
+    each_where(
+        "vm_wifi_roams_and_survives_a_carrier_loss",
+        |c| c.wifi,
+        |m| {
+            let spec = Spec::pairs(true, false, true).with_wifi();
+            let st: fixture::State = m.op("fixture.install", &spec)?;
+            ensure!(st.phase == Phase::Ready, "the fixture: {st:?}");
+            for n in 1..=2 {
+                for p in [
+                    format!("access point {n} associates a station"),
+                    format!("provider W answers DHCPv4 through access point {n}"),
+                    format!("provider W answers Router Solicitations through access point {n}"),
+                ] {
+                    ensure!(st.probes.contains(&p), "probe {p:?} missing: {:?}", st.probes);
+                }
             }
-        }
-        ensure!(
-            st.probes.iter().any(|p| p == "provider W reaches the test server") && st.helpers.len() == 7,
-            "{st:?}"
-        );
-        let i = install_package(m)?;
-        let l: Configured = m.op(
-            "lines.configure",
-            &Lines {
-                uplinks: vec![Uplink::A, Uplink::B],
-                lan: false,
-                wifi: true,
-            },
-        )?;
-        let sta: wifi::Station = m.op("wifi.station", &())?;
-        eprintln!(
-            "{}: {} installed ({}), lines by {:?}: {}; station {sta:?}",
-            m.name(),
-            i.version,
-            i.method,
-            l.manager,
-            l.names.join(", ")
-        );
-        ensure!(
-            sta.bssid.is_some()
-                && sta.ipv4.len() == 1
-                && sta.ipv4.iter().all(|a| a.starts_with("198.18.66."))
-                && sta.ipv6.iter().any(|a| a.starts_with("2001:db8:d:ffff:"))
-                && sta.default_v4 == [wifi::GATEWAY_V4.to_string()]
-                && !sta.default_v6.is_empty(),
-            "the station after its association: {sta:?}"
-        );
-        m.op::<_, ()>("installed.require_fixture", &())?;
-        let config = polywan_config(true)
-            + &format!(
-                "[[uplink]]\nname = \"wifi\"\ninterface = \"{}\"\npriority = 1\nweight = 1\n[uplink.ipv4]\n[uplink.ipv6]\n",
-                sta.iface
-            );
-        m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
-        let devices = ["wana", "wanb", sta.iface.as_str()];
-        balancing(m, &devices, "after the association")?;
-        let traffic: Vec<(Family, Vec<ConnResult>)> = m.op("vm.traffic", &Traffic { count: 8 })?;
-        for (f, r) in &traffic {
             ensure!(
-                r.iter().all(|c| c.outcome == Outcome::Ok
-                    && (c.uplink().is_some() || c.observed.is_some_and(|o| wifi::is_w(o.ip())))),
-                "{f}: {r:?}"
+                st.probes.iter().any(|p| p == "provider W reaches the test server") && st.helpers.len() == 7,
+                "{st:?}"
             );
-        }
-
-        let roam: wifi::RoamReport = m.op("wifi.roam", &wifi::Roam { dbm: 0, timeout_s: 180 })?;
-        eprintln!(
-            "{}: roam from {} to {:?} in {:.2} s, {} carrier losses (longest {} ms), flows {:?}",
-            m.name(),
-            roam.from,
-            roam.to,
-            roam.seconds,
-            roam.carrier_losses,
-            roam.longest_carrier_loss_ms,
-            roam.flows
-        );
-        ensure!(
-            roam.to.as_ref().is_some_and(|t| *t != roam.from),
-            "no roam in 180 s: {roam:?}"
-        );
-        ensure!(
-            roam.after.configuration() == roam.before.configuration(),
-            "the roam changed the station's addresses or routes: {:?} then {:?}",
-            roam.before,
-            roam.after
-        );
-        wifi_flows_survived("the roam", &roam.flows)?;
-        balancing(m, &devices, "after the roam")?;
-
-        for ms in [300, 3000] {
-            let loss: wifi::LossReport = m.op("wifi.carrier_loss", &wifi::Loss { ms, timeout_s: 60 })?;
+            let i = install_package(m)?;
+            let l: Configured = m.op(
+                "lines.configure",
+                &Lines {
+                    manager: caps(m.name()).lines,
+                    uplinks: vec![Uplink::A, Uplink::B],
+                    lan: false,
+                    wifi: true,
+                },
+            )?;
+            let sta: wifi::Station = m.op("wifi.station", &())?;
             eprintln!(
-                "{}: carrier loss of {ms} ms: lost {} ms after the disassociation, down {:?} ms, on {:?} then {:?}, \
-                 addresses and routes kept throughout {}, back {:?} ms after the carrier, flows {:?}",
+                "{}: {} installed ({}), lines by {:?}: {}; station {sta:?}",
                 m.name(),
-                loss.to_loss_ms,
-                loss.down_ms,
-                loss.before.bssid,
-                loss.after.bssid,
-                loss.configuration_kept,
-                loss.configured_ms,
-                loss.flows
+                i.version,
+                i.method,
+                l.manager,
+                l.names.join(", ")
             );
             ensure!(
-                loss.down_ms.is_some_and(|d| d >= ms),
-                "the carrier loss of {ms} ms: {loss:?}"
+                sta.bssid.is_some()
+                    && sta.ipv4.len() == 1
+                    && sta.ipv4.iter().all(|a| a.starts_with("198.18.66."))
+                    && sta.ipv6.iter().any(|a| a.starts_with("2001:db8:d:ffff:"))
+                    && sta.default_v4 == [wifi::GATEWAY_V4.to_string()]
+                    && !sta.default_v6.is_empty(),
+                "the station after its association: {sta:?}"
             );
-            ensure!(
-                loss.after.bssid == loss.before.bssid && loss.configured_ms.is_some(),
-                "the carrier loss of {ms} ms moved the station, or its addresses and routes did not come back: {:?} then {:?}",
-                loss.before,
-                loss.after
-            );
-            wifi_flows_survived(&format!("the carrier loss of {ms} ms"), &loss.flows)?;
-            balancing(m, &devices, &format!("after the carrier loss of {ms} ms"))?;
-        }
+            m.op::<_, ()>("installed.require_fixture", &())?;
+            let config = polywan_config(true)
+                + &format!(
+                    "[[uplink]]\nname = \"wifi\"\ninterface = \"{}\"\npriority = 1\nweight = 1\n[uplink.ipv4]\n[uplink.ipv6]\n",
+                    sta.iface
+                );
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            let devices = ["wana", "wanb", sta.iface.as_str()];
+            balancing(m, &devices, "after the association")?;
+            let traffic: Vec<(Family, Vec<ConnResult>)> = m.op("vm.traffic", &Traffic { count: 8 })?;
+            for (f, r) in &traffic {
+                ensure!(
+                    r.iter().all(|c| c.outcome == Outcome::Ok
+                        && (c.uplink().is_some() || c.observed.is_some_and(|o| wifi::is_w(o.ip())))),
+                    "{f}: {r:?}"
+                );
+            }
 
-        let t: Teardown = m.op("case.teardown", &())?;
-        ensure!(
-            t.errors.is_empty()
-                && t.namespaces.is_empty()
-                && t.fixture_unit.starts_with("inactive")
-                && t.polywan_unit.starts_with("inactive"),
-            "the case's teardown: {t:?}"
-        );
-        let left = m.sh(&format!(
+            let roam: wifi::RoamReport = m.op("wifi.roam", &wifi::Roam { dbm: 0, timeout_s: 180 })?;
+            eprintln!(
+                "{}: roam from {} to {:?} in {:.2} s, {} carrier losses (longest {} ms), flows {:?}",
+                m.name(),
+                roam.from,
+                roam.to,
+                roam.seconds,
+                roam.carrier_losses,
+                roam.longest_carrier_loss_ms,
+                roam.flows
+            );
+            ensure!(
+                roam.to.as_ref().is_some_and(|t| *t != roam.from),
+                "no roam in 180 s: {roam:?}"
+            );
+            ensure!(
+                roam.after.configuration() == roam.before.configuration(),
+                "the roam changed the station's addresses or routes: {:?} then {:?}",
+                roam.before,
+                roam.after
+            );
+            wifi_flows_survived("the roam", &roam.flows)?;
+            balancing(m, &devices, "after the roam")?;
+
+            for ms in [300, 3000] {
+                let loss: wifi::LossReport = m.op("wifi.carrier_loss", &wifi::Loss { ms, timeout_s: 60 })?;
+                eprintln!(
+                    "{}: carrier loss of {ms} ms: lost {} ms after the disassociation, down {:?} ms, on {:?} then {:?}, \
+                 addresses and routes kept throughout {}, back {:?} ms after the carrier, flows {:?}",
+                    m.name(),
+                    loss.to_loss_ms,
+                    loss.down_ms,
+                    loss.before.bssid,
+                    loss.after.bssid,
+                    loss.configuration_kept,
+                    loss.configured_ms,
+                    loss.flows
+                );
+                ensure!(
+                    loss.down_ms.is_some_and(|d| d >= ms),
+                    "the carrier loss of {ms} ms: {loss:?}"
+                );
+                ensure!(
+                    loss.after.bssid == loss.before.bssid && loss.configured_ms.is_some(),
+                    "the carrier loss of {ms} ms moved the station, or its addresses and routes did not come back: {:?} then {:?}",
+                    loss.before,
+                    loss.after
+                );
+                wifi_flows_survived(&format!("the carrier loss of {ms} ms"), &loss.flows)?;
+                balancing(m, &devices, &format!("after the carrier loss of {ms} ms"))?;
+            }
+
+            let t: Teardown = m.op("case.teardown", &())?;
+            ensure!(
+                t.errors.is_empty()
+                    && t.namespaces.is_empty()
+                    && t.fixture_unit.starts_with("inactive")
+                    && t.polywan_unit.starts_with("inactive"),
+                "the case's teardown: {t:?}"
+            );
+            let left = m.sh(&format!(
             "ls -d /sys/module/mac80211_hwsim {} /etc/NetworkManager/system-connections/polywan-testbed-wifi.nmconnection 2>/dev/null; true",
             wifi::NM_EXCLUSION
         ))?;
-        ensure!(left.trim().is_empty(), "left after the teardown: {left}");
-        Ok(())
-    });
+            ensure!(left.trim().is_empty(), "left after the teardown: {left}");
+            Ok(())
+        },
+    );
 }
 
 const DIRTY: &str = "/root/polywan-vmlevel-dirty";

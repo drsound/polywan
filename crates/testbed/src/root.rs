@@ -398,10 +398,21 @@ fn undo_one(r: &Ns, entry: &Owned) -> Result<()> {
 }
 
 /// Gives device `current` of `ns` the name `name` (down while renamed, as
-/// the kernel requires) and the administrative state `up`.
+/// the kernel requires) and the administrative state `up`. An alternative
+/// name `name` of the device goes first: udev gives a renamed NIC its
+/// former name as an alternative name, and Linux 6.1 refuses a rename to
+/// it ("File exists"; Debian 12).
 fn restore(ns: &Ns, current: &str, name: &str, up: bool) -> Result<()> {
     if current != name {
         ns.run("ip", ["link", "set", "dev", current, "down"])?;
+        let altnames = ns.ip_json(&format!("link show dev {current}"))?;
+        let has_altname = altnames
+            .pointer("/0/altnames")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|a| a.iter().any(|n| n.as_str() == Some(name)));
+        if has_altname {
+            ns.run("ip", ["link", "property", "del", "dev", current, "altname", name])?;
+        }
         ns.run("ip", ["link", "set", "dev", current, "name", name])?;
     }
     ns.run("ip", ["link", "set", "dev", name, if up { "up" } else { "down" }])?;

@@ -22,7 +22,9 @@
 //! is a service of its own, supervised across boots ([`fixture`]); a
 //! case's changes to the machine, PolyWAN installed and the lines its
 //! network manager configures ([`lines`]) included, are recorded and
-//! undone at its teardown ([`case`]).
+//! undone at its teardown ([`case`]). What each target has (its network
+//! manager, package format, firewall, Wi-Fi, PPPoE…) is the capability
+//! manifest's ([`capabilities`]), by which cases choose their targets.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -35,6 +37,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+pub mod capabilities;
 pub mod case;
 pub mod fixture;
 pub mod https;

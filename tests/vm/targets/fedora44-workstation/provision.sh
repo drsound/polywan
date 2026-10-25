@@ -13,6 +13,9 @@ dnf -y -q install iproute nftables dnsmasq ppp rp-pppoe busybox iputils conntrac
 ln -sf "$(command -v busybox)" /usr/local/sbin/udhcpc
 modinfo mac80211_hwsim >/dev/null
 [ "$(getenforce)" = Enforcing ] || { echo "SELinux is not enforcing" >&2; exit 1; }
+# The graphical login, as Fedora Workstation's own installer leaves it: the
+# kickstart's text install set multi-user.target.
+systemctl set-default graphical.target
 harness_services_off
 root_login
 test_users
