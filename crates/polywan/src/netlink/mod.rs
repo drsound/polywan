@@ -10,6 +10,7 @@
 pub mod msg;
 pub mod nexthop;
 pub mod nftables;
+pub mod wireguard;
 
 use std::fmt;
 use std::io;

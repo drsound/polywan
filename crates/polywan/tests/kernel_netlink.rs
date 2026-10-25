@@ -16,7 +16,7 @@ use polywan::plan::{self, Input, PathInput, ReadyPath};
 use polywan::select;
 
 mod common;
-use common::private_netns;
+use common::{private_netns, sh};
 
 /// The validated and resolved configuration (ids in configuration order).
 fn resolved(text: &str) -> config::Resolved {
@@ -796,4 +796,73 @@ async fn nftables_events_are_not_starved_by_routing_notifications() {
         .args(["delete", "table", "inet", "starve_test"])
         .status();
     ip("route flush table 5001");
+}
+
+/// Design note 9 D3: a WireGuard device read through PolyWAN's own generic
+/// netlink messages, its mark and port from the first part and its peers
+/// merged across the parts of a dump too large for one message (each peer
+/// with many allowed addresses); another device's index is no WireGuard
+/// device; the header-only read stops after the first part.
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn wireguard_devices_are_read_in_parts() {
+    use polywan::netlink::wireguard::{ReadError, Reader};
+    private_netns();
+    let (d1, _) = topology();
+    let _ = Command::new("ip")
+        .args(["link", "del", "wgt"])
+        .stderr(Stdio::null())
+        .status();
+    ip("link add wgt type wireguard");
+    let dir = std::env::temp_dir().join(format!("polywan-wg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = |n: usize| {
+        let private = Command::new("wg").arg("genkey").output().expect("wg genkey").stdout;
+        let mut c = Command::new("wg")
+            .arg("pubkey")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("wg pubkey");
+        use std::io::Write;
+        c.stdin.take().unwrap().write_all(&private).unwrap();
+        let public = String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap();
+        let p = dir.join(format!("k{n}"));
+        std::fs::write(&p, &private).unwrap();
+        (p, public.trim().to_owned())
+    };
+    let (own, _) = key(0);
+    let mut conf = format!("[Interface]\nPrivateKey = {}\nListenPort = 51820\nFwMark = 0xca6c\n", {
+        std::fs::read_to_string(&own).unwrap().trim().to_owned()
+    });
+    const PEERS: usize = 40;
+    for n in 1..=PEERS {
+        let (_, public) = key(n);
+        // 64 allowed /32s each: several peers per message, some split.
+        let ips: Vec<String> = (0..64).map(|i| format!("10.{n}.{i}.1/32")).collect();
+        conf += &format!("[Peer]\nPublicKey = {public}\nAllowedIPs = {}\n", ips.join(", "));
+        if n % 2 == 0 {
+            conf += &format!("Endpoint = 192.0.2.{n}:51820\n");
+        }
+    }
+    let file = dir.join("wgt.conf");
+    std::fs::write(&file, conf).unwrap();
+    sh(&format!("wg setconf wgt {}", file.display()));
+    let wg = ifindex("wgt");
+    let mut r = Reader::new().unwrap();
+    let dev = r.read(wg, true).await.unwrap();
+    assert_eq!((dev.header.fwmark, dev.header.listen_port), (0xca6c, 51820));
+    let peers = dev.peers.unwrap();
+    assert_eq!(peers.len(), PEERS, "every peer once, continuations merged");
+    assert_eq!(peers.iter().filter(|p| p.endpoint.is_some()).count(), PEERS / 2);
+    assert!(peers.iter().all(|p| p.last_handshake.is_none()));
+    let header = r.read(wg, false).await.unwrap();
+    assert_eq!((header.header, header.peers), (dev.header, None));
+    // The socket stays usable after a header-only read.
+    assert_eq!(r.read(wg, true).await.unwrap().peers.unwrap().len(), PEERS);
+    assert_eq!(r.read(d1, false).await, Err(ReadError::Absent));
+    sh("wg set wgt fwmark 0");
+    assert_eq!(r.read(wg, false).await.unwrap().header.fwmark, 0);
+    ip("link del wgt");
+    let _ = std::fs::remove_dir_all(&dir);
 }
