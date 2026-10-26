@@ -29,6 +29,7 @@ pub mod heartbeat;
 pub mod hooks;
 pub mod identity;
 pub mod inbox;
+pub mod localnet;
 pub mod mail;
 pub mod metrics;
 pub mod model;

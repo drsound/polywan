@@ -1,0 +1,250 @@
+//! Local networks' set arithmetic (design note 9 D12, D18): private
+//! on-link prefixes, the shapes of CVE-2024-3661 (public prefixes, short
+//! masks, Router Advertisements' on-link prefixes), the overlays' cuts,
+//! discovery and broadcast destinations, expiry.
+
+use std::time::Duration;
+
+use netlink_packet_route::route::RouteType;
+
+use super::*;
+use crate::netlink::msg::{ObservedAddress, ObservedHop, ObservedLink};
+use crate::overlay::{Device, Devices};
+
+const UPLINK: u32 = 5;
+const WG: u32 = 9;
+
+fn cfg() -> Resolved {
+    crate::config::resolved(
+        "[routing]\noverlay_kill_switch = true\noverlay_kill_switch_allow_local_network = true\n\
+         [[uplink]]\nname = \"wifi\"\ninterface = \"wlan0\"\npriority = 1\n[uplink.ipv4]\n\
+         [[overlay]]\ninterface = \"wg0\"\n",
+    )
+}
+
+fn link(index: u32, name: &str, kind: Option<&str>) -> ObservedLink {
+    ObservedLink {
+        index,
+        name: name.into(),
+        up: true,
+        lower_up: true,
+        point_to_point: false,
+        kind: kind.map(Into::into),
+        ppp: false,
+        mtu: Some(1420),
+    }
+}
+
+/// A unicast route of `table` to `dst` through `ifindex`, with `gateway`.
+fn route(table: u32, dst: &str, ifindex: u32, gateway: Option<&str>) -> ObservedRoute {
+    let net: IpNet = dst.parse().unwrap();
+    ObservedRoute {
+        family: Family::of(net.addr()),
+        table,
+        protocol: 2,
+        metric: 0,
+        destination: (net.prefix_len() > 0).then(|| (net.addr(), net.prefix_len())),
+        kind: RouteType::Unicast,
+        source: None,
+        source_prefix: None,
+        tos: 0,
+        nexthops: vec![ObservedHop {
+            ifindex,
+            gateway: gateway.map(|g| g.parse().unwrap()),
+            weight: 1,
+            onlink: false,
+            dead: false,
+            linkdown: false,
+        }],
+        nexthop_id: None,
+        preference: 0,
+        expires_at: None,
+    }
+}
+
+fn address(ifindex: u32, a: &str) -> ObservedAddress {
+    let n: IpNet = a.parse().unwrap();
+    ObservedAddress {
+        index: ifindex,
+        family: Family::of(n.addr()),
+        address: n.addr(),
+        prefix_len: n.prefix_len(),
+        scope: 0,
+        flags: netlink_packet_route::address::AddressFlags::empty(),
+    }
+}
+
+fn system(routes: Vec<ObservedRoute>, addresses: &[&str]) -> System {
+    let scope = Scope::default();
+    let mut s = System::default();
+    for l in [link(UPLINK, "wlan0", None), link(WG, "wg0", Some("wireguard"))] {
+        s.links.insert(l.index, l);
+    }
+    for r in routes {
+        s.insert_route(&scope, r);
+    }
+    for a in addresses {
+        let a = address(UPLINK, a);
+        s.addresses.insert((a.index, a.address), a);
+    }
+    s
+}
+
+fn local(s: &System) -> BTreeMap<(UplinkId, Family), Local> {
+    let c = cfg();
+    let devices: Devices = [(
+        "wg0".to_owned(),
+        (
+            WG,
+            Device::Read(crate::netlink::wireguard::Header {
+                fwmark: 51820,
+                listen_port: 51820,
+            }),
+        ),
+    )]
+    .into_iter()
+    .collect();
+    let overlays = crate::overlay::derive(&c, s, &devices);
+    derive(&c, s, &Scope::of(&c), &overlays, Instant::now())
+}
+
+fn of(l: &BTreeMap<(UplinkId, Family), Local>, f: Family) -> &Local {
+    &l[&(UplinkId::new(1).unwrap(), f)]
+}
+
+fn n(s: &str) -> IpNet {
+    s.parse().unwrap()
+}
+
+#[test]
+fn private_on_link_prefixes_with_discovery_and_broadcast() {
+    let s = system(
+        vec![
+            route(TABLE_MAIN, "192.168.1.0/24", UPLINK, None),
+            route(TABLE_MAIN, "0.0.0.0/0", UPLINK, Some("192.168.1.1")),
+            route(TABLE_MAIN, "10.20.0.0/16", UPLINK, Some("192.168.1.1")),
+            // A PPP-like peer route.
+            route(TABLE_MAIN, "10.0.0.1/32", UPLINK, None),
+        ],
+        &["192.168.1.20/24"],
+    );
+    let l = local(&s);
+    let v4 = of(&l, Family::V4);
+    assert_eq!(v4.allowed, vec![n("10.0.0.1/32"), n("192.168.1.0/24")]);
+    for e in [
+        "224.0.0.0/24",
+        "239.255.255.250/32",
+        "239.255.255.253/32",
+        "255.255.255.255/32",
+    ] {
+        assert!(v4.elements.contains(&n(e)), "{e}: {:?}", v4.elements);
+    }
+    // The directed broadcast lies inside the /24 already.
+    assert!(v4.elements.iter().any(|e| e.contains(&n("192.168.1.255/32"))));
+    assert!(v4.excluded.is_empty(), "{:?}", v4.excluded);
+    assert!(v4.allows("192.168.1.20".parse().unwrap()));
+    assert!(
+        !v4.onlink("10.20.1.1".parse().unwrap()),
+        "a gateway route is not on-link"
+    );
+    let v6 = of(&l, Family::V6);
+    assert_eq!(v6.allowed, vec![n("fe80::/10")]);
+    assert!(v6.elements.contains(&n("ff02::/16")) && v6.elements.contains(&n("ff05::c/128")));
+}
+
+#[test]
+fn public_and_default_like_on_link_prefixes_are_never_local() {
+    // CVE-2024-3661's shapes: option 121 pushing 0.0.0.0/2 and 8.8.8.0/24
+    // on-link, a /8 mask, Router Advertisements' 2000::/3 and a server's
+    // /64, a public IPv4 on-link prefix.
+    let s = system(
+        vec![
+            route(TABLE_MAIN, "0.0.0.0/2", UPLINK, None),
+            route(TABLE_MAIN, "8.8.8.0/24", UPLINK, None),
+            route(TABLE_MAIN, "10.0.0.0/8", UPLINK, None),
+            route(TABLE_MAIN, "203.0.113.0/24", UPLINK, None),
+            route(TABLE_MAIN, "0.0.0.0/1", UPLINK, None),
+            route(TABLE_MAIN, "2000::/3", UPLINK, None),
+            route(TABLE_MAIN, "2001:db8:1::/64", UPLINK, None),
+            route(TABLE_MAIN, "fd00:1::/64", UPLINK, None),
+        ],
+        &[],
+    );
+    let l = local(&s);
+    let v4 = of(&l, Family::V4);
+    // Only the private part of the short prefixes.
+    assert_eq!(v4.allowed, vec![n("10.0.0.0/8")]);
+    for a in ["8.8.8.8", "1.1.1.1", "203.0.113.5", "100.64.0.1"] {
+        assert!(!v4.allows(a.parse().unwrap()), "{a}");
+    }
+    assert!(v4.onlink("8.8.8.8".parse().unwrap()) && v4.onlink("203.0.113.5".parse().unwrap()));
+    assert!(v4.excluded.contains(&(n("0.0.0.0/2"), Excluded::Public)));
+    assert!(v4.excluded.contains(&(n("8.8.8.0/24"), Excluded::Public)));
+    assert!(v4.excluded.contains(&(n("203.0.113.0/24"), Excluded::Public)));
+    assert!(v4.excluded.contains(&(n("0.0.0.0/1"), Excluded::DefaultLike)));
+    let v6 = of(&l, Family::V6);
+    assert_eq!(v6.allowed, vec![n("fd00:1::/64"), n("fe80::/10")]);
+    assert!(v6.excluded.contains(&(n("2000::/3"), Excluded::DefaultLike)));
+    assert!(v6.excluded.contains(&(n("2001:db8:1::/64"), Excluded::Public)));
+    assert!(!v6.allows("2001:db8:1::20".parse().unwrap()));
+    assert!(v6.onlink("2001:db8:1::20".parse().unwrap()));
+}
+
+#[test]
+fn an_overlays_routes_cut_the_local_networks_and_discovery() {
+    let s = system(
+        vec![
+            route(TABLE_MAIN, "192.168.0.0/16", UPLINK, None),
+            route(51820, "0.0.0.0/0", WG, None),
+            route(51820, "192.168.50.0/24", WG, None),
+            route(51820, "224.0.0.0/24", WG, None),
+            route(51820, "192.168.255.255/32", WG, None),
+            // wg0's own subnet in main.
+            route(TABLE_MAIN, "10.8.0.0/24", WG, None),
+        ],
+        &["192.168.1.20/16"],
+    );
+    let l = local(&s);
+    let v4 = of(&l, Family::V4);
+    assert!(!v4.allows("192.168.50.20".parse().unwrap()));
+    assert!(v4.allows("192.168.49.20".parse().unwrap()));
+    assert_eq!(v4.overlay_of("192.168.50.20".parse().unwrap()), Some("wg0"));
+    for e in &v4.elements {
+        assert!(!e.contains(&n("224.0.0.251/32")), "{e}");
+        assert!(!e.contains(&n("192.168.255.255/32")), "{e}");
+        assert!(!e.contains(&n("192.168.50.1/32")), "{e}");
+    }
+    assert!(v4.elements.iter().any(|e| e.contains(&n("239.255.255.250/32"))));
+    assert!(
+        v4.excluded
+            .contains(&(n("192.168.50.0/24"), Excluded::OverlayRoutes("wg0".into())))
+    );
+    // The default route of wg0's table cuts nothing.
+    assert!(v4.allows("192.168.1.1".parse().unwrap()));
+}
+
+#[test]
+fn expired_and_gatewayed_routes_do_not_count() {
+    let mut expired = route(TABLE_MAIN, "fd00:2::/64", UPLINK, None);
+    expired.expires_at = Some(Instant::now() - Duration::from_secs(1));
+    let mut later = route(TABLE_MAIN, "fd00:3::/64", UPLINK, None);
+    later.expires_at = Some(Instant::now() + Duration::from_secs(60));
+    let mut multipath = route(TABLE_MAIN, "10.9.0.0/24", UPLINK, None);
+    multipath.nexthops.push(multipath.nexthops[0]);
+    let s = system(vec![expired, later, multipath], &[]);
+    let l = local(&s);
+    assert_eq!(of(&l, Family::V6).allowed, vec![n("fd00:3::/64"), n("fe80::/10")]);
+    assert!(of(&l, Family::V4).allowed.is_empty());
+}
+
+#[test]
+fn subtraction_keeps_what_lies_outside() {
+    assert_eq!(subtract(n("10.0.0.0/8"), &n("10.0.0.0/8")), Vec::<IpNet>::new());
+    assert_eq!(subtract(n("10.0.0.0/24"), &n("192.168.0.0/16")), vec![n("10.0.0.0/24")]);
+    let parts = subtract(n("10.0.0.0/22"), &n("10.0.1.0/24"));
+    assert_eq!(IpNet::aggregate(&parts), vec![n("10.0.0.0/24"), n("10.0.2.0/23")]);
+    assert_eq!(
+        less(vec![n("10.0.0.0/22")], &[n("10.0.0.0/23"), n("10.0.2.0/24")]),
+        vec![n("10.0.3.0/24")]
+    );
+}

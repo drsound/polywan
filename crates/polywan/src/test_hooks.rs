@@ -185,35 +185,9 @@ pub fn lift() -> crate::config::Lift {
     crate::config::Lift { groups: has("groups") }
 }
 
-/// `POLYWAN_TEST_LOCAL_NETWORKS`: elements of the kill switch's local-network
-/// sets, `ID FAMILY PREFIX` separated by commas (`1 ipv4 192.168.10.0/24`),
-/// as the desired state's, until package 9 derives them (design note 7
-/// D16).
-#[cfg(feature = "test-hooks")]
-pub fn local_networks() -> Vec<(crate::model::UplinkId, Family, ipnet::IpNet)> {
-    let v = std::env::var("POLYWAN_TEST_LOCAL_NETWORKS").unwrap_or_default();
-    v.split(',')
-        .filter_map(|e| {
-            let mut w = e.split_whitespace();
-            let id = crate::model::UplinkId::new(w.next()?.parse().ok()?)?;
-            let family = match w.next()? {
-                "ipv4" => Family::V4,
-                "ipv6" => Family::V6,
-                _ => return None,
-            };
-            Some((id, family, w.next()?.parse().ok()?))
-        })
-        .collect()
-}
-
 #[cfg(not(feature = "test-hooks"))]
 pub fn lift() -> crate::config::Lift {
     crate::config::Lift::default()
-}
-
-#[cfg(not(feature = "test-hooks"))]
-pub fn local_networks() -> Vec<(crate::model::UplinkId, Family, ipnet::IpNet)> {
-    Vec::new()
 }
 
 #[cfg(not(feature = "test-hooks"))]

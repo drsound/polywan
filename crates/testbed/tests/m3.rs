@@ -2723,47 +2723,35 @@ fn ks_core_config(families: &[Family]) -> String {
     )
 }
 
-/// The network of an address and prefix length.
-fn network(a: std::net::IpAddr, len: u8) -> String {
-    match a {
-        std::net::IpAddr::V4(v) => {
-            let m = u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0);
-            format!("{}/{len}", std::net::Ipv4Addr::from(u32::from(v) & m))
-        }
-        std::net::IpAddr::V6(v) => {
-            let m = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
-            format!("{}/{len}", std::net::Ipv6Addr::from(u128::from(v) & m))
-        }
+/// A private network on A's link (FR-KS-12): provider A holds its first
+/// address, the router only an on-link route through wana, so that the
+/// uplink's own addresses and discovery stay as they are.
+const KS_LOCAL: [(Family, &str, &str); 2] = [(Family::V4, "10.71.0", "24"), (Family::V6, "fd71:", "64")];
+
+/// The provider's address on A's private network.
+fn ks_local_peer(fam: Family) -> String {
+    match fam {
+        Family::V4 => "10.71.0.1".into(),
+        Family::V6 => "fd71::1".into(),
     }
 }
 
-/// Starts the daemon with A's on-link networks as the local network's
-/// elements (design note 7 D16; package 9c derives them).
+/// Starts the daemon with a private network on A's link, which the
+/// kill switch derives as A's local network (FR-KS-12).
 fn ks_core_start(t: &Topology, config: &str, families: &[Family]) -> Result<polywan::Polywan> {
-    let mut f = t.prepare_polywan(config)?;
-    let mut elements = Vec::new();
-    for fam in families {
-        for a in t.addresses("wana", *fam, "global")? {
-            elements.push(format!("1 {fam} {}", network(a.local, a.prefixlen)));
-        }
+    for (fam, prefix, len) in KS_LOCAL.iter().filter(|(f, ..)| families.contains(f)) {
+        let (peer, net) = match fam {
+            Family::V4 => (format!("{prefix}.1/{len}"), format!("{prefix}.0/{len}")),
+            Family::V6 => (format!("{prefix}:1/{len}"), format!("{prefix}:/{len}")),
+        };
+        let nodad = if *fam == Family::V6 { " nodad" } else { "" };
+        t.ns(Node::IspA).ip(&format!("addr add {peer} dev wan{nodad}"))?;
+        t.router().ip(&format!("route add {net} dev wana"))?;
     }
-    f.set_env("POLYWAN_TEST_LOCAL_NETWORKS", &elements.join(","));
+    let mut f = t.prepare_polywan(config)?;
     f.start(t)?;
     f.wait_installed(t)?;
     Ok(f)
-}
-
-/// The global IPv6 address of `uplink`'s provider on the uplink's link.
-fn provider_address(t: &Topology, uplink: Uplink) -> Result<String> {
-    let out = t
-        .ns(uplink.provider())
-        .run("ip", ["-6", "-o", "addr", "show", "dev", "wan", "scope", "global"])?;
-    out.split_whitespace()
-        .skip_while(|w| *w != "inet6")
-        .nth(1)
-        .and_then(|a| a.split('/').next())
-        .map(str::to_owned)
-        .context("the provider's global IPv6 address")
 }
 
 /// Every attempt failed, within 1 s (AS-68: new local TCP and UDP fail
@@ -2891,13 +2879,9 @@ fn ks_core_withdrawn_state_passes_only_the_exceptions() -> Result<()> {
             testbed::capture::listing(seen.iter().map(|(_, p)| p))
         );
 
-        // The local network (AS-97): the on-link provider's TCP ports and
-        // ICMP echo pass, its DNS does not (its IPv6 gateway is link-local:
-        // its global address on the link instead).
-        let gw = match fam {
-            Family::V4 => gateway(&t, fam, Uplink::A)?,
-            Family::V6 => provider_address(&t, Uplink::A)?,
-        };
+        // The local network (AS-97): the provider's TCP ports and ICMP echo
+        // on A's private on-link network pass, its DNS does not.
+        let gw = ks_local_peer(fam);
         let mark = egress.mark()?;
         let before = r.counter("inet", "polywan", "ks_local_1")?;
         t.connect_to(Node::Router, &[endpoint(&gw, 8080)], 1, false, timeout)?;

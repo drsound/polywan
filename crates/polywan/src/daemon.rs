@@ -589,10 +589,11 @@ struct Daemon {
     route_failed: BTreeMap<PathKey, String>,
     /// The table of the configuration and the observed snapshot (FR-FW-5).
     nft_table: Arc<nft::Table>,
-    /// The transport selectors of that table: those derived, and those
-    /// with an observed escape, kept until the escapes are gone (FR-REC-2,
-    /// design note 7 D5, CG-F2).
-    nft_transports: BTreeSet<(u32, u32)>,
+    /// That table's inputs from the observed system.
+    nft_inputs: TableInputs,
+    /// Each uplink's local networks by family, derived in every pass while
+    /// the kill switch is on (FR-KS-12), with what they leave out.
+    local: BTreeMap<(UplinkId, Family), crate::localnet::Local>,
     /// The overlays (design note 9): their derivation in every pass, the
     /// WireGuard reads, and what lasts across passes.
     overlays: crate::overlay::track::Tracker,
@@ -1044,8 +1045,9 @@ pub async fn run(opts: Options) -> Result<()> {
         selected: BTreeMap::new(),
         drained,
         route_failed: BTreeMap::new(),
-        nft_table: nft_table(&cfg, &BTreeSet::new()),
-        nft_transports: BTreeSet::new(),
+        nft_table: nft_table(&cfg, &TableInputs::default()),
+        nft_inputs: TableInputs::default(),
+        local: BTreeMap::new(),
         overlays: crate::overlay::track::Tracker::new(devices),
         vpn: crate::vpn::Tracker::default(),
         route_findings: Vec::new(),
@@ -1326,17 +1328,24 @@ fn same_table(a: &Arc<nft::Table>, b: &Arc<nft::Table>) -> bool {
     Arc::ptr_eq(a, b) || **a == **b
 }
 
-/// `transports` are the derived selectors and those of the observed
-/// escapes, which stay whatever the derivations show, so that an observed
-/// escape never outlives its element: at a restart before a derivation,
-/// and while a lost overlay's escapes are withdrawn (FR-REC-2, CG-F2).
-fn nft_table(cfg: &Resolved, transports: &BTreeSet<(u32, u32)>) -> Arc<nft::Table> {
+/// The table's inputs from the observed system: the producers' snapshot
+/// of a pass (design note 9 D16).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TableInputs {
+    /// The derived selectors and those of the observed escapes, which stay
+    /// whatever the derivations show, so that an observed escape never
+    /// outlives its element: at a restart before a derivation, and while a
+    /// lost overlay's escapes are withdrawn (FR-REC-2, CG-F2).
+    transports: BTreeSet<(u32, u32)>,
+    /// The local networks' elements (FR-KS-12), derived from the view
+    /// before every table build (CG-F2).
+    local: BTreeMap<(UplinkId, Family), Vec<ipnet::IpNet>>,
+}
+
+fn nft_table(cfg: &Resolved, inputs: &TableInputs) -> Arc<nft::Table> {
     let mut snapshot = nft::Snapshot::from_config(cfg);
-    // A scenario's local networks, until package 9 derives them.
-    for (id, family, net) in crate::test_hooks::local_networks() {
-        snapshot.local_networks.entry((id, family)).or_default().push(net);
-    }
-    for &(value, mask) in transports {
+    snapshot.local_networks = inputs.local.clone();
+    for &(value, mask) in &inputs.transports {
         snapshot.transports.entry(mask).or_default().insert(value);
     }
     Arc::new(nft::generate(cfg, &snapshot))
@@ -2538,12 +2547,33 @@ impl Daemon {
             .filter(|r| r.protocol != self.protocol)
     }
 
-    /// The next expiry of a discovery-table default route (Router
-    /// Advertisements) not handled yet, possibly already past: the kernel
-    /// collects an expired route without a notification.
+    /// The routes whose expiry the State tracks (FR-DISC-5): the discovery
+    /// tables' defaults and, while the kill switch is on, the main table's
+    /// routes through uplinks without a gateway, the local networks'
+    /// candidates (FR-KS-12).
+    fn expiring(&self) -> impl Iterator<Item = &crate::netlink::msg::ObservedRoute> {
+        let local = self.cfg.routing.overlay_kill_switch;
+        let uplinks = &self.scope.uplink_indexes;
+        self.discovery_defaults().chain(
+            Family::ALL
+                .into_iter()
+                .filter(move |_| local)
+                .flat_map(|f| self.system.routes_in(f, crate::netlink::msg::TABLE_MAIN))
+                .filter(|r| r.expires_at.is_some())
+                .filter(move |r| {
+                    r.nexthops
+                        .iter()
+                        .all(|h| h.gateway.is_none() && uplinks.contains(&h.ifindex))
+                }),
+        )
+    }
+
+    /// The next expiry of a tracked route (Router Advertisements) not
+    /// handled yet, possibly already past: the kernel collects an expired
+    /// route without a notification.
     fn next_expiry(&self) -> Option<Instant> {
         // Just after the expiry: the re-read then shows it past.
-        self.discovery_defaults()
+        self.expiring()
             .filter_map(|r| r.expires_at)
             .filter(|t| *t > self.expiry_checked)
             .min()
@@ -2560,7 +2590,7 @@ impl Daemon {
     fn reread_expired(&mut self) {
         let now = std::time::Instant::now();
         let tables: BTreeSet<(Family, u32)> = self
-            .discovery_defaults()
+            .expiring()
             .filter(|r| r.expires_at.is_some_and(|t| t > self.expiry_checked) && r.expired(now))
             .map(|r| (r.family, r.table))
             .collect();
@@ -3403,8 +3433,11 @@ impl Daemon {
         let seq = self.next_seq();
         self.sockets_due = false;
         self.sockets_flight = Some(seq);
-        self.lanes
-            .sockets(seq, self.cfg.routing.fwmark_mask.mask(), self.nft_transports.clone());
+        self.lanes.sockets(
+            seq,
+            self.cfg.routing.fwmark_mask.mask(),
+            self.nft_inputs.transports.clone(),
+        );
     }
 
     /// Whether the sockets are read: an overlay declared or a VPN default
@@ -3423,7 +3456,7 @@ impl Daemon {
         match result {
             Ok(_) if !self.sockets_wanted() => {}
             Ok(r) => {
-                let found = crate::sockets::detections(&self.cfg, &self.nft_transports, &r.sockets, &r.owners);
+                let found = crate::sockets::detections(&self.cfg, &self.nft_inputs.transports, &r.sockets, &r.owners);
                 if let Some(old) = refresh(&mut self.socket_findings, &found) {
                     self.pending_events
                         .extend(detection_events(&old, &self.socket_findings));
@@ -3834,9 +3867,19 @@ impl Daemon {
         // The observed escapes' selectors stay in the table (FR-REC-2).
         let mut transports = reconcile::escaped_transports(&self.system, self.layout, self.protocol);
         transports.extend(self.overlays.transports());
-        if transports != self.nft_transports {
-            self.nft_transports = transports;
-            self.nft_table = nft_table(&self.cfg, &self.nft_transports);
+        // The local networks from the whole view, before the table (FR-KS-12,
+        // CG-F2): startup, resynchronisations, replacements and repairs
+        // re-derive them by construction.
+        self.derive_local();
+        let local = if self.cfg.routing.overlay_kill_switch_allow_local_network {
+            crate::localnet::elements(&self.local)
+        } else {
+            BTreeMap::new()
+        };
+        let inputs = TableInputs { transports, local };
+        if inputs != self.nft_inputs {
+            self.nft_inputs = inputs;
+            self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
         }
         let managed = self.cfg.firewall.mode == FirewallMode::Managed;
         let table = Arc::clone(&self.nft_table);
@@ -4082,6 +4125,26 @@ impl Daemon {
             Ok(()) => self.batch_flight = Some(seq),
             Err(mpsc::error::TrySendError::Full(_)) => self.dirty = true,
             Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
+        }
+    }
+
+    /// FR-KS-12's local networks from the view (design note 9 D12), which
+    /// also classify the kill switch's rejections; none while it is off.
+    fn derive_local(&mut self) {
+        let local = if self.cfg.routing.overlay_kill_switch {
+            crate::localnet::derive(
+                &self.cfg,
+                &self.system,
+                &self.scope,
+                &self.overlays.current,
+                std::time::Instant::now(),
+            )
+        } else {
+            BTreeMap::new()
+        };
+        if local != self.local {
+            self.local = local;
+            self.status_dirty = true;
         }
     }
 
@@ -5007,7 +5070,7 @@ impl Daemon {
         self.refresh_bindings();
         self.refresh_forwarding();
         self.refresh_kill_switch();
-        self.nft_table = nft_table(&self.cfg, &self.nft_transports);
+        self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
         // FR-FW-2: the loaded table against the new derivation at once.
         if self.cfg.firewall.mode == FirewallMode::External {
             self.inspect_nft(false);
