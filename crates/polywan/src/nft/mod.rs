@@ -18,7 +18,8 @@ use crate::model::{Family, UplinkId};
 pub use generate::{generate, transport_masks};
 pub use repr::{
     AddrType, Base, Chain, ChainType, Counter, CtState, Direction, Element, Field, Hook, Ifaces, L4, Label, Line,
-    MarkOp, MarkTest, Match, Ports, Reject, Rule, Set, SetKind, Statement, Table, Verdict, comment, duration,
+    MarkOp, MarkTest, Match, Ports, RECORD_SIZE, RECORD_TIMEOUT_S, Reject, Rule, Set, SetKind, Statement, Table,
+    Verdict, comment, duration,
 };
 
 /// Name of the managed table (`inet`, FR-FW-1).
@@ -95,7 +96,8 @@ impl Table {
 
     /// Whether `other` differs from this table at most in its runtime sets'
     /// elements (FR-FW-5): the change between them is then an elements
-    /// transaction (design note 7 D3, CG-R7).
+    /// transaction (design note 7 D3, CG-R7). A generated record set has no
+    /// elements (the ruleset writes them).
     pub fn same_structure(&self, other: &Table) -> bool {
         self.mask == other.mask
             && self.counters == other.counters
@@ -222,6 +224,13 @@ impl Change {
 /// its name: the elements are compared with the desired ones (FR-REC-6).
 pub fn runtime_set(name: &str) -> bool {
     transport_set(name) || name.starts_with("local_") || window_set(name)
+}
+
+/// Whether a set of PolyWAN's table is one of the kill switch's records of
+/// rejected packets (FR-KS-9, [`SetKind::Record`]): the ruleset writes its
+/// elements, which are never compared, flushed or recorded.
+pub fn record_set(name: &str) -> bool {
+    name.starts_with("rejected_")
 }
 
 /// Whether a set of PolyWAN's table holds an overlay's transport selectors

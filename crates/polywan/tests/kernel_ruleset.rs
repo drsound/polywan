@@ -2,7 +2,8 @@
 //! every golden table loads; the terminal local policies' filter
 //! (FR-POL-6); the kill switch's output and forward stages with their
 //! exceptions (FR-KS-2, FR-KS-3); windows keeping their remaining time
-//! across replacements (FR-KS-7); the portal window's labels on unclaimed
+//! across replacements (FR-KS-7); the record of rejected destinations
+//! (FR-KS-9); the portal window's labels on unclaimed
 //! UDP (FR-KS-4, FR-UDP-2); FR-FW-7's counts in the forward hook; the
 //! readiness barrier reading the generated
 //! assignments. Run as root under `unshare -n` (see kernel_netlink.rs).
@@ -271,6 +272,65 @@ fn kill_switch_output_stage_and_its_exceptions() {
         0,
         "nothing reached the final drop"
     );
+}
+
+/// The elements of a record set: each key's parts as text, with its
+/// packets.
+fn record(set: &str) -> BTreeMap<String, u64> {
+    let v: serde_json::Value = serde_json::from_str(&nft_out(&["-j", "list", "set", "inet", "polywan", set])).unwrap();
+    v["nftables"][1]["set"]["elem"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| {
+            let key: Vec<String> = e["elem"]["val"]["concat"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_str().map_or_else(|| p.to_string(), str::to_owned))
+                .collect();
+            (key.join(" "), e["elem"]["counter"]["packets"].as_u64().unwrap())
+        })
+        .collect()
+}
+
+/// FR-KS-9, design note 9 D10: the output stage records each rejected
+/// packet's destination with the mark's bits outside the field, counting
+/// the packets; a full record set keeps rejecting, the reject's counter
+/// counting what the set could not record.
+#[test]
+#[ignore = "needs root in a private network namespace"]
+fn kill_switch_records_rejected_destinations() {
+    private_netns();
+    let text = KILL_SWITCH.replace("kr3", "kr5").replace("kr4", "kr6");
+    dummy("kr5", "10.73.1.2/24");
+    dummy("kr6", "10.73.2.2/24");
+    let cfg = resolved(&text);
+    install(&nft::generate(&cfg, &Snapshot::from_config(&cfg)));
+    let b = uplink(&cfg, "b");
+    assert_eq!(tcp_marked(0x1234, "10.73.2.1:443"), "refused");
+    assert_eq!(udp_as(4242, "10.73.2.1:1194"), "EPERM");
+    assert_eq!(udp_as(4242, "10.73.2.1:1194"), "EPERM");
+    let seen = record("rejected_output_v4");
+    assert_eq!(seen["kr6 10.73.2.1 tcp 443 4660"], 1, "{seen:?}");
+    assert_eq!(seen["kr6 10.73.2.1 udp 1194 0"], 2, "{seen:?}");
+    assert_eq!(seen.len(), 2);
+    sh("ping -c 1 -W 1 10.73.2.1 >/dev/null 2>&1 || true");
+    assert_eq!(record("rejected_output_v4_proto")["kr6 10.73.2.1 icmp 0"], 1);
+    // Fill the set: every packet is still rejected.
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let full = nft::RECORD_SIZE as u16 + 10;
+    let refused = (1..=full)
+        .filter(|p| socket.send_to(b"x", ("10.73.2.1", 20_000 + p)).is_err())
+        .count();
+    assert_eq!(refused, usize::from(full));
+    assert_eq!(record("rejected_output_v4").len(), nft::RECORD_SIZE as usize);
+    assert_eq!(
+        counters("polywan")[&format!("ks_output_{b}_ipv4")],
+        4 + u64::from(full),
+        "every packet rejected"
+    );
+    assert_eq!(counters("polywan")[&format!("ks_post_{b}_ipv4")], 0);
 }
 
 /// `1m35s92ms` in milliseconds.

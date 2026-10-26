@@ -503,6 +503,31 @@ fn ruleset_properties_hold_for_random_configurations() {
                 assert!(line.len() - i - "comment \"\"".len() <= 128, "{line}");
             }
         }
+        // FR-KS-9: the record's updates are rules of their own, without a
+        // verdict, after every exception of their stage: only rejects
+        // follow them, so a full set never lets a packet through.
+        for c in &t.chains {
+            let rules: Vec<&Rule> = c
+                .lines
+                .iter()
+                .filter_map(|l| match l {
+                    Line::Rule(r) => Some(r),
+                    Line::Note(_) => None,
+                })
+                .collect();
+            let update = |r: &Rule| r.statements.iter().any(|s| matches!(s, Statement::Update { .. }));
+            let Some(first) = rules.iter().position(|r| update(r)) else {
+                continue;
+            };
+            assert!(["ks_forward", "ks_output"].contains(&c.name), "{}", c.name);
+            for r in &rules[first..] {
+                if update(r) {
+                    assert_eq!((r.statements.len(), r.verdict), (1, None), "{}", r.render(mask));
+                } else {
+                    assert!(matches!(r.verdict, Some(Verdict::Reject(_))), "{}", r.render(mask));
+                }
+            }
+        }
         // Labels only in managed families: an unmanaged family's local
         // policies label nothing (§4.7).
         for p in cfg.local_policies.iter().filter(|p| !p.managed) {

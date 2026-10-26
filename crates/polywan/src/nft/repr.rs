@@ -81,7 +81,22 @@ pub enum SetKind {
     /// Families with a kernel timeout (portal-login and bootstrap windows,
     /// FR-KS-4, FR-KS-10).
     Window,
+    /// The kill switch's record of rejected packets of a stage and family
+    /// (FR-KS-9, design note 9 D10): written by the ruleset's `update`
+    /// rules, never by PolyWAN, each element with its counter and a
+    /// timeout of [`RECORD_TIMEOUT_S`]; keyed by the output interface,
+    /// the destination, the protocol, the destination port when `port`,
+    /// and the mark's bits outside the PolyWAN field.
+    Record { family: Family, port: bool },
 }
+
+/// The elements of a record set (FR-KS-9's bound): a full set keeps its
+/// elements, and the packets it cannot record are still rejected.
+pub const RECORD_SIZE: u32 = 4096;
+
+/// A record element's timeout, refreshed by every packet it counts: the
+/// time since its last packet is the timeout less what remains.
+pub const RECORD_TIMEOUT_S: u64 = 600;
 
 impl SetKind {
     /// Whether the elements are derived at runtime and updated in their own
@@ -99,7 +114,17 @@ impl SetKind {
             SetKind::Addresses(Family::V4) => ("ipv4_addr", Some("interval")),
             SetKind::Addresses(Family::V6) => ("ipv6_addr", Some("interval")),
             SetKind::Window => ("nf_proto", Some("timeout")),
+            SetKind::Record { family, port } => (record_type(family, port), Some("dynamic,timeout")),
         }
+    }
+}
+
+fn record_type(family: Family, port: bool) -> &'static str {
+    match (family, port) {
+        (Family::V4, true) => "ifname . ipv4_addr . inet_proto . inet_service . mark",
+        (Family::V4, false) => "ifname . ipv4_addr . inet_proto . mark",
+        (Family::V6, true) => "ifname . ipv6_addr . inet_proto . inet_service . mark",
+        (Family::V6, false) => "ifname . ipv6_addr . inet_proto . mark",
     }
 }
 
@@ -277,6 +302,14 @@ pub enum Statement {
     Count(String),
     Masquerade,
     Snat(std::net::IpAddr),
+    /// `update @SET { KEY }` of a record set (FR-KS-9): in a rule of its
+    /// own and without a verdict, so that a full set, which ends only the
+    /// rule it is in, never skips the reject that follows.
+    Update {
+        set: String,
+        family: Family,
+        port: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -532,6 +565,12 @@ impl Statement {
             Statement::Masquerade => "masquerade".into(),
             Statement::Snat(std::net::IpAddr::V4(a)) => format!("snat ip to {a}"),
             Statement::Snat(std::net::IpAddr::V6(a)) => format!("snat ip6 to {a}"),
+            Statement::Update { set, family, port } => format!(
+                "update @{set} {{ oifname . {} daddr . meta l4proto . {}meta mark & {} }}",
+                ip_word(*family),
+                if *port { "th dport . " } else { "" },
+                hex(!mask.mask())
+            ),
         }
     }
 }
@@ -637,8 +676,15 @@ impl Table {
         for s in &self.sets {
             let (kind, flags) = s.kind.declaration();
             let mut b = format!("\tset {} {{\n\t\ttype {kind}\n", s.name);
+            let record = matches!(s.kind, SetKind::Record { .. });
+            if record {
+                let _ = writeln!(b, "\t\tsize {RECORD_SIZE}");
+            }
             if let Some(f) = flags {
                 let _ = writeln!(b, "\t\tflags {f}");
+            }
+            if record {
+                let _ = writeln!(b, "\t\tcounter\n\t\ttimeout {}", duration(RECORD_TIMEOUT_S * 1000));
             }
             let _ = writeln!(b, "\t\t{}", comment(&s.comment));
             if let Some(e) = s.elements_text(now_ms) {

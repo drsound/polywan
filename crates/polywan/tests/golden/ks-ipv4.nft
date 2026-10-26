@@ -83,6 +83,78 @@ table inet polywan {
 		comment "the overlays' transport selectors under mask 0xff00ffff (FR-KS-5)"
 	}
 
+	set rejected_forward_v4 {
+		type ifname . ipv4_addr . inet_proto . inet_service . mark
+		size 4096
+		flags dynamic,timeout
+		counter
+		timeout 10m
+		comment "ipv4 destinations the forward stage rejected, TCP and UDP (FR-KS-9)"
+	}
+
+	set rejected_forward_v4_proto {
+		type ifname . ipv4_addr . inet_proto . mark
+		size 4096
+		flags dynamic,timeout
+		counter
+		timeout 10m
+		comment "ipv4 destinations the forward stage rejected, other protocols (FR-KS-9)"
+	}
+
+	set rejected_forward_v6 {
+		type ifname . ipv6_addr . inet_proto . inet_service . mark
+		size 4096
+		flags dynamic,timeout
+		counter
+		timeout 10m
+		comment "ipv6 destinations the forward stage rejected, TCP and UDP (FR-KS-9)"
+	}
+
+	set rejected_forward_v6_proto {
+		type ifname . ipv6_addr . inet_proto . mark
+		size 4096
+		flags dynamic,timeout
+		counter
+		timeout 10m
+		comment "ipv6 destinations the forward stage rejected, other protocols (FR-KS-9)"
+	}
+
+	set rejected_output_v4 {
+		type ifname . ipv4_addr . inet_proto . inet_service . mark
+		size 4096
+		flags dynamic,timeout
+		counter
+		timeout 10m
+		comment "ipv4 destinations the output stage rejected, TCP and UDP (FR-KS-9)"
+	}
+
+	set rejected_output_v4_proto {
+		type ifname . ipv4_addr . inet_proto . mark
+		size 4096
+		flags dynamic,timeout
+		counter
+		timeout 10m
+		comment "ipv4 destinations the output stage rejected, other protocols (FR-KS-9)"
+	}
+
+	set rejected_output_v6 {
+		type ifname . ipv6_addr . inet_proto . inet_service . mark
+		size 4096
+		flags dynamic,timeout
+		counter
+		timeout 10m
+		comment "ipv6 destinations the output stage rejected, TCP and UDP (FR-KS-9)"
+	}
+
+	set rejected_output_v6_proto {
+		type ifname . ipv6_addr . inet_proto . mark
+		size 4096
+		flags dynamic,timeout
+		counter
+		timeout 10m
+		comment "ipv6 destinations the output stage rejected, other protocols (FR-KS-9)"
+	}
+
 	set portal_1 {
 		type nf_proto
 		flags timeout
@@ -357,6 +429,11 @@ table inet polywan {
 		ct state related meta l4proto { icmp, ipv6-icmp } return
 		# New forwarded connections rejected here never reach postrouting (FR-FW-7).
 		iifname "lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_ks_0_ipv4
+		# FR-KS-9: the rejected packets' destinations, each update in a rule of its own before the rejects.
+		meta l4proto { tcp, udp } update @rejected_forward_v4 { oifname . ip daddr . meta l4proto . th dport . meta mark & 0xff00ffff }
+		meta l4proto != { tcp, udp } update @rejected_forward_v4_proto { oifname . ip daddr . meta l4proto . meta mark & 0xff00ffff }
+		meta l4proto { tcp, udp } update @rejected_forward_v6 { oifname . ip6 daddr . meta l4proto . th dport . meta mark & 0xff00ffff }
+		meta l4proto != { tcp, udp } update @rejected_forward_v6_proto { oifname . ip6 daddr . meta l4proto . meta mark & 0xff00ffff }
 		oifname "wana" meta nfproto ipv4 meta l4proto tcp counter name ks_forward_1_ipv4 reject with tcp reset comment "uplink a (id 1), ipv4: blocked by the kill switch"
 		oifname "wana" meta nfproto ipv4 counter name ks_forward_1_ipv4 reject with icmpx admin-prohibited comment "uplink a (id 1), ipv4: blocked by the kill switch"
 		oifname "wana" meta nfproto ipv6 meta l4proto tcp counter name ks_forward_1_ipv6 reject with tcp reset comment "uplink a (id 1), ipv6: blocked by the kill switch"
@@ -381,6 +458,11 @@ table inet polywan {
 		udp sport 68 udp dport 67 return
 		udp sport 546 udp dport 547 return
 		ct state related meta l4proto { icmp, ipv6-icmp } return
+		# FR-KS-9: the rejected packets' destinations, each update in a rule of its own before the rejects.
+		meta l4proto { tcp, udp } update @rejected_output_v4 { oifname . ip daddr . meta l4proto . th dport . meta mark & 0xff00ffff }
+		meta l4proto != { tcp, udp } update @rejected_output_v4_proto { oifname . ip daddr . meta l4proto . meta mark & 0xff00ffff }
+		meta l4proto { tcp, udp } update @rejected_output_v6 { oifname . ip6 daddr . meta l4proto . th dport . meta mark & 0xff00ffff }
+		meta l4proto != { tcp, udp } update @rejected_output_v6_proto { oifname . ip6 daddr . meta l4proto . meta mark & 0xff00ffff }
 		oifname "wana" meta nfproto ipv4 meta l4proto tcp counter name ks_output_1_ipv4 reject with tcp reset comment "uplink a (id 1), ipv4: blocked by the kill switch"
 		oifname "wana" meta nfproto ipv4 counter name ks_output_1_ipv4 reject with icmpx admin-prohibited comment "uplink a (id 1), ipv4: blocked by the kill switch"
 		oifname "wana" meta nfproto ipv6 meta l4proto tcp counter name ks_output_1_ipv6 reject with tcp reset comment "uplink a (id 1), ipv6: blocked by the kill switch"

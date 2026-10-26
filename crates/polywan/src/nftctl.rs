@@ -478,9 +478,11 @@ pub async fn ruleset(nft: &Path) -> Result<Value, String> {
     json(nft, &["-j", "-t", "list", "ruleset"]).await
 }
 
-/// The JSON listing of PolyWAN's named counters (FR-FW-7, FR-KS-6).
+/// The JSON listing of PolyWAN's table as it is, for its named counters
+/// (FR-FW-7, FR-KS-6) and its records of rejected packets with theirs
+/// (FR-KS-9): one `nft` run for both.
 pub async fn counters(nft: &Path) -> Result<Value, String> {
-    json(nft, &["-j", "list", "counters", "table", "inet", TABLE]).await
+    json(nft, &["-j", "list", "table", "inet", TABLE]).await
 }
 
 /// The JSON listing of every chain, without rules (FR-FW-7).
@@ -525,7 +527,8 @@ pub fn normalize(mut v: Value) -> Value {
     v
 }
 
-/// Moves the elements of the runtime sets (FR-FW-5) out of the structure.
+/// Moves the elements of the runtime sets (FR-FW-5) out of the structure,
+/// and leaves those of the record sets out (FR-KS-9).
 pub fn split(mut v: Value) -> Listing {
     let mut elements = BTreeMap::new();
     for o in v
@@ -540,7 +543,12 @@ pub fn split(mut v: Value) -> Listing {
         let Some(name) = set.get("name").and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
-        if nft::runtime_set(&name) {
+        // The kill switch's records (FR-KS-9): what the ruleset wrote, and
+        // how much of it (`count`, nft 1.1), are no part of the structure.
+        if nft::record_set(&name) {
+            set.remove("elem");
+            set.remove("count");
+        } else if nft::runtime_set(&name) {
             let e = match set.remove("elem") {
                 Some(Value::Array(a)) => a,
                 Some(x) => vec![x],
@@ -688,6 +696,8 @@ pub fn element_drift(desired: &nft::Table, listed: &BTreeMap<String, Vec<Value>>
                 });
                 have.collect::<Option<Vec<_>>>().is_some_and(|h| merged(h) == want)
             }
+            // Never compared: the ruleset writes the records (FR-KS-9).
+            nft::SetKind::Record { .. } => true,
             nft::SetKind::Mark | nft::SetKind::MarkIntervals | nft::SetKind::Ifname => {
                 let want: BTreeSet<Canonical> = set
                     .elements
@@ -978,6 +988,24 @@ mod tests {
         assert_eq!(b.elements["portal_1"].len(), 1);
         // A structural set keeps its elements: a rename replaces the table.
         assert!(a.structure.to_string().contains(r#""elem":["wana"]"#));
+    }
+
+    /// FR-KS-9: what the ruleset wrote into a record set, and its count
+    /// (nft 1.1), leave the structure and are no runtime elements.
+    #[test]
+    fn record_sets_leave_their_elements_out() {
+        let listing = |extra: &str| -> Value {
+            serde_json::from_str(&format!(
+                r#"{{"nftables":[{{"set":{{"family":"inet","name":"rejected_output_v4","table":"polywan","type":["ifname","ipv4_addr","inet_proto","inet_service","mark"],"handle":6,"size":4096,"flags":["timeout","dynamic"],"timeout":600{extra},"stmt":[{{"counter":null}}]}}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let empty = split(normalize(listing("")));
+        let full = split(normalize(listing(
+            r#","count":1,"elem":[{"elem":{"val":{"concat":["wana","192.0.2.1","udp",1194,0]},"expires":599,"counter":{"packets":3,"bytes":90}}}]"#,
+        )));
+        assert_eq!(empty, full);
+        assert!(full.elements.is_empty());
     }
 
     fn table_with(sets: Vec<nft::Set>) -> nft::Table {

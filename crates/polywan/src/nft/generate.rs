@@ -78,6 +78,20 @@ fn local_set(id: UplinkId, f: Family) -> String {
     format!("local_{id}_{}", if f == Family::V4 { "v4" } else { "v6" })
 }
 
+/// FR-KS-9's record set of a rejecting stage and family, with the
+/// destination port (TCP and UDP) or without it (other protocols).
+fn record_set(stage: Stage, f: Family, port: bool) -> String {
+    let f = if f == Family::V4 { "v4" } else { "v6" };
+    if port {
+        format!("rejected_{}_{f}", stage.word())
+    } else {
+        format!("rejected_{}_{f}_proto", stage.word())
+    }
+}
+
+/// The stages that reject, and so record what they reject (FR-KS-9).
+const REJECTING: [Stage; 2] = [Stage::Forward, Stage::Output];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Forward,
@@ -863,6 +877,23 @@ impl<'a> Gen<'a> {
             ));
             self.forwarded_counts(&mut l, "ks");
         }
+        if stage != Stage::Post && !self.uplinks.is_empty() {
+            l.push(Line::Note(
+                "FR-KS-9: the rejected packets' destinations, each update in a rule of its own before the rejects.",
+            ));
+            for f in Family::ALL {
+                for (port, l4) in [
+                    (true, Match::L4(vec![L4::Tcp, L4::Udp])),
+                    (false, Match::NotL4(vec![L4::Tcp, L4::Udp])),
+                ] {
+                    l.push(Line::Rule(Rule::new(vec![l4]).set(Statement::Update {
+                        set: record_set(stage, f, port),
+                        family: f,
+                        port,
+                    })));
+                }
+            }
+        }
         for (u, name) in &self.uplinks {
             for f in Family::ALL {
                 let counter = Statement::Count(kill_switch_counter(stage, u.id, f));
@@ -1123,6 +1154,22 @@ impl<'a> Gen<'a> {
             });
         }
         if self.kill_switch {
+            for stage in REJECTING {
+                for f in Family::ALL {
+                    for port in [true, false] {
+                        v.push(Set {
+                            name: record_set(stage, f, port),
+                            kind: SetKind::Record { family: f, port },
+                            comment: format!(
+                                "{f} destinations the {} stage rejected{} (FR-KS-9)",
+                                stage.title(),
+                                if port { ", TCP and UDP" } else { ", other protocols" }
+                            ),
+                            elements: Vec::new(),
+                        });
+                    }
+                }
+            }
             for (u, _) in &self.uplinks {
                 v.push(Set {
                     name: portal_set(u.id),

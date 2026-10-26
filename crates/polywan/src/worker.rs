@@ -119,8 +119,9 @@ pub enum NftJob {
     /// Lists PolyWAN's table, the flowtables and the rules of the ruleset
     /// (FR-REC-6, FR-CT-2, FR-CT-6, FR-ROUTE-10).
     Inspect { seq: u64, nft: PathBuf },
-    /// Lists PolyWAN's named counters (FR-FW-7, FR-KS-6) and, with
-    /// `chains`, every chain (FR-FW-7's text).
+    /// Lists PolyWAN's table for its named counters (FR-FW-7, FR-KS-6) and
+    /// its records of rejected packets (FR-KS-9) and, with `chains`, every
+    /// chain (FR-FW-7's text).
     Counters { seq: u64, nft: PathBuf, chains: bool },
 }
 
