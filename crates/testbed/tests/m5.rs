@@ -229,6 +229,7 @@ fn as64_a_wireguard_overlay_takes_the_default_stage(fam: Family) -> Result<()> {
         Ok(polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1105:")))
     })?;
     let took = start.elapsed();
+    eprintln!("{fam}: derived and installed in {took:?}");
     assert!(
         took < Duration::from_secs(1),
         "{fam}: derived and installed in {took:?}"
@@ -726,7 +727,7 @@ fn tailscale_router(
 
 /// AS-64 and AS-69 with tailscaled itself (namespace part): headscale and
 /// an exit node on the internet node, the control server by address on a
-/// port other than 443; with the kill switch on, tailscaled started after
+/// port other than 443 (on 443: the next test); with the kill switch on, tailscaled started after
 /// PolyWAN comes up (its first marked connections, rejected before the
 /// derivation, are retried), the Tailscale overlay is derived from its own
 /// rules, the router's and the downlink's new flows go through the exit
@@ -736,6 +737,18 @@ fn tailscale_router(
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as69_a_tailscale_overlay_comes_up_under_the_kill_switch() -> Result<()> {
+    tailscale_under_the_kill_switch(8080)
+}
+
+/// The same with the control server on port 443, the port tailscaled
+/// falls back to after a blocked attempt (S6c round 5).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_a_tailscale_overlay_with_its_control_server_on_443() -> Result<()> {
+    tailscale_under_the_kill_switch(443)
+}
+
+fn tailscale_under_the_kill_switch(port: u16) -> Result<()> {
     // FR-CFG-16: a field overlapping Tailscale's byte refuses its overlay
     // (as57 covers the refusal).
     if polywan::mask() & TAILSCALE != 0 {
@@ -743,7 +756,7 @@ fn as69_a_tailscale_overlay_comes_up_under_the_kill_switch() -> Result<()> {
     }
     let fam = Family::V4;
     let t = build();
-    let hs = t.start_headscale(8080, None)?;
+    let hs = t.start_headscale(port, None)?;
     let (_exit, exit_ip) = t.start_exit_node(&hs)?;
     let mut f = t.prepare_polywan(&overlay_config(
         &[fam],
@@ -812,6 +825,8 @@ fn as69_a_tailscale_overlay_comes_up_under_the_kill_switch() -> Result<()> {
     assert!(through_tailscale(&r), "the router's own flows: {r:?}");
     no_server_traffic(&egress.since(&mark)?, "the whole run");
     let s = f.status()?;
+    // The router's DNS (the host's resolver, where the namespace inherits
+    // it) is not tailscaled's transport: FR-KS-9 reports it as DNS.
     let undeclared: Vec<_> = blocked(&s)
         .into_iter()
         .filter(|b| b["report"] == "undeclared_vpn")
@@ -824,7 +839,7 @@ fn as69_a_tailscale_overlay_comes_up_under_the_kill_switch() -> Result<()> {
     assert!(
         !events
             .iter()
-            .any(|(seq, kind, _)| *seq > after && kind == "kill_switch_blocked"),
+            .any(|(seq, kind, line)| *seq > after && kind == "kill_switch_blocked" && !line.contains("DNS queries")),
         "{events:?}"
     );
     Ok(())
@@ -2747,5 +2762,1020 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
     })?;
     let _ = marked.kill();
     let _ = marked.wait();
+    Ok(())
+}
+
+/// One UDP datagram from `node` to `dst`, bound to `device` (broadcast
+/// allowed): the link's own discovery and broadcast traffic, which no
+/// route of the policy stages sends through an uplink.
+fn udp_on(t: &Topology, node: Node, device: &str, dst: &str, port: u16) -> Result<()> {
+    let family = if dst.contains(':') { 10 } else { 2 };
+    t.ns(node).run(
+        "python3",
+        [
+            "-c",
+            &format!(
+                "import socket\ns = socket.socket({family}, socket.SOCK_DGRAM)\ns.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'{device}')\ns.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)\ntry:\n    s.sendto(b'polywan-testbed', ('{dst}', {port}))\nexcept OSError:\n    pass\n"
+            ),
+        ],
+    )?;
+    Ok(())
+}
+
+/// A mark bit outside the PolyWAN field, Tailscale's byte and the
+/// overlay's transport mark: another program's.
+fn foreign_bit() -> u32 {
+    let taken = polywan::mask() | TAILSCALE | transport_mark();
+    (0..32).map(|b| 1u32 << b).find(|b| b & taken == 0).expect("a free bit")
+}
+
+/// AS-68 (namespace part), the flows the kill switch finds in place and
+/// DNS through the router: a downlink TCP flow and a one-way UDP flow
+/// opened in clear before the kill switch is enabled (the UDP flow's
+/// policy added by the same reload) send nothing more through an uplink
+/// once the stages are installed, the TCP flow reset, while a new UDP flow
+/// of that policy leaves through A; an inner flow through the tunnel
+/// crosses the overlay's withdrawal without a packet in clear and resumes;
+/// the downlink's DNS through the router's forwarder, and the router's own
+/// upstream DNS, go through the tunnel while it is usable and are
+/// rejected, never in clear, while it is withdrawn (FR-KS-1 to FR-KS-4,
+/// INV-1, INV-2).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as68_flows_in_place_and_dns_through_the_router() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let sink = testbed::plan::server(fam, 12);
+    let sink_port = testbed::plan::UDP_SINK_PORT;
+    let config = |ks: bool| {
+        let policy = if ks {
+            format!(
+                "[[policy]]\nname = \"sink-a\"\nfamily = \"ipv4\"\nuplink = \"a\"\nprotocol = \"udp\"\ndestination_port = {sink_port}\n"
+            )
+        } else {
+            String::new()
+        };
+        // Both families: turning the kill switch on with IPv6 offered and
+        // not enabled is a reload FR-KS-6 rejects.
+        overlay_config(&Family::ALL, &["wg0"], &format!("overlay_kill_switch = {ks}"), &policy)
+    };
+    let mut f = t.prepare_polywan(&config(false))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let dns = t.start_dns(&[("svc.test", testbed::plan::server(fam, 5))])?;
+    let upstream = testbed::plan::dns_server(fam);
+    // Flows in clear before the kill switch.
+    let tcp = t.start_flow(Node::Client, testbed::plan::server(fam, 1), Duration::from_millis(100))?;
+    let old_port = 41500;
+    let mut udp = t.ns(Node::Client).spawn(
+        &t.agent_bin().to_string_lossy(),
+        [
+            "agent".to_owned(),
+            "udp-send".into(),
+            "--src-port".into(),
+            old_port.to_string(),
+            "--count".into(),
+            "150".into(),
+            "--interval-ms".into(),
+            "100".into(),
+            format!("{sink}:{sink_port}"),
+        ],
+        &t.dir().join("udp-old.log"),
+    )?;
+    wg_quick(&t, fam, Some(1))?;
+    wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
+    let mut egress = t.capture_uplinks()?;
+    f.write_config(&config(true))?;
+    let out = f.reload_cli()?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    t.wait_for("the stages", Duration::from_secs(5), || Ok(stages_installed(&t)))?;
+    let mark = egress.mark()?;
+    std::thread::sleep(Duration::from_millis(1500));
+    t.udp_send(Node::Client, sink, 41501, 3, Duration::from_millis(5))?;
+    std::thread::sleep(Duration::from_millis(300));
+    let seen = egress.since(&mark)?;
+    let report = tcp.stop()?;
+    assert!(
+        report.error.is_some(),
+        "the TCP flow opened before is reset: {report:?}"
+    );
+    let old: Vec<_> = seen
+        .iter()
+        .filter(|(_, p)| p.dst == Some(sink) && p.sport == Some(old_port))
+        .collect();
+    assert!(old.is_empty(), "the one-way UDP flow opened before: {old:?}");
+    let new = seen
+        .iter()
+        .filter(|(u, p)| *u == Uplink::A && p.dst == Some(sink) && p.sport == Some(41501))
+        .count();
+    assert_eq!(new, 3, "a new flow of the policy");
+    let to_server_1: Vec<_> = seen
+        .iter()
+        .filter(|(_, p)| p.dst == Some(testbed::plan::server(fam, 1)))
+        .collect();
+    assert!(to_server_1.is_empty(), "the TCP flow opened before: {to_server_1:?}");
+    let _ = udp.kill();
+    let _ = udp.wait();
+
+    // An inner flow across the withdrawal.
+    let dsts = servers(fam, 1, 3, TCP_PORT);
+    let timeout = Duration::from_secs(2);
+    t.wait_for("traffic through the tunnel", Duration::from_secs(20), || {
+        Ok(through_tunnel(&t.connect_to(Node::Client, &dsts, 3, false, timeout)?))
+    })?;
+    let inner = t.start_flow(Node::Client, testbed::plan::server(fam, 2), Duration::from_millis(100))?;
+    let mark = egress.mark()?;
+    t.router().ip(&format!("route del default dev wg0 table {TABLE}"))?;
+    f.wait_status(&t, "withdrawn", Duration::from_secs(2), |s| {
+        overlay(s)["families"]["ipv4"]["default_route"] == "withdrawn"
+    })?;
+    // The router's forwarder and the router's own DNS, withdrawn.
+    let forwarder = testbed::plan::LAN_ROUTER_V4;
+    let log = t.dir().join("forwarder.log");
+    let mut fwd = t.router().spawn(
+        "dnsmasq",
+        [
+            "--keep-in-foreground".to_owned(),
+            "--conf-file=/dev/null".into(),
+            "--no-resolv".into(),
+            "--no-hosts".into(),
+            "--port=53".into(),
+            "--user=root".into(),
+            "--bind-interfaces".into(),
+            format!("--listen-address={forwarder}"),
+            format!("--server={upstream}"),
+            "--cache-size=0".into(),
+            "--log-queries".into(),
+            "--log-facility=-".into(),
+        ],
+        &log,
+    )?;
+    std::thread::sleep(Duration::from_millis(500));
+    let query = |node: Node, name: &str, server: &str| -> Result<bool> {
+        Ok(t.ns(node)
+            .output("host", ["-W", "2", "-t", "A", name, server])?
+            .status
+            .success())
+    };
+    assert!(
+        !query(Node::Client, "w1.svc.test", &forwarder.to_string())?,
+        "downlink DNS, withdrawn"
+    );
+    assert!(
+        !query(Node::Router, "w2.svc.test", &upstream.to_string())?,
+        "router DNS, withdrawn"
+    );
+    t.router().ip(&format!("route add default dev wg0 table {TABLE}"))?;
+    std::thread::sleep(Duration::from_secs(4));
+    let gap = egress.since(&mark)?;
+    no_server_traffic(&gap, "the inner flow while withdrawn");
+    let to_dns: Vec<_> = gap.iter().filter(|(_, p)| p.dst == Some(upstream)).collect();
+    assert!(to_dns.is_empty(), "DNS in clear: {to_dns:?}");
+    let r = inner.stop()?;
+    assert!(
+        r.error.is_none() && r.received > 0 && r.max_gap_ms < 8000,
+        "the inner flow resumed: {r:?}"
+    );
+    // Usable again: both through the tunnel.
+    t.wait_for("DNS through the tunnel", Duration::from_secs(10), || {
+        query(Node::Client, "u1.svc.test", &forwarder.to_string())
+    })?;
+    assert!(
+        query(Node::Router, "u2.svc.test", &upstream.to_string())?,
+        "router DNS, usable"
+    );
+    let queries = std::fs::read_to_string(&dns.log)?;
+    assert!(
+        queries.contains("u1.svc.test") && queries.contains("u2.svc.test"),
+        "{queries}"
+    );
+    assert!(
+        !queries.contains("w1.svc.test") && !queries.contains("w2.svc.test"),
+        "{queries}"
+    );
+    let _ = fwd.kill();
+    let _ = fwd.wait();
+    Ok(())
+}
+
+/// AS-68 (namespace part), the negative controls beyond the core's subset,
+/// with a usable WireGuard overlay and the local-network key off: a
+/// foreign route chain that moves the router's tunnel traffic onto an
+/// uplink after the output stage is dropped by the final stage; a reply
+/// that a foreign rule forces through the wrong uplink never leaves, and
+/// the inbound connection does not complete; mDNS from the router is
+/// rejected; a router flow from a temporary IPv6 address of A is rejected
+/// within 1 s; no packet of these reaches a provider (FR-KS-2, INV-1,
+/// INV-5).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as68_foreign_steering_and_the_remaining_negative_controls() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    wg_quick(&t, fam, Some(1))?;
+    let f = t.start_polywan(&overlay_config(
+        &Family::ALL,
+        &["wg0"],
+        "overlay_kill_switch = true",
+        "",
+    ))?;
+    f.wait_installed(&t)?;
+    wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
+    let _servers = serve_in(&t, Node::Router)?;
+    let r = t.router();
+    let mut egress = t.capture_uplinks()?;
+    let timeout = Duration::from_secs(2);
+    let dsts = servers(fam, 1, 3, TCP_PORT);
+    t.wait_for("traffic through the tunnel", Duration::from_secs(20), || {
+        Ok(through_tunnel(&t.connect_to(Node::Router, &dsts, 3, false, timeout)?))
+    })?;
+    let mark = egress.mark()?;
+
+    // A foreign route chain after the output stage steers server 9 onto A.
+    let bit = foreign_bit();
+    let gw = gateway(&t, fam, Uplink::A)?;
+    let target = testbed::plan::server(fam, 9);
+    r.ip(&format!("route add default via {gw} dev wana table 1234"))?;
+    r.ip(&format!("rule add fwmark {bit:#x}/{bit:#x} lookup 1234 priority 50"))?;
+    r.nft(&format!(
+        "table inet steer {{\n  chain out {{\n    type route hook output priority 10; policy accept;\n    ip daddr {target} meta mark set meta mark | {bit:#x}\n  }}\n}}\n"
+    ))?;
+    let dropped = r.counter("inet", "polywan", "ks_post_1_ipv4")?;
+    let c = t.connect_to(Node::Router, &servers(fam, 9, 1, TCP_PORT), 2, false, timeout)?;
+    assert!(c.iter().all(|c| c.outcome != Outcome::Ok), "steered onto A: {c:?}");
+    assert!(
+        r.counter("inet", "polywan", "ks_post_1_ipv4")? > dropped,
+        "the final stage dropped the steered packets"
+    );
+    r.run("nft", ["delete", "table", "inet", "steer"])?;
+    r.ip(&format!("rule del fwmark {bit:#x}/{bit:#x} lookup 1234 priority 50"))?;
+
+    // A reply forced through B by a foreign rule.
+    let a = address(&t, fam, Uplink::A)?;
+    let gw_b = gateway(&t, fam, Uplink::B)?;
+    r.ip(&format!("route add default via {gw_b} dev wanb table 1235"))?;
+    r.ip(&format!("rule add from {a} lookup 1235 priority 51"))?;
+    let c = t.connect_to(Node::Inet, &[endpoint(&a, TCP_PORT)], 1, false, timeout)?;
+    assert_ne!(
+        c[0].outcome,
+        Outcome::Ok,
+        "the inbound connection with its replies on B: {c:?}"
+    );
+    r.ip(&format!("rule del from {a} lookup 1235 priority 51"))?;
+
+    // mDNS from the router, through A.
+    udp_on(&t, Node::Router, "wana", "224.0.0.251", 5353)?;
+
+    // A temporary IPv6 address of A.
+    r.run("sysctl", ["-qw", "net.ipv6.conf.wana.use_tempaddr=2"])?;
+    t.ns(Node::IspA).run(
+        &t.agent_bin().to_string_lossy(),
+        [
+            "agent",
+            "send-ra",
+            "--device",
+            "wan",
+            "--lifetime",
+            "1800",
+            "--flags",
+            "192",
+            "--prefix",
+            "2001:db8:a:ffff::",
+        ],
+    )?;
+    let mut temporary = String::new();
+    t.wait_for("a temporary address on wana", Duration::from_secs(10), || {
+        temporary = r
+            .ip("-6 -o addr show dev wana scope global temporary")?
+            .split_whitespace()
+            .skip_while(|w| *w != "inet6")
+            .nth(1)
+            .and_then(|a| a.split('/').next())
+            .unwrap_or_default()
+            .to_owned();
+        Ok(!temporary.is_empty())
+    })?;
+    let bound = testbed::agent::Binding {
+        source: Some(temporary.parse()?),
+        device: None,
+    };
+    let c = t.connect_bound(
+        Node::Router,
+        &servers(Family::V6, 1, 3, TCP_PORT),
+        3,
+        false,
+        timeout,
+        &bound,
+    )?;
+    assert!(rejected_fast(&c), "from the temporary address {temporary}: {c:?}");
+
+    std::thread::sleep(Duration::from_millis(300));
+    let seen = egress.since(&mark)?;
+    no_server_traffic(&seen, "steered, wrong uplink, temporary address");
+    let on_b: Vec<_> = seen
+        .iter()
+        .filter(|(u, p)| *u == Uplink::B && p.src == a.parse().ok() && p.sport == Some(TCP_PORT))
+        .collect();
+    // The transport's own packets from A's address may take B too (the
+    // foreign rule matches them): an exception on every line.
+    assert!(on_b.is_empty(), "A's replies on B: {on_b:?}");
+    let mdns: Vec<_> = seen
+        .iter()
+        .filter(|(_, p)| p.dst == "224.0.0.251".parse().ok())
+        .collect();
+    assert!(mdns.is_empty(), "mDNS with the key off: {mdns:?}");
+    Ok(())
+}
+
+/// AS-69's cold starts of a wg-quick overlay with an IP endpoint and
+/// without `PersistentKeepalive` (namespace part), in both orders: the
+/// tunnel before PolyWAN, and PolyWAN before the tunnel; with the kill
+/// switch on, the first handshake (started by traffic alone) completes and
+/// the downlink's and the router's flows go through the tunnel; nothing
+/// leaves in clear (the first handshake's delay printed; FR-KS-5, INV-3).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_wg_quick_cold_starts_without_keepalive() -> Result<()> {
+    let fam = Family::V4;
+    for tunnel_first in [true, false] {
+        let t = build();
+        let config = overlay_config(&[fam], &["wg0"], "overlay_kill_switch = true", "");
+        if tunnel_first {
+            wg_quick(&t, fam, None)?;
+        }
+        let f = t.start_polywan(&config)?;
+        f.wait_installed(&t)?;
+        let mut egress = t.capture_uplinks()?;
+        let mark = egress.mark()?;
+        let created = Instant::now();
+        if !tunnel_first {
+            wg_quick(&t, fam, None)?;
+        }
+        wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+        let dsts = servers(fam, 1, 3, TCP_PORT);
+        let timeout = Duration::from_secs(3);
+        t.wait_for("traffic through the tunnel", Duration::from_secs(30), || {
+            Ok(through_tunnel(&t.connect_to(Node::Client, &dsts, 3, false, timeout)?))
+        })?;
+        eprintln!(
+            "tunnel first: {tunnel_first}; traffic through the tunnel {:?} after the later start",
+            created.elapsed()
+        );
+        assert!(
+            through_tunnel(&t.connect_to(Node::Router, &dsts, 3, false, timeout)?),
+            "the router's flows, tunnel first: {tunnel_first}"
+        );
+        no_server_traffic(&egress.since(&mark)?, &format!("tunnel first: {tunnel_first}"));
+    }
+    Ok(())
+}
+
+/// The elements of the transport set of WireGuard's selector.
+fn transport_elements(t: &Topology) -> Result<usize> {
+    let name = format!("transport_{:08x}", !polywan::mask());
+    let v: serde_json::Value = serde_json::from_str(&t.router().sh(&format!("nft -j list set inet polywan {name}"))?)?;
+    Ok(v["nftables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o["set"]["elem"].as_array())
+        .map(Vec::len)
+        .sum())
+}
+
+/// The router's rules matching the overlay's transport mark: its escapes.
+fn escapes(t: &Topology) -> Result<Vec<String>> {
+    let needle = format!("fwmark {:#x}/", transport_mark());
+    Ok(t.router()
+        .ip("rule")?
+        .lines()
+        .filter(|l| l.contains(&needle))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// AS-69's injected failures around a transport (namespace part), with
+/// the kill switch on: while the nftables transactions fail, the derived
+/// transport has neither its set element nor its escapes, and its packets
+/// never reach a provider; with the element installed and the escapes
+/// failing, nothing leaves in clear; once both succeed, the escapes
+/// appear and the tunnel carries traffic (FR-REC-1, FR-KS-5, INV-3).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_a_transport_never_escapes_without_its_element() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let mut f = t.prepare_polywan(&overlay_config(&[fam], &["wg0"], "overlay_kill_switch = true", ""))?;
+    let faults = f.dir.join("faults");
+    f.set_env("POLYWAN_TEST_FAULTS", &faults.display().to_string());
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let steps = |text: &str| -> bool {
+        std::fs::read_to_string(faults.with_extension("steps"))
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l.contains(text) && l.ends_with(" failed"))
+    };
+    // Every nftables transaction fails: no element, no escapes.
+    std::fs::write(&faults, "match:apply the nftables")?;
+    wg_quick(&t, fam, Some(1))?;
+    wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+    t.wait_for("the transaction's failure", Duration::from_secs(10), || {
+        Ok(steps("apply the nftables"))
+    })?;
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(transport_elements(&t)?, 0, "no element while its transaction fails");
+    assert!(
+        escapes(&t)?.is_empty(),
+        "no escape without its element: {:?}",
+        escapes(&t)?
+    );
+    let endpoint_ip = testbed::plan::wg_endpoint(1, fam);
+    let transport: Vec<_> = egress
+        .since(&mark)?
+        .into_iter()
+        .filter(|(_, p)| p.dst == Some(endpoint_ip))
+        .collect();
+    assert!(transport.is_empty(), "the transport without its element: {transport:?}");
+    // The element installed, its escapes failing.
+    std::fs::write(&faults, "match:Escape")?;
+    t.wait_for("the element", Duration::from_secs(30), || {
+        Ok(transport_elements(&t)? > 0)
+    })?;
+    t.wait_for("the escapes' failure", Duration::from_secs(10), || Ok(steps("Escape")))?;
+    assert!(escapes(&t)?.is_empty(), "{:?}", escapes(&t)?);
+    let r = t.connect_to(
+        Node::Client,
+        &servers(fam, 1, 3, TCP_PORT),
+        3,
+        false,
+        Duration::from_secs(2),
+    )?;
+    assert!(r.iter().all(|c| c.outcome != Outcome::Ok), "nothing passes yet: {r:?}");
+    no_server_traffic(&egress.since(&mark)?, "the failures");
+    // Both succeed: the escapes follow, the tunnel carries traffic.
+    std::fs::write(&faults, "")?;
+    t.wait_for("the escapes", Duration::from_secs(30), || Ok(!escapes(&t)?.is_empty()))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
+    let dsts = servers(fam, 1, 3, TCP_PORT);
+    t.wait_for("traffic through the tunnel", Duration::from_secs(20), || {
+        Ok(through_tunnel(&t.connect_to(
+            Node::Client,
+            &dsts,
+            3,
+            false,
+            Duration::from_secs(2),
+        )?))
+    })?;
+    no_server_traffic(&egress.since(&mark)?, "the whole run");
+    Ok(())
+}
+
+/// AS-69's MTU case with tailscaled itself (namespace part): with a
+/// Tailscale exit node in use, PolyWAN restarted beside a wg-quick tunnel
+/// whose file sets no `MTU` warns with the line to add, at startup and in
+/// `check-config` (`overlay_mtu_missing`, FR-ROUTE-7).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_a_wireguard_overlay_without_mtu_beside_a_tailscale_exit_node() -> Result<()> {
+    if polywan::mask() & TAILSCALE != 0 {
+        return Ok(());
+    }
+    let fam = Family::V4;
+    let t = build();
+    let hs = t.start_headscale(8080, None)?;
+    let (_exit, exit_ip) = t.start_exit_node(&hs)?;
+    let _ts = tailscale_router(&t, &hs, exit_ip)?;
+    // A name of its own: /etc/wireguard is the host's.
+    let wg = format!("wgm{}", std::process::id() % 100_000);
+    let peer = t.start_wireguard_peer(1)?;
+    t.wireguard_client(
+        &peer,
+        &WgClient {
+            ifname: wg.clone(),
+            endpoint: fam,
+            fwmark: Some(transport_mark()),
+            table: Some(TABLE),
+            keepalive: Some(1),
+            ..WgClient::default()
+        },
+    )?;
+    let _file = WgQuickFile::write(
+        &wg,
+        &format!("{}:{}", testbed::plan::wg_endpoint(1, fam), testbed::plan::wg_port(1)),
+    )?;
+    let mut f = t.prepare_polywan(&overlay_config(&[fam], &["tailscale0", &wg], "", ""))?;
+    let socket = t.dir().join("tailscaled-tailscale0").join("sock");
+    f.set_env("POLYWAN_TEST_TAILSCALE_SOCKET", &socket.display().to_string());
+    for start in ["first", "restart"] {
+        f.start(&t)?;
+        f.wait_installed(&t)?;
+        f.wait_status(&t, "both derived", Duration::from_secs(15), |s| {
+            overlay_named(s, "tailscale0")["derivation"] == "derived"
+                && overlay_named(s, &wg)["derivation"] == "derived"
+        })?;
+        f.wait_log(&t, "overlay_mtu_missing", 1, Duration::from_secs(5))
+            .with_context(|| format!("{start}: {}", f.log()))?;
+        f.stop()?;
+    }
+    let text = polywan::output_text(&f.cli_config(&["check-config"])?);
+    expect_code_in_log(&text, Code::OverlayMtuMissing);
+    assert!(
+        text.contains(&format!(
+            "add this line under [Interface] in /etc/wireguard/{wg}.conf: MTU = "
+        )),
+        "{text}"
+    );
+    Ok(())
+}
+
+/// AS-70 (namespace part), the window under other DNS transports, reloads,
+/// a stall and a crash, with a peer without an endpoint holding wg0's
+/// window open: the router's DNS over TCP and its connections to port 853
+/// leave through a line, its port 443 and the downlink's DNS never do;
+/// five reloads in a row neither reopen nor extend the window; while the
+/// daemon is stopped (SIGSTOP) and after a SIGKILL, the kernel's timeout
+/// keeps counting down; the next start removes the crashed run's window
+/// (no window within 10 minutes); once the tunnel's routes are installed,
+/// a name resolved again is observed, not required (FR-KS-10).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as70_the_window_under_tcp_tls_reloads_a_stall_and_a_crash() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let peer = t.start_wireguard_peer(1)?;
+    let host = "wg1.vpn.test";
+    let dns = t.start_dns(&[(host, testbed::plan::wg_endpoint(1, fam))])?;
+    let server = testbed::plan::dns_server(fam);
+    let config = overlay_config(
+        &[fam],
+        &[],
+        "overlay_kill_switch = true",
+        "[[overlay]]\ninterface = \"wg0\"\nbootstrap_dns = true\n",
+    );
+    let mut f = t.prepare_polywan(&config)?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let client = WgClient {
+        endpoint: fam,
+        fwmark: Some(transport_mark()),
+        table: Some(TABLE),
+        keepalive: Some(1),
+        ..WgClient::default()
+    };
+    t.wireguard_client_without_endpoint(&peer, &client)?;
+    t.wait_for("the window", Duration::from_secs(10), || Ok(window_left(&t)?.is_some()))?;
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    // DNS over TCP and port 853 from the router; 443 and the downlink's DNS.
+    let tcp = t
+        .router()
+        .output("host", ["-T", "-W", "2", "-t", "A", host, &server.to_string()])?;
+    assert!(tcp.status.success(), "DNS over TCP: {}", polywan::output_text(&tcp));
+    t.connect_to(
+        Node::Router,
+        &[endpoint(&server.to_string(), 853)],
+        1,
+        false,
+        Duration::from_secs(2),
+    )?;
+    t.connect_to(
+        Node::Router,
+        &[endpoint(&server.to_string(), 443)],
+        1,
+        false,
+        Duration::from_secs(2),
+    )?;
+    let fwd = t
+        .ns(Node::Client)
+        .output("host", ["-W", "1", "-t", "A", "fwd.vpn.test", &server.to_string()])?;
+    assert!(
+        !fwd.status.success(),
+        "the downlink's DNS: {}",
+        polywan::output_text(&fwd)
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let seen = egress.since(&mark)?;
+    let syn_to = |port: u16| {
+        seen.iter()
+            .any(|(_, p)| p.dst == Some(server) && p.dport == Some(port) && p.is_syn())
+    };
+    assert!(
+        syn_to(53) && syn_to(853) && !syn_to(443),
+        "{}",
+        testbed::capture::listing(seen.iter().map(|(_, p)| p))
+    );
+    let queries = std::fs::read_to_string(&dns.log)?;
+    assert!(!queries.contains("fwd.vpn.test"), "{queries}");
+
+    // Reloads in a row.
+    let before = window_left(&t)?.context("the window before the reloads")?;
+    let after = f.latest_event()?;
+    for _ in 0..5 {
+        let out = f.reload_cli()?;
+        assert!(out.status.success(), "{}", polywan::output_text(&out));
+    }
+    let left = window_left(&t)?.context("the window after the reloads")?;
+    assert!(left <= before, "{before} then {left}");
+    let opened: Vec<_> = f
+        .events()?
+        .into_iter()
+        .filter(|(seq, kind, line)| *seq > after && kind == "bootstrap_window_changed" && line.contains("open"))
+        .collect();
+    assert!(opened.is_empty(), "reopened by reloads: {opened:?}");
+
+    // A stall, then a crash: the kernel counts down meanwhile.
+    let before = window_left(&t)?.context("the window before the stall")?;
+    f.signal("STOP")?;
+    std::thread::sleep(Duration::from_secs(3));
+    let stalled = window_left(&t)?.context("the window during the stall")?;
+    f.signal("CONT")?;
+    assert!(stalled + 2000 <= before, "{before} then {stalled}");
+    f.kill()?;
+    let crashed = window_left(&t)?.context("the window after the crash")?;
+    std::thread::sleep(Duration::from_secs(2));
+    let later = window_left(&t)?.context("the crashed run's window")?;
+    assert!(later + 1000 <= crashed && crashed <= 120_000, "{crashed} then {later}");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    t.wait_for("the crashed run's window removed", Duration::from_secs(5), || {
+        Ok(window_left(&t)?.is_none())
+    })?;
+    no_server_traffic(&egress.since(&mark)?, "the window's run");
+
+    // The tunnel up: a name resolved again, observed only.
+    t.wg_set_endpoint(&peer, &client)?;
+    t.wg_finish(&peer, &client)?;
+    t.router_wg(&format!("set wg0 peer {} persistent-keepalive 1", peer.server.public))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(15))
+        .with_context(|| {
+            format!(
+                "{}\n{}\n{}",
+                f.status()
+                    .map(|s| format!("{}\n{}", s["overlays"], s["kill_switch"]))
+                    .unwrap_or_default(),
+                t.router()
+                    .sh("wg show wg0; ip rule; nft list set inet polywan bootstrap")
+                    .unwrap_or_default(),
+                f.log()
+            )
+        })?;
+    let again = t.router_wg(&format!(
+        "set wg0 peer {} endpoint {host}:{}",
+        peer.server.public,
+        testbed::plan::wg_port(1)
+    ));
+    eprintln!("a name resolved again with the tunnel's routes installed: {again:?}");
+    Ok(())
+}
+
+/// The provider's link-local address on A's link.
+fn provider_link_local(t: &Topology) -> Result<String> {
+    t.ns(Node::IspA)
+        .ip("-6 -o addr show dev wan scope link")?
+        .split_whitespace()
+        .skip_while(|w| *w != "inet6")
+        .nth(1)
+        .and_then(|a| a.split('/').next())
+        .map(str::to_owned)
+        .context("the provider's link-local address")
+}
+
+/// Whether a SYN to `dst` port 8080 left through A since `mark`.
+fn syn_on_a(egress: &mut testbed::capture::Egress, mark: &[usize], dst: &str) -> Result<bool> {
+    let dst: IpAddr = dst.parse()?;
+    Ok(egress
+        .since(mark)?
+        .iter()
+        .any(|(u, p)| *u == Uplink::A && p.dst == Some(dst) && p.dport == Some(8080) && p.is_syn()))
+}
+
+/// AS-97 (namespace part), on-link shapes and their changes with the key
+/// on: a DHCPv6 `/128` address with an on-link `/64` route, and the
+/// provider's link-local address, pass; an on-link prefix whose lifetime
+/// expires passes until it expires, then stops within FR-DISC-5's bound;
+/// renumbering moves the exception to the new prefix; a removed address
+/// takes its prefix with it; the uplink's interface renamed and back keeps
+/// nothing stale and derives again; a route added during a burst of
+/// thousands of route notifications is found (FR-KS-12, FR-DISC-5).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as97_on_link_shapes_and_their_changes() -> Result<()> {
+    let t = build();
+    let families = [Family::V4, Family::V6];
+    let f = t.start_polywan(&overlay_config(
+        &families,
+        &["wg0"],
+        "overlay_kill_switch = true\noverlay_kill_switch_allow_local_network = true",
+        "",
+    ))?;
+    f.wait_installed(&t)?;
+    let (r, isp) = (t.router(), t.ns(Node::IspA));
+    let mut egress = t.capture_uplinks()?;
+    let allowed = |fam: Family, prefix: &str| -> Result<bool> {
+        let s = f.status()?;
+        Ok(lists(&local_of(&s, "a", fam)["allowed"], prefix, None))
+    };
+    // The status, then the kernel's set in its own transaction.
+    let wait_allowed = |fam: Family, prefix: &str, yes: bool, within: Duration| {
+        let set = format!(
+            "nft list set inet polywan local_1_{}",
+            if fam == Family::V4 { "v4" } else { "v6" }
+        );
+        t.wait_for(&format!("{prefix} allowed: {yes}"), within, || {
+            Ok(allowed(fam, prefix)? == yes && t.router().sh(&set)?.contains(prefix) == yes)
+        })
+    };
+
+    // A DHCPv6 /128 with an on-link /64.
+    isp.ip("-6 addr add fd75::1/64 dev wan nodad")?;
+    r.ip("-6 addr add fd75::5/128 dev wana nodad")?;
+    r.ip("-6 route add fd75::/64 dev wana proto ra")?;
+    wait_allowed(Family::V6, "fd75::/64", true, Duration::from_secs(5))?;
+    let mark = egress.mark()?;
+    router_tcp(&t, "[fd75::1]:8080")?;
+    assert!(syn_on_a(&mut egress, &mark, "fd75::1")?, "the DHCPv6 network's host");
+    // The provider's link-local address.
+    let ll = provider_link_local(&t)?;
+    let out = r.output("ping", ["-6", "-n", "-c", "1", "-W", "1", &format!("{ll}%wana")])?;
+    assert!(out.status.success(), "link-local {ll}: {}", polywan::output_text(&out));
+
+    // An on-link prefix that expires (an advertised prefix's lifetime).
+    isp.ip("-6 addr add fd76::1/64 dev wan nodad")?;
+    r.ip("-6 route add fd76::/64 dev wana expires 6")?;
+    wait_allowed(Family::V6, "fd76::/64", true, Duration::from_secs(5))?;
+    let mark = egress.mark()?;
+    router_tcp(&t, "[fd76::1]:8080")?;
+    assert!(syn_on_a(&mut egress, &mark, "fd76::1")?, "before its expiry");
+    wait_allowed(Family::V6, "fd76::/64", false, Duration::from_secs(12))?;
+    let mark = egress.mark()?;
+    router_tcp(&t, "[fd76::1]:8080")?;
+    assert!(!syn_on_a(&mut egress, &mark, "fd76::1")?, "after its expiry");
+
+    // Renumbering.
+    isp.ip("addr add 10.71.0.1/24 dev wan")?;
+    isp.ip("addr add 10.73.0.1/24 dev wan")?;
+    r.ip("route add 10.71.0.0/24 dev wana")?;
+    wait_allowed(Family::V4, "10.71.0.0/24", true, Duration::from_secs(5))?;
+    r.ip("route del 10.71.0.0/24 dev wana")?;
+    r.ip("route add 10.73.0.0/24 dev wana")?;
+    wait_allowed(Family::V4, "10.73.0.0/24", true, Duration::from_secs(5))?;
+    assert!(!allowed(Family::V4, "10.71.0.0/24")?, "the old prefix goes");
+    let mark = egress.mark()?;
+    router_tcp(&t, "10.73.0.1:8080")?;
+    router_tcp(&t, "10.71.0.1:8080")?;
+    assert!(syn_on_a(&mut egress, &mark, "10.73.0.1")?, "the new prefix");
+    assert!(!syn_on_a(&mut egress, &mark, "10.71.0.1")?, "the old prefix");
+
+    // An address removed takes its prefix.
+    isp.ip("addr add 10.74.0.1/24 dev wan")?;
+    r.ip("addr add 10.74.0.2/24 dev wana")?;
+    wait_allowed(Family::V4, "10.74.0.0/24", true, Duration::from_secs(5))?;
+    r.ip("addr del 10.74.0.2/24 dev wana")?;
+    wait_allowed(Family::V4, "10.74.0.0/24", false, Duration::from_secs(5))?;
+
+    // The interface renamed and back: derived again from what it holds.
+    r.ip("link set wana down")?;
+    r.ip("link set wana name wanx")?;
+    wait_allowed(Family::V4, "10.73.0.0/24", false, Duration::from_secs(5))?;
+    r.ip("link set wanx name wana")?;
+    r.ip("link set wana up")?;
+    r.ip("route replace 10.73.0.0/24 dev wana")?;
+    wait_allowed(Family::V4, "10.73.0.0/24", true, Duration::from_secs(10))?;
+    let mark = egress.mark()?;
+    router_tcp(&t, "10.73.0.1:8080")?;
+    assert!(syn_on_a(&mut egress, &mark, "10.73.0.1")?, "after the rename");
+
+    // A route added among a burst of notifications.
+    r.ip("link add pwburst type dummy")?;
+    r.ip("link set pwburst up")?;
+    let batch = t.dir().join("burst.batch");
+    let mut text = String::new();
+    for i in 0..4000u32 {
+        text += &format!("route add 10.200.{}.{}/32 dev pwburst\n", i / 250, i % 250);
+        if i == 2000 {
+            text += "route add 10.77.0.0/24 dev wana\n";
+        }
+    }
+    std::fs::write(&batch, text)?;
+    r.ip(&format!("-batch {}", batch.display()))?;
+    wait_allowed(Family::V4, "10.77.0.0/24", true, Duration::from_secs(10))?;
+    eprintln!(
+        "burst: the daemon re-read its tables {} times",
+        f.log().matches("re-reading tables").count()
+    );
+    Ok(())
+}
+
+/// AS-97 (namespace part), discovery and broadcasts: with the key on, the
+/// router's mDNS, SSDP and SLP, the limited broadcast and the directed
+/// broadcast of A's private network leave through A; with the key off
+/// they are rejected and stay silent (no finding, no `kill_switch_blocked`
+/// event, listed as the link's own traffic) (FR-KS-12).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as97_discovery_and_broadcasts_with_the_key_on_and_off() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let config = |key: bool| {
+        overlay_config(
+            &[fam],
+            &["wg0"],
+            &format!("overlay_kill_switch = true\noverlay_kill_switch_allow_local_network = {key}"),
+            "",
+        )
+    };
+    t.ns(Node::IspA).ip("addr add 10.71.0.1/24 dev wan")?;
+    t.router().ip("addr add 10.71.0.2/24 dev wana")?;
+    let mut f = t.prepare_polywan(&config(true))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "the local network", Duration::from_secs(5), |s| {
+        lists(&local_of(s, "a", fam)["allowed"], "10.71.0.0/24", None)
+    })?;
+    let targets = [
+        ("224.0.0.251", 5353),
+        ("239.255.255.250", 1900),
+        ("239.255.255.253", 427),
+        ("255.255.255.255", 427),
+        ("10.71.0.255", 137),
+    ];
+    let mut egress = t.capture_uplinks()?;
+    let send = |egress: &mut testbed::capture::Egress| -> Result<Vec<&str>> {
+        let mark = egress.mark()?;
+        for (dst, port) in targets {
+            udp_on(&t, Node::Router, "wana", dst, port)?;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let seen = egress.since(&mark)?;
+        Ok(targets
+            .iter()
+            .map(|(d, _)| *d)
+            .filter(|d| seen.iter().any(|(u, p)| *u == Uplink::A && p.dst == d.parse().ok()))
+            .collect())
+    };
+    let on = send(&mut egress)?;
+    assert_eq!(on.len(), targets.len(), "with the key on, seen: {on:?}");
+    f.write_config(&config(false))?;
+    let out = f.reload_cli()?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    let after = f.latest_event()?;
+    let off = send(&mut egress)?;
+    assert!(off.is_empty(), "with the key off, seen: {off:?}");
+    f.wait_status(&t, "the record read", Duration::from_secs(25), |s| {
+        blocked(s).iter().any(|b| b["address"] == "224.0.0.251")
+    })?;
+    let s = f.status()?;
+    for b in blocked(&s) {
+        assert_eq!(b["report"], "local_network", "{b}");
+    }
+    for code in [
+        Code::LocalNetworkBlocked,
+        Code::LocalNetworkDnsBlocked,
+        Code::LocalNetworkNotCovered,
+    ] {
+        assert!(!has(&s, code, "a"), "{code:?}: {s}");
+    }
+    let events: Vec<_> = f
+        .events()?
+        .into_iter()
+        .filter(|(seq, kind, _)| *seq > after && kind == "kill_switch_blocked")
+        .collect();
+    assert!(events.is_empty(), "{events:?}");
+    Ok(())
+}
+
+/// AS-97 (namespace part), a long session to the local network's host
+/// across a restart and an upgrade (a stop and a start of the daemon) with
+/// `"keep"`: the filter and the exception stay, the session survives
+/// (FR-KS-7, FR-KS-12).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as97_a_local_session_survives_restarts_with_keep() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    private_on_a(&t)?;
+    let _servers = serve_in(&t, Node::IspA)?;
+    let mut f = t.prepare_polywan(&overlay_config(
+        &[fam],
+        &["wg0"],
+        "overlay_kill_switch = true\noverlay_kill_switch_allow_local_network = true",
+        "",
+    ))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "the local network", Duration::from_secs(5), |s| {
+        lists(&local_of(s, "a", fam)["allowed"], "10.71.0.0/24", None)
+    })?;
+    let session = t.start_flow(Node::Router, "10.71.0.1".parse()?, Duration::from_millis(100))?;
+    for _ in ["restart", "upgrade"] {
+        let status = f.stop()?;
+        assert!(status.success(), "{status}");
+        assert!(stages_installed(&t), "keep: the filter stays");
+        std::thread::sleep(Duration::from_millis(500));
+        f.start(&t)?;
+        f.wait_installed(&t)?;
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let r = session.stop()?;
+    assert!(r.continuous(Duration::from_secs(2)), "the session: {r:?}");
+    Ok(())
+}
+
+/// AS-97 (namespace part), a PPP peer: line C's peer route (a `/32` with
+/// no network around it) is an on-link prefix like any other: its public
+/// address is left out as `public`, and the router's connection to it is
+/// rejected with `local_network_not_covered`, never the undeclared-VPN
+/// text (FR-KS-12).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as97_a_ppp_peer_is_an_on_link_prefix() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let f = t.start_polywan(&polywan::config(
+        &abc(),
+        &[fam],
+        &HealthSpec::fast(),
+        "overlay_kill_switch = true\noverlay_kill_switch_allow_local_network = true",
+        "[[overlay]]\ninterface = \"wg0\"\n",
+    ))?;
+    f.wait_installed(&t)?;
+    wait_members(&t, fam, &["ppp0", "wana", "wanb"], Duration::from_secs(30))?;
+    f.wait_status(&t, "the peer left out", Duration::from_secs(5), |s| {
+        lists(&local_of(s, "c", fam)["excluded"], "203.0.113.1/32", Some("public"))
+    })?;
+    assert_eq!(router_tcp(&t, "203.0.113.1:8080")?, Outcome::Refused);
+    f.wait_status(&t, "local_network_not_covered", Duration::from_secs(25), |s| {
+        has(s, Code::LocalNetworkNotCovered, "c")
+    })?;
+    let s = f.status()?;
+    assert!(
+        blocked(&s).iter().all(|b| b["report"] != "undeclared_vpn"),
+        "{}",
+        s["kill_switch"]["blocked"]
+    );
+    Ok(())
+}
+
+/// AS-97 (namespace part), Docker in host mode: a host (no downlink) with
+/// a Docker-like bridge (the container namespace on `lan`, forwarding on,
+/// the engine's NAT masquerading the bridge's network out of every other
+/// interface, wg0 included) and the kill switch with the key on: the
+/// container's flows reach the internet only through wg0, and its local
+/// network as the key allows; nothing leaves in clear (FR-KS-2,
+/// FR-KS-12).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as97_a_docker_like_container_on_a_host_under_the_kill_switch() -> Result<()> {
+    let fam = Family::V4;
+    let t = build_with(testbed::Options::host());
+    let r = t.router();
+    t.ns(Node::IspA).ip("addr add 10.71.0.1/24 dev wan")?;
+    r.ip("route add 10.71.0.0/24 dev wana")?;
+    wg_quick(&t, fam, Some(1))?;
+    // The engine's NAT stands for the administrator's on wg0.
+    r.run("nft", ["delete", "table", "inet", "wgnat"])?;
+    let config = overlay_config(
+        &[fam],
+        &["wg0"],
+        "overlay_kill_switch = true\noverlay_kill_switch_allow_local_network = true",
+        "",
+    )
+    .replace("[[downlink]]\ninterface = \"lan\"\n", "");
+    let f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
+    t.add_bridge_downlink()?;
+    r.run("sysctl", ["-qw", "net.ipv4.ip_forward=1"])?;
+    r.nft(
+        "table ip dockernat {\n  chain post {\n    type nat hook postrouting priority 100; policy accept;\n    ip saddr 198.51.100.0/24 oifname != \"lan\" masquerade\n  }\n}\n",
+    )?;
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let dsts = servers(fam, 1, 3, TCP_PORT);
+    let c = t.connect_to(Node::Container, &dsts, 3, false, Duration::from_secs(3))?;
+    assert!(
+        through_tunnel(&c),
+        "the container through wg0: {c:?}\n{}",
+        r.sh("ip rule; ip route show table all | grep -v ^local; nft list ruleset | grep -c .")
+            .unwrap_or_default()
+    );
+    t.connect_to(
+        Node::Container,
+        &["10.71.0.1:8080".to_owned()],
+        1,
+        false,
+        Duration::from_secs(2),
+    )?;
+    assert!(
+        syn_on_a(&mut egress, &mark, "10.71.0.1")?,
+        "the container's local network"
+    );
+    no_server_traffic(&egress.since(&mark)?, "the container");
     Ok(())
 }
