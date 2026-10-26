@@ -506,3 +506,51 @@ fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
     both(&mut t, 800);
     assert_eq!(t.not_connecting(start + NOT_CONNECTING), vec!["wg0".to_owned()]);
 }
+
+#[test]
+fn fr_ks_13_a_tunnel_up_before_the_authorisation_that_receives_is_not_failing() {
+    // A restart of PolyWAN with wg0 up: the latest handshake predates this
+    // run's authorisation and still counts, whether the peer receives
+    // data or only sends keepalives (PK9-F49).
+    let c = cfg(true);
+    let s = system(true);
+    let mut t = Tracker::new(
+        [(
+            "wg0".to_owned(),
+            (
+                WG,
+                Device::Read(Header {
+                    fwmark: 0xca6c,
+                    listen_port: 1,
+                }),
+            ),
+        )]
+        .into(),
+    );
+    let before = SystemTime::now() - Duration::from_secs(60);
+    let start = Instant::now();
+    t.derive(&c, &s);
+    let applied = t.transports();
+    t.observe(&c, start, &applied);
+    let peer = |rx: u64, tx: u64| Peer {
+        key: test_key(),
+        endpoint: None,
+        last_handshake: Some(before),
+        rx_bytes: rx,
+        tx_bytes: tx,
+    };
+    let mut seq = 0;
+    let mut read = |t: &mut Tracker, p: Peer| {
+        seq += 1;
+        t.touch_all();
+        let j = t.jobs(start, true, || seq);
+        t.completed(&j[0], Ok(device(0xca6c, Some(vec![p]))), start);
+    };
+    for i in 1..=8 {
+        read(&mut t, peer(i * 1000, i * 1000));
+    }
+    for i in 9..=12 {
+        read(&mut t, peer(8000, i * 1000));
+    }
+    assert!(t.not_connecting(start + NOT_CONNECTING * 2).is_empty());
+}

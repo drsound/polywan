@@ -438,17 +438,17 @@ impl Tracker {
                     // Per peer: a growth since its last read; new peers
                     // start their baseline, removed ones leave it, a reset
                     // starts it again.
-                    let grew = peers
-                        .iter()
-                        .any(|p| t.rx.get(&p.key).is_some_and(|before| p.rx_bytes > *before));
-                    t.rx = peers.iter().map(|p| (p.key, p.rx_bytes)).collect();
+                    let rx = std::mem::replace(&mut t.rx, peers.iter().map(|p| (p.key, p.rx_bytes)).collect());
+                    let received = |p: &wireguard::Peer| rx.get(&p.key).is_some_and(|before| p.rx_bytes > *before);
+                    let grew = peers.iter().any(received);
                     if !t.up && (handshake.is_some_and(|h| h > at) || grew) {
                         t.up = true;
                         came_up = true;
                     }
-                    // FR-KS-13, per peer: sending without a handshake
-                    // since the authorisation, or its latest older than
-                    // 180 s.
+                    // FR-KS-13, per peer: sending without a handshake yet,
+                    // or its latest older than 180 s, and receiving
+                    // nothing; one made before the authorisation counts (a
+                    // tunnel up before a restart of PolyWAN, PK9-F49).
                     let wall = SystemTime::now();
                     let stepped = t.read_at.is_some_and(|(m, w)| {
                         let mono = now.duration_since(m);
@@ -461,8 +461,8 @@ impl Tracker {
                         let sent = t.tx.get(&p.key).is_some_and(|before| p.tx_bytes > *before);
                         let stale = p
                             .last_handshake
-                            .is_none_or(|h| h <= at || wall.duration_since(h).is_ok_and(|d| d > STALE));
-                        if !stale || stepped {
+                            .is_none_or(|h| wall.duration_since(h).is_ok_and(|d| d > STALE));
+                        if !stale || stepped || received(p) {
                             continue;
                         }
                         let before = t.failing.get(&p.key).copied();
