@@ -45,6 +45,7 @@ pub mod probe;
 pub mod quality;
 pub mod ra;
 pub mod reconcile;
+pub mod record;
 pub mod sdnotify;
 pub mod select;
 pub mod sockets;

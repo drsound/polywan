@@ -41,6 +41,75 @@
       ],
       "type": "object"
     },
+    "BlockedStatus": {
+      "description": "A destination the kill switch blocked.",
+      "properties": {
+        "address": {
+          "format": "ip",
+          "type": "string"
+        },
+        "by": {
+          "description": "The program, from the kernel's socket tables, or the overlay.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "family": {
+          "type": "string"
+        },
+        "first": {
+          "description": "When a reading first showed it, and when its last packet was\nrejected (to the second).",
+          "type": "string"
+        },
+        "last": {
+          "type": "string"
+        },
+        "packets": {
+          "description": "Rejected packets: a program's retries count each time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "protocol": {
+          "description": "As nftables names it (`tcp`, `udp`, `icmp`, `ipv6-icmp`), or its\nnumber.",
+          "type": "string"
+        },
+        "report": {
+          "description": "What reports it: `undeclared_vpn` (FR-KS-9's text), one of\nFR-KS-12's codes or `local_network` (the link's own traffic),\n`kill_switch_unmanaged_family`, `foreign_mark_socket` or\n`overlay_transport` (a declared overlay's transport before its\nderivation).",
+          "type": "string"
+        },
+        "stage": {
+          "description": "`forward` or `output`.",
+          "type": "string"
+        },
+        "uplink": {
+          "description": "The uplink it was to leave through, by name (its interface when no\nconfigured uplink has it).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "address",
+        "protocol",
+        "uplink",
+        "family",
+        "stage",
+        "packets",
+        "first",
+        "last",
+        "report"
+      ],
+      "type": "object"
+    },
     "BootstrapWindowReason": {
       "description": "Values of `BootstrapWindowReason` (SPEC.md).",
       "enum": [
@@ -976,6 +1045,13 @@
                 "null"
               ]
             },
+            "program": {
+              "description": "The program or the VPN, only with evidence.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "protocol": {
               "type": [
                 "string",
@@ -985,6 +1061,12 @@
             "type": {
               "const": "kill_switch_blocked",
               "type": "string"
+            },
+            "uplink": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -1284,6 +1366,29 @@
       ],
       "type": "object"
     },
+    "ExcludedPrefix": {
+      "properties": {
+        "overlay": {
+          "description": "The overlay whose routes hold it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "reason": {
+          "description": "`public`, `overlay_routes` or `default_like`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "prefix",
+        "reason"
+      ],
+      "type": "object"
+    },
     "FailedStep": {
       "description": "A step that failed while a command was being applied (FR-REC-5).",
       "properties": {
@@ -1528,6 +1633,62 @@
       ],
       "type": "object"
     },
+    "KillSwitchStatus": {
+      "description": "The kill switch: its stages' counts, what it blocked, the local\nnetworks it lets through.",
+      "properties": {
+        "blocked": {
+          "description": "The destinations it blocked, most recent first (FR-KS-9), at most\n[`BLOCKED_SHOWN`].",
+          "items": {
+            "$ref": "#/$defs/BlockedStatus"
+          },
+          "type": "array"
+        },
+        "blocked_omitted": {
+          "description": "The blocked destinations left out of `blocked`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "local_networks": {
+          "description": "Per uplink, its local networks (FR-KS-12), while the kill switch is\non.",
+          "items": {
+            "$ref": "#/$defs/LocalNetworkStatus"
+          },
+          "type": "array"
+        },
+        "not_recorded": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Per rejecting stage (`forward`, `output`), the rejected packets not\nrepresented in the current record: the stage's counters less the\nrecord's elements' counters, of the same table, approximate (a full\nrecord keeps its destinations; elements expire 10 minutes after\ntheir last packet).",
+          "type": "object"
+        },
+        "stages": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Per stage (`forward`, `output`, `final`), the packets it rejected or\ndropped since the table was last replaced (FR-KS-2).",
+          "type": "object"
+        },
+        "state": {
+          "description": "`on` or `off`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "stages",
+        "blocked",
+        "blocked_omitted",
+        "not_recorded",
+        "local_networks"
+      ],
+      "type": "object"
+    },
     "KindBindings": {
       "properties": {
         "free": {
@@ -1604,6 +1765,58 @@
         "refused"
       ],
       "type": "string"
+    },
+    "LocalFamilyStatus": {
+      "properties": {
+        "allowed": {
+          "description": "The local networks: allowed with the key on.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "excluded": {
+          "description": "The on-link prefixes left out.",
+          "items": {
+            "$ref": "#/$defs/ExcludedPrefix"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "allowed",
+        "excluded"
+      ],
+      "type": "object"
+    },
+    "LocalNetworkStatus": {
+      "description": "An uplink's local networks (FR-KS-12).",
+      "properties": {
+        "families": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LocalFamilyStatus"
+          },
+          "description": "Per family, whether managed or not.",
+          "type": "object"
+        },
+        "permitted": {
+          "description": "The packets the exception permitted, counted in the final stage\n(permission, not proof of delivery); with the key on.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "uplink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uplink",
+        "families"
+      ],
+      "type": "object"
     },
     "NoticeKind": {
       "description": "What `polywan events --follow --json` prints between events.",
@@ -2399,6 +2612,10 @@
         "instance": {
           "type": "string"
         },
+        "kill_switch": {
+          "$ref": "#/$defs/KillSwitchStatus",
+          "description": "FR-API-6's `kill_switch` (FR-KS-2, FR-KS-9, FR-KS-12)."
+        },
         "overlays": {
           "description": "FR-API-6's `overlays` (FR-ROUTE-7, FR-KS-5); package 17 normalises\nthe names.",
           "items": {
@@ -2471,6 +2688,7 @@
         "selections",
         "overlays",
         "vpn_default",
+        "kill_switch",
         "uptime_seconds"
       ],
       "type": "object"

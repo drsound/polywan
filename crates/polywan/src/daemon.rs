@@ -390,6 +390,8 @@ struct NftFindings {
     forwarding: Vec<Finding>,
     /// The kill switch's detections (FR-KS-1, FR-KS-6).
     kill_switch: Vec<Finding>,
+    /// FR-KS-12's findings, from the record of rejected packets.
+    local: Vec<Finding>,
     /// `firewall.nft_path` runs `nft` as its child (FR-OFL-5).
     forks: Vec<Finding>,
 }
@@ -401,6 +403,7 @@ impl NftFindings {
             .chain(&self.external)
             .chain(&self.forwarding)
             .chain(&self.kill_switch)
+            .chain(&self.local)
             .chain(&self.forks)
     }
 }
@@ -456,6 +459,8 @@ struct Daemon {
     forward_chains: nftscan::ForwardChains,
     /// FR-KS-6's recent rejections, from the same counters.
     rejections: detect::Rejections,
+    /// FR-KS-9's record of rejected packets, from the same listing.
+    ks: crate::record::Tracker,
     /// A reading of the counters is in flight; when the next one is due.
     counters_flight: Option<u64>,
     next_counters: Instant,
@@ -998,6 +1003,7 @@ pub async fn run(opts: Options) -> Result<()> {
         forward_watch: forwarding::Watch::default(),
         forward_chains: nftscan::ForwardChains::default(),
         rejections: detect::Rejections::default(),
+        ks: crate::record::Tracker::default(),
         counters_flight: None,
         next_counters: Instant::now() + forwarding::READ_EVERY,
         file_check: false,
@@ -2006,11 +2012,12 @@ impl Daemon {
             Some(Err(e)) => debug!("nftables chains listing failed: {e}"),
             None => {}
         }
-        let packets = match counters {
-            Ok(v) => forwarding::packets(&v),
+        let listing = match counters {
+            Ok(v) => v,
             // No table yet, or one being replaced: the next reading.
             Err(e) => return debug!("nftables counters listing failed: {e}"),
         };
+        let packets = forwarding::packets(&listing);
         let now = now_ms();
         let paths = &self.paths;
         let up = |f: Family| {
@@ -2020,8 +2027,85 @@ impl Daemon {
         };
         self.forward_watch.read(now, &forwarding::counts(&packets), up);
         self.rejections.read(now, &packets);
+        if self.cfg.routing.overlay_kill_switch {
+            self.ks.read(std::time::SystemTime::now(), &listing, packets);
+        }
         self.refresh_forwarding();
         self.refresh_kill_switch();
+        self.refresh_record();
+    }
+
+    /// What classifies the kill switch's rejections (FR-KS-9, FR-KS-12):
+    /// the uplinks, their local networks, the declared overlays' known
+    /// transports, the marked sockets last read.
+    fn record_context(&self) -> crate::record::Context {
+        let field = self.cfg.routing.fwmark_mask.mask();
+        let outside = !field;
+        let mut transports = Vec::new();
+        for o in &self.overlays.current {
+            if let Some(d) = o.outcome.derived() {
+                transports.push((o.interface.clone(), d.transport.0, d.transport.1));
+            }
+            // A WireGuard device's mark, known before its derivation.
+            if let Some((_, crate::overlay::Device::Read(h))) = self.overlays.devices.get(&o.interface)
+                && h.fwmark & outside != 0
+            {
+                transports.push((o.interface.clone(), h.fwmark & outside, outside));
+            }
+            // tailscaled's own mark, set before PolyWAN derives it (S6a).
+            let tun = self
+                .system
+                .link_by_name(&o.interface)
+                .is_some_and(|l| l.kind.as_deref() == Some("tun"));
+            if tun && crate::overlay::TAILSCALE_MASK & field == 0 {
+                transports.push((
+                    o.interface.clone(),
+                    crate::overlay::TAILSCALE_MARK,
+                    crate::overlay::TAILSCALE_MASK,
+                ));
+            }
+        }
+        crate::record::Context {
+            uplinks: self
+                .cfg
+                .uplinks
+                .iter()
+                .map(|u| crate::record::Uplink {
+                    id: u.id,
+                    name: u.name.clone(),
+                    interface: u.interface.clone(),
+                    families: u.families().collect(),
+                })
+                .collect(),
+            local: self.local.clone(),
+            allow_local: self.cfg.routing.overlay_kill_switch_allow_local_network,
+            transports,
+            sockets: self.ks.marked.clone(),
+            field,
+        }
+    }
+
+    /// The record's reports (FR-KS-9, FR-KS-12): the undeclared-VPN
+    /// events and the local network's findings.
+    fn refresh_record(&mut self) {
+        let findings = if self.cfg.routing.overlay_kill_switch {
+            let cx = self.record_context();
+            let wireguard = self
+                .overlays
+                .current
+                .iter()
+                .find(|o| o.is_wireguard())
+                .map(|o| o.interface.clone());
+            let since = events::rfc3339(std::time::SystemTime::now());
+            let (events, findings) = self.ks.refresh(&cx, wireguard.as_deref(), &since);
+            self.pending_events.extend(events);
+            findings
+        } else {
+            self.ks.clear();
+            Vec::new()
+        };
+        self.status_dirty = true;
+        replace_findings(&mut self.nft_findings.local, findings);
     }
 
     /// FR-OFL-5: whether `firewall.nft_path`'s last writing run committed
@@ -3123,6 +3207,7 @@ impl Daemon {
             bindings: self.bindings.0.clone(),
             overlays: self.overlay_status(),
             vpn_default: self.vpn.published().map(|(f, p)| (f.key(), p.clone())).collect(),
+            kill_switch: self.kill_switch_status(),
             selections: self
                 .cfg
                 .selections
@@ -3181,6 +3266,18 @@ impl Daemon {
                 })
             })
             .collect()
+    }
+
+    /// FR-API-6's `kill_switch` section.
+    fn kill_switch_status(&self) -> status::KillSwitchStatus {
+        if !self.cfg.routing.overlay_kill_switch {
+            return status::KillSwitchStatus {
+                state: "off",
+                ..status::KillSwitchStatus::default()
+            };
+        }
+        let cx = self.record_context();
+        self.ks.status(&cx.uplinks, &self.local, cx.allow_local)
     }
 
     fn set_manifest(&mut self, manifest: Manifest) {
@@ -3456,6 +3553,7 @@ impl Daemon {
         match result {
             Ok(_) if !self.sockets_wanted() => {}
             Ok(r) => {
+                self.ks.marked = crate::sockets::marked(self.cfg.routing.fwmark_mask.mask(), &r.sockets, &r.owners);
                 let found = crate::sockets::detections(&self.cfg, &self.nft_inputs.transports, &r.sockets, &r.owners);
                 if let Some(old) = refresh(&mut self.socket_findings, &found) {
                     self.pending_events
@@ -4144,7 +4242,7 @@ impl Daemon {
         };
         if local != self.local {
             self.local = local;
-            self.status_dirty = true;
+            self.refresh_record();
         }
     }
 
@@ -5070,6 +5168,7 @@ impl Daemon {
         self.refresh_bindings();
         self.refresh_forwarding();
         self.refresh_kill_switch();
+        self.refresh_record();
         self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
         // FR-FW-2: the loaded table against the new derivation at once.
         if self.cfg.firewall.mode == FirewallMode::External {

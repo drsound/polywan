@@ -237,6 +237,11 @@ pub enum EventBody {
         port: Option<u16>,
         #[serde(skip_serializing_if = "Option::is_none")]
         protocol: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        uplink: Option<String>,
+        /// The program or the VPN, only with evidence.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        program: Option<String>,
     },
     BootstrapWindowChanged {
         #[serde(skip_serializing_if = "Option::is_none")]

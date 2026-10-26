@@ -40,6 +40,103 @@ pub struct Status {
     /// `in_use` with the interface and the prefixes copied, `none`, or
     /// `not_used` with the codes of the findings that say why.
     pub vpn_default: BTreeMap<&'static str, crate::vpn::Published>,
+    /// FR-API-6's `kill_switch` (FR-KS-2, FR-KS-9, FR-KS-12).
+    pub kill_switch: KillSwitchStatus,
+}
+
+/// The kill switch: its stages' counts, what it blocked, the local
+/// networks it lets through.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct KillSwitchStatus {
+    /// `on` or `off`.
+    pub state: &'static str,
+    /// Per stage (`forward`, `output`, `final`), the packets it rejected or
+    /// dropped since the table was last replaced (FR-KS-2).
+    pub stages: BTreeMap<&'static str, u64>,
+    /// The destinations it blocked, most recent first (FR-KS-9), at most
+    /// [`BLOCKED_SHOWN`].
+    pub blocked: Vec<BlockedStatus>,
+    /// The blocked destinations left out of `blocked`.
+    pub blocked_omitted: usize,
+    /// Per rejecting stage (`forward`, `output`), the rejected packets not
+    /// represented in the current record: the stage's counters less the
+    /// record's elements' counters, of the same table, approximate (a full
+    /// record keeps its destinations; elements expire 10 minutes after
+    /// their last packet).
+    pub not_recorded: BTreeMap<&'static str, u64>,
+    /// Per uplink, its local networks (FR-KS-12), while the kill switch is
+    /// on.
+    pub local_networks: Vec<LocalNetworkStatus>,
+}
+
+/// At most this many blocked destinations are shown.
+pub const BLOCKED_SHOWN: usize = 64;
+
+/// A destination the kill switch blocked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BlockedStatus {
+    pub address: IpAddr,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// As nftables names it (`tcp`, `udp`, `icmp`, `ipv6-icmp`), or its
+    /// number.
+    pub protocol: String,
+    /// The uplink it was to leave through, by name (its interface when no
+    /// configured uplink has it).
+    pub uplink: String,
+    pub family: &'static str,
+    /// `forward` or `output`.
+    pub stage: &'static str,
+    /// Rejected packets: a program's retries count each time.
+    pub packets: u64,
+    /// When a reading first showed it, and when its last packet was
+    /// rejected (to the second).
+    pub first: String,
+    pub last: String,
+    /// What reports it: `undeclared_vpn` (FR-KS-9's text), one of
+    /// FR-KS-12's codes or `local_network` (the link's own traffic),
+    /// `kill_switch_unmanaged_family`, `foreign_mark_socket` or
+    /// `overlay_transport` (a declared overlay's transport before its
+    /// derivation).
+    pub report: &'static str,
+    /// The program, from the kernel's socket tables, or the overlay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// An uplink's local networks (FR-KS-12).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LocalNetworkStatus {
+    pub uplink: String,
+    /// Per family, whether managed or not.
+    pub families: BTreeMap<&'static str, LocalFamilyStatus>,
+    /// The packets the exception permitted, counted in the final stage
+    /// (permission, not proof of delivery); with the key on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permitted: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LocalFamilyStatus {
+    /// The local networks: allowed with the key on.
+    pub allowed: Vec<String>,
+    /// The on-link prefixes left out.
+    pub excluded: Vec<ExcludedPrefix>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ExcludedPrefix {
+    pub prefix: String,
+    /// `public`, `overlay_routes` or `default_like`.
+    pub reason: &'static str,
+    /// The overlay whose routes hold it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<String>,
 }
 
 /// A declared overlay: its derivation and what its table offers, routing

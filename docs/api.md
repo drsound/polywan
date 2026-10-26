@@ -225,6 +225,38 @@ Status and event requests are served from snapshots and never wait for the routi
   "vpn_default": {
     "ipv4": { "state": "none" }
   },
+  "kill_switch": {
+    "state": "on",
+    "stages": { "final": 0, "forward": 12, "output": 3 },
+    "blocked": [
+      {
+        "address": "192.0.2.7",
+        "port": 1194,
+        "protocol": "udp",
+        "uplink": "wana",
+        "family": "ipv4",
+        "stage": "output",
+        "packets": 3,
+        "first": "2026-10-06T10:01:12Z",
+        "last": "2026-10-06T10:01:42Z",
+        "report": "undeclared_vpn"
+      }
+    ],
+    "blocked_omitted": 0,
+    "not_recorded": { "forward": 12, "output": 0 },
+    "local_networks": [
+      {
+        "uplink": "wana",
+        "families": {
+          "ipv4": {
+            "allowed": [],
+            "excluded": [{ "prefix": "203.0.113.0/24", "reason": "public" }]
+          },
+          "ipv6": { "allowed": ["fe80::/10"], "excluded": [] }
+        }
+      }
+    ]
+  },
   "findings": []
 }
 ```
@@ -244,6 +276,7 @@ Status and event requests are served from snapshots and never wait for the routi
 | `selections` | every selection that has a number (each strategy a policy names, and each uplink named by a policy's `uplink`, as `uplink:NAME`): its `key`, its `number` and, for each managed family, the selected `tier` (counted from 1, absent when none), the selected `members`, the `reason` (`healthy`, `last_resort_ready` or `empty`), with `empty` what its policies then do (`when_empty`: `default`, the default stage, or `block`), and a `message` saying why |
 | `overlays` | every declared overlay, in the order of its `[[overlay]]` block: its `interface`, its `type` once the system shows it (`wireguard` or `tailscale`), its path `id`; its `derivation`: `derived` with the transport `selector` (`MARK/MASK`) and the `table` PolyWAN routes it through, `interface_absent`, `pending` (just appeared, or refused for less than half a second) or `not_derived` with the `reason` and the finding `overlay_not_derived` that says what to change; for each managed family, what its table offers, `coverage` (`whole_family`: a default route, or split-default routes covering the family; `partial`; `none`) and `default_route` (`present`, `never_present` since the daemon started, or `withdrawn`), and the prefixes of its reject routes (`rejecting`), whose destinations are rejected; with the kill switch on, `kill_switch` says `waiting_for_derivation` (its transport is not allowed yet) or `waiting_for_tunnel` (allowed, no handshake yet). Coverage describes routes, never connectivity |
 | `vpn_default` | for each managed family, the [VPN default](how-it-works.md#the-vpn-default): its `state`, `in_use` with the `interface` and the `prefixes` copied, `none`, or `not_used` with the codes of the `findings` that say why (`vpn_default_not_chosen`, `vpn_default_not_copied`, `vpn_default_blocked`) |
+| `kill_switch` | the [kill switch](how-it-works.md#the-kill-switch): `state` (`on` or `off`; the other fields only while on); the packets each stage rejected or dropped since the table was last replaced (`stages`: `forward`, `output`, `final`); the destinations it blocked, most recent first, at most 64 (`blocked`, with `blocked_omitted`): the `address`, `port` and `protocol`, the `uplink` the packets were to leave through, the `family`, the `stage`, the rejected `packets` (a program's retries count each time), `first` and `last` times, and what reports it (`report`: `undeclared_vpn`, a local-network code `local_network_blocked`, `local_network_dns_blocked` or `local_network_not_covered`, `local_network` for the link's own discovery and broadcast traffic, `kill_switch_unmanaged_family`, `foreign_mark_socket` with the program in `by`, or `overlay_transport`, a declared overlay's own connections before PolyWAN recognised it, named in `by`); `not_recorded`, the rejected packets the list does not hold (approximate: a full list keeps the destinations it has, and a destination leaves it 10 minutes after its last packet); per uplink, its `local_networks`: per family the networks the local-network exception allows (`allowed`) and the on-link prefixes it leaves out (`excluded`, with the `reason`: `public`, `overlay_routes` with the `overlay`, or `default_like`), and with `overlay_kill_switch_allow_local_network` the packets it `permitted` |
 | `bindings` | the numbers PolyWAN has given out (see [forget](#forget)): for each kind (`uplink`, `overlay`, `selection`, `group`), every key with its `number` and whether the running configuration uses it (`in_use`; otherwise reserved until `polywan forget`), and the counts of `used`, `reserved` and `free` numbers (uplinks and overlays share the path ids); `pending_clears` lists the uplinks whose `forget` waits for their label clear, with the `number` and `since` when it was asked |
 
 Degradation reasons:
@@ -343,6 +376,7 @@ Event fields: `seq` (increasing within a run), `instance`, `time` (RFC 3339, UTC
 | `status_recovered` | daemon | | the overall status became `ok` again |
 | `overlay_changed` | overlay | `old`, `new` (the overlay's state as `overlays` shows it) | a declared overlay's derivation or coverage changed |
 | `vpn_default_changed` | family | `old`, `new` (`in_use`, `none`, `not_used`) | a family's VPN default, or a finding about it, changed; the message names the interface and the prefixes |
+| `kill_switch_blocked` | destination | `address`, `port`, `protocol`, `uplink` | the kill switch blocked a destination that no other report explains, maybe an undeclared VPN; reported once while the destination stays in the status's `kill_switch.blocked` list; the message says what to do |
 | `detection_changed` | the object | `old`, `new` (`active`, `ended`), `code` | a detection of other software's rules, routes, marks or sockets appeared or ended |
 
 The JSON Schema of every event and answer is [api/schema.json](api/schema.json).

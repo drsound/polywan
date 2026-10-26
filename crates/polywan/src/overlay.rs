@@ -22,6 +22,11 @@ use crate::system::System;
 /// marks in this byte (FR-ROUTE-7, S6a).
 pub const TAILSCALE_MASK: u32 = 0x00ff_0000;
 
+/// tailscaled's own mark on its connections, its bypass mark (S6a), under
+/// [`TAILSCALE_MASK`]: its rejected packets before PolyWAN derives it are
+/// its own (FR-KS-9).
+pub const TAILSCALE_MARK: u32 = 0x0008_0000;
+
 /// The `local` and `default` tables, which hold no overlay's routes.
 const TABLE_LOCAL: u32 = 255;
 const TABLE_DEFAULT: u32 = 253;

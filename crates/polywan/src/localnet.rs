@@ -89,6 +89,9 @@ pub struct Local {
     pub excluded: Vec<(IpNet, Excluded)>,
     /// The overlays' prefixes that cut the local networks, by overlay.
     pub overlays: Vec<(IpNet, String)>,
+    /// The directed broadcast addresses of the uplink's IPv4 addresses
+    /// (never unicast).
+    pub broadcasts: Vec<IpAddr>,
 }
 
 impl Local {
@@ -261,9 +264,17 @@ pub fn derive(
             }
             let mut elements = local.clone();
             elements.extend(DISCOVERY_NETS.iter().filter(|n| Family::of(n.addr()) == family));
-            if family == Family::V4 {
-                elements.extend(broadcasts(system, link.index));
-            }
+            let broadcasts = if family == Family::V4 {
+                broadcasts(system, link.index)
+            } else {
+                Vec::new()
+            };
+            elements.extend(
+                broadcasts
+                    .iter()
+                    .filter(|b| PRIVATE_NETS.iter().any(|r| r.contains(*b)))
+                    .map(|b| IpNet::from(*b)),
+            );
             let allowed = less(local, &cut_nets);
             excluded.sort();
             excluded.dedup();
@@ -275,6 +286,7 @@ pub fn derive(
                     onlink: IpNet::aggregate(&onlink),
                     excluded,
                     overlays: overlays_in,
+                    broadcasts,
                 },
             );
         }
@@ -289,27 +301,21 @@ fn unspecified(family: Family) -> IpAddr {
     }
 }
 
-/// The directed broadcast addresses of the IPv4 addresses on `ifindex`
-/// that lie in the private ranges.
-fn broadcasts(system: &System, ifindex: u32) -> Vec<IpNet> {
-    system
+/// The directed broadcast addresses of the IPv4 addresses on `ifindex`.
+fn broadcasts(system: &System, ifindex: u32) -> Vec<IpAddr> {
+    let mut v: Vec<IpAddr> = system
         .addresses
         .values()
-        .filter(|a| a.index == ifindex && a.family == Family::V4 && a.prefix_len <= 30)
-        .filter_map(|a| {
-            match ipnet::Ipv4Net::new(
-                match a.address {
-                    IpAddr::V4(v) => v,
-                    IpAddr::V6(_) => return None,
-                },
-                a.prefix_len,
-            ) {
-                Ok(n) => Some(IpNet::from(IpAddr::V4(n.broadcast()))),
-                Err(_) => None,
-            }
+        .filter(|a| a.index == ifindex && a.prefix_len <= 30)
+        .filter_map(|a| match a.address {
+            IpAddr::V4(v) => ipnet::Ipv4Net::new(v, a.prefix_len).ok(),
+            IpAddr::V6(_) => None,
         })
-        .filter(|b| PRIVATE_NETS.iter().any(|r| r.contains(b)))
-        .collect()
+        .map(|n| IpAddr::V4(n.broadcast()))
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// The configured uplinks' local-network elements by uplink and family,

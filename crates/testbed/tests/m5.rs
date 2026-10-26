@@ -531,6 +531,84 @@ fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> 
     Ok(())
 }
 
+/// The kill switch's blocked destinations in the status.
+fn blocked(s: &serde_json::Value) -> Vec<serde_json::Value> {
+    s["kill_switch"]["blocked"].as_array().cloned().unwrap_or_default()
+}
+
+/// AS-69's undeclared OpenVPN tunnel, its client retrying: with the kill
+/// switch on and only an absent overlay declared, the client's packets to
+/// its server are rejected through the uplinks, the destination is
+/// reported once with FR-KS-9's text (event `kill_switch_blocked`), its
+/// count of rejected packets grows with the retries, and nothing reaches
+/// the server (FR-KS-9, design note 9 D10, D11).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_an_undeclared_openvpn_is_reported_once() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let f = t.start_polywan(&overlay_config(&[fam], &["wg0"], "overlay_kill_switch = true", ""))?;
+    f.wait_installed(&t)?;
+    let after = f.latest_event()?;
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let pki = OvpnPki::new()?;
+    let server = t.start_openvpn_server(1, &pki)?;
+    let _client = t.openvpn_client(
+        &server,
+        &pki,
+        &OvpnClient {
+            wait: false,
+            ..OvpnClient::default()
+        },
+    )?;
+    let destination = format!(
+        "{}:{}/udp",
+        testbed::plan::ovpn_endpoint(1, fam),
+        testbed::plan::ovpn_port(1)
+    );
+    f.wait_event(after, "kill_switch_blocked", &destination, 1, Duration::from_secs(25))?;
+    let entry = |s: &serde_json::Value| {
+        blocked(s).into_iter().find(|b| {
+            format!(
+                "{}:{}/{}",
+                b["address"].as_str().unwrap_or(""),
+                b["port"],
+                b["protocol"].as_str().unwrap_or("")
+            ) == destination
+        })
+    };
+    let s = f.status()?;
+    let first = entry(&s).context("the destination in the status")?;
+    assert_eq!(first["report"], "undeclared_vpn", "{first}");
+    assert!(
+        first["uplink"].as_str().is_some_and(|u| u == "a" || u == "b"),
+        "{first}"
+    );
+    let before = first["packets"].as_u64().unwrap_or(0);
+    f.wait_status(&t, "the count growing with the retries", Duration::from_secs(30), |s| {
+        entry(s).is_some_and(|e| e["packets"].as_u64().unwrap_or(0) > before)
+    })?;
+    let message = format!(
+        "The kill switch blocked connections to {destination}. Undeclared VPNs cannot establish their transport under this configuration. If this is your VPN, use a supported declared overlay, or turn off the kill switch to allow unprotected uplink traffic."
+    );
+    let reports: Vec<_> = f
+        .events()?
+        .into_iter()
+        .filter(|(seq, kind, line)| *seq > after && kind == "kill_switch_blocked" && line.contains(&destination))
+        .collect();
+    assert_eq!(reports.len(), 1, "reported once: {reports:?}");
+    assert!(reports[0].2.contains(&message), "{}", reports[0].2);
+    let server_ip: IpAddr = testbed::plan::ovpn_endpoint(1, fam);
+    let leaked: Vec<_> = egress
+        .since(&mark)?
+        .into_iter()
+        .filter(|(_, p)| p.dst == Some(server_ip))
+        .collect();
+    assert!(leaked.is_empty(), "nothing reaches the server: {leaked:?}");
+    Ok(())
+}
+
 /// Design note 9 D2 (Codex Q2): the view keeps every route of the tables of
 /// other software, so a router with a full table in another table (a VRF)
 /// holds it in memory. With 100 000 routes in such a table and a WireGuard

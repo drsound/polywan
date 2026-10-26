@@ -412,6 +412,9 @@ pub struct OvpnClient {
     pub routes: OvpnRoutes,
     /// Whether to leave the kernel data-channel offload enabled.
     pub dco: bool,
+    /// Whether to wait for the tunnel: off, the client is only started (a
+    /// kill switch may keep it from ever connecting).
+    pub wait: bool,
 }
 
 impl Default for OvpnClient {
@@ -421,6 +424,7 @@ impl Default for OvpnClient {
             endpoint: Family::V4,
             routes: OvpnRoutes::None,
             dco: false,
+            wait: true,
         }
     }
 }
@@ -471,6 +475,9 @@ impl Topology {
             .router()
             .spawn(&bin.to_string_lossy(), args.split_whitespace(), &log)?;
         let mut tunnel = OvpnTunnel { child, log };
+        if !c.wait {
+            return Ok(tunnel);
+        }
         self.wait_openvpn(
             &format!("OpenVPN client {}", c.ifname),
             &mut tunnel.child,

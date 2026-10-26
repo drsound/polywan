@@ -200,17 +200,9 @@ pub fn detections(
     reported(cfg.routing.fwmark_mask.mask(), transports, sockets)
         .into_iter()
         .map(|s| {
-            let who = match owners.get(&s.inode) {
-                Some(o) => o
-                    .iter()
-                    .map(|o| match &o.unit {
-                        Some(u) => format!("{} ({u}, pid {})", o.name, o.pid),
-                        None => format!("{} (pid {})", o.name, o.pid),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                None => format!("owner unknown (uid {})", s.uid),
-            };
+            let who = owners
+                .get(&s.inode)
+                .map_or_else(|| format!("owner unknown (uid {})", s.uid), |o| holders(o));
             let (socket, mark) = (s.describe(), s.mark);
             Detection {
                 code: Code::ForeignMarkSocket,
@@ -220,6 +212,36 @@ pub fn detections(
                     "Nothing to do if its traffic is meant to bypass PolyWAN's VPN stages; otherwise make {who} stop marking it. Why: this socket, {socket}, carries mark {mark:#x} outside PolyWAN's field: new local traffic with this mark skips PolyWAN's overlay stages, the declared overlays and the VPN default."
                 ),
             }
+        })
+        .collect()
+}
+
+/// A socket's holders as the texts name them.
+fn holders(owners: &[Owner]) -> String {
+    owners
+        .iter()
+        .map(|o| match &o.unit {
+            Some(u) => format!("{} ({u}, pid {})", o.name, o.pid),
+            None => format!("{} (pid {})", o.name, o.pid),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The connected sockets with bits outside `field` whose holders the read
+/// found: the evidence that names the program behind a rejected
+/// destination of the same tuple and mark (FR-KS-9, PK9-D18).
+pub fn marked(field: u32, sockets: &[Socket], owners: &BTreeMap<u32, Vec<Owner>>) -> Vec<crate::record::Marked> {
+    sockets
+        .iter()
+        .filter(|s| s.mark & !field != 0)
+        .filter_map(|s| {
+            Some(crate::record::Marked {
+                protocol: s.protocol.as_str(),
+                remote: s.remote?,
+                mark: s.mark,
+                program: holders(owners.get(&s.inode)?),
+            })
         })
         .collect()
 }
