@@ -830,6 +830,219 @@ fn as69_a_tailscale_overlay_comes_up_under_the_kill_switch() -> Result<()> {
     Ok(())
 }
 
+/// A private network on A's link (FR-KS-12): provider A holds its first
+/// address, the router only an on-link route through wana.
+fn private_on_a(t: &Topology) -> Result<()> {
+    t.ns(Node::IspA).ip("addr add 10.71.0.1/24 dev wan")?;
+    t.ns(Node::IspA).ip("addr add fd71::1/64 dev wan nodad")?;
+    t.router().ip("route add 10.71.0.0/24 dev wana")?;
+    t.router().ip("-6 route add fd71::/64 dev wana")?;
+    Ok(())
+}
+
+/// The status's local networks of uplink `name` in `fam`.
+fn local_of<'a>(s: &'a serde_json::Value, name: &str, fam: Family) -> &'a serde_json::Value {
+    s["kill_switch"]["local_networks"]
+        .as_array()
+        .and_then(|v| v.iter().find(|l| l["uplink"] == name))
+        .map_or(&serde_json::Value::Null, |l| &l["families"][fam.to_string().as_str()])
+}
+
+/// Whether `prefix` is listed in `list` (an array of strings, or of
+/// objects with `prefix` and `reason`).
+fn lists(list: &serde_json::Value, prefix: &str, reason: Option<&str>) -> bool {
+    list.as_array().into_iter().flatten().any(|e| match reason {
+        None => e == prefix,
+        Some(r) => e["prefix"] == prefix && e["reason"] == r,
+    })
+}
+
+/// A TCP connection from the router to `dst` (`ADDRESS:PORT`).
+fn router_tcp(t: &Topology, dst: &str) -> Result<Outcome> {
+    Ok(t.connect_to(Node::Router, &[dst.to_owned()], 1, false, Duration::from_secs(2))?[0].outcome)
+}
+
+/// The detail of the finding of `code` on uplink `object`.
+fn detail_of(s: &serde_json::Value, code: Code, object: &str) -> String {
+    s["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|f| f["code"] == code.as_str() && f["object"]["name"] == object)
+        .and_then(|f| f["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// AS-97 (namespace part): `overlay_kill_switch_allow_local_network` with
+/// wg0 declared and absent. Derived from the view: a private on-link IPv4
+/// /24 and ULA /64 allowed, A's public IPv4 /24 and global IPv6 /64 left
+/// out as `public`; the router reaches the private host by TCP and ICMP
+/// echo; DNS (TCP 53) to it is rejected with `local_network_dns_blocked`;
+/// the public on-link host, a pushed 8.8.8.0/24 and a pushed 0.0.0.0/2 are
+/// rejected with `local_network_not_covered` and never the undeclared-VPN
+/// text; a private /25 that wg0's table routes is cut out
+/// (`overlay_routes`); a failed elements transaction is `apply_failed` and
+/// retried; with the key off, the private host is rejected with
+/// `local_network_blocked` (FR-KS-12).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()> {
+    let t = build();
+    private_on_a(&t)?;
+    let families = [Family::V4, Family::V6];
+    let config = |key: bool| {
+        overlay_config(
+            &families,
+            &["wg0"],
+            &format!("overlay_kill_switch = true\noverlay_kill_switch_allow_local_network = {key}"),
+            "",
+        )
+    };
+    let mut f = t.prepare_polywan(&config(true))?;
+    let faults = f.dir.join("faults");
+    f.set_env("POLYWAN_TEST_FAULTS", &faults.display().to_string());
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "the local networks", Duration::from_secs(5), |s| {
+        lists(&local_of(s, "a", Family::V4)["allowed"], "10.71.0.0/24", None)
+            && lists(&local_of(s, "a", Family::V6)["allowed"], "fd71::/64", None)
+    })?;
+    let s = f.status()?;
+    assert!(
+        lists(
+            &local_of(&s, "a", Family::V4)["excluded"],
+            "192.0.2.0/24",
+            Some("public")
+        ),
+        "{s}"
+    );
+    assert!(lists(&local_of(&s, "a", Family::V6)["allowed"], "fe80::/10", None));
+    assert!(
+        lists(
+            &local_of(&s, "a", Family::V6)["excluded"],
+            "2001:db8:a:ffff::/64",
+            Some("public")
+        ),
+        "{s}"
+    );
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    // The private host passes, by TCP and ICMP echo, in both families.
+    assert_eq!(
+        router_tcp(&t, "10.71.0.1:8080")?,
+        Outcome::Refused,
+        "the provider's closed port answers"
+    );
+    assert_eq!(router_tcp(&t, "[fd71::1]:8080")?, Outcome::Refused);
+    assert_eq!(
+        t.ping(Node::Router, "10.71.0.1".parse()?)?,
+        testbed::traffic::PingOutcome::Reply
+    );
+    let seen = egress.since(&mark)?;
+    for dst in ["10.71.0.1", "fd71::1"] {
+        let dst: IpAddr = dst.parse()?;
+        assert!(
+            seen.iter()
+                .any(|(u, p)| *u == Uplink::A && p.dst == Some(dst) && p.dport == Some(8080)),
+            "{dst}: {}",
+            testbed::capture::listing(seen.iter().map(|(_, p)| p))
+        );
+    }
+    // DNS to it, the public on-link host and pushed prefixes: rejected.
+    let mark = egress.mark()?;
+    assert_eq!(router_tcp(&t, "10.71.0.1:53")?, Outcome::Refused);
+    assert_eq!(router_tcp(&t, "192.0.2.1:8080")?, Outcome::Refused);
+    t.router().ip("route add 8.8.8.0/24 dev wana")?;
+    t.router().ip("route add 0.0.0.0/2 dev wana")?;
+    for dst in ["8.8.8.8:80", "1.1.1.1:443"] {
+        assert_eq!(router_tcp(&t, dst)?, Outcome::Refused, "{dst}");
+    }
+    let leaked: Vec<_> = egress
+        .since(&mark)?
+        .into_iter()
+        .filter(|(_, p)| p.is_syn() && p.dport != Some(8080))
+        .collect();
+    assert!(leaked.is_empty(), "nothing rejected left: {leaked:?}");
+    f.wait_status(&t, "the local network's findings", Duration::from_secs(25), |s| {
+        has(s, Code::LocalNetworkDnsBlocked, "a") && has(s, Code::LocalNetworkNotCovered, "a")
+    })?;
+    let s = f.status()?;
+    assert!(
+        detail_of(&s, Code::LocalNetworkDnsBlocked, "a")
+            .contains("connections to DNS port 53 of 10.71.0.1 on a's local network were blocked"),
+        "{s}"
+    );
+    assert!(
+        blocked(&s).iter().all(|b| b["report"] != "undeclared_vpn"),
+        "{}",
+        s["kill_switch"]["blocked"]
+    );
+    t.router().ip("route del 0.0.0.0/2 dev wana")?;
+    t.router().ip("route del 8.8.8.0/24 dev wana")?;
+    // A private /25 that wg0's table routes is cut out of the /24.
+    wg_quick(&t, Family::V4, Some(1))?;
+    t.router()
+        .ip(&format!("route add 10.71.0.128/25 dev wg0 table {TABLE}"))?;
+    f.wait_status(&t, "wg0's prefix cut out", Duration::from_secs(10), |s| {
+        lists(
+            &local_of(s, "a", Family::V4)["excluded"],
+            "10.71.0.128/25",
+            Some("overlay_routes"),
+        ) && lists(&local_of(s, "a", Family::V4)["allowed"], "10.71.0.0/25", None)
+    })?;
+    // The VPN carries it (INV-1); bound to wana, it is rejected.
+    let bound = testbed::agent::Binding {
+        source: None,
+        device: Some("wana".into()),
+    };
+    let r = t.connect_bound(
+        Node::Router,
+        &["10.71.0.200:8080".to_owned()],
+        1,
+        false,
+        Duration::from_secs(2),
+        &bound,
+    )?;
+    assert_eq!(r[0].outcome, Outcome::Refused, "{r:?}");
+    f.wait_status(&t, "inside wg0's routes", Duration::from_secs(25), |s| {
+        detail_of(s, Code::LocalNetworkNotCovered, "a").contains("is inside wg0's routes")
+            || blocked(s)
+                .iter()
+                .any(|b| b["address"] == "10.71.0.200" && b["report"] == "local_network_not_covered")
+    })?;
+    // A failed elements transaction is reported and retried.
+    std::fs::write(&faults, "match:apply the nftables elements")?;
+    t.router().ip("route add 10.72.0.0/24 dev wana")?;
+    f.wait_status(&t, "apply_failed", Duration::from_secs(10), |s| {
+        s["reasons"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|x| x == "apply_failed"))
+    })?;
+    std::fs::write(&faults, "")?;
+    f.wait_status(&t, "retried", Duration::from_secs(30), |s| {
+        lists(&local_of(s, "a", Family::V4)["allowed"], "10.72.0.0/24", None)
+            && !s["reasons"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|x| x == "apply_failed"))
+    })?;
+    // The key off: the private host is blocked, and said so.
+    f.write_config(&config(false))?;
+    let out = f.reload_cli()?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    assert_eq!(router_tcp(&t, "10.71.0.1:8080")?, Outcome::Refused);
+    f.wait_status(&t, "local_network_blocked", Duration::from_secs(25), |s| {
+        has(s, Code::LocalNetworkBlocked, "a")
+    })?;
+    let s = f.status()?;
+    assert!(
+        detail_of(&s, Code::LocalNetworkBlocked, "a")
+            .starts_with("To reach devices on a's local network (10.71.0.0/25) while the kill switch is on"),
+        "{s}"
+    );
+    Ok(())
+}
+
 /// Design note 9 D2 (Codex Q2): the view keeps every route of the tables of
 /// other software, so a router with a full table in another table (a VRF)
 /// holds it in memory. With 100 000 routes in such a table and a WireGuard
