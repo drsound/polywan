@@ -62,8 +62,10 @@ fn main() -> ExitCode {
                 let cfg = polywan::cli::load_resolved(&config)?;
                 // The system as observed when it runs (FR-FW-2, FR-FW-5):
                 // no daemon is needed, so that the table can be loaded
-                // before the first start.
-                let table = nft::generate(&cfg, &nft::Snapshot::from_config(&cfg));
+                // before the first start; the overlays derived now give
+                // their transports.
+                let snapshot = polywan::daemon::observe_snapshot(&cfg).await?;
+                let table = nft::generate(&cfg, &snapshot);
                 let now = state::boottime_ms()?;
                 polywan::cli::write_stdout(format_args!("{}", table.render(now)), false);
                 Ok(())

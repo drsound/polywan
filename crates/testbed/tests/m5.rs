@@ -991,6 +991,11 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
             Some("overlay_routes"),
         ) && lists(&local_of(s, "a", Family::V4)["allowed"], "10.71.0.0/25", None)
     })?;
+    // The kernel's set follows in its own transaction.
+    t.wait_for("the set without the /25", Duration::from_secs(5), || {
+        let set = t.router().sh("nft list set inet polywan local_1_v4")?;
+        Ok(set.contains("10.71.0.0/25") && !set.contains("10.71.0.0/24"))
+    })?;
     // The VPN carries it (INV-1); bound to wana, it is rejected.
     let bound = testbed::agent::Binding {
         source: None,
@@ -1004,7 +1009,14 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
         Duration::from_secs(2),
         &bound,
     )?;
-    assert_eq!(r[0].outcome, Outcome::Refused, "{r:?}");
+    assert_eq!(
+        r[0].outcome,
+        Outcome::Refused,
+        "{r:?}\n{}",
+        t.router()
+            .sh("nft list set inet polywan local_1_v4; nft list chain inet polywan ks_output; ip route get 10.71.0.200 oif wana; ip rule")
+            .unwrap_or_default()
+    );
     f.wait_status(&t, "inside wg0's routes", Duration::from_secs(25), |s| {
         detail_of(s, Code::LocalNetworkNotCovered, "a").contains("is inside wg0's routes")
             || blocked(s)
@@ -1736,6 +1748,84 @@ fn as69_tailscaled_not_connected_is_shown_with_its_state() -> Result<()> {
         detail.contains("tailscaled reports") && detail.contains("polywan portal-login"),
         "{detail}"
     );
+    Ok(())
+}
+
+/// Whether the status shows `external_ruleset_mismatch` with `text` in its
+/// detail.
+fn mismatch(s: &serde_json::Value, text: &str) -> bool {
+    finding(s, Code::ExternalRulesetMismatch)
+        .and_then(|x| x["detail"].as_str())
+        .is_some_and(|d| d.contains(text))
+}
+
+/// AS-69's external mode (namespace part): with the kill switch on and a
+/// derived WireGuard overlay, the loaded `export-nft` output, its
+/// transport's element included, matches; without the final stage, and
+/// with a transport set that differs, the status is `degraded` with
+/// `external_ruleset_mismatch` naming each (FR-KS-8, FR-FW-2).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_external_mode_reports_missing_stages_and_differing_transports() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    wg_quick(&t, fam, Some(1))?;
+    let config = overlay_config(
+        &[fam],
+        &["wg0"],
+        "overlay_kill_switch = true",
+        "[firewall]\nmode = \"external\"\n",
+    );
+    let f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    let load = || -> Result<()> {
+        let out = f.cli_config(&["export-nft"])?;
+        anyhow::ensure!(out.status.success(), "{}", polywan::output_text(&out));
+        t.router().nft(&format!(
+            "add table inet polywan\ndelete table inet polywan\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        ))?;
+        Ok(())
+    };
+    wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+    load()?;
+    let transport = t
+        .router()
+        .sh("nft list sets table inet polywan")?
+        .lines()
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("set transport_")
+                .map(|n| format!("transport_{}", n.trim_end_matches(" {")))
+        })
+        .context("the transport set")?;
+    let element = t.router().sh(&format!("nft list set inet polywan {transport}"))?;
+    assert!(
+        element.contains(&format!("{:#010x}", transport_mark())),
+        "the export carries the derived transport: {element}"
+    );
+    f.wait_status(&t, "the loaded table matches", Duration::from_secs(15), |s| {
+        finding(s, Code::ExternalRulesetMismatch).is_none()
+            && !s["reasons"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|x| x == "external_ruleset_missing"))
+    })?;
+    // Without the final stage.
+    t.router().sh("nft delete chain inet polywan ks_final")?;
+    f.wait_status(&t, "the stages missing", Duration::from_secs(15), |s| {
+        mismatch(s, "has no kill switch")
+    })?;
+    // A transport set that differs.
+    load()?;
+    f.wait_status(&t, "matching again", Duration::from_secs(15), |s| {
+        finding(s, Code::ExternalRulesetMismatch).is_none()
+    })?;
+    t.router()
+        .sh(&format!("nft add element inet polywan {transport} {{ 0x00001234 }}"))?;
+    f.wait_status(&t, "the transports differ", Duration::from_secs(15), |s| {
+        mismatch(s, "sets of VPN transports differ")
+    })?;
+    assert_eq!(f.status()?["status"], "degraded");
     Ok(())
 }
 

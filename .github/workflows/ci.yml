@@ -59,6 +59,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || true
           # The harness runs its own kea-dhcp6 inside a namespace (AS-44).
           sudo systemctl disable --now kea-dhcp6-server || true
+          # tailscaled and headscale for package 9's scenarios.
+          tests/ci/install-tailscale.sh
       - name: Let dnsmasq write its files in the harness directory
         # Ubuntu confines dnsmasq with AppArmor; the harness keeps leases,
         # pid and log files in its own run directory.
@@ -113,6 +115,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends musl-tools jq mmdebstrap debian-archive-keyring qemu-system-x86 busybox-static
           pipx install virtme-ng==1.35
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install tailscaled and headscale for the root filesystem
+        run: tests/ci/install-tailscale.sh
       - name: Build the Debian 12 root filesystem
         run: sudo tests/vm/build-rootfs.sh "$RUNNER_TEMP/rootfs-bookworm"
       - run: tests/gate.sh golden-nft --root "$RUNNER_TEMP/rootfs-bookworm"

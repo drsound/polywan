@@ -84,7 +84,7 @@ How the tables nest: each `[[uplink]]` (double brackets) starts a new uplink, an
 | `routing.flow_offload` | `"auto"` | `"auto"`, `"on"`, `"off"`; `"on"` needs `firewall.mode = "managed"` |
 | `routing.udp_recovery` | `true` | ends the forwarded UDP flows of a failed line so that they resume through another |
 | `routing.overlay_kill_switch` | `false` | needs at least one `[[overlay]]` |
-| `routing.overlay_kill_switch_allow_local_network` | `false` | lets the kill switch pass traffic to the private local networks of the lines, never DNS; needs `firewall.mode = "managed"` |
+| `routing.overlay_kill_switch_allow_local_network` | `false` | lets the kill switch pass traffic to the private local networks of the lines, never DNS; needs `firewall.mode = "managed"`; see [the local network](how-it-works.md#the-local-network) |
 
 `all_down_policy` decides what happens when no candidate uplink of a family passes its health checks: `"ready"` uses the uplinks of the best priority group that are ready anyway (if every check fails at once, the probes may be the problem), `"keep"` keeps the previous active set, restricted to the uplinks still ready. See [the active set](how-it-works.md#the-active-set).
 
@@ -318,7 +318,7 @@ interface = "wg0"
 | Key | Default | Values |
 |---|---|---|
 | `overlay.interface` | required | a WireGuard or Tailscale interface, not an uplink's or a downlink's; at most 16 overlays |
-| `overlay.bootstrap_dns` | `false` | needs `firewall.mode = "managed"`; without effect while the kill switch is off |
+| `overlay.bootstrap_dns` | `false` | lets the router's own DNS queries leave outside the VPN for at most 2 minutes while this overlay starts, at most once in 10 minutes, for a server or control server given by name; needs `firewall.mode = "managed"`; without effect while the kill switch is off; see [servers given by name](how-it-works.md#vpn-servers-and-control-servers-given-by-name) |
 
 ## notify
 

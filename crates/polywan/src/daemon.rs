@@ -1465,6 +1465,30 @@ fn email_selection(cfg: &Resolved) -> Vec<String> {
 /// configuration whose trust and accounts passed: those of startup (the
 /// orphan check too, `without_manifest`) and the flowtable inspection
 /// that a reload requires.
+/// The snapshot of the system as `derived` shows it, for `export-nft` and
+/// external mode's comparison (FR-FW-2, FR-KS-5): the derived overlays'
+/// transports. The other runtime sets belong to features external mode
+/// does not offer (local networks, windows).
+pub fn observed_snapshot(cfg: &Resolved, derived: &[crate::overlay::Overlay]) -> nft::Snapshot {
+    let mut snapshot = nft::Snapshot::from_config(cfg);
+    for (value, mask) in derived.iter().filter_map(|o| o.outcome.derived().map(|d| d.transport)) {
+        snapshot.transports.entry(mask).or_default().insert(value);
+    }
+    snapshot
+}
+
+/// [`observed_snapshot`] of the running system: dumped, its WireGuard
+/// devices read, its overlays derived.
+pub async fn observe_snapshot(cfg: &Resolved) -> Result<nft::Snapshot> {
+    let client = Client::new().context("netlink socket")?;
+    let system = observer::full(&client, &Scope::of(cfg))
+        .await
+        .map_err(|e| anyhow::anyhow!("dump: {e}"))?
+        .system;
+    let devices = crate::overlay::read_devices(cfg, &system).await;
+    Ok(observed_snapshot(cfg, &crate::overlay::derive(cfg, &system, &devices)))
+}
+
 pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<checks::Findings> {
     let mut f = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
     if cfg.firewall.mode == FirewallMode::Managed {
@@ -1489,6 +1513,38 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
     let derived = crate::overlay::derive(cfg, &system, &devices);
     f.extend(crate::overlay::checks(cfg, &system, &derived, true, true));
     f.extend(crate::endpoints::checks(cfg));
+    // FR-KS-12: the local networks as the kill switch derives them.
+    if cfg.routing.overlay_kill_switch {
+        let local = crate::localnet::derive(cfg, &system, &scope, &derived, std::time::Instant::now());
+        for ((id, family), l) in &local {
+            let Some(u) = cfg.uplink(*id) else { continue };
+            let list = |v: &[ipnet::IpNet]| {
+                if v.is_empty() {
+                    "none".to_owned()
+                } else {
+                    v.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+                }
+            };
+            let excluded: Vec<String> = l
+                .excluded
+                .iter()
+                .map(|(n, why)| match why {
+                    crate::localnet::Excluded::OverlayRoutes(o) => format!("{n} (overlay_routes: {o})"),
+                    other => format!("{n} ({})", other.reason()),
+                })
+                .collect();
+            f.notes.push(format!(
+                "uplink {}, {family}: local networks {}{}",
+                u.name,
+                list(&l.allowed),
+                if excluded.is_empty() {
+                    String::new()
+                } else {
+                    format!("; on-link prefixes left out: {}", excluded.join(", "))
+                }
+            ));
+        }
+    }
     if without_manifest {
         f.extend(orphaned(&system, layout, cfg).await);
     }
@@ -1539,7 +1595,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
     if cfg.firewall.mode == FirewallMode::External
         && let Ok(Some(l)) = nftctl::table(&cfg.firewall.nft_path).await
     {
-        let snapshot = nft::Snapshot::from_config(cfg);
+        let snapshot = observed_snapshot(cfg, &derived);
         let table = nft::generate(cfg, &snapshot);
         let transports = external::transports_differ(&table, &l, now_ms());
         let found = external::compare(cfg, &snapshot, &table, &l.structure, transports);
@@ -1987,8 +2043,8 @@ impl Daemon {
     /// External mode's comparison of the loaded table with the derivation
     /// (FR-FW-2, FR-KS-8, design D11).
     fn compare_external(&mut self, l: &nftctl::Listing) {
-        // Package 9 gives the snapshot the derived transports (the export
-        // writes them); until then no overlay is configured here.
+        // The table compared carries the derived transports (the export
+        // writes them, `observed_snapshot`).
         let snapshot = nft::Snapshot::from_config(&self.cfg);
         let transports = external::transports_differ(&self.nft_table, l, now_ms());
         let found = external::compare(&self.cfg, &snapshot, &self.nft_table, &l.structure, transports);
