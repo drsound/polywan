@@ -30,6 +30,9 @@ pub const GRACE: Duration = Duration::from_millis(500);
 /// tunnel under the kill switch (design note 9 D3).
 pub const TUNNEL_POLL: Duration = Duration::from_secs(5);
 
+/// How often a device is read while its bootstrap window is open.
+const FAST: Duration = crate::bootstrap::POLL;
+
 /// The first retry of a failed read, doubling up to [`RETRY_MAX`].
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
@@ -61,6 +64,8 @@ struct Read {
     /// Counts the device's incarnations: a deletion of its link starts a
     /// new one (PK9-R3; lost notifications only read it again, PK9-F34).
     incarnation: u64,
+    /// When the last read completed.
+    last: Option<Instant>,
 }
 
 /// A derived overlay's transport under the kill switch.
@@ -96,6 +101,13 @@ impl Tunnel {
     fn waiting(&self) -> bool {
         self.wireguard && self.authorised.is_some() && !self.up
     }
+}
+
+/// A complete read's peers: how many, and whether each has an endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Peers {
+    pub count: usize,
+    pub endpointed: bool,
 }
 
 /// FR-API-6's state of an overlay in a family.
@@ -139,6 +151,11 @@ pub struct Tracker {
     refused: BTreeMap<String, (Instant, SystemTime)>,
     had_default: BTreeSet<(UplinkId, Family)>,
     tunnels: BTreeMap<String, Tunnel>,
+    /// What the last complete read of each device showed of its peers, by
+    /// the index it was read on (FR-KS-10).
+    peers: BTreeMap<String, (u32, Peers)>,
+    /// The devices read once a second (open bootstrap windows).
+    fast: BTreeSet<String>,
     published: BTreeMap<String, Published>,
     /// The `overlay_not_derived` findings.
     pub findings: Vec<Finding>,
@@ -163,6 +180,7 @@ impl Tracker {
         let kept = |i: &String| configured.contains(i.as_str()) || self.undeclared.iter().any(|(n, _)| n == i);
         self.devices.retain(|i, _| kept(i));
         self.reads.retain(|i, _| kept(i));
+        self.peers.retain(|i, _| configured.contains(i.as_str()));
         // A device not read on its current incarnation, or whose reads
         // gave nothing yet (at startup too), is read, unless one is in
         // flight or waits for its retry (PK9-R1).
@@ -247,6 +265,7 @@ impl Tracker {
         for name in names {
             self.devices.remove(&name);
             self.tunnels.remove(&name);
+            self.peers.remove(&name);
             let r = self.reads.entry(name).or_default();
             r.incarnation += 1;
             r.flight = None;
@@ -314,7 +333,8 @@ impl Tracker {
             // An owed read and a poll wait for a failure's retry (PK9-F35,
             // PK9-R8).
             let retry_due = r.retry.is_none_or(|(at, _)| now >= at);
-            let due = retry_due && (r.wanted || r.retry.is_some() || r.poll.is_some_and(|at| now >= at));
+            let fast = self.fast.contains(&interface) && r.last.is_none_or(|l| now >= l + FAST);
+            let due = retry_due && (r.wanted || r.retry.is_some() || fast || r.poll.is_some_and(|at| now >= at));
             if !due {
                 continue;
             }
@@ -355,6 +375,7 @@ impl Tracker {
             return false;
         }
         r.flight = None;
+        r.last = Some(now);
         let before = self.devices.get(interface).copied();
         let mut came_up = false;
         match result {
@@ -362,6 +383,15 @@ impl Tracker {
                 r.retry = None;
                 self.devices
                     .insert(interface.to_owned(), (ifindex, Device::Read(d.header)));
+                if let Some(peers) = &d.peers {
+                    let p = Peers {
+                        count: peers.len(),
+                        endpointed: peers.iter().all(|p| p.endpoint.is_some()),
+                    };
+                    if self.peers.insert(interface.to_owned(), (ifindex, p)) != Some((ifindex, p)) {
+                        came_up = true;
+                    }
+                }
                 if let (Some(t), Some(peers)) = (self.tunnels.get_mut(interface), d.peers)
                     && t.ifindex == ifindex
                     && let Some(at) = t.authorised
@@ -584,15 +614,34 @@ impl Tracker {
         }
     }
 
+    /// What the last complete read of the device on `interface`, still on
+    /// index `ifindex`, showed of its peers.
+    pub fn peers(&self, interface: &str, ifindex: u32) -> Option<Peers> {
+        self.peers
+            .get(interface)
+            .filter(|(i, _)| *i == ifindex)
+            .map(|(_, p)| *p)
+    }
+
+    /// The devices to read once a second.
+    pub fn poll_fast(&mut self, interfaces: BTreeSet<String>) {
+        self.fast = interfaces;
+    }
+
     /// When a read's retry or poll, or a refusal's grace, is due.
     pub fn next_wake(&self) -> Option<Instant> {
         let reads = self
             .reads
-            .values()
-            .filter(|r| r.flight.is_none())
+            .iter()
+            .filter(|(_, r)| r.flight.is_none())
             // A failure's retry comes first: an owed read or a poll waits
             // for it.
-            .filter_map(|r| r.retry.map(|(at, _)| at).or(r.poll));
+            .filter_map(|(i, r)| {
+                let fast = self.fast.contains(i).then(|| r.last.map(|l| l + FAST)).flatten();
+                r.retry
+                    .map(|(at, _)| at)
+                    .or_else(|| [r.poll, fast].into_iter().flatten().min())
+            });
         let graces = self
             .refused
             .iter()

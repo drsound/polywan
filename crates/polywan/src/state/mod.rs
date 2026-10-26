@@ -76,6 +76,16 @@ impl StateDir {
         file::write(&self.file(MANIFEST), Kind::Manifest, m)
     }
 
+    /// The window record (FR-KS-10, IMPL-5).
+    pub fn window(&self) -> Result<Data<WindowRecord>, StateError> {
+        data::read(&self.file(WINDOW), Kind::Window)
+    }
+
+    /// Writes the window record before a bootstrap window opens.
+    pub fn write_window(&self, w: &WindowRecord) -> Result<(), StateError> {
+        file::write(&self.file(WINDOW), Kind::Window, w)
+    }
+
     pub fn drain(&self) -> Result<Data<DrainState>, StateError> {
         data::read(&self.file(DRAIN), Kind::Drain)
     }

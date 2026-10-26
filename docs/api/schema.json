@@ -1649,6 +1649,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "bootstrap": {
+          "description": "Per opted-in overlay, its DNS bootstrap window: open with its end, or\nclosed with when the next may open (FR-KS-10).",
+          "items": {
+            "$ref": "#/$defs/WindowStatus"
+          },
+          "type": "array"
+        },
         "local_networks": {
           "description": "Per uplink, its local networks (FR-KS-12), while the kill switch is\non.",
           "items": {
@@ -1685,7 +1692,8 @@
         "blocked",
         "blocked_omitted",
         "not_recorded",
-        "local_networks"
+        "local_networks",
+        "bootstrap"
       ],
       "type": "object"
     },
@@ -2794,6 +2802,37 @@
         "closed"
       ],
       "type": "string"
+    },
+    "WindowStatus": {
+      "description": "An opted-in overlay's window as the status shows it (FR-API-6).",
+      "properties": {
+        "next_allowed": {
+          "description": "While closed, when the next may open, if not at once.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overlay": {
+          "type": "string"
+        },
+        "state": {
+          "description": "`open` or `closed`.",
+          "type": "string"
+        },
+        "until": {
+          "description": "While open, its end (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "overlay",
+        "state"
+      ],
+      "type": "object"
     },
     "WriteResult": {
       "description": "Values of `WriteResult` (SPEC.md).",

@@ -461,6 +461,8 @@ struct Daemon {
     rejections: detect::Rejections,
     /// FR-KS-9's record of rejected packets, from the same listing.
     ks: crate::record::Tracker,
+    /// FR-KS-10's bootstrap windows.
+    windows: crate::bootstrap::Windows,
     /// A reading of the counters is in flight; when the next one is due.
     counters_flight: Option<u64>,
     next_counters: Instant,
@@ -841,6 +843,18 @@ pub async fn run(opts: Options) -> Result<()> {
     // interpreted, adopted, rewritten or removed, `--reset-state`
     // included.
     let manifest = state_dir.manifest().map_err(|e| unrecognised(&e))?;
+    // FR-KS-10, IMPL-5: the window record, before the manifest's first
+    // write creates it.
+    let window_record = if opts.dry_run {
+        Ok(None)
+    } else {
+        match state_dir.window() {
+            Ok(Data::Found(w)) => Ok(Some(w)),
+            Ok(Data::Missing) => Ok(None),
+            Ok(Data::Discarded { error, .. }) | Err(error) => Err(error.to_string()),
+        }
+    };
+    let manifest_existed = manifest.is_some();
     if opts.reset_state && !opts.dry_run {
         state_dir.reset().context("--reset-state")?;
     }
@@ -1004,6 +1018,7 @@ pub async fn run(opts: Options) -> Result<()> {
         forward_chains: nftscan::ForwardChains::default(),
         rejections: detect::Rejections::default(),
         ks: crate::record::Tracker::default(),
+        windows: crate::bootstrap::Windows::default(),
         counters_flight: None,
         next_counters: Instant::now() + forwarding::READ_EVERY,
         file_check: false,
@@ -1124,6 +1139,7 @@ pub async fn run(opts: Options) -> Result<()> {
         ("the persistence lane", watch_unit(persist_lane)),
         ("the WireGuard lane", watch_unit(wireguard_lane)),
     ]);
+    d.windows = crate::bootstrap::Windows::new(&d.cfg, &d.boot_id, window_record, manifest_existed, now_ms());
     d.notifier = sdnotify::Notifier::from_env().map(sdnotify::Notifications::new);
     // The API sockets (FR-API-1), served on the I/O runtime.
     let endpoints = crate::api::endpoints(&d.cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -1346,11 +1362,14 @@ struct TableInputs {
     /// The local networks' elements (FR-KS-12), derived from the view
     /// before every table build (CG-F2).
     local: BTreeMap<(UplinkId, Family), Vec<ipnet::IpNet>>,
+    /// The open bootstrap windows (FR-KS-10).
+    windows: Vec<nft::Window>,
 }
 
 fn nft_table(cfg: &Resolved, inputs: &TableInputs) -> Arc<nft::Table> {
     let mut snapshot = nft::Snapshot::from_config(cfg);
     snapshot.local_networks = inputs.local.clone();
+    snapshot.windows = inputs.windows.clone();
     for &(value, mask) in &inputs.transports {
         snapshot.transports.entry(mask).or_default().insert(value);
     }
@@ -2185,6 +2204,21 @@ impl Daemon {
             self.recover("kill_switch_unmanaged_family");
         } else {
             self.degrade("kill_switch_unmanaged_family");
+        }
+        // IMPL-5: no bootstrap window for 10 minutes without the record.
+        if let Some((until, why)) = self.windows.record_missing(now) {
+            let path = self.state_dir.file(state::WINDOW).display().to_string();
+            let until = events::rfc3339(until);
+            findings.extend(logged(Finding::new(
+                Code::BootstrapRecordMissing,
+                Severity::Warning,
+                Object::daemon(),
+                format!("no DNS bootstrap window opens until {until}: the window record could not be read"),
+                format!(
+                    "Nothing to do: PolyWAN writes the record again at the next opening. Why: the window record ({path}) could not be read ({why}), so PolyWAN cannot tell when each overlay's DNS bootstrap window last opened, and opens none during the first 10 minutes after startup, until {until}, so that a restart cannot open one earlier than allowed."
+                ),
+                since.clone(),
+            )));
         }
         self.status_dirty |= replace_findings(&mut self.nft_findings.kill_switch, findings);
     }
@@ -3277,7 +3311,9 @@ impl Daemon {
             };
         }
         let cx = self.record_context();
-        self.ks.status(&cx.uplinks, &self.local, cx.allow_local)
+        let mut st = self.ks.status(&cx.uplinks, &self.local, cx.allow_local);
+        st.bootstrap = self.windows.status(&self.cfg, now_ms());
+        st
     }
 
     fn set_manifest(&mut self, manifest: Manifest) {
@@ -3974,7 +4010,12 @@ impl Daemon {
         } else {
             BTreeMap::new()
         };
-        let inputs = TableInputs { transports, local };
+        self.bootstrap_pass();
+        let inputs = TableInputs {
+            transports,
+            local,
+            windows: self.windows.windows(),
+        };
         if inputs != self.nft_inputs {
             self.nft_inputs = inputs;
             self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
@@ -4244,6 +4285,96 @@ impl Daemon {
             self.local = local;
             self.refresh_record();
         }
+    }
+
+    /// Each declared overlay's interface and whether it needs a bootstrap
+    /// window (FR-KS-10): a WireGuard device's complete read.
+    fn bootstrap_observed(&self) -> BTreeMap<String, crate::bootstrap::Observed> {
+        use crate::bootstrap::{Need, Observed};
+        self.overlays
+            .current
+            .iter()
+            .map(|o| {
+                let need = match o.ifindex {
+                    None => Need::Absent,
+                    Some(i) => match self.overlays.peers(&o.interface, i) {
+                        Some(p) if p.count > 0 && p.endpointed => Need::Ready,
+                        Some(_) => Need::Bootstrap,
+                        None => Need::Unknown,
+                    },
+                };
+                (
+                    o.interface.clone(),
+                    Observed {
+                        ifindex: o.ifindex,
+                        need,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// The uplinks with a ready path.
+    fn ready_uplinks(&self) -> BTreeSet<UplinkId> {
+        self.paths
+            .iter()
+            .filter(|(_, p)| p.machine.is_ready())
+            .map(|(k, _)| k.uplink)
+            .collect()
+    }
+
+    /// FR-KS-10's windows in a pass: closings, triggers, an opening's record
+    /// to write; the devices of open windows are read once a second.
+    fn bootstrap_pass(&mut self) {
+        let observed = self.bootstrap_observed();
+        let ready = self.ready_uplinks();
+        let mut seq = self.seq;
+        let (events, write) = self.windows.evaluate(&self.cfg, &observed, &ready, now_ms(), || {
+            seq += 1;
+            seq
+        });
+        self.seq = seq;
+        if !events.is_empty() {
+            self.status_dirty = true;
+            self.pending_events.extend(events);
+        }
+        if let Some(w) = write {
+            let job = PersistJob::Window {
+                seq: w.seq,
+                record: w.record,
+            };
+            match self.lanes.persist(job) {
+                Ok(()) => {}
+                Err(Lost::Full) => {
+                    // Nothing opens; the next trigger tries again.
+                    let events = self.windows.written(
+                        w.seq,
+                        Err("the persistence lane is full".into()),
+                        &self.cfg,
+                        &observed,
+                        &ready,
+                        now_ms(),
+                    );
+                    self.pending_events.extend(events);
+                }
+                Err(Lost::Closed) => self.lost(),
+            }
+        }
+        self.overlays.poll_fast(self.windows.polled());
+    }
+
+    /// The window record's write for an opening completed (FR-KS-10).
+    fn window_written(&mut self, seq: u64, result: std::result::Result<(), String>) {
+        let observed = self.bootstrap_observed();
+        let ready = self.ready_uplinks();
+        let events = self
+            .windows
+            .written(seq, result, &self.cfg, &observed, &ready, now_ms());
+        if !events.is_empty() {
+            self.status_dirty = true;
+            self.pending_events.extend(events);
+        }
+        self.dirty = true;
     }
 
     /// The overlays' state after a derivation: findings, events, the
@@ -5164,6 +5295,8 @@ impl Daemon {
             nftctl::forget_forking();
             self.nft_path_forks(false);
         }
+        let closed = self.windows.reload(&self.cfg, &new);
+        self.pending_events.extend(closed);
         self.cfg = new;
         self.refresh_bindings();
         self.refresh_forwarding();
@@ -5295,6 +5428,7 @@ impl Daemon {
             Done::ConfigFile(c) => self.config_file_checked(c),
             Done::ApiPrepared { seq, result } => self.api_prepared(seq, result),
             Done::Drained { seq, result } => self.drained(seq, result),
+            Done::WindowWritten { seq, result } => self.window_written(seq, result),
             Done::Forgotten { seq, result, manifest } => {
                 self.set_manifest(manifest);
                 self.forgotten(seq, result);
@@ -5357,6 +5491,11 @@ impl Daemon {
                 .chain(self.overrun_next().filter(|w| self.overrun_due && *w > self.last_pass))
                 .chain(self.next_trial())
                 .chain(self.next_expiry())
+                .chain(
+                    self.windows
+                        .next_deadline()
+                        .map(|d| Instant::now() + Duration::from_millis(d.saturating_sub(now_ms()))),
+                )
                 .chain(
                     self.overlays
                         .next_wake()
@@ -5433,6 +5572,8 @@ impl Daemon {
                 OnShutdown::Cleanup => info!("cleanup removes the kill switch's filter: protection ends now"),
             }
         }
+        let closed = self.windows.stop();
+        self.pending_events.extend(closed);
         info!("daemon_stopping");
         self.pending_events
             .push(NewEvent::new(EventBody::daemon_stopping(), "polywan is stopping"));

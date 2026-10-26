@@ -609,6 +609,90 @@ fn as69_an_undeclared_openvpn_is_reported_once() -> Result<()> {
     Ok(())
 }
 
+/// AS-70 (namespace part): `bootstrap_dns = true` with libc DNS: wg-quick's
+/// phase with no peer (the interface down, `wg` retrying the endpoint's
+/// name) opens wg0's window; the router's DNS to the provider's resolver
+/// passes while it is open; the peer set with its endpoint closes it
+/// (`complete`), the next one allowed 10 minutes after the opening; the
+/// tunnel then carries traffic under the kill switch (FR-KS-10).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as70_a_bootstrap_window_lets_wireguard_resolve_its_endpoint() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let peer = t.start_wireguard_peer(1)?;
+    let host = "wg1.vpn.test";
+    let dns = t.start_dns(&[(host, testbed::plan::wg_endpoint(1, fam))])?;
+    let config = overlay_config(
+        &[fam],
+        &[],
+        "overlay_kill_switch = true",
+        "[[overlay]]\ninterface = \"wg0\"\nbootstrap_dns = true\n",
+    );
+    let f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    let after = f.latest_event()?;
+    let client = WgClient {
+        endpoint: fam,
+        fwmark: Some(transport_mark()),
+        table: Some(TABLE),
+        keepalive: Some(1),
+        ..WgClient::default()
+    };
+    let mut wg = t.wireguard_client_resolving(&peer, &client, host)?;
+    f.wait_event(
+        after,
+        "bootstrap_window_changed",
+        "DNS bootstrap open for wg0",
+        1,
+        Duration::from_secs(10),
+    )?;
+    t.wait_for("wg to resolve the endpoint", Duration::from_secs(20), || {
+        Ok(wg.exited()?.is_some())
+    })?;
+    assert_eq!(
+        wg.exited()?,
+        Some(true),
+        "{}\n== dns\n{}\n== polywan\n{}",
+        std::fs::read_to_string(&wg.log).unwrap_or_default(),
+        std::fs::read_to_string(&dns.log).unwrap_or_default(),
+        f.log()
+            .lines()
+            .filter(|l| l.contains("bootstrap") || l.contains("kill_switch"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let queries = std::fs::read_to_string(&dns.log)?;
+    assert!(
+        queries.contains(host),
+        "the router's query reached the resolver: {queries}"
+    );
+    t.wg_finish(&peer, &client)?;
+    f.wait_event(
+        after,
+        "bootstrap_window_changed",
+        "closed (complete)",
+        1,
+        Duration::from_secs(10),
+    )?;
+    let s = f.status()?;
+    let w = &s["kill_switch"]["bootstrap"][0];
+    assert_eq!(
+        (w["overlay"].as_str(), w["state"].as_str()),
+        (Some("wg0"), Some("closed")),
+        "{w}"
+    );
+    assert!(w["next_allowed"].is_string(), "{w}");
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
+    t.router().nft(
+        "table inet wgnat {\n  chain post {\n    type nat hook postrouting priority 100; policy accept;\n    oifname \"wg0\" masquerade\n  }\n}\n",
+    )?;
+    let dsts = servers(fam, 1, 3, TCP_PORT);
+    let r = t.connect_to(Node::Client, &dsts, 3, false, Duration::from_secs(3))?;
+    assert!(through_tunnel(&r), "through the tunnel under the kill switch: {r:?}");
+    Ok(())
+}
+
 /// Design note 9 D2 (Codex Q2): the view keeps every route of the tables of
 /// other software, so a router with a full table in another table (a VRF)
 /// holds it in memory. With 100 000 routes in such a table and a WireGuard

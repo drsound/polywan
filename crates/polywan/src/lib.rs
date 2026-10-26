@@ -12,6 +12,7 @@
 pub mod api;
 pub mod applied;
 pub mod args;
+pub mod bootstrap;
 pub mod checks;
 pub mod cleanup;
 pub mod cli;

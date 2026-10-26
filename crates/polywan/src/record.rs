@@ -733,6 +733,7 @@ impl Tracker {
             blocked_omitted: omitted,
             not_recorded,
             local_networks,
+            bootstrap: Vec::new(),
         }
     }
 }

@@ -195,6 +195,41 @@ impl WgPeer {
     }
 }
 
+/// The internet node's DNS server, stopped when dropped.
+pub struct DnsServer {
+    child: Child,
+    pub log: PathBuf,
+}
+
+impl Drop for DnsServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The router's `wg set` resolving its peer's endpoint by name, as
+/// `wg-quick`'s `wg setconf` does before the interface is up; stopped when
+/// dropped.
+pub struct WgResolving {
+    child: Child,
+    pub log: PathBuf,
+}
+
+impl WgResolving {
+    /// Whether `wg` has exited, and with success.
+    pub fn exited(&mut self) -> Result<Option<bool>> {
+        Ok(self.child.try_wait()?.map(|s| s.success()))
+    }
+}
+
+impl Drop for WgResolving {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// The router's WireGuard interface, like a `wg-quick` configuration.
 #[derive(Clone, Debug)]
 pub struct WgClient {
@@ -256,6 +291,98 @@ impl Topology {
         if let Some(mtu) = c.mtu {
             r.ip(&format!("link set {ifc} mtu {mtu}"))?;
         }
+        r.ip(&format!("link set {ifc} up"))?;
+        if let Some(t) = c.table {
+            r.ip(&format!("route replace default dev {ifc} table {t}"))?;
+            r.ip(&format!("-6 route replace default dev {ifc} table {t}"))?;
+        }
+        Ok(())
+    }
+
+    /// A DNS server on the internet node ([`plan::dns_server`], both
+    /// families) answering `names` with their addresses, and the router's
+    /// `/etc/resolv.conf` pointing to it (FR-KS-10's scenarios).
+    pub fn start_dns(&self, names: &[(&str, IpAddr)]) -> Result<DnsServer> {
+        self.owned_router("the router's /etc/netns entries")?;
+        let (v4, v6) = (plan::dns_server(Family::V4), plan::dns_server(Family::V6));
+        self.add_endpoints([v4, v6])?;
+        let log = self.dir().join("dns.log");
+        fs::write(&log, "")?;
+        let mut args = vec![
+            "--keep-in-foreground".to_owned(),
+            "--conf-file=/dev/null".into(),
+            "--no-resolv".into(),
+            "--no-hosts".into(),
+            "--port=53".into(),
+            "--user=root".into(),
+            "--bind-interfaces".into(),
+            format!("--listen-address={v4}"),
+            format!("--listen-address={v6}"),
+            "--log-queries".into(),
+            "--log-facility=-".into(),
+        ];
+        args.extend(names.iter().map(|(n, a)| format!("--address=/{n}/{a}")));
+        let child = self.inet().spawn("dnsmasq", &args, &log)?;
+        let etc = self.netns_etc(crate::plan::Node::Router);
+        fs::create_dir_all(&etc)?;
+        fs::write(
+            etc.join("resolv.conf"),
+            format!("nameserver {v4}\noptions timeout:1 attempts:1\n"),
+        )?;
+        // The libc resolver itself: a host's systemd-resolved (nss-resolve)
+        // would answer from the initial namespace.
+        fs::write(
+            etc.join("nsswitch.conf"),
+            "passwd: files\ngroup: files\nshadow: files\nhosts: files dns\nnetworks: files\nprotocols: files\nservices: files\n",
+        )?;
+        Ok(DnsServer { child, log })
+    }
+
+    /// The router's side of `peer` like [`Topology::wireguard_client`], its
+    /// endpoint given as `host` (resolved by `wg` in the background, which
+    /// retries a temporary failure): the interface exists, down and
+    /// without a peer, until the name resolves; then [`Topology::wg_finish`]
+    /// adds the addresses, brings it up and adds the routes.
+    pub fn wireguard_client_resolving(&self, peer: &WgPeer, c: &WgClient, host: &str) -> Result<WgResolving> {
+        self.owned_router("the harness's WireGuard client")?;
+        let (n, ifc) = (peer.n, &c.ifname);
+        let r = self.router();
+        r.ip(&format!("link add {ifc} type wireguard"))?;
+        let key = self.dir().join(format!("wg{n}-router.key"));
+        write_secret(&key, &peer.router.private)?;
+        let mut args = vec![
+            "set".to_owned(),
+            ifc.clone(),
+            "private-key".into(),
+            key.display().to_string(),
+        ];
+        if let Some(m) = c.fwmark {
+            args.extend(["fwmark".to_owned(), format!("{m:#x}")]);
+        }
+        args.extend([
+            "peer".to_owned(),
+            peer.server.public.clone(),
+            "endpoint".into(),
+            format!("{host}:{}", plan::wg_port(n)),
+            "allowed-ips".into(),
+            "0.0.0.0/0,::/0".into(),
+        ]);
+        if let Some(k) = c.keepalive {
+            args.extend(["persistent-keepalive".to_owned(), k.to_string()]);
+        }
+        let log = self.dir().join(format!("wg{n}-resolving.log"));
+        fs::write(&log, "")?;
+        let wg = self.tool("wg")?;
+        let child = r.spawn(&wg.to_string_lossy(), &args, &log)?;
+        Ok(WgResolving { child, log })
+    }
+
+    /// The rest of [`Topology::wireguard_client_resolving`] once `wg` has
+    /// set the peer.
+    pub fn wg_finish(&self, peer: &WgPeer, c: &WgClient) -> Result<()> {
+        let (n, ifc) = (peer.n, &c.ifname);
+        let r = self.router();
+        tunnel_addresses(&r, ifc, plan::wg_tunnel, n, 2)?;
         r.ip(&format!("link set {ifc} up"))?;
         if let Some(t) = c.table {
             r.ip(&format!("route replace default dev {ifc} table {t}"))?;

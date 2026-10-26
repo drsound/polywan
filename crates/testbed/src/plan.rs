@@ -353,6 +353,14 @@ fn v6(third: u16, fourth: u16, last: u16) -> IpAddr {
     IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, third, fourth, 0, 0, 0, last))
 }
 
+/// Address of the internet node's DNS server ([`crate::Topology::start_dns`]).
+pub fn dns_server(f: Family) -> IpAddr {
+    match f {
+        Family::V4 => v4(200, 253),
+        Family::V6 => v6(0xff01, 0, 0x253),
+    }
+}
+
 /// Address of the `n`-th WireGuard server, on the internet node.
 pub fn wg_endpoint(n: u8, f: Family) -> IpAddr {
     let n = instance(n);

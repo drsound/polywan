@@ -157,6 +157,8 @@ pub enum PersistJob {
         name: String,
         config: Arc<Config>,
     },
+    /// The window record, before a bootstrap window opens (FR-KS-10).
+    Window { seq: u64, record: state::WindowRecord },
     /// A health checkpoint; only the latest waiting one is written.
     Checkpoint(Box<Checkpoint>),
     /// Logs the FR-SYS-3 warning about a missing IPv6 gateway, with the
@@ -170,6 +172,11 @@ pub enum PersistJob {
 
 /// What a lane reports to the State task.
 pub enum Done {
+    /// The window record written, or why not (FR-KS-10).
+    WindowWritten {
+        seq: u64,
+        result: Result<(), String>,
+    },
     NftApplied {
         seq: u64,
         /// The table listed after the application, or the failure.
@@ -876,6 +883,13 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
                 manifest: manifest.clone(),
             };
             (Some(report), manifest)
+        }
+        PersistJob::Window { seq, record } => {
+            // The fault-injection step of AS-70's failed write.
+            let result = crate::test_hooks::step("persist the window record")
+                .map_err(|e| e.to_string())
+                .and_then(|()| dir.write_window(&record).map_err(|e| e.to_string()));
+            (Some(Done::WindowWritten { seq, result }), manifest)
         }
         PersistJob::Checkpoint(c) => {
             if let Err(e) = dir.write_checkpoint(&c) {

@@ -68,6 +68,9 @@ pub struct KillSwitchStatus {
     /// Per uplink, its local networks (FR-KS-12), while the kill switch is
     /// on.
     pub local_networks: Vec<LocalNetworkStatus>,
+    /// Per opted-in overlay, its DNS bootstrap window: open with its end, or
+    /// closed with when the next may open (FR-KS-10).
+    pub bootstrap: Vec<crate::bootstrap::WindowStatus>,
 }
 
 /// At most this many blocked destinations are shown.
