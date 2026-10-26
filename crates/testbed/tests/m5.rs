@@ -1263,6 +1263,272 @@ fn as69_the_kill_switch_lifecycle_under_traffic() -> Result<()> {
     Ok(())
 }
 
+/// A wg-quick file in the host's /etc/wireguard for interface `name`,
+/// removed when dropped (scenarios side by side use their own names).
+struct WgQuickFile(std::path::PathBuf);
+
+impl WgQuickFile {
+    fn write(name: &str, endpoint: &str) -> Result<WgQuickFile> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::path::Path::new("/etc/wireguard");
+        if !dir.exists() {
+            std::fs::create_dir(dir)?;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let path = dir.join(format!("{name}.conf"));
+        std::fs::write(
+            &path,
+            format!(
+                "[Interface]\nPrivateKey = not-a-key\n\n[Peer]\nPublicKey = not-a-key\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0\n"
+            ),
+        )?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(WgQuickFile(path))
+    }
+}
+
+impl Drop for WgQuickFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// AS-69's WireGuard `Endpoint` given by name and AS-70's strict mode
+/// (namespace part): without `bootstrap_dns`, startup, the status and
+/// `check-config` warn with both remedies (`wireguard_endpoint_name`, from
+/// wg-quick's file); the tunnel's name cannot resolve, no window opens and
+/// no query reaches the resolver; with the file gone (a reload reads the
+/// files again), the router's rejected DNS while the overlay waits keeps
+/// the hint (FR-KS-9, FR-KS-10).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as70_strict_mode_names_the_remedies_for_a_server_given_by_name() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let run = t
+        .dir()
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("x")
+        .chars()
+        .take(6)
+        .collect::<String>();
+    let name = format!("wgn{run}");
+    let host = "wg1.vpn.test";
+    let file = WgQuickFile::write(&name, &format!("{host}:{}", testbed::plan::wg_port(1)))?;
+    let peer = t.start_wireguard_peer(1)?;
+    let dns = t.start_dns(&[(host, testbed::plan::wg_endpoint(1, fam))])?;
+    let config = overlay_config(&[fam], &[&name], "overlay_kill_switch = true", "");
+    let f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    expect_code_in_log(&f.log(), Code::WireguardEndpointName);
+    f.wait_status(&t, "the warning", Duration::from_secs(5), |s| {
+        has(s, Code::WireguardEndpointName, &name)
+    })?;
+    let s = f.status()?;
+    let detail = finding(&s, Code::WireguardEndpointName)
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        detail.contains("as an IP address in Endpoint") && detail.contains("bootstrap_dns = true"),
+        "{detail}"
+    );
+    expect_code_in_log(
+        &polywan::output_text(&f.cli_config(&["check-config"])?),
+        Code::WireguardEndpointName,
+    );
+    let after = f.latest_event()?;
+    let client = WgClient {
+        ifname: name.clone(),
+        endpoint: fam,
+        fwmark: Some(transport_mark()),
+        ..WgClient::default()
+    };
+    let _wg = t.wireguard_client_resolving(&peer, &client, host)?;
+    // The file gone, a reload reads the files again: the rejected DNS while
+    // the overlay waits keeps the hint.
+    drop(file);
+    f.wait_status(&t, "the router's DNS rejected", Duration::from_secs(25), |s| {
+        blocked(s).iter().any(|b| b["port"] == 53)
+    })?;
+    let out = f.reload_cli()?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    f.wait_status(&t, "the hint from the rejected DNS", Duration::from_secs(25), |s| {
+        finding(s, Code::WireguardEndpointName)
+            .and_then(|x| x["detail"].as_str())
+            .is_some_and(|d| d.contains("rejected the router's DNS queries"))
+    })?;
+    let windows: Vec<_> = f
+        .events()?
+        .into_iter()
+        .filter(|(seq, kind, _)| *seq > after && kind == "bootstrap_window_changed")
+        .collect();
+    assert!(windows.is_empty(), "no window without bootstrap_dns: {windows:?}");
+    let queries = std::fs::read_to_string(&dns.log)?;
+    assert!(!queries.contains(host), "no query reached the resolver: {queries}");
+    Ok(())
+}
+
+/// The bootstrap window's element's remaining time, in milliseconds.
+fn window_left(t: &Topology) -> Result<Option<u64>> {
+    let v: serde_json::Value = serde_json::from_str(&t.router().sh("nft -j list set inet polywan bootstrap")?)?;
+    Ok(v["nftables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o["set"]["elem"].as_array())
+        .flatten()
+        .filter_map(|e| e["elem"]["expires"].as_u64())
+        .max()
+        .map(|s| s * 1000))
+}
+
+/// The status's bootstrap window of `overlay`.
+fn window_of<'a>(s: &'a serde_json::Value, overlay: &str) -> &'a serde_json::Value {
+    s["kill_switch"]["bootstrap"]
+        .as_array()
+        .and_then(|v| v.iter().find(|w| w["overlay"] == overlay))
+        .unwrap_or(&serde_json::Value::Null)
+}
+
+/// AS-70's window lifecycle (namespace part), with a peer without an
+/// endpoint (wg-quick's phase before its name resolves): a window record
+/// that cannot be written opens nothing; the interface appearing again
+/// opens the window; a table replacement during it keeps its remaining
+/// time; every uplink's readiness lost and regained neither ends nor
+/// extends it; an open TCP DNS connection loses the exception when the
+/// window closes (the peer given its endpoint: `complete`); after a
+/// restart within 10 minutes no window opens, and after the limit
+/// (`CLOCK_BOOTTIME` moved 11 minutes on) one opens again (FR-KS-10).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let peer = t.start_wireguard_peer(1)?;
+    let _dns = t.start_dns(&[])?;
+    let dns = testbed::plan::dns_server(fam);
+    let config = |extra: &str| {
+        overlay_config(
+            &[fam],
+            &[],
+            "overlay_kill_switch = true",
+            &format!("[[overlay]]\ninterface = \"wg0\"\nbootstrap_dns = true\n{extra}"),
+        )
+    };
+    let mut f = t.prepare_polywan(&config(""))?;
+    let faults = f.dir.join("faults");
+    f.set_env("POLYWAN_TEST_FAULTS", &faults.display().to_string());
+    std::fs::write(&faults, "match:persist the window record")?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let client = WgClient {
+        endpoint: fam,
+        fwmark: Some(transport_mark()),
+        table: Some(TABLE),
+        keepalive: Some(1),
+        ..WgClient::default()
+    };
+    t.wireguard_client_without_endpoint(&peer, &client)?;
+    f.wait_log(&t, "the window record could not be written", 1, Duration::from_secs(10))?;
+    assert!(window_left(&t)?.is_none(), "no window without its record");
+    // The interface appears again, the record writable: the window opens.
+    std::fs::write(&faults, "")?;
+    t.router().ip("link del wg0")?;
+    let after = f.latest_event()?;
+    t.wireguard_client_without_endpoint(&peer, &client)?;
+    f.wait_event(
+        after,
+        "bootstrap_window_changed",
+        "DNS bootstrap open for wg0",
+        1,
+        Duration::from_secs(10),
+    )?;
+    t.wait_for("the window's element", Duration::from_secs(2), || {
+        Ok(window_left(&t)?.is_some())
+    })?;
+    let first = window_left(&t)?.context("the window's element")?;
+    assert!((100_000..=120_000).contains(&first), "{first}");
+    // A table replacement keeps its remaining time.
+    let policy = "[[policy]]\nname = \"web\"\nuplink = \"a\"\nprotocol = \"tcp\"\ndestination_port = 8443\n";
+    f.write_config(&config(policy))?;
+    let out = f.reload_cli()?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    let again = window_left(&t)?.context("the window after the replacement")?;
+    assert!(again <= first && again + 10_000 >= first, "{first} then {again}");
+    // Readiness lost and regained: the same window.
+    let before = window_left(&t)?.context("the window before the outage")?;
+    let outage = Instant::now();
+    for u in [Uplink::A, Uplink::B] {
+        t.carrier_down(u)?;
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    for u in [Uplink::A, Uplink::B] {
+        t.carrier_up(u)?;
+    }
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(20))?;
+    let s = f.status()?;
+    assert_eq!(window_of(&s, "wg0")["state"], "open", "{s}");
+    let left = window_left(&t)?.context("the window after the outage")?;
+    let spent = u64::try_from(outage.elapsed().as_millis())?;
+    assert!(
+        left <= before && before - left <= spent + 2000,
+        "{before} then {left} after {spent} ms"
+    );
+    // An open TCP DNS connection loses the exception at the closing.
+    let flag = t.dir().join("dns-flag");
+    let log = t.dir().join("dns-tcp.log");
+    let script = format!(
+        "exec 3<>/dev/tcp/{dns}/53 || exit 3; while [ ! -e {f} ]; do sleep 0.1; done; printf '\\000\\034' >&3 || exit 4; sleep 1; printf 'x' >&3 || exit 5; sleep 1; printf 'x' >&3 || exit 6; exit 0",
+        f = flag.display()
+    );
+    let mut tcp = t.router().spawn("bash", ["-c", &script], &log)?;
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        tcp.try_wait()?.is_none(),
+        "connected during the window: {}",
+        std::fs::read_to_string(&log)?
+    );
+    let after = f.latest_event()?;
+    t.wg_set_endpoint(&peer, &client)?;
+    t.wg_finish(&peer, &client)?;
+    f.wait_event(
+        after,
+        "bootstrap_window_changed",
+        "closed (complete)",
+        1,
+        Duration::from_secs(10),
+    )?;
+    std::fs::write(&flag, "")?;
+    let code = tcp.wait()?.code();
+    assert!(
+        matches!(code, Some(4..=6)),
+        "the connection reset after the closing: {code:?}"
+    );
+    // A restart within 10 minutes: no window.
+    f.stop()?;
+    t.router().ip("link del wg0")?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    t.wireguard_client_without_endpoint(&peer, &client)?;
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(window_left(&t)?.is_none(), "within 10 minutes, restarts included");
+    let s = f.status()?;
+    assert!(window_of(&s, "wg0")["next_allowed"].is_string(), "{s}");
+    // After the limit, a window opens again.
+    f.stop()?;
+    t.router().ip("link del wg0")?;
+    f.set_env("POLYWAN_TEST_BOOTTIME_SHIFT_MS", "660000");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    t.wireguard_client_without_endpoint(&peer, &client)?;
+    t.wait_for("a window after the limit", Duration::from_secs(10), || {
+        Ok(window_left(&t)?.is_some())
+    })?;
+    Ok(())
+}
+
 /// Design note 9 D2 (Codex Q2): the view keeps every route of the tables of
 /// other software, so a router with a full table in another table (a VRF)
 /// holds it in memory. With 100 000 routes in such a table and a WireGuard

@@ -382,6 +382,43 @@ impl Topology {
         Ok(WgResolving { child, log })
     }
 
+    /// The router's side of `peer` like [`Topology::wireguard_client`], its
+    /// peer without an endpoint (a peer deliberately without one, or one
+    /// whose name is not resolved yet, FR-KS-10), the interface down and
+    /// without routes as wg-quick leaves it until `wg setconf` returns;
+    /// [`Topology::wg_finish`] does the rest.
+    pub fn wireguard_client_without_endpoint(&self, peer: &WgPeer, c: &WgClient) -> Result<()> {
+        self.owned_router("the harness's WireGuard client")?;
+        let (n, ifc) = (peer.n, &c.ifname);
+        let r = self.router();
+        r.ip(&format!("link add {ifc} type wireguard"))?;
+        let key = self.dir().join(format!("wg{n}-router.key"));
+        write_secret(&key, &peer.router.private)?;
+        let fwmark = c.fwmark.map(|m| format!("fwmark {m:#x}")).unwrap_or_default();
+        self.wg_in(
+            &r,
+            &format!(
+                "set {ifc} private-key {} {fwmark} peer {} allowed-ips 0.0.0.0/0,::/0",
+                key.display(),
+                peer.server.public
+            ),
+        )?;
+        Ok(())
+    }
+
+    /// Gives `peer`'s endpoint (its address) to the router's interface.
+    pub fn wg_set_endpoint(&self, peer: &WgPeer, c: &WgClient) -> Result<()> {
+        let endpoint = match plan::wg_endpoint(peer.n, c.endpoint) {
+            IpAddr::V4(a) => format!("{a}:{}", plan::wg_port(peer.n)),
+            IpAddr::V6(a) => format!("[{a}]:{}", plan::wg_port(peer.n)),
+        };
+        self.router_wg(&format!(
+            "set {} peer {} endpoint {endpoint}",
+            c.ifname, peer.server.public
+        ))
+        .map(|_| ())
+    }
+
     /// The rest of [`Topology::wireguard_client_resolving`] once `wg` has
     /// set the peer.
     pub fn wg_finish(&self, peer: &WgPeer, c: &WgClient) -> Result<()> {
