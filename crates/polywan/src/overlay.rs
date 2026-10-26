@@ -499,13 +499,22 @@ fn tailscale(
     // its table, so that other software's empty table and mark rule on a
     // `tun` device authorise nothing.
     let pre_login = tables.is_empty();
-    // A logged-out tailscale0 has neither a route nor an address; another
+    // A logged-out tailscale0 has neither a route nor an address of its
+    // own, only what the kernel gives every device with a carrier (an IPv6
+    // link-local address, its fe80::/64 and multicast routes); another
     // `tun` device that is up has both (PK9-F45).
-    let bare = !system.addresses.keys().any(|(i, _)| *i == link.index)
-        && Family::ALL.into_iter().all(|f| {
+    let kernels = |r: &crate::netlink::msg::ObservedRoute| {
+        r.table == TABLE_LOCAL
+            || crate::detect::prefix(r).network().is_multicast()
+            || matches!(crate::detect::prefix(r), IpNet::V6(n) if n.network().segments()[0] & 0xffc0 == 0xfe80)
+    };
+    let bare =
+        !system.addresses.keys().any(|(i, a)| {
+            *i == link.index && !matches!(a, std::net::IpAddr::V6(v) if v.segments()[0] & 0xffc0 == 0xfe80)
+        }) && Family::ALL.into_iter().all(|f| {
             !system
                 .routes_in_tables(f, 0..=u32::MAX)
-                .any(|r| r.nexthops.iter().any(|h| h.ifindex == link.index))
+                .any(|r| !kernels(r) && r.nexthops.iter().any(|h| h.ifindex == link.index))
         });
     if pre_login && bare && link.kind.as_deref() == Some("tun") {
         let empty: Vec<u32> = candidates

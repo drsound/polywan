@@ -380,6 +380,17 @@ fn tailscale_is_derived_from_tailscaleds_rules() {
             "{mark:#x} {table}"
         );
     }
+    // What the kernel gives tailscale0 once tailscaled opens it (an IPv6
+    // link-local route, multicast in the local table) does not count.
+    let kernel = vec![
+        route(254, Some("fe80::/64"), RouteType::Unicast, Some(TUN)),
+        route(255, Some("ff00::/8"), RouteType::Multicast, Some(TUN)),
+    ];
+    let s = system(kernel, tailscale_rules(0x80000, TAILSCALE_MASK, 52));
+    assert!(
+        matches!(outcome(&c, &s, &Devices::new()), Outcome::Derived(Kind::Tailscale, _)),
+        "a logged-out tailscale0 with the kernel's link-local state"
+    );
     // Before its login, a `tun` device that carries routes is another
     // VPN's, beside a logged-out tailscaled (PK9-F45).
     let busy = vec![route(254, Some("10.60.0.0/16"), RouteType::Unicast, Some(TUN))];

@@ -105,7 +105,15 @@ fn local(s: &System) -> BTreeMap<(UplinkId, Family), Local> {
     .into_iter()
     .collect();
     let overlays = crate::overlay::derive(&c, s, &devices);
-    derive(&c, s, &Scope::of(&c), &overlays, &BTreeMap::new(), Instant::now())
+    derive(
+        &c,
+        s,
+        &Scope::of(&c),
+        &overlays,
+        &BTreeMap::new(),
+        Instant::now(),
+        &BTreeSet::new(),
+    )
 }
 
 fn of(l: &BTreeMap<(UplinkId, Family), Local>, f: Family) -> &Local {
@@ -249,12 +257,28 @@ fn an_absent_overlay_cuts_what_it_routed_when_last_present() {
     gone.links.remove(&WG);
     let overlays = crate::overlay::derive(&c, &gone, &Devices::new());
     let absent: BTreeMap<String, Vec<IpNet>> = [("wg0".to_owned(), vec![n("192.168.50.0/24"), n("0.0.0.0/0")])].into();
-    let l = derive(&c, &gone, &Scope::of(&c), &overlays, &absent, Instant::now());
+    let l = derive(
+        &c,
+        &gone,
+        &Scope::of(&c),
+        &overlays,
+        &absent,
+        Instant::now(),
+        &BTreeSet::new(),
+    );
     let v4 = of(&l, Family::V4);
     assert!(!v4.allows("192.168.50.20".parse().unwrap()));
     assert!(v4.allows("192.168.1.1".parse().unwrap()), "a /0 cuts nothing");
     // Without what it remembered, nothing is cut.
-    let l = derive(&c, &gone, &Scope::of(&c), &overlays, &BTreeMap::new(), Instant::now());
+    let l = derive(
+        &c,
+        &gone,
+        &Scope::of(&c),
+        &overlays,
+        &BTreeMap::new(),
+        Instant::now(),
+        &BTreeSet::new(),
+    );
     assert!(of(&l, Family::V4).allows("192.168.50.20".parse().unwrap()));
 }
 
@@ -270,6 +294,24 @@ fn expired_and_gatewayed_routes_do_not_count() {
     let l = local(&s);
     assert_eq!(of(&l, Family::V6).allowed, vec![n("fd00:3::/64"), n("fe80::/10")]);
     assert!(of(&l, Family::V4).allowed.is_empty());
+    // While main's IPv6 re-read is awaited, the expired route stays
+    // (PK9-F44); a route gone from the view goes at once (PK9-R18).
+    let c = cfg();
+    let overlays = crate::overlay::derive(&c, &s, &Devices::new());
+    let held: BTreeSet<Family> = [Family::V6].into();
+    let l = derive(
+        &c,
+        &s,
+        &Scope::of(&c),
+        &overlays,
+        &BTreeMap::new(),
+        Instant::now(),
+        &held,
+    );
+    assert_eq!(
+        of(&l, Family::V6).allowed,
+        vec![n("fd00:2::/64"), n("fd00:3::/64"), n("fe80::/10")]
+    );
 }
 
 #[test]

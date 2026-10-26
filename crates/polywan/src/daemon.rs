@@ -1561,6 +1561,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
             &derived,
             &BTreeMap::new(),
             std::time::Instant::now(),
+            &BTreeSet::new(),
         );
         f.notes.extend(crate::localnet::notes(cfg, &local));
     }
@@ -4586,17 +4587,19 @@ impl Daemon {
     /// also classify the kill switch's rejections; none while it is off.
     fn derive_local(&mut self) {
         // FR-KS-12: a route of main whose known expiry passed leaves the
-        // local networks only once its re-read shows it still expired; until
-        // the re-read of main is done, the networks stay as derived
-        // (PK9-F44: an advertisement refreshes a lifetime without a
-        // notification).
+        // local networks only once its re-read shows it still expired: its
+        // family's expired routes are held while the re-read of main is
+        // owed or in flight (PK9-F44: an advertisement refreshes a lifetime
+        // without a notification); everything else follows the view
+        // (PK9-R18).
         let main = crate::netlink::msg::TABLE_MAIN;
-        let rereading = Family::ALL.into_iter().any(|f| {
-            self.reread.contains(&(f, main)) || self.reread_flight.as_ref().is_some_and(|r| r.contains(&(f, main)))
-        });
-        if self.cfg.routing.overlay_kill_switch && !self.local.is_empty() && rereading {
-            return;
-        }
+        let held: BTreeSet<Family> = Family::ALL
+            .into_iter()
+            .filter(|f| {
+                self.reread.contains(&(*f, main))
+                    || self.reread_flight.as_ref().is_some_and(|r| r.contains(&(*f, main)))
+            })
+            .collect();
         let local = if self.cfg.routing.overlay_kill_switch {
             self.remember_overlays();
             let absent = self.absent_cuts();
@@ -4607,6 +4610,7 @@ impl Daemon {
                 &self.overlays.current,
                 &absent,
                 std::time::Instant::now(),
+                &held,
             )
         } else {
             BTreeMap::new()
@@ -4627,19 +4631,20 @@ impl Daemon {
             .overlays
             .retain(|i, _| self.cfg.overlays.iter().any(|o| &o.interface == i));
         for o in self.overlays.current.iter().filter(|o| o.outcome.derived().is_some()) {
-            let prefixes = cuts
+            let prefixes: Vec<String> = cuts
                 .get(&o.interface)
                 .into_iter()
                 .flatten()
                 .map(ToString::to_string)
                 .collect();
-            record.overlays.insert(
-                o.interface.clone(),
-                state::RememberedOverlay {
-                    prefixes,
-                    tailscale: o.outcome.kind() == Some(crate::overlay::Kind::Tailscale),
-                },
-            );
+            let entry = record.overlays.entry(o.interface.clone()).or_default();
+            entry.tailscale |= o.outcome.kind() == Some(crate::overlay::Kind::Tailscale);
+            // An overlay present but routing nothing yet (Tailscale before
+            // its login, a tunnel whose routes come later) keeps what it
+            // routed before (PK9-R17).
+            if !prefixes.is_empty() {
+                entry.prefixes = prefixes;
+            }
         }
         if record != self.overlay_record {
             self.overlay_record = record;

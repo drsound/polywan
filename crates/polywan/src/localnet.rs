@@ -163,9 +163,11 @@ pub fn onlink_hop(r: &ObservedRoute) -> Option<u32> {
     }
 }
 
-/// [`onlink_hop`] through `ifindex`, not expired at `now`.
-fn onlink_route(r: &ObservedRoute, ifindex: u32, now: Instant) -> bool {
-    !r.expired(now) && onlink_hop(r) == Some(ifindex)
+/// [`onlink_hop`] through `ifindex`, not expired at `now`, or expired
+/// while its table's re-read is awaited (`held`, FR-KS-12: excluded only
+/// once the re-read still shows it expired).
+fn onlink_route(r: &ObservedRoute, ifindex: u32, now: Instant, held: bool) -> bool {
+    (held || !r.expired(now)) && onlink_hop(r) == Some(ifindex)
 }
 
 /// The prefixes every declared overlay's tables route, longer than `/1`
@@ -274,6 +276,7 @@ pub fn derive(
     overlays: &[Overlay],
     absent: &BTreeMap<String, Vec<IpNet>>,
     now: Instant,
+    held: &BTreeSet<Family>,
 ) -> BTreeMap<(UplinkId, Family), Local> {
     let mut out = BTreeMap::new();
     for family in Family::ALL {
@@ -288,7 +291,7 @@ pub fn derive(
             let mut local = Vec::new();
             let routes = system
                 .routes_in(family, TABLE_MAIN)
-                .filter(|r| onlink_route(r, link.index, now));
+                .filter(|r| onlink_route(r, link.index, now, held.contains(&family)));
             for p in routes.map(crate::detect::prefix) {
                 if !crate::detect::bypasses(&p) {
                     excluded.push((p, Excluded::DefaultLike));

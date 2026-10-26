@@ -230,11 +230,13 @@ fn as64_a_wireguard_overlay_takes_the_default_stage(fam: Family) -> Result<()> {
     t.wait_for("the overlay's rules", Duration::from_secs(2), || {
         Ok(polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1105:")))
     })?;
+    // The lines may come late on a loaded machine; their arrival times are
+    // what is compared.
     let route = monitor.wait_first(
         &["default", "dev wg0", &format!("table {TABLE}")],
-        Duration::from_secs(1),
+        Duration::from_secs(10),
     )?;
-    let rule = monitor.wait_first(&["1105:", &format!("lookup {TABLE}")], Duration::from_secs(1))?;
+    let rule = monitor.wait_first(&["1105:", &format!("lookup {TABLE}")], Duration::from_secs(10))?;
     let took = rule.saturating_duration_since(route);
     eprintln!("{fam}: derived and installed in {took:?}");
     assert!(
