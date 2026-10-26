@@ -347,6 +347,9 @@ pub struct Monitor {
     lines: std::sync::Arc<std::sync::Mutex<Vec<(std::time::Instant, String)>>>,
 }
 
+/// The prefix of a monitor's standard error lines among its notifications.
+const STDERR: &str = "stderr: ";
+
 impl Monitor {
     /// The arrival of the first notification whose line contains every one
     /// of `words`.
@@ -355,7 +358,7 @@ impl Monitor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .find(|(_, l)| words.iter().all(|w| l.contains(w)))
+            .find(|(_, l)| !l.starts_with(STDERR) && words.iter().all(|w| l.contains(w)))
             .map(|(at, _)| *at)
     }
 
@@ -366,10 +369,17 @@ impl Monitor {
             if let Some(at) = self.first(words) {
                 return Ok(at);
             }
-            anyhow::ensure!(
-                std::time::Instant::now() < deadline,
-                "no notification with {words:?} in {timeout:?}"
-            );
+            if std::time::Instant::now() >= deadline {
+                // What the monitor printed on its standard error (`ip
+                // monitor`'s receive errors, ENOBUFS among them) and how
+                // many notifications it printed.
+                let lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+                let errors: Vec<&str> = lines.iter().filter_map(|(_, l)| l.strip_prefix(STDERR)).collect();
+                anyhow::bail!(
+                    "no notification with {words:?} in {timeout:?} ({} lines, errors: {errors:?})",
+                    lines.len() - errors.len()
+                );
+            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
@@ -411,22 +421,24 @@ impl Ns {
             .command(program)
             .args(args)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .context(what.clone())?;
         let stdout = child.stdout.take().context("monitor output")?;
+        let stderr = child.stderr.take().context("monitor errors")?;
         let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink = std::sync::Arc::clone(&lines);
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(stdout)
-                .lines()
-                .map_while(std::result::Result::ok)
-            {
-                sink.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((std::time::Instant::now(), line));
-            }
-        });
+        let read = |out: Box<dyn std::io::Read + Send>, prefix: &'static str| {
+            let sink = std::sync::Arc::clone(&lines);
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(out).lines().map_while(std::result::Result::ok) {
+                    sink.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((std::time::Instant::now(), format!("{prefix}{line}")));
+                }
+            });
+        };
+        read(Box::new(stdout), "");
+        read(Box::new(stderr), STDERR);
         let monitor = Monitor { child, lines };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !subscribed(monitor.child.id(), protocol) {
