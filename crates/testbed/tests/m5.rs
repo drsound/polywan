@@ -1043,6 +1043,226 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
     Ok(())
 }
 
+/// Every connection failed at once (rejected, not timed out), within 1 s
+/// (AS-68).
+fn rejected_fast(r: &[testbed::traffic::ConnResult]) -> bool {
+    !r.is_empty()
+        && r.iter()
+            .all(|c| c.outcome != Outcome::Ok && c.outcome != Outcome::Timeout && c.millis < 1000)
+}
+
+/// AS-68 (namespace part), the protected states besides the core's
+/// withdrawn one (m3::ks_core_*): a usable WireGuard overlay carries the
+/// router's and the downlink's new flows, while flows bound to an
+/// uplink's address or interface, to a main-table prefix through an uplink
+/// and to the provider's resolver are rejected at once; with the peer dead
+/// (its endpoint answers nothing) new flows enter the tunnel and get
+/// nowhere; withdrawn (the overlay's default deleted), new local and
+/// forwarded flows are rejected within 1 s; restored, they pass again; no
+/// packet of an unpoliced flow reaches a provider in any state (FR-KS-1 to
+/// FR-KS-3, INV-1).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as68_the_kill_switch_protects_the_usable_dead_and_withdrawn_states() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let peer = wg_quick(&t, fam, Some(1))?;
+    let f = t.start_polywan(&overlay_config(&[fam], &["wg0"], "overlay_kill_switch = true", ""))?;
+    f.wait_installed(&t)?;
+    wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let dsts = servers(fam, 1, 3, TCP_PORT);
+    let timeout = Duration::from_secs(2);
+    // Usable.
+    t.wait_for("traffic through the tunnel", Duration::from_secs(20), || {
+        Ok(through_tunnel(&t.connect_to(Node::Client, &dsts, 3, false, timeout)?))
+    })?;
+    assert!(through_tunnel(&t.connect_to(Node::Router, &dsts, 3, false, timeout)?));
+    let source = address(&t, fam, Uplink::A)?;
+    for binding in [
+        testbed::agent::Binding {
+            source: Some(source.parse()?),
+            device: None,
+        },
+        testbed::agent::Binding {
+            source: None,
+            device: Some("wana".into()),
+        },
+    ] {
+        let r = t.connect_bound(Node::Router, &dsts, 3, false, timeout, &binding)?;
+        assert!(rejected_fast(&r), "bound {binding:?}: {r:?}");
+    }
+    let gw = gateway(&t, fam, Uplink::A)?;
+    t.router().ip(&format!(
+        "route add {}/32 via {gw} dev wana",
+        testbed::plan::server(fam, 9)
+    ))?;
+    let r = t.connect_to(Node::Router, &servers(fam, 9, 1, TCP_PORT), 1, false, timeout)?;
+    assert!(rejected_fast(&r), "a main-table route through an uplink: {r:?}");
+    let r = t.connect_to(Node::Router, &[endpoint(&gw, 53)], 1, false, timeout)?;
+    assert!(rejected_fast(&r), "the provider's resolver: {r:?}");
+    // The peer dead: into the tunnel, nowhere.
+    t.router_wg(&format!(
+        "set wg0 peer {} endpoint 192.0.2.99:{}",
+        peer.server.public,
+        testbed::plan::wg_port(1)
+    ))?;
+    let r = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
+    assert!(
+        r.iter().all(|c| c.outcome != Outcome::Ok),
+        "nothing passes with the peer dead: {r:?}"
+    );
+    // Withdrawn.
+    t.router().ip(&format!("route del default dev wg0 table {TABLE}"))?;
+    f.wait_status(&t, "withdrawn", Duration::from_secs(2), |s| {
+        overlay(s)["families"]["ipv4"]["default_route"] == "withdrawn"
+    })?;
+    assert!(
+        rejected_fast(&t.connect_to(Node::Router, &dsts, 3, false, timeout)?),
+        "router, withdrawn"
+    );
+    assert!(
+        rejected_fast(&t.connect_to(Node::Client, &dsts, 3, false, timeout)?),
+        "downlink, withdrawn"
+    );
+    // Restored with a live peer.
+    t.router_wg(&format!(
+        "set wg0 peer {} endpoint {}:{}",
+        peer.server.public,
+        testbed::plan::wg_endpoint(1, fam),
+        testbed::plan::wg_port(1)
+    ))?;
+    t.router().ip(&format!("route add default dev wg0 table {TABLE}"))?;
+    t.wait_for("traffic through the tunnel again", Duration::from_secs(20), || {
+        Ok(through_tunnel(&t.connect_to(Node::Client, &dsts, 3, false, timeout)?))
+    })?;
+    no_server_traffic(&egress.since(&mark)?, "every state");
+    let to_gw: Vec<_> = egress
+        .since(&mark)?
+        .into_iter()
+        .filter(|(_, p)| p.dst == gw.parse().ok() && p.dport == Some(53))
+        .collect();
+    assert!(to_gw.is_empty(), "the resolver: {to_gw:?}");
+    Ok(())
+}
+
+/// Whether PolyWAN's table holds the kill switch's stages.
+fn stages_installed(t: &Topology) -> bool {
+    t.router().sh("nft list chain inet polywan ks_post").is_ok()
+}
+
+/// AS-69's lifecycle (namespace part) with a WireGuard overlay: PolyWAN
+/// started before the overlay exists, wg-quick's tunnel then derived (the
+/// first handshake's delay printed); a long-lived downlink flow through the
+/// tunnel survives the kill switch turned off and on by reloads, a SIGKILL
+/// and restart (the filter stays meanwhile) and a clean stop with `keep`;
+/// the deletion of PolyWAN's table and of the overlay's rule under traffic
+/// is repaired within 1 s, three times; a clean stop with `cleanup`
+/// removes the filter; nothing leaves in clear outside the measured repair
+/// windows (FR-KS-7, FR-KS-8, INV-3).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_the_kill_switch_lifecycle_under_traffic() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let config = |ks: bool, extra: &str| {
+        overlay_config(
+            &Family::ALL,
+            &["wg0"],
+            &format!("overlay_kill_switch = {ks}\n{extra}"),
+            "",
+        )
+    };
+    // Both families: turning the kill switch on with IPv6 offered and not
+    // enabled is a reload FR-KS-6 rejects.
+    let mut f = t.prepare_polywan(&config(true, ""))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let created = Instant::now();
+    wg_quick(&t, fam, Some(1))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
+    eprintln!("first handshake {:?} after wg-quick's tunnel", created.elapsed());
+    let dsts = servers(fam, 1, 3, TCP_PORT);
+    let timeout = Duration::from_secs(2);
+    t.wait_for("traffic through the tunnel", Duration::from_secs(20), || {
+        Ok(through_tunnel(&t.connect_to(Node::Client, &dsts, 3, false, timeout)?))
+    })?;
+    let flow = t.start_flow(Node::Client, testbed::plan::server(fam, 1), Duration::from_millis(100))?;
+    // Reloads turning the kill switch off and on.
+    for ks in [false, true] {
+        f.write_config(&config(ks, ""))?;
+        let out = f.reload_cli()?;
+        assert!(out.status.success(), "{}", polywan::output_text(&out));
+        t.wait_for("the stages follow", Duration::from_secs(5), || {
+            Ok(stages_installed(&t) == ks)
+        })?;
+    }
+    // A crash: the filter stays; the restart adopts.
+    f.kill()?;
+    assert!(stages_installed(&t), "the filter stays while PolyWAN is down");
+    assert!(
+        through_tunnel(&t.connect_to(Node::Client, &dsts, 3, false, timeout)?),
+        "routing stays too"
+    );
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    // A clean stop with `keep`, and a start again.
+    let status = f.stop()?;
+    assert!(status.success(), "{status}");
+    assert!(stages_installed(&t), "keep: the filter stays");
+    assert!(
+        f.log()
+            .contains("the kill switch's filter stays in place while PolyWAN is stopped")
+    );
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    no_server_traffic(&egress.since(&mark)?, "starts, reloads, a crash and a stop");
+    // Third-party deletions under traffic, repaired within 1 s.
+    let lookup = t
+        .router()
+        .ip("rule")?
+        .lines()
+        .find(|l| l.contains(&format!("lookup {TABLE}")) && l.contains("proto 249"))
+        .and_then(|l| l.split(':').next())
+        .context("the overlay's lookup rule")?
+        .to_owned();
+    for _ in 0..3 {
+        let deleted = Instant::now();
+        t.router().sh("nft delete table inet polywan")?;
+        t.wait_for("the table repaired", Duration::from_secs(1), || {
+            Ok(stages_installed(&t))
+        })?;
+        eprintln!("table repaired after {:?}", deleted.elapsed());
+        let deleted = Instant::now();
+        t.router().ip(&format!("rule del priority {lookup}"))?;
+        t.wait_for("the overlay's rule repaired", Duration::from_secs(1), || {
+            Ok(t.router()
+                .ip("rule")?
+                .lines()
+                .any(|l| l.starts_with(&format!("{lookup}:"))))
+        })?;
+        eprintln!("rule repaired after {:?}", deleted.elapsed());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let report = flow.stop()?;
+    assert!(
+        report.continuous(Duration::from_secs(3)),
+        "the flow through the tunnel: {report:?}"
+    );
+    // `cleanup`: the filter goes with the table.
+    f.write_config(&config(true, "on_shutdown = \"cleanup\""))?;
+    let out = f.reload_cli()?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    let status = f.stop()?;
+    assert!(status.success(), "{status}");
+    assert!(!stages_installed(&t), "cleanup removes the filter");
+    Ok(())
+}
+
 /// Design note 9 D2 (Codex Q2): the view keeps every route of the tables of
 /// other software, so a router with a full table in another table (a VRF)
 /// holds it in memory. With 100 000 routes in such a table and a WireGuard
