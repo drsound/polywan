@@ -245,6 +245,22 @@ fn an_absent_overlay_cuts_what_it_routed_when_last_present() {
     let overlays = crate::overlay::derive(&c, &present, &Devices::new());
     let cuts = present_cuts(&present, &Scope::of(&c), &overlays);
     assert_eq!(cuts.get("wg0"), Some(&vec![n("192.168.50.0/24")]), "{cuts:?}");
+    // The kernel's link-local route on the overlay cuts nothing: neither
+    // the lines' fe80::/10 nor what is remembered (PK9-R19).
+    let mut linked = present.clone();
+    linked.insert_route(&Scope::default(), route(TABLE_MAIN, "fe80::/64", WG, None));
+    let cuts = present_cuts(&linked, &Scope::of(&c), &overlays);
+    assert_eq!(cuts.get("wg0"), Some(&vec![n("192.168.50.0/24")]), "{cuts:?}");
+    let l = derive(
+        &c,
+        &linked,
+        &Scope::of(&c),
+        &overlays,
+        &BTreeMap::new(),
+        Instant::now(),
+        &BTreeSet::new(),
+    );
+    assert!(of(&l, Family::V6).allows("fe80::1".parse().unwrap()));
     // wg0 gone, a hostile network announcing its prefix on-link: the
     // remembered prefix (and a file's AllowedIPs) still cut it (PK9-R14).
     let mut gone = system(

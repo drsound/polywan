@@ -170,6 +170,14 @@ fn onlink_route(r: &ObservedRoute, ifindex: u32, now: Instant, held: bool) -> bo
     (held || !r.expired(now)) && onlink_hop(r) == Some(ifindex)
 }
 
+/// An IPv6 link-local prefix: the kernel's own fe80::/64 on every device
+/// with a carrier, scoped to the device, so an overlay's says nothing of
+/// what the lines carry (PK9-R19). A multicast prefix an overlay routes
+/// still cuts the discovery groups (AS-97).
+fn link_scoped(p: &IpNet) -> bool {
+    matches!(p, IpNet::V6(n) if n.network().segments()[0] & 0xffc0 == 0xfe80)
+}
+
 /// The prefixes every declared overlay's tables route, longer than `/1`
 /// (`/7`), reject routes included, by overlay: conservatively, every table
 /// holding a route through the overlay's interface, derived or not, and
@@ -192,7 +200,7 @@ fn overlay_prefixes(
                 .get(&o.interface)
                 .into_iter()
                 .flatten()
-                .filter(|p| Family::of(p.addr()) == family && crate::detect::bypasses(p))
+                .filter(|p| Family::of(p.addr()) == family && crate::detect::bypasses(p) && !link_scoped(p))
                 .map(|p| (*p, o.interface.clone()))
         })
         .collect();
@@ -236,7 +244,7 @@ fn overlay_prefixes(
                 .unwrap_or_default()
         };
         let p = crate::detect::prefix(r);
-        if !owners.is_empty() && crate::detect::bypasses(&p) {
+        if !owners.is_empty() && crate::detect::bypasses(&p) && !link_scoped(&p) {
             out.extend(owners.into_iter().map(|i| (p, i)));
         }
     }
