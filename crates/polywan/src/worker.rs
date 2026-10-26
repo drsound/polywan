@@ -282,6 +282,8 @@ pub struct Validated {
     pub endpoints: Vec<crate::api::Endpoint>,
     /// The warnings and information that accept it (FR-CFG-8).
     pub warnings: Vec<Diagnostic>,
+    /// Its WireGuard files (FR-KS-9, FR-KS-12).
+    pub files: crate::endpoints::Read,
 }
 
 /// Senders of the lanes.
@@ -685,6 +687,7 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
             );
         }
     }
+    let files = crate::endpoints::read_files(&new).await;
     ReloadOutcome {
         seq,
         digest,
@@ -692,6 +695,7 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
             config: Box::new(new),
             endpoints,
             warnings,
+            files,
         }),
         running_flowtables: Some(listing),
     }

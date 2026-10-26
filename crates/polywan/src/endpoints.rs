@@ -68,26 +68,6 @@ fn key_value(line: &str) -> Option<(String, &str)> {
     Some((k.trim().to_ascii_lowercase(), v.trim()))
 }
 
-/// The names among a wg-quick file's `[Peer]` endpoints.
-pub fn wg_quick(text: &str) -> Vec<String> {
-    let mut peer = false;
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with('[') {
-            peer = t.eq_ignore_ascii_case("[peer]");
-            continue;
-        }
-        if let Some((k, v)) = key_value(t)
-            && peer
-            && k == "endpoint"
-        {
-            out.extend(name_of(v));
-        }
-    }
-    out
-}
-
 /// The prefixes of an `AllowedIPs` value (`,` or `;` separated); what
 /// does not parse is left out.
 fn prefixes(v: &str) -> impl Iterator<Item = ipnet::IpNet> + '_ {
@@ -96,32 +76,39 @@ fn prefixes(v: &str) -> impl Iterator<Item = ipnet::IpNet> + '_ {
         .map(|n| n.trunc())
 }
 
-/// A wg-quick file's `[Peer]` `AllowedIPs`.
-pub fn wg_quick_allowed(text: &str) -> Vec<ipnet::IpNet> {
+/// What a file says of its peers: the names among their endpoints, and
+/// their `AllowedIPs`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Peers {
+    pub names: Vec<String>,
+    pub allowed: Vec<ipnet::IpNet>,
+}
+
+/// A wg-quick file's `[Peer]` sections, in one pass.
+pub fn wg_quick(text: &str) -> Peers {
     let mut peer = false;
-    let mut out = Vec::new();
+    let mut out = Peers::default();
     for line in text.lines() {
         let t = line.trim();
         if t.starts_with('[') {
             peer = t.eq_ignore_ascii_case("[peer]");
             continue;
         }
-        if let Some((k, v)) = key_value(t)
-            && peer
-            && k == "allowedips"
-        {
-            out.extend(prefixes(v));
+        match key_value(t) {
+            Some((k, v)) if peer && k == "endpoint" => out.names.extend(name_of(v)),
+            Some((k, v)) if peer && k == "allowedips" => out.allowed.extend(prefixes(v)),
+            _ => {}
         }
     }
     out
 }
 
-/// A NetworkManager keyfile's WireGuard peers' `allowed-ips`, when its
-/// `interface-name` is `interface`.
-pub fn nm_keyfile_allowed(text: &str, interface: &str) -> Option<Vec<ipnet::IpNet>> {
+/// A NetworkManager keyfile's interface name and WireGuard peers, in one
+/// pass; `None` without an `interface-name`.
+pub fn nm_keyfile(text: &str) -> Option<(String, Peers)> {
     let mut section = String::new();
-    let mut ours = false;
-    let mut out = Vec::new();
+    let mut interface = None;
+    let mut out = Peers::default();
     for line in text.lines() {
         let t = line.trim();
         if let Some(s) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
@@ -130,34 +117,14 @@ pub fn nm_keyfile_allowed(text: &str, interface: &str) -> Option<Vec<ipnet::IpNe
         }
         let Some((k, v)) = key_value(t) else { continue };
         if section == "connection" && k == "interface-name" {
-            ours = v == interface;
-        } else if section.starts_with("wireguard-peer.") && k == "allowed-ips" {
-            out.extend(prefixes(v));
-        }
-    }
-    ours.then_some(out)
-}
-
-/// The names among a NetworkManager keyfile's WireGuard peer endpoints,
-/// when its `interface-name` is `interface`.
-pub fn nm_keyfile(text: &str, interface: &str) -> Option<Vec<String>> {
-    let mut section = String::new();
-    let mut ours = false;
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if let Some(s) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = s.to_owned();
-            continue;
-        }
-        let Some((k, v)) = key_value(t) else { continue };
-        if section == "connection" && k == "interface-name" {
-            ours = v == interface;
+            interface = Some(v.to_owned());
         } else if section.starts_with("wireguard-peer.") && k == "endpoint" {
-            out.extend(name_of(v));
+            out.names.extend(name_of(v));
+        } else if section.starts_with("wireguard-peer.") && k == "allowed-ips" {
+            out.allowed.extend(prefixes(v));
         }
     }
-    ours.then_some(out)
+    interface.map(|i| (i, out))
 }
 
 /// A read's outcome: the names found, and the files that could not be read
@@ -188,15 +155,13 @@ pub fn read(interfaces: &[String], wg_dir: &Path, nm_dir: &Path) -> Read {
     for i in interfaces {
         let path = wg_dir.join(format!("{i}.conf"));
         if let Some(text) = read_file(&path, &mut out) {
-            out.named.extend(wg_quick(&text).into_iter().map(|host| Named {
+            let peers = wg_quick(&text);
+            out.named.extend(peers.names.into_iter().map(|host| Named {
                 overlay: i.clone(),
                 host,
                 file: path.clone(),
             }));
-            out.allowed
-                .entry(i.clone())
-                .or_default()
-                .extend(wg_quick_allowed(&text));
+            out.allowed.entry(i.clone()).or_default().extend(peers.allowed);
         }
     }
     let Ok(entries) = std::fs::read_dir(nm_dir) else {
@@ -210,18 +175,15 @@ pub fn read(interfaces: &[String], wg_dir: &Path, nm_dir: &Path) -> Read {
         let Some(text) = read_file(&path, &mut out) else {
             continue;
         };
-        for i in interfaces {
-            if let Some(hosts) = nm_keyfile(&text, i) {
-                out.named.extend(hosts.into_iter().map(|host| Named {
-                    overlay: i.clone(),
-                    host,
-                    file: path.clone(),
-                }));
-            }
-            if let Some(allowed) = nm_keyfile_allowed(&text, i) {
-                out.allowed.entry(i.clone()).or_default().extend(allowed);
-            }
-        }
+        let Some((i, peers)) = nm_keyfile(&text).filter(|(i, _)| interfaces.contains(i)) else {
+            continue;
+        };
+        out.named.extend(peers.names.into_iter().map(|host| Named {
+            overlay: i.clone(),
+            host,
+            file: path.clone(),
+        }));
+        out.allowed.entry(i).or_default().extend(peers.allowed);
     }
     out.named
         .sort_by(|a, b| (&a.overlay, &a.host).cmp(&(&b.overlay, &b.host)));
@@ -231,6 +193,18 @@ pub fn read(interfaces: &[String], wg_dir: &Path, nm_dir: &Path) -> Read {
         a.dedup();
     }
     out
+}
+
+/// [`read`] of [`read_for`]'s overlays from the system's directories, off
+/// the calling thread.
+pub async fn read_files(cfg: &Resolved) -> Read {
+    let interfaces = read_for(cfg);
+    if interfaces.is_empty() {
+        return Read::default();
+    }
+    tokio::task::spawn_blocking(move || read(&interfaces, Path::new(WG_QUICK_DIR), Path::new(NM_PROFILES_DIR)))
+        .await
+        .unwrap_or_default()
 }
 
 /// The overlays whose files are read: with the kill switch on, every
@@ -316,7 +290,7 @@ mod tests {
         let text = "[Interface]\nPrivateKey = aaaa\nEndpoint = ignored.example:1\n# Endpoint = commented.example:1\n\
                     [Peer]\nPublicKey = bbbb\nendpoint=vpn.example.org:51820\n[Peer]\nEndpoint = 192.0.2.1:51820\n\
                     [Peer]\nEndpoint = [2001:db8::1]:51820\n[peer]\nEndpoint = [vpn6.example]:5\n";
-        assert_eq!(wg_quick(text), vec!["vpn.example.org", "vpn6.example"]);
+        assert_eq!(wg_quick(text).names, vec!["vpn.example.org", "vpn6.example"]);
         assert_eq!(
             name_of("fe80::1%wan:5"),
             None,
@@ -330,16 +304,20 @@ mod tests {
         let text = "[connection]\nid=office\ntype=wireguard\ninterface-name=wg0\n\n[wireguard]\nprivate-key=cccc\n\n\
                     [wireguard-peer.dGVzdA==]\nendpoint=office.example.net:51820\nallowed-ips=0.0.0.0/0;\n\
                     [wireguard-peer.b3RoZXI=]\nendpoint=198.51.100.1:51820\n";
-        assert_eq!(nm_keyfile(text, "wg0"), Some(vec!["office.example.net".to_owned()]));
-        assert_eq!(nm_keyfile(text, "wg1"), None);
         assert_eq!(
-            nm_keyfile_allowed(text, "wg0"),
-            Some(vec!["0.0.0.0/0".parse().unwrap()])
+            nm_keyfile(text),
+            Some((
+                "wg0".to_owned(),
+                Peers {
+                    names: vec!["office.example.net".to_owned()],
+                    allowed: vec!["0.0.0.0/0".parse().unwrap()],
+                }
+            ))
         );
+        assert_eq!(nm_keyfile("[connection]\nid=x\n"), None);
         assert_eq!(
-            wg_quick_allowed(
-                "[Interface]\nAddress = 10.8.0.2/24\n[Peer]\nAllowedIPs = 10.20.0.0/16, fd20::1/48 ,bad\n"
-            ),
+            wg_quick("[Interface]\nAddress = 10.8.0.2/24\n[Peer]\nAllowedIPs = 10.20.0.0/16, fd20::1/48 ,bad\n")
+                .allowed,
             vec!["10.20.0.0/16".parse().unwrap(), "fd20::/48".parse().unwrap()]
         );
         // A keyfile named after a connection id with an escape sequence.

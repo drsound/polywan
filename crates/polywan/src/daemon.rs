@@ -376,6 +376,9 @@ enum ReloadPhase {
 struct ReloadMeta {
     digest: Option<String>,
     warnings: Vec<Diagnostic>,
+    /// The new configuration's WireGuard files, read before the commit so
+    /// that its first table cuts their `AllowedIPs` (PK9-R24).
+    files: crate::endpoints::Read,
 }
 
 /// The findings of the nftables inspections that the status shows.
@@ -1215,27 +1218,10 @@ pub async fn run(opts: Options) -> Result<()> {
     ]);
     d.managers_reader = managers_reader;
     // FR-KS-12: the files' `AllowedIPs` before the first pass, whose table
-    // cuts them (PK9-R20); later reads go through the lane.
-    let interfaces = crate::endpoints::read_for(&d.cfg);
-    if !interfaces.is_empty() {
-        let read = tokio::task::spawn_blocking(move || {
-            crate::endpoints::read(
-                &interfaces,
-                std::path::Path::new(crate::endpoints::WG_QUICK_DIR),
-                std::path::Path::new(crate::endpoints::NM_PROFILES_DIR),
-            )
-        })
-        .await
-        .unwrap_or_default();
-        let seq = d.next_seq();
-        d.endpoints_flight = Some(seq);
-        d.endpoints_read(seq, read);
-    }
-    // FR-KS-10: the devices read before the first pass have no peers; the
-    // bootstrap window's startup trigger needs them (PK9-F50).
-    if d.cfg.routing.overlay_kill_switch {
-        d.overlays.touch_all();
-    }
+    // cuts them (PK9-R20); the full reconciliations read them through the
+    // lane.
+    let files = crate::endpoints::read_files(&d.cfg).await;
+    d.endpoints_now(files);
     d.windows = crate::bootstrap::Windows::new(&d.cfg, &d.boot_id, window_record, manifest_existed, now_ms());
     d.notifier = sdnotify::Notifier::from_env().map(sdnotify::Notifications::new);
     // The API sockets (FR-API-1), served on the I/O runtime.
@@ -1481,9 +1467,10 @@ fn nft_table(cfg: &Resolved, inputs: &TableInputs) -> Arc<nft::Table> {
 }
 
 /// Each declared overlay's remembered cut, used while it routes nothing
-/// (FR-KS-12): what it routed when last routing any, its files'
-/// `AllowedIPs` (`allowed`), and Tailscale's own ranges for one last
-/// derived as Tailscale.
+/// of a family (FR-KS-12): what it routed when last routing any (already
+/// a cut: kept whatever its length, PK9-R22), its files' `AllowedIPs`
+/// (`allowed`) longer than `/1` (`/7`) like a route's, and Tailscale's own
+/// ranges for one last derived as Tailscale.
 fn remembered_cuts(
     cfg: &Resolved,
     record: &state::OverlayRecord,
@@ -1503,7 +1490,14 @@ fn remembered_cuts(
                 .flat_map(|r| r.prefixes.iter().map(String::as_str))
                 .chain(tailscale.iter().copied())
                 .filter_map(|p| p.parse().ok())
-                .chain(allowed.get(&o.interface).into_iter().flatten().copied())
+                .chain(
+                    allowed
+                        .get(&o.interface)
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| crate::detect::bypasses(p))
+                        .copied(),
+                )
                 .collect();
             (o.interface.clone(), cuts)
         })
@@ -1631,16 +1625,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
                 state::OverlayRecord::default()
             }
         };
-        let interfaces = crate::endpoints::read_for(cfg);
-        let read = tokio::task::spawn_blocking(move || {
-            crate::endpoints::read(
-                &interfaces,
-                std::path::Path::new(crate::endpoints::WG_QUICK_DIR),
-                std::path::Path::new(crate::endpoints::NM_PROFILES_DIR),
-            )
-        })
-        .await
-        .unwrap_or_default();
+        let read = crate::endpoints::read_files(cfg).await;
         let local = crate::localnet::derive(
             cfg,
             &system,
@@ -3563,6 +3548,14 @@ impl Daemon {
         self.lanes.endpoints(seq, interfaces);
     }
 
+    /// A read made before a pass that must use it (startup, a reload's
+    /// commit): it replaces any read in flight.
+    fn endpoints_now(&mut self, read: crate::endpoints::Read) {
+        let seq = self.next_seq();
+        self.endpoints_flight = Some(seq);
+        self.endpoints_read(seq, read);
+    }
+
     fn endpoints_read(&mut self, seq: u64, read: crate::endpoints::Read) {
         if self.endpoints_flight.take_if(|s| *s == seq).is_none() {
             return;
@@ -4733,19 +4726,14 @@ impl Daemon {
             .overlays
             .retain(|i, _| self.cfg.overlays.iter().any(|o| &o.interface == i));
         for o in self.overlays.current.iter().filter(|o| o.outcome.derived().is_some()) {
-            let prefixes: Vec<String> =
-                crate::localnet::recordable(cuts.get(&o.interface).map_or(&[][..], Vec::as_slice))
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect();
+            let present = cuts.get(&o.interface).map_or(&[][..], Vec::as_slice);
             let entry = record.overlays.entry(o.interface.clone()).or_default();
             entry.tailscale |= o.outcome.kind() == Some(crate::overlay::Kind::Tailscale);
-            // An overlay present but routing nothing yet (Tailscale before
-            // its login, a tunnel whose routes come later) keeps what it
-            // routed before (PK9-R17).
-            if !prefixes.is_empty() {
-                entry.prefixes = prefixes;
-            }
+            let before: Vec<ipnet::IpNet> = entry.prefixes.iter().filter_map(|p| p.parse().ok()).collect();
+            entry.prefixes = crate::localnet::remembered(present, &before)
+                .iter()
+                .map(ToString::to_string)
+                .collect();
         }
         if record != self.overlay_record {
             self.overlay_record = record;
@@ -5695,6 +5683,7 @@ impl Daemon {
         let checked = ReloadMeta {
             digest,
             warnings: v.warnings,
+            files: v.files,
         };
         // FR-API-1, FR-MET-1: the listeners are prepared before the commit.
         let Some(api) = self.api.clone() else {
@@ -5805,9 +5794,10 @@ impl Daemon {
         self.refresh_forwarding();
         self.refresh_kill_switch();
         self.refresh_record();
-        self.read_endpoints();
-        // FR-KS-10: devices read while the kill switch was off have no
-        // peers; turned on, the window's evaluation needs them (PK9-F50).
+        self.endpoints_now(checked.files);
+        // FR-KS-10: the peers read while the kill switch was off may be
+        // stale; turned on, the window's evaluation reads them again
+        // (PK9-F50).
         if self.cfg.routing.overlay_kill_switch {
             self.overlays.touch_all();
         }
@@ -6203,6 +6193,34 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembered_cuts_keep_the_record_and_filter_the_files() {
+        // The record's prefixes are cuts already, an aggregate such as
+        // fc00::/7 included (PK9-R22); a file's AllowedIPs pass the route
+        // filter: a /0 or a /1 cuts nothing; Tailscale's ranges follow
+        // the flag.
+        let cfg = crate::config::resolved(
+            "[routing]\noverlay_kill_switch = true\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n\
+             [uplink.ipv4]\n[[overlay]]\ninterface = \"wg0\"\n[[overlay]]\ninterface = \"tailscale0\"\n",
+        );
+        let mut record = state::OverlayRecord::default();
+        record.overlays.entry("wg0".into()).or_default().prefixes = vec!["fc00::/7".into()];
+        record.overlays.entry("tailscale0".into()).or_default().tailscale = true;
+        let allowed: BTreeMap<String, Vec<ipnet::IpNet>> = [(
+            "wg0".to_owned(),
+            vec![
+                "0.0.0.0/0".parse().unwrap(),
+                "0.0.0.0/1".parse().unwrap(),
+                "10.20.0.0/16".parse().unwrap(),
+            ],
+        )]
+        .into();
+        let cuts = remembered_cuts(&cfg, &record, &allowed);
+        let s = |i: &str| cuts[i].iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(s("wg0"), ["fc00::/7", "10.20.0.0/16"]);
+        assert_eq!(s("tailscale0"), ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]);
+    }
 
     #[test]
     fn paths_without_their_assignment_wait_for_the_replacement() {

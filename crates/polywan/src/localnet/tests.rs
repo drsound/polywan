@@ -272,7 +272,7 @@ fn an_absent_overlay_cuts_what_it_routed_when_last_present() {
     );
     gone.links.remove(&WG);
     let overlays = crate::overlay::derive(&c, &gone, &Devices::new());
-    let absent: BTreeMap<String, Vec<IpNet>> = [("wg0".to_owned(), vec![n("192.168.50.0/24"), n("0.0.0.0/0")])].into();
+    let absent: BTreeMap<String, Vec<IpNet>> = [("wg0".to_owned(), vec![n("192.168.50.0/24")])].into();
     let l = derive(
         &c,
         &gone,
@@ -284,7 +284,7 @@ fn an_absent_overlay_cuts_what_it_routed_when_last_present() {
     );
     let v4 = of(&l, Family::V4);
     assert!(!v4.allows("192.168.50.20".parse().unwrap()));
-    assert!(v4.allows("192.168.1.1".parse().unwrap()), "a /0 cuts nothing");
+    assert!(v4.allows("192.168.1.1".parse().unwrap()));
     // Without what it remembered, nothing is cut.
     let l = derive(
         &c,
@@ -423,4 +423,31 @@ fn the_record_keeps_the_parts_a_local_network_can_hold() {
         .map(|i| IpNet::from(std::net::IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + i * 2))))
         .collect();
     assert_eq!(recordable(&many), vec![n("10.0.0.0/8")]);
+}
+
+#[test]
+fn the_record_keeps_each_family_and_its_aggregates() {
+    // Both ULA halves aggregate to fc00::/7, which still cuts once
+    // remembered (PK9-R22).
+    let kept = remembered(&[n("fc00::/8"), n("fd00::/8"), n("10.20.0.0/16")], &[]);
+    assert_eq!(kept, vec![n("10.20.0.0/16"), n("fc00::/7")]);
+    // The IPv4 routes back first: the IPv6 prefixes stay (PK9-R23).
+    let again = remembered(&[n("10.20.0.0/16")], &kept);
+    assert_eq!(again, kept);
+    // Routing nothing: everything stays; routing another IPv6 prefix:
+    // that family follows it.
+    assert_eq!(remembered(&[], &kept), kept);
+    assert_eq!(
+        remembered(&[n("fd20::/48")], &kept),
+        vec![n("10.20.0.0/16"), n("fd20::/48")]
+    );
+    // The remembered aggregate cuts an overlapping ULA on-link prefix
+    // while the overlay is absent.
+    let mut s = system(vec![route(TABLE_MAIN, "fd71::/64", UPLINK, None)], &[]);
+    s.links.remove(&WG);
+    let c = cfg();
+    let overlays = crate::overlay::derive(&c, &s, &Devices::new());
+    let r: BTreeMap<String, Vec<IpNet>> = [("wg0".to_owned(), kept)].into();
+    let l = derive(&c, &s, &Scope::of(&c), &overlays, &r, Instant::now(), &BTreeSet::new());
+    assert!(!of(&l, Family::V6).allows("fd71::1".parse().unwrap()));
 }

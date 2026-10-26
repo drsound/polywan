@@ -188,7 +188,7 @@ fn link_scoped(p: &IpNet) -> bool {
 /// routes nothing of the family, absent or present before its routes
 /// (Tailscale before its login, wg-quick resolving its endpoint), is cut
 /// by what `remembered` gives for it (what it routed when last routing
-/// any, its files' `AllowedIPs`; PK9-F48).
+/// any, its files' `AllowedIPs`, already filtered as cuts; PK9-F48).
 fn overlay_prefixes(
     system: &System,
     scope: &Scope,
@@ -247,13 +247,15 @@ fn overlay_prefixes(
         .into_iter()
         .map(|(p, i)| (p, overlays[i].interface.clone()))
         .collect();
+    // Remembered prefixes are cuts already: an aggregate such as fc00::/7
+    // stays one (PK9-R22).
     for (_, o) in overlays.iter().enumerate().filter(|(i, _)| !routing.contains(i)) {
         out.extend(
             remembered
                 .get(&o.interface)
                 .into_iter()
                 .flatten()
-                .filter(|p| Family::of(p.addr()) == family && cuts(p))
+                .filter(|p| Family::of(p.addr()) == family && !link_scoped(p))
                 .map(|p| (*p, o.interface.clone())),
         );
     }
@@ -290,6 +292,24 @@ pub fn recordable(prefixes: &[IpNet]) -> Vec<IpNet> {
         .copied()
         .collect();
     IpNet::aggregate(&whole)
+}
+
+/// What the overlay record keeps for an overlay that routes `present`
+/// now, having kept `before`: per family, what it routes now, or, routing
+/// nothing of the family yet (Tailscale before its login, a tunnel whose
+/// routes come later, its IPv4 routes arriving first), what it kept
+/// (PK9-R17, PK9-R23); trimmed by [`recordable`].
+pub fn remembered(present: &[IpNet], before: &[IpNet]) -> Vec<IpNet> {
+    let of =
+        |v: &[IpNet], f: Family| -> Vec<IpNet> { v.iter().filter(|p| Family::of(p.addr()) == f).copied().collect() };
+    let merged: Vec<IpNet> = Family::ALL
+        .into_iter()
+        .flat_map(|f| {
+            let now = of(present, f);
+            if now.is_empty() { of(before, f) } else { now }
+        })
+        .collect();
+    recordable(&merged)
 }
 
 /// The prefixes each present declared overlay routes, both families: what

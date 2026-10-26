@@ -221,15 +221,21 @@ impl Tracker {
         self.peers.retain(|i, _| configured.contains(i.as_str()));
         // A device not read on its current incarnation, or whose reads
         // gave nothing yet (at startup too), is read, unless one is in
-        // flight or waits for its retry (PK9-R1).
+        // flight or waits for its retry (PK9-R1); with the kill switch on,
+        // also a declared one whose peers were never read (read before the
+        // first pass or while it was off: the bootstrap window needs them,
+        // PK9-F50, PK9-F55).
+        let peers = cfg.routing.overlay_kill_switch;
         let present = self
             .current
             .iter()
             .filter(|o| o.is_wireguard())
-            .filter_map(|o| Some((o.interface.as_str(), o.ifindex?)))
-            .chain(self.undeclared.iter().map(|(n, i)| (n.as_str(), *i)));
-        for (interface, i) in present {
-            if !matches!(self.devices.get(interface), Some((at, Device::Read(_))) if *at == i) {
+            .filter_map(|o| Some((o.interface.as_str(), o.ifindex?, peers)))
+            .chain(self.undeclared.iter().map(|(n, i)| (n.as_str(), *i, false)));
+        for (interface, i, peers) in present {
+            let read = matches!(self.devices.get(interface), Some((at, Device::Read(_))) if *at == i);
+            let unpeered = peers && !matches!(self.peers.get(interface), Some((at, _)) if *at == i);
+            if !read || unpeered {
                 let r = self.reads.entry(interface.to_owned()).or_default();
                 if r.flight.is_none() && r.retry.is_none() {
                     r.wanted = true;

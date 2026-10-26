@@ -554,3 +554,26 @@ fn fr_ks_13_a_tunnel_up_before_the_authorisation_that_receives_is_not_failing() 
     }
     assert!(t.not_connecting(start + NOT_CONNECTING * 2).is_empty());
 }
+
+#[test]
+fn a_device_read_without_peers_is_read_again_under_the_kill_switch() {
+    // PK9-F55: the read before the first pass has the header only; with
+    // the kill switch on, the first pass asks for the peers at once (the
+    // bootstrap window's startup trigger), without the kill switch not.
+    let s = system(true);
+    let header = Device::Read(Header {
+        fwmark: 0xca6c,
+        listen_port: 1,
+    });
+    let mut t = Tracker::new([("wg0".to_owned(), (WG, header))].into());
+    t.derive(&cfg(false), &s);
+    assert!(t.jobs(Instant::now(), false, || 1).is_empty());
+    let mut t = Tracker::new([("wg0".to_owned(), (WG, header))].into());
+    t.derive(&cfg(true), &s);
+    let now = Instant::now();
+    let j = t.jobs(now, true, || 2);
+    assert_eq!(j.len(), 1);
+    t.completed(&j[0], Ok(device(0xca6c, Some(Vec::new()))), now);
+    t.derive(&cfg(true), &s);
+    assert!(t.jobs(now, true, || 3).is_empty(), "read once");
+}
