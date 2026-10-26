@@ -2920,6 +2920,7 @@ fn as68_flows_in_place_and_dns_through_the_router() -> Result<()> {
         "dnsmasq",
         [
             "--keep-in-foreground".to_owned(),
+            format!("--pid-file={}", t.dir().join("forwarder.pid").display()),
             "--conf-file=/dev/null".into(),
             "--no-resolv".into(),
             "--no-hosts".into(),

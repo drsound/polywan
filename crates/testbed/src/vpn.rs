@@ -315,6 +315,9 @@ impl Topology {
         fs::write(&log, "")?;
         let mut args = vec![
             "--keep-in-foreground".to_owned(),
+            // Its own: the default /var/run/dnsmasq.pid is the host's, and
+            // a parallel scenario's instance holding it stops this one.
+            format!("--pid-file={}", self.dir().join("dns.pid").display()),
             "--conf-file=/dev/null".into(),
             "--no-resolv".into(),
             "--no-hosts".into(),
@@ -327,7 +330,17 @@ impl Topology {
             "--log-facility=-".into(),
         ];
         args.extend(names.iter().map(|(n, a)| format!("--address=/{n}/{a}")));
-        let child = self.inet().spawn("dnsmasq", &args, &log)?;
+        let mut child = self.inet().spawn("dnsmasq", &args, &log)?;
+        // Serving, or the reason it is not.
+        self.wait_for("the test's DNS server", Duration::from_secs(5), || {
+            if let Some(status) = child.try_wait()? {
+                anyhow::bail!(
+                    "dnsmasq exited ({status}): {}",
+                    fs::read_to_string(&log).unwrap_or_default()
+                );
+            }
+            Ok(fs::read_to_string(&log)?.contains("started"))
+        })?;
         let etc = self.netns_etc(crate::plan::Node::Router);
         fs::create_dir_all(&etc)?;
         fs::write(
