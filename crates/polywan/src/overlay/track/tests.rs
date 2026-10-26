@@ -476,4 +476,25 @@ fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
     // A fresh handshake ends it.
     read(&mut t, start, peer(592, Some(SystemTime::now())));
     assert!(t.not_connecting(start + NOT_CONNECTING * 2).is_empty());
+    // Per peer (PK9-R16): a healthy peer does not hide a failing one.
+    let healthy = |tx: u64| Peer {
+        key: wireguard::PeerKey::for_tests(9),
+        endpoint: None,
+        last_handshake: Some(SystemTime::now()),
+        rx_bytes: 0,
+        tx_bytes: tx,
+    };
+    let mut both = |t: &mut Tracker, tx: u64| {
+        seq += 1;
+        t.touch_all();
+        let j = t.jobs(start, true, || seq);
+        t.completed(
+            &j[0],
+            Ok(device(0xca6c, Some(vec![peer(tx, None), healthy(tx)]))),
+            start,
+        );
+    };
+    both(&mut t, 700);
+    both(&mut t, 800);
+    assert_eq!(t.not_connecting(start + NOT_CONNECTING), vec!["wg0".to_owned()]);
 }

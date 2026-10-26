@@ -344,6 +344,15 @@ impl Windows {
     /// The record's write for opening `seq` completed: on success the
     /// allowance is consumed and the window opens if what it was decided on
     /// still holds (PK9-D12); a failure opens nothing.
+    /// The record's write `seq` was not taken (a full persistence lane):
+    /// nothing was written, the allowance is unconsumed, and the overlay
+    /// is due again at the next pass (PK9-F47).
+    pub fn requeue(&mut self, seq: u64) {
+        if let Some(w) = self.writing.take_if(|w| w.seq == seq) {
+            self.due.insert(w.interface);
+        }
+    }
+
     pub fn written(
         &mut self,
         seq: u64,

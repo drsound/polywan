@@ -499,7 +499,15 @@ fn tailscale(
     // its table, so that other software's empty table and mark rule on a
     // `tun` device authorise nothing.
     let pre_login = tables.is_empty();
-    if pre_login && link.kind.as_deref() == Some("tun") {
+    // A logged-out tailscale0 has neither a route nor an address; another
+    // `tun` device that is up has both (PK9-F45).
+    let bare = !system.addresses.keys().any(|(i, _)| *i == link.index)
+        && Family::ALL.into_iter().all(|f| {
+            !system
+                .routes_in_tables(f, 0..=u32::MAX)
+                .any(|r| r.nexthops.iter().any(|h| h.ifindex == link.index))
+        });
+    if pre_login && bare && link.kind.as_deref() == Some("tun") {
         let empty: Vec<u32> = candidates
             .iter()
             .copied()

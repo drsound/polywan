@@ -94,10 +94,11 @@ struct Tunnel {
     /// Each peer's sent bytes at the last read: a growth means initiations
     /// (or data) keep leaving (FR-KS-13).
     tx: BTreeMap<wireguard::PeerKey, u64>,
-    /// Since when its peers send without a handshake since the
-    /// authorisation (or the latest older than 180 s), and the last read on
-    /// both clocks (a clock step resets the observation, PK9-D11).
-    failing: Option<Instant>,
+    /// Per peer, since when it sends without a handshake since the
+    /// authorisation (or its latest older than 180 s): a healthy peer does
+    /// not hide another's failure (PK9-R16); and the last read on both
+    /// clocks (a clock step resets the observation, PK9-D11).
+    failing: BTreeMap<wireguard::PeerKey, Instant>,
     read_at: Option<(Instant, SystemTime)>,
     up: bool,
     /// A WireGuard tunnel, whose traffic the reads show (Tailscale's state
@@ -113,11 +114,16 @@ impl Tunnel {
             authorised: None,
             rx: BTreeMap::new(),
             tx: BTreeMap::new(),
-            failing: None,
+            failing: BTreeMap::new(),
             read_at: None,
             up: false,
             wireguard,
         }
+    }
+
+    /// Since when its earliest failing peer has been failing.
+    fn failing_since(&self) -> Option<Instant> {
+        self.failing.values().min().copied()
     }
 
     /// Authorised, its first traffic awaited.
@@ -434,25 +440,28 @@ impl Tracker {
                         t.up = true;
                         came_up = true;
                     }
-                    // FR-KS-13: sending without a handshake since the
-                    // authorisation, or the latest older than 180 s.
+                    // FR-KS-13, per peer: sending without a handshake
+                    // since the authorisation, or its latest older than
+                    // 180 s.
                     let wall = SystemTime::now();
-                    let sent = peers
-                        .iter()
-                        .any(|p| t.tx.get(&p.key).is_some_and(|before| p.tx_bytes > *before));
-                    t.tx = peers.iter().map(|p| (p.key, p.tx_bytes)).collect();
-                    let stale = handshake.is_none_or(|h| h <= at || wall.duration_since(h).is_ok_and(|d| d > STALE));
                     let stepped = t.read_at.is_some_and(|(m, w)| {
                         let mono = now.duration_since(m);
                         let real = wall.duration_since(w).unwrap_or_default();
                         mono.abs_diff(real) > Duration::from_secs(2) || wall < w
                     });
                     t.read_at = Some((now, wall));
-                    if stale && sent && !stepped {
-                        t.failing.get_or_insert(now);
-                    } else {
-                        t.failing = None;
+                    let mut failing = BTreeMap::new();
+                    for p in &peers {
+                        let sent = t.tx.get(&p.key).is_some_and(|before| p.tx_bytes > *before);
+                        let stale = p
+                            .last_handshake
+                            .is_none_or(|h| h <= at || wall.duration_since(h).is_ok_and(|d| d > STALE));
+                        if stale && sent && !stepped {
+                            failing.insert(p.key, t.failing.get(&p.key).copied().unwrap_or(now));
+                        }
                     }
+                    t.failing = failing;
+                    t.tx = peers.iter().map(|p| (p.key, p.tx_bytes)).collect();
                     if t.wireguard {
                         r.poll = Some(now + if t.waiting() { TUNNEL_POLL } else { WATCH_POLL });
                     }
@@ -680,7 +689,10 @@ impl Tracker {
     pub fn not_connecting(&self, now: Instant) -> Vec<String> {
         self.tunnels
             .iter()
-            .filter(|(_, t)| t.failing.is_some_and(|s| now.duration_since(s) >= NOT_CONNECTING))
+            .filter(|(_, t)| {
+                t.failing_since()
+                    .is_some_and(|s| now.duration_since(s) >= NOT_CONNECTING)
+            })
             .map(|(i, _)| i.clone())
             .collect()
     }
@@ -757,7 +769,7 @@ impl Tracker {
         let connecting = self
             .tunnels
             .values()
-            .filter_map(|t| t.failing.map(|s| s + NOT_CONNECTING))
+            .filter_map(|t| t.failing_since().map(|s| s + NOT_CONNECTING))
             .filter(|at| *at > Instant::now());
         reads.chain(graces).chain(connecting).min()
     }

@@ -388,6 +388,13 @@ impl Ns {
         self.monitor("ip", &["-o", "monitor", "link"], 0)
     }
 
+    /// Starts a [`Monitor`] of routes and rules; it listens once this
+    /// returns. Two notifications' arrivals time what happened between
+    /// them in the kernel, without the scenario's own polling.
+    pub fn monitor_routing(&self) -> Result<Monitor> {
+        self.monitor("ip", &["-o", "monitor", "route", "rule"], 0)
+    }
+
     /// Starts a [`Monitor`] of nftables changes; it listens once this
     /// returns (`nft monitor` subscribes only after reading the whole
     /// ruleset).

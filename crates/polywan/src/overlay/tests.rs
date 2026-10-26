@@ -380,6 +380,17 @@ fn tailscale_is_derived_from_tailscaleds_rules() {
             "{mark:#x} {table}"
         );
     }
+    // Before its login, a `tun` device that carries routes is another
+    // VPN's, beside a logged-out tailscaled (PK9-F45).
+    let busy = vec![route(254, Some("10.60.0.0/16"), RouteType::Unicast, Some(TUN))];
+    let s = system(busy, tailscale_rules(0x80000, TAILSCALE_MASK, 52));
+    assert!(
+        matches!(
+            outcome(&c, &s, &Devices::new()),
+            Outcome::Refused(None, Refusal::Type { .. })
+        ),
+        "a tun device with routes"
+    );
     // An empty table beside another program's: not told apart.
     let other = vec![route(60, Some("10.60.0.0/16"), RouteType::Unicast, Some(5))];
     let mut rules = tailscale_rules(0x80000, TAILSCALE_MASK, 52);
