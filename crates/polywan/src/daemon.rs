@@ -2180,6 +2180,13 @@ impl Daemon {
                 let a = s.control.as_ref()?.0.parse().ok()?;
                 Some((self.overlays.tailscale()?.interface.clone(), a))
             }),
+            absent: self
+                .overlays
+                .current
+                .iter()
+                .filter(|o| o.ifindex.is_none())
+                .map(|o| o.interface.clone())
+                .collect(),
         }
     }
 

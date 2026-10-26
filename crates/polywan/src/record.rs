@@ -322,6 +322,8 @@ impl Record {
 pub enum NotCovered {
     Public,
     Overlay(String),
+    /// Inside the routes an absent overlay had (FR-KS-12's remembered cut).
+    OverlayDown(String),
     /// Inside an on-link prefix shorter than any local network's (`/16`,
     /// `/48`): a network announcing internet addresses as local
     /// (CVE-2024-3661's technique).
@@ -418,6 +420,8 @@ pub struct Context {
     /// tailscaled's preferences give it as an address: tailscaled's
     /// connections to it, marked or not, are its own (FR-KS-9's evidence).
     pub control: Option<(String, IpAddr)>,
+    /// The declared overlays whose interface is absent (the VPN down).
+    pub absent: BTreeSet<String>,
 }
 
 impl Context {
@@ -454,6 +458,7 @@ pub fn classify(key: &Key, cx: &Context) -> Attribution {
     if let Some(l) = local.filter(|l| l.onlink(key.address) || l.allows(key.address)) {
         if !l.allows(key.address) {
             return Attribution::LocalNotCovered(match l.overlay_of(key.address) {
+                Some(o) if cx.absent.contains(o) => NotCovered::OverlayDown(o.to_owned()),
                 Some(o) => NotCovered::Overlay(o.to_owned()),
                 None => announced(l, key.address).map_or(NotCovered::Public, NotCovered::Announced),
             });
@@ -593,6 +598,12 @@ pub fn local_texts(
             format!("{name} announces internet addresses as local ({p})"),
             format!(
                 "{name} announces internet addresses as local ({p}): PolyWAN keeps them in the VPN. This is how a known attack (CVE-2024-3661) tries to take traffic out of a VPN; nothing to do, but treat this network as untrusted."
+            ),
+        ),
+        Attribution::LocalNotCovered(NotCovered::OverlayDown(o)) => (
+            format!("{name}: {addr} is inside {o}'s routes"),
+            format!(
+                "{addr} is inside {o}'s routes, which PolyWAN keeps out of the local network while {o} is down, so that a network announcing them cannot take that traffic. To reach it directly through {name}, add a local policy for it; that traffic then bypasses the VPN."
             ),
         ),
         Attribution::LocalNotCovered(NotCovered::Overlay(o)) => (

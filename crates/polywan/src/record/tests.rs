@@ -172,6 +172,7 @@ fn context(allow_local: bool) -> Context {
             program: "squid (squid.service)".into(),
         }],
         control: Some(("tailscale0".into(), "198.51.100.252".parse().unwrap())),
+        absent: BTreeSet::new(),
     }
 }
 
@@ -194,6 +195,19 @@ fn each_destination_has_one_report() {
     assert_eq!(
         c(&key("192.168.50.20", "tcp", Some(445), 0), &on),
         Attribution::LocalNotCovered(NotCovered::Overlay("wg0".into()))
+    );
+    let mut down = on.clone();
+    down.absent.insert("wg0".into());
+    let k = key("192.168.50.20", "tcp", Some(445), 0);
+    assert_eq!(
+        c(&k, &down),
+        Attribution::LocalNotCovered(NotCovered::OverlayDown("wg0".into()))
+    );
+    let (u, l) = (&down.uplinks[0], &down.local[&(down.uplinks[0].id, Family::V4)]);
+    let (_, d) = local_texts(&c(&k, &down), &k, u, l, None).unwrap();
+    assert!(
+        d.contains("while wg0 is down") && d.contains("add a local policy"),
+        "{d}"
     );
     assert_eq!(
         c(&key("2001:db8:1::20", "tcp", Some(80), 0), &on),
