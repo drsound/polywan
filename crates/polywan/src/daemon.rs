@@ -2107,11 +2107,7 @@ impl Daemon {
                 transports.push((o.interface.clone(), h.fwmark & outside, outside));
             }
             // tailscaled's own mark, set before PolyWAN derives it (S6a).
-            let tun = self
-                .system
-                .link_by_name(&o.interface)
-                .is_some_and(|l| l.kind.as_deref() == Some("tun"));
-            if tun && crate::overlay::TAILSCALE_MASK & field == 0 {
+            if Self::tailscale_candidate(o) && crate::overlay::TAILSCALE_MASK & field == 0 {
                 transports.push((
                     o.interface.clone(),
                     crate::overlay::TAILSCALE_MARK,
@@ -2135,6 +2131,17 @@ impl Daemon {
             allow_local: self.cfg.routing.overlay_kill_switch_allow_local_network,
             transports,
             sockets: self.ks.marked.clone(),
+            controls: self
+                .tailscale
+                .state
+                .as_ref()
+                .and_then(|s| s.control.as_ref())
+                .and_then(|(host, _)| host.parse().ok())
+                .and_then(|a| {
+                    let o = self.overlays.current.iter().find(|o| Self::tailscale_candidate(o))?;
+                    Some(vec![(o.interface.clone(), a)])
+                })
+                .unwrap_or_default(),
             field,
         }
     }

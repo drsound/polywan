@@ -73,6 +73,11 @@ impl Topology {
     }
 
     /// Adds `addrs` to the internet node's endpoint device, creating it first.
+    pub(crate) fn add_endpoints_pub(&self, addrs: [IpAddr; 2]) -> Result<()> {
+        self.add_endpoints(addrs)
+    }
+
+    /// Adds `addrs` to the internet node's endpoint device, creating it first.
     fn add_endpoints(&self, addrs: [IpAddr; 2]) -> Result<()> {
         let inet = self.inet();
         if !iface_exists(&inet, ENDPOINT_DEV)? {

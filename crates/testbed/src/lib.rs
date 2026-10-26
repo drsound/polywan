@@ -25,6 +25,7 @@ pub mod polywan;
 pub mod root;
 pub mod sendmail;
 pub mod smtp;
+pub mod tailscale;
 pub mod topology;
 pub mod traffic;
 pub mod unit;

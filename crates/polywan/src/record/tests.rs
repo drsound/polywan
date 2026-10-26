@@ -167,6 +167,7 @@ fn context(allow_local: bool) -> Context {
             mark: 0xff00_1234,
             program: "squid (squid.service)".into(),
         }],
+        controls: vec![("tailscale0".into(), "198.51.100.252".parse().unwrap())],
         field: 0xff00_0000,
     }
 }
@@ -217,6 +218,11 @@ fn each_destination_has_one_report() {
         "another port: no program named"
     );
     assert_eq!(c(&key("192.0.2.7", "udp", Some(1194), 0), &on), Attribution::Undeclared);
+    assert_eq!(
+        c(&key("198.51.100.252", "tcp", Some(443), 0), &on),
+        Attribution::Overlay("tailscale0".into()),
+        "tailscaled's unmarked attempt at its control server"
+    );
     let mut unknown = key("192.168.1.20", "tcp", Some(631), 0);
     unknown.interface = "eth9".into();
     assert_eq!(c(&unknown, &on), Attribution::Undeclared);

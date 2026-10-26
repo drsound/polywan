@@ -20,6 +20,14 @@ pub fn boottime_shift_ms() -> u64 {
     })
 }
 
+/// `POLYWAN_TEST_TAILSCALE_SOCKET`: tailscaled's socket instead of
+/// `default`, so that scenarios running side by side each ask their own
+/// tailscaled (design note 9 D15).
+#[cfg(feature = "test-hooks")]
+pub fn tailscale_socket(default: &str) -> std::path::PathBuf {
+    std::env::var_os("POLYWAN_TEST_TAILSCALE_SOCKET").map_or_else(|| default.into(), Into::into)
+}
+
 /// `POLYWAN_TEST_GATEWAY_WARNING_MS`: the delay of the FR-SYS-3 warning about a
 /// missing IPv6 gateway, in milliseconds, instead of `default`, so that a
 /// scenario need not wait for it.
@@ -201,6 +209,11 @@ pub fn mail_times(default: crate::mail::Times) -> crate::mail::Times {
 #[cfg(not(feature = "test-hooks"))]
 pub fn boottime_shift_ms() -> u64 {
     0
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn tailscale_socket(default: &str) -> std::path::PathBuf {
+    default.into()
 }
 
 #[cfg(not(feature = "test-hooks"))]

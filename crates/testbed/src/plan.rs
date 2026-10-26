@@ -353,6 +353,15 @@ fn v6(third: u16, fourth: u16, last: u16) -> IpAddr {
     IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, third, fourth, 0, 0, 0, last))
 }
 
+/// Address of the internet node's control server
+/// ([`crate::Topology::start_headscale`]).
+pub fn control_server(f: Family) -> IpAddr {
+    match f {
+        Family::V4 => v4(200, 252),
+        Family::V6 => v6(0xff01, 0, 0x252),
+    }
+}
+
 /// Address of the internet node's DNS server ([`crate::Topology::start_dns`]).
 pub fn dns_server(f: Family) -> IpAddr {
     match f {

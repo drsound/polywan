@@ -356,7 +356,7 @@ impl Lanes {
     pub fn tailscale(&self, seq: u64) {
         let done = self.done.clone();
         self.handle.spawn(async move {
-            let result = crate::tailscale::read(std::path::Path::new(crate::tailscale::SOCKET)).await;
+            let result = crate::tailscale::read(&crate::test_hooks::tailscale_socket(crate::tailscale::SOCKET)).await;
             let _ = done.send(Done::Tailscale { seq, result }.into()).await;
         });
     }

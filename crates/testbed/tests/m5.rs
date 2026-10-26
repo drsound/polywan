@@ -698,6 +698,138 @@ fn as70_a_bootstrap_window_lets_wireguard_resolve_its_endpoint() -> Result<()> {
     Ok(())
 }
 
+/// Whether every connection succeeded through the Tailscale exit node (the
+/// server saw a tailnet source).
+fn through_tailscale(r: &[testbed::traffic::ConnResult]) -> bool {
+    // 100.64.0.0/10.
+    let tailnet = |a: IpAddr| matches!(a, IpAddr::V4(v) if v.octets()[0] == 100 && v.octets()[1] & 0xc0 == 64);
+    !r.is_empty()
+        && r.iter()
+            .all(|c| c.outcome == Outcome::Ok && c.observed.is_some_and(|o| tailnet(o.ip())))
+}
+
+/// The router's tailscaled logged in to `hs` through the exit node
+/// `exit`, with the administrator's masquerade on tailscale0 so that the
+/// exit node accepts the downlinks' forwarded traffic.
+fn tailscale_router(
+    t: &Topology,
+    hs: &testbed::tailscale::Headscale,
+    exit: IpAddr,
+) -> Result<testbed::tailscale::Tailscaled> {
+    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
+    t.tailscale_up(&ts, hs, "router", &["--exit-node", &exit.to_string()])?;
+    t.router().nft(
+        "table inet tsnat {\n  chain post {\n    type nat hook postrouting priority 100; policy accept;\n    oifname \"tailscale0\" masquerade\n  }\n}\n",
+    )?;
+    Ok(ts)
+}
+
+/// AS-64 and AS-69 with tailscaled itself (namespace part): headscale and
+/// an exit node on the internet node, the control server by address on a
+/// port other than 443; with the kill switch on, tailscaled started after
+/// PolyWAN comes up (its first marked connections, rejected before the
+/// derivation, are retried), the Tailscale overlay is derived from its own
+/// rules, the router's and the downlink's new flows go through the exit
+/// node, nothing leaves in clear, and tailscaled's packets rejected before
+/// the derivation are attributed to its overlay, never reported as an
+/// undeclared VPN (FR-ROUTE-7, FR-KS-5, FR-KS-9, FR-KS-11).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_a_tailscale_overlay_comes_up_under_the_kill_switch() -> Result<()> {
+    // FR-CFG-16: a field overlapping Tailscale's byte refuses its overlay
+    // (as57 covers the refusal).
+    if polywan::mask() & TAILSCALE != 0 {
+        return Ok(());
+    }
+    let fam = Family::V4;
+    let t = build();
+    let hs = t.start_headscale(8080, None)?;
+    let (_exit, exit_ip) = t.start_exit_node(&hs)?;
+    let mut f = t.prepare_polywan(&overlay_config(
+        &[fam],
+        &["tailscale0"],
+        "overlay_kill_switch = true",
+        "",
+    ))?;
+    let socket = t.dir().join("tailscaled-tailscale0").join("sock");
+    f.set_env("POLYWAN_TEST_TAILSCALE_SOCKET", &socket.display().to_string());
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let after = f.latest_event()?;
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let started = Instant::now();
+    let up = tailscale_router(&t, &hs, exit_ip);
+    eprintln!("tailscale up after {:?}", started.elapsed());
+    let log = |name: &str| std::fs::read_to_string(t.dir().join(name)).unwrap_or_default();
+    let _ts = up.with_context(|| {
+        format!(
+            "== tailscaled\n{}\n== status\n{}",
+            log("tailscaled-tailscale0/log")
+                .lines()
+                .filter(|l| l.contains("control") || l.contains("dial") || l.contains("443") || l.contains("noise"))
+                .take(60)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            f.status()
+                .map(|s| format!("{}\n{}", s["overlays"], s["kill_switch"]["blocked"]))
+                .unwrap_or_default()
+        ) + &format!(
+            "\n== links\n{}\n== rules\n{}\n== record\n{}",
+            t.router()
+                .sh("ip -br link; ip route show table 52 || true")
+                .unwrap_or_default()
+                + &f.log()
+                    .lines()
+                    .filter(|l| l.contains("overlay") || l.contains("tailscale"))
+                    .take(30)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            t.router().ip("rule").unwrap_or_default(),
+            t.router()
+                .sh("nft list set inet polywan rejected_output_v4")
+                .unwrap_or_default()
+        )
+    })?;
+    f.wait_status(&t, "the Tailscale overlay derived", Duration::from_secs(30), |s| {
+        overlay(s)["derivation"] == "derived" && overlay(s)["type"] == "tailscale"
+    })?;
+    f.wait_status(&t, "whole family", Duration::from_secs(30), |s| {
+        overlay(s)["families"]["ipv4"]["coverage"] == "whole_family"
+    })?;
+    let dsts = servers(fam, 1, 3, TCP_PORT);
+    let timeout = Duration::from_secs(3);
+    t.wait_for("traffic through the exit node", Duration::from_secs(30), || {
+        Ok(through_tailscale(&t.connect_to(
+            Node::Client,
+            &dsts,
+            3,
+            false,
+            timeout,
+        )?))
+    })?;
+    let r = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
+    assert!(through_tailscale(&r), "the router's own flows: {r:?}");
+    no_server_traffic(&egress.since(&mark)?, "the whole run");
+    let s = f.status()?;
+    let undeclared: Vec<_> = blocked(&s)
+        .into_iter()
+        .filter(|b| b["report"] == "undeclared_vpn")
+        .collect();
+    assert!(
+        undeclared.is_empty(),
+        "tailscaled's own packets are its overlay's: {undeclared:?}"
+    );
+    let events = f.events()?;
+    assert!(
+        !events
+            .iter()
+            .any(|(seq, kind, _)| *seq > after && kind == "kill_switch_blocked"),
+        "{events:?}"
+    );
+    Ok(())
+}
+
 /// Design note 9 D2 (Codex Q2): the view keeps every route of the tables of
 /// other software, so a router with a full table in another table (a VRF)
 /// holds it in memory. With 100 000 routes in such a table and a WireGuard

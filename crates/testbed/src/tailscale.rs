@@ -1,0 +1,226 @@
+//! Tailscale with a self-hosted control server in the namespaces (design
+//! note 9 D15, D18): headscale on the internet node, an exit node on the
+//! internet node and tailscaled on the router, the release binaries found
+//! in `PATH` (Tailscale 1.104.1 and headscale 0.29.4, provisioned on the
+//! test machines by checksum). The control server's DERP map names one
+//! region that answers nothing, so the nodes use direct paths and nothing
+//! leaves the topology (spike S6a). Each daemon has its own state directory
+//! and socket in the run directory and is stopped when dropped.
+
+use std::fs;
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::process::Child;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+
+use crate::plan::{self, Family};
+use crate::topology::Topology;
+
+/// A daemon of the harness, stopped when dropped.
+pub struct Daemon {
+    child: Child,
+    pub log: PathBuf,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// headscale on the internet node.
+pub struct Headscale {
+    _daemon: Daemon,
+    config: PathBuf,
+    /// A reusable pre-authorised key.
+    pub key: String,
+    /// The URL the nodes log in with.
+    pub url: String,
+}
+
+/// A tailscaled.
+pub struct Tailscaled {
+    pub daemon: Daemon,
+    pub socket: PathBuf,
+    node: plan::Node,
+}
+
+impl Topology {
+    fn headscale_cli(&self, config: &std::path::Path, args: &[&str]) -> Result<String> {
+        let mut all = vec!["-c", config.to_str().context("path")?];
+        all.extend(args);
+        self.inet().run("headscale", all)
+    }
+
+    /// headscale serving plain HTTP on `port` of the internet node's
+    /// control-server addresses ([`plan::control_server`]); the nodes log
+    /// in through `host` (a name the test's DNS answers, or the IPv4
+    /// address when `None`).
+    pub fn start_headscale(&self, port: u16, host: Option<&str>) -> Result<Headscale> {
+        let (v4, v6) = (plan::control_server(Family::V4), plan::control_server(Family::V6));
+        self.add_endpoints_pub([v4, v6])?;
+        let dir = self.dir().join("headscale");
+        fs::create_dir_all(&dir)?;
+        let url = format!("http://{}:{port}", host.map_or_else(|| v4.to_string(), str::to_owned));
+        let d = dir.display();
+        let config = dir.join("config.yaml");
+        let yaml = [
+            format!("server_url: {url}"),
+            format!("listen_addr: 0.0.0.0:{port}"),
+            "metrics_listen_addr: 127.0.0.1:0".into(),
+            "grpc_listen_addr: 127.0.0.1:0".into(),
+            "grpc_allow_insecure: false".into(),
+            "noise:".into(),
+            format!("  private_key_path: {d}/noise_private.key"),
+            "prefixes:".into(),
+            "  v4: 100.64.0.0/10".into(),
+            "  v6: fd7a:115c:a1e0::/48".into(),
+            "  allocation: sequential".into(),
+            "derp:".into(),
+            "  server:".into(),
+            "    enabled: false".into(),
+            "  urls: []".into(),
+            format!("  paths: [{d}/derp.yaml]"),
+            "  auto_update_enabled: false".into(),
+            "disable_check_updates: true".into(),
+            "database:".into(),
+            "  type: sqlite".into(),
+            "  sqlite:".into(),
+            format!("    path: {d}/db.sqlite"),
+            "log:".into(),
+            "  level: info".into(),
+            "dns:".into(),
+            "  magic_dns: false".into(),
+            "  override_local_dns: false".into(),
+            "  base_domain: tb.example".into(),
+            "  nameservers:".into(),
+            "    global: []".into(),
+            format!("unix_socket: {d}/headscale.sock"),
+            "unix_socket_permission: \"0770\"".into(),
+            "logtail:".into(),
+            "  enabled: false".into(),
+        ];
+        fs::write(&config, yaml.join("\n") + "\n")?;
+        fs::write(
+            dir.join("derp.yaml"),
+            format!(
+                "regions:\n  900:\n    regionid: 900\n    regioncode: tb\n    regionname: tb unreachable\n    nodes:\n      - name: 900a\n        regionid: 900\n        hostname: derp.tb.invalid\n        ipv4: {v4}\n        ipv6: {v6}\n        stunport: 3478\n        derpport: 443\n"
+            ),
+        )?;
+        let log = dir.join("serve.log");
+        fs::write(&log, "")?;
+        let child = self
+            .inet()
+            .spawn("headscale", ["-c", config.to_str().context("path")?, "serve"], &log)?;
+        let daemon = Daemon { child, log };
+        let socket = dir.join("headscale.sock");
+        self.wait_for("headscale's socket", Duration::from_secs(15), || Ok(socket.exists()))?;
+        self.headscale_cli(&config, &["users", "create", "tb"])?;
+        let users: serde_json::Value =
+            serde_json::from_str(&self.headscale_cli(&config, &["users", "list", "-o", "json"])?)?;
+        let id = users[0]["id"].as_u64().context("headscale's user")?.to_string();
+        let key: serde_json::Value = serde_json::from_str(&self.headscale_cli(
+            &config,
+            &[
+                "preauthkeys",
+                "create",
+                "-u",
+                &id,
+                "--reusable",
+                "-e",
+                "2h",
+                "-o",
+                "json",
+            ],
+        )?)?;
+        Ok(Headscale {
+            _daemon: daemon,
+            config,
+            key: key["key"].as_str().context("the key")?.to_owned(),
+            url,
+        })
+    }
+
+    /// tailscaled on `node` with its device `tun` and UDP port `port`, its
+    /// own state and socket, away from the host's message bus.
+    pub fn start_tailscaled(&self, node: plan::Node, tun: &str, port: u16) -> Result<Tailscaled> {
+        let dir = self.dir().join(format!("tailscaled-{tun}"));
+        fs::create_dir_all(&dir)?;
+        let socket = dir.join("sock");
+        let log = dir.join("log");
+        fs::write(&log, "")?;
+        let env = [
+            (
+                "DBUS_SYSTEM_BUS_ADDRESS".to_owned(),
+                format!("unix:path={}", dir.join("no-dbus").display()),
+            ),
+            ("TS_DEBUG_FIREWALL_MODE".to_owned(), "nftables".to_owned()),
+        ];
+        let child = self.ns(node).spawn_env(
+            "tailscaled",
+            [
+                format!("--statedir={}", dir.display()),
+                format!("--socket={}", socket.display()),
+                format!("--tun={tun}"),
+                format!("--port={port}"),
+                "--no-logs-no-support".into(),
+            ],
+            &env,
+            &log,
+        )?;
+        let daemon = Daemon { child, log };
+        self.wait_for("tailscaled's socket", Duration::from_secs(15), || Ok(socket.exists()))?;
+        Ok(Tailscaled { daemon, socket, node })
+    }
+
+    /// `tailscale ARGS` against `t`.
+    pub fn tailscale(&self, t: &Tailscaled, args: &[&str]) -> Result<String> {
+        let mut all = vec![format!("--socket={}", t.socket.display())];
+        all.extend(args.iter().map(|a| (*a).to_owned()));
+        self.ns(t.node).run("tailscale", all)
+    }
+
+    /// Logs `t` in to `hs` as `hostname` with `extra` flags (`tailscale
+    /// up`, at most 25 s); its output on failure.
+    pub fn tailscale_up(&self, t: &Tailscaled, hs: &Headscale, hostname: &str, extra: &[&str]) -> Result<()> {
+        let login = format!("--login-server={}", hs.url);
+        let key = format!("--authkey={}", hs.key);
+        let host = format!("--hostname={hostname}");
+        let mut args = vec!["up", &login, &key, &host, "--accept-dns=false", "--timeout=20s"];
+        args.extend(extra);
+        self.tailscale(t, &args).map(|_| ())
+    }
+
+    /// An exit node on the internet node, logged in to `hs` and approved;
+    /// its tailnet IPv4 address.
+    pub fn start_exit_node(&self, hs: &Headscale) -> Result<(Tailscaled, IpAddr)> {
+        let exit = self.start_tailscaled(plan::Node::Inet, "tsexit0", 41642)?;
+        self.tailscale_up(&exit, hs, "exit", &["--advertise-exit-node"])?;
+        let nodes: serde_json::Value =
+            serde_json::from_str(&self.headscale_cli(&hs.config, &["nodes", "list", "-o", "json"])?)?;
+        let id = nodes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|n| n["given_name"] == "exit" || n["name"] == "exit")
+            .and_then(|n| n["id"].as_u64())
+            .context("the exit node in headscale")?
+            .to_string();
+        self.headscale_cli(
+            &hs.config,
+            &[
+                "nodes",
+                "approve-routes",
+                "--identifier",
+                &id,
+                "--routes",
+                "0.0.0.0/0,::/0",
+            ],
+        )?;
+        let ip = self.tailscale(&exit, &["ip", "-4"])?.trim().parse()?;
+        Ok((exit, ip))
+    }
+}

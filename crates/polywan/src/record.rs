@@ -379,6 +379,10 @@ pub struct Context {
     /// the mask outside the field: derived, or known from the device.
     pub transports: Vec<(String, u32, u32)>,
     pub sockets: Vec<Marked>,
+    /// A Tailscale overlay's control server, `(interface, address)`, when
+    /// tailscaled's preferences give it as an address: tailscaled's
+    /// connections to it, marked or not, are its own (FR-KS-9's evidence).
+    pub controls: Vec<(String, IpAddr)>,
     /// The PolyWAN field's mask.
     pub field: u32,
 }
@@ -419,6 +423,9 @@ pub fn classify(key: &Key, cx: &Context) -> Attribution {
     }
     if !u.families.contains(&key.family) {
         return Attribution::UnmanagedFamily;
+    }
+    if let Some((i, _)) = cx.controls.iter().find(|(_, a)| *a == key.address) {
+        return Attribution::Overlay(i.clone());
     }
     if key.mark != 0 {
         if let Some((i, ..)) = cx.transports.iter().find(|(_, value, mask)| key.mark & mask == *value) {

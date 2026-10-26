@@ -457,8 +457,9 @@ fn automatic_mode(cfg: &Resolved, layout: Layout, system: &System, mark: u32) ->
 
 /// Tailscale's derivation: `None` when tailscaled's rules are not there
 /// (not a Tailscale interface, as far as the system shows). Its rule group:
-/// an unconditional lookup of a table holding the interface's routes, and
-/// the bypass rule `fwmark V/M lookup main` (PK9-D6).
+/// an unconditional lookup of a table holding the interface's routes (or,
+/// before its login, of the one empty such table), and the bypass rule
+/// `fwmark V/M lookup main` (PK9-D6).
 fn tailscale(
     cfg: &Resolved,
     layout: Layout,
@@ -472,7 +473,7 @@ fn tailscale(
                 .any(|r| r.nexthops.iter().any(|h| h.ifindex == link.index))
         })
     };
-    let tables: BTreeSet<u32> = system
+    let candidates: BTreeSet<u32> = system
         .rules
         .iter()
         .filter_map(|r| match &r.shape {
@@ -485,8 +486,27 @@ fn tailscale(
             }
             _ => None,
         })
-        .filter(|t| through(*t))
         .collect();
+    let mut tables: BTreeSet<u32> = candidates.iter().copied().filter(|t| through(*t)).collect();
+    // Before its login tailscaled's table holds no route yet, so the tie to
+    // the interface cannot hold: on a `tun` device, the one empty table
+    // looked up unconditionally. An empty table routes nothing; its
+    // transport is authorised, so that tailscaled can log in under the kill
+    // switch (FR-CFG-16).
+    if tables.is_empty() && link.kind.as_deref() == Some("tun") {
+        let empty: Vec<u32> = candidates
+            .iter()
+            .copied()
+            .filter(|t| {
+                Family::ALL
+                    .into_iter()
+                    .all(|f| system.routes_in(f, *t).next().is_none())
+            })
+            .collect();
+        if let [one] = empty[..] {
+            tables.insert(one);
+        }
+    }
     if tables.is_empty() {
         return None;
     }

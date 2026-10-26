@@ -355,6 +355,28 @@ fn tailscale_is_derived_from_tailscaleds_rules() {
             }
         )
     );
+    // Before its login: its rules, its table still empty (tailscaled
+    // 1.104.1 creates tailscale0 and installs its rules at its start).
+    let s = system(Vec::new(), tailscale_rules(0x80000, TAILSCALE_MASK, 52));
+    assert_eq!(
+        outcome(&c, &s, &Devices::new()),
+        Outcome::Derived(
+            Kind::Tailscale,
+            Derivation {
+                transport: (0x80000, TAILSCALE_MASK),
+                table: 52
+            }
+        )
+    );
+    // An empty table beside another program's: not told apart.
+    let other = vec![route(60, Some("10.60.0.0/16"), RouteType::Unicast, Some(5))];
+    let mut rules = tailscale_rules(0x80000, TAILSCALE_MASK, 52);
+    rules.extend(tailscale_rules(0x80000, TAILSCALE_MASK, 53));
+    let s = system(other, rules);
+    assert!(matches!(
+        outcome(&c, &s, &Devices::new()),
+        Outcome::Refused(None, Refusal::Type { .. })
+    ));
     // Another mask in tailscaled's rules, and a field overlapping its byte.
     let s = system(routes.clone(), tailscale_rules(0x80000, 0x000f_0000, 52));
     assert!(matches!(
