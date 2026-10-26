@@ -349,9 +349,6 @@ impl Lanes {
         self.wireguard.try_send(job).map_err(Lost::from)
     }
 
-    /// Reads the sockets whose mark has bits outside `field` and their
-    /// owners, in a task of its own: never behind a lane's jobs (design note
-    /// 9, round 1).
     /// Asks tailscaled for its state (design note 9 D15).
     pub fn tailscale(&self, seq: u64) {
         let done = self.done.clone();
@@ -379,6 +376,9 @@ impl Lanes {
         });
     }
 
+    /// Reads the sockets whose mark has bits outside `field` and their
+    /// owners, in a task of its own: never behind a lane's jobs (design note
+    /// 9, round 1).
     pub fn sockets(&self, seq: u64, field: u32, transports: std::collections::BTreeSet<(u32, u32)>) {
         let done = self.done.clone();
         self.handle.spawn(async move {

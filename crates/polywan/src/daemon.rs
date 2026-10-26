@@ -459,8 +459,13 @@ struct Daemon {
     forward_chains: nftscan::ForwardChains,
     /// FR-KS-6's recent rejections, from the same counters.
     rejections: detect::Rejections,
-    /// FR-KS-9's record of rejected packets, from the same listing.
+    /// FR-KS-9's record of rejected packets, from the same listing, and
+    /// the status it gives.
     ks: crate::record::Tracker,
+    ks_status: status::KillSwitchStatus,
+    /// The marked router sockets of the last socket read, with their
+    /// holders (FR-KS-9's evidence, PK9-D18).
+    marked: Vec<crate::record::Marked>,
     /// FR-KS-10's bootstrap windows.
     windows: crate::bootstrap::Windows,
     /// A reading of the counters is in flight; when the next one is due.
@@ -949,8 +954,8 @@ pub async fn run(opts: Options) -> Result<()> {
     let mut findings = system_findings(&system, &cfg).await;
     // FR-CFG-16, FR-ROUTE-7: the overlays as the system shows them.
     findings.extend(crate::overlay::checks(&cfg, &system, &derived, true, false));
-    // FR-KS-9: servers given by name under the kill switch.
-    findings.extend(crate::endpoints::checks(&cfg));
+    // FR-KS-9's servers given by name: the runtime reader's first read
+    // (`read_endpoints`) warns.
     // FR-KS-1, FR-KS-6: startup continues.
     findings.extend(detect::unmanaged_egress(&cfg, &system));
     findings.extend(detect::kill_switch_families(&cfg, &system, false));
@@ -1040,6 +1045,8 @@ pub async fn run(opts: Options) -> Result<()> {
         forward_chains: nftscan::ForwardChains::default(),
         rejections: detect::Rejections::default(),
         ks: crate::record::Tracker::default(),
+        ks_status: status::KillSwitchStatus::default(),
+        marked: Vec::new(),
         windows: crate::bootstrap::Windows::default(),
         counters_flight: None,
         next_counters: Instant::now() + forwarding::READ_EVERY,
@@ -1400,14 +1407,21 @@ struct TableInputs {
     windows: Vec<nft::Window>,
 }
 
-fn nft_table(cfg: &Resolved, inputs: &TableInputs) -> Arc<nft::Table> {
-    let mut snapshot = nft::Snapshot::from_config(cfg);
-    snapshot.local_networks = inputs.local.clone();
-    snapshot.windows = inputs.windows.clone();
-    for &(value, mask) in &inputs.transports {
-        snapshot.transports.entry(mask).or_default().insert(value);
+impl TableInputs {
+    /// The generator's snapshot of these inputs.
+    fn snapshot(&self, cfg: &Resolved) -> nft::Snapshot {
+        let mut snapshot = nft::Snapshot::from_config(cfg);
+        snapshot.local_networks = self.local.clone();
+        snapshot.windows = self.windows.clone();
+        for &(value, mask) in &self.transports {
+            snapshot.transports.entry(mask).or_default().insert(value);
+        }
+        snapshot
     }
-    Arc::new(nft::generate(cfg, &snapshot))
+}
+
+fn nft_table(cfg: &Resolved, inputs: &TableInputs) -> Arc<nft::Table> {
+    Arc::new(nft::generate(cfg, &inputs.snapshot(cfg)))
 }
 
 /// IMPL-6: a manifest this release does not recognise stops the start with
@@ -1461,20 +1475,19 @@ fn email_selection(cfg: &Resolved) -> Vec<String> {
     cfg.notify.email.as_ref().map(|e| e.events.clone()).unwrap_or_default()
 }
 
-/// The system checks of online `check-config` (§9, FR-CFG-8) on a
-/// configuration whose trust and accounts passed: those of startup (the
-/// orphan check too, `without_manifest`) and the flowtable inspection
-/// that a reload requires.
 /// The snapshot of the system as `derived` shows it, for `export-nft` and
 /// external mode's comparison (FR-FW-2, FR-KS-5): the derived overlays'
 /// transports. The other runtime sets belong to features external mode
 /// does not offer (local networks, windows).
 pub fn observed_snapshot(cfg: &Resolved, derived: &[crate::overlay::Overlay]) -> nft::Snapshot {
-    let mut snapshot = nft::Snapshot::from_config(cfg);
-    for (value, mask) in derived.iter().filter_map(|o| o.outcome.derived().map(|d| d.transport)) {
-        snapshot.transports.entry(mask).or_default().insert(value);
+    TableInputs {
+        transports: derived
+            .iter()
+            .filter_map(|o| o.outcome.derived().map(|d| d.transport))
+            .collect(),
+        ..TableInputs::default()
     }
-    snapshot
+    .snapshot(cfg)
 }
 
 /// [`observed_snapshot`] of the running system: dumped, its WireGuard
@@ -1489,6 +1502,10 @@ pub async fn observe_snapshot(cfg: &Resolved) -> Result<nft::Snapshot> {
     Ok(observed_snapshot(cfg, &crate::overlay::derive(cfg, &system, &devices)))
 }
 
+/// The system checks of online `check-config` (§9, FR-CFG-8) on a
+/// configuration whose trust and accounts passed: those of startup (the
+/// orphan check too, `without_manifest`) and the flowtable inspection
+/// that a reload requires.
 pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<checks::Findings> {
     let mut f = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
     if cfg.firewall.mode == FirewallMode::Managed {
@@ -1516,34 +1533,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
     // FR-KS-12: the local networks as the kill switch derives them.
     if cfg.routing.overlay_kill_switch {
         let local = crate::localnet::derive(cfg, &system, &scope, &derived, std::time::Instant::now());
-        for ((id, family), l) in &local {
-            let Some(u) = cfg.uplink(*id) else { continue };
-            let list = |v: &[ipnet::IpNet]| {
-                if v.is_empty() {
-                    "none".to_owned()
-                } else {
-                    v.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
-                }
-            };
-            let excluded: Vec<String> = l
-                .excluded
-                .iter()
-                .map(|(n, why)| match why {
-                    crate::localnet::Excluded::OverlayRoutes(o) => format!("{n} (overlay_routes: {o})"),
-                    other => format!("{n} ({})", other.reason()),
-                })
-                .collect();
-            f.notes.push(format!(
-                "uplink {}, {family}: local networks {}{}",
-                u.name,
-                list(&l.allowed),
-                if excluded.is_empty() {
-                    String::new()
-                } else {
-                    format!("; on-link prefixes left out: {}", excluded.join(", "))
-                }
-            ));
-        }
+        f.notes.extend(crate::localnet::notes(cfg, &local));
     }
     if without_manifest {
         f.extend(orphaned(&system, layout, cfg).await);
@@ -2149,57 +2139,31 @@ impl Daemon {
     /// the uplinks, their local networks, the declared overlays' known
     /// transports, the marked sockets last read.
     fn record_context(&self) -> crate::record::Context {
-        let field = self.cfg.routing.fwmark_mask.mask();
-        let outside = !field;
-        let mut transports = Vec::new();
-        for o in &self.overlays.current {
-            if let Some(d) = o.outcome.derived() {
-                transports.push((o.interface.clone(), d.transport.0, d.transport.1));
-            }
-            // A WireGuard device's mark, known before its derivation.
-            if let Some((_, crate::overlay::Device::Read(h))) = self.overlays.devices.get(&o.interface)
-                && h.fwmark & outside != 0
-            {
-                transports.push((o.interface.clone(), h.fwmark & outside, outside));
-            }
-            // tailscaled's own mark, set before PolyWAN derives it (S6a).
-            if Self::tailscale_candidate(o) && crate::overlay::TAILSCALE_MASK & field == 0 {
-                transports.push((
-                    o.interface.clone(),
-                    crate::overlay::TAILSCALE_MARK,
-                    crate::overlay::TAILSCALE_MASK,
-                ));
-            }
-        }
         crate::record::Context {
-            uplinks: self
-                .cfg
-                .uplinks
-                .iter()
-                .map(|u| crate::record::Uplink {
-                    id: u.id,
-                    name: u.name.clone(),
-                    interface: u.interface.clone(),
-                    families: u.families().collect(),
-                })
-                .collect(),
+            uplinks: self.record_uplinks(),
             local: self.local.clone(),
             allow_local: self.cfg.routing.overlay_kill_switch_allow_local_network,
-            transports,
-            sockets: self.ks.marked.clone(),
-            controls: self
-                .tailscale
-                .state
-                .as_ref()
-                .and_then(|s| s.control.as_ref())
-                .and_then(|(host, _)| host.parse().ok())
-                .and_then(|a| {
-                    let o = self.overlays.current.iter().find(|o| Self::tailscale_candidate(o))?;
-                    Some(vec![(o.interface.clone(), a)])
-                })
-                .unwrap_or_default(),
-            field,
+            transports: self.overlays.own_marks(self.cfg.routing.fwmark_mask.mask()),
+            sockets: self.marked.clone(),
+            control: self.tailscale.state.as_ref().and_then(|s| {
+                let a = s.control.as_ref()?.0.parse().ok()?;
+                Some((self.overlays.tailscale()?.interface.clone(), a))
+            }),
         }
+    }
+
+    /// The configured uplinks as the record's classification names them.
+    fn record_uplinks(&self) -> Vec<crate::record::Uplink> {
+        self.cfg
+            .uplinks
+            .iter()
+            .map(|u| crate::record::Uplink {
+                id: u.id,
+                name: u.name.clone(),
+                interface: u.interface.clone(),
+                families: u.families().collect(),
+            })
+            .collect()
     }
 
     /// The record's reports (FR-KS-9, FR-KS-12): the undeclared-VPN
@@ -2215,16 +2179,29 @@ impl Daemon {
                 .map(|o| o.interface.clone());
             let since = events::rfc3339(std::time::SystemTime::now());
             let (events, findings) = self.ks.refresh(&cx, wireguard.as_deref(), &since);
+            self.status_dirty |= !events.is_empty();
             self.pending_events.extend(events);
+            let mut st = self.ks.status(&cx);
+            let allow = cx.allow_local;
+            st.local_networks = crate::localnet::status(&self.cfg, &self.local, |id| {
+                allow.then(|| self.ks.counter(&nft::local_counter(id))).flatten()
+            });
+            if st != self.ks_status {
+                self.ks_status = st;
+                self.status_dirty = true;
+            }
             self.refresh_endpoints();
             self.refresh_tailscale();
             findings
         } else {
             self.ks.clear();
+            self.ks_status = status::KillSwitchStatus {
+                state: "off",
+                ..status::KillSwitchStatus::default()
+            };
             Vec::new()
         };
-        self.status_dirty = true;
-        replace_findings(&mut self.nft_findings.local, findings);
+        self.status_dirty |= replace_findings(&mut self.nft_findings.local, findings);
     }
 
     /// FR-OFL-5: whether `firewall.nft_path`'s last writing run committed
@@ -2307,16 +2284,14 @@ impl Daemon {
         }
         // IMPL-5: no bootstrap window for 10 minutes without the record.
         if let Some((until, why)) = self.windows.record_missing(now) {
-            let path = self.state_dir.file(state::WINDOW).display().to_string();
-            let until = events::rfc3339(until);
+            let path = self.state_dir.file(state::WINDOW);
+            let (summary, detail) = crate::bootstrap::record_missing_texts(&path, why, until);
             findings.extend(logged(Finding::new(
                 Code::BootstrapRecordMissing,
                 Severity::Warning,
                 Object::daemon(),
-                format!("no DNS bootstrap window opens until {until}: the window record could not be read"),
-                format!(
-                    "Nothing to do: PolyWAN writes the record again at the next opening. Why: the window record ({path}) could not be read ({why}), so PolyWAN cannot tell when each overlay's DNS bootstrap window last opened, and opens none during the first 10 minutes after startup, until {until}, so that a restart cannot open one earlier than allowed."
-                ),
+                summary,
+                detail,
                 since.clone(),
             )));
         }
@@ -2778,11 +2753,7 @@ impl Daemon {
                 .filter(move |_| local)
                 .flat_map(|f| self.system.routes_in(f, crate::netlink::msg::TABLE_MAIN))
                 .filter(|r| r.expires_at.is_some())
-                .filter(move |r| {
-                    r.nexthops
-                        .iter()
-                        .all(|h| h.gateway.is_none() && uplinks.contains(&h.ifindex))
-                }),
+                .filter(move |r| crate::localnet::onlink_hop(r).is_some_and(|i| uplinks.contains(&i))),
         )
     }
 
@@ -3415,39 +3386,37 @@ impl Daemon {
     /// kill switch; overlays that keep failing to connect.
     fn refresh_connect(&mut self) {
         let mut findings = Vec::new();
-        let since = events::rfc3339(std::time::SystemTime::now());
-        let check = self
-            .managers
-            .network_manager
-            .as_ref()
-            .is_some_and(crate::managers::NetworkManager::checks_connectivity);
-        if self.cfg.routing.overlay_kill_switch && check {
-            findings.extend(logged(Finding::new(
-                Code::ConnectivityCheckBlocked,
-                Severity::Info,
-                Object::daemon(),
-                "The desktop may show limited connectivity while the kill switch is on, even when the VPN works; this is harmless.",
-                "The desktop may show limited connectivity while the kill switch is on, even when the VPN works; this is harmless. If it bothers you, turn NetworkManager's connectivity check off: create /etc/NetworkManager/conf.d/90-polywan.conf with the two lines [connectivity] and enabled=false, then run nmcli general reload conf. This also stops the desktop and PolyWAN from detecting hotel login pages, even when the kill switch is off; to turn the check back on, delete the file and run nmcli general reload conf again. Why: the kill switch blocks NetworkManager's check, which goes directly through each line, outside the VPN.",
-                since.clone(),
-            )));
-        }
         if self.cfg.routing.overlay_kill_switch {
+            let since = events::rfc3339(std::time::SystemTime::now());
+            let check = self
+                .managers
+                .network_manager
+                .as_ref()
+                .is_some_and(crate::managers::NetworkManager::checks_connectivity);
+            if check {
+                let (summary, detail) = crate::managers::CONNECTIVITY_CHECK_BLOCKED;
+                findings.extend(logged(Finding::new(
+                    Code::ConnectivityCheckBlocked,
+                    Severity::Info,
+                    Object::daemon(),
+                    summary,
+                    detail,
+                    since.clone(),
+                )));
+            }
             for i in self.overlays.not_connecting(std::time::Instant::now()) {
+                let (summary, detail) = crate::overlay::track::not_connecting_texts(&i);
                 findings.extend(logged(Finding::new(
                     Code::OverlayNotConnecting,
                     Severity::Info,
                     Object::new(ObjectKind::Overlay, &i),
-                    format!("{i} is not connecting: a login page on the network may block it"),
-                    format!(
-                        "If the network you are on needs a login (hotel, airport), run polywan portal-login with the line's name, then open an ordinary http:// page in a browser that no terminal local policy covers. Why: {i} is trying to connect through the network you are on without success; a login page would block it, and with the kill switch on NetworkManager cannot detect one."
-                    ),
+                    summary,
+                    detail,
                     since.clone(),
                 )));
             }
         }
-        if replace_findings(&mut self.connect_findings, findings) {
-            self.status_dirty = true;
-        }
+        self.status_dirty |= replace_findings(&mut self.connect_findings, findings);
     }
 
     /// Reads the WireGuard configuration files again (startup, reloads,
@@ -3517,18 +3486,10 @@ impl Daemon {
         }
     }
 
-    /// Whether an overlay may be Tailscale's: recognised as such, a `tun`
-    /// device it may be starting on, or not there yet.
-    fn tailscale_candidate(o: &crate::overlay::Overlay) -> bool {
-        o.outcome.kind() == Some(crate::overlay::Kind::Tailscale)
-            || o.maybe_starting()
-            || o.outcome == crate::overlay::Outcome::Absent
-    }
-
-    /// tailscaled is asked while the kill switch is on and an overlay may be
+    /// tailscaled is asked while the kill switch is on and an overlay is
     /// Tailscale's (design note 9 D15).
     fn tailscale_wanted(&self) -> bool {
-        self.cfg.routing.overlay_kill_switch && self.overlays.current.iter().any(Self::tailscale_candidate)
+        self.cfg.routing.overlay_kill_switch && self.overlays.tailscale().is_some()
     }
 
     fn dispatch_tailscale(&mut self) {
@@ -3569,11 +3530,7 @@ impl Daemon {
         let now = std::time::SystemTime::now();
         let mut findings = Vec::new();
         if let (Some(d), Some(state)) = (self.tailscale.not_connected(now), &self.tailscale.state)
-            && let Some(o) = self
-                .overlays
-                .current
-                .iter()
-                .find(|o| Self::tailscale_candidate(o) && o.ifindex.is_some())
+            && let Some(o) = self.overlays.tailscale()
         {
             let (rejected, interfaces, before) = self
                 .ks
@@ -3616,8 +3573,12 @@ impl Daemon {
                 ..status::KillSwitchStatus::default()
             };
         }
-        let cx = self.record_context();
-        let mut st = self.ks.status(&cx.uplinks, &self.local, cx.allow_local);
+        // The record's part as the last reading left it; the windows'
+        // remaining time and tailscaled's state as of now.
+        let mut st = status::KillSwitchStatus {
+            state: "on",
+            ..self.ks_status.clone()
+        };
         st.bootstrap = self.windows.status(&self.cfg, now_ms());
         if let (Some(f), Some(state)) = (self.tailscale_findings.first(), &self.tailscale.state) {
             let overlay = f.object().name.as_str().to_owned();
@@ -3904,7 +3865,7 @@ impl Daemon {
         match result {
             Ok(_) if !self.sockets_wanted() => {}
             Ok(r) => {
-                self.ks.marked = crate::sockets::marked(self.cfg.routing.fwmark_mask.mask(), &r.sockets, &r.owners);
+                self.marked = crate::sockets::marked(self.cfg.routing.fwmark_mask.mask(), &r.sockets, &r.owners);
                 let found = crate::sockets::detections(&self.cfg, &self.nft_inputs.transports, &r.sockets, &r.owners);
                 if let Some(old) = refresh(&mut self.socket_findings, &found) {
                     self.pending_events
@@ -4608,13 +4569,14 @@ impl Daemon {
     /// state for a Tailscale overlay.
     fn bootstrap_observed(&self) -> BTreeMap<String, crate::bootstrap::Observed> {
         use crate::bootstrap::{Need, Observed};
+        let tailscale = self.overlays.tailscale().map(|o| o.interface.as_str());
         self.overlays
             .current
             .iter()
             .map(|o| {
                 let need = match o.ifindex {
                     None => Need::Absent,
-                    Some(_) if Self::tailscale_candidate(o) => match &self.tailscale.state {
+                    Some(_) if tailscale == Some(o.interface.as_str()) => match &self.tailscale.state {
                         Some(s) if s.starting() => Need::Bootstrap,
                         Some(s) if s.running() => Need::Ready,
                         _ => Need::Unknown,

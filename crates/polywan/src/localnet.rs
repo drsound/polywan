@@ -115,11 +115,6 @@ impl Local {
     }
 }
 
-/// Whether a prefix of this length is default-like (never local, INV-1).
-fn default_like(n: &IpNet) -> bool {
-    n.prefix_len() <= if n.addr().is_ipv4() { 1 } else { 7 }
-}
-
 /// The parts of `n` outside `cut`.
 fn subtract(n: IpNet, cut: &IpNet) -> Vec<IpNet> {
     if cut.contains(&n) {
@@ -154,46 +149,75 @@ fn less(nets: Vec<IpNet>, cuts: &[IpNet]) -> Vec<IpNet> {
     IpNet::aggregate(&v)
 }
 
-/// A main-table route through `ifindex` without a gateway, of one hop
-/// (through a nexthop object only when it has none: the kernel reports its
-/// resolved hop), not expired.
+/// A main-table unicast route of one hop without a gateway (through a
+/// nexthop object only when it has none: the kernel reports its resolved
+/// hop): an on-link prefix of the hop's interface, a local network's
+/// candidate. Its expiry is tracked like a default route's (FR-DISC-5).
+pub fn onlink_hop(r: &ObservedRoute) -> Option<u32> {
+    match r.nexthops.as_slice() {
+        [h] if r.table == TABLE_MAIN && r.kind == RouteType::Unicast && h.gateway.is_none() => Some(h.ifindex),
+        _ => None,
+    }
+}
+
+/// [`onlink_hop`] through `ifindex`, not expired at `now`.
 fn onlink_route(r: &ObservedRoute, ifindex: u32, now: Instant) -> bool {
-    r.table == TABLE_MAIN
-        && r.kind == RouteType::Unicast
-        && !r.expired(now)
-        && matches!(r.nexthops.as_slice(), [h] if h.ifindex == ifindex && h.gateway.is_none())
+    !r.expired(now) && onlink_hop(r) == Some(ifindex)
 }
 
 /// The prefixes every declared overlay's tables route, longer than `/1`
 /// (`/7`), reject routes included, by overlay: conservatively, every table
 /// holding a route through the overlay's interface, derived or not, and
 /// the derived table; in `main`, only the routes through the interface.
+/// Two walks of the family's routes, whatever the number of overlays.
 fn overlay_prefixes(system: &System, scope: &Scope, overlays: &[Overlay], family: Family) -> Vec<(IpNet, String)> {
-    let mut out = Vec::new();
-    for o in overlays {
-        let Some(ifindex) = o.ifindex else { continue };
-        let through = |r: &ObservedRoute| r.nexthops.iter().any(|h| h.ifindex == ifindex);
-        let mut tables: BTreeSet<u32> = system
-            .routes
-            .values()
-            .filter(|r| r.family == family && r.table != TABLE_MAIN && !scope.is_polywan(r.table) && through(r))
-            .map(|r| r.table)
-            .collect();
-        tables.extend(o.outcome.derived().map(|d| d.table));
-        let routes = system
-            .routes
-            .values()
-            .filter(|r| r.family == family && (tables.contains(&r.table) || (r.table == TABLE_MAIN && through(r))));
-        for p in routes.filter_map(ObservedRoute::prefix) {
-            let p = p.trunc();
-            if !default_like(&p) {
-                out.push((p, o.interface.clone()));
-            }
+    let present: Vec<(usize, u32)> = overlays
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| Some((i, o.ifindex?)))
+        .collect();
+    if present.is_empty() {
+        return Vec::new();
+    }
+    let routes = || system.routes_in_tables(family, 0..=u32::MAX);
+    let through = |r: &ObservedRoute| {
+        present
+            .iter()
+            .filter(|(_, x)| r.nexthops.iter().any(|h| h.ifindex == *x))
+            .map(|(i, _)| *i)
+            .collect::<Vec<_>>()
+    };
+    let mut tables: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
+    for r in routes().filter(|r| r.table != TABLE_MAIN && !scope.is_polywan(r.table)) {
+        for i in through(r) {
+            tables.entry(r.table).or_default().insert(i);
         }
     }
-    out.sort();
+    for (i, _) in &present {
+        if let Some(d) = overlays[*i].outcome.derived() {
+            tables.entry(d.table).or_default().insert(*i);
+        }
+    }
+    let mut out: Vec<(IpNet, usize)> = Vec::new();
+    for r in routes() {
+        let owners: Vec<usize> = if r.table == TABLE_MAIN {
+            through(r)
+        } else {
+            tables
+                .get(&r.table)
+                .map(|o| o.iter().copied().collect())
+                .unwrap_or_default()
+        };
+        let p = crate::detect::prefix(r);
+        if !owners.is_empty() && crate::detect::bypasses(&p) {
+            out.extend(owners.into_iter().map(|i| (p, i)));
+        }
+    }
+    out.sort_unstable();
     out.dedup();
-    out
+    out.into_iter()
+        .map(|(p, i)| (p, overlays[i].interface.clone()))
+        .collect()
 }
 
 /// Every configured uplink's local networks in both families, whether
@@ -220,29 +244,19 @@ pub fn derive(
             let routes = system
                 .routes_in(family, TABLE_MAIN)
                 .filter(|r| onlink_route(r, link.index, now));
-            for p in routes.filter_map(|r| r.prefix().or_else(|| IpNet::new(unspecified(family), 0).ok())) {
-                let p = p.trunc();
-                if default_like(&p) {
+            for p in routes.map(crate::detect::prefix) {
+                if !crate::detect::bypasses(&p) {
                     excluded.push((p, Excluded::DefaultLike));
                     continue;
                 }
                 onlink.push(p);
-                let private: Vec<IpNet> = PRIVATE_NETS
-                    .iter()
-                    .filter_map(|r| {
-                        if r.contains(&p) {
-                            Some(p)
-                        } else if p.contains(r) {
-                            Some(*r)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                if !PRIVATE_NETS.iter().any(|r| r.contains(&p)) {
+                if PRIVATE_NETS.iter().any(|r| r.contains(&p)) {
+                    local.push(p);
+                } else {
+                    // Only the private ranges a short prefix holds.
                     excluded.push((p, Excluded::Public));
+                    local.extend(PRIVATE_NETS.iter().filter(|r| p.contains(*r)));
                 }
-                local.extend(private);
             }
             if family == Family::V6 {
                 let ll: IpNet = LINK_LOCAL.parse().expect("prefix");
@@ -251,17 +265,15 @@ pub fn derive(
             }
             let local = IpNet::aggregate(&local);
             // The overlays' prefixes that cut a local network, as excluded.
-            let overlays_in: Vec<(IpNet, String)> = cuts
-                .iter()
-                .filter(|(c, _)| local.iter().any(|l| l.contains(c) || c.contains(l)))
-                .cloned()
-                .collect();
-            for (c, o) in &overlays_in {
-                for l in local.iter().filter(|l| l.contains(c) || c.contains(*l)) {
+            let mut overlays_in: Vec<(IpNet, String)> = Vec::new();
+            for (c, o) in &cuts {
+                for l in local.iter().filter(|l| crate::detect::overlap(l, c)) {
                     let part = if l.contains(c) { *c } else { *l };
                     excluded.push((part, Excluded::OverlayRoutes(o.clone())));
+                    overlays_in.push((*c, o.clone()));
                 }
             }
+            overlays_in.dedup();
             let mut elements = local.clone();
             elements.extend(DISCOVERY_NETS.iter().filter(|n| Family::of(n.addr()) == family));
             let broadcasts = if family == Family::V4 {
@@ -275,13 +287,19 @@ pub fn derive(
                     .filter(|b| PRIVATE_NETS.iter().any(|r| r.contains(*b)))
                     .map(|b| IpNet::from(*b)),
             );
-            let allowed = less(local, &cut_nets);
+            // Only the cuts that touch an element change anything.
+            let relevant: Vec<IpNet> = cut_nets
+                .iter()
+                .filter(|c| elements.iter().any(|e| crate::detect::overlap(e, c)))
+                .copied()
+                .collect();
+            let allowed = less(local, &relevant);
             excluded.sort();
             excluded.dedup();
             out.insert(
                 (u.id, family),
                 Local {
-                    elements: less(elements, &cut_nets),
+                    elements: less(elements, &relevant),
                     allowed,
                     onlink: IpNet::aggregate(&onlink),
                     excluded,
@@ -292,13 +310,6 @@ pub fn derive(
         }
     }
     out
-}
-
-fn unspecified(family: Family) -> IpAddr {
-    match family {
-        Family::V4 => IpAddr::from([0u8; 4]),
-        Family::V6 => IpAddr::from([0u16; 8]),
-    }
 }
 
 /// The directed broadcast addresses of the IPv4 addresses on `ifindex`.
@@ -322,6 +333,77 @@ fn broadcasts(system: &System, ifindex: u32) -> Vec<IpAddr> {
 /// for the table (FR-FW-5).
 pub fn elements(local: &BTreeMap<(UplinkId, Family), Local>) -> BTreeMap<(UplinkId, Family), Vec<IpNet>> {
     local.iter().map(|(k, l)| (*k, l.elements.clone())).collect()
+}
+
+/// FR-API-6's local networks of each uplink that has some; `permitted`
+/// gives an uplink's count of permitted packets (with the key on).
+pub fn status(
+    cfg: &Resolved,
+    local: &BTreeMap<(UplinkId, Family), Local>,
+    permitted: impl Fn(UplinkId) -> Option<u64>,
+) -> Vec<crate::status::LocalNetworkStatus> {
+    use crate::status::{ExcludedPrefix, LocalFamilyStatus, LocalNetworkStatus};
+    cfg.uplinks
+        .iter()
+        .filter(|u| Family::ALL.iter().any(|f| local.contains_key(&(u.id, *f))))
+        .map(|u| LocalNetworkStatus {
+            uplink: u.name.clone(),
+            families: Family::ALL
+                .into_iter()
+                .filter_map(|f| {
+                    let l = local.get(&(u.id, f))?;
+                    Some((
+                        f.key(),
+                        LocalFamilyStatus {
+                            allowed: l.allowed.iter().map(ToString::to_string).collect(),
+                            excluded: l
+                                .excluded
+                                .iter()
+                                .map(|(n, why)| ExcludedPrefix {
+                                    prefix: n.to_string(),
+                                    reason: why.reason(),
+                                    overlay: match why {
+                                        Excluded::OverlayRoutes(o) => Some(o.clone()),
+                                        _ => None,
+                                    },
+                                })
+                                .collect(),
+                        },
+                    ))
+                })
+                .collect(),
+            permitted: permitted(u.id),
+        })
+        .collect()
+}
+
+/// Online `check-config`'s lines: each uplink's local networks and the
+/// on-link prefixes left out, with their reason.
+pub fn notes(cfg: &Resolved, local: &BTreeMap<(UplinkId, Family), Local>) -> Vec<String> {
+    let mut out = Vec::new();
+    for ((id, family), l) in local {
+        let Some(u) = cfg.uplink(*id) else { continue };
+        let allowed = if l.allowed.is_empty() {
+            "none".to_owned()
+        } else {
+            l.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+        };
+        let excluded: Vec<String> = l
+            .excluded
+            .iter()
+            .map(|(n, why)| match why {
+                Excluded::OverlayRoutes(o) => format!("{n} (overlay_routes: {o})"),
+                other => format!("{n} ({})", other.reason()),
+            })
+            .collect();
+        let left = if excluded.is_empty() {
+            String::new()
+        } else {
+            format!("; on-link prefixes left out: {}", excluded.join(", "))
+        };
+        out.push(format!("uplink {}, {family}: local networks {allowed}{left}", u.name));
+    }
+    out
 }
 
 #[cfg(test)]

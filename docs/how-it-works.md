@@ -351,6 +351,9 @@ overlay_kill_switch = true
 # Let traffic to the private devices on each line's own network pass
 # outside the VPN (never DNS). Off by default.
 overlay_kill_switch_allow_local_network = true
+
+[[overlay]]
+interface = "wg0"
 ```
 
 PolyWAN derives each line's local networks from the routes the system holds for it, and follows them as they change: the main table's routes through the line without a gateway (the subnet a DHCP server gives the line, a PPP peer, the on-link prefix of a Router Advertisement), kept only where they lie in the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10`, `fc00::/7`), plus the IPv6 link-local range `fe80::/10`, the discovery groups (`224.0.0.0/24`, `239.255.255.250`, `239.255.255.253`, `255.255.255.255`, `ff02::/16`, `ff05::c`) and the private broadcast address of the line's subnet. Every prefix that a declared overlay's tables route is cut out, discovery and broadcasts included: what the VPN carries stays in the VPN. Prefixes of `/1` or shorter (`/7` for IPv6) never count. DNS never passes this way, on TCP or UDP port 53 or 853. `polywan status --details` shows, per line, the local networks allowed and the on-link prefixes left out with the reason (`public`, `overlay_routes` with the overlay, `default_like`), and how many packets the exception let through; online `check-config` lists the same prefixes.

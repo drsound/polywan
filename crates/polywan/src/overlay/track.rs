@@ -685,6 +685,46 @@ impl Tracker {
             .collect()
     }
 
+    /// The declared overlay that is Tailscale's: recognised as such, or else
+    /// the one `tun` device tailscaled may be starting on; never one that is
+    /// absent.
+    pub fn tailscale(&self) -> Option<&Overlay> {
+        self.current
+            .iter()
+            .find(|o| o.outcome.kind() == Some(Kind::Tailscale))
+            .or_else(|| {
+                let mut starting = self.current.iter().filter(|o| o.maybe_starting());
+                match (starting.next(), starting.next()) {
+                    (Some(o), None) => Some(o),
+                    _ => None,
+                }
+            })
+    }
+
+    /// The marks of the declared overlays' own traffic, `(interface, value,
+    /// mask)`: derived transports, a WireGuard device's mark before its
+    /// derivation, tailscaled's own (S6a) unless the field holds its byte.
+    pub fn own_marks(&self, field: u32) -> Vec<(String, u32, u32)> {
+        let outside = !field;
+        let mut out = Vec::new();
+        for o in &self.current {
+            if let Some(d) = o.outcome.derived() {
+                out.push((o.interface.clone(), d.transport.0, d.transport.1));
+            }
+            if let Some((_, Device::Read(h))) = self.devices.get(&o.interface)
+                && h.fwmark & outside != 0
+            {
+                out.push((o.interface.clone(), h.fwmark & outside, outside));
+            }
+        }
+        if let Some(o) = self.tailscale()
+            && super::TAILSCALE_MASK & field == 0
+        {
+            out.push((o.interface.clone(), super::TAILSCALE_MARK, super::TAILSCALE_MASK));
+        }
+        out
+    }
+
     /// Since when the overlay on `interface` is derived.
     pub fn derived_since(&self, interface: &str) -> Option<SystemTime> {
         self.derived.get(interface).copied()
@@ -721,6 +761,18 @@ impl Tracker {
             .filter(|at| *at > Instant::now());
         reads.chain(graces).chain(connecting).min()
     }
+}
+
+/// `overlay_not_connecting`'s summary and detail for `overlay` (FR-KS-13),
+/// the line unnamed (package 10 finds it).
+pub fn not_connecting_texts(overlay: &str) -> (String, String) {
+    (
+        format!("{overlay} is not connecting: a login page on the network may block it"),
+        format!(
+            "{} Why: {overlay} is trying to connect through the network you are on without success; a login page would block it, and with the kill switch on NetworkManager cannot detect one.",
+            crate::tailscale::portal_hint(None)
+        ),
+    )
 }
 
 /// The WireGuard devices present that no overlay declares.

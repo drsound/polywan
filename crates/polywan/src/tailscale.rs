@@ -202,12 +202,10 @@ pub fn texts(overlay: &str, s: &State, since: Duration, e: &Evidence) -> (String
         "tailscaled reports {}{health} ({} of its packets rejected by the kill switch).",
         s.backend, e.rejected
     ));
-    detail.push(match e.uplinks.as_slice() {
-        [one] => format!(
-            "If {one}'s network needs a login (hotel, airport), run polywan portal-login {one}, then open an ordinary http:// page in a browser that no terminal local policy covers."
-        ),
-        _ => "If the network you are on needs a login (hotel, airport), run polywan portal-login with the line's name, then open an ordinary http:// page in a browser that no terminal local policy covers.".to_owned(),
-    });
+    detail.push(portal_hint(match e.uplinks.as_slice() {
+        [one] => Some(one.as_str()),
+        _ => None,
+    }));
     (
         format!(
             "{overlay}: tailscaled has not connected for {} ({})",
@@ -216,6 +214,17 @@ pub fn texts(overlay: &str, s: &State, since: Duration, e: &Evidence) -> (String
         ),
         detail.join(" "),
     )
+}
+
+/// The portal-login hint of FR-KS-9 and FR-KS-13, naming the line when one
+/// is known.
+pub fn portal_hint(line: Option<&str>) -> String {
+    match line {
+        Some(l) => format!(
+            "If {l}'s network needs a login (hotel, airport), run polywan portal-login {l}, then open an ordinary http:// page in a browser that no terminal local policy covers."
+        ),
+        None => "If the network you are on needs a login (hotel, airport), run polywan portal-login with the line's name, then open an ordinary http:// page in a browser that no terminal local policy covers.".to_owned(),
+    }
 }
 
 /// tailscaled's state over time: since when it does not run.

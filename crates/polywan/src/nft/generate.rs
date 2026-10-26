@@ -48,12 +48,30 @@ fn forwarded_counter(which: &str, k: usize, f: Family) -> String {
 }
 
 /// FR-KS-6's verdict counter of `stage` for uplink `id` in family `f`.
-fn kill_switch_counter(stage: Stage, id: UplinkId, f: Family) -> String {
+pub fn kill_switch_counter(stage: Stage, id: UplinkId, f: Family) -> String {
     format!("ks_{}_{id}_{f}", stage.word())
 }
 
+/// The stage, uplink and family of a [`kill_switch_counter`]'s name.
+pub fn parse_kill_switch_counter(name: &str) -> Option<(Stage, UplinkId, Family)> {
+    let mut parts = name.split('_');
+    let (Some("ks"), Some(stage), Some(id), Some(f), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let stage = [Stage::Forward, Stage::Output, Stage::Post]
+        .into_iter()
+        .find(|s| s.word() == stage)?;
+    Some((
+        stage,
+        id.parse().ok().and_then(UplinkId::new)?,
+        Family::ALL.into_iter().find(|x| x.key() == f)?,
+    ))
+}
+
 /// FR-KS-12's counter of the local-network exception of uplink `id`.
-fn local_counter(id: UplinkId) -> String {
+pub fn local_counter(id: UplinkId) -> String {
     format!("ks_local_{id}")
 }
 
@@ -80,7 +98,7 @@ fn local_set(id: UplinkId, f: Family) -> String {
 
 /// FR-KS-9's record set of a rejecting stage and family, with the
 /// destination port (TCP and UDP) or without it (other protocols).
-fn record_set(stage: Stage, f: Family, port: bool) -> String {
+pub fn record_set(stage: Stage, f: Family, port: bool) -> String {
     let f = if f == Family::V4 { "v4" } else { "v6" };
     if port {
         format!("rejected_{}_{f}", stage.word())
@@ -89,18 +107,28 @@ fn record_set(stage: Stage, f: Family, port: bool) -> String {
     }
 }
 
-/// The stages that reject, and so record what they reject (FR-KS-9).
-const REJECTING: [Stage; 2] = [Stage::Forward, Stage::Output];
+/// The stage, family and port kind of a [`record_set`]'s name.
+pub fn parse_record_set(name: &str) -> Option<(Stage, Family, bool)> {
+    REJECTING
+        .into_iter()
+        .flat_map(|s| Family::ALL.into_iter().flat_map(move |f| [(s, f, true), (s, f, false)]))
+        .find(|(s, f, p)| record_set(*s, *f, *p) == name)
+}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
+/// The stages that reject, and so record what they reject (FR-KS-9).
+pub const REJECTING: [Stage; 2] = [Stage::Forward, Stage::Output];
+
+/// A kill switch stage (FR-KS-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stage {
     Forward,
     Output,
     Post,
 }
 
 impl Stage {
-    fn word(self) -> &'static str {
+    /// The stage's word in PolyWAN's set and counter names.
+    pub fn word(self) -> &'static str {
         match self {
             Stage::Forward => "forward",
             Stage::Output => "output",
@@ -108,8 +136,8 @@ impl Stage {
         }
     }
 
-    /// The stage's name in texts (§4.7, FR-KS-2).
-    fn title(self) -> &'static str {
+    /// The stage's name in texts and the status (§4.7, FR-KS-2).
+    pub fn title(self) -> &'static str {
         match self {
             Stage::Forward => "forward",
             Stage::Output => "output",

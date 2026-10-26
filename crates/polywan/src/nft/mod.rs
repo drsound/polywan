@@ -15,7 +15,10 @@ use ipnet::IpNet;
 use crate::config::Resolved;
 use crate::model::{Family, UplinkId};
 
-pub use generate::{generate, transport_masks};
+pub use generate::{
+    REJECTING, Stage, generate, kill_switch_counter, local_counter, parse_kill_switch_counter, parse_record_set,
+    record_set as record_set_name, transport_masks,
+};
 pub use repr::{
     AddrType, Base, Chain, ChainType, Counter, CtState, Direction, Element, Field, Hook, Ifaces, L4, Label, Line,
     MarkOp, MarkTest, Match, Ports, RECORD_SIZE, RECORD_TIMEOUT_S, Reject, Rule, Set, SetKind, Statement, Table,
@@ -230,7 +233,7 @@ pub fn runtime_set(name: &str) -> bool {
 /// rejected packets (FR-KS-9, [`SetKind::Record`]): the ruleset writes its
 /// elements, which are never compared, flushed or recorded.
 pub fn record_set(name: &str) -> bool {
-    name.starts_with("rejected_")
+    parse_record_set(name).is_some()
 }
 
 /// Whether a set of PolyWAN's table holds an overlay's transport selectors

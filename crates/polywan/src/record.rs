@@ -25,9 +25,7 @@ use crate::doc::{Code, Finding, Object, ObjectKind, Severity};
 use crate::events::{EventBody, NewEvent, rfc3339};
 use crate::localnet::Local;
 use crate::model::{Family, UplinkId};
-use crate::status::{
-    BLOCKED_SHOWN, BlockedStatus, ExcludedPrefix, KillSwitchStatus, LocalFamilyStatus, LocalNetworkStatus,
-};
+use crate::status::{BLOCKED_SHOWN, BlockedStatus, KillSwitchStatus};
 
 /// How long a destination stays in the record after its last packet,
 /// whatever the kernel's sets hold (FR-KS-12's findings clear after it).
@@ -36,23 +34,9 @@ pub const KEEP: Duration = Duration::from_secs(600);
 /// At most this many destinations are kept, the most recent ones.
 pub const KEPT: usize = 4096;
 
-/// The rejecting stages, which record what they reject.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Stage {
-    Forward,
-    Output,
-}
-
-impl Stage {
-    pub const ALL: [Stage; 2] = [Stage::Forward, Stage::Output];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Stage::Forward => "forward",
-            Stage::Output => "output",
-        }
-    }
-}
+/// The rejecting stages, which record what they reject: forward and
+/// output.
+pub use crate::nft::Stage;
 
 /// A recorded destination: one element of a record set.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -100,25 +84,6 @@ pub struct Sample {
     pub key: Key,
     pub packets: u64,
     pub idle: Duration,
-}
-
-/// The stage, family and port kind of a record set, by its name.
-fn set_kind(name: &str) -> Option<(Stage, Family, bool)> {
-    let rest = name.strip_prefix("rejected_")?;
-    let (stage, rest) = rest.split_once('_')?;
-    let stage = match stage {
-        "forward" => Stage::Forward,
-        "output" => Stage::Output,
-        _ => return None,
-    };
-    let (family, port) = match rest {
-        "v4" => (Family::V4, true),
-        "v6" => (Family::V6, true),
-        "v4_proto" => (Family::V4, false),
-        "v6_proto" => (Family::V6, false),
-        _ => return None,
-    };
-    Some((stage, family, port))
 }
 
 /// The printable protocol name of a listed key part, bounded.
@@ -179,7 +144,11 @@ pub fn samples(listing: &Value) -> (Vec<u64>, Vec<Sample>) {
         .flatten()
         .filter_map(|o| o.get("set"))
     {
-        let Some((stage, family, port)) = s.get("name").and_then(Value::as_str).and_then(set_kind) else {
+        let Some((stage, family, port)) = s
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(crate::nft::parse_record_set)
+        else {
             continue;
         };
         handles.extend(s.get("handle").and_then(Value::as_u64));
@@ -297,6 +266,7 @@ impl Record {
         self.reported.insert(key.identity())
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -358,8 +328,8 @@ pub struct Uplink {
     pub families: BTreeSet<Family>,
 }
 
-/// A marked router socket: its protocol, destination, mark and holders'
-/// names.
+/// A marked router socket: its protocol, destination, mark's bits outside
+/// the field and holders' names.
 #[derive(Clone, Debug)]
 pub struct Marked {
     pub protocol: &'static str,
@@ -382,9 +352,20 @@ pub struct Context {
     /// A Tailscale overlay's control server, `(interface, address)`, when
     /// tailscaled's preferences give it as an address: tailscaled's
     /// connections to it, marked or not, are its own (FR-KS-9's evidence).
-    pub controls: Vec<(String, IpAddr)>,
-    /// The PolyWAN field's mask.
-    pub field: u32,
+    pub control: Option<(String, IpAddr)>,
+}
+
+impl Context {
+    /// The configured uplink on `interface`.
+    pub fn uplink(&self, interface: &str) -> Option<&Uplink> {
+        self.uplinks.iter().find(|u| u.interface == interface)
+    }
+
+    /// The uplink's name on `interface`, the interface's own without one.
+    pub fn uplink_name(&self, interface: &str) -> String {
+        self.uplink(interface)
+            .map_or_else(|| interface.to_owned(), |u| u.name.clone())
+    }
 }
 
 /// Whether `a` is unicast: not multicast, not a broadcast of `local`.
@@ -397,7 +378,7 @@ fn unicast(a: IpAddr, local: Option<&Local>) -> bool {
 
 /// The report of a recorded destination.
 pub fn classify(key: &Key, cx: &Context) -> Attribution {
-    let Some(u) = cx.uplinks.iter().find(|u| u.interface == key.interface) else {
+    let Some(u) = cx.uplink(&key.interface) else {
         return Attribution::Undeclared;
     };
     let local = cx.local.get(&(u.id, key.family));
@@ -424,7 +405,7 @@ pub fn classify(key: &Key, cx: &Context) -> Attribution {
     if !u.families.contains(&key.family) {
         return Attribution::UnmanagedFamily;
     }
-    if let Some((i, _)) = cx.controls.iter().find(|(_, a)| *a == key.address) {
+    if let Some((i, _)) = cx.control.as_ref().filter(|(_, a)| *a == key.address) {
         return Attribution::Overlay(i.clone());
     }
     if key.mark != 0 {
@@ -434,7 +415,7 @@ pub fn classify(key: &Key, cx: &Context) -> Attribution {
         // Only a socket whose own tuple and mark match names a program
         // (PK9-D18).
         let program = cx.sockets.iter().find(|s| {
-            s.mark & !cx.field == key.mark
+            s.mark == key.mark
                 && s.protocol == key.protocol
                 && s.remote.ip() == key.address
                 && Some(s.remote.port()) == key.port
@@ -546,8 +527,6 @@ pub struct Tracker {
     reports: BTreeMap<Key, Attribution>,
     /// The named counters' packets of the last reading.
     counters: BTreeMap<String, u64>,
-    /// The marked router sockets of the last socket read (PK9-D18).
-    pub marked: Vec<Marked>,
 }
 
 impl Tracker {
@@ -585,11 +564,12 @@ impl Tracker {
 
     /// Forgets everything (the kill switch turned off).
     pub fn clear(&mut self) {
-        let marked = std::mem::take(&mut self.marked);
-        *self = Tracker {
-            marked,
-            ..Tracker::default()
-        };
+        *self = Tracker::default();
+    }
+
+    /// The packets of the named counter `name` at the last reading.
+    pub fn counter(&self, name: &str) -> Option<u64> {
+        self.counters.get(name).copied()
     }
 
     /// Classifies every recorded destination with `cx`: FR-KS-9's events
@@ -604,21 +584,20 @@ impl Tracker {
             .map(|(k, _)| (k.clone(), classify(k, cx)))
             .collect();
         let mut events = Vec::new();
-        let mut latest: BTreeMap<(Code, UplinkId), (&Key, SystemTime)> = BTreeMap::new();
+        let mut latest: BTreeMap<(Code, UplinkId), (&Key, &Uplink, SystemTime)> = BTreeMap::new();
         for (k, a) in &self.reports {
             let code = match a {
                 Attribution::Undeclared => {
                     if self.record.report(k) {
                         let text = undeclared_text(k);
                         tracing::info!("kill_switch_blocked: {text}");
-                        let uplink = cx.uplinks.iter().find(|u| u.interface == k.interface);
                         events.push(
                             NewEvent::new(
                                 EventBody::KillSwitchBlocked {
                                     address: Some(k.address.to_string()),
                                     port: k.port,
                                     protocol: Some(k.protocol.clone()),
-                                    uplink: Some(uplink.map_or_else(|| k.interface.clone(), |u| u.name.clone())),
+                                    uplink: Some(cx.uplink_name(&k.interface)),
                                     program: None,
                                 },
                                 text,
@@ -633,20 +612,17 @@ impl Tracker {
                 Attribution::LocalNotCovered(_) => Code::LocalNetworkNotCovered,
                 _ => continue,
             };
-            let (Some(u), Some(e)) = (
-                cx.uplinks.iter().find(|u| u.interface == k.interface),
-                self.record.entries.get(k),
-            ) else {
+            let (Some(u), Some(e)) = (cx.uplink(&k.interface), self.record.entries.get(k)) else {
                 continue;
             };
-            let slot = latest.entry((code, u.id)).or_insert((k, e.last));
-            if e.last > slot.1 {
-                *slot = (k, e.last);
+            let slot = latest.entry((code, u.id)).or_insert((k, u, e.last));
+            if e.last > slot.2 {
+                *slot = (k, u, e.last);
             }
         }
         let mut findings = Vec::new();
-        for ((code, id), (k, _)) in latest {
-            let (Some(u), Some(local)) = (cx.uplinks.iter().find(|u| u.id == id), cx.local.get(&(id, k.family))) else {
+        for ((code, id), (k, u, _)) in latest {
+            let Some(local) = cx.local.get(&(id, k.family)) else {
                 continue;
             };
             let Some((summary, detail)) = local_texts(&self.reports[k], k, u, local, wireguard) else {
@@ -664,39 +640,22 @@ impl Tracker {
         (events, findings)
     }
 
-    /// FR-API-6's `kill_switch` section while it is on (`uplinks` names
-    /// interfaces; `local` the local networks; `allow_local` the key).
-    pub fn status(
-        &self,
-        uplinks: &[Uplink],
-        local: &BTreeMap<(UplinkId, Family), Local>,
-        allow_local: bool,
-    ) -> KillSwitchStatus {
-        let mut stages: BTreeMap<&'static str, u64> = [("forward", 0), ("output", 0), ("final", 0)].into();
+    /// FR-API-6's `kill_switch` section while it is on, but for the local
+    /// networks, the windows and tailscaled (their modules').
+    pub fn status(&self, cx: &Context) -> KillSwitchStatus {
+        let mut stages: BTreeMap<&'static str, u64> = [Stage::Forward, Stage::Output, Stage::Post]
+            .into_iter()
+            .map(|s| (s.title(), 0))
+            .collect();
         for (name, n) in &self.counters {
-            let mut p = name.split('_');
-            if let (Some("ks"), Some(stage), Some(_), Some(_), None) =
-                (p.next(), p.next(), p.next(), p.next(), p.next())
-            {
-                let stage = match stage {
-                    "forward" => "forward",
-                    "output" => "output",
-                    "post" => "final",
-                    _ => continue,
-                };
-                *stages.entry(stage).or_default() += n;
+            if let Some((stage, ..)) = crate::nft::parse_kill_switch_counter(name) {
+                *stages.entry(stage.title()).or_default() += n;
             }
         }
-        let not_recorded = Stage::ALL
+        let not_recorded = crate::nft::REJECTING
             .into_iter()
-            .map(|s| (s.as_str(), stages[s.as_str()].saturating_sub(self.record.live(s))))
+            .map(|s| (s.title(), stages[s.title()].saturating_sub(self.record.live(s))))
             .collect();
-        let name = |interface: &str| {
-            uplinks
-                .iter()
-                .find(|u| u.interface == interface)
-                .map_or_else(|| interface.to_owned(), |u| u.name.clone())
-        };
         let mut blocked: Vec<(&Key, &Entry)> = self.record.entries().collect();
         blocked.sort_by(|a, b| b.1.last.cmp(&a.1.last).then_with(|| a.0.cmp(b.0)));
         let omitted = blocked.len().saturating_sub(BLOCKED_SHOWN);
@@ -709,9 +668,9 @@ impl Tracker {
                     address: k.address,
                     port: k.port,
                     protocol: k.protocol.clone(),
-                    uplink: name(&k.interface),
+                    uplink: cx.uplink_name(&k.interface),
                     family: k.family.key(),
-                    stage: k.stage.as_str(),
+                    stage: k.stage.title(),
                     packets: e.packets(),
                     first: rfc3339(e.first),
                     last: rfc3339(e.last),
@@ -723,47 +682,13 @@ impl Tracker {
                 }
             })
             .collect();
-        let local_networks = uplinks
-            .iter()
-            .filter(|u| Family::ALL.iter().any(|f| local.contains_key(&(u.id, *f))))
-            .map(|u| LocalNetworkStatus {
-                uplink: u.name.clone(),
-                families: Family::ALL
-                    .into_iter()
-                    .filter_map(|f| {
-                        let l = local.get(&(u.id, f))?;
-                        Some((
-                            f.key(),
-                            LocalFamilyStatus {
-                                allowed: l.allowed.iter().map(ToString::to_string).collect(),
-                                excluded: l
-                                    .excluded
-                                    .iter()
-                                    .map(|(n, why)| ExcludedPrefix {
-                                        prefix: n.to_string(),
-                                        reason: why.reason(),
-                                        overlay: match why {
-                                            crate::localnet::Excluded::OverlayRoutes(o) => Some(o.clone()),
-                                            _ => None,
-                                        },
-                                    })
-                                    .collect(),
-                            },
-                        ))
-                    })
-                    .collect(),
-                permitted: allow_local
-                    .then(|| self.counters.get(&format!("ks_local_{}", u.id)).copied())
-                    .flatten(),
-            })
-            .collect();
         KillSwitchStatus {
             state: "on",
             stages,
             blocked,
             blocked_omitted: omitted,
             not_recorded,
-            local_networks,
+            local_networks: Vec::new(),
             bootstrap: Vec::new(),
             tailscale: None,
         }

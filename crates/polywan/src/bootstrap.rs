@@ -120,6 +120,18 @@ pub struct WindowStatus {
     pub next_allowed: Option<String>,
 }
 
+/// `bootstrap_record_missing`'s summary and detail: the record at `path`
+/// could not be read (`why`), no window opens before `until`.
+pub fn record_missing_texts(path: &std::path::Path, why: &str, until: SystemTime) -> (String, String) {
+    let (path, until) = (path.display(), rfc3339(until));
+    (
+        format!("no DNS bootstrap window opens until {until}: the window record could not be read"),
+        format!(
+            "Nothing to do: PolyWAN writes the record again at the next opening. Why: the window record ({path}) could not be read ({why}), so PolyWAN cannot tell when each overlay's DNS bootstrap window last opened, and opens none during the first 10 minutes after startup, until {until}, so that a restart cannot open one earlier than allowed."
+        ),
+    )
+}
+
 /// The wall-clock time of `ms` on `CLOCK_BOOTTIME`, seen at `now_ms`.
 fn wall(ms: u64, now_ms: u64) -> SystemTime {
     let now = SystemTime::now();

@@ -84,7 +84,7 @@ const NOT_GLOBAL: [&str; 13] = [
     "::ffff:0:0/96",
 ];
 
-fn prefix(r: &ObservedRoute) -> IpNet {
+pub(crate) fn prefix(r: &ObservedRoute) -> IpNet {
     let (a, len) = r.destination.unwrap_or(match r.family {
         Family::V4 => (IpAddr::from([0u8; 4]), 0),
         Family::V6 => (IpAddr::from([0u16; 8]), 0),
@@ -107,7 +107,7 @@ pub(crate) fn global_prefix(r: &ObservedRoute) -> bool {
 }
 
 /// Whether a main-table route of this length bypasses PolyWAN (INV-1).
-fn bypasses(n: &IpNet) -> bool {
+pub(crate) fn bypasses(n: &IpNet) -> bool {
     n.prefix_len() > if n.addr().is_ipv4() { 1 } else { 7 }
 }
 
@@ -315,16 +315,7 @@ impl Rejections {
     /// lower than the previous one is a replaced table's.
     pub fn read(&mut self, now: u64, packets: &BTreeMap<String, u64>) {
         for (name, n) in packets {
-            let mut parts = name.split('_');
-            let (Some("ks"), Some("forward" | "output" | "post"), Some(id), Some(f), None) =
-                (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            let (Some(id), Some(f)) = (
-                id.parse().ok().and_then(UplinkId::new),
-                Family::ALL.into_iter().find(|x| x.key() == f),
-            ) else {
+            let Some((_, id, f)) = crate::nft::parse_kill_switch_counter(name) else {
                 continue;
             };
             let grew = match self.last.insert(name.clone(), *n) {
@@ -348,7 +339,7 @@ impl Rejections {
 }
 
 /// Whether two prefixes share an address.
-fn overlap(a: &IpNet, b: &IpNet) -> bool {
+pub(crate) fn overlap(a: &IpNet, b: &IpNet) -> bool {
     a.contains(b) || b.contains(a)
 }
 

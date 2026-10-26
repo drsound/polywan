@@ -239,7 +239,7 @@ pub fn marked(field: u32, sockets: &[Socket], owners: &BTreeMap<u32, Vec<Owner>>
             Some(crate::record::Marked {
                 protocol: s.protocol.as_str(),
                 remote: s.remote?,
-                mark: s.mark,
+                mark: s.mark & !field,
                 program: holders(owners.get(&s.inode)?),
             })
         })

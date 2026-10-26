@@ -164,11 +164,10 @@ fn context(allow_local: bool) -> Context {
         sockets: vec![Marked {
             protocol: "tcp",
             remote: "198.51.100.4:443".parse().unwrap(),
-            mark: 0xff00_1234,
+            mark: 0x1234,
             program: "squid (squid.service)".into(),
         }],
-        controls: vec![("tailscale0".into(), "198.51.100.252".parse().unwrap())],
-        field: 0xff00_0000,
+        control: Some(("tailscale0".into(), "198.51.100.252".parse().unwrap())),
     }
 }
 
