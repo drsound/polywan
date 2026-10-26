@@ -612,6 +612,12 @@ struct Daemon {
     /// FR-ROUTE-10's sockets (design note 9 D9): their findings, the read
     /// in flight, and whether one is owed.
     socket_findings: Vec<Finding>,
+    /// What NetworkManager shows (design note 9 D14), and the reader's
+    /// request channel.
+    managers: crate::managers::View,
+    managers_reader: Option<mpsc::Sender<()>>,
+    /// FR-KS-13's findings.
+    connect_findings: Vec<Finding>,
     sockets_flight: Option<u64>,
     sockets_due: bool,
     /// The table last applied and the assignments it holds.
@@ -983,6 +989,9 @@ pub async fn run(opts: Options) -> Result<()> {
     }
     let io = Io::start().context("starting the I/O thread")?;
     let (lanes, lane_handles) = Lanes::start(&io, state_dir.clone(), manifest.clone(), inbox_tx.clone());
+    // The managers' reader (design note 9 D14): never awaited before the
+    // first pass or readiness.
+    let managers_reader = (!opts.dry_run).then(|| crate::managers::spawn(io.handle(), inbox_tx.clone()));
     // The notifiers and the API run on the I/O runtime too.
     let io_handle = io.handle().clone();
     let mut d = Daemon {
@@ -1073,6 +1082,9 @@ pub async fn run(opts: Options) -> Result<()> {
         vpn: crate::vpn::Tracker::default(),
         route_findings: Vec::new(),
         socket_findings: Vec::new(),
+        managers: crate::managers::View::default(),
+        managers_reader: None,
+        connect_findings: Vec::new(),
         sockets_flight: None,
         sockets_due: true,
         nft_applied: None,
@@ -1139,6 +1151,7 @@ pub async fn run(opts: Options) -> Result<()> {
         ("the persistence lane", watch_unit(persist_lane)),
         ("the WireGuard lane", watch_unit(wireguard_lane)),
     ]);
+    d.managers_reader = managers_reader;
     d.windows = crate::bootstrap::Windows::new(&d.cfg, &d.boot_id, window_record, manifest_existed, now_ms());
     d.notifier = sdnotify::Notifier::from_env().map(sdnotify::Notifications::new);
     // The API sockets (FR-API-1), served on the I/O runtime.
@@ -3235,6 +3248,7 @@ impl Daemon {
                 .chain(&self.overlays.findings)
                 .chain(&self.route_findings)
                 .chain(&self.socket_findings)
+                .chain(&self.connect_findings)
                 .chain(&self.bindings.1)
                 .cloned()
                 .collect(),
@@ -3300,6 +3314,51 @@ impl Daemon {
                 })
             })
             .collect()
+    }
+
+    /// The managers' reader read NetworkManager (design note 9 D14).
+    fn managers_read(&mut self, v: crate::managers::View) {
+        self.managers = v;
+        self.refresh_connect();
+    }
+
+    /// FR-KS-13's findings: NetworkManager's connectivity check under the
+    /// kill switch; overlays that keep failing to connect.
+    fn refresh_connect(&mut self) {
+        let mut findings = Vec::new();
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let check = self
+            .managers
+            .network_manager
+            .as_ref()
+            .is_some_and(crate::managers::NetworkManager::checks_connectivity);
+        if self.cfg.routing.overlay_kill_switch && check {
+            findings.extend(logged(Finding::new(
+                Code::ConnectivityCheckBlocked,
+                Severity::Info,
+                Object::daemon(),
+                "The desktop may show limited connectivity while the kill switch is on, even when the VPN works; this is harmless.",
+                "The desktop may show limited connectivity while the kill switch is on, even when the VPN works; this is harmless. If it bothers you, turn NetworkManager's connectivity check off: create /etc/NetworkManager/conf.d/90-polywan.conf with the two lines [connectivity] and enabled=false, then run nmcli general reload conf. This also stops the desktop and PolyWAN from detecting hotel login pages, even when the kill switch is off; to turn the check back on, delete the file and run nmcli general reload conf again. Why: the kill switch blocks NetworkManager's check, which goes directly through each line, outside the VPN.",
+                since.clone(),
+            )));
+        }
+        if self.cfg.routing.overlay_kill_switch {
+            for i in self.overlays.not_connecting(std::time::Instant::now()) {
+                findings.extend(logged(Finding::new(
+                    Code::OverlayNotConnecting,
+                    Severity::Info,
+                    Object::new(ObjectKind::Overlay, &i),
+                    format!("{i} is not connecting: a login page on the network may block it"),
+                    format!(
+                        "If the network you are on needs a login (hotel, airport), run polywan portal-login with the line's name, then open an ordinary http:// page in a browser that no terminal local policy covers. Why: {i} is trying to connect through the network you are on without success; a login page would block it, and with the kill switch on NetworkManager cannot detect one."
+                    ),
+                    since.clone(),
+                )));
+            }
+        }
+        if replace_findings(&mut self.connect_findings, findings) {
+            self.status_dirty = true;
+        }
     }
 
     /// FR-API-6's `kill_switch` section.
@@ -3998,6 +4057,7 @@ impl Daemon {
         // planner's overlays.
         self.overlays.derive(&self.cfg, &self.system);
         self.observe_overlays();
+        self.refresh_connect();
         // The observed escapes' selectors stay in the table (FR-REC-2).
         let mut transports = reconcile::escaped_transports(&self.system, self.layout, self.protocol);
         transports.extend(self.overlays.transports());
@@ -4931,6 +4991,10 @@ impl Daemon {
         }
         self.request_resync();
         self.inspect_nft(true);
+        // The managers are read again (design note 9 D14).
+        if let Some(r) = &self.managers_reader {
+            let _ = r.try_send(());
+        }
         // WireGuard sends no notification for a change of its settings
         // (design note 9 D3).
         self.overlays.touch_all();
@@ -5521,6 +5585,7 @@ impl Daemon {
                     Some(Item::Done(d)) => self.completion(d),
                     Some(Item::Probe(r)) => self.probe_report(r),
                     Some(Item::Token(t)) => t.ack(),
+                    Some(Item::Managers(v)) => self.managers_read(v),
                     None => bail!("the State's inbox closed"),
                 },
                 Some(o) = orders_rx.recv(), if self.command.is_none() && self.reload.is_none() => self.start_order(o),

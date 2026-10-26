@@ -33,6 +33,18 @@ pub const TUNNEL_POLL: Duration = Duration::from_secs(5);
 /// How often a device is read while its bootstrap window is open.
 const FAST: Duration = crate::bootstrap::POLL;
 
+/// How often an authorised WireGuard tunnel is read once it carried
+/// traffic, for FR-KS-13's handshakes.
+const WATCH_POLL: Duration = Duration::from_secs(10);
+
+/// A handshake older than this, while the peers keep sending, does not
+/// count (FR-KS-13).
+const STALE: Duration = Duration::from_secs(180);
+
+/// How long the peers send without a handshake before the overlay is
+/// reported not connecting (FR-KS-13).
+pub const NOT_CONNECTING: Duration = Duration::from_secs(30);
+
 /// The first retry of a failed read, doubling up to [`RETRY_MAX`].
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
@@ -79,6 +91,14 @@ struct Tunnel {
     /// authorisation; a growth on a peer seen twice means the tunnel
     /// carried traffic (PK9-R6).
     rx: BTreeMap<wireguard::PeerKey, u64>,
+    /// Each peer's sent bytes at the last read: a growth means initiations
+    /// (or data) keep leaving (FR-KS-13).
+    tx: BTreeMap<wireguard::PeerKey, u64>,
+    /// Since when its peers send without a handshake since the
+    /// authorisation (or the latest older than 180 s), and the last read on
+    /// both clocks (a clock step resets the observation, PK9-D11).
+    failing: Option<Instant>,
+    read_at: Option<(Instant, SystemTime)>,
     up: bool,
     /// A WireGuard tunnel, whose traffic the reads show (Tailscale's state
     /// is tailscaled's to report, package 9c).
@@ -92,6 +112,9 @@ impl Tunnel {
             transport,
             authorised: None,
             rx: BTreeMap::new(),
+            tx: BTreeMap::new(),
+            failing: None,
+            read_at: None,
             up: false,
             wireguard,
         }
@@ -408,8 +431,27 @@ impl Tracker {
                         t.up = true;
                         came_up = true;
                     }
-                    if t.waiting() {
-                        r.poll = Some(now + TUNNEL_POLL);
+                    // FR-KS-13: sending without a handshake since the
+                    // authorisation, or the latest older than 180 s.
+                    let wall = SystemTime::now();
+                    let sent = peers
+                        .iter()
+                        .any(|p| t.tx.get(&p.key).is_some_and(|before| p.tx_bytes > *before));
+                    t.tx = peers.iter().map(|p| (p.key, p.tx_bytes)).collect();
+                    let stale = handshake.is_none_or(|h| h <= at || wall.duration_since(h).is_ok_and(|d| d > STALE));
+                    let stepped = t.read_at.is_some_and(|(m, w)| {
+                        let mono = now.duration_since(m);
+                        let real = wall.duration_since(w).unwrap_or_default();
+                        mono.abs_diff(real) > Duration::from_secs(2) || wall < w
+                    });
+                    t.read_at = Some((now, wall));
+                    if stale && sent && !stepped {
+                        t.failing.get_or_insert(now);
+                    } else {
+                        t.failing = None;
+                    }
+                    if t.wireguard {
+                        r.poll = Some(now + if t.waiting() { TUNNEL_POLL } else { WATCH_POLL });
                     }
                 }
             }
@@ -510,12 +552,13 @@ impl Tracker {
                     } else if t.authorised.is_none() {
                         t.authorised = Some(wall);
                     }
-                    // A WireGuard tunnel awaited is polled.
-                    let waiting = t.waiting();
+                    // An authorised WireGuard tunnel is polled: often while
+                    // awaited, then for FR-KS-13's handshakes.
+                    let (polled, waiting) = (t.wireguard && t.authorised.is_some(), t.waiting());
                     let r = self.reads.entry(i.clone()).or_default();
-                    if waiting && r.poll.is_none() && r.flight.is_none() {
-                        r.poll = Some(now + TUNNEL_POLL);
-                    } else if !waiting {
+                    if polled && r.poll.is_none() && r.flight.is_none() {
+                        r.poll = Some(now + if waiting { TUNNEL_POLL } else { WATCH_POLL });
+                    } else if !polled {
                         r.poll = None;
                     }
                 }
@@ -623,6 +666,16 @@ impl Tracker {
             .map(|(_, p)| *p)
     }
 
+    /// The derived WireGuard overlays whose peers have sent without a
+    /// handshake for 30 s since their transport was authorised (FR-KS-13).
+    pub fn not_connecting(&self, now: Instant) -> Vec<String> {
+        self.tunnels
+            .iter()
+            .filter(|(_, t)| t.failing.is_some_and(|s| now.duration_since(s) >= NOT_CONNECTING))
+            .map(|(i, _)| i.clone())
+            .collect()
+    }
+
     /// The devices to read once a second.
     pub fn poll_fast(&mut self, interfaces: BTreeSet<String>) {
         self.fast = interfaces;
@@ -647,7 +700,12 @@ impl Tracker {
             .iter()
             .filter(|(i, _)| !self.findings.iter().any(|f| f.object().name.as_str() == i.as_str()))
             .map(|(_, (s, _))| *s + GRACE);
-        reads.chain(graces).min()
+        let connecting = self
+            .tunnels
+            .values()
+            .filter_map(|t| t.failing.map(|s| s + NOT_CONNECTING))
+            .filter(|at| *at > Instant::now());
+        reads.chain(graces).chain(connecting).min()
     }
 }
 

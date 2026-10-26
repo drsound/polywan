@@ -425,3 +425,55 @@ fn an_undeclared_wireguard_device_is_read_for_its_mark_only() {
     t.derive(&c, &s);
     assert!(!t.devices.contains_key("wg7"));
 }
+
+#[test]
+fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
+    let c = cfg(true);
+    let s = system(true);
+    let mut t = Tracker::new(
+        [(
+            "wg0".to_owned(),
+            (
+                WG,
+                Device::Read(Header {
+                    fwmark: 0xca6c,
+                    listen_port: 1,
+                }),
+            ),
+        )]
+        .into(),
+    );
+    let start = Instant::now();
+    t.derive(&c, &s);
+    let applied = t.transports();
+    t.observe(&c, start, &applied);
+    let peer = |tx: u64, handshake: Option<SystemTime>| Peer {
+        key: test_key(),
+        endpoint: None,
+        last_handshake: handshake,
+        rx_bytes: 0,
+        tx_bytes: tx,
+    };
+    let mut seq = 0;
+    let mut read = |t: &mut Tracker, at: Instant, p: Peer| {
+        seq += 1;
+        t.touch_all();
+        let j = t.jobs(at, true, || seq);
+        t.completed(&j[0], Ok(device(0xca6c, Some(vec![p]))), at);
+    };
+    // The first read is a baseline; sending without a handshake starts it.
+    read(&mut t, start, peer(148, None));
+    read(&mut t, start, peer(296, None));
+    assert!(t.not_connecting(start + Duration::from_secs(29)).is_empty());
+    assert_eq!(t.not_connecting(start + NOT_CONNECTING), vec!["wg0".to_owned()]);
+    // Nothing sent since: not failing.
+    read(&mut t, start, peer(296, None));
+    assert!(t.not_connecting(start + NOT_CONNECTING).is_empty());
+    // A handshake older than 180 s while initiations leave: failing again.
+    let old = SystemTime::now() - Duration::from_secs(200);
+    read(&mut t, start, peer(444, Some(old)));
+    assert_eq!(t.not_connecting(start + NOT_CONNECTING), vec!["wg0".to_owned()]);
+    // A fresh handshake ends it.
+    read(&mut t, start, peer(592, Some(SystemTime::now())));
+    assert!(t.not_connecting(start + NOT_CONNECTING * 2).is_empty());
+}

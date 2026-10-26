@@ -488,9 +488,10 @@ fn as57_overlay_types_at_startup_and_reload() -> Result<()> {
 /// AS-69's waiting states (namespace part): with the kill switch on, an
 /// overlay declared before it exists waits for its transport's derivation;
 /// a WireGuard tunnel whose server does not answer waits for its tunnel,
-/// its transport authorised; nothing leaves in clear meanwhile; once the
-/// tunnel carries traffic the waiting state ends and traffic flows through
-/// it (FR-KS-5).
+/// its transport authorised, and after 30 s of initiations without a
+/// handshake `overlay_not_connecting` says so (FR-KS-13); nothing leaves in
+/// clear meanwhile; once the tunnel carries traffic the waiting state and
+/// the finding end and traffic flows through it (FR-KS-5).
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> {
@@ -520,10 +521,14 @@ fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> 
     let r = t.connect_to(Node::Client, &dsts, 3, false, Duration::from_secs(2))?;
     assert!(r.iter().all(|c| c.outcome != Outcome::Ok), "nothing passes yet: {r:?}");
     no_server_traffic(&egress.since(&mark)?, "while the tunnel is down");
+    // FR-KS-13: its initiations keep leaving without a handshake for 30 s.
+    f.wait_status(&t, "overlay_not_connecting", Duration::from_secs(50), |s| {
+        has(s, Code::OverlayNotConnecting, "wg0")
+    })?;
     t.router_wg(&format!("set wg0 peer {} endpoint {real}", peer.server.public))?;
     t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
     f.wait_status(&t, "the tunnel up", Duration::from_secs(12), |s| {
-        overlay(s)["kill_switch"].is_null()
+        overlay(s)["kill_switch"].is_null() && !has(s, Code::OverlayNotConnecting, "wg0")
     })?;
     let r = t.connect_to(Node::Client, &dsts, 3, false, Duration::from_secs(3))?;
     assert!(through_tunnel(&r), "through the tunnel under the kill switch: {r:?}");

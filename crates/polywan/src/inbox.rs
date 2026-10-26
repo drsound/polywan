@@ -13,6 +13,8 @@ pub enum Item {
     Done(Done),
     Probe(Report),
     Token(Token),
+    /// The managers' reader (design note 9 D14): what NetworkManager shows.
+    Managers(crate::managers::View),
 }
 
 impl From<Observed> for Item {

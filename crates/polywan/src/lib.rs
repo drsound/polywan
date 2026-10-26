@@ -32,6 +32,7 @@ pub mod identity;
 pub mod inbox;
 pub mod localnet;
 pub mod mail;
+pub mod managers;
 pub mod metrics;
 pub mod model;
 pub mod netlink;
