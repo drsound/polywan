@@ -185,6 +185,12 @@ impl Entry {
     pub fn packets(&self) -> u64 {
         self.earlier + self.live
     }
+
+    /// When it was first rejected, as far as the readings show: a first
+    /// reading can find a packet older than itself.
+    pub fn since(&self) -> SystemTime {
+        self.first.min(self.last)
+    }
 }
 
 /// The State's record.
@@ -301,6 +307,9 @@ pub enum Attribution {
     ForeignMark(String),
     /// FR-KS-9's undeclared-VPN report.
     Undeclared,
+    /// FR-KS-9's report of DNS (TCP or UDP 53 and 853) blocked while no
+    /// overlay carries it.
+    Dns,
 }
 
 impl Attribution {
@@ -315,6 +324,7 @@ impl Attribution {
             Attribution::Overlay(_) => "overlay_transport",
             Attribution::ForeignMark(_) => "foreign_mark_socket",
             Attribution::Undeclared => "undeclared_vpn",
+            Attribution::Dns => "dns_blocked",
         }
     }
 }
@@ -379,7 +389,7 @@ fn unicast(a: IpAddr, local: Option<&Local>) -> bool {
 /// The report of a recorded destination.
 pub fn classify(key: &Key, cx: &Context) -> Attribution {
     let Some(u) = cx.uplink(&key.interface) else {
-        return Attribution::Undeclared;
+        return unexplained(key);
     };
     let local = cx.local.get(&(u.id, key.family));
     // Discovery and broadcasts are the link's, never a VPN's transport.
@@ -424,13 +434,36 @@ pub fn classify(key: &Key, cx: &Context) -> Attribution {
             return Attribution::ForeignMark(s.program.clone());
         }
     }
-    Attribution::Undeclared
+    unexplained(key)
+}
+
+/// A destination no evidence explains: DNS has its own text (a router or
+/// its downlinks resolving names while the VPN is not up yet).
+fn unexplained(key: &Key) -> Attribution {
+    if key.dns() {
+        Attribution::Dns
+    } else {
+        Attribution::Undeclared
+    }
 }
 
 /// FR-KS-9's report of a destination an undeclared VPN may have tried.
 pub fn undeclared_text(key: &Key) -> String {
     format!(
         "The kill switch blocked connections to {}. Undeclared VPNs cannot establish their transport under this configuration. If this is your VPN, use a supported declared overlay, or turn off the kill switch to allow unprotected uplink traffic.",
+        key.destination()
+    )
+}
+
+/// FR-KS-9's report of blocked DNS: the router's own (output stage) or
+/// the downlinks' (forward stage).
+pub fn dns_text(key: &Key) -> String {
+    let whose = match key.stage {
+        Stage::Forward => "DNS queries from the downlinks",
+        _ => "the router's DNS queries",
+    };
+    format!(
+        "The kill switch blocked {whose} to {}: names cannot be resolved through the lines until the VPN is up. If this is your VPN's server, use a supported declared overlay, or turn off the kill switch to allow unprotected uplink traffic.",
         key.destination()
     )
 }
@@ -587,9 +620,13 @@ impl Tracker {
         let mut latest: BTreeMap<(Code, UplinkId), (&Key, &Uplink, SystemTime)> = BTreeMap::new();
         for (k, a) in &self.reports {
             let code = match a {
-                Attribution::Undeclared => {
+                Attribution::Undeclared | Attribution::Dns => {
                     if self.record.report(k) {
-                        let text = undeclared_text(k);
+                        let text = if *a == Attribution::Dns {
+                            dns_text(k)
+                        } else {
+                            undeclared_text(k)
+                        };
                         tracing::info!("kill_switch_blocked: {text}");
                         events.push(
                             NewEvent::new(
@@ -672,7 +709,7 @@ impl Tracker {
                     family: k.family.key(),
                     stage: k.stage.title(),
                     packets: e.packets(),
-                    first: rfc3339(e.first),
+                    first: rfc3339(e.since()),
                     last: rfc3339(e.last),
                     report: report.map_or(Attribution::Undeclared.as_str(), Attribution::as_str),
                     by: match report {

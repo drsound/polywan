@@ -97,6 +97,10 @@ fn counts_survive_replacements_and_expire_after_ten_minutes() {
     r.read(at(10), vec![1], vec![sample(&k, 5, 0)]);
     let e = |r: &Record| r.entries().next().unwrap().1.clone();
     assert_eq!((e(&r).packets(), e(&r).first), (5, at(0)));
+    // A first reading of a packet older than itself.
+    let mut late = Record::default();
+    late.read(at(10), vec![1], vec![sample(&k, 1, 7)]);
+    assert_eq!(e(&late).since(), at(3));
     assert_eq!(r.live(Stage::Output), 5);
     // A replaced table (new handles): its element starts again, also when
     // its count is higher.
@@ -225,6 +229,13 @@ fn each_destination_has_one_report() {
     let mut unknown = key("192.168.1.20", "tcp", Some(631), 0);
     unknown.interface = "eth9".into();
     assert_eq!(c(&unknown, &on), Attribution::Undeclared);
+    assert_eq!(c(&key("8.8.8.8", "udp", Some(53), 0), &on), Attribution::Dns);
+    assert_eq!(c(&key("9.9.9.9", "tcp", Some(853), 0), &on), Attribution::Dns);
+    assert_eq!(
+        c(&key("8.8.8.8", "udp", Some(53), 0x80000), &on),
+        Attribution::Overlay("tailscale0".into()),
+        "a transport's DNS stays its overlay's"
+    );
 }
 
 #[test]
@@ -236,6 +247,13 @@ fn texts_follow_fr_ks_9_and_fr_ks_12() {
         undeclared_text(&key("192.0.2.7", "udp", Some(1194), 0)),
         "The kill switch blocked connections to 192.0.2.7:1194/udp. Undeclared VPNs cannot establish their transport under this configuration. If this is your VPN, use a supported declared overlay, or turn off the kill switch to allow unprotected uplink traffic."
     );
+    let mut dns = key("8.8.8.8", "udp", Some(53), 0);
+    assert_eq!(
+        dns_text(&dns),
+        "The kill switch blocked the router's DNS queries to 8.8.8.8:53/udp: names cannot be resolved through the lines until the VPN is up. If this is your VPN's server, use a supported declared overlay, or turn off the kill switch to allow unprotected uplink traffic."
+    );
+    dns.stage = Stage::Forward;
+    assert!(dns_text(&dns).starts_with("The kill switch blocked DNS queries from the downlinks to 8.8.8.8:53/udp: "));
     let k = key("192.168.1.20", "tcp", Some(631), 0);
     let (s, d) = local_texts(&Attribution::LocalBlocked, &k, u, l, Some("wg0")).unwrap();
     assert_eq!(s, "wifi: local network blocked by the kill switch");

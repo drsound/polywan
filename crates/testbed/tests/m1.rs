@@ -1077,6 +1077,7 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
         })
         .with_context(|| format!("{change}: {}\n{}", table().unwrap_or_default(), f.log()))?;
         let elapsed = start.elapsed();
+        eprintln!("{change}: repaired after {elapsed:?}");
         assert!(third.wait()?.success(), "nft {change}");
         assert!(
             elapsed <= Duration::from_secs(1),

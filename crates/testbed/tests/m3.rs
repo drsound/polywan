@@ -2958,7 +2958,14 @@ fn ks_core_withdrawn_state_passes_only_the_exceptions() -> Result<()> {
     let mark = egress.mark()?;
     t.udp_send(Node::Client, sink, 41001, 3, Duration::from_millis(5))?;
     std::thread::sleep(Duration::from_millis(300));
-    no_server_traffic(&egress.since(&mark)?, "untracked datagrams");
+    // Only the sink's: a late packet of an authorised flow above (a closing
+    // ACK under load) may still leave meanwhile.
+    let untracked = egress.since(&mark)?;
+    assert!(
+        !untracked.iter().any(|(_, p)| p.dst == Some(sink)),
+        "untracked datagrams: {}",
+        testbed::capture::listing(untracked.iter().map(|(_, p)| p))
+    );
     r.run("nft", ["delete", "table", "inet", "raw"])?;
     drop(f);
     Ok(())

@@ -478,11 +478,16 @@ pub async fn ruleset(nft: &Path) -> Result<Value, String> {
     json(nft, &["-j", "-t", "list", "ruleset"]).await
 }
 
-/// The JSON listing of PolyWAN's table as it is, for its named counters
-/// (FR-FW-7, FR-KS-6) and its records of rejected packets with theirs
-/// (FR-KS-9): one `nft` run for both.
-pub async fn counters(nft: &Path) -> Result<Value, String> {
-    json(nft, &["-j", "list", "table", "inet", TABLE]).await
+/// The JSON listing of PolyWAN's named counters (FR-FW-7, FR-KS-6); with
+/// `record`, of its whole table, for the records of rejected packets with
+/// their counts as well (FR-KS-9): one `nft` run for both. Without the
+/// kill switch the counters alone, a fraction of the table's listing.
+pub async fn counters(nft: &Path, record: bool) -> Result<Value, String> {
+    if record {
+        json(nft, &["-j", "list", "table", "inet", TABLE]).await
+    } else {
+        json(nft, &["-j", "list", "counters", "table", "inet", TABLE]).await
+    }
 }
 
 /// The JSON listing of every chain, without rules (FR-FW-7).

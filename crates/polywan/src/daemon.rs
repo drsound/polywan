@@ -2090,6 +2090,7 @@ impl Daemon {
             seq,
             nft: self.cfg.firewall.nft_path.clone(),
             chains: self.forward_watch.suspect(),
+            record: self.cfg.routing.overlay_kill_switch,
         };
         match self.lanes.nft(job) {
             Ok(()) => self.counters_flight = Some(seq),

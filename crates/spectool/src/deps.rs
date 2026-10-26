@@ -54,7 +54,8 @@ const NO_DEFAULTS: &[(&str, &[&str])] = &[
     ("hyper", &["http1", "server", "client"]),
     ("hyper-util", &["tokio"]),
     ("http-body-util", &[]),
-    ("zbus", &["tokio"]),
+    // `proxy`: the properties of NetworkManager's objects (FR-KS-13).
+    ("zbus", &["tokio", "proxy"]),
 ];
 
 /// Features IMPL-2 requires.
