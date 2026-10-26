@@ -629,9 +629,14 @@ impl Element {
 impl Set {
     /// The elements' text at `now_ms`, `None` when no element remains.
     pub fn elements_text(&self, now_ms: u64) -> Option<String> {
-        let e: Vec<String> = self.elements.iter().filter_map(|e| e.render(now_ms)).collect();
-        (!e.is_empty()).then(|| format!("{{ {} }}", e.join(", ")))
+        elements_text(&self.elements, now_ms)
     }
+}
+
+/// `elements`' text at `now_ms`, `None` when none remains.
+pub fn elements_text(elements: &[Element], now_ms: u64) -> Option<String> {
+    let e: Vec<String> = elements.iter().filter_map(|e| e.render(now_ms)).collect();
+    (!e.is_empty()).then(|| format!("{{ {} }}", e.join(", ")))
 }
 
 impl ChainType {

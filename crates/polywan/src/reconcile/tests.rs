@@ -1608,7 +1608,10 @@ fn orders_match_the_golden() {
     let structure = std::sync::Arc::new(crate::nft::generate(&cfg, &crate::nft::Snapshot::from_config(&cfg)));
     let change = |c: crate::nft::Change| match c {
         crate::nft::Change::Replace(_) => "replace the table".to_owned(),
-        crate::nft::Change::Elements(_, sets) => format!("elements of {}", sets.join(", ")),
+        crate::nft::Change::Elements(_, sets) => format!(
+            "elements of {}",
+            sets.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
+        ),
     };
     out.push_str("## nftables changes (FR-FW-5, FR-REC-2)\n");
     out.push_str(&format!(

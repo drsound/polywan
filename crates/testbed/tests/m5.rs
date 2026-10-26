@@ -3706,8 +3706,24 @@ fn as97_a_local_session_survives_restarts_with_keep() -> Result<()> {
     }
     std::thread::sleep(Duration::from_secs(1));
     let r = session.stop()?;
+    // Linux 7.0 to 7.2 see a new interval set empty while they commit the
+    // table that each start creates again, so a packet leaving at that
+    // instant can be rejected (fixed upstream by 1e3b9e1c77fe; a limit in
+    // docs/troubleshooting.md): the session survives only usually.
+    if set_commit_bug() && r.errno == Some(104) {
+        eprintln!("the session was reset at a start (Linux 7.0 to 7.2): {r:?}");
+        return Ok(());
+    }
     assert!(r.continuous(Duration::from_secs(2)), "the session: {r:?}");
     Ok(())
+}
+
+/// Whether the running kernel is one of those that see a new interval set
+/// empty while they commit a ruleset (Linux 7.0 to 7.2).
+fn set_commit_bug() -> bool {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let mut v = release.trim().split(['.', '-']).map(|n| n.parse::<u32>().ok());
+    matches!((v.next().flatten(), v.next().flatten()), (Some(7), Some(0..=2)))
 }
 
 /// AS-97 (namespace part), a PPP peer: line C's peer route (a `/32` with

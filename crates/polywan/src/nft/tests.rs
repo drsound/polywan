@@ -257,7 +257,10 @@ fn element_changes_keep_the_structure() {
     let u = generate(&cfg, &derived);
     assert!(t.same_structure(&u) && u.same_structure(&t));
     let portal = format!("portal_{}", uplink(&cfg, "b"));
-    assert_eq!(t.drifted_sets(&u), [format!("transport_{wireguard:08x}"), portal]);
+    assert_eq!(
+        t.drifted_sets(&u),
+        [format!("transport_{wireguard:08x}"), portal.clone()]
+    );
     assert!(u.transport_elements().contains(&(0xca6d, wireguard)));
     assert!(t.drifted_sets(&t).is_empty());
     // Another configuration changes the structure.
@@ -273,6 +276,22 @@ fn element_changes_keep_the_structure() {
         .unwrap();
     constant.elements.pop();
     assert!(!t.same_structure(&q));
+    // The change deletes and adds only the elements that differ; a window
+    // set is flushed and filled again (Linux 6.1's interval sets miss an
+    // element flushed and added again while the kernel commits).
+    let wg = format!("transport_{wireguard:08x}");
+    let change = Change::between(Some(&t), &Arc::new(u.clone()), false);
+    assert_eq!(
+        change.render(NOW).unwrap(),
+        format!("add element inet polywan {wg} {{ 0x0000ca6d }}\nflush set inet polywan {portal}\n")
+    );
+    let back = Change::between(Some(&u), &Arc::new(t.clone()), false);
+    assert!(
+        back.render(NOW)
+            .unwrap()
+            .starts_with(&format!("delete element inet polywan {wg} {{ 0x0000ca6d }}\n")),
+        "{back:?}"
+    );
 }
 
 // ---------------------------------------------------------------- properties

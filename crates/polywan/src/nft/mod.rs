@@ -182,6 +182,36 @@ impl Table {
         }
         Ok(out)
     }
+
+    /// The transaction bringing the runtime sets `sets` from the elements
+    /// applied before, given with each name, to this table's (FR-FW-5): only
+    /// the elements that differ are deleted and added, so that a lookup of
+    /// an unchanged one never fails while the kernel commits (Linux 6.1
+    /// misses an interval set's element flushed and added again by the same
+    /// transaction, fail-closed). A window set is flushed and filled again:
+    /// its elements expire in the kernel on their own (FR-KS-7).
+    pub fn elements_delta(&self, sets: &[(String, Vec<Element>)], now_ms: u64) -> Result<String, String> {
+        let mut out = String::new();
+        for (name, applied) in sets {
+            let set = self
+                .set(name)
+                .filter(|s| s.kind.runtime())
+                .ok_or_else(|| format!("no runtime set {name} in table inet {TABLE}"))?;
+            if matches!(set.kind, SetKind::Window) {
+                out.push_str(&self.elements_transaction(std::slice::from_ref(name), now_ms)?);
+                continue;
+            }
+            let gone: Vec<Element> = applied.iter().filter(|e| !set.elements.contains(e)).cloned().collect();
+            let new: Vec<Element> = set.elements.iter().filter(|e| !applied.contains(e)).cloned().collect();
+            if let Some(e) = repr::elements_text(&gone, now_ms) {
+                out.push_str(&format!("delete element inet {TABLE} {name} {e}\n"));
+            }
+            if let Some(e) = repr::elements_text(&new, now_ms) {
+                out.push_str(&format!("add element inet {TABLE} {name} {e}\n"));
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// A change the nftables lane applies, rendered right before `nft` runs so
@@ -191,8 +221,9 @@ impl Table {
 pub enum Change {
     /// The whole table (FR-FW-1).
     Replace(Arc<Table>),
-    /// The elements of runtime sets, from this table (FR-FW-5).
-    Elements(Arc<Table>, Vec<String>),
+    /// The elements of runtime sets, from this table (FR-FW-5): each set's
+    /// name with the elements applied before.
+    Elements(Arc<Table>, Vec<(String, Vec<Element>)>),
 }
 
 impl Change {
@@ -208,6 +239,13 @@ impl Change {
                 if sets.is_empty() {
                     Change::Replace(Arc::clone(desired))
                 } else {
+                    let sets = sets
+                        .into_iter()
+                        .map(|name| {
+                            let applied = t.set(&name).map(|s| s.elements.clone()).unwrap_or_default();
+                            (name, applied)
+                        })
+                        .collect();
                     Change::Elements(Arc::clone(desired), sets)
                 }
             }
@@ -218,7 +256,7 @@ impl Change {
     pub fn render(&self, now_ms: u64) -> Result<String, String> {
         match self {
             Change::Replace(t) => Ok(t.transaction(now_ms)),
-            Change::Elements(t, sets) => t.elements_transaction(sets, now_ms),
+            Change::Elements(t, sets) => t.elements_delta(sets, now_ms),
         }
     }
 }
