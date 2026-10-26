@@ -45,6 +45,11 @@ const STALE: Duration = Duration::from_secs(180);
 /// reported not connecting (FR-KS-13).
 pub const NOT_CONNECTING: Duration = Duration::from_secs(30);
 
+/// How long a failing peer may send nothing new before its observation
+/// ends: two of the slower reads, since WireGuard retries an initiation
+/// every 5 s with jitter and a read can fall between two of them.
+const QUIET: Duration = Duration::from_secs(21);
+
 /// The first retry of a failed read, doubling up to [`RETRY_MAX`].
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
@@ -95,10 +100,11 @@ struct Tunnel {
     /// (or data) keep leaving (FR-KS-13).
     tx: BTreeMap<wireguard::PeerKey, u64>,
     /// Per peer, since when it sends without a handshake since the
-    /// authorisation (or its latest older than 180 s): a healthy peer does
-    /// not hide another's failure (PK9-R16); and the last read on both
-    /// clocks (a clock step resets the observation, PK9-D11).
-    failing: BTreeMap<wireguard::PeerKey, Instant>,
+    /// authorisation (or its latest older than 180 s), and when it was last
+    /// seen sending: a healthy peer does not hide another's failure
+    /// (PK9-R16); and the last read on both clocks (a clock step resets the
+    /// observation, PK9-D11).
+    failing: BTreeMap<wireguard::PeerKey, (Instant, Instant)>,
     read_at: Option<(Instant, SystemTime)>,
     up: bool,
     /// A WireGuard tunnel, whose traffic the reads show (Tailscale's state
@@ -123,7 +129,7 @@ impl Tunnel {
 
     /// Since when its earliest failing peer has been failing.
     fn failing_since(&self) -> Option<Instant> {
-        self.failing.values().min().copied()
+        self.failing.values().map(|(since, _)| *since).min()
     }
 
     /// Authorised, its first traffic awaited.
@@ -456,8 +462,20 @@ impl Tracker {
                         let stale = p
                             .last_handshake
                             .is_none_or(|h| h <= at || wall.duration_since(h).is_ok_and(|d| d > STALE));
-                        if stale && sent && !stepped {
-                            failing.insert(p.key, t.failing.get(&p.key).copied().unwrap_or(now));
+                        if !stale || stepped {
+                            continue;
+                        }
+                        let before = t.failing.get(&p.key).copied();
+                        match (sent, before) {
+                            (true, _) => {
+                                failing.insert(p.key, (before.map_or(now, |(since, _)| since), now));
+                            }
+                            // Nothing new since the last read: a read between
+                            // two initiations, unless it lasts.
+                            (false, Some((since, last))) if now.duration_since(last) <= QUIET => {
+                                failing.insert(p.key, (since, last));
+                            }
+                            (false, _) => {}
                         }
                     }
                     t.failing = failing;

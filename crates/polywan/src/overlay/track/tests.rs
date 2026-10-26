@@ -466,7 +466,15 @@ fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
     read(&mut t, start, peer(296, None));
     assert!(t.not_connecting(start + Duration::from_secs(29)).is_empty());
     assert_eq!(t.not_connecting(start + NOT_CONNECTING), vec!["wg0".to_owned()]);
-    // Nothing sent since: not failing.
+    // Nothing new at one read: a read between two initiations, still
+    // failing.
+    read(&mut t, start, peer(296, None));
+    assert_eq!(t.not_connecting(start + NOT_CONNECTING), vec!["wg0".to_owned()]);
+    // Nothing sent for longer than QUIET: not failing.
+    for (since, last) in t.tunnels.get_mut("wg0").unwrap().failing.values_mut() {
+        *last = start - QUIET - Duration::from_secs(1);
+        *since = *last;
+    }
     read(&mut t, start, peer(296, None));
     assert!(t.not_connecting(start + NOT_CONNECTING).is_empty());
     // A handshake older than 180 s while initiations leave: failing again.
