@@ -24,6 +24,13 @@ pub struct Daemon {
     pub log: PathBuf,
 }
 
+impl Daemon {
+    /// Whether it has exited, and with success.
+    pub fn exited(&mut self) -> Result<Option<bool>> {
+        Ok(self.child.try_wait()?.map(|s| s.success()))
+    }
+}
+
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -39,6 +46,8 @@ pub struct Headscale {
     pub key: String,
     /// The URL the nodes log in with.
     pub url: String,
+    /// The same by address, for nodes without the test's DNS.
+    pub address_url: String,
 }
 
 /// A tailscaled.
@@ -65,6 +74,7 @@ impl Topology {
         let dir = self.dir().join("headscale");
         fs::create_dir_all(&dir)?;
         let url = format!("http://{}:{port}", host.map_or_else(|| v4.to_string(), str::to_owned));
+        let address_url = format!("http://{v4}:{port}");
         let d = dir.display();
         let config = dir.join("config.yaml");
         let yaml = [
@@ -141,6 +151,7 @@ impl Topology {
             config,
             key: key["key"].as_str().context("the key")?.to_owned(),
             url,
+            address_url,
         })
     }
 
@@ -177,28 +188,44 @@ impl Topology {
     }
 
     /// `tailscale ARGS` against `t`.
-    pub fn tailscale(&self, t: &Tailscaled, args: &[&str]) -> Result<String> {
+    pub fn tailscale<S: AsRef<str>>(&self, t: &Tailscaled, args: &[S]) -> Result<String> {
         let mut all = vec![format!("--socket={}", t.socket.display())];
-        all.extend(args.iter().map(|a| (*a).to_owned()));
+        all.extend(args.iter().map(|a| a.as_ref().to_owned()));
         self.ns(t.node).run("tailscale", all)
     }
 
     /// Logs `t` in to `hs` as `hostname` with `extra` flags (`tailscale
     /// up`, at most 25 s); its output on failure.
     pub fn tailscale_up(&self, t: &Tailscaled, hs: &Headscale, hostname: &str, extra: &[&str]) -> Result<()> {
-        let login = format!("--login-server={}", hs.url);
-        let key = format!("--authkey={}", hs.key);
-        let host = format!("--hostname={hostname}");
-        let mut args = vec!["up", &login, &key, &host, "--accept-dns=false", "--timeout=20s"];
-        args.extend(extra);
-        self.tailscale(t, &args).map(|_| ())
+        self.tailscale(t, &up_args(&hs.url, hs, hostname, extra, 20))
+            .map(|_| ())
     }
 
-    /// An exit node on the internet node, logged in to `hs` and approved;
-    /// its tailnet IPv4 address.
+    /// [`Topology::tailscale_up`] in the background, for at most `seconds`.
+    pub fn tailscale_up_child(
+        &self,
+        t: &Tailscaled,
+        hs: &Headscale,
+        hostname: &str,
+        extra: &[&str],
+        seconds: u32,
+    ) -> Result<Daemon> {
+        let mut args = vec![format!("--socket={}", t.socket.display())];
+        args.extend(up_args(&hs.url, hs, hostname, extra, seconds));
+        let log = self.dir().join(format!("tailscale-up-{hostname}.log"));
+        fs::write(&log, "")?;
+        let child = self.ns(t.node).spawn("tailscale", &args, &log)?;
+        Ok(Daemon { child, log })
+    }
+
+    /// An exit node on the internet node, logged in to `hs` by address and
+    /// approved; its tailnet IPv4 address.
     pub fn start_exit_node(&self, hs: &Headscale) -> Result<(Tailscaled, IpAddr)> {
         let exit = self.start_tailscaled(plan::Node::Inet, "tsexit0", 41642)?;
-        self.tailscale_up(&exit, hs, "exit", &["--advertise-exit-node"])?;
+        self.tailscale(
+            &exit,
+            &up_args(&hs.address_url, hs, "exit", &["--advertise-exit-node"], 20),
+        )?;
         let nodes: serde_json::Value =
             serde_json::from_str(&self.headscale_cli(&hs.config, &["nodes", "list", "-o", "json"])?)?;
         let id = nodes
@@ -223,4 +250,18 @@ impl Topology {
         let ip = self.tailscale(&exit, &["ip", "-4"])?.trim().parse()?;
         Ok((exit, ip))
     }
+}
+
+/// `tailscale up`'s arguments.
+fn up_args(url: &str, hs: &Headscale, hostname: &str, extra: &[&str], seconds: u32) -> Vec<String> {
+    let mut v = vec![
+        "up".to_owned(),
+        format!("--login-server={url}"),
+        format!("--authkey={}", hs.key),
+        format!("--hostname={hostname}"),
+        "--accept-dns=false".into(),
+        format!("--timeout={seconds}s"),
+    ];
+    v.extend(extra.iter().map(|a| (*a).to_owned()));
+    v
 }

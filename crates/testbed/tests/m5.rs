@@ -1529,6 +1529,216 @@ fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
     Ok(())
 }
 
+/// tailscaled's `BackendState`.
+fn backend_state(t: &Topology, ts: &testbed::tailscale::Tailscaled) -> Result<String> {
+    let v: serde_json::Value = serde_json::from_str(&t.tailscale(ts, &["status", "--json", "--peers=false"])?)?;
+    Ok(v["BackendState"].as_str().unwrap_or_default().to_owned())
+}
+
+/// The topology of AS-69's mixed bootstrap: the test's DNS answering the
+/// control server's name, headscale reached by that name on 8080, an exit
+/// node, and PolyWAN with wg0 then tailscale0 declared, the kill switch on
+/// and no `bootstrap_dns`.
+fn mixed_bootstrap(
+    t: &Topology,
+) -> Result<(
+    testbed::vpn::DnsServer,
+    testbed::tailscale::Headscale,
+    (testbed::tailscale::Tailscaled, IpAddr),
+    polywan::Polywan,
+)> {
+    let host = "hs.vpn.test";
+    let dns = t.start_dns(&[(host, testbed::plan::control_server(Family::V4))])?;
+    let hs = t.start_headscale(8080, Some(host))?;
+    let exit = t.start_exit_node(&hs)?;
+    let mut f = t.prepare_polywan(&overlay_config(
+        &[Family::V4],
+        &["wg0", "tailscale0"],
+        "overlay_kill_switch = true",
+        "",
+    ))?;
+    let socket = t.dir().join("tailscaled-tailscale0").join("sock");
+    f.set_env("POLYWAN_TEST_TAILSCALE_SOCKET", &socket.display().to_string());
+    f.start(t)?;
+    f.wait_installed(t)?;
+    Ok((dns, hs, exit, f))
+}
+
+/// The status's overlay on `interface`.
+fn overlay_named<'a>(s: &'a serde_json::Value, interface: &str) -> &'a serde_json::Value {
+    s["overlays"]
+        .as_array()
+        .and_then(|v| v.iter().find(|o| o["interface"] == interface))
+        .unwrap_or(&serde_json::Value::Null)
+}
+
+/// AS-69's WireGuard and Tailscale overlays with a control server given by
+/// name and no `bootstrap_dns` (namespace part), WireGuard first:
+/// tailscaled's unmarked lookups take the usable WireGuard overlay, so it
+/// resolves its control server's name, logs in and is derived; restarted
+/// with its state, it runs again; no bootstrap window and nothing in clear
+/// (FR-CFG-16, FR-KS-11).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_tailscale_beside_wireguard_resolves_its_control_server_through_it() -> Result<()> {
+    if polywan::mask() & TAILSCALE != 0 {
+        return Ok(());
+    }
+    let t = build();
+    let (dns, hs, (_exit, exit_ip), f) = mixed_bootstrap(&t)?;
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    wg_quick(&t, Family::V4, Some(1))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
+    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
+    t.tailscale_up(&ts, &hs, "router", &["--exit-node", &exit_ip.to_string()])?;
+    f.wait_status(&t, "tailscale0 derived", Duration::from_secs(15), |s| {
+        overlay_named(s, "tailscale0")["derivation"] == "derived"
+    })?;
+    let queries = std::fs::read_to_string(&dns.log)?;
+    assert!(queries.contains("hs.vpn.test"), "resolved through wg0: {queries}");
+    // Restarted with its state.
+    drop(ts);
+    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
+    t.wait_for("tailscaled running again", Duration::from_secs(30), || {
+        Ok(backend_state(&t, &ts).is_ok_and(|s| s == "Running"))
+    })?;
+    no_server_traffic(&egress.since(&mark)?, "the mixed bootstrap");
+    assert!(
+        !f.events()?
+            .iter()
+            .any(|(_, kind, _)| kind == "bootstrap_window_changed"),
+        "no window without bootstrap_dns"
+    );
+    Ok(())
+}
+
+/// The same with tailscaled started first: it cannot resolve its control
+/// server's name until wg0 is usable, then its retries do and it logs in.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_tailscale_started_before_wireguard_logs_in_once_it_is_usable() -> Result<()> {
+    if polywan::mask() & TAILSCALE != 0 {
+        return Ok(());
+    }
+    let t = build();
+    let (_dns, hs, (_exit, exit_ip), f) = mixed_bootstrap(&t)?;
+    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
+    let mut up = t.tailscale_up_child(&ts, &hs, "router", &["--exit-node", &exit_ip.to_string()], 60)?;
+    std::thread::sleep(Duration::from_secs(5));
+    assert_ne!(backend_state(&t, &ts)?, "Running", "not before wg0 is usable");
+    wg_quick(&t, Family::V4, Some(1))?;
+    t.wait_for("tailscale up", Duration::from_secs(60), || Ok(up.exited()?.is_some()))?;
+    assert_eq!(
+        up.exited()?,
+        Some(true),
+        "{}",
+        std::fs::read_to_string(&up.log).unwrap_or_default()
+    );
+    f.wait_status(&t, "tailscale0 derived", Duration::from_secs(15), |s| {
+        overlay_named(s, "tailscale0")["derivation"] == "derived"
+    })?;
+    Ok(())
+}
+
+/// AS-70's Tailscale overlay with a control server given by name
+/// (namespace part): `bootstrap_dns = true`, Tailscale the only overlay:
+/// tailscaled needs to log in, so its window opens; its lookup passes, it
+/// logs in, and once it runs the window closes (FR-KS-10).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as70_a_tailscale_window_lets_it_resolve_its_control_server() -> Result<()> {
+    if polywan::mask() & TAILSCALE != 0 {
+        return Ok(());
+    }
+    let t = build();
+    let host = "hs.vpn.test";
+    let dns = t.start_dns(&[(host, testbed::plan::control_server(Family::V4))])?;
+    let hs = t.start_headscale(8080, Some(host))?;
+    let (_exit, exit_ip) = t.start_exit_node(&hs)?;
+    let mut f = t.prepare_polywan(&overlay_config(
+        &[Family::V4],
+        &[],
+        "overlay_kill_switch = true",
+        "[[overlay]]\ninterface = \"tailscale0\"\nbootstrap_dns = true\n",
+    ))?;
+    let socket = t.dir().join("tailscaled-tailscale0").join("sock");
+    f.set_env("POLYWAN_TEST_TAILSCALE_SOCKET", &socket.display().to_string());
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let after = f.latest_event()?;
+    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
+    let mut up = t.tailscale_up_child(&ts, &hs, "router", &["--exit-node", &exit_ip.to_string()], 60)?;
+    f.wait_event(
+        after,
+        "bootstrap_window_changed",
+        "DNS bootstrap open for tailscale0",
+        1,
+        Duration::from_secs(20),
+    )?;
+    t.wait_for("tailscale up", Duration::from_secs(60), || Ok(up.exited()?.is_some()))?;
+    assert_eq!(
+        up.exited()?,
+        Some(true),
+        "{}",
+        std::fs::read_to_string(&up.log).unwrap_or_default()
+    );
+    f.wait_event(
+        after,
+        "bootstrap_window_changed",
+        "closed (complete)",
+        1,
+        Duration::from_secs(15),
+    )?;
+    let queries = std::fs::read_to_string(&dns.log)?;
+    assert!(queries.contains(host), "{queries}");
+    Ok(())
+}
+
+/// FR-KS-9's `tailscale_not_connected` (namespace part): Tailscale the
+/// only overlay, its control server given by name and no `bootstrap_dns`:
+/// tailscaled cannot log in, and after a minute the status shows its state
+/// and its own health message, with the portal-login hint.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_tailscaled_not_connected_is_shown_with_its_state() -> Result<()> {
+    if polywan::mask() & TAILSCALE != 0 {
+        return Ok(());
+    }
+    let t = build();
+    let host = "hs.vpn.test";
+    let _dns = t.start_dns(&[(host, testbed::plan::control_server(Family::V4))])?;
+    let hs = t.start_headscale(8080, Some(host))?;
+    let mut f = t.prepare_polywan(&overlay_config(
+        &[Family::V4],
+        &["tailscale0"],
+        "overlay_kill_switch = true",
+        "",
+    ))?;
+    let socket = t.dir().join("tailscaled-tailscale0").join("sock");
+    f.set_env("POLYWAN_TEST_TAILSCALE_SOCKET", &socket.display().to_string());
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
+    let _up = t.tailscale_up_child(&ts, &hs, "router", &[], 120)?;
+    f.wait_status(&t, "tailscale_not_connected", Duration::from_secs(90), |s| {
+        has(s, Code::TailscaleNotConnected, "tailscale0")
+    })?;
+    let s = f.status()?;
+    let ts_status = &s["kill_switch"]["tailscale"];
+    assert_eq!(ts_status["overlay"], "tailscale0", "{s}");
+    assert_ne!(ts_status["state"], "Running", "{ts_status}");
+    let detail = finding(&s, Code::TailscaleNotConnected)
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        detail.contains("tailscaled reports") && detail.contains("polywan portal-login"),
+        "{detail}"
+    );
+    Ok(())
+}
+
 /// Design note 9 D2 (Codex Q2): the view keeps every route of the tables of
 /// other software, so a router with a full table in another table (a VRF)
 /// holds it in memory. With 100 000 routes in such a table and a WireGuard
