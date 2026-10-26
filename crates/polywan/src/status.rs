@@ -143,8 +143,10 @@ pub struct LocalNetworkStatus {
 pub struct LocalFamilyStatus {
     /// The local networks: allowed with the key on.
     pub allowed: Vec<String>,
-    /// The on-link prefixes left out.
+    /// The on-link prefixes left out, at most 64 (a hostile network can
+    /// announce many), and how many more.
     pub excluded: Vec<ExcludedPrefix>,
+    pub excluded_omitted: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

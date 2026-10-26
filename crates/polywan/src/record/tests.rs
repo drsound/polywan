@@ -226,6 +226,9 @@ fn each_destination_has_one_report() {
         Attribution::Overlay("tailscale0".into()),
         "tailscaled's unmarked attempt at its control server"
     );
+    let mut forwarded = key("198.51.100.252", "tcp", Some(443), 0);
+    forwarded.stage = Stage::Forward;
+    assert_eq!(c(&forwarded, &on), Attribution::Undeclared, "a downlink host's");
     let mut unknown = key("192.168.1.20", "tcp", Some(631), 0);
     unknown.interface = "eth9".into();
     assert_eq!(c(&unknown, &on), Attribution::Undeclared);
@@ -283,4 +286,67 @@ fn texts_follow_fr_ks_9_and_fr_ks_12() {
         "192.168.50.20 is inside wg0's routes: the VPN carries it. To reach it directly through wifi instead, add a local policy for it; that traffic then bypasses the VPN."
     );
     assert!(local_texts(&Attribution::Undeclared, &k, u, l, None).is_none());
+}
+
+#[test]
+fn reports_are_rate_limited_and_survive_the_cut() {
+    let cx = context(true);
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let at = |s: u64| t0 + Duration::from_secs(s);
+    let elems = |from: u32, n: u32| -> Vec<String> {
+        (from..from + n)
+            .map(|i| {
+                elem(
+                    &format!(r#""wana","198.51.100.{}","udp",{},0"#, i % 250, 2000 + i),
+                    1,
+                    600,
+                    false,
+                )
+            })
+            .collect()
+    };
+    let mut t = Tracker::default();
+    // 40 destinations at once: 16 reported one by one.
+    t.read(
+        at(0),
+        &listing("rejected_output_v4", 1, &elems(0, 40), false),
+        BTreeMap::new(),
+    );
+    let (events, _) = t.refresh(&cx, None, "");
+    assert_eq!(events.len(), REPORTS);
+    // The others count as reported: no event for them later.
+    t.read(
+        at(10),
+        &listing("rejected_output_v4", 1, &elems(0, 40), false),
+        BTreeMap::new(),
+    );
+    assert!(t.refresh(&cx, None, "").0.is_empty());
+    // The budget comes back after 10 minutes.
+    t.read(
+        at(611),
+        &listing("rejected_output_v4", 1, &elems(100, 3), false),
+        BTreeMap::new(),
+    );
+    assert_eq!(t.refresh(&cx, None, "").0.len(), 3);
+}
+
+#[test]
+fn a_reported_destination_stays_reported_when_the_cut_drops_it() {
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let k = key("192.0.2.7", "udp", Some(1194), 0);
+    let mut r = Record::default();
+    r.read(t0, vec![1], vec![sample(&k, 1, 0)]);
+    assert!(r.report(&k));
+    // KEPT newer destinations push it out of the entries.
+    let newer: Vec<Sample> = (0..KEPT as u32)
+        .map(|i| {
+            let mut n = key("198.51.100.1", "tcp", Some(1), 0);
+            n.port = Some(u16::try_from(1000 + i).unwrap());
+            sample(&n, 1, 0)
+        })
+        .collect();
+    r.read(t0 + Duration::from_secs(5), vec![1], newer);
+    assert!(r.entries().all(|(e, _)| *e != k));
+    r.read(t0 + Duration::from_secs(10), vec![1], vec![sample(&k, 2, 0)]);
+    assert!(!r.report(&k), "still reported");
 }

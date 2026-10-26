@@ -58,6 +58,11 @@ pub struct Scope {
     /// full routing table on its lines keeps its view small.
     pub uplinks: Vec<String>,
     pub uplink_indexes: BTreeSet<u32>,
+    /// The declared overlays' interface names and indexes: their routes of
+    /// `main` are kept whatever their next hop, so that FR-KS-12 cuts the
+    /// prefixes they carry out of the local networks.
+    pub overlays: Vec<String>,
+    pub overlay_indexes: BTreeSet<u32>,
     /// Every route of `main` (online `check-config`'s one-shot view, whose
     /// FR-POL-6 lists read the routes through uplinks, PK9-D4).
     pub all_main: bool,
@@ -77,20 +82,26 @@ impl Scope {
         Scope {
             polywan_tables: vec![crate::plan::Layout::of(cfg).tables()],
             uplinks: cfg.uplinks.iter().map(|u| u.interface.clone()).collect(),
+            overlays: cfg.overlays.iter().map(|o| o.interface.clone()).collect(),
             ..Scope::default()
         }
     }
 
-    /// Resolves the uplinks' names against `links`; whether the indexes
-    /// changed, which calls for a re-read of `main` (PK9-F21).
+    /// Resolves the uplinks' and the overlays' names against `links`;
+    /// whether the indexes changed, which calls for a re-read of `main`
+    /// (PK9-F21).
     pub fn resolve(&mut self, links: &BTreeMap<u32, ObservedLink>) -> bool {
-        let indexes: BTreeSet<u32> = links
-            .values()
-            .filter(|l| self.uplinks.contains(&l.name))
-            .map(|l| l.index)
-            .collect();
-        let changed = indexes != self.uplink_indexes;
-        self.uplink_indexes = indexes;
+        let of = |names: &[String]| -> BTreeSet<u32> {
+            links
+                .values()
+                .filter(|l| names.contains(&l.name))
+                .map(|l| l.index)
+                .collect()
+        };
+        let (uplinks, overlays) = (of(&self.uplinks), of(&self.overlays));
+        let changed = uplinks != self.uplink_indexes || overlays != self.overlay_indexes;
+        self.uplink_indexes = uplinks;
+        self.overlay_indexes = overlays;
         changed
     }
 
@@ -102,7 +113,8 @@ impl Scope {
     /// networks, connected destinations), those through a nexthop object
     /// (whose gateway can change without a route notification), and those
     /// with a gateway towards global destinations not through an uplink
-    /// (FR-KS-1's interfaces outside the kill switch).
+    /// (FR-KS-1's interfaces outside the kill switch), and those through a
+    /// declared overlay (FR-KS-12's cut).
     pub fn keeps(&self, r: &ObservedRoute) -> bool {
         match r.table {
             TABLE_LOCAL => false,
@@ -113,6 +125,7 @@ impl Scope {
                     || r.nexthops.iter().all(|h| h.gateway.is_none())
                     || (crate::detect::global_prefix(r)
                         && r.nexthops.iter().all(|h| !self.uplink_indexes.contains(&h.ifindex)))
+                    || r.nexthops.iter().any(|h| self.overlay_indexes.contains(&h.ifindex))
             }
             _ => true,
         }
@@ -538,6 +551,16 @@ mod tests {
         assert!(
             !keeps(&scope, route4(main, Some("10.20.0.0/16"), 7, Some("10.8.0.1"))),
             "a private destination through another interface"
+        );
+        // tun0 declared as an overlay: its gateway routes are kept (FR-KS-12).
+        let mut declared = Scope {
+            overlays: vec!["tun0".into()],
+            ..scope.clone()
+        };
+        assert!(declared.resolve(&links), "the overlay's index is new");
+        assert!(
+            keeps(&declared, route4(main, Some("10.20.0.0/16"), 7, Some("10.8.0.1"))),
+            "a private destination through a declared overlay"
         );
         let mut object = route4(main, Some("198.51.100.0/24"), 5, Some("192.0.2.1"));
         object.attributes.push(RouteAttribute::NhId(4));

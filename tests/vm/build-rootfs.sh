@@ -31,10 +31,6 @@ kernel=$(ls "$dest"/boot/vmlinuz-* | sort -V | tail -n 1)
 echo "kernel: $kernel"
 chroot "$dest" nft --version
 
-# Tailscale and headscale, not packaged by Debian: the release binaries that
-# tests/ci/install-tailscale.sh installed on this host, when it did.
-for b in tailscale tailscaled headscale; do
-  if [ -x "/usr/local/bin/$b" ]; then
-    install -m 0755 "/usr/local/bin/$b" "$dest/usr/local/bin/$b"
-  fi
-done
+# Tailscale and headscale, not packaged by Debian: the release files,
+# checked against their SHA-256 (never copied unchecked from this host).
+sh "$(dirname "$0")/../ci/install-tailscale.sh" "$dest/usr/local/bin"

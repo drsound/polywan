@@ -182,7 +182,12 @@ pub fn concerned(cfg: &Resolved) -> Vec<String> {
 /// The finding's summary and detail for `n`.
 pub fn texts(n: &Named) -> (String, String) {
     let (o, h) = (&n.overlay, &n.host);
-    let file = n.file.display();
+    // A keyfile's name is a connection's id, which a user may choose:
+    // escaped unless printable ASCII.
+    let file = match n.file.to_str() {
+        Some(f) if f.chars().all(|c| c.is_ascii_graphic() || c == ' ') => f.to_owned(),
+        _ => format!("{:?}", n.file),
+    };
     (
         format!("{o}'s server {h} is given by name, which the kill switch keeps from resolving"),
         format!(
@@ -250,6 +255,14 @@ mod tests {
                     [wireguard-peer.b3RoZXI=]\nendpoint=198.51.100.1:51820\n";
         assert_eq!(nm_keyfile(text, "wg0"), Some(vec!["office.example.net".to_owned()]));
         assert_eq!(nm_keyfile(text, "wg1"), None);
+        // A keyfile named after a connection id with an escape sequence.
+        let n = Named {
+            overlay: "wg0".into(),
+            host: "office.example.net".into(),
+            file: "/etc/NetworkManager/system-connections/x\u{1b}[7my.nmconnection".into(),
+        };
+        let (_, detail) = texts(&n);
+        assert!(!detail.contains('\u{1b}') && detail.contains("\\u{1b}"), "{detail}");
     }
 
     #[test]

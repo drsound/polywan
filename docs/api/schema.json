@@ -1684,6 +1684,17 @@
         "state": {
           "description": "`on` or `off`.",
           "type": "string"
+        },
+        "tailscale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TailscaleStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A Tailscale overlay's tailscaled while it has not connected for more\nthan a minute (FR-KS-9)."
         }
       },
       "required": [
@@ -1784,16 +1795,22 @@
           "type": "array"
         },
         "excluded": {
-          "description": "The on-link prefixes left out.",
+          "description": "The on-link prefixes left out, at most 64 (a hostile network can\nannounce many), and how many more.",
           "items": {
             "$ref": "#/$defs/ExcludedPrefix"
           },
           "type": "array"
+        },
+        "excluded_omitted": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "allowed",
-        "excluded"
+        "excluded",
+        "excluded_omitted"
       ],
       "type": "object"
     },
@@ -2729,6 +2746,37 @@
         "family",
         "strategy",
         "last_resort"
+      ],
+      "type": "object"
+    },
+    "TailscaleStatus": {
+      "properties": {
+        "health": {
+          "description": "Its own health messages.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "overlay": {
+          "type": "string"
+        },
+        "rejected": {
+          "description": "The packets of its connections the kill switch rejected.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "tailscaled's `BackendState`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "overlay",
+        "state",
+        "health",
+        "rejected"
       ],
       "type": "object"
     },

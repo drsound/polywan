@@ -217,9 +217,9 @@ impl Windows {
         let mut at = None;
         if self.record.boot_id == self.boot_id
             && let Some(opened) = self.record.opened.get(interface)
-            && now_ms < opened + ALLOWANCE_MS
+            && now_ms < opened.saturating_add(ALLOWANCE_MS)
         {
-            at = Some(opened + ALLOWANCE_MS);
+            at = Some(opened.saturating_add(ALLOWANCE_MS));
         }
         if let Some((until, _)) = self.blocked.as_ref().filter(|(u, _)| *u > now_ms) {
             at = Some(at.map_or(*until, |a: u64| a.max(*until)));

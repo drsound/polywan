@@ -30,6 +30,9 @@ const PRIVATE: [&str; 6] = [
     "fc00::/7",
 ];
 
+/// The on-link prefixes left out that the status and `check-config` list.
+const EXCLUDED_SHOWN: usize = 64;
+
 /// The link-local range, local on every uplink.
 const LINK_LOCAL: &str = "fe80::/10";
 
@@ -356,9 +359,11 @@ pub fn status(
                         f.key(),
                         LocalFamilyStatus {
                             allowed: l.allowed.iter().map(ToString::to_string).collect(),
+                            excluded_omitted: l.excluded.len().saturating_sub(EXCLUDED_SHOWN),
                             excluded: l
                                 .excluded
                                 .iter()
+                                .take(EXCLUDED_SHOWN)
                                 .map(|(n, why)| ExcludedPrefix {
                                     prefix: n.to_string(),
                                     reason: why.reason(),
@@ -388,14 +393,18 @@ pub fn notes(cfg: &Resolved, local: &BTreeMap<(UplinkId, Family), Local>) -> Vec
         } else {
             l.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
         };
-        let excluded: Vec<String> = l
+        let mut excluded: Vec<String> = l
             .excluded
             .iter()
+            .take(EXCLUDED_SHOWN)
             .map(|(n, why)| match why {
                 Excluded::OverlayRoutes(o) => format!("{n} (overlay_routes: {o})"),
                 other => format!("{n} ({})", other.reason()),
             })
             .collect();
+        if l.excluded.len() > EXCLUDED_SHOWN {
+            excluded.push(format!("{} more", l.excluded.len() - EXCLUDED_SHOWN));
+        }
         let left = if excluded.is_empty() {
             String::new()
         } else {

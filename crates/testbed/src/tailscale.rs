@@ -67,10 +67,21 @@ impl Topology {
     /// headscale serving plain HTTP on `port` of the internet node's
     /// control-server addresses ([`plan::control_server`]); the nodes log
     /// in through `host` (a name the test's DNS answers, or the IPv4
-    /// address when `None`).
+    /// address when `None`). On 443, which the internet node's test
+    /// servers hold on every address, headscale listens on 8443 and the
+    /// control-server addresses' port 443 is redirected to it: the nodes
+    /// and the kill switch see 443.
     pub fn start_headscale(&self, port: u16, host: Option<&str>) -> Result<Headscale> {
         let (v4, v6) = (plan::control_server(Family::V4), plan::control_server(Family::V6));
         self.add_endpoints_pub([v4, v6])?;
+        let listen = if port == 443 {
+            self.inet().nft(&format!(
+                "table inet tb_headscale {{\n  chain pre {{\n    type nat hook prerouting priority -100; policy accept;\n    ip daddr {v4} tcp dport 443 redirect to :8443\n    ip6 daddr {v6} tcp dport 443 redirect to :8443\n  }}\n  chain out {{\n    type nat hook output priority -100; policy accept;\n    ip daddr {v4} tcp dport 443 redirect to :8443\n    ip6 daddr {v6} tcp dport 443 redirect to :8443\n  }}\n}}\n"
+            ))?;
+            8443
+        } else {
+            port
+        };
         let dir = self.dir().join("headscale");
         fs::create_dir_all(&dir)?;
         let url = format!("http://{}:{port}", host.map_or_else(|| v4.to_string(), str::to_owned));
@@ -79,7 +90,7 @@ impl Topology {
         let config = dir.join("config.yaml");
         let yaml = [
             format!("server_url: {url}"),
-            format!("listen_addr: 0.0.0.0:{port}"),
+            format!("listen_addr: 0.0.0.0:{listen}"),
             "metrics_listen_addr: 127.0.0.1:0".into(),
             "grpc_listen_addr: 127.0.0.1:0".into(),
             "grpc_allow_insecure: false".into(),

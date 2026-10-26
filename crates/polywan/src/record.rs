@@ -31,8 +31,14 @@ use crate::status::{BLOCKED_SHOWN, BlockedStatus, KillSwitchStatus};
 /// whatever the kernel's sets hold (FR-KS-12's findings clear after it).
 pub const KEEP: Duration = Duration::from_secs(600);
 
-/// At most this many destinations are kept, the most recent ones.
-pub const KEPT: usize = 4096;
+/// At most this many destinations are kept, the most recent ones: what
+/// the kernel's sets can hold at once.
+pub const KEPT: usize = 8 * crate::nft::RECORD_SIZE as usize;
+
+/// At most this many destinations are reported one by one (an event and a
+/// log line) in any 10 minutes; the others are counted in one log line
+/// and listed in the status (FR-KS-9: "rate-limited").
+pub const REPORTS: usize = 16;
 
 /// The rejecting stages, which record what they reject: forward and
 /// output.
@@ -199,9 +205,10 @@ pub struct Record {
     entries: BTreeMap<Key, Entry>,
     /// The record sets' handles of the last reading.
     handles: Vec<u64>,
-    /// The destinations reported with FR-KS-9's text while they stay
-    /// recorded.
-    reported: BTreeSet<(IpAddr, Option<u16>, String)>,
+    /// The destinations reported with FR-KS-9's text, with when they were
+    /// last seen: kept for 10 minutes after that, also when the cut to
+    /// `KEPT` drops them, so that the cut cannot make one new again.
+    reported: BTreeMap<(IpAddr, Option<u16>, String), SystemTime>,
 }
 
 impl Record {
@@ -248,8 +255,20 @@ impl Record {
             let cut = lasts[self.entries.len() - KEPT];
             self.entries.retain(|_, e| e.last >= cut);
         }
-        let identities: BTreeSet<_> = self.entries.keys().map(Key::identity).collect();
-        self.reported.retain(|i| identities.contains(i));
+        for (k, e) in &self.entries {
+            if let Some(t) = self.reported.get_mut(&k.identity()) {
+                *t = (*t).max(e.last);
+            }
+        }
+        self.reported
+            .retain(|_, t| now.duration_since(*t).unwrap_or_default() <= KEEP);
+        // Bounded like the entries: the oldest go first.
+        if self.reported.len() > 2 * KEPT {
+            let mut lasts: Vec<SystemTime> = self.reported.values().copied().collect();
+            lasts.sort_unstable();
+            let cut = lasts[self.reported.len() - 2 * KEPT];
+            self.reported.retain(|_, t| *t >= cut);
+        }
     }
 
     /// The packets of the kernel's current elements of `stage`: the stage's
@@ -269,7 +288,17 @@ impl Record {
 
     /// Marks `key`'s destination reported; whether it was not yet.
     pub fn report(&mut self, key: &Key) -> bool {
-        self.reported.insert(key.identity())
+        let last = self.entries.get(key).map_or(SystemTime::UNIX_EPOCH, |e| e.last);
+        match self.reported.entry(key.identity()) {
+            std::collections::btree_map::Entry::Occupied(mut o) => {
+                *o.get_mut() = (*o.get()).max(last);
+                false
+            }
+            std::collections::btree_map::Entry::Vacant(v) => {
+                v.insert(last);
+                true
+            }
+        }
     }
 
     #[cfg(test)]
@@ -415,7 +444,13 @@ pub fn classify(key: &Key, cx: &Context) -> Attribution {
     if !u.families.contains(&key.family) {
         return Attribution::UnmanagedFamily;
     }
-    if let Some((i, _)) = cx.control.as_ref().filter(|(_, a)| *a == key.address) {
+    // tailscaled runs on the router: a downlink host's connection to the
+    // same address is not its own.
+    if let Some((i, _)) = cx
+        .control
+        .as_ref()
+        .filter(|(_, a)| *a == key.address && key.stage == Stage::Output)
+    {
         return Attribution::Overlay(i.clone());
     }
     if key.mark != 0 {
@@ -558,6 +593,10 @@ pub fn local_texts(
 pub struct Tracker {
     record: Record,
     reports: BTreeMap<Key, Attribution>,
+    /// When the last reading was made, and when the destinations reported
+    /// one by one in the last 10 minutes were (at most `REPORTS`).
+    read_at: Option<SystemTime>,
+    reported_at: std::collections::VecDeque<SystemTime>,
     /// The named counters' packets of the last reading.
     counters: BTreeMap<String, u64>,
 }
@@ -568,6 +607,7 @@ impl Tracker {
     pub fn read(&mut self, now: SystemTime, listing: &Value, packets: BTreeMap<String, u64>) {
         let (handles, samples) = samples(listing);
         self.record.read(now, handles, samples);
+        self.read_at = Some(now);
         self.counters = packets;
     }
 
@@ -617,11 +657,25 @@ impl Tracker {
             .map(|(k, _)| (k.clone(), classify(k, cx)))
             .collect();
         let mut events = Vec::new();
+        let now = self.read_at.unwrap_or_else(SystemTime::now);
+        while self
+            .reported_at
+            .front()
+            .is_some_and(|t| now.duration_since(*t).unwrap_or_default() > KEEP)
+        {
+            self.reported_at.pop_front();
+        }
+        let mut unlisted = 0;
         let mut latest: BTreeMap<(Code, UplinkId), (&Key, &Uplink, SystemTime)> = BTreeMap::new();
         for (k, a) in &self.reports {
             let code = match a {
                 Attribution::Undeclared | Attribution::Dns => {
                     if self.record.report(k) {
+                        if self.reported_at.len() >= REPORTS {
+                            unlisted += 1;
+                            continue;
+                        }
+                        self.reported_at.push_back(now);
                         let text = if *a == Attribution::Dns {
                             dns_text(k)
                         } else {
@@ -656,6 +710,11 @@ impl Tracker {
             if e.last > slot.2 {
                 *slot = (k, u, e.last);
             }
+        }
+        if unlisted > 0 {
+            tracing::info!(
+                "kill_switch_blocked: {unlisted} more destinations blocked, not reported one by one (at most {REPORTS} every 10 minutes); polywan status --details lists the most recent"
+            );
         }
         let mut findings = Vec::new();
         for ((code, id), (k, u, _)) in latest {

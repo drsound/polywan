@@ -1291,32 +1291,46 @@ fn as69_the_kill_switch_lifecycle_under_traffic() -> Result<()> {
 }
 
 /// A wg-quick file in the host's /etc/wireguard for interface `name`,
-/// removed when dropped (scenarios side by side use their own names).
-struct WgQuickFile(std::path::PathBuf);
+/// removed when dropped (scenarios side by side use their own names); an
+/// existing file is never overwritten, and the directory goes too when
+/// the test created it.
+struct WgQuickFile {
+    path: std::path::PathBuf,
+    created_dir: bool,
+}
 
 impl WgQuickFile {
     fn write(name: &str, endpoint: &str) -> Result<WgQuickFile> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         let dir = std::path::Path::new("/etc/wireguard");
-        if !dir.exists() {
-            std::fs::create_dir(dir)?;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        let created_dir = !dir.exists();
+        if created_dir {
+            std::fs::DirBuilder::new().mode(0o700).create(dir)?;
         }
         let path = dir.join(format!("{name}.conf"));
-        std::fs::write(
-            &path,
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("{} (never overwritten)", path.display()))?;
+        std::io::Write::write_all(
+            &mut file,
             format!(
                 "[Interface]\nPrivateKey = not-a-key\n\n[Peer]\nPublicKey = not-a-key\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0\n"
-            ),
+            )
+            .as_bytes(),
         )?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(WgQuickFile(path))
+        Ok(WgQuickFile { path, created_dir })
     }
 }
 
 impl Drop for WgQuickFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
+        if self.created_dir {
+            let _ = std::fs::remove_dir("/etc/wireguard");
+        }
     }
 }
 

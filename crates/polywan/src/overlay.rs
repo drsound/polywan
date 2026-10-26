@@ -27,6 +27,9 @@ pub const TAILSCALE_MASK: u32 = 0x00ff_0000;
 /// its own (FR-KS-9).
 pub const TAILSCALE_MARK: u32 = 0x0008_0000;
 
+/// tailscaled's routing table, fixed like its mark.
+pub const TAILSCALE_TABLE: u32 = 52;
+
 /// The `local` and `default` tables, which hold no overlay's routes.
 const TABLE_LOCAL: u32 = 255;
 const TABLE_DEFAULT: u32 = 253;
@@ -492,8 +495,11 @@ fn tailscale(
     // the interface cannot hold: on a `tun` device, the one empty table
     // looked up unconditionally. An empty table routes nothing; its
     // transport is authorised, so that tailscaled can log in under the kill
-    // switch (FR-CFG-16).
-    if tables.is_empty() && link.kind.as_deref() == Some("tun") {
+    // switch (FR-CFG-16). Only tailscaled's own shape: its bypass mark and
+    // its table, so that other software's empty table and mark rule on a
+    // `tun` device authorise nothing.
+    let pre_login = tables.is_empty();
+    if pre_login && link.kind.as_deref() == Some("tun") {
         let empty: Vec<u32> = candidates
             .iter()
             .copied()
@@ -524,6 +530,9 @@ fn tailscale(
     }
     let mut ours = bypass.iter().filter(|(_, m)| *m == TAILSCALE_MASK);
     Some(match (ours.next(), ours.next(), tables.len()) {
+        (Some((v, _)), None, 1) if pre_login && (*v != TAILSCALE_MARK || tables.first() != Some(&TAILSCALE_TABLE)) => {
+            return None;
+        }
         (Some((v, _)), None, 1) => Ok(Derivation {
             transport: (*v, TAILSCALE_MASK),
             table: *tables.first().expect("one table"),

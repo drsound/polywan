@@ -57,11 +57,14 @@ impl State {
     }
 }
 
-/// Printable text, bounded.
+/// Printable text, bounded: control characters and the invisible ones
+/// that reorder or hide text (bidirectional controls, zero-width
+/// characters) become spaces.
 fn bounded(s: &str) -> String {
+    let invisible = |c: char| matches!(c, '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}');
     let mut out = String::new();
     for c in s.chars() {
-        let c = if c.is_control() { ' ' } else { c };
+        let c = if c.is_control() || invisible(c) { ' ' } else { c };
         if out.len() + c.len_utf8() > TEXT_BYTES {
             break;
         }
@@ -265,6 +268,11 @@ mod tests {
         let s = parse(&status, Some(&prefs)).unwrap();
         assert!(s.starting() && !s.running());
         assert_eq!(s.health[1], "x y");
+        assert_eq!(
+            bounded("a\u{202e}b\u{200b}c"),
+            "a b c",
+            "reordering and zero-width characters"
+        );
         assert_eq!(s.control, Some(("hs.example.org".into(), 8080)));
         assert_eq!(
             control_of("https://controlplane.tailscale.com"),

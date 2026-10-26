@@ -91,8 +91,11 @@ pub enum SetKind {
 }
 
 /// The elements of a record set (FR-KS-9's bound): a full set keeps its
-/// elements, and the packets it cannot record are still rejected.
-pub const RECORD_SIZE: u32 = 4096;
+/// elements, and the packets it cannot record are still rejected. Small:
+/// the record is read whole every 10 s and after every application, and
+/// eight full sets of 4,096 took 1.9 s of `nft` and 105 MB of JSON values
+/// (Linux 7.1, nftables 1.1.7); the status shows 64 destinations.
+pub const RECORD_SIZE: u32 = 256;
 
 /// A record element's timeout, refreshed by every packet it counts: the
 /// time since its last packet is the timeout less what remains.

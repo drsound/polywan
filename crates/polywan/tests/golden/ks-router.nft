@@ -131,7 +131,7 @@ table inet polywan {
 
 	set rejected_forward_v4 {
 		type ifname . ipv4_addr . inet_proto . inet_service . mark
-		size 4096
+		size 256
 		flags dynamic,timeout
 		counter
 		timeout 10m
@@ -140,7 +140,7 @@ table inet polywan {
 
 	set rejected_forward_v4_proto {
 		type ifname . ipv4_addr . inet_proto . mark
-		size 4096
+		size 256
 		flags dynamic,timeout
 		counter
 		timeout 10m
@@ -149,7 +149,7 @@ table inet polywan {
 
 	set rejected_forward_v6 {
 		type ifname . ipv6_addr . inet_proto . inet_service . mark
-		size 4096
+		size 256
 		flags dynamic,timeout
 		counter
 		timeout 10m
@@ -158,7 +158,7 @@ table inet polywan {
 
 	set rejected_forward_v6_proto {
 		type ifname . ipv6_addr . inet_proto . mark
-		size 4096
+		size 256
 		flags dynamic,timeout
 		counter
 		timeout 10m
@@ -167,7 +167,7 @@ table inet polywan {
 
 	set rejected_output_v4 {
 		type ifname . ipv4_addr . inet_proto . inet_service . mark
-		size 4096
+		size 256
 		flags dynamic,timeout
 		counter
 		timeout 10m
@@ -176,7 +176,7 @@ table inet polywan {
 
 	set rejected_output_v4_proto {
 		type ifname . ipv4_addr . inet_proto . mark
-		size 4096
+		size 256
 		flags dynamic,timeout
 		counter
 		timeout 10m
@@ -185,7 +185,7 @@ table inet polywan {
 
 	set rejected_output_v6 {
 		type ifname . ipv6_addr . inet_proto . inet_service . mark
-		size 4096
+		size 256
 		flags dynamic,timeout
 		counter
 		timeout 10m
@@ -194,7 +194,7 @@ table inet polywan {
 
 	set rejected_output_v6_proto {
 		type ifname . ipv6_addr . inet_proto . mark
-		size 4096
+		size 256
 		flags dynamic,timeout
 		counter
 		timeout 10m

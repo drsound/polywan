@@ -368,6 +368,18 @@ fn tailscale_is_derived_from_tailscaleds_rules() {
             }
         )
     );
+    // Before its login, only tailscaled's own mark and table: another
+    // program's empty table and mark rule on a `tun` device are not it.
+    for (mark, table) in [(0x30000, 52), (0x80000, 53)] {
+        let s = system(Vec::new(), tailscale_rules(mark, TAILSCALE_MASK, table));
+        assert!(
+            matches!(
+                outcome(&c, &s, &Devices::new()),
+                Outcome::Refused(None, Refusal::Type { .. })
+            ),
+            "{mark:#x} {table}"
+        );
+    }
     // An empty table beside another program's: not told apart.
     let other = vec![route(60, Some("10.60.0.0/16"), RouteType::Unicast, Some(5))];
     let mut rules = tailscale_rules(0x80000, TAILSCALE_MASK, 52);
