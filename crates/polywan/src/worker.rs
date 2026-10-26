@@ -172,6 +172,16 @@ pub enum PersistJob {
 
 /// What a lane reports to the State task.
 pub enum Done {
+    /// tailscaled's local interface read (design note 9 D15).
+    Tailscale {
+        seq: u64,
+        result: Result<crate::tailscale::State, String>,
+    },
+    /// The WireGuard endpoints read from the configuration files (FR-KS-9).
+    Endpoints {
+        seq: u64,
+        read: crate::endpoints::Read,
+    },
     /// The window record written, or why not (FR-KS-10).
     WindowWritten {
         seq: u64,
@@ -342,6 +352,33 @@ impl Lanes {
     /// Reads the sockets whose mark has bits outside `field` and their
     /// owners, in a task of its own: never behind a lane's jobs (design note
     /// 9, round 1).
+    /// Asks tailscaled for its state (design note 9 D15).
+    pub fn tailscale(&self, seq: u64) {
+        let done = self.done.clone();
+        self.handle.spawn(async move {
+            let result = crate::tailscale::read(std::path::Path::new(crate::tailscale::SOCKET)).await;
+            let _ = done.send(Done::Tailscale { seq, result }.into()).await;
+        });
+    }
+
+    /// Reads the WireGuard endpoints of `interfaces` from the
+    /// configuration files (FR-KS-9), off the State's thread.
+    pub fn endpoints(&self, seq: u64, interfaces: Vec<String>) {
+        let done = self.done.clone();
+        self.handle.spawn(async move {
+            let read = tokio::task::spawn_blocking(move || {
+                crate::endpoints::read(
+                    &interfaces,
+                    std::path::Path::new(crate::endpoints::WG_QUICK_DIR),
+                    std::path::Path::new(crate::endpoints::NM_PROFILES_DIR),
+                )
+            })
+            .await
+            .unwrap_or_default();
+            let _ = done.send(Done::Endpoints { seq, read }.into()).await;
+        });
+    }
+
     pub fn sockets(&self, seq: u64, field: u32, transports: std::collections::BTreeSet<(u32, u32)>) {
         let done = self.done.clone();
         self.handle.spawn(async move {

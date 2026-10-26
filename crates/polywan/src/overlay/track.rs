@@ -179,6 +179,9 @@ pub struct Tracker {
     peers: BTreeMap<String, (u32, Peers)>,
     /// The devices read once a second (open bootstrap windows).
     fast: BTreeSet<String>,
+    /// Since when each overlay is derived, on the wall clock (its
+    /// derivation epoch, PK9-D20).
+    derived: BTreeMap<String, SystemTime>,
     published: BTreeMap<String, Published>,
     /// The `overlay_not_derived` findings.
     pub findings: Vec<Finding>,
@@ -493,6 +496,7 @@ impl Tracker {
         self.had_default.retain(|(id, _)| ids.contains(id));
         self.tunnels.retain(|i, _| configured.contains(i.as_str()));
         self.published.retain(|i, _| configured.contains(i.as_str()));
+        self.derived.retain(|i, _| configured.contains(i.as_str()));
         let wall = SystemTime::now();
         let mut events = Vec::new();
         let mut findings = Vec::new();
@@ -530,6 +534,11 @@ impl Tracker {
                     f = f.map(|f| f.related([Code::ForeignRuleAfterGuard]));
                 }
                 findings.extend(logged(f));
+            }
+            if o.outcome.derived().is_some() {
+                self.derived.entry(i.clone()).or_insert(wall);
+            } else {
+                self.derived.remove(i);
             }
             // The authorisation and the tunnel's first traffic (FR-KS-5).
             match (o.outcome.derived(), o.ifindex) {
@@ -674,6 +683,11 @@ impl Tracker {
             .filter(|(_, t)| t.failing.is_some_and(|s| now.duration_since(s) >= NOT_CONNECTING))
             .map(|(i, _)| i.clone())
             .collect()
+    }
+
+    /// Since when the overlay on `interface` is derived.
+    pub fn derived_since(&self, interface: &str) -> Option<SystemTime> {
+        self.derived.get(interface).copied()
     }
 
     /// The devices to read once a second.

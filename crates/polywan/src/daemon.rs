@@ -618,6 +618,17 @@ struct Daemon {
     managers_reader: Option<mpsc::Sender<()>>,
     /// FR-KS-13's findings.
     connect_findings: Vec<Finding>,
+    /// The WireGuard servers given by name (FR-KS-9), the read in flight,
+    /// and their findings.
+    endpoint_names: Vec<crate::endpoints::Named>,
+    endpoints_flight: Option<u64>,
+    endpoint_findings: Vec<Finding>,
+    /// tailscaled's state (design note 9 D15): the read in flight, the
+    /// next one, the finding.
+    tailscale: crate::tailscale::Watch,
+    tailscale_flight: Option<u64>,
+    next_tailscale: Instant,
+    tailscale_findings: Vec<Finding>,
     sockets_flight: Option<u64>,
     sockets_due: bool,
     /// The table last applied and the assignments it holds.
@@ -938,6 +949,8 @@ pub async fn run(opts: Options) -> Result<()> {
     let mut findings = system_findings(&system, &cfg).await;
     // FR-CFG-16, FR-ROUTE-7: the overlays as the system shows them.
     findings.extend(crate::overlay::checks(&cfg, &system, &derived, true, false));
+    // FR-KS-9: servers given by name under the kill switch.
+    findings.extend(crate::endpoints::checks(&cfg));
     // FR-KS-1, FR-KS-6: startup continues.
     findings.extend(detect::unmanaged_egress(&cfg, &system));
     findings.extend(detect::kill_switch_families(&cfg, &system, false));
@@ -1085,6 +1098,13 @@ pub async fn run(opts: Options) -> Result<()> {
         managers: crate::managers::View::default(),
         managers_reader: None,
         connect_findings: Vec::new(),
+        endpoint_names: Vec::new(),
+        endpoints_flight: None,
+        endpoint_findings: Vec::new(),
+        tailscale: crate::tailscale::Watch::default(),
+        tailscale_flight: None,
+        next_tailscale: Instant::now(),
+        tailscale_findings: Vec::new(),
         sockets_flight: None,
         sockets_due: true,
         nft_applied: None,
@@ -1152,6 +1172,7 @@ pub async fn run(opts: Options) -> Result<()> {
         ("the WireGuard lane", watch_unit(wireguard_lane)),
     ]);
     d.managers_reader = managers_reader;
+    d.read_endpoints();
     d.windows = crate::bootstrap::Windows::new(&d.cfg, &d.boot_id, window_record, manifest_existed, now_ms());
     d.notifier = sdnotify::Notifier::from_env().map(sdnotify::Notifications::new);
     // The API sockets (FR-API-1), served on the I/O runtime.
@@ -1467,6 +1488,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
     let devices = crate::overlay::read_devices(cfg, &system).await;
     let derived = crate::overlay::derive(cfg, &system, &devices);
     f.extend(crate::overlay::checks(cfg, &system, &derived, true, true));
+    f.extend(crate::endpoints::checks(cfg));
     if without_manifest {
         f.extend(orphaned(&system, layout, cfg).await);
     }
@@ -2131,6 +2153,8 @@ impl Daemon {
             let since = events::rfc3339(std::time::SystemTime::now());
             let (events, findings) = self.ks.refresh(&cx, wireguard.as_deref(), &since);
             self.pending_events.extend(events);
+            self.refresh_endpoints();
+            self.refresh_tailscale();
             findings
         } else {
             self.ks.clear();
@@ -3249,6 +3273,8 @@ impl Daemon {
                 .chain(&self.route_findings)
                 .chain(&self.socket_findings)
                 .chain(&self.connect_findings)
+                .chain(&self.endpoint_findings)
+                .chain(&self.tailscale_findings)
                 .chain(&self.bindings.1)
                 .cloned()
                 .collect(),
@@ -3361,6 +3387,164 @@ impl Daemon {
         }
     }
 
+    /// Reads the WireGuard configuration files again (startup, reloads,
+    /// full reconciliations).
+    fn read_endpoints(&mut self) {
+        let interfaces = crate::endpoints::concerned(&self.cfg);
+        if interfaces.is_empty() {
+            self.endpoint_names.clear();
+            self.endpoints_flight = None;
+            self.refresh_endpoints();
+            return;
+        }
+        let seq = self.next_seq();
+        self.endpoints_flight = Some(seq);
+        self.lanes.endpoints(seq, interfaces);
+    }
+
+    fn endpoints_read(&mut self, seq: u64, read: crate::endpoints::Read) {
+        if self.endpoints_flight.take_if(|s| *s == seq).is_none() {
+            return;
+        }
+        for (p, e) in &read.unreadable {
+            debug!("{}: not read for WireGuard endpoints: {e}", p.display());
+        }
+        let concerned = crate::endpoints::concerned(&self.cfg);
+        self.endpoint_names = read
+            .named
+            .into_iter()
+            .filter(|n| concerned.contains(&n.overlay))
+            .collect();
+        self.refresh_endpoints();
+    }
+
+    /// `wireguard_endpoint_name`'s status hint (FR-KS-9): a server given by
+    /// name in the files, or, without one, the router's DNS rejected while
+    /// the overlay waits.
+    fn refresh_endpoints(&mut self) {
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let mut findings = Vec::new();
+        let concerned = crate::endpoints::concerned(&self.cfg);
+        for o in &concerned {
+            let texts = match self.endpoint_names.iter().find(|n| &n.overlay == o) {
+                Some(n) => Some(crate::endpoints::texts(n)),
+                None => {
+                    let waiting = self.overlays.waiting(&self.cfg, o).is_some()
+                        && self
+                            .overlays
+                            .current
+                            .iter()
+                            .any(|c| &c.interface == o && c.ifindex.is_some());
+                    (waiting && self.ks.dns_rejected()).then(|| crate::endpoints::dns_texts(o))
+                }
+            };
+            if let Some((summary, detail)) = texts {
+                findings.extend(logged(Finding::new(
+                    Code::WireguardEndpointName,
+                    Severity::Warning,
+                    Object::new(ObjectKind::Overlay, o),
+                    summary,
+                    detail,
+                    since.clone(),
+                )));
+            }
+        }
+        if replace_findings(&mut self.endpoint_findings, findings) {
+            self.status_dirty = true;
+        }
+    }
+
+    /// Whether an overlay may be Tailscale's: recognised as such, a `tun`
+    /// device it may be starting on, or not there yet.
+    fn tailscale_candidate(o: &crate::overlay::Overlay) -> bool {
+        o.outcome.kind() == Some(crate::overlay::Kind::Tailscale)
+            || o.maybe_starting()
+            || o.outcome == crate::overlay::Outcome::Absent
+    }
+
+    /// tailscaled is asked while the kill switch is on and an overlay may be
+    /// Tailscale's (design note 9 D15).
+    fn tailscale_wanted(&self) -> bool {
+        self.cfg.routing.overlay_kill_switch && self.overlays.current.iter().any(Self::tailscale_candidate)
+    }
+
+    fn dispatch_tailscale(&mut self) {
+        if !self.tailscale_wanted() {
+            if self.tailscale.state.is_some() {
+                self.tailscale = crate::tailscale::Watch::default();
+                self.refresh_tailscale();
+            }
+            return;
+        }
+        if self.tailscale_flight.is_some() || Instant::now() < self.next_tailscale {
+            return;
+        }
+        let seq = self.next_seq();
+        self.tailscale_flight = Some(seq);
+        self.next_tailscale = Instant::now() + crate::tailscale::EVERY;
+        self.lanes.tailscale(seq);
+    }
+
+    fn tailscale_read(&mut self, seq: u64, result: std::result::Result<crate::tailscale::State, String>) {
+        if self.tailscale_flight.take_if(|s| *s == seq).is_none() {
+            return;
+        }
+        if let Err(e) = &result {
+            debug!("tailscaled's local interface: {e}");
+        }
+        let before = self.tailscale.state.clone();
+        self.tailscale.read(std::time::SystemTime::now(), result.ok());
+        if self.tailscale.state != before {
+            self.dirty = true;
+        }
+        self.refresh_tailscale();
+    }
+
+    /// `tailscale_not_connected` (FR-KS-9): tailscaled not running for more
+    /// than a minute under the kill switch, with the record's evidence.
+    fn refresh_tailscale(&mut self) {
+        let now = std::time::SystemTime::now();
+        let mut findings = Vec::new();
+        if let (Some(d), Some(state)) = (self.tailscale.not_connected(now), &self.tailscale.state)
+            && let Some(o) = self
+                .overlays
+                .current
+                .iter()
+                .find(|o| Self::tailscale_candidate(o) && o.ifindex.is_some())
+        {
+            let (rejected, interfaces, before) = self
+                .ks
+                .overlay_rejections(&o.interface, self.overlays.derived_since(&o.interface));
+            let uplinks = interfaces
+                .iter()
+                .map(|i| {
+                    self.cfg
+                        .uplinks
+                        .iter()
+                        .find(|u| &u.interface == i)
+                        .map_or_else(|| i.clone(), |u| u.name.clone())
+                })
+                .collect();
+            let e = crate::tailscale::Evidence {
+                rejected,
+                uplinks,
+                before_derivation: before,
+            };
+            let (summary, detail) = crate::tailscale::texts(&o.interface, state, d, &e);
+            findings.extend(logged(Finding::new(
+                Code::TailscaleNotConnected,
+                Severity::Warning,
+                Object::new(ObjectKind::Overlay, &o.interface),
+                summary,
+                detail,
+                events::rfc3339(now),
+            )));
+        }
+        if replace_findings(&mut self.tailscale_findings, findings) {
+            self.status_dirty = true;
+        }
+    }
+
     /// FR-API-6's `kill_switch` section.
     fn kill_switch_status(&self) -> status::KillSwitchStatus {
         if !self.cfg.routing.overlay_kill_switch {
@@ -3372,6 +3556,15 @@ impl Daemon {
         let cx = self.record_context();
         let mut st = self.ks.status(&cx.uplinks, &self.local, cx.allow_local);
         st.bootstrap = self.windows.status(&self.cfg, now_ms());
+        if let (Some(f), Some(state)) = (self.tailscale_findings.first(), &self.tailscale.state) {
+            let overlay = f.object().name.as_str().to_owned();
+            st.tailscale = Some(status::TailscaleStatus {
+                rejected: self.ks.overlay_rejections(&overlay, None).0,
+                overlay,
+                state: state.backend.clone(),
+                health: state.health.clone(),
+            });
+        }
         st
     }
 
@@ -4348,7 +4541,8 @@ impl Daemon {
     }
 
     /// Each declared overlay's interface and whether it needs a bootstrap
-    /// window (FR-KS-10): a WireGuard device's complete read.
+    /// window (FR-KS-10): a WireGuard device's complete read, tailscaled's
+    /// state for a Tailscale overlay.
     fn bootstrap_observed(&self) -> BTreeMap<String, crate::bootstrap::Observed> {
         use crate::bootstrap::{Need, Observed};
         self.overlays
@@ -4357,6 +4551,11 @@ impl Daemon {
             .map(|o| {
                 let need = match o.ifindex {
                     None => Need::Absent,
+                    Some(_) if Self::tailscale_candidate(o) => match &self.tailscale.state {
+                        Some(s) if s.starting() => Need::Bootstrap,
+                        Some(s) if s.running() => Need::Ready,
+                        _ => Need::Unknown,
+                    },
                     Some(i) => match self.overlays.peers(&o.interface, i) {
                         Some(p) if p.count > 0 && p.endpointed => Need::Ready,
                         Some(_) => Need::Bootstrap,
@@ -4991,10 +5190,12 @@ impl Daemon {
         }
         self.request_resync();
         self.inspect_nft(true);
-        // The managers are read again (design note 9 D14).
+        // The managers are read again (design note 9 D14), and the
+        // WireGuard configuration files (FR-KS-9).
         if let Some(r) = &self.managers_reader {
             let _ = r.try_send(());
         }
+        self.read_endpoints();
         // WireGuard sends no notification for a change of its settings
         // (design note 9 D3).
         self.overlays.touch_all();
@@ -5366,6 +5567,7 @@ impl Daemon {
         self.refresh_forwarding();
         self.refresh_kill_switch();
         self.refresh_record();
+        self.read_endpoints();
         self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
         // FR-FW-2: the loaded table against the new derivation at once.
         if self.cfg.firewall.mode == FirewallMode::External {
@@ -5493,6 +5695,8 @@ impl Daemon {
             Done::ApiPrepared { seq, result } => self.api_prepared(seq, result),
             Done::Drained { seq, result } => self.drained(seq, result),
             Done::WindowWritten { seq, result } => self.window_written(seq, result),
+            Done::Endpoints { seq, read } => self.endpoints_read(seq, read),
+            Done::Tailscale { seq, result } => self.tailscale_read(seq, result),
             Done::Forgotten { seq, result, manifest } => {
                 self.set_manifest(manifest);
                 self.forgotten(seq, result);
@@ -5532,6 +5736,7 @@ impl Daemon {
             }
             self.check_command();
             self.dispatch_wireguard();
+            self.dispatch_tailscale();
             if let Some(e) = self.fatal.take() {
                 bail!("{e}");
             }
@@ -5578,6 +5783,11 @@ impl Daemon {
             // FR-FW-7, FR-KS-6: the counters, every 10 s.
             let counters = self.counters_wanted().then_some(self.next_counters);
             let wake_any = counters.map_or(wake, |c| c.min(wake));
+            let wake_any = if self.tailscale_wanted() && self.tailscale_flight.is_none() {
+                wake_any.min(self.next_tailscale)
+            } else {
+                wake_any
+            };
             let checkpoint_due = self.last_checkpoint + Duration::from_secs(30);
             tokio::select! {
                 i = inbox.recv() => match i {

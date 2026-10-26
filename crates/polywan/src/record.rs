@@ -552,6 +552,30 @@ impl Tracker {
         self.counters = packets;
     }
 
+    /// Whether the output stage rejected the router's DNS (TCP or UDP 53
+    /// and 853) in the record's time (FR-KS-9's endpoint hint).
+    pub fn dns_rejected(&self) -> bool {
+        self.record.entries().any(|(k, _)| k.stage == Stage::Output && k.dns())
+    }
+
+    /// The rejections attributed to the declared overlay `interface`'s own
+    /// transport: its packets, the interfaces they were to leave through,
+    /// and whether one certainly happened before `epoch` (read before it,
+    /// or its last packet a second before it, PK9-D20).
+    pub fn overlay_rejections(&self, interface: &str, epoch: Option<SystemTime>) -> (u64, BTreeSet<String>, bool) {
+        let mut out = (0, BTreeSet::new(), false);
+        for (k, a) in &self.reports {
+            if !matches!(a, Attribution::Overlay(i) if i == interface) {
+                continue;
+            }
+            let Some(e) = self.record.entries.get(k) else { continue };
+            out.0 += e.packets();
+            out.1.insert(k.interface.clone());
+            out.2 |= epoch.is_some_and(|t| e.first < t || e.last + Duration::from_secs(1) < t);
+        }
+        out
+    }
+
     /// Forgets everything (the kill switch turned off).
     pub fn clear(&mut self) {
         let marked = std::mem::take(&mut self.marked);
@@ -734,6 +758,7 @@ impl Tracker {
             not_recorded,
             local_networks,
             bootstrap: Vec::new(),
+            tailscale: None,
         }
     }
 }

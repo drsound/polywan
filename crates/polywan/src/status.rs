@@ -71,6 +71,22 @@ pub struct KillSwitchStatus {
     /// Per opted-in overlay, its DNS bootstrap window: open with its end, or
     /// closed with when the next may open (FR-KS-10).
     pub bootstrap: Vec<crate::bootstrap::WindowStatus>,
+    /// A Tailscale overlay's tailscaled while it has not connected for more
+    /// than a minute (FR-KS-9).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tailscale: Option<TailscaleStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TailscaleStatus {
+    pub overlay: String,
+    /// tailscaled's `BackendState`.
+    pub state: String,
+    /// Its own health messages.
+    pub health: Vec<String>,
+    /// The packets of its connections the kill switch rejected.
+    pub rejected: u64,
 }
 
 /// At most this many blocked destinations are shown.
