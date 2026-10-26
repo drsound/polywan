@@ -60,7 +60,9 @@ impl Kind {
     fn bound(self) -> u64 {
         const KIB: u64 = 1024;
         match self {
-            Kind::Manifest | Kind::Health => 1024 * KIB,
+            // The overlay record: 16 overlays of up to 1,024 prefixes
+            // (FR-KS-12).
+            Kind::Manifest | Kind::Health | Kind::Overlays => 1024 * KIB,
             Kind::Email => 4 * 1024 * KIB,
             _ => 64 * KIB,
         }

@@ -179,83 +179,117 @@ fn link_scoped(p: &IpNet) -> bool {
 }
 
 /// The prefixes every declared overlay's tables route, longer than `/1`
-/// (`/7`), reject routes included, by overlay: conservatively, every table
-/// holding a route through the overlay's interface, derived or not, and
-/// the derived table; in `main`, only the routes through the interface.
-/// Two walks of the family's routes, whatever the number of overlays. An
-/// absent overlay's prefixes are those `absent` gives for it (what it
-/// routed when last present, its files' `AllowedIPs`).
+/// (`/7`), reject routes included, `throw` routes not (the lookup goes on
+/// past them: tailscaled's for the local subnets it leaves to the LAN,
+/// PK9-F52), by overlay: conservatively, every table holding a route
+/// through the overlay's interface, derived or not, and the derived table;
+/// in `main`, only the routes through the interface. Two walks of the
+/// family's routes, whatever the number of overlays. An overlay that
+/// routes nothing of the family, absent or present before its routes
+/// (Tailscale before its login, wg-quick resolving its endpoint), is cut
+/// by what `remembered` gives for it (what it routed when last routing
+/// any, its files' `AllowedIPs`; PK9-F48).
 fn overlay_prefixes(
     system: &System,
     scope: &Scope,
     overlays: &[Overlay],
-    absent: &BTreeMap<String, Vec<IpNet>>,
+    remembered: &BTreeMap<String, Vec<IpNet>>,
     family: Family,
 ) -> Vec<(IpNet, String)> {
-    let mut remembered: Vec<(IpNet, String)> = overlays
-        .iter()
-        .filter(|o| o.ifindex.is_none())
-        .flat_map(|o| {
-            absent
-                .get(&o.interface)
-                .into_iter()
-                .flatten()
-                .filter(|p| Family::of(p.addr()) == family && crate::detect::bypasses(p) && !link_scoped(p))
-                .map(|p| (*p, o.interface.clone()))
-        })
-        .collect();
+    let cuts = |p: &IpNet| crate::detect::bypasses(p) && !link_scoped(p);
     let present: Vec<(usize, u32)> = overlays
         .iter()
         .enumerate()
         .filter_map(|(i, o)| Some((i, o.ifindex?)))
         .collect();
-    if present.is_empty() {
-        remembered.sort_unstable();
-        remembered.dedup();
-        return remembered;
-    }
-    let routes = || system.routes_in_tables(family, 0..=u32::MAX);
-    let through = |r: &ObservedRoute| {
-        present
-            .iter()
-            .filter(|(_, x)| r.nexthops.iter().any(|h| h.ifindex == *x))
-            .map(|(i, _)| *i)
-            .collect::<Vec<_>>()
-    };
-    let mut tables: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
-    for r in routes().filter(|r| r.table != TABLE_MAIN && !scope.is_polywan(r.table)) {
-        for i in through(r) {
-            tables.entry(r.table).or_default().insert(i);
-        }
-    }
-    for (i, _) in &present {
-        if let Some(d) = overlays[*i].outcome.derived() {
-            tables.entry(d.table).or_default().insert(*i);
-        }
-    }
     let mut out: Vec<(IpNet, usize)> = Vec::new();
-    for r in routes() {
-        let owners: Vec<usize> = if r.table == TABLE_MAIN {
-            through(r)
-        } else {
-            tables
-                .get(&r.table)
-                .map(|o| o.iter().copied().collect())
-                .unwrap_or_default()
+    if !present.is_empty() {
+        let routes = || {
+            system
+                .routes_in_tables(family, 0..=u32::MAX)
+                .filter(|r| r.kind != RouteType::Throw)
         };
-        let p = crate::detect::prefix(r);
-        if !owners.is_empty() && crate::detect::bypasses(&p) && !link_scoped(&p) {
-            out.extend(owners.into_iter().map(|i| (p, i)));
+        let through = |r: &ObservedRoute| {
+            present
+                .iter()
+                .filter(|(_, x)| r.nexthops.iter().any(|h| h.ifindex == *x))
+                .map(|(i, _)| *i)
+                .collect::<Vec<_>>()
+        };
+        let mut tables: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
+        for r in routes().filter(|r| r.table != TABLE_MAIN && !scope.is_polywan(r.table)) {
+            for i in through(r) {
+                tables.entry(r.table).or_default().insert(i);
+            }
+        }
+        for (i, _) in &present {
+            if let Some(d) = overlays[*i].outcome.derived() {
+                tables.entry(d.table).or_default().insert(*i);
+            }
+        }
+        for r in routes() {
+            let owners: Vec<usize> = if r.table == TABLE_MAIN {
+                through(r)
+            } else {
+                tables
+                    .get(&r.table)
+                    .map(|o| o.iter().copied().collect())
+                    .unwrap_or_default()
+            };
+            let p = crate::detect::prefix(r);
+            if !owners.is_empty() && cuts(&p) {
+                out.extend(owners.into_iter().map(|i| (p, i)));
+            }
         }
     }
+    let routing: BTreeSet<usize> = out.iter().map(|(_, i)| *i).collect();
     let mut out: Vec<(IpNet, String)> = out
         .into_iter()
         .map(|(p, i)| (p, overlays[i].interface.clone()))
-        .chain(remembered)
         .collect();
+    for (_, o) in overlays.iter().enumerate().filter(|(i, _)| !routing.contains(i)) {
+        out.extend(
+            remembered
+                .get(&o.interface)
+                .into_iter()
+                .flatten()
+                .filter(|p| Family::of(p.addr()) == family && cuts(p))
+                .map(|p| (*p, o.interface.clone())),
+        );
+    }
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// The prefixes an overlay record keeps at most for one overlay: past it,
+/// the ranges they touch (PK9-R21).
+const RECORDED: usize = 1024;
+
+/// What the overlay record keeps of an overlay's prefixes (PK9-R21): only
+/// their parts inside the private and discovery ranges, the only ones a
+/// local network's element can hold, aggregated; past [`RECORDED`], those
+/// ranges whole (a wider cut, never a narrower one).
+pub fn recordable(prefixes: &[IpNet]) -> Vec<IpNet> {
+    let ranges = || PRIVATE_NETS.iter().chain(DISCOVERY_NETS.iter());
+    let parts: Vec<IpNet> = prefixes
+        .iter()
+        .flat_map(|p| {
+            ranges()
+                .filter(|r| crate::detect::overlap(p, r))
+                .map(|r| if r.contains(p) { *p } else { *r })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let parts = IpNet::aggregate(&parts);
+    if parts.len() <= RECORDED {
+        return parts;
+    }
+    let whole: Vec<IpNet> = ranges()
+        .filter(|r| parts.iter().any(|p| crate::detect::overlap(p, r)))
+        .copied()
+        .collect();
+    IpNet::aggregate(&whole)
 }
 
 /// The prefixes each present declared overlay routes, both families: what
@@ -282,13 +316,13 @@ pub fn derive(
     system: &System,
     scope: &Scope,
     overlays: &[Overlay],
-    absent: &BTreeMap<String, Vec<IpNet>>,
+    remembered: &BTreeMap<String, Vec<IpNet>>,
     now: Instant,
     held: &BTreeSet<Family>,
 ) -> BTreeMap<(UplinkId, Family), Local> {
     let mut out = BTreeMap::new();
     for family in Family::ALL {
-        let cuts = overlay_prefixes(system, scope, overlays, absent, family);
+        let cuts = overlay_prefixes(system, scope, overlays, remembered, family);
         let cut_nets: Vec<IpNet> = cuts.iter().map(|(n, _)| *n).collect();
         for u in &cfg.uplinks {
             let Some(link) = system.link_by_name(&u.interface) else {

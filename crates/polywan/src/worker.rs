@@ -190,6 +190,10 @@ pub enum Done {
         seq: u64,
         read: crate::endpoints::Read,
     },
+    /// The overlay record written, or why not (FR-KS-12).
+    OverlaysWritten {
+        result: Result<(), String>,
+    },
     /// The window record written, or why not (FR-KS-10).
     WindowWritten {
         seq: u64,
@@ -942,10 +946,8 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             (Some(Done::WindowWritten { seq, result }), manifest)
         }
         PersistJob::Overlays(o) => {
-            if let Err(e) = dir.write_overlays(&o) {
-                warn!("overlay record: {e}");
-            }
-            (None, manifest)
+            let result = dir.write_overlays(&o).map_err(|e| e.to_string());
+            (Some(Done::OverlaysWritten { result }), manifest)
         }
         PersistJob::Checkpoint(c) => {
             if let Err(e) = dir.write_checkpoint(&c) {

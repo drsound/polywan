@@ -606,11 +606,17 @@ struct Daemon {
     /// Each uplink's local networks by family, derived in every pass while
     /// the kill switch is on (FR-KS-12), with what they leave out.
     local: BTreeMap<(UplinkId, Family), crate::localnet::Local>,
-    /// What each declared overlay routed when last present (IMPL-5's
-    /// overlay record), and its files' `AllowedIPs`: an absent overlay's
-    /// cut (FR-KS-12); whether the record waits to be written.
+    /// What each declared overlay routed when last routing any (IMPL-5's
+    /// overlay record), and its files' `AllowedIPs`: the cut of an overlay
+    /// that routes nothing (FR-KS-12); whether the record waits to be
+    /// written, is being written, or waits after a failed write.
     overlay_record: state::OverlayRecord,
     overlay_record_owed: bool,
+    overlay_record_flight: bool,
+    overlay_record_retry: Option<std::time::Instant>,
+    /// The declared overlays routing something now: the others are down
+    /// for the record's texts (FR-KS-12).
+    overlays_routing: BTreeSet<String>,
     overlay_allowed: BTreeMap<String, Vec<ipnet::IpNet>>,
     /// The overlays (design note 9): their derivation in every pass, the
     /// WireGuard reads, and what lasts across passes.
@@ -732,6 +738,10 @@ const RESYNC_AFTER_INTERRUPTED: Duration = Duration::from_secs(1);
 
 /// When a notification that found systemd's queue full is sent again.
 const NOTIFY_RETRY: Duration = Duration::from_millis(200);
+
+/// The wait before a failed write of the overlay record is tried again
+/// (PK9-R21).
+const RECORD_RETRY: Duration = Duration::from_secs(30);
 
 fn now_ms() -> u64 {
     state::boottime_ms().unwrap_or(0)
@@ -1119,6 +1129,9 @@ pub async fn run(opts: Options) -> Result<()> {
         local: BTreeMap::new(),
         overlay_record,
         overlay_record_owed: false,
+        overlay_record_flight: false,
+        overlay_record_retry: None,
+        overlays_routing: BTreeSet::new(),
         overlay_allowed: BTreeMap::new(),
         overlays: crate::overlay::track::Tracker::new(devices),
         vpn: crate::vpn::Tracker::default(),
@@ -1201,7 +1214,28 @@ pub async fn run(opts: Options) -> Result<()> {
         ("the WireGuard lane", watch_unit(wireguard_lane)),
     ]);
     d.managers_reader = managers_reader;
-    d.read_endpoints();
+    // FR-KS-12: the files' `AllowedIPs` before the first pass, whose table
+    // cuts them (PK9-R20); later reads go through the lane.
+    let interfaces = crate::endpoints::read_for(&d.cfg);
+    if !interfaces.is_empty() {
+        let read = tokio::task::spawn_blocking(move || {
+            crate::endpoints::read(
+                &interfaces,
+                std::path::Path::new(crate::endpoints::WG_QUICK_DIR),
+                std::path::Path::new(crate::endpoints::NM_PROFILES_DIR),
+            )
+        })
+        .await
+        .unwrap_or_default();
+        let seq = d.next_seq();
+        d.endpoints_flight = Some(seq);
+        d.endpoints_read(seq, read);
+    }
+    // FR-KS-10: the devices read before the first pass have no peers; the
+    // bootstrap window's startup trigger needs them (PK9-F50).
+    if d.cfg.routing.overlay_kill_switch {
+        d.overlays.touch_all();
+    }
     d.windows = crate::bootstrap::Windows::new(&d.cfg, &d.boot_id, window_record, manifest_existed, now_ms());
     d.notifier = sdnotify::Notifier::from_env().map(sdnotify::Notifications::new);
     // The API sockets (FR-API-1), served on the I/O runtime.
@@ -1446,6 +1480,36 @@ fn nft_table(cfg: &Resolved, inputs: &TableInputs) -> Arc<nft::Table> {
     Arc::new(nft::generate(cfg, &inputs.snapshot(cfg)))
 }
 
+/// Each declared overlay's remembered cut, used while it routes nothing
+/// (FR-KS-12): what it routed when last routing any, its files'
+/// `AllowedIPs` (`allowed`), and Tailscale's own ranges for one last
+/// derived as Tailscale.
+fn remembered_cuts(
+    cfg: &Resolved,
+    record: &state::OverlayRecord,
+    allowed: &BTreeMap<String, Vec<ipnet::IpNet>>,
+) -> BTreeMap<String, Vec<ipnet::IpNet>> {
+    const TAILSCALE: [&str; 2] = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"];
+    cfg.overlays
+        .iter()
+        .map(|o| {
+            let remembered = record.overlays.get(&o.interface);
+            let tailscale = remembered
+                .filter(|r| r.tailscale)
+                .map(|_| TAILSCALE.as_slice())
+                .unwrap_or_default();
+            let cuts = remembered
+                .into_iter()
+                .flat_map(|r| r.prefixes.iter().map(String::as_str))
+                .chain(tailscale.iter().copied())
+                .filter_map(|p| p.parse().ok())
+                .chain(allowed.get(&o.interface).into_iter().flatten().copied())
+                .collect();
+            (o.interface.clone(), cuts)
+        })
+        .collect()
+}
+
 /// IMPL-6: a manifest this release does not recognise stops the start with
 /// exit status 78, naming the file and the clean-start procedure (other
 /// commands exit with 1, §9).
@@ -1552,14 +1616,37 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
     let derived = crate::overlay::derive(cfg, &system, &devices);
     f.extend(crate::overlay::checks(cfg, &system, &derived, true, true));
     f.extend(crate::endpoints::checks(cfg));
-    // FR-KS-12: the local networks as the kill switch derives them.
+    // FR-KS-12: the local networks as the kill switch derives them, the
+    // remembered cuts included (PK9-F53).
     if cfg.routing.overlay_kill_switch {
+        let record = match (state::StateDir {
+            path: cfg.state_dir.clone(),
+        })
+        .overlays()
+        {
+            Ok(Data::Found(o)) => o,
+            Ok(Data::Missing) => state::OverlayRecord::default(),
+            Ok(Data::Discarded { error, .. }) | Err(error) => {
+                f.notes.push(format!("the overlay record is not used: {error}"));
+                state::OverlayRecord::default()
+            }
+        };
+        let interfaces = crate::endpoints::read_for(cfg);
+        let read = tokio::task::spawn_blocking(move || {
+            crate::endpoints::read(
+                &interfaces,
+                std::path::Path::new(crate::endpoints::WG_QUICK_DIR),
+                std::path::Path::new(crate::endpoints::NM_PROFILES_DIR),
+            )
+        })
+        .await
+        .unwrap_or_default();
         let local = crate::localnet::derive(
             cfg,
             &system,
             &scope,
             &derived,
-            &BTreeMap::new(),
+            &remembered_cuts(cfg, &record, &read.allowed),
             std::time::Instant::now(),
             &BTreeSet::new(),
         );
@@ -2181,10 +2268,10 @@ impl Daemon {
                 Some((self.overlays.tailscale()?.interface.clone(), a))
             }),
             absent: self
+                .cfg
                 .overlays
-                .current
                 .iter()
-                .filter(|o| o.ifindex.is_none())
+                .filter(|o| !self.overlays_routing.contains(&o.interface))
                 .map(|o| o.interface.clone())
                 .collect(),
         }
@@ -4607,15 +4694,17 @@ impl Daemon {
                     || self.reread_flight.as_ref().is_some_and(|r| r.contains(&(*f, main)))
             })
             .collect();
+        // The record follows the overlays whatever the kill switch: turned
+        // on while the VPN is down, it has their cut (PK9-F51).
+        self.remember_overlays();
         let local = if self.cfg.routing.overlay_kill_switch {
-            self.remember_overlays();
-            let absent = self.absent_cuts();
+            let remembered = remembered_cuts(&self.cfg, &self.overlay_record, &self.overlay_allowed);
             crate::localnet::derive(
                 &self.cfg,
                 &self.system,
                 &self.scope,
                 &self.overlays.current,
-                &absent,
+                &remembered,
                 std::time::Instant::now(),
                 &held,
             )
@@ -4630,20 +4719,25 @@ impl Daemon {
 
     /// Updates the overlay record from the derived overlays present now,
     /// forgets the overlays no longer declared, and writes it when it
-    /// changed (FR-KS-12, IMPL-5).
+    /// changed (FR-KS-12, IMPL-5); a failed write is tried again after
+    /// [`RECORD_RETRY`] (PK9-R21).
     fn remember_overlays(&mut self) {
         let cuts = crate::localnet::present_cuts(&self.system, &self.scope, &self.overlays.current);
+        self.overlays_routing = cuts
+            .iter()
+            .filter(|(_, p)| !p.is_empty())
+            .map(|(i, _)| i.clone())
+            .collect();
         let mut record = self.overlay_record.clone();
         record
             .overlays
             .retain(|i, _| self.cfg.overlays.iter().any(|o| &o.interface == i));
         for o in self.overlays.current.iter().filter(|o| o.outcome.derived().is_some()) {
-            let prefixes: Vec<String> = cuts
-                .get(&o.interface)
-                .into_iter()
-                .flatten()
-                .map(ToString::to_string)
-                .collect();
+            let prefixes: Vec<String> =
+                crate::localnet::recordable(cuts.get(&o.interface).map_or(&[][..], Vec::as_slice))
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
             let entry = record.overlays.entry(o.interface.clone()).or_default();
             entry.tailscale |= o.outcome.kind() == Some(crate::overlay::Kind::Tailscale);
             // An overlay present but routing nothing yet (Tailscale before
@@ -4657,39 +4751,37 @@ impl Daemon {
             self.overlay_record = record;
             self.overlay_record_owed = true;
         }
-        if self.overlay_record_owed {
+        let due = self.overlay_record_retry.is_none_or(|t| std::time::Instant::now() >= t);
+        if self.overlay_record_owed && !self.overlay_record_flight && due {
             match self.lanes.persist(PersistJob::Overlays(self.overlay_record.clone())) {
-                Ok(()) => self.overlay_record_owed = false,
+                Ok(()) => {
+                    self.overlay_record_owed = false;
+                    self.overlay_record_flight = true;
+                }
                 Err(Lost::Full) => self.dirty = true,
                 Err(Lost::Closed) => self.lost(),
             }
         }
     }
 
-    /// Each absent declared overlay's cut: what it routed when last
-    /// present, its files' `AllowedIPs`, and Tailscale's own ranges for one
-    /// last derived as Tailscale (FR-KS-12).
-    fn absent_cuts(&self) -> BTreeMap<String, Vec<ipnet::IpNet>> {
-        const TAILSCALE: [&str; 2] = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"];
-        self.cfg
-            .overlays
-            .iter()
-            .map(|o| {
-                let remembered = self.overlay_record.overlays.get(&o.interface);
-                let tailscale = remembered
-                    .filter(|r| r.tailscale)
-                    .map(|_| TAILSCALE.as_slice())
-                    .unwrap_or_default();
-                let cuts = remembered
-                    .into_iter()
-                    .flat_map(|r| r.prefixes.iter().map(String::as_str))
-                    .chain(tailscale.iter().copied())
-                    .filter_map(|p| p.parse().ok())
-                    .chain(self.overlay_allowed.get(&o.interface).into_iter().flatten().copied())
-                    .collect();
-                (o.interface.clone(), cuts)
-            })
-            .collect()
+    /// The overlay record's write completed: a failure keeps it owed, tried
+    /// again after [`RECORD_RETRY`] (PK9-R21).
+    fn overlays_written(&mut self, result: Result<(), String>) {
+        self.overlay_record_flight = false;
+        match result {
+            Ok(()) => self.overlay_record_retry = None,
+            Err(e) => {
+                warn!(
+                    "overlay record not written, tried again in {}s: {e}",
+                    RECORD_RETRY.as_secs()
+                );
+                self.overlay_record_owed = true;
+                self.overlay_record_retry = Some(std::time::Instant::now() + RECORD_RETRY);
+            }
+        }
+        if self.overlay_record_owed {
+            self.dirty = true;
+        }
     }
 
     /// Each declared overlay's interface and whether it needs a bootstrap
@@ -5714,6 +5806,11 @@ impl Daemon {
         self.refresh_kill_switch();
         self.refresh_record();
         self.read_endpoints();
+        // FR-KS-10: devices read while the kill switch was off have no
+        // peers; turned on, the window's evaluation needs them (PK9-F50).
+        if self.cfg.routing.overlay_kill_switch {
+            self.overlays.touch_all();
+        }
         self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
         // FR-FW-2: the loaded table against the new derivation at once.
         if self.cfg.firewall.mode == FirewallMode::External {
@@ -5843,6 +5940,7 @@ impl Daemon {
             Done::ApiPrepared { seq, result } => self.api_prepared(seq, result),
             Done::Drained { seq, result } => self.drained(seq, result),
             Done::WindowWritten { seq, result } => self.window_written(seq, result),
+            Done::OverlaysWritten { result } => self.overlays_written(result),
             Done::Endpoints { seq, read } => self.endpoints_read(seq, read),
             Done::Tailscale { seq, result } => self.tailscale_read(seq, result),
             Done::Forgotten { seq, result, manifest } => {

@@ -3866,5 +3866,12 @@ fn as97_an_absent_overlay_keeps_its_cut() -> Result<()> {
     f.wait_installed(&t)?;
     wait_cut(&f, "cut after a restart")?;
     assert!(!set()?.contains("10.20.0.0/24"), "{}", set()?);
+    // Back, before its routes (wg-quick resolving its endpoint): the cut
+    // holds (PK9-F48).
+    t.router().ip("link add wg0 type wireguard")?;
+    t.router().ip("link set wg0 up")?;
+    std::thread::sleep(Duration::from_secs(1));
+    wait_cut(&f, "cut while wg0 has no route")?;
+    assert!(!set()?.contains("10.20.0.0/24"), "{}", set()?);
     Ok(())
 }

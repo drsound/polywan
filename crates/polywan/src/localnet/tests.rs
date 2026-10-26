@@ -341,3 +341,86 @@ fn subtraction_keeps_what_lies_outside() {
         vec![n("10.0.3.0/24")]
     );
 }
+
+#[test]
+fn an_overlay_present_without_routes_keeps_its_remembered_cut() {
+    // wg0 present (its interface, no route yet: wg-quick resolving its
+    // endpoint), a network announcing its prefix on-link: the remembered
+    // prefix cuts it as while wg0 was absent (PK9-F48).
+    let s = system(
+        vec![
+            route(TABLE_MAIN, "192.168.0.0/16", UPLINK, None),
+            route(TABLE_MAIN, "192.168.50.0/24", UPLINK, None),
+        ],
+        &["192.168.1.20/16"],
+    );
+    let c = cfg();
+    let overlays = crate::overlay::derive(&c, &s, &Devices::new());
+    assert!(overlays.iter().any(|o| o.interface == "wg0" && o.ifindex.is_some()));
+    let remembered: BTreeMap<String, Vec<IpNet>> = [("wg0".to_owned(), vec![n("192.168.50.0/24")])].into();
+    let l = derive(
+        &c,
+        &s,
+        &Scope::of(&c),
+        &overlays,
+        &remembered,
+        Instant::now(),
+        &BTreeSet::new(),
+    );
+    let v4 = of(&l, Family::V4);
+    assert!(!v4.allows("192.168.50.20".parse().unwrap()));
+    assert!(v4.allows("192.168.1.1".parse().unwrap()));
+    // Routing one prefix of the family, it is cut by its routes alone.
+    let mut routing = s.clone();
+    routing.insert_route(&Scope::default(), route(TABLE_MAIN, "192.168.60.0/24", WG, None));
+    let overlays = crate::overlay::derive(&c, &routing, &Devices::new());
+    let l = derive(
+        &c,
+        &routing,
+        &Scope::of(&c),
+        &overlays,
+        &remembered,
+        Instant::now(),
+        &BTreeSet::new(),
+    );
+    let v4 = of(&l, Family::V4);
+    assert!(v4.allows("192.168.50.20".parse().unwrap()));
+    assert!(!v4.allows("192.168.60.20".parse().unwrap()));
+}
+
+#[test]
+fn a_throw_route_in_an_overlays_table_cuts_nothing() {
+    // tailscaled's throw route for a local subnet that a subnet router
+    // also advertises: the LAN keeps it (PK9-F52).
+    let mut throw = route(51820, "192.168.1.0/24", WG, None);
+    throw.kind = RouteType::Throw;
+    throw.nexthops.clear();
+    let s = system(
+        vec![
+            route(TABLE_MAIN, "192.168.1.0/24", UPLINK, None),
+            route(51820, "192.168.50.0/24", WG, None),
+            throw,
+        ],
+        &["192.168.1.20/24"],
+    );
+    let v4 = of(&local(&s), Family::V4).clone();
+    assert!(v4.allows("192.168.1.1".parse().unwrap()), "{v4:?}");
+}
+
+#[test]
+fn the_record_keeps_the_parts_a_local_network_can_hold() {
+    assert_eq!(
+        recordable(&[
+            n("0.0.0.0/1"),
+            n("192.168.50.0/24"),
+            n("8.8.8.0/24"),
+            n("2001:db8::/32")
+        ]),
+        vec![n("10.0.0.0/8"), n("100.64.0.0/10"), n("192.168.50.0/24")]
+    );
+    // Past the bound, the ranges they touch, whole (PK9-R21).
+    let many: Vec<IpNet> = (0..2000u32)
+        .map(|i| IpNet::from(std::net::IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + i * 2))))
+        .collect();
+    assert_eq!(recordable(&many), vec![n("10.0.0.0/8")]);
+}
