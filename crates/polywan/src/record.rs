@@ -139,9 +139,17 @@ fn sample(stage: Stage, family: Family, port: bool, e: &Value) -> Option<Sample>
 }
 
 /// The record sets' elements in a listing of PolyWAN's table, with the
-/// sets' handles: a replaced table has new ones.
+/// table's handle first, then the sets': a replaced table has a new
+/// handle (the kernel numbers tables per network namespace), while its
+/// sets, numbered per table, get the same handles again; a set replaced
+/// alone gets a new one.
 pub fn samples(listing: &Value) -> (Vec<u64>, Vec<Sample>) {
-    let mut handles = Vec::new();
+    let objects = || listing.get("nftables").and_then(Value::as_array).into_iter().flatten();
+    let mut handles: Vec<u64> = objects()
+        .filter_map(|o| o.get("table")?.get("handle")?.as_u64())
+        .take(1)
+        .collect();
+    let mut sets = Vec::new();
     let mut out = Vec::new();
     for s in listing
         .get("nftables")
@@ -157,7 +165,7 @@ pub fn samples(listing: &Value) -> (Vec<u64>, Vec<Sample>) {
         else {
             continue;
         };
-        handles.extend(s.get("handle").and_then(Value::as_u64));
+        sets.extend(s.get("handle").and_then(Value::as_u64));
         out.extend(
             s.get("elem")
                 .and_then(Value::as_array)
@@ -166,7 +174,8 @@ pub fn samples(listing: &Value) -> (Vec<u64>, Vec<Sample>) {
                 .filter_map(|e| sample(stage, family, port, e)),
         );
     }
-    handles.sort_unstable();
+    sets.sort_unstable();
+    handles.extend(sets);
     (handles, out)
 }
 
@@ -313,6 +322,23 @@ impl Record {
 pub enum NotCovered {
     Public,
     Overlay(String),
+    /// Inside an on-link prefix shorter than any local network's (`/16`,
+    /// `/48`): a network announcing internet addresses as local
+    /// (CVE-2024-3661's technique).
+    Announced(IpNet),
+}
+
+/// The on-link prefix of `local` holding `a` that announces internet
+/// addresses as local: the most specific one, when shorter than `/16`
+/// (IPv4) or `/48` (IPv6).
+fn announced(local: &Local, a: IpAddr) -> Option<IpNet> {
+    let p = local
+        .onlink
+        .iter()
+        .filter(|n| n.contains(&a))
+        .max_by_key(|n| n.prefix_len())?;
+    let shortest_lan = if a.is_ipv4() { 16 } else { 48 };
+    (p.prefix_len() < shortest_lan).then_some(*p)
 }
 
 /// The report a recorded destination is attributed to.
@@ -427,10 +453,10 @@ pub fn classify(key: &Key, cx: &Context) -> Attribution {
     }
     if let Some(l) = local.filter(|l| l.onlink(key.address) || l.allows(key.address)) {
         if !l.allows(key.address) {
-            return Attribution::LocalNotCovered(
-                l.overlay_of(key.address)
-                    .map_or(NotCovered::Public, |o| NotCovered::Overlay(o.to_owned())),
-            );
+            return Attribution::LocalNotCovered(match l.overlay_of(key.address) {
+                Some(o) => NotCovered::Overlay(o.to_owned()),
+                None => announced(l, key.address).map_or(NotCovered::Public, NotCovered::Announced),
+            });
         }
         if key.dns() {
             return Attribution::LocalDns;
@@ -563,6 +589,12 @@ pub fn local_texts(
                 ),
             )
         }
+        Attribution::LocalNotCovered(NotCovered::Announced(p)) => (
+            format!("{name} announces internet addresses as local ({p})"),
+            format!(
+                "{name} announces internet addresses as local ({p}): PolyWAN keeps them in the VPN. This is how a known attack (CVE-2024-3661) tries to take traffic out of a VPN; nothing to do, but treat this network as untrusted."
+            ),
+        ),
         Attribution::LocalNotCovered(NotCovered::Overlay(o)) => (
             format!("{name}: {addr} is inside {o}'s routes"),
             format!(

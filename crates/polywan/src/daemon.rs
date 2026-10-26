@@ -606,6 +606,12 @@ struct Daemon {
     /// Each uplink's local networks by family, derived in every pass while
     /// the kill switch is on (FR-KS-12), with what they leave out.
     local: BTreeMap<(UplinkId, Family), crate::localnet::Local>,
+    /// What each declared overlay routed when last present (IMPL-5's
+    /// overlay record), and its files' `AllowedIPs`: an absent overlay's
+    /// cut (FR-KS-12); whether the record waits to be written.
+    overlay_record: state::OverlayRecord,
+    overlay_record_owed: bool,
+    overlay_allowed: BTreeMap<String, Vec<ipnet::IpNet>>,
     /// The overlays (design note 9): their derivation in every pass, the
     /// WireGuard reads, and what lasts across passes.
     overlays: crate::overlay::track::Tracker,
@@ -876,6 +882,19 @@ pub async fn run(opts: Options) -> Result<()> {
             Ok(Data::Discarded { error, .. }) | Err(error) => Err(error.to_string()),
         }
     };
+    // FR-KS-12, IMPL-5: what the overlays routed when last present.
+    let overlay_record = if opts.dry_run {
+        state::OverlayRecord::default()
+    } else {
+        match state_dir.overlays() {
+            Ok(Data::Found(o)) => o,
+            Ok(Data::Missing) => state::OverlayRecord::default(),
+            Ok(Data::Discarded { error, .. }) | Err(error) => {
+                warn!("the overlay record is not used: {error}");
+                state::OverlayRecord::default()
+            }
+        }
+    };
     let manifest_existed = manifest.is_some();
     if opts.reset_state && !opts.dry_run {
         state_dir.reset().context("--reset-state")?;
@@ -1098,6 +1117,9 @@ pub async fn run(opts: Options) -> Result<()> {
         nft_table: nft_table(&cfg, &TableInputs::default()),
         nft_inputs: TableInputs::default(),
         local: BTreeMap::new(),
+        overlay_record,
+        overlay_record_owed: false,
+        overlay_allowed: BTreeMap::new(),
         overlays: crate::overlay::track::Tracker::new(devices),
         vpn: crate::vpn::Tracker::default(),
         route_findings: Vec::new(),
@@ -1532,7 +1554,14 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
     f.extend(crate::endpoints::checks(cfg));
     // FR-KS-12: the local networks as the kill switch derives them.
     if cfg.routing.overlay_kill_switch {
-        let local = crate::localnet::derive(cfg, &system, &scope, &derived, std::time::Instant::now());
+        let local = crate::localnet::derive(
+            cfg,
+            &system,
+            &scope,
+            &derived,
+            &BTreeMap::new(),
+            std::time::Instant::now(),
+        );
         f.notes.extend(crate::localnet::notes(cfg, &local));
     }
     if without_manifest {
@@ -2680,8 +2709,11 @@ impl Daemon {
             return;
         }
         let ra = u8::from(netlink_packet_route::route::RouteProtocol::Ra);
+        // The kernel refreshes an advertised route's lifetime in place,
+        // without a notification: the defaults and, with the kill switch,
+        // the local networks' on-link prefixes are re-read (PK9-F44).
         let tables: BTreeSet<(Family, u32)> = self
-            .discovery_defaults()
+            .expiring()
             .filter(|r| {
                 r.family == Family::V6
                     && (r.expires_at.is_some() || r.protocol == ra)
@@ -3423,9 +3455,10 @@ impl Daemon {
     /// Reads the WireGuard configuration files again (startup, reloads,
     /// full reconciliations).
     fn read_endpoints(&mut self) {
-        let interfaces = crate::endpoints::concerned(&self.cfg);
+        let interfaces = crate::endpoints::read_for(&self.cfg);
         if interfaces.is_empty() {
             self.endpoint_names.clear();
+            self.overlay_allowed.clear();
             self.endpoints_flight = None;
             self.refresh_endpoints();
             return;
@@ -3448,6 +3481,10 @@ impl Daemon {
             .into_iter()
             .filter(|n| concerned.contains(&n.overlay))
             .collect();
+        if read.allowed != self.overlay_allowed {
+            self.overlay_allowed = read.allowed;
+            self.dirty = true;
+        }
         self.refresh_endpoints();
     }
 
@@ -4548,12 +4585,27 @@ impl Daemon {
     /// FR-KS-12's local networks from the view (design note 9 D12), which
     /// also classify the kill switch's rejections; none while it is off.
     fn derive_local(&mut self) {
+        // FR-KS-12: a route of main whose known expiry passed leaves the
+        // local networks only once its re-read shows it still expired; until
+        // the re-read of main is done, the networks stay as derived
+        // (PK9-F44: an advertisement refreshes a lifetime without a
+        // notification).
+        let main = crate::netlink::msg::TABLE_MAIN;
+        let rereading = Family::ALL.into_iter().any(|f| {
+            self.reread.contains(&(f, main)) || self.reread_flight.as_ref().is_some_and(|r| r.contains(&(f, main)))
+        });
+        if self.cfg.routing.overlay_kill_switch && !self.local.is_empty() && rereading {
+            return;
+        }
         let local = if self.cfg.routing.overlay_kill_switch {
+            self.remember_overlays();
+            let absent = self.absent_cuts();
             crate::localnet::derive(
                 &self.cfg,
                 &self.system,
                 &self.scope,
                 &self.overlays.current,
+                &absent,
                 std::time::Instant::now(),
             )
         } else {
@@ -4563,6 +4615,69 @@ impl Daemon {
             self.local = local;
             self.refresh_record();
         }
+    }
+
+    /// Updates the overlay record from the derived overlays present now,
+    /// forgets the overlays no longer declared, and writes it when it
+    /// changed (FR-KS-12, IMPL-5).
+    fn remember_overlays(&mut self) {
+        let cuts = crate::localnet::present_cuts(&self.system, &self.scope, &self.overlays.current);
+        let mut record = self.overlay_record.clone();
+        record
+            .overlays
+            .retain(|i, _| self.cfg.overlays.iter().any(|o| &o.interface == i));
+        for o in self.overlays.current.iter().filter(|o| o.outcome.derived().is_some()) {
+            let prefixes = cuts
+                .get(&o.interface)
+                .into_iter()
+                .flatten()
+                .map(ToString::to_string)
+                .collect();
+            record.overlays.insert(
+                o.interface.clone(),
+                state::RememberedOverlay {
+                    prefixes,
+                    tailscale: o.outcome.kind() == Some(crate::overlay::Kind::Tailscale),
+                },
+            );
+        }
+        if record != self.overlay_record {
+            self.overlay_record = record;
+            self.overlay_record_owed = true;
+        }
+        if self.overlay_record_owed {
+            match self.lanes.persist(PersistJob::Overlays(self.overlay_record.clone())) {
+                Ok(()) => self.overlay_record_owed = false,
+                Err(Lost::Full) => self.dirty = true,
+                Err(Lost::Closed) => self.lost(),
+            }
+        }
+    }
+
+    /// Each absent declared overlay's cut: what it routed when last
+    /// present, its files' `AllowedIPs`, and Tailscale's own ranges for one
+    /// last derived as Tailscale (FR-KS-12).
+    fn absent_cuts(&self) -> BTreeMap<String, Vec<ipnet::IpNet>> {
+        const TAILSCALE: [&str; 2] = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"];
+        self.cfg
+            .overlays
+            .iter()
+            .map(|o| {
+                let remembered = self.overlay_record.overlays.get(&o.interface);
+                let tailscale = remembered
+                    .filter(|r| r.tailscale)
+                    .map(|_| TAILSCALE.as_slice())
+                    .unwrap_or_default();
+                let cuts = remembered
+                    .into_iter()
+                    .flat_map(|r| r.prefixes.iter().map(String::as_str))
+                    .chain(tailscale.iter().copied())
+                    .filter_map(|p| p.parse().ok())
+                    .chain(self.overlay_allowed.get(&o.interface).into_iter().flatten().copied())
+                    .collect();
+                (o.interface.clone(), cuts)
+            })
+            .collect()
     }
 
     /// Each declared overlay's interface and whether it needs a bootstrap
@@ -4631,16 +4746,9 @@ impl Daemon {
             match self.lanes.persist(job) {
                 Ok(()) => {}
                 Err(Lost::Full) => {
-                    // Nothing opens; the next trigger tries again.
-                    let events = self.windows.written(
-                        w.seq,
-                        Err("the persistence lane is full".into()),
-                        &self.cfg,
-                        &observed,
-                        &ready,
-                        now_ms(),
-                    );
-                    self.pending_events.extend(events);
+                    // Nothing written: the next pass tries again.
+                    self.windows.requeue(w.seq);
+                    self.dirty = true;
                 }
                 Err(Lost::Closed) => self.lost(),
             }
@@ -5605,7 +5713,9 @@ impl Daemon {
         let configured: BTreeSet<UplinkId> = self.cfg.uplinks.iter().map(|u| u.id).collect();
         self.totals().retain_uplinks(|id| configured.contains(&id));
         self.prune_paths(|k| configured.contains(&k.uplink));
-        self.scope.uplinks = Scope::of(&self.cfg).uplinks;
+        let scope = Scope::of(&self.cfg);
+        self.scope.uplinks = scope.uplinks;
+        self.scope.overlays = scope.overlays;
         if self.scope.resolve(&self.system.links) {
             self.reread_main();
         }

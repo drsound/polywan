@@ -105,7 +105,7 @@ fn local(s: &System) -> BTreeMap<(UplinkId, Family), Local> {
     .into_iter()
     .collect();
     let overlays = crate::overlay::derive(&c, s, &devices);
-    derive(&c, s, &Scope::of(&c), &overlays, Instant::now())
+    derive(&c, s, &Scope::of(&c), &overlays, &BTreeMap::new(), Instant::now())
 }
 
 fn of(l: &BTreeMap<(UplinkId, Family), Local>, f: Family) -> &Local {
@@ -221,6 +221,41 @@ fn an_overlays_routes_cut_the_local_networks_and_discovery() {
     );
     // The default route of wg0's table cuts nothing.
     assert!(v4.allows("192.168.1.1".parse().unwrap()));
+}
+
+#[test]
+fn an_absent_overlay_cuts_what_it_routed_when_last_present() {
+    // wg0 present: its prefixes are what the overlay record remembers.
+    let present = system(
+        vec![
+            route(TABLE_MAIN, "192.168.0.0/16", UPLINK, None),
+            route(51820, "192.168.50.0/24", WG, None),
+        ],
+        &["192.168.1.20/16"],
+    );
+    let c = cfg();
+    let overlays = crate::overlay::derive(&c, &present, &Devices::new());
+    let cuts = present_cuts(&present, &Scope::of(&c), &overlays);
+    assert_eq!(cuts.get("wg0"), Some(&vec![n("192.168.50.0/24")]), "{cuts:?}");
+    // wg0 gone, a hostile network announcing its prefix on-link: the
+    // remembered prefix (and a file's AllowedIPs) still cut it (PK9-R14).
+    let mut gone = system(
+        vec![
+            route(TABLE_MAIN, "192.168.0.0/16", UPLINK, None),
+            route(TABLE_MAIN, "192.168.50.0/24", UPLINK, None),
+        ],
+        &["192.168.1.20/16"],
+    );
+    gone.links.remove(&WG);
+    let overlays = crate::overlay::derive(&c, &gone, &Devices::new());
+    let absent: BTreeMap<String, Vec<IpNet>> = [("wg0".to_owned(), vec![n("192.168.50.0/24"), n("0.0.0.0/0")])].into();
+    let l = derive(&c, &gone, &Scope::of(&c), &overlays, &absent, Instant::now());
+    let v4 = of(&l, Family::V4);
+    assert!(!v4.allows("192.168.50.20".parse().unwrap()));
+    assert!(v4.allows("192.168.1.1".parse().unwrap()), "a /0 cuts nothing");
+    // Without what it remembered, nothing is cut.
+    let l = derive(&c, &gone, &Scope::of(&c), &overlays, &BTreeMap::new(), Instant::now());
+    assert!(of(&l, Family::V4).allows("192.168.50.20".parse().unwrap()));
 }
 
 #[test]

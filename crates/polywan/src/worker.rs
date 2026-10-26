@@ -164,6 +164,9 @@ pub enum PersistJob {
     },
     /// The window record, before a bootstrap window opens (FR-KS-10).
     Window { seq: u64, record: state::WindowRecord },
+    /// The overlay record, when what it remembers changes (FR-KS-12); a
+    /// failure is logged, the next change writes it again.
+    Overlays(state::OverlayRecord),
     /// A health checkpoint; only the latest waiting one is written.
     Checkpoint(Box<Checkpoint>),
     /// Logs the FR-SYS-3 warning about a missing IPv6 gateway, with the
@@ -937,6 +940,12 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
                 .map_err(|e| e.to_string())
                 .and_then(|()| dir.write_window(&record).map_err(|e| e.to_string()));
             (Some(Done::WindowWritten { seq, result }), manifest)
+        }
+        PersistJob::Overlays(o) => {
+            if let Err(e) = dir.write_overlays(&o) {
+                warn!("overlay record: {e}");
+            }
+            (None, manifest)
         }
         PersistJob::Checkpoint(c) => {
             if let Err(e) = dir.write_checkpoint(&c) {

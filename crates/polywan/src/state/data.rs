@@ -165,6 +165,24 @@ pub struct WindowRecord {
     pub opened: BTreeMap<String, u64>,
 }
 
+/// The overlay record (FR-KS-12, IMPL-5): per declared overlay, the
+/// prefixes its routes covered when it was last present, which stand for
+/// them in the local networks' cut while it is absent, and whether it was
+/// last derived as Tailscale.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverlayRecord {
+    pub overlays: BTreeMap<String, RememberedOverlay>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RememberedOverlay {
+    /// In CIDR notation; what does not parse is ignored.
+    pub prefixes: Vec<String>,
+    pub tailscale: bool,
+}
+
 /// The run record (IMPL-5, IMPL-12), written by the daemon and completed
 /// by `remove-offload`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

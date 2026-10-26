@@ -350,3 +350,46 @@ fn a_reported_destination_stays_reported_when_the_cut_drops_it() {
     r.read(t0 + Duration::from_secs(10), vec![1], vec![sample(&k, 2, 0)]);
     assert!(!r.report(&k), "still reported");
 }
+
+#[test]
+fn a_replaced_table_is_told_by_its_handle_not_its_sets() {
+    // The kernel numbers sets per table: a table deleted and created again
+    // with the same layout gives its sets the same handles (PK9-R15).
+    let listing = |table: u64, packets: u64| {
+        serde_json::json!({"nftables":[
+            {"table":{"family":"inet","name":"polywan","handle":table}},
+            {"set":{"name":"rejected_output_v4","handle":41,"elem":[{"elem":{"val":{"concat":["wana","192.0.2.7","udp",1194,0]},"expires":600,"counter":{"packets":packets,"bytes":1}}}]}}]})
+    };
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let mut t = Tracker::default();
+    t.read(t0, &listing(1, 5), BTreeMap::new());
+    t.read(t0 + Duration::from_secs(10), &listing(2, 6), BTreeMap::new());
+    let (_, e) = t.record.entries().next().unwrap();
+    assert_eq!(e.packets(), 11, "5 before the replacement, 6 after");
+}
+
+#[test]
+fn a_network_announcing_internet_addresses_gets_no_policy_remedy() {
+    let mut cx = context(true);
+    let id = cx.uplinks[0].id;
+    let l = cx.local.get_mut(&(id, Family::V4)).unwrap();
+    l.onlink.push("0.0.0.0/2".parse().unwrap());
+    l.onlink.push("8.8.8.0/24".parse().unwrap());
+    let announced = classify(&key("1.1.1.1", "tcp", Some(443), 0), &cx);
+    assert_eq!(
+        announced,
+        Attribution::LocalNotCovered(NotCovered::Announced("0.0.0.0/2".parse().unwrap()))
+    );
+    // A /24 inside it is a plausible LAN: the usual text.
+    assert_eq!(
+        classify(&key("8.8.8.8", "tcp", Some(80), 0), &cx),
+        Attribution::LocalNotCovered(NotCovered::Public)
+    );
+    let (u, l) = (&cx.uplinks[0], &cx.local[&(id, Family::V4)]);
+    let (summary, detail) = local_texts(&announced, &key("1.1.1.1", "tcp", Some(443), 0), u, l, None).unwrap();
+    assert_eq!(summary, "wifi announces internet addresses as local (0.0.0.0/2)");
+    assert!(
+        detail.contains("CVE-2024-3661") && !detail.contains("local policy"),
+        "{detail}"
+    );
+}

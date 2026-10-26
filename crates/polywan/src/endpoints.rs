@@ -11,6 +11,10 @@
 //! the files is kept or printed: section names carry public keys, other
 //! lines private ones. The interface name is validated (no `/`), so it
 //! names a file inside the directory.
+//!
+//! The same reads give each declared overlay's `AllowedIPs` (the wg-quick
+//! file's, the profiles' `allowed-ips`), which stand for its routes in
+//! FR-KS-12's cut while it is absent.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -84,6 +88,56 @@ pub fn wg_quick(text: &str) -> Vec<String> {
     out
 }
 
+/// The prefixes of an `AllowedIPs` value (`,` or `;` separated); what
+/// does not parse is left out.
+fn prefixes(v: &str) -> impl Iterator<Item = ipnet::IpNet> + '_ {
+    v.split([',', ';'])
+        .filter_map(|p| p.trim().parse::<ipnet::IpNet>().ok())
+        .map(|n| n.trunc())
+}
+
+/// A wg-quick file's `[Peer]` `AllowedIPs`.
+pub fn wg_quick_allowed(text: &str) -> Vec<ipnet::IpNet> {
+    let mut peer = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            peer = t.eq_ignore_ascii_case("[peer]");
+            continue;
+        }
+        if let Some((k, v)) = key_value(t)
+            && peer
+            && k == "allowedips"
+        {
+            out.extend(prefixes(v));
+        }
+    }
+    out
+}
+
+/// A NetworkManager keyfile's WireGuard peers' `allowed-ips`, when its
+/// `interface-name` is `interface`.
+pub fn nm_keyfile_allowed(text: &str, interface: &str) -> Option<Vec<ipnet::IpNet>> {
+    let mut section = String::new();
+    let mut ours = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(s) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = s.to_owned();
+            continue;
+        }
+        let Some((k, v)) = key_value(t) else { continue };
+        if section == "connection" && k == "interface-name" {
+            ours = v == interface;
+        } else if section.starts_with("wireguard-peer.") && k == "allowed-ips" {
+            out.extend(prefixes(v));
+        }
+    }
+    ours.then_some(out)
+}
+
 /// The names among a NetworkManager keyfile's WireGuard peer endpoints,
 /// when its `interface-name` is `interface`.
 pub fn nm_keyfile(text: &str, interface: &str) -> Option<Vec<String>> {
@@ -111,6 +165,8 @@ pub fn nm_keyfile(text: &str, interface: &str) -> Option<Vec<String>> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Read {
     pub named: Vec<Named>,
+    /// Each overlay's `AllowedIPs`, from both kinds of files.
+    pub allowed: std::collections::BTreeMap<String, Vec<ipnet::IpNet>>,
     pub unreadable: Vec<(PathBuf, String)>,
 }
 
@@ -137,6 +193,10 @@ pub fn read(interfaces: &[String], wg_dir: &Path, nm_dir: &Path) -> Read {
                 host,
                 file: path.clone(),
             }));
+            out.allowed
+                .entry(i.clone())
+                .or_default()
+                .extend(wg_quick_allowed(&text));
         }
     }
     let Ok(entries) = std::fs::read_dir(nm_dir) else {
@@ -158,12 +218,29 @@ pub fn read(interfaces: &[String], wg_dir: &Path, nm_dir: &Path) -> Read {
                     file: path.clone(),
                 }));
             }
+            if let Some(allowed) = nm_keyfile_allowed(&text, i) {
+                out.allowed.entry(i.clone()).or_default().extend(allowed);
+            }
         }
     }
     out.named
         .sort_by(|a, b| (&a.overlay, &a.host).cmp(&(&b.overlay, &b.host)));
     out.named.dedup_by(|a, b| a.overlay == b.overlay && a.host == b.host);
+    for a in out.allowed.values_mut() {
+        a.sort_unstable();
+        a.dedup();
+    }
     out
+}
+
+/// The overlays whose files are read: with the kill switch on, every
+/// declared one (their `AllowedIPs`, FR-KS-12); the names are reported
+/// for those of [`concerned`] only.
+pub fn read_for(cfg: &Resolved) -> Vec<String> {
+    if !cfg.routing.overlay_kill_switch {
+        return Vec::new();
+    }
+    cfg.overlays.iter().map(|o| o.interface.clone()).collect()
 }
 
 /// The overlays whose endpoints matter: with the kill switch on, those
@@ -255,6 +332,16 @@ mod tests {
                     [wireguard-peer.b3RoZXI=]\nendpoint=198.51.100.1:51820\n";
         assert_eq!(nm_keyfile(text, "wg0"), Some(vec!["office.example.net".to_owned()]));
         assert_eq!(nm_keyfile(text, "wg1"), None);
+        assert_eq!(
+            nm_keyfile_allowed(text, "wg0"),
+            Some(vec!["0.0.0.0/0".parse().unwrap()])
+        );
+        assert_eq!(
+            wg_quick_allowed(
+                "[Interface]\nAddress = 10.8.0.2/24\n[Peer]\nAllowedIPs = 10.20.0.0/16, fd20::1/48 ,bad\n"
+            ),
+            vec!["10.20.0.0/16".parse().unwrap(), "fd20::/48".parse().unwrap()]
+        );
         // A keyfile named after a connection id with an escape sequence.
         let n = Named {
             overlay: "wg0".into(),

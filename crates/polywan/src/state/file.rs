@@ -23,6 +23,7 @@ pub const MAJOR: u32 = 2;
 pub enum Kind {
     Manifest,
     Window,
+    Overlays,
     Drain,
     Email,
     Run,
@@ -38,6 +39,7 @@ impl Kind {
         match self {
             Kind::Manifest => "manifest",
             Kind::Window => "window",
+            Kind::Overlays => "overlays",
             Kind::Drain => "drain",
             Kind::Email => "email",
             Kind::Run => "run",

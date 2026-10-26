@@ -11,14 +11,15 @@ pub mod file;
 pub mod manifest;
 
 pub use data::{
-    CHECKPOINT_MAX_AGE_MS, Checkpoint, Data, DrainState, LastGateway, PathCheckpoint, Prefix, Reachability, RunRecord,
-    RunState, StateDirRecord, WindowRecord,
+    CHECKPOINT_MAX_AGE_MS, Checkpoint, Data, DrainState, LastGateway, OverlayRecord, PathCheckpoint, Prefix,
+    Reachability, RememberedOverlay, RunRecord, RunState, StateDirRecord, WindowRecord,
 };
 pub use file::{Kind, Problem, StateError, write_atomic};
 pub use manifest::{Forgotten, Manifest, ManifestConflict, Mode, NatHistory, PendingClear, RecordedStructure};
 
 pub const MANIFEST: &str = "manifest.json";
 pub const WINDOW: &str = "window.json";
+pub const OVERLAYS: &str = "overlays.json";
 pub const DRAIN: &str = "drain.json";
 pub const CHECKPOINT: &str = "health.json";
 pub const LOCK_PATH: &str = "/run/polywan/lock";
@@ -84,6 +85,15 @@ impl StateDir {
     /// Writes the window record before a bootstrap window opens.
     pub fn write_window(&self, w: &WindowRecord) -> Result<(), StateError> {
         file::write(&self.file(WINDOW), Kind::Window, w)
+    }
+
+    /// The overlay record (FR-KS-12, IMPL-5).
+    pub fn overlays(&self) -> Result<Data<OverlayRecord>, StateError> {
+        data::read(&self.file(OVERLAYS), Kind::Overlays)
+    }
+
+    pub fn write_overlays(&self, o: &OverlayRecord) -> Result<(), StateError> {
+        file::write(&self.file(OVERLAYS), Kind::Overlays, o)
     }
 
     pub fn drain(&self) -> Result<Data<DrainState>, StateError> {

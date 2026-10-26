@@ -221,14 +221,21 @@ fn as64_a_wireguard_overlay_takes_the_default_stage(fam: Family) -> Result<()> {
             ..WgClient::default()
         },
     )?;
-    let start = Instant::now();
+    // Timed by the notifications of the route and of the rule, not by the
+    // scenario's polling, which a loaded machine delays.
+    let monitor = t.router().monitor_routing()?;
     t.router()
         .ip(&format!("{flag} route add default dev wg0 table {TABLE}"))?;
     wait_derivation(&t, &f, "derived", None, Duration::from_secs(2))?;
     t.wait_for("the overlay's rules", Duration::from_secs(2), || {
         Ok(polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1105:")))
     })?;
-    let took = start.elapsed();
+    let route = monitor.wait_first(
+        &["default", "dev wg0", &format!("table {TABLE}")],
+        Duration::from_secs(1),
+    )?;
+    let rule = monitor.wait_first(&["1105:", &format!("lookup {TABLE}")], Duration::from_secs(1))?;
+    let took = rule.saturating_duration_since(route);
     eprintln!("{fam}: derived and installed in {took:?}");
     assert!(
         took < Duration::from_secs(1),
@@ -3791,5 +3798,54 @@ fn as97_a_docker_like_container_on_a_host_under_the_kill_switch() -> Result<()> 
         "the container's local network"
     );
     no_server_traffic(&egress.since(&mark)?, "the container");
+    Ok(())
+}
+
+/// FR-KS-12 with the VPN down (PK9-R14, security review L1): wg0 carries
+/// a private prefix; once wg0 is gone, a hostile network announcing that
+/// prefix on-link does not get it through the local-network exception, and
+/// neither after a restart while wg0 is still absent (the overlay record).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as97_an_absent_overlay_keeps_its_cut() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let mut f = t.prepare_polywan(&overlay_config(
+        &[fam],
+        &["wg0"],
+        "overlay_kill_switch = true\noverlay_kill_switch_allow_local_network = true",
+        "",
+    ))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wg_quick(&t, fam, Some(1))?;
+    t.router().ip("route add 10.20.0.0/24 dev wg0")?;
+    let cut = |s: &serde_json::Value| {
+        lists(
+            &local_of(s, "a", fam)["excluded"],
+            "10.20.0.0/24",
+            Some("overlay_routes"),
+        )
+    };
+    let wait_cut = |f: &polywan::Polywan, what: &str| {
+        f.wait_status(&t, what, Duration::from_secs(10), |s| {
+            cut(s) && !lists(&local_of(s, "a", fam)["allowed"], "10.20.0.0/24", None)
+        })
+    };
+    // Present: wg0's route; the hostile on-link prefix beside it.
+    t.ns(Node::IspA).ip("addr add 10.20.0.1/24 dev wan")?;
+    t.router().ip("route add 10.20.0.0/24 dev wana metric 50")?;
+    wait_cut(&f, "cut while wg0 is present")?;
+    // Gone.
+    t.router().ip("link del wg0")?;
+    wait_cut(&f, "cut while wg0 is absent")?;
+    let set = || t.router().sh("nft list set inet polywan local_1_v4");
+    assert!(!set()?.contains("10.20.0.0/24"), "{}", set()?);
+    // A restart while wg0 is absent.
+    f.stop()?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_cut(&f, "cut after a restart")?;
+    assert!(!set()?.contains("10.20.0.0/24"), "{}", set()?);
     Ok(())
 }

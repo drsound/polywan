@@ -172,15 +172,37 @@ fn onlink_route(r: &ObservedRoute, ifindex: u32, now: Instant) -> bool {
 /// (`/7`), reject routes included, by overlay: conservatively, every table
 /// holding a route through the overlay's interface, derived or not, and
 /// the derived table; in `main`, only the routes through the interface.
-/// Two walks of the family's routes, whatever the number of overlays.
-fn overlay_prefixes(system: &System, scope: &Scope, overlays: &[Overlay], family: Family) -> Vec<(IpNet, String)> {
+/// Two walks of the family's routes, whatever the number of overlays. An
+/// absent overlay's prefixes are those `absent` gives for it (what it
+/// routed when last present, its files' `AllowedIPs`).
+fn overlay_prefixes(
+    system: &System,
+    scope: &Scope,
+    overlays: &[Overlay],
+    absent: &BTreeMap<String, Vec<IpNet>>,
+    family: Family,
+) -> Vec<(IpNet, String)> {
+    let mut remembered: Vec<(IpNet, String)> = overlays
+        .iter()
+        .filter(|o| o.ifindex.is_none())
+        .flat_map(|o| {
+            absent
+                .get(&o.interface)
+                .into_iter()
+                .flatten()
+                .filter(|p| Family::of(p.addr()) == family && crate::detect::bypasses(p))
+                .map(|p| (*p, o.interface.clone()))
+        })
+        .collect();
     let present: Vec<(usize, u32)> = overlays
         .iter()
         .enumerate()
         .filter_map(|(i, o)| Some((i, o.ifindex?)))
         .collect();
     if present.is_empty() {
-        return Vec::new();
+        remembered.sort_unstable();
+        remembered.dedup();
+        return remembered;
     }
     let routes = || system.routes_in_tables(family, 0..=u32::MAX);
     let through = |r: &ObservedRoute| {
@@ -216,11 +238,30 @@ fn overlay_prefixes(system: &System, scope: &Scope, overlays: &[Overlay], family
             out.extend(owners.into_iter().map(|i| (p, i)));
         }
     }
+    let mut out: Vec<(IpNet, String)> = out
+        .into_iter()
+        .map(|(p, i)| (p, overlays[i].interface.clone()))
+        .chain(remembered)
+        .collect();
     out.sort_unstable();
     out.dedup();
-    out.into_iter()
-        .map(|(p, i)| (p, overlays[i].interface.clone()))
-        .collect()
+    out
+}
+
+/// The prefixes each present declared overlay routes, both families: what
+/// the overlay record remembers for it (FR-KS-12).
+pub fn present_cuts(system: &System, scope: &Scope, overlays: &[Overlay]) -> BTreeMap<String, Vec<IpNet>> {
+    let mut out: BTreeMap<String, Vec<IpNet>> = overlays
+        .iter()
+        .filter(|o| o.ifindex.is_some())
+        .map(|o| (o.interface.clone(), Vec::new()))
+        .collect();
+    for family in Family::ALL {
+        for (p, o) in overlay_prefixes(system, scope, overlays, &BTreeMap::new(), family) {
+            out.entry(o).or_default().push(p);
+        }
+    }
+    out
 }
 
 /// Every configured uplink's local networks in both families, whether
@@ -231,11 +272,12 @@ pub fn derive(
     system: &System,
     scope: &Scope,
     overlays: &[Overlay],
+    absent: &BTreeMap<String, Vec<IpNet>>,
     now: Instant,
 ) -> BTreeMap<(UplinkId, Family), Local> {
     let mut out = BTreeMap::new();
     for family in Family::ALL {
-        let cuts = overlay_prefixes(system, scope, overlays, family);
+        let cuts = overlay_prefixes(system, scope, overlays, absent, family);
         let cut_nets: Vec<IpNet> = cuts.iter().map(|(n, _)| *n).collect();
         for u in &cfg.uplinks {
             let Some(link) = system.link_by_name(&u.interface) else {
