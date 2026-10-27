@@ -481,8 +481,10 @@ pub async fn ruleset(nft: &Path) -> Result<Value, String> {
 /// The raw tables of iptables-nft in `families`, as `iptables-nft-save -t
 /// raw` writes them: the options of its `CT` targets, which `nft` shows
 /// as opaque (FR-UDP-5). Best effort, bounded.
-pub async fn iptables_raw(families: &std::collections::BTreeSet<crate::model::Family>) -> Result<String, String> {
-    let mut out = String::new();
+pub async fn iptables_raw(
+    families: &std::collections::BTreeSet<crate::model::Family>,
+) -> Result<Vec<(crate::model::Family, String)>, String> {
+    let mut out = Vec::new();
     for f in families {
         let program = match f {
             crate::model::Family::V4 => "iptables-nft-save",
@@ -508,7 +510,7 @@ pub async fn iptables_raw(families: &std::collections::BTreeSet<crate::model::Fa
         if o.stdout.truncated {
             return Err(format!("{program}: the listing exceeds what is read"));
         }
-        out += &String::from_utf8_lossy(&o.stdout.data);
+        out.push((*f, String::from_utf8_lossy(&o.stdout.data).into_owned()));
     }
     Ok(out)
 }

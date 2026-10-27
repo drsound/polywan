@@ -180,14 +180,15 @@ pub fn sip_helpers(ruleset: &Value, downlinks: &[String]) -> SipHelpers {
     out
 }
 
-/// The rules of `iptables-nft-save -t raw` output that may assign the SIP
-/// helper to forwarded traffic (FR-UDP-5): `-j CT --helper sip` in
-/// `PREROUTING` or a user chain, unless `-i` names a literal interface
-/// that is not a downlink.
-pub fn iptables_sip(saved: &str, downlinks: &[String]) -> Vec<String> {
+/// The rules of `iptables-nft-save -t raw` (or `ip6tables-nft-save`)
+/// output that may assign the SIP helper to forwarded traffic (FR-UDP-5):
+/// `-j CT --helper sip` in `PREROUTING` or a user chain, unless `-i` names
+/// a literal interface that is not a downlink; with each listing's family.
+pub fn iptables_sip(saved: &[(Family, String)], downlinks: &[String]) -> Vec<(Family, String)> {
     saved
-        .lines()
-        .filter(|l| {
+        .iter()
+        .flat_map(|(f, text)| text.lines().map(move |l| (*f, l)))
+        .filter(|(_, l)| {
             let t: Vec<&str> = l.split_whitespace().collect();
             let has = |a: &str, b: &str| t.windows(2).any(|w| w == [a, b]);
             let elsewhere = t
@@ -202,7 +203,7 @@ pub fn iptables_sip(saved: &str, downlinks: &[String]) -> Vec<String> {
                 && has("--helper", "sip")
                 && !elsewhere
         })
-        .map(|l| crate::doc::printable(l, RULE_TEXT))
+        .map(|(f, l)| (f, crate::doc::printable(l, RULE_TEXT)))
         .collect()
 }
 
@@ -671,8 +672,10 @@ mod tests {
 -A PREROUTING -p tcp -j CT --helper ftp\n\
 -A voip -j CT --helper sip\n\
 -A OUTPUT -j CT --helper sip\nCOMMIT\n";
+        let found = iptables_sip(&[(Family::V6, saved.to_owned())], &["lan".to_owned()]);
+        assert!(found.iter().all(|(f, _)| *f == Family::V6), "the listing's family");
         assert_eq!(
-            iptables_sip(saved, &["lan".to_owned()]),
+            found.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(),
             [
                 "-A PREROUTING -i lan -p udp -m udp --dport 5060 -j CT --helper sip",
                 "-A PREROUTING ! -i wan0 -p udp -j CT --helper sip",

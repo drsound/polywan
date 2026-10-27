@@ -131,12 +131,6 @@ pub enum NftJob {
         chains: bool,
         record: bool,
     },
-    /// The raw tables of iptables-nft, for its SIP helper assignments
-    /// (FR-UDP-5).
-    IptablesRaw {
-        seq: u64,
-        families: std::collections::BTreeSet<Family>,
-    },
 }
 
 /// Jobs of the conntrack lane (design note 10 D3).
@@ -267,7 +261,7 @@ pub enum Done {
     },
     IptablesRaw {
         seq: u64,
-        saved: Result<String, String>,
+        saved: Result<Vec<(Family, String)>, String>,
     },
     Sysctls {
         seq: u64,
@@ -457,6 +451,17 @@ impl Lanes {
         self.handle.spawn(async move {
             let result = crate::tailscale::read(&crate::test_hooks::tailscale_socket(crate::tailscale::SOCKET)).await;
             let _ = done.send(Done::Tailscale { seq, result }.into()).await;
+        });
+    }
+
+    /// Lists the raw tables of iptables-nft in `families`, for its SIP
+    /// helper assignments (FR-UDP-5): off the nftables lane, which it
+    /// never holds up (PK10-F4).
+    pub fn iptables_raw(&self, seq: u64, families: std::collections::BTreeSet<Family>) {
+        let done = self.done.clone();
+        self.handle.spawn(async move {
+            let saved = nftctl::iptables_raw(&families).await;
+            let _ = done.send(Done::IptablesRaw { seq, saved }.into()).await;
         });
     }
 
@@ -826,10 +831,6 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
                 seq,
                 counters: nftctl::counters(&nft, record).await,
                 chains: if chains { Some(nftctl::chains(&nft).await) } else { None },
-            },
-            NftJob::IptablesRaw { seq, families } => Done::IptablesRaw {
-                seq,
-                saved: nftctl::iptables_raw(&families).await,
             },
         };
         if done.send(report.into()).await.is_err() {

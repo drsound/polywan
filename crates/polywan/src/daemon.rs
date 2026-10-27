@@ -927,14 +927,21 @@ fn change_event(
 }
 
 /// `udp_unlabelled_flows`'s texts (FR-UDP-5; to the owner, T2).
-fn unlabelled_texts(uplink: &str, family: Family, n: u64) -> (String, String) {
+/// A removed uplink's flows are reset without naming it (its name is
+/// no longer configured; the reserved ids are covered, PK10-F6).
+fn unlabelled_texts(uplink: &str, configured: bool, family: Family, n: u64) -> (String, String) {
+    let command = if configured {
+        format!("polywan reset-udp-flows {uplink}")
+    } else {
+        "polywan reset-udp-flows".to_owned()
+    };
     (
         format!(
             "{n} UDP flows on the failed line {uplink} ({}) started before PolyWAN's labels and cannot be moved",
             family.key()
         ),
         format!(
-            "Run polywan reset-udp-flows {uplink} to end them once; their next packet then starts a new flow that PolyWAN classifies and can move. Why: these flows began before PolyWAN's label rules were in place (before PolyWAN started, or before UDP recovery was turned on), so PolyWAN cannot tell which lines they may use and leaves them on the failed line."
+            "Run {command} to end them once; their next packet then starts a new flow that PolyWAN classifies and can move. Why: these flows began before PolyWAN's label rules were in place (before PolyWAN started, or before UDP recovery was turned on), so PolyWAN cannot tell which lines they may use and leaves them on the failed line."
         ),
     )
 }
@@ -2456,17 +2463,11 @@ impl Daemon {
             return;
         }
         let seq = self.next_seq();
-        match self.lanes.nft(NftJob::IptablesRaw {
-            seq,
-            families: sip.xt_ct,
-        }) {
-            Ok(()) => self.sip_flight = Some(seq),
-            Err(Lost::Full) => {}
-            Err(Lost::Closed) => self.lost(),
-        }
+        self.lanes.iptables_raw(seq, sip.xt_ct);
+        self.sip_flight = Some(seq);
     }
 
-    fn iptables_read(&mut self, seq: u64, saved: std::result::Result<String, String>) {
+    fn iptables_read(&mut self, seq: u64, saved: std::result::Result<Vec<(Family, String)>, String>) {
         if self.sip_flight.take_if(|s| *s == seq).is_none() {
             return;
         }
@@ -3593,7 +3594,7 @@ impl Daemon {
         else {
             return;
         };
-        if self.applied_routing().windows.is_none() {
+        if !self.table_known(&self.applied_routing()) {
             return;
         }
         let seq = self.next_seq();
@@ -3703,26 +3704,33 @@ impl Daemon {
         }
     }
 
+    /// Whether PolyWAN's installed table is known (PK10-D5, PK10-D6): in
+    /// managed mode the table applied, while it is known to be the one
+    /// installed (`routing`'s windows); in external mode the derivation,
+    /// while the loaded table matches it (FR-FW-2).
+    fn table_known(&self, routing: &applied::Routing) -> bool {
+        match self.cfg.firewall.mode {
+            FirewallMode::Managed => routing.windows.is_some(),
+            FirewallMode::External => {
+                !self.degraded.contains("external_ruleset_missing")
+                    && !self.degraded.contains("external_ruleset_mismatch")
+            }
+        }
+    }
+
     /// Whether the installed table holds recovery's label rules, so that a
     /// reset entry is labelled at its next packet (FR-UDP-6's
-    /// `labels_missing`): in managed mode the table applied, while it is
-    /// known to be the one installed; in external mode the derivation, while
-    /// the loaded table matches it (FR-FW-2).
+    /// `labels_missing`).
     fn labels_installed(&self) -> bool {
         let sets_r = |t: &nft::Table| {
             t.rules()
                 .any(|(_, r)| r.statements.contains(&nft::Statement::SetLabel(nft::Label::R)))
         };
-        match self.cfg.firewall.mode {
-            FirewallMode::Managed => {
-                self.applied_routing().windows.is_some() && self.nft_applied.as_ref().is_some_and(|(t, _)| sets_r(t))
-            }
-            FirewallMode::External => {
-                !self.degraded.contains("external_ruleset_missing")
-                    && !self.degraded.contains("external_ruleset_mismatch")
-                    && sets_r(&self.nft_table)
-            }
-        }
+        let installed = match self.cfg.firewall.mode {
+            FirewallMode::Managed => self.nft_applied.as_ref().map(|(t, _)| &**t),
+            FirewallMode::External => Some(&*self.nft_table),
+        };
+        self.table_known(&self.applied_routing()) && installed.is_some_and(sets_r)
     }
 
     /// FR-UDP-6: `reset-udp-flows`, judged in the conntrack lane on inputs
@@ -3774,6 +3782,9 @@ impl Daemon {
         };
         match self.lanes.conntrack(job) {
             Ok(()) => {
+                // The command does not wait behind an evaluation, which
+                // runs again after it (PK10-F5).
+                self.cancel_recovery();
                 info!(
                     uplink = uplink.as_deref().unwrap_or("every uplink"),
                     dry_run, "reset-udp-flows"
@@ -3936,17 +3947,19 @@ impl Daemon {
     }
 
     /// The uplink of an installed next hop in `family`, by its ready
-    /// path's interface and gateway.
+    /// path's interface and gateway, else by the interface of a path that
+    /// lost readiness while its route stays installed (PK10-F2: its line is
+    /// then known unhealthy, not unknown).
     fn uplink_of_hop(&self, family: Family, h: &plan::NextHop) -> Option<UplinkId> {
-        self.paths
-            .iter()
-            .find(|(k, p)| {
-                k.family == family
-                    && p.discovered
-                        .as_ref()
-                        .and_then(|d| d.ready.as_ref().ok())
-                        .is_some_and(|r| r.ifindex == h.ifindex && (h.gateway.is_none() || r.gateway == h.gateway))
+        let paths = || self.paths.iter().filter(|(k, _)| k.family == family);
+        paths()
+            .find(|(_, p)| {
+                p.discovered
+                    .as_ref()
+                    .and_then(|d| d.ready.as_ref().ok())
+                    .is_some_and(|r| r.ifindex == h.ifindex && (h.gateway.is_none() || r.gateway == h.gateway))
             })
+            .or_else(|| paths().find(|(_, p)| p.discovered.as_ref().and_then(|d| d.ifindex) == Some(h.ifindex)))
             .map(|(k, _)| k.uplink)
     }
 
@@ -4011,7 +4024,7 @@ impl Daemon {
         let routing = self.applied_routing();
         // PK10-D6: never on a snapshot that may change at once or a table
         // not known to be installed; one conntrack job at a time.
-        let quiet = !routing.settling && routing.windows.is_some();
+        let quiet = !routing.settling && self.table_known(&routing);
         let held = !quiet || self.resetting.is_some() || self.clearing.is_some();
         if held && self.recovering.is_none() {
             return;
@@ -4145,6 +4158,7 @@ impl Daemon {
         };
         let cancelled = r.cancel.cancelled();
         let complete = result.error.is_none();
+        let configured = self.cfg.uplinks.iter().any(|u| u.name == r.uplink);
         let mut counted = Vec::new();
         for ((key, judged), done) in r.keys.iter().zip(&result.families) {
             let c = &done.counts;
@@ -4172,7 +4186,7 @@ impl Daemon {
                     family = %key.family,
                     "{} {}",
                     Code::UdpUnlabelledFlows.as_str(),
-                    unlabelled_texts(&r.uplink, key.family, done.unlabelled).0
+                    unlabelled_texts(&r.uplink, configured, key.family, done.unlabelled).0
                 );
             }
             self.pending_events.push(
@@ -4209,7 +4223,7 @@ impl Daemon {
                 .cloned()
                 .collect();
             for (k, n) in counted.into_iter().filter(|(_, n)| *n > 0) {
-                let (summary, detail) = unlabelled_texts(&r.uplink, k.family, n);
+                let (summary, detail) = unlabelled_texts(&r.uplink, configured, k.family, n);
                 new.extend(logged(Finding::new(
                     Code::UdpUnlabelledFlows,
                     Severity::Warning,

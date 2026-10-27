@@ -319,7 +319,8 @@ fn as77_reset_ends_only_the_flows_recovery_cannot_judge() -> Result<()> {
 }
 
 /// FR-UDP-6's `labels_missing`: in external firewall mode, refused while
-/// PolyWAN's table is not loaded, accepted once `export-nft`'s output is.
+/// PolyWAN's table is not loaded, accepted once `export-nft`'s output is;
+/// then UDP recovery evaluates a failed line in that mode too (PK10-F1).
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn reset_is_refused_without_the_label_rules() -> Result<()> {
@@ -346,6 +347,10 @@ fn reset_is_refused_without_the_label_rules() -> Result<()> {
     })?;
     let dry = reset(&f, &["--dry-run"])?;
     assert_eq!(dry["dry_run"], true, "{dry}");
+    let cursor = f.latest_event()?;
+    t.upstream_down(Uplink::A)?;
+    f.wait_event(cursor, "udp_flows_recovered", "on a/ipv4", 1, Duration::from_secs(40))
+        .with_context(|| f.log())?;
     f.stop()?;
     Ok(())
 }

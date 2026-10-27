@@ -742,7 +742,7 @@ pub fn writers(ruleset: &Value, config: &Resolved) -> Findings {
 /// (`FAMILY TABLE CHAIN handle N`) and iptables-nft's (lines of
 /// `iptables-nft-save -t raw`) that may assign the kernel's SIP helper to
 /// forwarded traffic.
-pub fn sip_helper(nft: &[String], iptables: &[String]) -> Findings {
+pub fn sip_helper(nft: &[String], iptables: &[(Family, String)]) -> Findings {
     const WHY: &str = "Why: the helper may apply to traffic from the downlinks, and UDP recovery cannot move a flow that a conntrack helper tracks, nor the connections it expects: such calls stay on a failed line until they end (FR-UDP-5)";
     let mut f = Findings::default();
     for r in nft {
@@ -750,9 +750,13 @@ pub fn sip_helper(nft: &[String], iptables: &[String]) -> Findings {
             "remove the kernel's SIP helper from rule {r} (its \"ct helper set\" of a helper of type \"sip\"), or limit the rule to interfaces that are not downlinks, unless a phone or a provider needs the helper. {WHY}"
         ));
     }
-    for line in iptables {
-        f.warning(Code::SipHelper, Object::new(ObjectKind::Rule, &format!("iptables raw: {line}")), format!(
-            "remove the iptables rule \"{line}\" of table raw, or limit it with -i to interfaces that are not downlinks, unless a phone or a provider needs the SIP helper. {WHY}"
+    for (family, line) in iptables {
+        let tool = match family {
+            Family::V4 => "iptables",
+            Family::V6 => "ip6tables",
+        };
+        f.warning(Code::SipHelper, Object::new(ObjectKind::Rule, &format!("{tool} raw: {line}")), format!(
+            "remove the {tool} rule \"{line}\" of table raw, or limit it with -i to interfaces that are not downlinks, unless a phone or a provider needs the SIP helper. {WHY}"
         ));
     }
     f
