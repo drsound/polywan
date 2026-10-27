@@ -592,7 +592,7 @@ pub async fn reload(socket: &Path, if_digest: Option<&str>, json: bool) -> Resul
 }
 
 /// `reset-udp-flows` (FR-UDP-6): the counts per uplink, or a dry run's
-/// candidates; exits with 1 when entries could not be deleted.
+/// candidates; exits with 1 when flows could not be ended.
 pub async fn reset_udp_flows(socket: &Path, uplink: Option<&str>, dry_run: bool, json: bool) -> Result<()> {
     if let Some(u) = uplink
         && !crate::config::valid_uplink_name(u)
@@ -624,7 +624,7 @@ pub async fn reset_udp_flows(socket: &Path, uplink: Option<&str>, dry_run: bool,
             let (name, c) = (u["uplink"].as_str().unwrap_or("?"), &u["counts"]);
             if dry_run {
                 crate::say!(
-                    "uplink {name}: {} flows would be reset ({} other UDP entries excluded)",
+                    "uplink {name}: {} flows would be reset ({} other UDP flows left alone)",
                     n(c, "selected"),
                     n(c, "excluded")
                 );
@@ -668,7 +668,7 @@ pub async fn reset_udp_flows(socket: &Path, uplink: Option<&str>, dry_run: bool,
     }
     if n(c, "failed") > 0 {
         bail!(
-            "reset-udp-flows: {} entries could not be deleted (see the daemon's log)",
+            "reset-udp-flows: {} flows could not be ended (see the daemon's log)",
             n(c, "failed")
         );
     }
@@ -717,7 +717,7 @@ pub async fn forget(
             answer["number"]
         );
         if let Some(n) = answer["cleared"].as_u64() {
-            crate::say!("its conntrack label bit was cleared on {n} entries");
+            crate::say!("its conntrack label bit was cleared on {n} connections");
         }
     }
     if answer["result"] != "released" {
