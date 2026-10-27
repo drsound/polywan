@@ -6574,9 +6574,18 @@ impl Daemon {
                     _ => None,
                 }))
                 .chain(match &self.command {
-                    Some(Active::Applying { since, .. }) => Some(*since + COMMAND_WAIT),
+                    Some(Active::Applying { since, .. } | Active::Clearing { since, .. }) => {
+                        Some(*since + COMMAND_WAIT)
+                    }
                     _ => None,
                 })
+                // FR-API-4: a reset's answer at its bound (PK10-R5).
+                .chain(
+                    self.resetting
+                        .as_ref()
+                        .filter(|r| r.reply.is_some())
+                        .map(|r| r.since + crate::api::RESET_WAIT),
+                )
                 .fold(next_full, Instant::min);
             // FR-FW-7, FR-KS-6: the counters, every 10 s.
             let counters = self.counters_wanted().then_some(self.next_counters);
