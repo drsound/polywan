@@ -15,7 +15,7 @@ use ipnet::IpNet;
 use crate::doc::event::ResetCounts;
 use crate::model::Family;
 use crate::netlink::conntrack::{
-    Batch, Dump, EBUSY, ENOENT, ENOSPC, Entry, Filter, IPPROTO_UDP, Mutator, Outcome, Tuple,
+    Batch, Dump, EBUSY, ENOENT, ENOSPC, Entry, Filter, IPPROTO_UDP, Identity, Mutator, Outcome, Tuple,
 };
 
 /// The kernel's conntrack hash size: an enumeration is complete only when
@@ -331,11 +331,8 @@ async fn main_routes(direction: &Direction) -> Result<MainRoutes, String> {
 fn candidate(e: &Entry, path: &ResetPath, direction: &Direction, main: &MainRoutes) -> bool {
     let src = e.original.src;
     let family = usize::from(!e.is_ipv4());
-    e.default_zone()
+    e.movable()
         && !e.labels.is_some_and(|l| l.any_polywan())
-        && !e.destination_nat()
-        && e.helper.is_none()
-        && !e.expected()
         && !direction.router.contains(&src)
         && main.through_downlink(src, &direction.downlinks)
         && match path.translates[family] {
@@ -345,13 +342,44 @@ fn candidate(e: &Entry, path: &ResetPath, direction: &Direction, main: &MainRout
         }
 }
 
-/// Adds a deletion's outcome to the counts (FR-UDP-4's results).
-fn tally(counts: &mut ResetCounts, outcome: &Option<Outcome>) {
+/// A deletion's result (FR-UDP-4).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Deletion {
+    Deleted,
+    /// The entry ended meanwhile.
+    Ended,
+    /// Refused: accelerated (PLAT-6).
+    Refused,
+    Failed,
+}
+
+fn deletion(outcome: &Option<Outcome>) -> Deletion {
     match outcome {
-        Some(Ok(())) => counts.deleted += 1,
-        Some(Err(e)) if e.errno == ENOENT => counts.ended += 1,
-        Some(Err(e)) if e.errno == EBUSY => counts.refused += 1,
-        Some(Err(_)) | None => counts.failed += 1,
+        Some(Ok(())) => Deletion::Deleted,
+        Some(Err(e)) if e.errno == ENOENT => Deletion::Ended,
+        Some(Err(e)) if e.errno == EBUSY => Deletion::Refused,
+        Some(Err(_)) | None => Deletion::Failed,
+    }
+}
+
+/// The count of a deletion's result among `deleted`, `ended`, `refused`
+/// and `failed`.
+fn tally(d: Deletion, [deleted, ended, refused, failed]: [&mut u64; 4]) {
+    *match d {
+        Deletion::Deleted => deleted,
+        Deletion::Ended => ended,
+        Deletion::Refused => refused,
+        Deletion::Failed => failed,
+    } += 1;
+}
+
+/// Whether `id` is selected for the first time (PK10-D2): beyond
+/// [`REMEMBERED`] entries, a repeated one is counted again.
+fn first_seen(seen: &mut HashSet<Identity>, id: Identity) -> bool {
+    if seen.len() < REMEMBERED {
+        seen.insert(id)
+    } else {
+        !seen.contains(&id)
     }
 }
 
@@ -391,13 +419,7 @@ async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Resul
                     done.counts.excluded += 1;
                     continue;
                 }
-                let id = e.identity();
-                let repeated = if seen.len() < REMEMBERED {
-                    !seen.insert(id)
-                } else {
-                    seen.contains(&id)
-                };
-                if repeated {
+                if !first_seen(&mut seen, e.identity()) {
                     continue;
                 }
                 done.counts.selected += 1;
@@ -415,7 +437,11 @@ async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Resul
                 }
                 let batch: Batch = m.delete(chunk).await.map_err(|e| format!("conntrack: {e}"))?;
                 for o in &batch.outcomes {
-                    tally(&mut done.counts, o);
+                    let c = &mut done.counts;
+                    tally(
+                        deletion(o),
+                        [&mut c.deleted, &mut c.ended, &mut c.refused, &mut c.failed],
+                    );
                 }
                 if let Some(e) = batch.error {
                     return Err(format!("conntrack: {e}"));
@@ -503,7 +529,7 @@ async fn recover_into(plan: &RecoveryPlan, cancel: &Cancel, out: &mut Recovered)
         // destination returns to the failed path.
         let mut selected: Vec<(&Entry, usize, bool)> = Vec::new();
         for e in &entries {
-            let family = if e.is_ipv4() { Family::V4 } else { Family::V6 };
+            let family = Family::of(e.original.src);
             let Some(i) = plan.families.iter().position(|f| f.family == family) else {
                 continue;
             };
@@ -514,13 +540,7 @@ async fn recover_into(plan: &RecoveryPlan, cancel: &Cancel, out: &mut Recovered)
                 continue;
             }
             if f.delete && crate::recovery::deletes(e, &f.healthy, f.fallthrough) {
-                let id = e.identity();
-                let repeated = if seen.len() < REMEMBERED {
-                    !seen.insert(id)
-                } else {
-                    seen.contains(&id)
-                };
-                if !repeated {
+                if first_seen(&mut seen, e.identity()) {
                     let back = f.ifindex.is_some_and(|x| main.bypass_through(e.original.dst, x));
                     selected.push((e, i, back));
                 }
@@ -536,16 +556,10 @@ async fn recover_into(plan: &RecoveryPlan, cancel: &Cancel, out: &mut Recovered)
             let batch: Batch = m.delete(&entries).await.map_err(|e| format!("conntrack: {e}"))?;
             for ((_, i, back), o) in chunk.iter().zip(&batch.outcomes) {
                 let done = &mut out.families[*i];
+                let d = deletion(o);
+                done.reselected += u64::from(d == Deletion::Deleted && *back);
                 let c = &mut done.counts;
-                match o {
-                    Some(Ok(())) => {
-                        c.deleted += 1;
-                        done.reselected += u64::from(*back);
-                    }
-                    Some(Err(e)) if e.errno == ENOENT => c.ended += 1,
-                    Some(Err(e)) if e.errno == EBUSY => c.refused += 1,
-                    Some(Err(_)) | None => c.failed += 1,
-                }
+                tally(d, [&mut c.deleted, &mut c.ended, &mut c.refused, &mut c.failed]);
             }
             if let Some(e) = batch.error {
                 return Err(format!("conntrack: {e}"));
@@ -556,18 +570,23 @@ async fn recover_into(plan: &RecoveryPlan, cancel: &Cancel, out: &mut Recovered)
 }
 
 /// The transport entries of a WireGuard device (design note 10 D13,
-/// PK10-D14): per endpoint, a dump filtered in the kernel by UDP and the
-/// ports in the original direction, the destination address compared
-/// here (6.1 to 7.1 compare IPv6 addresses inverted); each entry's default
-/// zone and mark. Every endpoint's dump must complete.
+/// PK10-D14): per family and endpoint port (peers usually share one), a
+/// dump filtered in the kernel by UDP and the ports in the original
+/// direction, the destination addresses compared here (6.1 to 7.1 compare
+/// IPv6 addresses inverted); each entry's default zone and mark. Every
+/// dump must complete.
 pub async fn transport(listen_port: u16, endpoints: &[std::net::SocketAddr]) -> Result<Vec<(bool, u32)>, String> {
-    let mut out = Vec::new();
+    let mut by_port: BTreeMap<(bool, u16), BTreeSet<IpAddr>> = BTreeMap::new();
     for e in endpoints {
+        by_port.entry((e.is_ipv6(), e.port())).or_default().insert(e.ip());
+    }
+    let mut out = Vec::new();
+    for ((ipv6, port), addresses) in by_port {
         let filter = Filter::Ports {
-            ipv6: e.is_ipv6(),
+            ipv6,
             protocol: IPPROTO_UDP,
             src: listen_port,
-            dst: e.port(),
+            dst: port,
         };
         let entries = crate::netlink::conntrack::dump_all(filter)
             .await
@@ -575,7 +594,7 @@ pub async fn transport(listen_port: u16, endpoints: &[std::net::SocketAddr]) -> 
         out.extend(
             entries
                 .iter()
-                .filter(|x| x.original.dst == e.ip())
+                .filter(|x| addresses.contains(&x.original.dst))
                 .map(|x| (x.default_zone(), x.mark)),
         );
     }

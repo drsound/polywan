@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use testbed::Topology;
 use testbed::plan::{self, Family, Node, Uplink};
-use testbed::polywan::{self, HealthSpec, UplinkSpec};
+use testbed::polywan::{self, HealthSpec, Polywan, UplinkSpec};
 use testbed::traffic::UdpFlows;
 
 #[macro_use]
@@ -656,58 +656,34 @@ fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
     let mut flows = Vec::new();
     let mut before = Vec::new();
     for fam in Family::ALL {
-        for (port, n, _) in cases {
-            flows.push(flow(&t, Node::Client, None, plan::server(fam, n), port)?);
-        }
-        for (port, ..) in cases {
-            before.push(wait_entry(&t, lan_client(fam), port, "labelled on a", |e| {
-                e.labels.is_some_and(|l| l.has(BIT_R))
-            })?);
-        }
+        let (more, entries) = labelled_flows(&t, fam, &cases.map(|(port, n, _)| (port, n)))?;
+        flows.extend(more);
+        before.extend(entries);
     }
-    let entry = |port| {
-        before
-            .iter()
-            .find(|e| e.original.ports == ports(port))
-            .context("an entry")
-    };
+    let entry = |port| before.iter().find(|e| port_of(e) == port).context("an entry");
     let a = 64 + 1;
     assert_eq!(bits(entry(5601)?), [BIT_R, a, a + 1], "[a], [b]: M, R");
     assert_eq!(bits(entry(5602)?), [BIT_R, a], "[a] block: M, R");
     assert_eq!(bits(entry(5603)?), [BIT_F, BIT_R, a], "[a] default: F, M, R");
     assert_eq!(bits(entry(5604)?), [BIT_F, BIT_R], "unmatched: F, no member");
     assert_eq!(entry(5605)?.helper.as_deref(), Some("sip"), "the SIP helper's entry");
-    let ids = || -> Result<Vec<Option<u32>>> {
-        let entries = conntrack(&t)?;
-        Ok(before
-            .iter()
-            .map(|e| udp_entry(&entries, e.original.src, port_of(e)).map(|n| n.id))
-            .collect())
-    };
-    let same: Vec<Option<u32>> = before.iter().map(|e| Some(e.id)).collect();
 
     // A failure that recovers within the delay.
     t.upstream_down(Uplink::A)?;
-    for fam in Family::ALL {
-        f.wait_path_where(&t, "a", fam, "down", Duration::from_secs(10), |p| p["state"] == "down")?;
-    }
+    wait_state(&f, &t, "a", &Family::ALL, "down", Duration::from_secs(10))?;
     let down = std::time::Instant::now();
     t.upstream_up(Uplink::A)?;
-    for fam in Family::ALL {
-        f.wait_path_where(&t, "a", fam, "up", Duration::from_secs(12), |p| p["state"] == "up")?;
-    }
+    wait_state(&f, &t, "a", &Family::ALL, "up", Duration::from_secs(12))?;
     std::thread::sleep((down + Duration::from_secs(17)).saturating_duration_since(std::time::Instant::now()));
-    assert_eq!(ids()?, same, "a recovered within 15 s: nothing deleted");
+    assert!(all_kept(&t, &before)?, "a recovered within 15 s: nothing deleted");
 
     // A sustained failure.
     let cursor = f.latest_event()?;
     t.upstream_down(Uplink::A)?;
-    for fam in Family::ALL {
-        f.wait_path_where(&t, "a", fam, "down", Duration::from_secs(10), |p| p["state"] == "down")?;
-    }
+    wait_state(&f, &t, "a", &Family::ALL, "down", Duration::from_secs(10))?;
     let down = std::time::Instant::now();
     std::thread::sleep(Duration::from_secs(12));
-    assert_eq!(ids()?, same, "within the delay");
+    assert!(all_kept(&t, &before)?, "within the delay");
     // One evaluation per family; a's probes may be examined too.
     f.wait_event(
         cursor,
@@ -740,13 +716,6 @@ fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
     Ok(())
 }
 
-fn ports(port: u16) -> ::polywan::netlink::conntrack::Ports {
-    ::polywan::netlink::conntrack::Ports::Ports {
-        src: port,
-        dst: plan::UDP_SINK_PORT,
-    }
-}
-
 fn port_of(e: &Entry) -> u16 {
     match e.original.ports {
         ::polywan::netlink::conntrack::Ports::Ports { src, .. } => src,
@@ -754,13 +723,28 @@ fn port_of(e: &Entry) -> u16 {
     }
 }
 
-/// The ids of `entries`' current entries, by source and port.
-fn current_ids(t: &Topology, entries: &[Entry]) -> Result<Vec<Option<u32>>> {
+/// Whether every flow of `entries` still has its entry (`true`), none
+/// replaced, from one dump.
+fn all_kept(t: &Topology, entries: &[Entry]) -> Result<bool> {
     let now = conntrack(t)?;
     Ok(entries
         .iter()
-        .map(|e| udp_entry(&now, e.original.src, port_of(e)).map(|n| n.id))
-        .collect())
+        .all(|e| udp_entry(&now, e.original.src, port_of(e)).is_some_and(|n| n.id == e.id)))
+}
+
+/// Waits until `uplink`'s path is in `state` in each of `families`.
+fn wait_state(
+    f: &Polywan,
+    t: &Topology,
+    uplink: &str,
+    families: &[Family],
+    state: &str,
+    timeout: Duration,
+) -> Result<()> {
+    for fam in families {
+        f.wait_path_where(t, uplink, *fam, state, timeout, |p| p["state"] == state)?;
+    }
+    Ok(())
 }
 
 /// Starts one flow per `(port, server)` from the LAN client in `fam` and
@@ -781,7 +765,7 @@ fn labelled_flows(t: &Topology, fam: Family, cases: &[(u16, u8)]) -> Result<(Vec
 
 /// Whether the entry of `e`'s flow is still `e` (`true`) or was replaced.
 fn kept(t: &Topology, e: &Entry) -> Result<bool> {
-    Ok(udp_entry(&conntrack(t)?, e.original.src, port_of(e)).is_some_and(|n| n.id == e.id))
+    all_kept(t, std::slice::from_ref(e))
 }
 
 /// AS-75 with the kill switch on (an absent overlay declared) and a total
@@ -816,17 +800,14 @@ fn as75_kill_switch_and_a_total_outage() -> Result<()> {
         t.upstream_down(u)?;
     }
     for u in ["a", "b", "c"] {
-        f.wait_path_where(&t, u, fam, "down", Duration::from_secs(10), |p| p["state"] == "down")?;
+        wait_state(&f, &t, u, &[fam], "down", Duration::from_secs(10))?;
     }
     f.wait_event(cursor, "udp_flows_recovered", "0 deleted", 1, Duration::from_secs(20))
         .with_context(|| f.log())?;
-    assert_eq!(
-        current_ids(&t, &before)?,
-        before.iter().map(|e| Some(e.id)).collect::<Vec<_>>()
-    );
+    assert!(all_kept(&t, &before)?, "every line down: nothing deleted");
     let cursor = f.latest_event()?;
     t.upstream_up(Uplink::B)?;
-    f.wait_path_where(&t, "b", fam, "up", Duration::from_secs(12), |p| p["state"] == "up")?;
+    wait_state(&f, &t, "b", &[fam], "up", Duration::from_secs(12))?;
     let up = std::time::Instant::now();
     f.wait_event(cursor, "udp_flows_recovered", "1 deleted", 1, Duration::from_secs(5))
         .with_context(|| f.log())?;
@@ -922,23 +903,16 @@ fn as75_removed_paths_are_evaluated_at_once() -> Result<()> {
     let (mut flows, on_a) = labelled_flows(&t, Family::V4, &[(5801, 1), (5802, 6), (5803, 2)])?;
     let (more, on_b) = labelled_flows(&t, Family::V6, &[(5804, 4)])?;
     flows.extend(more);
-    let same = |entries: &[Entry]| -> Result<bool> {
-        Ok(current_ids(&t, entries)? == entries.iter().map(|e| Some(e.id)).collect::<Vec<_>>())
-    };
     // Recovery off: nothing during a failure.
     f.reload_with(&config(false, true, true))?;
     f.wait_settled(&t)?;
     t.upstream_down(Uplink::A)?;
-    f.wait_path_where(&t, "a", Family::V4, "down", Duration::from_secs(10), |p| {
-        p["state"] == "down"
-    })?;
+    wait_state(&f, &t, "a", &[Family::V4], "down", Duration::from_secs(10))?;
     std::thread::sleep(Duration::from_secs(18));
-    assert!(same(&on_a)?, "recovery off");
+    assert!(all_kept(&t, &on_a)?, "recovery off");
     assert_eq!(f.status()?["udp_recovery"]["reason"], "off");
     t.upstream_up(Uplink::A)?;
-    f.wait_path_where(&t, "a", Family::V4, "up", Duration::from_secs(12), |p| {
-        p["state"] == "up"
-    })?;
+    wait_state(&f, &t, "a", &[Family::V4], "up", Duration::from_secs(12))?;
     f.reload_with(&config(true, true, true))?;
     f.wait_settled(&t)?;
     // a removed: at once, judged by the entries' labels.

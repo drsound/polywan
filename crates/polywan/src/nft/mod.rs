@@ -17,7 +17,7 @@ use crate::model::{Family, UplinkId};
 
 pub use generate::{
     REJECTING, Stage, generate, kill_switch_counter, local_counter, parse_kill_switch_counter, parse_record_set,
-    record_set as record_set_name, transport_masks,
+    portal_set, record_set as record_set_name, transport_masks,
 };
 pub use repr::{
     AddrType, Base, Chain, ChainType, Counter, CtState, Direction, Element, Field, Hook, Ifaces, L4, Label, Line,

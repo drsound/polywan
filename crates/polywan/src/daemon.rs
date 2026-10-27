@@ -910,8 +910,6 @@ fn change_event(
     .path(uplink, family)
 }
 
-/// `forget uplink`'s answer (FR-API-3): `released` with the cleared count,
-/// or `incomplete` with the reason while its clear is pending (FR-MARK-4).
 /// `udp_unlabelled_flows`'s texts (FR-UDP-5; to the owner, T2).
 fn unlabelled_texts(uplink: &str, family: Family, n: u64) -> (String, String) {
     (
@@ -925,6 +923,8 @@ fn unlabelled_texts(uplink: &str, family: Family, n: u64) -> (String, String) {
     )
 }
 
+/// `forget uplink`'s answer (FR-API-3): `released` with the cleared count,
+/// or `incomplete` with the reason while its clear is pending (FR-MARK-4).
 fn uplink_forget(key: &str, number: u8, reason: Option<String>, cleared: Option<u64>) -> ForgetAnswer {
     ForgetAnswer {
         result: if reason.is_some() {
@@ -1960,20 +1960,20 @@ async fn system_findings(system: &System, cfg: &Resolved) -> checks::Findings {
             f.extend(checks::ruleset(&r, cfg, &downlinks));
             // FR-UDP-5: iptables-nft's CT targets are read from its own
             // listing; without it, nothing is reported (best effort).
-            let sip = nftscan::sip_helpers(&r, &cfg.downlinks);
-            let iptables = if sip.xt_ct && cfg.udp_recovery_on() {
-                match nftctl::iptables_raw().await {
-                    Ok(saved) => nftscan::iptables_sip(&saved, &cfg.downlinks),
-                    Err(e) => {
-                        f.notes
-                            .push(format!("cannot inspect iptables-nft's helper assignments: {e}"));
-                        Vec::new()
-                    }
-                }
-            } else {
-                Vec::new()
-            };
             if cfg.udp_recovery_on() {
+                let sip = nftscan::sip_helpers(&r, &cfg.downlinks);
+                let iptables = if sip.xt_ct.is_empty() {
+                    Vec::new()
+                } else {
+                    match nftctl::iptables_raw(&sip.xt_ct).await {
+                        Ok(saved) => nftscan::iptables_sip(&saved, &cfg.downlinks),
+                        Err(e) => {
+                            f.notes
+                                .push(format!("cannot inspect iptables-nft's helper assignments: {e}"));
+                            Vec::new()
+                        }
+                    }
+                };
                 f.extend(checks::sip_helper(&sip.rules, &iptables));
             }
         }
@@ -2113,6 +2113,17 @@ fn detection_events(old: &[Finding], new: &[Finding]) -> Vec<NewEvent> {
             .code(f.code(), Vec::new())
         })
         .collect()
+}
+
+/// [`replace_findings`] with the `detection_changed` events of what
+/// appeared or cleared; returns whether anything changed.
+fn replace_detected(slot: &mut Vec<Finding>, new: Vec<Finding>, events: &mut Vec<NewEvent>) -> bool {
+    let old = slot.clone();
+    let changed = replace_findings(slot, new);
+    if changed {
+        events.extend(detection_events(&old, slot));
+    }
+    changed
 }
 
 /// How long the file on disk may differ from the running configuration
@@ -2415,17 +2426,24 @@ impl Daemon {
             nftscan::SipHelpers::default()
         };
         let found = sip_findings(&checks::sip_helper(&sip.rules, &[]), since);
-        self.replace_sip(false, found);
-        if !sip.xt_ct {
+        self.status_dirty |= replace_detected(&mut self.nft_findings.sip, found, &mut self.pending_events);
+        if sip.xt_ct.is_empty() {
             self.sip_flight = None;
-            self.replace_sip(true, Vec::new());
+            self.status_dirty |= replace_detected(
+                &mut self.nft_findings.sip_iptables,
+                Vec::new(),
+                &mut self.pending_events,
+            );
             return;
         }
         if self.sip_flight.is_some() {
             return;
         }
         let seq = self.next_seq();
-        match self.lanes.nft(NftJob::IptablesRaw { seq }) {
+        match self.lanes.nft(NftJob::IptablesRaw {
+            seq,
+            families: sip.xt_ct,
+        }) {
             Ok(()) => self.sip_flight = Some(seq),
             Err(Lost::Full) => {}
             Err(Lost::Closed) => self.lost(),
@@ -2441,25 +2459,10 @@ impl Daemon {
                 let rules = nftscan::iptables_sip(&saved, &self.cfg.downlinks);
                 let since = events::rfc3339(std::time::SystemTime::now());
                 let found = sip_findings(&checks::sip_helper(&[], &rules), &since);
-                self.replace_sip(true, found);
+                self.status_dirty |=
+                    replace_detected(&mut self.nft_findings.sip_iptables, found, &mut self.pending_events);
             }
             Err(e) => debug!("iptables-nft's helper assignments not read: {e}"),
-        }
-    }
-
-    /// Replaces one part of the SIP helper findings, with their
-    /// `detection_changed` events.
-    fn replace_sip(&mut self, iptables: bool, found: Vec<Finding>) {
-        let slot = if iptables {
-            &mut self.nft_findings.sip_iptables
-        } else {
-            &mut self.nft_findings.sip
-        };
-        let old = slot.clone();
-        if replace_findings(slot, found) {
-            let new = slot.clone();
-            self.pending_events.extend(detection_events(&old, &new));
-            self.status_dirty = true;
         }
     }
 
@@ -3957,9 +3960,7 @@ impl Daemon {
     /// an evaluation whose inputs changed, and the next evaluation.
     fn schedule_recovery(&mut self, planned: bool) {
         if !self.cfg.udp_recovery_on() {
-            if let Some(r) = &self.recovering {
-                r.cancel.cancel();
-            }
+            self.cancel_recovery();
             self.recovery.failed.clear();
             self.set_unlabelled();
             return;
@@ -3984,12 +3985,17 @@ impl Daemon {
             self.recovery.planned(self.desired_generation);
         }
         if self.recovery.failed.is_empty() {
-            if let Some(r) = &self.recovering {
-                r.cancel.cancel();
-            }
+            self.cancel_recovery();
             return;
         }
         let routing = self.applied_routing();
+        // PK10-D6: never on a snapshot that may change at once or a table
+        // not known to be installed; one conntrack job at a time.
+        let quiet = !routing.settling && routing.windows.is_some();
+        let held = !quiet || self.resetting.is_some() || self.clearing.is_some();
+        if held && self.recovering.is_none() {
+            return;
+        }
         let judged: BTreeMap<PathKey, crate::recovery::Judged> = self
             .recovery
             .failed
@@ -4003,10 +4009,7 @@ impl Daemon {
         {
             r.cancel.cancel();
         }
-        // PK10-D6: never on a snapshot that may change at once or a table
-        // not known to be installed; one conntrack job at a time.
-        let quiet = !routing.settling && routing.windows.is_some();
-        if !quiet || self.recovering.is_some() || self.resetting.is_some() || self.clearing.is_some() {
+        if held || self.recovering.is_some() {
             return;
         }
         let assigned = |k: &PathKey| {
@@ -4054,15 +4057,19 @@ impl Daemon {
         self.dispatch_recovery(keys);
     }
 
+    /// Stops the evaluation in flight before its next batch (PK10-D7).
+    fn cancel_recovery(&self) {
+        if let Some(r) = &self.recovering {
+            r.cancel.cancel();
+        }
+    }
+
     /// Queues the evaluation of one uplink's failed paths (FR-UDP-3, D8):
     /// families of one uplink share one dump (PK10-D7).
     fn dispatch_recovery(&mut self, keys: Vec<(PathKey, crate::recovery::Judged)>) {
         let id = keys[0].0.uplink;
-        let removed = self.recovery.failed.get(&keys[0].0).and_then(|f| f.removed.clone());
-        let name = match (self.cfg.uplink(id), &removed) {
-            (Some(u), _) => u.name.clone(),
-            (None, Some(r)) => r.uplink.clone(),
-            (None, None) => return,
+        let Some(name) = self.failed_uplink(&keys[0].0) else {
+            return;
         };
         let families = keys
             .iter()
@@ -4129,22 +4136,13 @@ impl Daemon {
             {
                 let mut totals = self.totals();
                 let t = totals.recovery.entry((r.uplink.clone(), key.family)).or_default();
-                t.examined += c.examined;
-                t.deleted += c.deleted;
-                t.ended += c.ended;
-                t.refused += c.refused;
-                t.failed += c.failed;
+                t.counts.add(c);
                 t.reselected += done.reselected;
             }
             let mut message = format!(
-                "UDP flows recovered on {}/{}: {} examined, {} deleted, {} ended meanwhile, {} refused, {} failed; {} of the deleted would return to the failed line",
+                "UDP flows recovered on {}/{}: {c}; {} of the deleted would return to the failed line",
                 r.uplink,
                 key.family.key(),
-                c.examined,
-                c.deleted,
-                c.ended,
-                c.refused,
-                c.failed,
                 done.reselected
             );
             if let Some(why) = &result.error {
@@ -4187,8 +4185,12 @@ impl Daemon {
         if !counted.is_empty() {
             let since = events::rfc3339(std::time::SystemTime::now());
             let objects: Vec<Object> = counted.iter().map(|(k, _)| self.unlabelled_object(k)).collect();
-            let old = self.unlabelled.clone();
-            let mut new: Vec<Finding> = old.iter().filter(|f| !objects.contains(f.object())).cloned().collect();
+            let mut new: Vec<Finding> = self
+                .unlabelled
+                .iter()
+                .filter(|f| !objects.contains(f.object()))
+                .cloned()
+                .collect();
             for (k, n) in counted.into_iter().filter(|(_, n)| *n > 0) {
                 let (summary, detail) = unlabelled_texts(&r.uplink, k.family, n);
                 new.extend(logged(Finding::new(
@@ -4200,21 +4202,23 @@ impl Daemon {
                     since.clone(),
                 )));
             }
-            self.replace_unlabelled(new, &old);
+            replace_detected(&mut self.unlabelled, new, &mut self.pending_events);
         }
         self.status_dirty = true;
         self.schedule_recovery(false);
     }
 
-    /// A failed path's object, a removed uplink's included.
-    fn unlabelled_object(&self, k: &PathKey) -> Object {
-        let name = self
-            .cfg
+    /// The name of a failed path's uplink, a removed uplink's included.
+    fn failed_uplink(&self, k: &PathKey) -> Option<String> {
+        self.cfg
             .uplink(k.uplink)
             .map(|u| u.name.clone())
             .or_else(|| self.recovery.failed.get(k)?.removed.as_ref().map(|r| r.uplink.clone()))
-            .unwrap_or_default();
-        Object::path(&name, k.family)
+    }
+
+    /// A failed path's object.
+    fn unlabelled_object(&self, k: &PathKey) -> Object {
+        Object::path(&self.failed_uplink(k).unwrap_or_default(), k.family)
     }
 
     /// Keeps the `udp_unlabelled_flows` findings of the failed paths only:
@@ -4224,16 +4228,13 @@ impl Daemon {
             return;
         }
         let kept: Vec<Object> = self.recovery.failed.keys().map(|k| self.unlabelled_object(k)).collect();
-        let old = self.unlabelled.clone();
-        let new = old.iter().filter(|f| kept.contains(f.object())).cloned().collect();
-        self.replace_unlabelled(new, &old);
-    }
-
-    fn replace_unlabelled(&mut self, new: Vec<Finding>, old: &[Finding]) {
-        if replace_findings(&mut self.unlabelled, new) {
-            self.pending_events.extend(detection_events(old, &self.unlabelled));
-            self.status_dirty = true;
-        }
+        let new = self
+            .unlabelled
+            .iter()
+            .filter(|f| kept.contains(f.object()))
+            .cloned()
+            .collect();
+        self.status_dirty |= replace_detected(&mut self.unlabelled, new, &mut self.pending_events);
     }
 
     /// FR-API-6's `udp_recovery`.
@@ -4255,7 +4256,7 @@ impl Daemon {
                 .iter()
                 .filter(|(_, f)| f.refused > 0)
                 .map(|(k, f)| status::RefusedStatus {
-                    uplink: self.unlabelled_object(k).uplink.unwrap_or_default(),
+                    uplink: self.failed_uplink(k).unwrap_or_default(),
                     family: k.family.key(),
                     entries: f.refused,
                 })
@@ -6952,9 +6953,7 @@ impl Daemon {
             }
         }
         self.recovery.reloaded();
-        if let Some(r) = &self.recovering {
-            r.cancel.cancel();
-        }
+        self.cancel_recovery();
         self.cfg = new;
         // FR-UDP-1: recovery turned off stops every deletion at once; a
         // reset also stops when what it judges changed (PK10-R1).
@@ -7113,14 +7112,23 @@ impl Daemon {
                 self.set_manifest(manifest);
                 self.forgotten(seq, result);
             }
-            Done::Cleared { seq, result } => self.cleared(seq, result),
-            Done::Reset { seq, result } => self.reset_done(seq, result),
+            // A recovery held by the clear or the reset may now be due
+            // (FR-UDP-1): its delay's wake-up has passed.
+            Done::Cleared { seq, result } => {
+                self.cleared(seq, result);
+                self.schedule_recovery(false);
+            }
+            Done::Reset { seq, result } => {
+                self.reset_done(seq, result);
+                self.schedule_recovery(false);
+            }
             Done::Recovered { seq, result } => self.recovered(seq, result),
             Done::IptablesRaw { seq, saved } => self.iptables_read(seq, saved),
             Done::Transport { seq, result } => self.transport_read(seq, result),
             Done::Released { seq, result, manifest } => {
                 self.set_manifest(manifest);
                 self.released(seq, result);
+                self.schedule_recovery(false);
             }
             Done::Wireguard { job, result } => {
                 if self.overlays.completed(&job, result, std::time::Instant::now()) {

@@ -101,49 +101,54 @@ pub fn label_writers(ruleset: &Value) -> Vec<(String, Vec<u8>)> {
 pub struct SipHelpers {
     /// `FAMILY TABLE CHAIN handle N`.
     pub rules: Vec<String>,
-    /// A rule of iptables-nft has a `CT` target, whose options `nft`
-    /// does not show: `iptables-nft-save` tells.
-    pub xt_ct: bool,
+    /// The families where a rule of iptables-nft has a `CT` target, whose
+    /// options `nft` does not show: `iptables-nft-save` tells.
+    pub xt_ct: std::collections::BTreeSet<Family>,
 }
 
 pub fn sip_helpers(ruleset: &Value, downlinks: &[String]) -> SipHelpers {
-    let key = |o: &Value, name: &str| {
-        (
-            o["family"].as_str().unwrap_or("").to_owned(),
-            o["table"].as_str().unwrap_or("").to_owned(),
-            o[name].as_str().unwrap_or("").to_owned(),
-        )
-    };
-    let sip: Vec<(String, String, String)> = objects(ruleset)
+    fn key<'a>(o: &'a Value, name: &str) -> (&'a str, &'a str, &'a str) {
+        let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("");
+        (s("family"), s("table"), s(name))
+    }
+    let sip: Vec<(&str, &str, &str)> = objects(ruleset)
         .filter_map(|o| o.get("ct helper"))
         .filter(|h| h["type"] == "sip")
         .map(|h| key(h, "name"))
         .collect();
-    let hooks: std::collections::BTreeMap<(String, String, String), Option<&str>> = objects(ruleset)
+    let hooks: std::collections::BTreeMap<(&str, &str, &str), Option<&str>> = objects(ruleset)
         .filter_map(|o| o.get("chain"))
         .map(|c| (key(c, "name"), c["hook"].as_str()))
         .collect();
     let mut out = SipHelpers::default();
     for r in objects(ruleset).filter_map(|o| o.get("rule")) {
-        let (family, table, chain) = key(r, "chain");
-        if !["ip", "ip6", "inet"].contains(&family.as_str()) || (family == "inet" && table == TABLE) {
+        let k @ (family, table, chain) = key(r, "chain");
+        if !["ip", "ip6", "inet"].contains(&family) || (family == "inet" && table == TABLE) {
             continue;
         }
         let expr = r.get("expr").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-        out.xt_ct |= expr
+        if expr
             .iter()
-            .any(|s| s["xt"]["type"] == "target" && s["xt"]["name"] == "CT");
-        let hook = hooks
-            .get(&(family.clone(), table.clone(), chain.clone()))
+            .any(|s| s["xt"]["type"] == "target" && s["xt"]["name"] == "CT")
+        {
+            match family {
+                "ip" => out.xt_ct.insert(Family::V4),
+                "ip6" => out.xt_ct.insert(Family::V6),
+                _ => {
+                    out.xt_ct.extend(Family::ALL);
+                    true
+                }
+            };
+        }
+        if hooks
+            .get(&k)
             .copied()
-            .flatten();
-        if hook.is_some_and(|h| h != "prerouting" && h != "forward") {
+            .flatten()
+            .is_some_and(|h| h != "prerouting" && h != "forward")
+        {
             continue;
         }
-        let named = |v: &Value| {
-            v.as_str()
-                .is_some_and(|n| sip.contains(&(family.clone(), table.clone(), n.to_owned())))
-        };
+        let named = |v: &Value| v.as_str().is_some_and(|n| sip.contains(&(family, table, n)));
         let assigns = expr.iter().filter_map(|s| s.get("ct helper")).any(|v| match v {
             Value::String(_) => named(v),
             _ => match v["map"]["data"]["set"].as_array() {
@@ -151,15 +156,17 @@ pub fn sip_helpers(ruleset: &Value, downlinks: &[String]) -> SipHelpers {
                 None => sip.iter().any(|(f, t, _)| *f == family && *t == table),
             },
         });
-        let literal = |v: &Value| v.as_str().filter(|n| !n.contains('*')).map(str::to_owned);
+        fn literal(v: &Value) -> Option<&str> {
+            v.as_str().filter(|n| !n.contains('*'))
+        }
         let elsewhere = expr.iter().filter_map(|s| s.get("match")).any(|m| {
-            let names: Option<Vec<String>> = match &m["right"] {
+            let names: Option<Vec<&str>> = match &m["right"] {
                 Value::String(_) => literal(&m["right"]).map(|n| vec![n]),
                 v => v["set"].as_array().and_then(|a| a.iter().map(literal).collect()),
             };
             m["left"]["meta"]["key"] == "iifname"
                 && (m["op"] == "==" || m["op"] == "in")
-                && names.is_some_and(|n| !n.iter().any(|i| downlinks.contains(i)))
+                && names.is_some_and(|n| !n.iter().any(|i| downlinks.iter().any(|d| d == i)))
         });
         if assigns && !elsewhere {
             out.rules.push(format!(
@@ -647,7 +654,7 @@ mod tests {
                 "inet t sub handle 10"
             ]
         );
-        assert!(found.xt_ct);
+        assert!(!found.xt_ct.is_empty());
         let saved = "*raw\n:PREROUTING ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\n:voip - [0:0]\n\
 -A PREROUTING -i lan -p udp -m udp --dport 5060 -j CT --helper sip\n\
 -A PREROUTING -i wan0 -p udp -m udp --dport 5060 -j CT --helper sip\n\

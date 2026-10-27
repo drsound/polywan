@@ -229,6 +229,10 @@ pub struct Entry {
     raw_original: Vec<u8>,
 }
 
+/// What names an entry when a dump repeats it (PK10-D2): the original
+/// tuple, the zones and the id.
+pub type Identity = (Tuple, (Option<u16>, Option<u16>), u16, u32);
+
 impl Entry {
     pub fn is_ipv4(&self) -> bool {
         self.original.src.is_ipv4()
@@ -251,6 +255,12 @@ impl Entry {
         self.status & IPS_DST_NAT != 0
     }
 
+    /// What recovery and the reset may move (FR-UDP-3, FR-UDP-6): the
+    /// default zone, no destination NAT, no helper, not expected.
+    pub fn movable(&self) -> bool {
+        self.default_zone() && !self.destination_nat() && self.helper.is_none() && !self.expected()
+    }
+
     pub fn offloaded(&self) -> bool {
         self.status & IPS_OFFLOAD != 0
     }
@@ -259,9 +269,7 @@ impl Entry {
         if self.is_ipv4() { AF_INET } else { AF_INET6 }
     }
 
-    /// What names the entry when a dump repeats it (PK10-D2): the original
-    /// tuple, the zones and the id.
-    pub fn identity(&self) -> (Tuple, (Option<u16>, Option<u16>), u16, u32) {
+    pub fn identity(&self) -> Identity {
         (self.original, self.tuple_zones, self.zone, self.id)
     }
 

@@ -38,7 +38,8 @@ fn transport_set(m: u32) -> String {
     format!("transport_{m:08x}")
 }
 
-fn portal_set(id: UplinkId) -> String {
+/// The set gating uplink `id`'s portal-login window (FR-KS-10).
+pub fn portal_set(id: UplinkId) -> String {
     format!("portal_{id}")
 }
 

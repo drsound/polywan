@@ -478,12 +478,16 @@ pub async fn ruleset(nft: &Path) -> Result<Value, String> {
     json(nft, &["-j", "-t", "list", "ruleset"]).await
 }
 
-/// The raw tables of iptables-nft, both families, as `iptables-nft-save -t
+/// The raw tables of iptables-nft in `families`, as `iptables-nft-save -t
 /// raw` writes them: the options of its `CT` targets, which `nft` shows
 /// as opaque (FR-UDP-5). Best effort, bounded.
-pub async fn iptables_raw() -> Result<String, String> {
+pub async fn iptables_raw(families: &std::collections::BTreeSet<crate::model::Family>) -> Result<String, String> {
     let mut out = String::new();
-    for program in ["iptables-nft-save", "ip6tables-nft-save"] {
+    for f in families {
+        let program = match f {
+            crate::model::Family::V4 => "iptables-nft-save",
+            crate::model::Family::V6 => "ip6tables-nft-save",
+        };
         let spec = crate::subprocess::Spec {
             program: program.into(),
             args: vec!["-t".into(), "raw".into()],

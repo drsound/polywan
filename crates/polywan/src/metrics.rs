@@ -43,11 +43,7 @@ pub struct Totals {
 /// One path's UDP recovery totals.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Recovery {
-    pub examined: u64,
-    pub deleted: u64,
-    pub ended: u64,
-    pub refused: u64,
-    pub failed: u64,
+    pub counts: crate::doc::event::RecoveryCounts,
     pub reselected: u64,
 }
 
@@ -296,7 +292,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             "polywan_udp_recovery_examined_total",
             "counter",
             "Entries examined by UDP recovery's evaluations.",
-            recovery(&|r| r.examined),
+            recovery(&|r| r.counts.examined),
         );
         family(
             "polywan_udp_recovery_entries_total",
@@ -305,11 +301,12 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             c.recovery
                 .iter()
                 .flat_map(|((u, fam), r)| {
+                    let c = &r.counts;
                     [
-                        ("deleted", r.deleted),
-                        ("ended", r.ended),
-                        ("refused", r.refused),
-                        ("failed", r.failed),
+                        ("deleted", c.deleted),
+                        ("ended", c.ended),
+                        ("refused", c.refused),
+                        ("failed", c.failed),
                     ]
                     .map(|(result, n)| (format!("{},result=\"{result}\"", path(u, fam.key())), n.to_string()))
                 })
@@ -439,11 +436,13 @@ mod tests {
         c.recovery.insert(
             ("a".into(), Family::V4),
             Recovery {
-                examined: 9,
-                deleted: 4,
-                refused: 1,
+                counts: crate::doc::event::RecoveryCounts {
+                    examined: 9,
+                    deleted: 4,
+                    refused: 1,
+                    ..Default::default()
+                },
                 reselected: 2,
-                ..Recovery::default()
             },
         );
         let text = render(&status(), &Mutex::new(c), &f);

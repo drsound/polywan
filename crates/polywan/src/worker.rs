@@ -133,7 +133,10 @@ pub enum NftJob {
     },
     /// The raw tables of iptables-nft, for its SIP helper assignments
     /// (FR-UDP-5).
-    IptablesRaw { seq: u64 },
+    IptablesRaw {
+        seq: u64,
+        families: std::collections::BTreeSet<Family>,
+    },
 }
 
 /// Jobs of the conntrack lane (design note 10 D3).
@@ -822,9 +825,9 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
                 counters: nftctl::counters(&nft, record).await,
                 chains: if chains { Some(nftctl::chains(&nft).await) } else { None },
             },
-            NftJob::IptablesRaw { seq } => Done::IptablesRaw {
+            NftJob::IptablesRaw { seq, families } => Done::IptablesRaw {
                 seq,
-                saved: nftctl::iptables_raw().await,
+                saved: nftctl::iptables_raw(&families).await,
             },
         };
         if done.send(report.into()).await.is_err() {

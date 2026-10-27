@@ -77,7 +77,7 @@ pub fn stage(
             f.portal
                 .iter()
                 .filter_map(&uplink_of)
-                .find(|u| open(&format!("portal_{u}")))
+                .find(|u| open(&crate::nft::portal_set(*u)))
         })
         .flatten();
     let overlays = f
@@ -129,10 +129,7 @@ pub fn deletes(e: &Entry, healthy: &BTreeSet<UplinkId>, d: Fallthrough) -> bool 
     let mut members = l.members().filter_map(UplinkId::new).peekable();
     let claimed = members.peek().is_some();
     e.original.protocol == IPPROTO_UDP
-        && e.default_zone()
-        && !e.destination_nat()
-        && e.helper.is_none()
-        && !e.expected()
+        && e.movable()
         && (members.any(|m| healthy.contains(&m))
             || l.has(BIT_F)
                 && match d {

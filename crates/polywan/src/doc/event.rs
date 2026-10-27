@@ -85,6 +85,27 @@ pub struct RecoveryCounts {
     pub failed: u64,
 }
 
+impl RecoveryCounts {
+    /// Adds another evaluation's counts.
+    pub fn add(&mut self, c: &RecoveryCounts) {
+        self.examined += c.examined;
+        self.deleted += c.deleted;
+        self.ended += c.ended;
+        self.refused += c.refused;
+        self.failed += c.failed;
+    }
+}
+
+impl std::fmt::Display for RecoveryCounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} examined, {} deleted, {} ended meanwhile, {} refused, {} failed",
+            self.examined, self.deleted, self.ended, self.refused, self.failed
+        )
+    }
+}
+
 /// The counts of a reset (FR-UDP-6).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
