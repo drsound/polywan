@@ -87,6 +87,10 @@ pub struct ForgetAnswer {
     /// Why the forget is `incomplete` (FR-MARK-4).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// For an uplink, the conntrack entries whose label bit this clear
+    /// cleared (FR-API-3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleared: Option<u64>,
 }
 
 /// The answer of `launch` and `attach` (FR-API-3); a refusal is an

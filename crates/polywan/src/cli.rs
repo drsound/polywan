@@ -620,7 +620,7 @@ pub async fn forget(
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
             ) =>
         {
-            serde_json::to_value(forget_offline(config, kind, name, lock)?)?
+            serde_json::to_value(forget_offline(config, kind, name, lock).await?)?
         }
         Err(e) => return Err(anyhow::anyhow!("{}: {e} (not retried offline)", socket.display())),
     };
@@ -632,6 +632,9 @@ pub async fn forget(
             kind.word(),
             answer["number"]
         );
+        if let Some(n) = answer["cleared"].as_u64() {
+            crate::say!("its conntrack label bit was cleared on {n} entries");
+        }
     }
     if answer["result"] != "released" {
         return Err(fail(
@@ -644,7 +647,11 @@ pub async fn forget(
 
 /// Offline: root, the trusted configuration and the instance lock
 /// (FR-MARK-4, IMPL-6); the manifest must be one this release recognises.
-fn forget_offline(
+/// An uplink's label clear runs here, then its id is released (design
+/// note 10 D6): no daemon applies a table meanwhile, and the clear checks
+/// that no rule left in the kernel (a table kept at the last stop
+/// included) still writes the bit.
+async fn forget_offline(
     path: &Path,
     kind: crate::config::BindingKind,
     name: &str,
@@ -662,8 +669,25 @@ fn forget_offline(
         .manifest()
         .map_err(|e| anyhow::anyhow!(crate::state::unrecognised_coded(&e)))?
         .ok_or_else(|| anyhow::anyhow!("no manifest in {}: nothing is recorded", cfg.state_dir.display()))?;
-    crate::worker::forget(&dir, &mut m, kind, name, &cfg, Path::new(crate::state::PIN_DIR))
-        .map_err(|(code, e)| anyhow::anyhow!("forget {} {name}: {}: {e}", kind.word(), code.as_str()))
+    let mut answer = crate::worker::forget(&dir, &mut m, kind, name, &cfg, Path::new(crate::state::PIN_DIR))
+        .map_err(|(code, e)| anyhow::anyhow!("forget {} {name}: {}: {e}", kind.word(), code.as_str()))?;
+    let pending = m.pending_clears.iter().find(|p| p.key == name).cloned();
+    if let (crate::config::BindingKind::Uplink, Some(p), None) = (kind, pending, &answer.reason) {
+        let done = crate::flows::clear(64 + p.number, &cfg.firewall.nft_path, &crate::flows::Cancel::default()).await;
+        answer.cleared = Some(done.cleared);
+        match done.incomplete {
+            Some(why) => answer.reason = Some(why),
+            None => {
+                let mut changed = m.clone();
+                changed
+                    .release_cleared(&p.key, p.number, &p.since)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                dir.write_manifest(&changed)?;
+                answer.result = crate::doc::ForgetResult::Released;
+            }
+        }
+    }
+    Ok(answer)
 }
 
 /// Prints a test's reports; an error if a channel did not succeed or none

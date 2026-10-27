@@ -1537,6 +1537,15 @@
     "ForgetAnswer": {
       "description": "The answer of `forget`.",
       "properties": {
+        "cleared": {
+          "description": "For an uplink, the conntrack entries whose label bit this clear\ncleared (FR-API-3).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "kind": {
           "$ref": "#/$defs/BindingKind"
         },

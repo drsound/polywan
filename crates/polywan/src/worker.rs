@@ -11,7 +11,10 @@
 //! overwrite a newer one) and runs its jobs one at a time, health
 //! checkpoints after every administrative job and only the latest of them;
 //! the WireGuard lane reads the overlays' devices through generic netlink,
-//! never behind slow work of the others (design note 9 D3).
+//! never behind slow work of the others (design note 9 D3); the conntrack
+//! lane runs the operations on conntrack entries one at a time, whose
+//! dumps never wait behind `nft` or manifest writes nor delay them
+//! (design note 10 D3).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -130,6 +133,17 @@ pub enum NftJob {
     },
 }
 
+/// Jobs of the conntrack lane (design note 10 D3).
+pub enum CtJob {
+    /// Clears a forgotten uplink's label bit (FR-MARK-4).
+    Clear {
+        seq: u64,
+        bit: u8,
+        nft: PathBuf,
+        cancel: crate::flows::Cancel,
+    },
+}
+
 /// Jobs of the persistence lane.
 pub enum PersistJob {
     /// Records the baselines write-ahead and applies the settings of a
@@ -155,6 +169,14 @@ pub enum PersistJob {
     Relinquish { seq: u64, keys: Vec<String> },
     /// The drain intent, durably before it is applied (FR-SEL-3).
     Drain { seq: u64, state: DrainState },
+    /// Releases an uplink's id once its label clear completed
+    /// (FR-MARK-4): only the clear recorded with `number` and `since`.
+    Release {
+        seq: u64,
+        key: String,
+        number: u8,
+        since: String,
+    },
     /// `forget KIND NAME` against the running configuration (FR-MARK-4).
     Forget {
         seq: u64,
@@ -239,6 +261,17 @@ pub enum Done {
         seq: u64,
         result: Result<(), String>,
     },
+    /// A label clear ended (FR-MARK-4).
+    Cleared {
+        seq: u64,
+        result: crate::flows::Cleared,
+    },
+    /// An uplink's id released, or why not; the lane's manifest.
+    Released {
+        seq: u64,
+        result: Result<(), String>,
+        manifest: Manifest,
+    },
     /// What `forget` did, or why not; the lane's manifest either way.
     Forgotten {
         seq: u64,
@@ -293,6 +326,7 @@ pub struct Lanes {
     nft: mpsc::Sender<NftJob>,
     persist: mpsc::Sender<PersistJob>,
     wireguard: mpsc::Sender<crate::overlay::track::Job>,
+    conntrack: mpsc::Sender<CtJob>,
     done: mpsc::Sender<Item>,
 }
 
@@ -326,15 +360,17 @@ impl Lanes {
         state_dir: StateDir,
         manifest: Manifest,
         done: mpsc::Sender<Item>,
-    ) -> (Lanes, [tokio::task::JoinHandle<()>; 3]) {
+    ) -> (Lanes, [tokio::task::JoinHandle<()>; 4]) {
         let (nft, nft_rx) = mpsc::channel(LANE_QUEUE);
         let (persist, persist_rx) = mpsc::channel(LANE_QUEUE);
         let (wireguard, wireguard_rx) = mpsc::channel(LANE_QUEUE);
+        let (conntrack, conntrack_rx) = mpsc::channel(LANE_QUEUE);
         let handles = [
             io.handle().spawn(nft_lane(nft_rx, done.clone())),
             io.handle()
                 .spawn(persist_lane(persist_rx, done.clone(), state_dir, manifest)),
             io.handle().spawn(wireguard_lane(wireguard_rx, done.clone())),
+            io.handle().spawn(conntrack_lane(conntrack_rx, done.clone())),
         ];
         (
             Lanes {
@@ -342,6 +378,7 @@ impl Lanes {
                 nft,
                 persist,
                 wireguard,
+                conntrack,
                 done,
             },
             handles,
@@ -361,6 +398,11 @@ impl Lanes {
     /// Queues a read of the WireGuard lane.
     pub fn wireguard(&self, job: crate::overlay::track::Job) -> Result<(), Lost> {
         self.wireguard.try_send(job).map_err(Lost::from)
+    }
+
+    /// Queues a job of the conntrack lane.
+    pub fn conntrack(&self, job: CtJob) -> Result<(), Lost> {
+        self.conntrack.try_send(job).map_err(Lost::from)
     }
 
     /// Asks tailscaled for its state (design note 9 D15).
@@ -766,6 +808,21 @@ async fn wireguard_lane(mut jobs: mpsc::Receiver<crate::overlay::track::Job>, do
     }
 }
 
+/// The conntrack lane: one job at a time (design note 10 D3).
+async fn conntrack_lane(mut jobs: mpsc::Receiver<CtJob>, done: mpsc::Sender<Item>) {
+    while let Some(job) = jobs.recv().await {
+        let report = match job {
+            CtJob::Clear { seq, bit, nft, cancel } => Done::Cleared {
+                seq,
+                result: crate::flows::clear(bit, &nft, &cancel).await,
+            },
+        };
+        if done.send(report.into()).await.is_err() {
+            return;
+        }
+    }
+}
+
 async fn persist_lane(
     mut jobs: mpsc::Receiver<PersistJob>,
     done: mpsc::Sender<Item>,
@@ -942,6 +999,26 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             };
             (Some(report), manifest)
         }
+        PersistJob::Release {
+            seq,
+            key,
+            number,
+            since,
+        } => {
+            let mut changed = manifest.clone();
+            let result = changed
+                .release_cleared(&key, number, &since)
+                .and_then(|()| dir.write_manifest(&changed).map_err(|e| e.to_string()));
+            if result.is_ok() {
+                manifest = changed;
+            }
+            let report = Done::Released {
+                seq,
+                result,
+                manifest: manifest.clone(),
+            };
+            (Some(report), manifest)
+        }
         PersistJob::Window { seq, record } => {
             // The fault-injection step of AS-70's failed write.
             let result = crate::test_hooks::step("persist the window record")
@@ -979,7 +1056,7 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
 /// keys (no resolution, so that a capacity refusal never prevents the
 /// forget that resolves it), then the manifest written before the answer.
 /// An uplink's label clear is recorded durably and stays pending, its id
-/// reserved, until the clear completes (implementation package 10); a
+/// reserved, until the caller's clear completes (design note 10 D6); a
 /// group is released only once no pinned link of it remains (§12: until
 /// package 14 removes them, only when none exists). `manifest` changes
 /// only when the write succeeded.
@@ -1001,6 +1078,7 @@ pub fn forget(
         name: name.to_owned(),
         number: number.into(),
         reason,
+        cleared: None,
     };
     if kind == BindingKind::Group
         && let Forgotten::Released { number } = outcome
@@ -1024,15 +1102,11 @@ pub fn forget(
         Forgotten::Released { number } => answer(ForgetResult::Released, number, None),
         Forgotten::Pending { number } => {
             // The clear follows the durable record: a crash here leaves it
-            // pending and the id reserved (AS-76's interruption).
+            // pending and the id reserved (AS-76's interruption). The
+            // caller runs it (design note 10 D6): `incomplete` without a
+            // reason until then.
             crate::test_hooks::step("forget: clear labels").map_err(|e| internal(e.to_string()))?;
-            answer(
-                ForgetResult::Incomplete,
-                number,
-                Some(
-                    "the uplink's conntrack label bit must be cleared before its id is released, which this development build cannot do yet (implementation package 10); the clear stays pending and the id reserved".into(),
-                ),
-            )
+            answer(ForgetResult::Incomplete, number, None)
         }
     })
 }

@@ -7,6 +7,7 @@
 //! and sends only its own marker, read without `netlink-proto`, which
 //! matches replies by sequence number only (S3).
 
+pub mod conntrack;
 pub mod msg;
 pub mod nexthop;
 pub mod nftables;

@@ -89,6 +89,43 @@ pub fn label_writers(ruleset: &Value) -> Vec<(String, Vec<u8>)> {
     v
 }
 
+/// Who writes conntrack label bit `bit` (FR-MARK-4's clear, PK10-D16),
+/// in every table, PolyWAN's own included.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BitWriters {
+    /// Chains with a rule that sets the bit.
+    pub chains: Vec<String>,
+    /// Chains with a label write PolyWAN cannot resolve (a name, a map,
+    /// iptables-nft's `connlabel`), which may set it.
+    pub unresolved: Vec<String>,
+}
+
+pub fn bit_writers(ruleset: &Value, bit: u8) -> BitWriters {
+    let mut w = BitWriters::default();
+    let rules = objects(ruleset).filter_map(|o| o.get("rule"));
+    for r in rules {
+        let place = place(r, "chain");
+        let expr = r.get("expr").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        for s in expr {
+            let label = s.get("mangle").filter(|m| m["key"]["ct"]["key"] == "label");
+            let xt = s
+                .get("xt")
+                .and_then(|x| x["name"].as_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("connlabel"));
+            let into = match (label.map(|m| m["value"].as_u64()), xt) {
+                (Some(Some(b)), _) if b == u64::from(bit) => &mut w.chains,
+                (Some(Some(_)), _) => continue,
+                (Some(None), _) | (None, true) => &mut w.unresolved,
+                (None, false) => continue,
+            };
+            if !into.contains(&place) {
+                into.push(place.clone());
+            }
+        }
+    }
+    w
+}
+
 /// What an expression gives each bit of a mark it is written to: `keep`,
 /// the bit is the mark's own; `zero` and `one`, a known constant (an
 /// abstract evaluation over the operations nft lists).
@@ -485,6 +522,32 @@ mod tests {
             ),
         ]);
         assert_eq!(label_writers(&r), [("inet fw c".to_owned(), vec![63, 70])]);
+    }
+
+    /// FR-MARK-4's clear: writers of one bit in every table, PolyWAN's
+    /// included; unresolved writes may be any bit.
+    #[test]
+    fn writers_of_one_bit_in_every_table() {
+        let r = rules(&[
+            (
+                "inet polywan",
+                r#"[{"mangle":{"key":{"ct":{"key":"label"}},"value":64}},{"mangle":{"key":{"ct":{"key":"label"}},"value":67}}]"#,
+            ),
+            (
+                "inet fw",
+                r#"[{"mangle":{"key":{"ct":{"key":"label"}},"value":"vpn"}}]"#,
+            ),
+            ("ip raw", r#"[{"xt":{"type":"match","name":"connlabel"}}]"#),
+            ("ip other", r#"[{"mangle":{"key":{"ct":{"key":"label"}},"value":68}}]"#),
+        ]);
+        assert_eq!(
+            bit_writers(&r, 67),
+            BitWriters {
+                chains: vec!["inet polywan c".to_owned()],
+                unresolved: vec!["inet fw c".to_owned(), "ip raw c".to_owned()],
+            }
+        );
+        assert!(bit_writers(&r, 69).chains.is_empty());
     }
 
     /// FR-ROUTE-10: a write that preserves the field is no writer, as nft

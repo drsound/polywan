@@ -24,8 +24,8 @@ use crate::discover::{self, Discovered};
 use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer, StrategyWithoutCandidates};
 use crate::doc::finding::logged;
 use crate::doc::{
-    Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Finding, HealthState, Object, ObjectKind, ReloadResult,
-    RepairedKind, SelectionReason, Severity, StartKind, StepKind, WriteResult,
+    Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Finding, ForgetResult, HealthState, Object, ObjectKind,
+    ReloadResult, RepairedKind, SelectionReason, Severity, StartKind, StepKind, WriteResult,
 };
 use crate::events::{self, Bus, EventBody, NewEvent};
 use crate::external;
@@ -241,6 +241,15 @@ enum Active {
     },
     /// `forget KIND NAME` in the persistence lane (FR-MARK-4).
     Forgetting { seq: u64, reply: oneshot::Sender<Answer> },
+    /// `forget uplink NAME` waiting for its label clear and the id's
+    /// release, answered `incomplete` after [`COMMAND_WAIT`] (design note
+    /// 10 D6).
+    Clearing {
+        key: String,
+        number: u8,
+        since: Instant,
+        reply: oneshot::Sender<Answer>,
+    },
     /// Applied when the applied generation reaches `target`, which the pass
     /// after the change sets (FR-REC-5).
     Applying {
@@ -331,6 +340,30 @@ impl Pending {
 /// How long a command waits for its application before it answers that
 /// it is still pending (within the API's deadline, FR-API-4).
 const COMMAND_WAIT: Duration = Duration::from_secs(8);
+
+/// A label clear in the conntrack lane, then the id's release in the
+/// persistence lane (FR-MARK-4, design note 10 D6).
+struct Clearing {
+    seq: u64,
+    key: String,
+    number: u8,
+    /// The pending clear's record, which the release must match.
+    since: String,
+    cancel: crate::flows::Cancel,
+    /// The entries cleared, once the clear completed and the release runs.
+    cleared: Option<u64>,
+}
+
+/// A recent release, so that a repeated `forget uplink NAME` reports it
+/// (PK10-D10).
+struct Receipt {
+    key: String,
+    number: u8,
+    cleared: u64,
+}
+
+/// Releases remembered for repeated `forget` commands.
+const RECEIPTS: usize = 16;
 
 /// The settings of one scope and whether they are managed or only checked.
 type SysctlJob = (Vec<sysctl::Setting>, bool);
@@ -574,6 +607,11 @@ struct Daemon {
     /// it receives.
     mail: Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>,
     command: Option<Active>,
+    clearing: Option<Clearing>,
+    /// Keys whose clear did not complete: retried at the next full
+    /// reconciliation or by a repeated `forget uplink` (FR-MARK-4).
+    clear_failed: BTreeSet<String>,
+    receipts: VecDeque<Receipt>,
     layout: Layout,
     scope: Scope,
     protocol: u8,
@@ -806,6 +844,32 @@ fn change_event(
 }
 
 /// The kind of a failed step (FR-REC-5).
+/// `forget uplink`'s answer once its id is released (FR-API-3).
+fn released_answer(key: &str, number: u8, cleared: u64) -> ForgetAnswer {
+    ForgetAnswer {
+        result: ForgetResult::Released,
+        kind: config::BindingKind::Uplink,
+        name: key.to_owned(),
+        number: number.into(),
+        reason: None,
+        cleared: Some(cleared),
+    }
+}
+
+/// `forget uplink`'s answer while its clear is pending (FR-MARK-4).
+fn forget_incomplete(key: &str, number: u8, reason: String, cleared: Option<u64>) -> Answer {
+    let a = ForgetAnswer {
+        result: ForgetResult::Incomplete,
+        kind: config::BindingKind::Uplink,
+        name: key.to_owned(),
+        number: number.into(),
+        reason: Some(reason),
+        cleared,
+    };
+    info!(name = %a.name, number = a.number, reason = a.reason.as_deref().unwrap_or(""), "forget: incomplete");
+    Answer::json(StatusCode::OK, &a)
+}
+
 fn step_kind(kind: FailureKind) -> StepKind {
     match kind {
         FailureKind::Route => StepKind::Route,
@@ -1104,6 +1168,9 @@ pub async fn run(opts: Options) -> Result<()> {
         notify_config: watch::channel(Arc::new(cfg.notify.clone())).0,
         mail: None,
         command: None,
+        clearing: None,
+        clear_failed: BTreeSet::new(),
+        receipts: VecDeque::new(),
         protocol: cfg.routing.route_protocol,
         layout,
         scope,
@@ -1207,7 +1274,7 @@ pub async fn run(opts: Options) -> Result<()> {
         inbox_tx.clone(),
     ));
     let reconciler = tokio::spawn(reconcile::run(client, d.protocol, reconciler_rx, observer_tx));
-    let [nft_lane, persist_lane, wireguard_lane] = lane_handles;
+    let [nft_lane, persist_lane, wireguard_lane, conntrack_lane] = lane_handles;
     let supervised = supervise(vec![
         ("the observer", watch_result(observer)),
         ("the reconciler", watch_result(reconciler)),
@@ -1215,6 +1282,7 @@ pub async fn run(opts: Options) -> Result<()> {
         ("the nftables lane", watch_unit(nft_lane)),
         ("the persistence lane", watch_unit(persist_lane)),
         ("the WireGuard lane", watch_unit(wireguard_lane)),
+        ("the conntrack lane", watch_unit(conntrack_lane)),
     ]);
     d.managers_reader = managers_reader;
     // FR-KS-12: the files' `AllowedIPs` before the first pass, whose table
@@ -3187,6 +3255,21 @@ impl Daemon {
     /// FR-MARK-4: `forget KIND NAME`, decided against the running
     /// configuration in the persistence lane, which owns the manifest.
     fn start_forget(&mut self, kind: config::BindingKind, name: String, reply: oneshot::Sender<Answer>) {
+        // A clear that completed after the first request's answer.
+        if kind == config::BindingKind::Uplink
+            && self.manifest.number(kind, &name).is_none()
+            && let Some(r) = self.receipts.iter().find(|r| r.key == name)
+        {
+            let _ = reply.send(Answer::json(
+                StatusCode::OK,
+                &released_answer(&r.key, r.number, r.cleared),
+            ));
+            return;
+        }
+        if kind == config::BindingKind::Uplink {
+            // Asked again: a failed clear is retried now.
+            self.clear_failed.remove(&name);
+        }
         let seq = self.next_seq();
         match self.lanes.persist(PersistJob::Forget {
             seq,
@@ -3210,6 +3293,23 @@ impl Daemon {
             return;
         };
         let answer = match result {
+            // An uplink's pending clear: the answer waits for the clear and
+            // the release (design note 10 D6).
+            Ok(a)
+                if a.kind == config::BindingKind::Uplink
+                    && a.result == ForgetResult::Incomplete
+                    && a.reason.is_none() =>
+            {
+                self.command = Some(Active::Clearing {
+                    key: a.name,
+                    number: u8::try_from(a.number).unwrap_or_default(),
+                    since: Instant::now(),
+                    reply,
+                });
+                self.status_dirty = true;
+                self.dirty = true;
+                return;
+            }
             Ok(a) => {
                 info!(kind = a.kind.word(), name = %a.name, number = a.number, result = a.result.as_str(), reason = a.reason.as_deref().unwrap_or(""), "forget");
                 Answer::json(StatusCode::OK, &a)
@@ -3220,6 +3320,130 @@ impl Daemon {
         // A pending clear is a finding of the status (FR-MARK-4).
         self.status_dirty = true;
         self.intent_written();
+    }
+
+    /// Starts the next pending label clear (FR-MARK-4, design note 10 D6):
+    /// one at a time, never during a reload, once the table applied is
+    /// known and the running configuration's (no rule of PolyWAN's then
+    /// writes a forgotten uplink's bit; the job checks the whole ruleset).
+    fn dispatch_clear(&mut self) {
+        if self.clearing.is_some()
+            || self.reload.is_some()
+            || self.applied_generation != self.desired_generation
+            || self.applied_routing().windows.is_none()
+        {
+            return;
+        }
+        let Some(p) = self
+            .manifest
+            .pending_clears
+            .iter()
+            .find(|p| !self.clear_failed.contains(&p.key) && !self.cfg.config.uses(config::BindingKind::Uplink, &p.key))
+            .cloned()
+        else {
+            return;
+        };
+        let seq = self.next_seq();
+        let cancel = crate::flows::Cancel::default();
+        let job = worker::CtJob::Clear {
+            seq,
+            bit: 64 + p.number,
+            nft: self.cfg.firewall.nft_path.clone(),
+            cancel: cancel.clone(),
+        };
+        match self.lanes.conntrack(job) {
+            Ok(()) => {
+                info!(uplink = %p.key, number = p.number, "clearing the forgotten uplink's conntrack label bit");
+                self.clearing = Some(Clearing {
+                    seq,
+                    key: p.key,
+                    number: p.number,
+                    since: p.since,
+                    cancel,
+                    cleared: None,
+                });
+            }
+            Err(Lost::Full) => {}
+            Err(Lost::Closed) => self.lost(),
+        }
+    }
+
+    fn cleared(&mut self, seq: u64, result: crate::flows::Cleared) {
+        if !self
+            .clearing
+            .as_ref()
+            .is_some_and(|c| c.seq == seq && c.cleared.is_none())
+        {
+            return;
+        }
+        if let Some(why) = result.incomplete {
+            let c = self.clearing.take().expect("checked");
+            warn!(uplink = %c.key, cleared = result.cleared, "forget_incomplete: the label clear did not complete: {why}");
+            self.clear_failed.insert(c.key.clone());
+            self.answer_clear(&c.key, forget_incomplete(&c.key, c.number, why, Some(result.cleared)));
+            self.intent_written();
+            return;
+        }
+        let seq = self.next_seq();
+        let c = self.clearing.as_mut().expect("checked");
+        c.cleared = Some(result.cleared);
+        c.seq = seq;
+        let job = PersistJob::Release {
+            seq,
+            key: c.key.clone(),
+            number: c.number,
+            since: c.since.clone(),
+        };
+        match self.lanes.persist(job) {
+            Ok(()) => {}
+            Err(Lost::Full) => {
+                // Retried with a new clear at the next full reconciliation.
+                let c = self.clearing.take().expect("checked");
+                self.clear_failed.insert(c.key);
+                self.intent_written();
+            }
+            Err(Lost::Closed) => self.lost(),
+        }
+    }
+
+    fn released(&mut self, seq: u64, result: std::result::Result<(), String>) {
+        let Some(c) = self.clearing.take_if(|c| c.seq == seq && c.cleared.is_some()) else {
+            return;
+        };
+        let cleared = c.cleared.unwrap_or_default();
+        let answer = match result {
+            Ok(()) => {
+                info!(uplink = %c.key, number = c.number, cleared, "forget: label bit cleared, id released");
+                if self.receipts.len() == RECEIPTS {
+                    self.receipts.pop_front();
+                }
+                self.receipts.retain(|r| r.key != c.key);
+                self.receipts.push_back(Receipt {
+                    key: c.key.clone(),
+                    number: c.number,
+                    cleared,
+                });
+                Answer::json(StatusCode::OK, &released_answer(&c.key, c.number, cleared))
+            }
+            Err(e) => {
+                warn!(uplink = %c.key, "forget_incomplete: the id was not released: {e}");
+                self.clear_failed.insert(c.key.clone());
+                forget_incomplete(&c.key, c.number, e, Some(cleared))
+            }
+        };
+        self.answer_clear(&c.key, answer);
+        self.status_dirty = true;
+        self.intent_written();
+    }
+
+    /// Answers the `forget` waiting for `key`'s clear, if any.
+    fn answer_clear(&mut self, key: &str, answer: Answer) {
+        if let Some(Active::Clearing { reply, .. }) = self
+            .command
+            .take_if(|c| matches!(c, Active::Clearing { key: k, .. } if k == key))
+        {
+            let _ = reply.send(answer);
+        }
     }
 
     /// The drain intent is durable: it applies now, and the command waits
@@ -3274,6 +3498,15 @@ impl Daemon {
     /// Answers the command in progress once applied, or once it waited too
     /// long.
     fn check_command(&mut self) {
+        if let Some(Active::Clearing { since, .. }) = &self.command {
+            if since.elapsed() >= COMMAND_WAIT
+                && let Some(Active::Clearing { key, number, reply, .. }) = self.command.take()
+            {
+                let why = "the conntrack label clear is still running, or waits for PolyWAN's table to be applied; PolyWAN completes it by itself, and the same forget command reports its outcome";
+                let _ = reply.send(forget_incomplete(&key, number, why.to_owned(), None));
+            }
+            return;
+        }
         let Some(Active::Applying { target, since, .. }) = &self.command else {
             return;
         };
@@ -4949,7 +5182,6 @@ impl Daemon {
     /// owed (IMPL-4, `applied::Outstanding`). The windows are those of the
     /// table applied, only while nothing says it is not the one installed
     /// (CG-R12).
-    #[expect(dead_code, reason = "packages 9, 10 and 12 read it")]
     fn applied_routing(&self) -> applied::Routing {
         let tables = self.layout.tables();
         let own = |s: &BTreeSet<(Family, u32)>| s.iter().any(|(_, t)| tables.contains(t));
@@ -5449,6 +5681,8 @@ impl Daemon {
             self.nft_missing = true;
         }
         self.route_failed.clear();
+        // FR-MARK-4: pending clears are retried.
+        self.clear_failed.clear();
         self.full_pass = true;
         self.dirty = true;
     }
@@ -5590,6 +5824,13 @@ impl Daemon {
             self.command,
             Some(Active::Persisting { .. } | Active::Forgetting { .. })
         ) {
+            self.reload_deferred = true;
+            return;
+        }
+        // A reload may bring the uplink back: its clear stops at the next
+        // batch and the reload waits for it (design note 10 D6, PK10-D5).
+        if let Some(c) = &self.clearing {
+            c.cancel.cancel();
             self.reload_deferred = true;
             return;
         }
@@ -5937,6 +6178,11 @@ impl Daemon {
                 self.set_manifest(manifest);
                 self.forgotten(seq, result);
             }
+            Done::Cleared { seq, result } => self.cleared(seq, result),
+            Done::Released { seq, result, manifest } => {
+                self.set_manifest(manifest);
+                self.released(seq, result);
+            }
             Done::Wireguard { job, result } => {
                 if self.overlays.completed(&job, result, std::time::Instant::now()) {
                     self.dirty = true;
@@ -5971,6 +6217,7 @@ impl Daemon {
                 }
             }
             self.check_command();
+            self.dispatch_clear();
             self.dispatch_wireguard();
             self.dispatch_tailscale();
             if let Some(e) = self.fatal.take() {

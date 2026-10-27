@@ -25,6 +25,7 @@ pub mod duration;
 pub mod endpoints;
 pub mod events;
 pub mod external;
+pub mod flows;
 pub mod forwarding;
 pub mod health;
 pub mod heartbeat;

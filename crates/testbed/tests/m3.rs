@@ -1446,7 +1446,7 @@ fn a_reload_signal_keeps_a_drain_being_written() -> Result<()> {
 /// reports success with the applied generation, or the validation errors
 /// (only to the client and the log: the public `reload_failed` event has a
 /// fixed message); `forget KIND NAME` through the control socket for
-/// each kind's refusals, a released selection and a pending uplink.
+/// each kind's refusals, a released selection and a released uplink.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn api_reload_and_forget() -> Result<()> {
@@ -1500,12 +1500,14 @@ fn api_reload_and_forget() -> Result<()> {
         ),
         (Some("released"), Some("selection"), Some(1))
     );
-    let out = forget("uplink", "a")?;
-    assert_eq!(out.status.code(), Some(1), "{}", polywan::output_text(&out));
+    let out = succeeded(forget("uplink", "a")?)?;
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
-    assert_eq!(answer["result"], "incomplete", "{answer}");
-    assert!(answer["reason"].as_str().is_some_and(|r| !r.is_empty()), "{answer}");
-    // A renamed uplink is a new key with a new id while a's stays reserved.
+    assert_eq!(
+        (answer["result"].as_str(), answer["number"].as_u64()),
+        (Some("released"), Some(1)),
+        "{answer}"
+    );
+    // A renamed uplink is a new key: it takes the lowest free id, a's.
     let reuse = polywan::ipv4(&ab()).replace("name = \"a\"", "name = \"fiber\"");
     succeeded(f.reload_with(&reuse)?)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(15))?;
@@ -1513,7 +1515,7 @@ fn api_reload_and_forget() -> Result<()> {
         .as_array()
         .and_then(|u| u.iter().find(|u| u["name"] == "fiber").map(|u| u["id"].as_u64()))
         .flatten();
-    assert_eq!(fiber, Some(3), "ids 1 (a, pending) and 2 (b) are taken");
+    assert_eq!(fiber, Some(1), "a's id was released, 2 (b) is taken");
     Ok(())
 }
 

@@ -1370,8 +1370,8 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
         ]
     );
 
-    // forget: refused while configured; for a removed uplink the clear is
-    // recorded and pending, the id reserved.
+    // forget: refused while configured; a removed uplink's label clear
+    // runs (no entry carries its bit here) and its id is released.
     let socket = f.control_socket().display().to_string();
     let out = f.cli_config(&["forget", "uplink", "a", "--socket", &socket])?;
     assert!(
@@ -1379,22 +1379,24 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
         "{}",
         polywan::output_text(&out)
     );
-    let out = f.cli_config(&["forget", "uplink", "c", "--json", "--socket", &socket])?;
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "incomplete exits with 1: {}",
-        polywan::output_text(&out)
-    );
+    let out = polywan::succeeded(f.cli_config(&["forget", "uplink", "c", "--json", "--socket", &socket])?)?;
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     assert_eq!(
-        (answer["result"].as_str(), answer["number"].as_u64()),
-        (Some("incomplete"), Some(3))
+        (
+            answer["result"].as_str(),
+            answer["number"].as_u64(),
+            answer["cleared"].as_u64()
+        ),
+        (Some("released"), Some(3), Some(0))
     );
     let status = f.status()?;
-    ::polywan::doc::testing::expect_code(&status, ::polywan::doc::Code::ForgetIncomplete);
-    assert_eq!(status["bindings"]["pending_clears"][0]["uplink"], "c");
-    assert!(uplink_bindings(&f)?.contains(&("c".into(), 3, false)), "still reserved");
+    assert!(
+        status["bindings"]["pending_clears"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{status}"
+    );
+    assert!(!uplink_bindings(&f)?.iter().any(|(k, ..)| k == "c"), "released");
 
     // A fresh state directory, twice, with the same file: the same ids.
     let reordered = [UplinkSpec::new(Uplink::B), UplinkSpec::new(Uplink::A)];
@@ -1409,15 +1411,15 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
     Ok(())
 }
 
-/// AS-19 and FR-MARK-4: `forget uplink` records its label clear in the
-/// manifest before anything else; a crash right after that record (at the
-/// clear's step) leaves the clear pending and the id reserved across the
-/// restart, `status` shows `forget_incomplete`, a repeated `forget uplink`
-/// reports `incomplete` again, and a new uplink never takes the id. The
-/// clear itself and the release are implementation package 10's (AS-76).
+/// AS-19, AS-76 and FR-MARK-4: `forget uplink` records its label clear in
+/// the manifest before anything else; a crash right after that record (at
+/// the clear's step) leaves the clear pending and the id reserved across
+/// the restart, so that a new uplink never takes it; the restarted daemon
+/// repeats the clear by itself and releases the id, which a repeated
+/// `forget uplink` then reports; offline, the key is gone.
 #[test]
 #[ignore = "needs root and network namespaces"]
-fn as19_forget_uplink_stays_pending_across_a_crash() -> Result<()> {
+fn as19_forget_uplink_is_repeated_after_a_crash() -> Result<()> {
     let t = build();
     let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
     let faults = Faults::new(&mut f);
@@ -1440,23 +1442,38 @@ fn as19_forget_uplink_stays_pending_across_a_crash() -> Result<()> {
     ]))?;
     f.start(&t)?;
     f.wait_installed(&t)?;
-    assert_eq!(
-        uplink_bindings(&f)?,
-        [("a".into(), 1, false), ("b".into(), 2, true), ("c".into(), 3, true)]
+    // The pending clear is repeated after the crash, then the id released;
+    // c was bound at the start while 1 was still reserved.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while uplink_bindings(&f)?.iter().any(|(k, ..)| k == "a") {
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "a's id not released: {:?}",
+            uplink_bindings(&f)?
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(uplink_bindings(&f)?, [("b".into(), 2, true), ("c".into(), 3, true)]);
+    let manifest = state_body(&f.state.join("manifest.json"), "manifest")?;
+    assert!(
+        manifest["pending_clears"].as_array().is_none_or(Vec::is_empty),
+        "{manifest}"
     );
-    let status = f.status()?;
-    ::polywan::doc::testing::expect_code(&status, ::polywan::doc::Code::ForgetIncomplete);
-    let out = f.cli_config(&["forget", "uplink", "a", "--json", "--socket", &socket])?;
-    assert_eq!(out.status.code(), Some(1), "{}", polywan::output_text(&out));
+    let out = polywan::succeeded(f.cli_config(&["forget", "uplink", "a", "--json", "--socket", &socket])?)?;
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     assert_eq!(
         (answer["result"].as_str(), answer["number"].as_u64()),
-        (Some("incomplete"), Some(1))
+        (Some("released"), Some(1)),
+        "the release, reported again"
     );
     f.stop()?;
-    // Offline too.
+    // Offline the key is no longer recorded.
     let out = f.cli_config(&["forget", "uplink", "a", "--json", "--socket", &socket])?;
-    assert_eq!(out.status.code(), Some(1), "{}", polywan::output_text(&out));
+    assert!(
+        !out.status.success() && polywan::output_text(&out).contains("not_found"),
+        "{}",
+        polywan::output_text(&out)
+    );
     Ok(())
 }
 

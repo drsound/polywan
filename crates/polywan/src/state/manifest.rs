@@ -383,8 +383,8 @@ impl Manifest {
         Ok(Forgotten::Released { number })
     }
 
-    /// Releases an uplink's id once its label clear has completed (FR-MARK-4,
-    /// implementation package 10): the binding, its `nat` history and its
+    /// Releases an uplink's id once its label clear has completed
+    /// (FR-MARK-4): the binding, its `nat` history and its
     /// pending clear go in the same change, which [`Manifest::validate`]
     /// requires (one without the others is corrupt).
     pub fn release_uplink(&mut self, key: &str) -> Option<u8> {
@@ -394,6 +394,24 @@ impl Manifest {
         self.nat.remove(key);
         self.pending_clears.retain(|p| p.key != key);
         Some(number)
+    }
+
+    /// Releases an uplink's id after its label clear completed: only the
+    /// clear recorded with `number` and `since` (design note 10 D6), so
+    /// that a clear that ran before the uplink came back and was forgotten
+    /// again never releases the later one.
+    pub fn release_cleared(&mut self, key: &str, number: u8, since: &str) -> Result<(), String> {
+        if !self
+            .pending_clears
+            .iter()
+            .any(|p| p.key == key && p.number == number && p.since == since)
+        {
+            return Err(format!(
+                "uplink {key:?} has no pending clear of number {number} recorded at {since}"
+            ));
+        }
+        self.release_uplink(key);
+        Ok(())
     }
 
     /// Records the baseline of a sysctl the first time PolyWAN changes it.
@@ -571,7 +589,11 @@ interface = "wanb"
             m.forget(BindingKind::Uplink, "a", &only_b.config, "t"),
             Ok(Forgotten::Pending { number: 1 })
         );
-        assert_eq!(m.release_uplink("a"), Some(1));
+        // Only the clear recorded with that number and time releases it.
+        assert!(m.release_cleared("a", 1, "earlier").is_err());
+        assert!(m.release_cleared("a", 2, "t").is_err());
+        assert_eq!(m.number(BindingKind::Uplink, "a"), Some(1));
+        m.release_cleared("a", 1, "t").unwrap();
         m.validate().unwrap();
         let framed = Framed {
             format: Kind::Manifest.format(),

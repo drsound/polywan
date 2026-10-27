@@ -365,6 +365,7 @@ mod tests {
                 name: "old".into(),
                 number: 3,
                 reason: None,
+                cleared: Some(12),
             }),
             doc(&ForgetAnswer {
                 result: ForgetResult::Incomplete,
@@ -372,6 +373,7 @@ mod tests {
                 name: "old".into(),
                 number: 3,
                 reason: Some("the label clear is pending".into()),
+                cleared: None,
             }),
             doc(&LaunchAnswer {
                 result: LaunchResult::Unattached,
