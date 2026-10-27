@@ -162,6 +162,7 @@ pub enum CtJob {
         endpoints: Vec<std::net::SocketAddr>,
         /// The router's addresses: the transport's sources.
         router: std::collections::BTreeSet<std::net::IpAddr>,
+        cancel: crate::flows::Cancel,
     },
 }
 
@@ -880,9 +881,10 @@ async fn conntrack_lane(mut jobs: mpsc::Receiver<CtJob>, done: mpsc::Sender<Item
                 listen_port,
                 endpoints,
                 router,
+                cancel,
             } => Done::Transport {
                 seq,
-                result: crate::flows::transport(listen_port, &endpoints, &router).await,
+                result: crate::flows::transport(listen_port, &endpoints, &router, &cancel).await,
             },
         };
         if done.send(report.into()).await.is_err() {

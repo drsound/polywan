@@ -694,7 +694,7 @@ struct Daemon {
     /// the last lookup of its transport; the lookup in flight, with the
     /// applied generation it was queued at.
     transport_lines: BTreeMap<String, TransportLine>,
-    transport_flight: Option<(u64, crate::overlay::track::NotConnecting, u64)>,
+    transport_flight: Option<(u64, crate::overlay::track::NotConnecting, u64, crate::flows::Cancel)>,
     layout: Layout,
     scope: Scope,
     protocol: u8,
@@ -3613,6 +3613,8 @@ impl Daemon {
         if !self.table_known(&self.applied_routing()) {
             return;
         }
+        // A transport lookup ahead in the lane yields (PK10-R25).
+        self.cancel_transport();
         let seq = self.next_seq();
         let cancel = crate::flows::Cancel::default();
         let job = worker::CtJob::Clear {
@@ -3684,10 +3686,12 @@ impl Daemon {
         let answer = match result {
             Ok(()) => {
                 info!(uplink = %c.key, number = c.number, cleared, "forget: label bit cleared, id released");
-                // FR-UDP-1: a removed path stays failed until forgotten.
+                // FR-UDP-1: a removed path stays failed until forgotten;
+                // its findings go with it (PK10-R26).
                 self.recovery
                     .failed
                     .retain(|_, f| f.removed.as_ref().is_none_or(|r| r.uplink != c.key));
+                self.set_unlabelled();
                 if self.receipts.len() == RECEIPTS {
                     self.receipts.pop_front();
                 }
@@ -3806,6 +3810,7 @@ impl Daemon {
         }
         let plan = self.reset_plan(uplink.as_deref(), dry_run);
         let inputs = (plan.paths.clone(), plan.direction.downlinks.clone());
+        self.cancel_transport();
         let seq = self.next_seq();
         let cancel = crate::flows::Cancel::default();
         let job = worker::CtJob::Reset {
@@ -4122,6 +4127,14 @@ impl Daemon {
             .map(|k| (*k, judged[k].clone()))
             .collect();
         self.dispatch_recovery(keys);
+    }
+
+    /// Stops the transport lookup in flight, for a clear or a reset behind
+    /// it in the lane (PK10-R25).
+    fn cancel_transport(&self) {
+        if let Some((.., c)) = &self.transport_flight {
+            c.cancel();
+        }
     }
 
     /// Stops the evaluation in flight before its next batch (PK10-D7).
@@ -4698,21 +4711,23 @@ impl Daemon {
             return;
         }
         let seq = self.next_seq();
+        let cancel = crate::flows::Cancel::default();
         let job = worker::CtJob::Transport {
             seq,
             listen_port,
             endpoints: n.endpoints.clone(),
             router: self.system.addresses.values().map(|a| a.address).collect(),
+            cancel: cancel.clone(),
         };
         match self.lanes.conntrack(job) {
-            Ok(()) => self.transport_flight = Some((seq, n, self.applied_generation)),
+            Ok(()) => self.transport_flight = Some((seq, n, self.applied_generation, cancel)),
             Err(Lost::Full) => {}
             Err(Lost::Closed) => self.lost(),
         }
     }
 
     fn transport_read(&mut self, seq: u64, result: std::result::Result<Vec<(bool, u32)>, String>) {
-        let Some((_, key, generation)) = self.transport_flight.take_if(|(s, ..)| *s == seq) else {
+        let Some((_, key, generation, _)) = self.transport_flight.take_if(|(s, ..)| *s == seq) else {
             return;
         };
         let mask = self.cfg.routing.fwmark_mask;
@@ -6598,10 +6613,14 @@ impl Daemon {
 
     /// External mode's evidence is gone: UDP recovery's evaluation in
     /// flight stops before its next batch, to run again once a comparison
-    /// matches (PK10-R22).
+    /// matches (PK10-R22); a reset that deletes stops too, its label rules
+    /// no longer known (PK10-R24).
     fn forget_external(&mut self) {
         self.external_matched = None;
         self.cancel_recovery();
+        if let Some(r) = self.resetting.as_ref().filter(|r| !r.dry_run) {
+            r.cancel.cancel();
+        }
     }
 
     /// Another process changed PolyWAN's table (`pid`, when known): in

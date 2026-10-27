@@ -160,7 +160,7 @@ pub const LISTED: usize = 10_000;
 const REMEMBERED: usize = 65_536;
 
 /// Why a reset stopped when the State cancelled it (PK10-R1).
-const CANCELLED: &str = "cancelled by a reload that turned UDP recovery off or changed the uplinks, downlinks or translations the reset judges; run it again if needed";
+const CANCELLED: &str = "cancelled by a reload that turned UDP recovery off or changed the uplinks, downlinks or translations the reset judges, or by a change of the loaded table that may have removed its label rules; run it again if needed";
 
 /// What a reset judges, frozen when it is queued (design note 10 D9).
 #[derive(Clone, Debug)]
@@ -580,10 +580,34 @@ pub async fn transport(
     listen_port: u16,
     endpoints: &[std::net::SocketAddr],
     router: &BTreeSet<IpAddr>,
+    cancel: &Cancel,
+) -> Result<Vec<(bool, u32)>, String> {
+    tokio::time::timeout(
+        TRANSPORT_BUDGET,
+        transport_dumps(listen_port, endpoints, router, cancel),
+    )
+    .await
+    .unwrap_or_else(|_| Err("the lookup exceeded its time".into()))
+}
+
+/// A transport lookup's bounds (PK10-R25): it never holds the conntrack
+/// lane for long, and a device with more endpoint ports is not looked up
+/// (its line stays unnamed).
+const TRANSPORT_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+const TRANSPORT_PORTS: usize = 8;
+
+async fn transport_dumps(
+    listen_port: u16,
+    endpoints: &[std::net::SocketAddr],
+    router: &BTreeSet<IpAddr>,
+    cancel: &Cancel,
 ) -> Result<Vec<(bool, u32)>, String> {
     let mut by_port: BTreeMap<(bool, u16), BTreeSet<IpAddr>> = BTreeMap::new();
     for e in endpoints {
         by_port.entry((e.is_ipv6(), e.port())).or_default().insert(e.ip());
+    }
+    if by_port.len() > TRANSPORT_PORTS {
+        return Err(format!("more than {TRANSPORT_PORTS} endpoint ports"));
     }
     let mut out = Vec::new();
     for ((ipv6, port), addresses) in by_port {
@@ -595,6 +619,9 @@ pub async fn transport(
         };
         let mut dump = Dump::start(filter).map_err(|e| format!("conntrack dump: {e}"))?;
         while let Some(entries) = dump.next().await.map_err(|e| format!("conntrack dump: {e}"))? {
+            if cancel.cancelled() {
+                return Err("cancelled for a clear or a reset".into());
+            }
             out.extend(
                 entries
                     .iter()
