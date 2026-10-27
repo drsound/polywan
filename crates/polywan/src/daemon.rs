@@ -4741,13 +4741,15 @@ impl Daemon {
                     .map(|u| (u.name.as_str(), mask.encode(FieldValue::path(u.id)))),
             )
             .map(str::to_owned),
-            // What was named stands until a lookup succeeds.
+            // What was named stands, with its own time of renewal, until a
+            // lookup succeeds (PK10-F11).
             Err(e) => {
                 debug!(overlay = %key.interface, "the transport's entries were not read: {e}");
-                self.transport_lines
-                    .get(&key.interface)
-                    .filter(|c| c.key == key)
-                    .and_then(|c| c.line.clone())
+                if self.transport_lines.get(&key.interface).is_some_and(|c| c.key == key) {
+                    self.refresh_connect();
+                    return;
+                }
+                None
             }
         };
         self.transport_lines.insert(
@@ -5021,8 +5023,10 @@ impl Daemon {
             // A path a reload adds while unavailable may carry labelled
             // flows (its uplink's id retained from before, whatever recovery
             // did meanwhile): its cause holds from the start, as at startup
-            // (PK10-R15, R19).
-            let first = d.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
+            // (PK10-R15, R19); the discovery's own reason, not the
+            // overrides above, which hold for a moment on every new path
+            // (PK10-F10).
+            let first = raw.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
             let p = self
                 .paths
                 .entry(key)
@@ -6604,9 +6608,12 @@ impl Daemon {
 
     /// The administrator's table changed, or a change may have been lost
     /// (FR-FW-2): it is compared again, unknown until then, and a listing
-    /// in flight is stale (PK10-R18, R21).
+    /// in flight is stale (PK10-R18, R21). Work in flight is cancelled only
+    /// if the comparison no longer matches (`forget_external`): an
+    /// administrator's frequent set updates do not stop every evaluation
+    /// (PK10-F13).
     fn external_changed(&mut self) {
-        self.forget_external();
+        self.external_matched = None;
         self.table_changes += 1;
         self.inspect_nft(false);
     }

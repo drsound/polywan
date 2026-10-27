@@ -42,8 +42,8 @@ pub struct Stage {
     /// are installed for the family.
     pub portal: Option<UplinkId>,
     /// A portal-login window is open for the family and its lookup and a
-    /// route installed, but no next hop names a line (PK10-R16): the stage
-    /// gives no known usable path.
+    /// route installed, but no hop is the open window's line (PK10-R16,
+    /// F12): the stage gives no known usable path.
     pub portal_unknown: bool,
     /// What the overlays whose default-stage lookup is installed cover
     /// together through their interfaces.
@@ -91,8 +91,10 @@ pub fn stage(
                 .any(|(name, v)| name.starts_with("portal_") && v.iter().any(|(wf, _)| *wf == family))
         })
     };
-    let portal_unknown =
-        portal.is_none() && installed && f.portal.iter().any(|h| uplink_of(h).is_none()) && any_window();
+    // A window open while no installed hop's line has one (an unknown
+    // line, or a route left for another line): no known usable path
+    // (PK10-R16, F12).
+    let portal_unknown = portal.is_none() && installed && any_window();
     let overlays = f
         .overlays
         .iter()
