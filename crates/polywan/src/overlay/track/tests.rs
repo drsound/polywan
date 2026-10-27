@@ -516,9 +516,13 @@ fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
     both(&mut t, 800);
     let failing = t.not_connecting(start + NOT_CONNECTING);
     assert_eq!(names(failing.clone()), ["wg0"]);
-    // Design note 10 D13: where the failing peer's transport tries to go.
+    // Design note 10 D13: where the transport goes, every peer's endpoint
+    // (a line is named only when all leave through it, PK10-R11).
     assert_eq!(failing[0].listen_port, Some(51820), "from the latest read");
-    assert_eq!(failing[0].endpoints, ["192.0.2.1:51820".parse().unwrap()]);
+    assert_eq!(
+        failing[0].endpoints,
+        ["192.0.2.1:51820".parse().unwrap(), "192.0.2.9:51820".parse().unwrap()]
+    );
 }
 
 #[test]

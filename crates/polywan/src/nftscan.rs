@@ -156,8 +156,10 @@ pub fn sip_helpers(ruleset: &Value, downlinks: &[String]) -> SipHelpers {
                 None => sip.iter().any(|(f, t, _)| *f == family && *t == table),
             },
         });
+        // A wildcard or a named set (`@name`) is not understood: the rule
+        // may apply (PK10-R9).
         fn literal(v: &Value) -> Option<&str> {
-            v.as_str().filter(|n| !n.contains('*'))
+            v.as_str().filter(|n| !n.contains('*') && !n.starts_with('@'))
         }
         let elsewhere = expr.iter().filter_map(|s| s.get("match")).any(|m| {
             let names: Option<Vec<&str>> = match &m["right"] {
@@ -623,7 +625,7 @@ mod tests {
 
     /// FR-UDP-5 over the listing of `nft -j list ruleset` (nft 1.1.7, cur):
     /// a SIP helper object named by a rule, by a map, in a jumped-to
-    /// chain; an FTP helper, an output chain and a rule limited to other
+    /// chain, behind a named interface set; an FTP helper, an output chain and a rule limited to other
     /// interfaces are left out; iptables-nft's `CT` target asks for
     /// `iptables-nft-save`.
     #[test]
@@ -639,6 +641,7 @@ mod tests {
 {"rule": {"family": "inet", "table": "t", "chain": "pre", "handle": 7, "expr": [{"match": {"op": "==", "left": {"payload": {"protocol": "udp", "field": "dport"}}, "right": 5061}}, {"ct helper": {"map": {"key": {"payload": {"protocol": "udp", "field": "dport"}}, "data": {"set": [[5061, "sip-5060"]]}}}}]}},
 {"rule": {"family": "inet", "table": "t", "chain": "pre", "handle": 8, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "wan0"}}, {"ct helper": "sip-5060"}]}},
 {"rule": {"family": "inet", "table": "t", "chain": "pre", "handle": 9, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "lan*"}}, {"ct helper": "sip-5060"}]}},
+{"rule": {"family": "inet", "table": "t", "chain": "pre", "handle": 13, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "@lan_interfaces"}}, {"ct helper": "sip-5060"}]}},
 {"rule": {"family": "inet", "table": "t", "chain": "pre", "handle": 11, "expr": [{"ct helper": "ftp-21"}]}},
 {"rule": {"family": "inet", "table": "t", "chain": "sub", "handle": 10, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": {"set": ["lan", "wan0"]}}}, {"ct helper": "sip-5060"}]}},
 {"rule": {"family": "inet", "table": "t", "chain": "out", "handle": 12, "expr": [{"ct helper": "sip-5060"}]}},
@@ -651,10 +654,11 @@ mod tests {
                 "inet t pre handle 5",
                 "inet t pre handle 7",
                 "inet t pre handle 9",
+                "inet t pre handle 13",
                 "inet t sub handle 10"
             ]
         );
-        assert!(!found.xt_ct.is_empty());
+        assert_eq!(found.xt_ct, [Family::V4].into(), "the CT target's family only");
         let saved = "*raw\n:PREROUTING ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\n:voip - [0:0]\n\
 -A PREROUTING -i lan -p udp -m udp --dport 5060 -j CT --helper sip\n\
 -A PREROUTING -i wan0 -p udp -m udp --dport 5060 -j CT --helper sip\n\

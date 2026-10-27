@@ -504,6 +504,10 @@ pub async fn iptables_raw(families: &std::collections::BTreeSet<crate::model::Fa
         if !o.end.success() {
             return Err(format!("{program}: {} {}", o.end, o.stderr.escaped()));
         }
+        // A partial listing may miss the rules sought (PK10-R10).
+        if o.stdout.truncated {
+            return Err(format!("{program}: the listing exceeds what is read"));
+        }
         out += &String::from_utf8_lossy(&o.stdout.data);
     }
     Ok(out)

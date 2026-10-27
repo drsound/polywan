@@ -400,6 +400,20 @@ struct Resetting {
 /// The paths and downlinks a reset judges.
 type ResetInputs = (Vec<crate::flows::ResetPath>, BTreeSet<u32>);
 
+/// A not-connecting overlay's line (FR-KS-13, design note 10 D13): what
+/// its transport tried when looked up, the line its entries named, and
+/// when: the lookup is done again once the routing applied changes (the
+/// transport may move) or after [`LINE_REFRESH`].
+struct TransportLine {
+    key: crate::overlay::track::NotConnecting,
+    line: Option<String>,
+    generation: u64,
+    at: Instant,
+}
+
+/// How long a not-connecting overlay's line stands without a new lookup.
+const LINE_REFRESH: Duration = Duration::from_secs(60);
+
 /// A recovery evaluation in the conntrack lane (FR-UDP-3): one uplink's
 /// failed paths with the H and D it judges; cancelled when they change.
 struct Recovering {
@@ -677,10 +691,10 @@ struct Daemon {
     /// The listing of iptables-nft's raw tables in flight (FR-UDP-5).
     sip_flight: Option<u64>,
     /// FR-KS-13's lines (design note 10 D13): per not-connecting overlay,
-    /// what its transport tried when looked up and the line its entries
-    /// name; the lookup in flight.
-    transport_lines: BTreeMap<String, (crate::overlay::track::NotConnecting, Option<String>)>,
-    transport_flight: Option<(u64, crate::overlay::track::NotConnecting)>,
+    /// the last lookup of its transport; the lookup in flight, with the
+    /// applied generation it was queued at.
+    transport_lines: BTreeMap<String, TransportLine>,
+    transport_flight: Option<(u64, crate::overlay::track::NotConnecting, u64)>,
     layout: Layout,
     scope: Scope,
     protocol: u8,
@@ -3956,6 +3970,7 @@ impl Daemon {
         crate::recovery::Judged {
             fallthrough: crate::recovery::decide(key.uplink, &stage, &healthy, self.cfg.routing.overlay_kill_switch),
             healthy,
+            delete: self.paths.iter().any(|(p, r)| p.family == f && r.machine.is_up()),
         }
     }
 
@@ -4087,12 +4102,7 @@ impl Daemon {
                     family: k.family,
                     healthy: j.healthy.clone(),
                     fallthrough: j.fallthrough,
-                    // FR-UDP-3: nothing when every path of the family is
-                    // unhealthy; the evaluation still counts.
-                    delete: self
-                        .paths
-                        .iter()
-                        .any(|(p, r)| p.family == k.family && r.machine.is_up()),
+                    delete: j.delete,
                     ifindex,
                 }
             })
@@ -4174,7 +4184,9 @@ impl Daemon {
                 )
                 .path(&r.uplink, key.family),
             );
-            let Some(f) = self.recovery.failed.get_mut(key) else {
+            // A cancelled evaluation judged inputs that changed: what it
+            // did is counted above, the next one judges again (PK10-R8).
+            let Some(f) = self.recovery.failed.get_mut(key).filter(|_| !cancelled) else {
                 continue;
             };
             if complete {
@@ -4182,7 +4194,7 @@ impl Daemon {
                 f.retry = None;
                 f.refused = c.refused;
                 counted.push((*key, done.unlabelled));
-            } else if !cancelled {
+            } else {
                 f.retry = Some(Instant::now() + crate::recovery::RETRY);
             }
         }
@@ -4594,10 +4606,12 @@ impl Daemon {
             let mut lookup = None;
             for n in failing {
                 let line = match self.transport_lines.get(&n.interface) {
-                    Some((key, line)) if *key == n => line.clone(),
-                    _ if n.listen_port.is_none() || n.endpoints.is_empty() => {
-                        self.transport_lines.insert(n.interface.clone(), (n.clone(), None));
-                        None
+                    _ if n.listen_port.is_none() || n.endpoints.is_empty() => None,
+                    Some(c) if c.key == n => {
+                        if c.generation != self.applied_generation || c.at.elapsed() >= LINE_REFRESH {
+                            lookup.get_or_insert_with(|| n.clone());
+                        }
+                        c.line.clone()
                     }
                     _ => {
                         lookup.get_or_insert_with(|| n.clone());
@@ -4639,14 +4653,14 @@ impl Daemon {
             endpoints: n.endpoints.clone(),
         };
         match self.lanes.conntrack(job) {
-            Ok(()) => self.transport_flight = Some((seq, n)),
+            Ok(()) => self.transport_flight = Some((seq, n, self.applied_generation)),
             Err(Lost::Full) => {}
             Err(Lost::Closed) => self.lost(),
         }
     }
 
     fn transport_read(&mut self, seq: u64, result: std::result::Result<Vec<(bool, u32)>, String>) {
-        let Some((_, key)) = self.transport_flight.take_if(|(s, _)| *s == seq) else {
+        let Some((_, key, generation)) = self.transport_flight.take_if(|(s, ..)| *s == seq) else {
             return;
         };
         let mask = self.cfg.routing.fwmark_mask;
@@ -4660,12 +4674,24 @@ impl Daemon {
                     .map(|u| (u.name.as_str(), mask.encode(FieldValue::path(u.id)))),
             )
             .map(str::to_owned),
+            // What was named stands until a lookup succeeds.
             Err(e) => {
                 debug!(overlay = %key.interface, "the transport's entries were not read: {e}");
-                None
+                self.transport_lines
+                    .get(&key.interface)
+                    .filter(|c| c.key == key)
+                    .and_then(|c| c.line.clone())
             }
         };
-        self.transport_lines.insert(key.interface.clone(), (key, line));
+        self.transport_lines.insert(
+            key.interface.clone(),
+            TransportLine {
+                key,
+                line,
+                generation,
+                at: Instant::now(),
+            },
+        );
         self.refresh_connect();
     }
 

@@ -139,11 +139,13 @@ pub fn deletes(e: &Entry, healthy: &BTreeSet<UplinkId>, d: Fallthrough) -> bool 
                 })
 }
 
-/// The H and D an evaluation used.
+/// The H and D an evaluation used, and whether it may delete: not when
+/// every path of the family is unhealthy (FR-UDP-3; it still counts).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Judged {
     pub healthy: BTreeSet<UplinkId>,
     pub fallthrough: Fallthrough,
+    pub delete: bool,
 }
 
 /// A path a reload removed (its uplink, or that family on it): evaluated
@@ -439,6 +441,7 @@ mod tests {
         s.failed.get_mut(&key).unwrap().judged = Some(Judged {
             healthy: ids(&[2]),
             fallthrough: Fallthrough::Yes,
+            delete: true,
         });
         s.reloaded();
         assert_eq!(s.failed[&key].judged, None, "a reload evaluates again");

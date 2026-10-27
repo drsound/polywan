@@ -105,8 +105,9 @@ struct Tunnel {
     /// (PK9-R16); and the last read on both clocks (a clock step resets the
     /// observation, PK9-D11).
     failing: BTreeMap<wireguard::PeerKey, (Instant, Instant)>,
-    /// The failing peers' current endpoints (FR-KS-13's line, design note
-    /// 10 D13).
+    /// Every peer's current endpoint (FR-KS-13's line, design note 10 D13:
+    /// the transport's entries name a line only when all leave through
+    /// it, PK10-R11).
     endpoints: BTreeSet<std::net::SocketAddr>,
     read_at: Option<(Instant, SystemTime)>,
     up: bool,
@@ -488,11 +489,7 @@ impl Tracker {
                             (false, _) => {}
                         }
                     }
-                    t.endpoints = peers
-                        .iter()
-                        .filter(|p| failing.contains_key(&p.key))
-                        .filter_map(|p| p.endpoint)
-                        .collect();
+                    t.endpoints = peers.iter().filter_map(|p| p.endpoint).collect();
                     t.failing = failing;
                     t.tx = peers.iter().map(|p| (p.key, p.tx_bytes)).collect();
                     if t.wireguard {
