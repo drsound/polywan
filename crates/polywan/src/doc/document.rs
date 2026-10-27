@@ -76,6 +76,7 @@ documents! {
     "ErrorBody": super::answer::ErrorBody,
     "DrainAnswer": super::answer::DrainAnswer,
     "ForgetAnswer": super::answer::ForgetAnswer,
+    "ResetAnswer": super::answer::ResetAnswer,
     "LaunchAnswer": super::answer::LaunchAnswer,
     "CheckAnswer": super::answer::CheckAnswer,
     "ReloadAnswer": super::answer::ReloadAnswer,

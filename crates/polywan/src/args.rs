@@ -143,6 +143,24 @@ pub enum Command {
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH, requires = "offline")]
         config: PathBuf,
     },
+    /// End, once, the forwarded UDP flows that UDP recovery cannot judge
+    /// (entries without PolyWAN's labels), so that their next packet is
+    /// routed as a new connection.
+    ResetUdpFlows {
+        /// Only this uplink's flows; without it, every uplink's, and those
+        /// of removed uplinks not forgotten yet.
+        #[arg(value_name = "UPLINK")]
+        uplink: Option<String>,
+        /// List the flows that would be reset, change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the answer as one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// The control socket.
+        #[arg(long, value_name = "PATH", default_value = config::DEFAULT_API_SOCKET)]
+        socket: PathBuf,
+    },
     /// Release the persisted number of a removed uplink, overlay, selection
     /// or group: through the control socket while the daemon runs, offline
     /// otherwise.

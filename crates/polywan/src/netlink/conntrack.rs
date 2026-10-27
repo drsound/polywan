@@ -259,6 +259,12 @@ impl Entry {
         if self.is_ipv4() { AF_INET } else { AF_INET6 }
     }
 
+    /// What names the entry when a dump repeats it (PK10-D2): the original
+    /// tuple as the kernel wrote it, the zone and the id.
+    pub fn identity(&self) -> (Vec<u8>, u16, u32) {
+        (self.raw_original.clone(), self.zone, self.id)
+    }
+
     /// An entry for tests, with its tuple encoded as the kernel would.
     #[cfg(test)]
     pub fn for_tests(original: Tuple, id: u32, mark: u32, labels: Option<Labels>) -> Entry {
@@ -705,6 +711,22 @@ impl Dump {
         self.done = parse_dump(&datagram, self.seq, &mut out)?;
         Ok(Some(out))
     }
+}
+
+/// Every entry `filter` selects in the calling thread's network
+/// namespace, read to the dump's end on a runtime of its own: the test
+/// harness's reader of a namespace's entries (it enters the namespace in a
+/// thread of its own first).
+pub fn dump_blocking(filter: Filter) -> Result<Vec<Entry>, Error> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(async {
+        let mut dump = Dump::start(filter)?;
+        let mut out = Vec::new();
+        while let Some(entries) = dump.next().await? {
+            out.extend(entries);
+        }
+        Ok(out)
+    })
 }
 
 /// Parses one datagram of the dump of `seq` into `out`; whether the dump

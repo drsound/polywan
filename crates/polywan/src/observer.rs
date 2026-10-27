@@ -65,7 +65,7 @@ async fn bounded<D: Dumper>(c: &D, filter: &Message) -> Result<Dump, KernelError
 }
 
 /// A dump, retried while the kernel flags it as interrupted.
-async fn dump<D: Dumper>(c: &D, filter: impl Into<Message>) -> Result<Dump, KernelError> {
+pub(crate) async fn dump<D: Dumper>(c: &D, filter: impl Into<Message>) -> Result<Dump, KernelError> {
     let filter = filter.into();
     let mut last = bounded(c, &filter).await?;
     for _ in 0..INTERRUPTED_RETRIES {

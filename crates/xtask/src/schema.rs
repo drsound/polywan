@@ -375,6 +375,29 @@ mod tests {
                 reason: Some("the label clear is pending".into()),
                 cleared: None,
             }),
+            doc(&ResetAnswer {
+                dry_run: true,
+                counts: polywan::doc::event::ResetCounts {
+                    selected: 10_002,
+                    excluded: 4,
+                    ..Default::default()
+                },
+                uplinks: vec![UplinkResetAnswer {
+                    uplink: "fiber".into(),
+                    counts: polywan::doc::event::ResetCounts {
+                        selected: 10_002,
+                        excluded: 4,
+                        ..Default::default()
+                    },
+                    candidates: Some(vec![UdpFlow {
+                        source: "192.168.1.20".parse().unwrap(),
+                        source_port: 5060,
+                        destination: "2001:db8::1".parse().unwrap(),
+                        destination_port: 5060,
+                    }]),
+                    not_listed: Some(2),
+                }],
+            }),
             doc(&LaunchAnswer {
                 result: LaunchResult::Unattached,
                 reason: Some(UnattachedReason::GroupsUnavailable),

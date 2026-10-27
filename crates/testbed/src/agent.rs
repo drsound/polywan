@@ -456,18 +456,50 @@ pub fn flow(dst: SocketAddr, interval: Duration, duration: Option<Duration>, rea
     rep
 }
 
-/// Sends `count` datagrams from `src_port` to `dst` (UDP sink), one per `interval`.
-pub fn udp_send(dst: SocketAddr, src_port: u16, count: u32, interval: Duration) -> Result<u32> {
-    let bind = if dst.is_ipv4() {
-        format!("0.0.0.0:{src_port}")
+/// Sends `count` datagrams from `src_port` to `dst` (UDP sink), one per
+/// `interval`, from `src` when given; with `ports` above 1, one datagram
+/// per round from each of the ports from `src_port` on, a socket at a time
+/// (a flow per port, thousands of them within the open-file limit).
+pub fn udp_send(
+    dst: SocketAddr,
+    src: Option<std::net::IpAddr>,
+    src_port: u16,
+    ports: u16,
+    count: u32,
+    interval: Duration,
+) -> Result<u32> {
+    let any = if dst.is_ipv4() {
+        std::net::IpAddr::from([0u8; 4])
     } else {
-        format!("[::]:{src_port}")
+        std::net::IpAddr::from([0u16; 8])
     };
-    let s = UdpSocket::bind(&bind).with_context(|| format!("binding {bind}"))?;
+    // IPv6 only: an IPv4 flow from the same port may run beside it.
+    let bind = |port: u16| -> Result<UdpSocket> {
+        let a = SocketAddr::new(src.unwrap_or(any), port);
+        let s = socket2::Socket::new(socket2::Domain::for_address(a), socket2::Type::DGRAM, None)?;
+        if a.is_ipv6() {
+            s.set_only_v6(true)?;
+        }
+        s.bind(&a.into()).with_context(|| format!("binding {a}"))?;
+        Ok(s.into())
+    };
+    let single = if ports <= 1 { Some(bind(src_port)?) } else { None };
     let mut sent = 0;
     for i in 0..count {
-        if s.send_to(format!("polywan-testbed {i}").as_bytes(), dst).is_ok() {
-            sent += 1;
+        let payload = format!("polywan-testbed {i}");
+        match &single {
+            Some(s) => sent += u32::from(s.send_to(payload.as_bytes(), dst).is_ok()),
+            None => {
+                for (n, p) in (src_port..src_port.saturating_add(ports)).enumerate() {
+                    sent += u32::from(bind(p)?.send_to(payload.as_bytes(), dst).is_ok());
+                    // About 16 000 new connections a second, which a
+                    // router's conntrack and ruleset in a namespace take
+                    // without overflowing its veth's backlog (1000).
+                    if n % 16 == 15 {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
         }
         thread::sleep(interval);
     }

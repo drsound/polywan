@@ -594,6 +594,84 @@ pub async fn reload(socket: &Path, if_digest: Option<&str>, json: bool) -> Resul
 /// `forget KIND NAME` (FR-MARK-4, §9): through the control socket while
 /// the daemon runs; offline only when no daemon listens, never after a
 /// permission or protocol failure. `incomplete` exits with 1 (FR-API-3).
+/// `reset-udp-flows` (FR-UDP-6): the counts per uplink, or a dry run's
+/// candidates; exits with 1 when entries could not be deleted.
+pub async fn reset_udp_flows(socket: &Path, uplink: Option<&str>, dry_run: bool, json: bool) -> Result<()> {
+    if let Some(u) = uplink
+        && !crate::config::valid_uplink_name(u)
+    {
+        bail!("{u:?} is not an uplink name");
+    }
+    let body = serde_json::json!({"uplink": uplink, "dry_run": dry_run}).to_string();
+    let (status, v) = post(socket, "/v1/udp-flows/reset", Some(body), api::DEADLINE)
+        .await
+        .with_context(|| socket.display().to_string())?;
+    if status != StatusCode::OK {
+        bail!(
+            "reset-udp-flows: {}: {}",
+            v["error"]["code"].as_str().unwrap_or(status.as_str()),
+            error_text(&v)
+        );
+    }
+    let n = |c: &serde_json::Value, k: &str| c[k].as_u64().unwrap_or(0);
+    if json {
+        crate::say!("{v}");
+    } else {
+        for u in v["uplinks"].as_array().into_iter().flatten() {
+            let (name, c) = (u["uplink"].as_str().unwrap_or("?"), &u["counts"]);
+            if dry_run {
+                crate::say!(
+                    "uplink {name}: {} flows would be reset ({} other UDP entries excluded)",
+                    n(c, "selected"),
+                    n(c, "excluded")
+                );
+                for f in u["candidates"].as_array().into_iter().flatten() {
+                    let at = |a: &str, p: &str| {
+                        let ip = f[a].as_str().unwrap_or("?");
+                        if ip.contains(':') {
+                            format!("[{ip}]:{}", f[p])
+                        } else {
+                            format!("{ip}:{}", f[p])
+                        }
+                    };
+                    crate::say!(
+                        "  udp {} -> {}",
+                        at("source", "source_port"),
+                        at("destination", "destination_port")
+                    );
+                }
+                if n(u, "not_listed") > 0 {
+                    crate::say!("  ({} more not listed)", n(u, "not_listed"));
+                }
+            } else {
+                crate::say!(
+                    "uplink {name}: {} selected, {} deleted, {} ended meanwhile, {} refused, {} excluded, {} failed",
+                    n(c, "selected"),
+                    n(c, "deleted"),
+                    n(c, "ended"),
+                    n(c, "refused"),
+                    n(c, "excluded"),
+                    n(c, "failed")
+                );
+            }
+        }
+    }
+    let c = &v["counts"];
+    if !dry_run && n(c, "refused") > 0 && !json {
+        crate::say!(
+            "{} accelerated flows were refused by the kernel (before Linux 6.1.32); run the reset again later",
+            n(c, "refused")
+        );
+    }
+    if n(c, "failed") > 0 {
+        bail!(
+            "reset-udp-flows: {} entries could not be deleted (see the daemon's log)",
+            n(c, "failed")
+        );
+    }
+    Ok(())
+}
+
 pub async fn forget(
     socket: &Path,
     kind: crate::config::BindingKind,

@@ -2440,6 +2440,29 @@
       ],
       "type": "object"
     },
+    "ResetAnswer": {
+      "description": "The answer of `reset-udp-flows` (FR-UDP-6, FR-API-3): the counts over\nevery uplink, and each uplink's.",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/ResetCounts"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "uplinks": {
+          "items": {
+            "$ref": "#/$defs/UplinkResetAnswer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "dry_run",
+        "counts",
+        "uplinks"
+      ],
+      "type": "object"
+    },
     "ResetCounts": {
       "description": "The counts of a reset (FR-UDP-6).",
       "properties": {
@@ -2807,6 +2830,38 @@
       ],
       "type": "string"
     },
+    "UdpFlow": {
+      "description": "A UDP entry's original direction.",
+      "properties": {
+        "destination": {
+          "format": "ip",
+          "type": "string"
+        },
+        "destination_port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "format": "ip",
+          "type": "string"
+        },
+        "source_port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source",
+        "source_port",
+        "destination",
+        "destination_port"
+      ],
+      "type": "object"
+    },
     "UnattachedReason": {
       "description": "Values of `UnattachedReason` (SPEC.md).",
       "enum": [
@@ -2816,6 +2871,39 @@
         "manager_unreachable"
       ],
       "type": "string"
+    },
+    "UplinkResetAnswer": {
+      "description": "One uplink's part of a reset: a configured uplink, or a reserved id by\nits key. A dry run lists its candidates, at most 10 000, and the number\nnot listed; `counts.selected` is their total.",
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/UdpFlow"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "counts": {
+          "$ref": "#/$defs/ResetCounts"
+        },
+        "not_listed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "uplink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uplink",
+        "counts"
+      ],
+      "type": "object"
     },
     "UplinkStatus": {
       "properties": {

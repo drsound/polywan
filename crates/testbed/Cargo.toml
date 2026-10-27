@@ -19,7 +19,9 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 socket2 = { version = "=0.6.5", features = ["all"] }
-nix = { workspace = true, features = ["signal"] }
+# `sched`: the scenarios read conntrack in the router's namespace from a
+# thread that enters it (setns).
+nix = { workspace = true, features = ["signal", "sched"] }
 toml.workspace = true
 # The vm level (src/machine/): the Proxmox API over HTTPS with the host's
 # public key pinned (rustls with ring, already the SMTP server's), and the

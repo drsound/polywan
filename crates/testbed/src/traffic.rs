@@ -349,6 +349,31 @@ impl Topology {
         Ok(())
     }
 
+    /// Starts one-way UDP flows from `node` to the UDP sink at `dst` in the
+    /// background ([`UdpFlows`]): from `src` when given, one from each
+    /// source port of `ports`, a datagram per port every `interval`, for
+    /// `count` rounds; stopped when dropped.
+    pub fn udp_flows(
+        &self,
+        node: Node,
+        src: Option<IpAddr>,
+        dst: IpAddr,
+        ports: std::ops::Range<u16>,
+        count: u32,
+        interval: Duration,
+    ) -> Result<UdpFlows> {
+        let mut c = self.ns(node).command(self.agent_bin());
+        c.args(["agent", "udp-send", "--src-port", &ports.start.to_string()])
+            .args(["--ports", &ports.len().to_string(), "--count", &count.to_string()])
+            .args(["--interval-ms", &interval.as_millis().to_string()]);
+        if let Some(s) = src {
+            c.args(["--src", &s.to_string()]);
+        }
+        c.arg(SocketAddr::new(dst, plan::UDP_SINK_PORT).to_string())
+            .stdout(Stdio::null());
+        Ok(UdpFlows(c.spawn().context("spawning udp-send")?))
+    }
+
     /// One HTTP request on a Unix socket, from the router namespace
     /// (`agent http`): the status code and the body.
     pub fn http(&self, socket: &std::path::Path, method: &str, path: &str) -> Result<(u16, String)> {
@@ -521,6 +546,16 @@ impl Topology {
 
 /// A background agent of [`Topology::agent_child`], its output after the
 /// ready line still to read.
+/// Background UDP flows of [`Topology::udp_flows`], stopped when dropped.
+pub struct UdpFlows(std::process::Child);
+
+impl Drop for UdpFlows {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 pub struct AgentChild {
     child: Child,
     stdout: BufReader<ChildStdout>,

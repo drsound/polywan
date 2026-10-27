@@ -85,6 +85,12 @@ fn main() -> ExitCode {
                 socket,
                 config,
             } => polywan::cli::forget(&socket, kind, &name, json, &config, &cli.lock).await,
+            Command::ResetUdpFlows {
+                uplink,
+                dry_run,
+                json,
+                socket,
+            } => polywan::cli::reset_udp_flows(&socket, uplink.as_deref(), dry_run, json).await,
             Command::Reload {
                 socket,
                 if_digest,

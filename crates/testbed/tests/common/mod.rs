@@ -601,3 +601,32 @@ pub fn finding(status: &serde_json::Value, code: ::polywan::doc::Code) -> Option
         .iter()
         .find(|f| f["code"] == code.as_str())
 }
+
+/// The router namespace's conntrack entries (design note 10 D12), read by
+/// PolyWAN's own ctnetlink dump from a thread that enters the namespace:
+/// `conntrack -L` shows labels only by the names of a `connlabel.conf`.
+pub fn conntrack(t: &Topology) -> Result<Vec<::polywan::netlink::conntrack::Entry>> {
+    let path = std::path::Path::new(testbed::netns::RUN_DIR).join(t.router().name());
+    std::thread::spawn(move || -> Result<_> {
+        let ns = std::fs::File::open(&path)?;
+        nix::sched::setns(&ns, nix::sched::CloneFlags::CLONE_NEWNET)?;
+        ::polywan::netlink::conntrack::dump_blocking(::polywan::netlink::conntrack::Filter::All)
+            .map_err(|e| anyhow::anyhow!("conntrack dump: {e}"))
+    })
+    .join()
+    .map_err(|_| anyhow::anyhow!("the conntrack reader panicked"))?
+}
+
+/// The UDP entry whose original direction leaves `src` from `port`.
+pub fn udp_entry(
+    entries: &[::polywan::netlink::conntrack::Entry],
+    src: IpAddr,
+    port: u16,
+) -> Option<&::polywan::netlink::conntrack::Entry> {
+    use ::polywan::netlink::conntrack::{IPPROTO_UDP, Ports};
+    entries.iter().find(|e| {
+        e.original.protocol == IPPROTO_UDP
+            && e.original.src == src
+            && matches!(e.original.ports, Ports::Ports { src, .. } if src == port)
+    })
+}

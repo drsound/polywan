@@ -33,6 +33,8 @@ pub struct Totals {
     pub repairs: BTreeMap<crate::doc::RepairedKind, u64>,
     pub apply_failures: BTreeMap<FailureKind, u64>,
     pub events_dropped: Vec<(&'static str, u64)>,
+    /// Entries resets tried to delete, by result (FR-UDP-6).
+    pub flows_reset: BTreeMap<&'static str, u64>,
 }
 
 impl Totals {
@@ -262,6 +264,15 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             ),
         );
         family(
+            "polywan_udp_flows_reset_total",
+            "counter",
+            "Entries resets tried to delete, by result; dry runs are not counted.",
+            by(
+                "result",
+                ["deleted", "ended", "refused", "failed"].map(|r| (r, c.flows_reset.get(r).copied().unwrap_or(0))),
+            ),
+        );
+        family(
             "polywan_events_dropped_total",
             "counter",
             "Events dropped because a notifier's queue was full.",
@@ -375,6 +386,7 @@ mod tests {
         c.apply_failures.insert(FailureKind::Route, 1);
         c.repairs.insert(crate::doc::RepairedKind::Rule, 4);
         c.events_dropped = vec![("hooks", 0), ("email", 5)];
+        c.flows_reset.insert("deleted", 7);
         let text = render(&status(), &Mutex::new(c), &f);
         for line in [
             "polywan_build_info{version=\"2.0.0\"} 1",
@@ -395,6 +407,8 @@ mod tests {
             "polywan_artifact_repairs_total{kind=\"rule\"} 4",
             "polywan_apply_failures_total{kind=\"rule\"} 0",
             "polywan_events_dropped_total{notifier=\"email\"} 5",
+            "polywan_udp_flows_reset_total{result=\"deleted\"} 7",
+            "polywan_udp_flows_reset_total{result=\"refused\"} 0",
             "polywan_notifications_failed_total{channel=\"email\"} 1",
             "polywan_notifications_failed_total{channel=\"hooks\"} 0",
             "# TYPE polywan_path_transitions_total counter",

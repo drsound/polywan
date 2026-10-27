@@ -233,7 +233,11 @@ enum AgentCommand {
     },
     UdpSend {
         #[arg(long)]
+        src: Option<std::net::IpAddr>,
+        #[arg(long)]
         src_port: u16,
+        #[arg(long, default_value_t = 1)]
+        ports: u16,
         #[arg(long, default_value_t = 10)]
         count: u32,
         #[arg(long, default_value_t = 100)]
@@ -400,12 +404,14 @@ fn run(cli: Cli) -> Result<()> {
             AgentCommand::Smtp { dir } => testbed::smtp::serve(&dir)?,
             AgentCommand::Capture { out, ifaces, direction } => testbed::capture::agent(&out, &ifaces, direction)?,
             AgentCommand::UdpSend {
+                src,
                 src_port,
+                ports,
                 count,
                 interval_ms,
                 dst,
             } => {
-                let sent = agent::udp_send(dst, src_port, count, Duration::from_millis(interval_ms))?;
+                let sent = agent::udp_send(dst, src, src_port, ports, count, Duration::from_millis(interval_ms))?;
                 println!("{sent}");
             }
         },

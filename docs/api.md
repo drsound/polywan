@@ -6,7 +6,7 @@ The running daemon is controlled and observed through an HTTP API on two Unix so
 
 | Endpoint | Default path | Owner and mode | Gives |
 |---|---|---|---|
-| Control socket (`api.socket`) | `/run/polywan/api.sock` | root, group `api.group` (default `polywan`), 0660 | every endpoint: status and events, drain, undrain, reload, forget a number, notification tests |
+| Control socket (`api.socket`) | `/run/polywan/api.sock` | root, group `api.group` (default `polywan`), 0660 | every endpoint: status and events, drain, undrain, reload, forget a number, reset UDP flows, notification tests |
 | Status socket (`api.status_socket`) | `/run/polywan/status.sock` | root:root, 0666; with `api.status_group`, root and that group, 0660 | status and events only |
 | Metrics (`metrics.listen`) | disabled | a TCP address, for example `127.0.0.1:9750` | `GET /metrics` only |
 
@@ -45,6 +45,7 @@ Commands that talk to the daemon never read the configuration, so they work for 
 | `polywan reload` | control socket | membership of `api.group` |
 | `polywan notify-test` | control socket | membership of `api.group` |
 | `polywan forget KIND NAME [--json]` | control socket, or offline | membership of `api.group`, or root offline |
+| `polywan reset-udp-flows [UPLINK] [--dry-run] [--json]` | control socket | membership of `api.group` |
 
 `--socket PATH` selects another socket, for example the control socket when the status socket is disabled, or the sockets of a configuration with non-default paths. Commands exit with status 0 on success, 1 on failure and 2 on a usage error; output meant for scripts goes to standard output and diagnostics to standard error. `polywan run` additionally exits with status 78 when the configuration refuses startup (see [installation](installation.md)).
 
@@ -109,7 +110,27 @@ What still carries the number after a forget:
 
 `polywan status --details` lists every number with its key, whether it is in use or reserved, the counts of used, reserved and free numbers of each kind, and the pending clears. Your own nftables or traffic-control rules that match PolyWAN's marks need the encoded values: the number shifted into the bits of `fwmark_mask` (with the default mask, id 3 is `0x03000000/0xff000000`).
 
-While the daemon runs, the command goes through the control socket (`POST /v1/forget` with `{"kind": KIND, "name": NAME}`; `--json` prints the answer: `result` `released` or `incomplete`, `kind`, `name`, `number` and, when incomplete, `reason`). When the socket is absent or refuses connections, it works offline: as root, with the configuration (`--config`) and the instance lock. A permission error or a broken answer from a running daemon is reported, never retried offline.
+While the daemon runs, the command goes through the control socket (`POST /v1/forget` with `{"kind": KIND, "name": NAME}`; `--json` prints the answer: `result` `released` or `incomplete`, `kind`, `name`, `number`, for an uplink `cleared`, the connections whose label bit was cleared, and, when incomplete, `reason`). When the socket is absent or refuses connections, it works offline: as root, with the configuration (`--config`) and the instance lock. A permission error or a broken answer from a running daemon is reported, never retried offline.
+
+### reset-udp-flows
+
+UDP recovery (`routing.udp_recovery`, see [configuration](configuration.md)) moves the forwarded UDP flows of a failed line, judged by the labels that PolyWAN's rules give each connection at its first packet. Flows that started before those rules were installed (before PolyWAN first ran, or while recovery was off) carry no labels, so recovery never moves them: a long-lived one, such as a phone's VoIP registration, a game or a VPN client on your network, can stay on a failed line until it ends. `polywan reset-udp-flows [UPLINK]` ends such flows once, so that their next packet is routed and labelled as a new connection. It never runs by itself.
+
+A flow is reset when all of these hold:
+
+- it is UDP, and PolyWAN routed it through a configured uplink (UPLINK, or any one; without UPLINK also through a removed uplink whose id is still reserved, see [forget](#forget));
+- it carries none of PolyWAN's labels (your own conntrack labels, bits 0 to 62, do not matter);
+- it is not a port forward (no destination NAT), no conntrack helper handles it, and it is not a connection a helper expected;
+- its source is not an address of the router, and the main table routes that source through a downlink, which includes a network behind a router on your LAN;
+- on a line that translates the family (`nat`), its source was translated; for a removed uplink, or a family the uplink no longer has, by the uplink's last `nat` setting.
+
+These tests infer the direction from the connection's addresses; they are not a record of the interface the flow came from, so a flow that does not clearly pass them is left alone.
+
+`--dry-run` lists the flows that would be reset, per uplink, and changes nothing: at most 10 000 per uplink, with the number not listed; the counts are always complete. Otherwise the command prints the counts per uplink: `selected` (the flows to reset), `deleted`, `ended` (the flow ended meanwhile), `refused` (an accelerated flow on a kernel before 6.1.32: run the reset again later), `excluded` (the other UDP flows on those lines, left alone) and `failed`, and exits with status 1 when some flows could not be ended. A reset, not a dry run, is reported by the `udp_flows_reset` event and counted by `polywan_udp_flows_reset_total`.
+
+A reset flow whose policy still gives it the same line stays there, usually with the same external port; one that moves gets the other line's external address, which ends the sessions that depend on it, and an IPv6 flow without NAT keeps the client's source address, which another provider generally does not route.
+
+It is refused with `udp_recovery_off` while recovery is off (and in host mode, where it has nothing to reset), and with `labels_missing` while PolyWAN's table is not installed, or in external firewall mode not loaded as `export-nft` writes it: without the label rules, a reset flow would come back unlabelled. It goes through the control socket (`POST /v1/udp-flows/reset` with `{"uplink": NAME, "dry_run": BOOL}`, both optional). `--json` prints the answer: `dry_run`, the total `counts`, and `uplinks`, each with its `uplink`, its `counts` and, for a dry run, `candidates` (`source`, `source_port`, `destination`, `destination_port`) and `not_listed`. When a reset takes longer than the request's deadline, the answer is `busy` and the reset completes by itself; its counts are then in the `udp_flows_reset` event.
 
 ### notify-test
 
@@ -133,6 +154,7 @@ The host name in the URL is ignored. The API is versioned: everything under `/v1
 | `POST /v1/uplinks/NAME/drain` | control | drain an uplink |
 | `POST /v1/uplinks/NAME/undrain` | control | undrain an uplink |
 | `POST /v1/forget` | control | release the number of a removed uplink, overlay, selection or group |
+| `POST /v1/udp-flows/reset` | control | end, once, the forwarded UDP flows that recovery cannot judge |
 | `POST /v1/reload` | control | reload the configuration |
 | `POST /v1/notify-test` | control | test the notification channels |
 
@@ -146,7 +168,7 @@ The daemon protects its routing from its clients; a client that exceeds a limit 
 - Each connection carries one request; the daemon closes it after the response.
 - A request has 10 seconds for its headers, body, handling and response; `GET /v1/events` may additionally wait up to 60 seconds for an event, and `POST /v1/notify-test` for the test's duration.
 - Request headers and trailers are limited to 8 KiB and 64 fields each, bodies to 64 KiB (413 beyond).
-- Commands (drain, undrain, forget, reload) run one at a time; when too many wait, the answer is 503 with the code `busy`.
+- Commands (drain, undrain, forget, reset-udp-flows, reload) run one at a time; when too many wait, the answer is 503 with the code `busy`.
 
 Status and event requests are served from snapshots and never wait for the routing; a saturated status socket or metrics listener does not take capacity from the control socket.
 
@@ -380,6 +402,7 @@ Event fields: `seq` (increasing within a run), `instance`, `time` (RFC 3339, UTC
 | `vpn_default_changed` | family | `old`, `new` (`in_use`, `none`, `not_used`) | a family's VPN default, or a finding about it, changed; the message names the interface and the prefixes |
 | `bootstrap_window_changed` | overlay | `new` (`open` with its `end`, or `closed` with the `reason`: `complete`, `expired`, `config` or `stopped`) | an overlay's DNS bootstrap window opened or closed |
 | `kill_switch_blocked` | destination | `address`, `port`, `protocol`, `uplink` | the kill switch blocked a destination that no other report explains, maybe an undeclared VPN, or DNS while the VPN was not up; reported once, at most 16 destinations in any 10 minutes (the others are counted in the log and listed in the status's `kill_switch.blocked`); the message says what to do |
+| `udp_flows_reset` | uplink, or daemon without UPLINK | `counts` (`selected`, `deleted`, `ended`, `refused`, `excluded`, `failed`) | a reset ended (not a dry run) |
 | `detection_changed` | the object | `old`, `new` (`active`, `ended`), `code` | a detection of other software's rules, routes, marks or sockets appeared or ended |
 
 The JSON Schema of every event and answer is [api/schema.json](api/schema.json).
@@ -388,21 +411,22 @@ Hooks receive the same JSON on standard input. A notification test sends hooks a
 
 ### POST endpoints
 
-Only the drain endpoint takes a body, `{"force": true}` to drain the last candidate of a family; the others take none (400 otherwise). Uplink names are the configured `name`s.
+The drain endpoint takes `{"force": true}` to drain the last candidate of a family, reload `{"if_digest": HEX}` (see [reload](#reload)), forget `{"kind": KIND, "name": NAME}` and the reset `{"uplink": NAME, "dry_run": BOOL}`, whose keys are optional; the others take no body (400 otherwise). Uplink names are the configured `name`s.
 
 Every refusal or failure has the body `{"error": {"code": CODE, "message": TEXT}}`; scripts should test the code, which is stable, and show the message.
 
 | Answer | Body | When |
 |---|---|---|
-| 200 | drain, undrain: `{"result": "applied", "uplink": NAME, "drained": BOOL, "generation": N}`, a drain with `"strategies_without_candidates": [{"family", "strategy", "last_resort"}]` when it leaves strategies without candidates; reload: `{"result": "applied", "findings": [], "generation": N}`; forget: `{"result": "released", "name": NAME, "number": ID}` | done and applied in generation `N` |
+| 200 | drain, undrain: `{"result": "applied", "uplink": NAME, "drained": BOOL, "generation": N}`, a drain with `"strategies_without_candidates": [{"family", "strategy", "last_resort"}]` when it leaves strategies without candidates; reload: `{"result": "applied", "findings": [], "generation": N}`; forget: `{"result": "released", "kind": KIND, "name": NAME, "number": ID}`, with `cleared` for an uplink; the reset: `{"dry_run": BOOL, "counts": {...}, "uplinks": [...]}` (see [reset-udp-flows](#reset-udp-flows)) | done and applied in generation `N` |
 | 200 | drain, undrain: `{"result": "partial", ..., "failed_steps": [{"kind", "operation", "errno"}]}`; reload: `{"result": "partial", "findings": [...]}` with an `apply_failed` finding per failed step | recorded, but a step failed while applying; PolyWAN keeps retrying it |
 | 400 | `invalid_body`, `invalid_query` | a malformed body or query |
 | 404 | `not_found` | no configured uplink has that name, or an unknown path |
 | 405 | `method_not_allowed` | an unsupported method on an existing path |
 | 409 | `last_candidate`, `in_use` | drain of the last candidate of the default strategy without `force` (the message names the families); forget of an uplink still configured |
+| 409 | `udp_recovery_off`, `labels_missing` | a reset while UDP recovery is off, or while PolyWAN's label rules are not installed |
 | 409 | reload: `{"result": "rejected", "findings": [...]}` | the configuration is invalid; the running one is kept |
 | 413 | `too_large` | the body exceeds 64 KiB |
-| 500 | `internal` | an internal failure, for example the drain state could not be written |
+| 500 | `internal` | an internal failure, for example the drain state could not be written, or a reset that stopped (the message gives its counts so far) |
 | 503 | `busy` | too many commands waiting, the state directory busy, the daemon stopping, or the command not confirmed as applied within the deadline; the message says whether it was taken, or that this is unknown, and the command can be repeated |
 
 `POST /v1/notify-test` answers 200 with `{"channels": [...]}`, one report per channel: `channel` (`email` or `hook`), `program` (a hook's executable), `outcome` (`succeeded`, `failed`, `timed_out`, `not_started`), `exit_status` and `signal` where available, `error` (a failure around the process, for example an untrusted executable), `stderr` (at most 64 KiB) and `stderr_truncated`. It answers 429 (`test_running`) while another test runs, and 503 (`not_admitted`) when the email notifier cannot admit a test at that moment. A client that disconnects does not cancel the test, and never causes a second one.
@@ -430,6 +454,7 @@ With `metrics.listen` set, `GET /metrics` serves, in the Prometheus text format:
 | `polywan_notifications_failed_total` | `channel` (`email`, `hooks`) | failed notification attempts, each retry included, tests excluded |
 | `polywan_overlay_usable` | `overlay`, `family` | 1 while the overlay is usable for some destination of the family |
 | `polywan_vpn_default_active` | `family` | 1 while the family's VPN default is in use |
+| `polywan_udp_flows_reset_total` | `result` (`deleted`, `ended`, `refused`, `failed`) | flows resets tried to end; dry runs are not counted |
 
 ## Users and groups
 

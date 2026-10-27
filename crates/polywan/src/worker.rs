@@ -142,6 +142,12 @@ pub enum CtJob {
         nft: PathBuf,
         cancel: crate::flows::Cancel,
     },
+    /// `reset-udp-flows` (FR-UDP-6).
+    Reset {
+        seq: u64,
+        plan: crate::flows::ResetPlan,
+        cancel: crate::flows::Cancel,
+    },
 }
 
 /// Jobs of the persistence lane.
@@ -265,6 +271,11 @@ pub enum Done {
     Cleared {
         seq: u64,
         result: crate::flows::Cleared,
+    },
+    /// A reset ended (FR-UDP-6).
+    Reset {
+        seq: u64,
+        result: crate::flows::Reset,
     },
     /// An uplink's id released, or why not; the lane's manifest.
     Released {
@@ -815,6 +826,10 @@ async fn conntrack_lane(mut jobs: mpsc::Receiver<CtJob>, done: mpsc::Sender<Item
             CtJob::Clear { seq, bit, nft, cancel } => Done::Cleared {
                 seq,
                 result: crate::flows::clear(bit, &nft, &cancel).await,
+            },
+            CtJob::Reset { seq, plan, cancel } => Done::Reset {
+                seq,
+                result: crate::flows::reset(&plan, &cancel).await,
             },
         };
         if done.send(report.into()).await.is_err() {

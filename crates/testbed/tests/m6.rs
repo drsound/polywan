@@ -1,0 +1,535 @@
+//! Package 10 acceptance scenarios (SPEC.md §14.3): conntrack labels and
+//! UDP recovery, with the daemon under test (`POLYWAN_DAEMON_BIN`) in the
+//! router namespace. Session 10a: the labels' lifecycle and `forget
+//! uplink`'s clear (AS-76), `reset-udp-flows` (AS-77, and AS-75's reset
+//! after a removal and a restart). The router's entries are read with
+//! PolyWAN's own ctnetlink dump ([`common::conntrack`]).
+//!
+//! They need root and the harness tools: `tests/vm/run-suite.sh`.
+
+use std::collections::BTreeSet;
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use testbed::Topology;
+use testbed::plan::{self, Family, Node, Uplink};
+use testbed::polywan::{self, HealthSpec, UplinkSpec};
+use testbed::traffic::UdpFlows;
+
+#[macro_use]
+mod common;
+use ::polywan::doc::Code;
+use ::polywan::netlink::conntrack::{BIT_F, BIT_R, Entry};
+use common::*;
+
+/// A datagram every 500 ms keeps each entry well within UDP's 30 s
+/// timeout for unreplied flows.
+const EVERY: Duration = Duration::from_millis(500);
+/// Rounds of the background flows: longer than any scenario.
+const ROUNDS: u32 = 2000;
+
+/// A one-way UDP flow from `node` to the sink at `dst`, from `src` when
+/// given, from source port `port`.
+fn flow(t: &Topology, node: Node, src: Option<IpAddr>, dst: IpAddr, port: u16) -> Result<UdpFlows> {
+    t.udp_flows(node, src, dst, port..port + 1, ROUNDS, EVERY)
+}
+
+/// The router's UDP entry from `src` port `port` once `cond` holds.
+fn wait_entry(t: &Topology, src: IpAddr, port: u16, what: &str, cond: impl Fn(&Entry) -> bool) -> Result<Entry> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let entries = conntrack(t)?;
+        if let Some(e) = udp_entry(&entries, src, port).filter(|e| cond(e)) {
+            return Ok(e.clone());
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "{what}: no entry udp {src} port {port} satisfies it: {:?}",
+            udp_entry(&entries, src, port)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The label bits of an entry, `[]` without labels.
+fn bits(e: &Entry) -> Vec<u8> {
+    e.labels
+        .map(|l| (0..128).filter(|n| l.has(*n)).collect())
+        .unwrap_or_default()
+}
+
+/// `reset-udp-flows ARGS --json` on the control socket: its answer, which
+/// must succeed.
+fn reset(f: &polywan::Polywan, args: &[&str]) -> Result<serde_json::Value> {
+    let out = reset_cli(f, args)?;
+    anyhow::ensure!(
+        out.status.success(),
+        "reset-udp-flows {args:?}: {}",
+        polywan::output_text(&out)
+    );
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+fn reset_cli(f: &polywan::Polywan, args: &[&str]) -> Result<std::process::Output> {
+    let socket = f.control_socket().display().to_string();
+    let mut v = vec!["reset-udp-flows", "--json", "--socket", &socket];
+    v.extend(args);
+    f.cli(&v)
+}
+
+/// The part of a reset's answer for `uplink`.
+fn part<'a>(answer: &'a serde_json::Value, uplink: &str) -> Option<&'a serde_json::Value> {
+    answer["uplinks"].as_array()?.iter().find(|u| u["uplink"] == uplink)
+}
+
+/// A dry run's candidates of `uplink`, as (source, source port).
+fn listed(answer: &serde_json::Value, uplink: &str) -> BTreeSet<(IpAddr, u16)> {
+    part(answer, uplink)
+        .and_then(|u| u["candidates"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some((
+                c["source"].as_str()?.parse().ok()?,
+                u16::try_from(c["source_port"].as_u64()?).ok()?,
+            ))
+        })
+        .collect()
+}
+
+/// `[[policy]]` sending forwarded traffic to `destination` (one address)
+/// through `uplink`.
+fn pin(name: &str, destination: IpAddr, uplink: &str) -> String {
+    let fam = Family::of(destination);
+    let len = if destination.is_ipv4() { 32 } else { 128 };
+    format!(
+        "[[policy]]\nname = \"{name}\"\nfamily = \"{fam}\"\ndestination = \"{destination}/{len}\"\nuplink = \"{uplink}\"\nfallback = \"balance\"\n"
+    )
+}
+
+/// The LAN's addresses of the router, which PolyWAN must never take for a
+/// downlink host's (FR-UDP-6).
+fn lan_router(fam: Family) -> IpAddr {
+    match fam {
+        Family::V4 => plan::LAN_ROUTER_V4.into(),
+        Family::V6 => plan::LAN_ROUTER_V6.into(),
+    }
+}
+
+/// AS-77: entries created before the label rules from a downlink host,
+/// from a network behind a downlink router (a main-table route through the
+/// LAN) and with only a foreign label are the candidates, in both
+/// families; excluded are an unrouted source behind the LAN (the main
+/// table's longest match is an uplink's default route), entries carrying
+/// one of PolyWAN's bits without R, a DNAT hairpin and the router's own
+/// masqueraded UDP from its LAN addresses. Refused while recovery is off;
+/// the dry run lists the candidates per uplink and changes nothing, and
+/// above 10 000 candidates on an uplink lists 10 000 with the complete
+/// counts; the reset deletes exactly the candidates, whose next packet is
+/// labelled as a new connection, and reports its counts in the answer and
+/// the event.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as77_reset_ends_only_the_flows_recovery_cannot_judge() -> Result<()> {
+    let t = build();
+    let behind = |f: Family| -> IpAddr {
+        match f {
+            Family::V4 => "10.77.0.1".parse().unwrap(),
+            Family::V6 => "fd77::1".parse().unwrap(),
+        }
+    };
+    let unrouted = |f: Family| -> IpAddr {
+        match f {
+            Family::V4 => "10.78.0.1".parse().unwrap(),
+            Family::V6 => "fd78::1".parse().unwrap(),
+        }
+    };
+    // The client stands for a router on the LAN with two networks behind
+    // it, of which the router routes one.
+    t.ns(Node::Client).sh(
+        "ip link add r7 type dummy && ip link set r7 up && ip addr add 10.77.0.1/24 dev r7 && ip addr add 10.78.0.1/24 dev r7 && ip -6 addr add fd77::1/64 dev r7 nodad && ip -6 addr add fd78::1/64 dev r7 nodad",
+    )?;
+    t.router().sh(&format!(
+        "ip route add 10.77.0.0/24 via {} dev lan && ip -6 route add fd77::/64 via {} dev lan",
+        plan::LAN_CLIENT_V4,
+        plan::LAN_CLIENT_V6
+    ))?;
+    let wan4 = address(&t, Family::V4, Uplink::A)?;
+    let wan6 = address(&t, Family::V6, Uplink::A)?;
+    t.router().nft(&format!(
+        "table inet m6foreign {{
+  chain pre {{
+    type filter hook prerouting priority -160; policy accept;
+    iifname \"lan\" udp sport 5303 ct state new ct label set 5
+    iifname \"lan\" udp sport 5305 ct state new ct label set 66
+  }}
+  chain hairpin {{
+    type nat hook prerouting priority -100; policy accept;
+    iifname \"lan\" ip daddr {wan4} udp dport {sink} dnat ip to {c4}:7
+    iifname \"lan\" ip6 daddr {wan6} udp dport {sink} dnat ip6 to [{c6}]:7
+  }}
+  chain post {{
+    type nat hook postrouting priority 90; policy accept;
+    oifname \"lan\" ct status dnat iifname \"lan\" masquerade
+    oifname != \"lan\" ip saddr {r4} masquerade
+    oifname != \"lan\" ip6 saddr {r6} masquerade
+  }}
+}}
+",
+        sink = plan::UDP_SINK_PORT,
+        c4 = plan::LAN_CLIENT_V4,
+        c6 = plan::LAN_CLIENT_V6,
+        r4 = plan::LAN_ROUTER_V4,
+        r6 = plan::LAN_ROUTER_V6,
+    ))?;
+    // The flows under test go through b, the 10 001 of the large dry run
+    // through a.
+    let spray_to = plan::server(Family::V4, 9);
+    let policies = [
+        pin("pin4", plan::server(Family::V4, 1), "b"),
+        pin("pin6", plan::server(Family::V6, 1), "b"),
+        pin("spray", spray_to, "a"),
+    ]
+    .concat();
+    let config = |recovery: bool| {
+        polywan::config(
+            &ab(),
+            &Family::ALL,
+            &HealthSpec::fast(),
+            &format!("udp_recovery = {recovery}"),
+            &policies,
+        )
+    };
+    let mut f = t.start_polywan(&config(false))?;
+    f.wait_installed(&t)?;
+    let out = reset_cli(&f, &["--dry-run"])?;
+    refused(&out, 1, "udp_recovery_off")?;
+
+    // Before the label rules: (source, port, candidate).
+    let mut flows = Vec::new();
+    let mut cases: Vec<(IpAddr, u16, bool)> = Vec::new();
+    for fam in Family::ALL {
+        let server = plan::server(fam, 1);
+        let host = lan_client(fam);
+        for (src, port, candidate) in [
+            (None, 5301, true),
+            (Some(behind(fam)), 5302, true),
+            (None, 5303, true),
+            (Some(unrouted(fam)), 5304, false),
+            (None, 5305, false),
+        ] {
+            flows.push(flow(&t, Node::Client, src, server, port)?);
+            cases.push((src.unwrap_or(host), port, candidate));
+        }
+        let wan: IpAddr = match fam {
+            Family::V4 => wan4.parse()?,
+            Family::V6 => wan6.parse()?,
+        };
+        flows.push(flow(&t, Node::Client, None, wan, 5306)?);
+        cases.push((host, 5306, false));
+        flows.push(flow(&t, Node::Router, Some(lan_router(fam)), server, 5307)?);
+        cases.push((lan_router(fam), 5307, false));
+    }
+    let mut before = Vec::new();
+    for (src, port, _) in &cases {
+        before.push(wait_entry(&t, *src, *port, "a flow before the label rules", |_| true)?);
+    }
+    for (e, (src, port, _)) in before.iter().zip(&cases) {
+        let foreign = match port {
+            5303 => vec![5],
+            5305 => vec![66],
+            _ => vec![],
+        };
+        assert_eq!(bits(e), foreign, "{src} {port}: no label of PolyWAN's yet");
+    }
+    let spray = t.udp_flows(Node::Client, None, spray_to, 20_000..30_001, 3, Duration::from_secs(10))?;
+    t.wait_for("the 10 001 entries to a", Duration::from_secs(10), || {
+        Ok(conntrack(&t)?.iter().filter(|e| e.original.dst == spray_to).count() >= 10_001)
+    })?;
+    f.reload_with(&config(true))?;
+    f.wait_settled(&t)?;
+
+    let dry = reset(&f, &["--dry-run"])?;
+    let expected: BTreeSet<(IpAddr, u16)> = cases.iter().filter(|c| c.2).map(|c| (c.0, c.1)).collect();
+    assert_eq!(listed(&dry, "b"), expected, "b's candidates: {dry}");
+    let b = part(&dry, "b").context("b's part")?;
+    assert_eq!(
+        (b["counts"]["selected"].as_u64(), b["not_listed"].as_u64()),
+        (Some(6), Some(0))
+    );
+    assert!(b["counts"]["excluded"].as_u64() >= Some(4), "{b}");
+    let a = part(&dry, "a").context("a's part")?;
+    assert_eq!(
+        (
+            a["counts"]["selected"].as_u64(),
+            a["candidates"].as_array().map(Vec::len),
+            a["not_listed"].as_u64()
+        ),
+        (Some(10_001), Some(10_000), Some(1)),
+        "the list stops at 10 000, the counts do not"
+    );
+    assert_eq!(dry["counts"]["selected"].as_u64(), Some(10_007));
+    assert_eq!(dry["counts"]["deleted"].as_u64(), Some(0));
+    let ids = |entries: &[Entry]| -> Vec<Option<u32>> {
+        cases
+            .iter()
+            .map(|(s, p, _)| udp_entry(entries, *s, *p).map(|e| e.id))
+            .collect()
+    };
+    assert_eq!(
+        ids(&conntrack(&t)?),
+        before.iter().map(|e| Some(e.id)).collect::<Vec<_>>(),
+        "the dry run changes nothing"
+    );
+    let only_b = reset(&f, &["b", "--dry-run"])?;
+    assert_eq!(only_b["uplinks"].as_array().map(Vec::len), Some(1), "{only_b}");
+    assert_eq!(listed(&only_b, "b"), expected);
+    let out = reset_cli(&f, &["zz"])?;
+    refused(&out, 1, "not_found")?;
+
+    let cursor = f.latest_event()?;
+    let done = reset(&f, &[])?;
+    assert_eq!(
+        (
+            done["counts"]["selected"].as_u64(),
+            done["counts"]["deleted"].as_u64(),
+            done["counts"]["failed"].as_u64(),
+            done["counts"]["refused"].as_u64()
+        ),
+        (Some(10_007), Some(10_007), Some(0), Some(0)),
+        "{}",
+        done["counts"]
+    );
+    f.wait_event(cursor, "udp_flows_reset", "10007 deleted", 1, Duration::from_secs(5))?;
+    for (e, (src, port, candidate)) in before.iter().zip(&cases) {
+        if *candidate {
+            // Recreated by its next packet, labelled as a new connection.
+            let new = wait_entry(&t, *src, *port, "recreated and labelled", |n| {
+                n.id != e.id && n.labels.is_some_and(|l| l.has(BIT_R))
+            })?;
+            assert_eq!(new.labels.is_some_and(|l| l.has(5)), *port == 5303, "{src} {port}");
+        } else {
+            let kept = wait_entry(&t, *src, *port, "kept", |_| true)?;
+            assert_eq!(kept.id, e.id, "{src} {port} was excluded");
+        }
+    }
+    drop(spray);
+    drop(flows);
+    f.stop()?;
+    Ok(())
+}
+
+/// FR-UDP-6's `labels_missing`: in external firewall mode, refused while
+/// PolyWAN's table is not loaded, accepted once `export-nft`'s output is.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn reset_is_refused_without_the_label_rules() -> Result<()> {
+    let t = build();
+    let config = polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "",
+        "[firewall]\nmode = \"external\"\n",
+    );
+    let mut f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    let out = reset_cli(&f, &["--dry-run"])?;
+    refused(&out, 1, "labels_missing")?;
+    let export = f.cli_config(&["export-nft"])?;
+    anyhow::ensure!(export.status.success(), "{}", polywan::output_text(&export));
+    t.router().nft(&String::from_utf8_lossy(&export.stdout))?;
+    f.wait_status(&t, "the loaded table matches", Duration::from_secs(15), |s| {
+        !s["reasons"].as_array().is_some_and(|r| {
+            r.iter()
+                .any(|x| x == "external_ruleset_missing" || x == "external_ruleset_mismatch")
+        })
+    })?;
+    let dry = reset(&f, &["--dry-run"])?;
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    f.stop()?;
+    Ok(())
+}
+
+/// AS-75's resets after a removal and a restart: entries created before
+/// the label rules on b, IPv4 translated and IPv6 not. A family disabled
+/// on b, then a restart: the reset without UPLINK judges b's IPv6 entry by
+/// its retained `nat` (none) and deletes both. b removed, then a restart:
+/// the reset covers b's reserved id, its families by their retained
+/// `nat`.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as75_reset_judges_removed_paths_by_their_retained_nat() -> Result<()> {
+    let t = build();
+    let to = |fam| plan::server(fam, 2);
+    let uplinks = [
+        UplinkSpec::new(Uplink::A),
+        UplinkSpec::new(Uplink::B).ipv6_nat(Some("none")),
+    ];
+    // b without IPv6: its section, and the IPv6 policy through it, removed.
+    let without_b6 = |text: String| {
+        let at = text.find("name = \"b\"").expect("b");
+        let (head, tail) = text.split_at(at);
+        format!("{head}{}", tail.replacen("[uplink.ipv6]\nnat = \"none\"\n", "", 1))
+    };
+    let config = |recovery: bool, b: &str| {
+        let pins = match b {
+            "dual" => [pin("pin4", to(Family::V4), "b"), pin("pin6", to(Family::V6), "b")].concat(),
+            "ipv4" => pin("pin4", to(Family::V4), "b"),
+            _ => String::new(),
+        };
+        let list: &[UplinkSpec] = if b == "none" { &uplinks[..1] } else { &uplinks };
+        let text = polywan::config(
+            list,
+            &Family::ALL,
+            &HealthSpec::fast(),
+            &format!("udp_recovery = {recovery}"),
+            &pins,
+        );
+        if b == "ipv4" { without_b6(text) } else { text }
+    };
+    let mut f = t.start_polywan(&config(false, "dual"))?;
+    f.wait_installed(&t)?;
+    let mut flows = Vec::new();
+    for fam in Family::ALL {
+        flows.push(flow(&t, Node::Client, None, to(fam), 5401)?);
+        wait_entry(&t, lan_client(fam), 5401, "on b before the label rules", |e| {
+            e.labels.is_none()
+        })?;
+    }
+    // A family disabled on b, then a restart.
+    f.reload_with(&config(true, "ipv4"))?;
+    f.stop()?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_settled(&t)?;
+    let done = reset(&f, &[])?;
+    let b = part(&done, "b").context("b's part")?;
+    assert_eq!(b["counts"]["deleted"].as_u64(), Some(2), "both families of b: {done}");
+
+    // b removed, then a restart: entries made on b while recovery is off.
+    f.reload_with(&config(false, "dual"))?;
+    f.wait_settled(&t)?;
+    for fam in Family::ALL {
+        flows.push(flow(&t, Node::Client, None, to(fam), 5402)?);
+        wait_entry(&t, lan_client(fam), 5402, "on b before the label rules", |e| {
+            e.labels.is_none()
+        })?;
+    }
+    f.reload_with(&config(true, "none"))?;
+    f.stop()?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_settled(&t)?;
+    let only_a = reset(&f, &["a", "--dry-run"])?;
+    assert!(
+        part(&only_a, "b").is_none(),
+        "a reserved id only without UPLINK: {only_a}"
+    );
+    let done = reset(&f, &[])?;
+    let b = part(&done, "b").context("the reserved id's part")?;
+    assert_eq!(b["counts"]["deleted"].as_u64(), Some(2), "{done}");
+    drop(flows);
+    f.stop()?;
+    Ok(())
+}
+
+/// AS-76: PolyWAN's label writes keep foreign bits written before them;
+/// an entry created before the first label rule is never labelled, and a
+/// labelled entry keeps its labels across an atomic replacement, a restart
+/// with `on_shutdown = "keep"` and `cleanup`; a foreign rule setting a bit
+/// in PolyWAN's range is reported (`foreign_label_writer`); `forget
+/// uplink` interrupted by a crash at its clear repeats the clear after the
+/// restart: the forgotten uplink's bit is cleared on the entry carrying
+/// it, the other bits kept, then its id released.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as76_labels_survive_replacements_and_forget_clears_its_bit() -> Result<()> {
+    let t = build();
+    let fam = Family::V4;
+    let host = lan_client(fam);
+    t.router().nft(
+        "table inet m6foreign {
+  chain pre {
+    type filter hook prerouting priority -160; policy accept;
+    iifname \"lan\" udp sport 5501 ct state new ct label set 5
+    iifname \"lan\" udp sport 5599 ct state new ct label set 70
+  }
+}
+",
+    )?;
+    let pinned = pin("pina", plan::server(fam, 5), "a");
+    let config = |recovery: bool, extra: &str, uplinks: &[UplinkSpec]| {
+        polywan::config(
+            uplinks,
+            &[fam],
+            &HealthSpec::fast(),
+            &format!("udp_recovery = {recovery}\non_shutdown = \"keep\""),
+            extra,
+        )
+    };
+    let mut f = t.prepare_polywan(&config(false, &pinned, &ab()))?;
+    let faults = Faults::new(&mut f);
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let _early = flow(&t, Node::Client, None, plan::server(fam, 6), 5500)?;
+    let early = wait_entry(&t, host, 5500, "before the label rules", |_| true)?;
+    f.reload_with(&config(true, &pinned, &ab()))?;
+    f.wait_settled(&t)?;
+    let _labelled = flow(&t, Node::Client, None, plan::server(fam, 5), 5501)?;
+    let a = 64 + 1;
+    let labelled = wait_entry(&t, host, 5501, "labelled", |e| e.labels.is_some())?;
+    // F too: the policy falls through while a is down (FR-UDP-2).
+    assert_eq!(
+        bits(&labelled),
+        [5, BIT_F, BIT_R, a],
+        "the foreign bit kept by PolyWAN's writes"
+    );
+    let unchanged = |what: &str, labels: &[u8]| -> Result<()> {
+        let entries = conntrack(&t)?;
+        let e = udp_entry(&entries, host, 5500).context("the early entry")?;
+        assert_eq!((e.id, bits(e)), (early.id, vec![]), "{what}: never labelled");
+        let l = udp_entry(&entries, host, 5501).context("the labelled entry")?;
+        assert_eq!((l.id, bits(l)), (labelled.id, labels.to_vec()), "{what}");
+        Ok(())
+    };
+    // An atomic replacement (a new policy), a restart keeping the table.
+    let more = format!("{pinned}{}", pin("pinb", plan::server(fam, 7), "b"));
+    f.reload_with(&config(true, &more, &ab()))?;
+    f.wait_settled(&t)?;
+    unchanged("after the replacement", &[5, BIT_F, BIT_R, a])?;
+    f.stop()?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    unchanged("after a restart with keep", &[5, BIT_F, BIT_R, a])?;
+
+    // The foreign rule writing a bit of PolyWAN's, found by the startup's
+    // inspection.
+    f.wait_status(&t, "foreign_label_writer", Duration::from_secs(10), |s| {
+        finding(s, Code::ForeignLabelWriter).is_some()
+    })?;
+    ::polywan::doc::testing::expect_code(&f.status()?, Code::ForeignLabelWriter);
+
+    // forget a, crashed at its clear, repeated after the restart.
+    f.reload_with(&config(true, "", &ab()[1..]))?;
+    f.wait_settled(&t)?;
+    faults.arm_crash("forget: clear labels")?;
+    let socket = f.control_socket().display().to_string();
+    let out = f.cli_config(&["forget", "uplink", "a", "--socket", &socket])?;
+    assert!(!out.status.success(), "{}", polywan::output_text(&out));
+    f.wait_exit(&t, Duration::from_secs(10))?;
+    faults.disarm()?;
+    unchanged("after the crash", &[5, BIT_F, BIT_R, a])?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_entry(&t, host, 5501, "a's bit cleared", |e| bits(e) == [5, BIT_F, BIT_R])?;
+    unchanged("the same entry, only a's bit cleared", &[5, BIT_F, BIT_R])?;
+    let out = polywan::succeeded(f.cli_config(&["forget", "uplink", "a", "--json", "--socket", &socket])?)?;
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(answer["result"], "released", "{answer}");
+    f.stop()?;
+    polywan::succeeded(f.cli_config(&["cleanup"])?)?;
+    unchanged("after cleanup", &[5, BIT_F, BIT_R])?;
+    Ok(())
+}

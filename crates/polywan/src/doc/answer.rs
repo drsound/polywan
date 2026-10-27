@@ -93,6 +93,40 @@ pub struct ForgetAnswer {
     pub cleared: Option<u64>,
 }
 
+/// The answer of `reset-udp-flows` (FR-UDP-6, FR-API-3): the counts over
+/// every uplink, and each uplink's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ResetAnswer {
+    pub dry_run: bool,
+    pub counts: super::event::ResetCounts,
+    pub uplinks: Vec<UplinkResetAnswer>,
+}
+
+/// One uplink's part of a reset: a configured uplink, or a reserved id by
+/// its key. A dry run lists its candidates, at most 10 000, and the number
+/// not listed; `counts.selected` is their total.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UplinkResetAnswer {
+    pub uplink: String,
+    pub counts: super::event::ResetCounts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<Vec<UdpFlow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_listed: Option<u64>,
+}
+
+/// A UDP entry's original direction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UdpFlow {
+    pub source: std::net::IpAddr,
+    pub source_port: u16,
+    pub destination: std::net::IpAddr,
+    pub destination_port: u16,
+}
+
 /// The answer of `launch` and `attach` (FR-API-3); a refusal is an
 /// [`ErrorBody`] whose code is the reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

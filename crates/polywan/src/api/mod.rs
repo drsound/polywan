@@ -179,6 +179,11 @@ pub enum Action {
     Reload {
         if_digest: Option<String>,
     },
+    /// `POST /v1/udp-flows/reset` (FR-UDP-6).
+    ResetUdpFlows {
+        uplink: Option<String>,
+        dry_run: bool,
+    },
 }
 
 /// The State task's answer to a command: a document of FR-API-5,
@@ -701,6 +706,7 @@ enum Route {
     Reload,
     NotifyTest,
     Forget,
+    UdpFlowsReset,
     Uplink { name: String, op: Op },
 }
 
@@ -713,6 +719,7 @@ impl Route {
             "/v1/reload" => Route::Reload,
             "/v1/notify-test" => Route::NotifyTest,
             "/v1/forget" => Route::Forget,
+            "/v1/udp-flows/reset" => Route::UdpFlowsReset,
             _ => {
                 let (name, op) = path.strip_prefix("/v1/uplinks/")?.split_once('/')?;
                 let op = match op {
@@ -737,7 +744,7 @@ impl Route {
         match self {
             Route::Status | Route::Events => (&[Role::Control, Role::Status], Method::GET),
             Route::Metrics => (&[Role::Metrics], Method::GET),
-            Route::Reload | Route::NotifyTest | Route::Forget | Route::Uplink { .. } => {
+            Route::Reload | Route::NotifyTest | Route::Forget | Route::UdpFlowsReset | Route::Uplink { .. } => {
                 (&[Role::Control], Method::POST)
             }
         }
@@ -781,6 +788,10 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
                 "body: {\"kind\": KIND, \"name\": NAME} is required",
             ),
         },
+        Route::UdpFlowsReset => {
+            let (uplink, dry_run) = body.reset;
+            command(Action::ResetUdpFlows { uplink, dry_run }, shared).await
+        }
         Route::Uplink { name: uplink, op } => {
             let action = match op {
                 Op::Drain => Action::Drain {
@@ -861,10 +872,12 @@ struct Body {
     force: bool,
     if_digest: Option<String>,
     forget: Option<(crate::config::BindingKind, String)>,
+    /// A reset's uplink and `dry_run` (FR-UDP-6).
+    reset: (Option<String>, bool),
 }
 
-/// The body of a write endpoint: only a drain, a reload and a forget take one;
-/// whitespace is no body.
+/// The body of a write endpoint: only a drain, a reload, a forget and a
+/// reset take one; whitespace is no body.
 fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -882,6 +895,13 @@ fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
     struct ForgetBody {
         kind: crate::config::BindingKind,
         name: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ResetBody {
+        uplink: Option<String>,
+        #[serde(default)]
+        dry_run: bool,
     }
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(Body::default());
@@ -913,6 +933,18 @@ fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
             }
             Ok(Body {
                 forget: Some((b.kind, b.name)),
+                ..Body::default()
+            })
+        }
+        Route::UdpFlowsReset => {
+            let b: ResetBody = serde_json::from_slice(body).map_err(|e| format!("body: {e}"))?;
+            if let Some(u) = &b.uplink
+                && !crate::config::valid_uplink_name(u)
+            {
+                return Err("uplink: not an uplink name".to_owned());
+            }
+            Ok(Body {
+                reset: (b.uplink, b.dry_run),
                 ..Body::default()
             })
         }
@@ -1024,6 +1056,7 @@ mod tests {
         assert!(control("/v1/notify-test"));
         assert!(control("/v1/uplinks/a/drain"));
         assert!(control("/v1/forget"));
+        assert!(control("/v1/udp-flows/reset"));
         assert!(
             !control("/v1/uplinks/fiber/forget"),
             "FR-API-3: forget takes its kind in the body"
@@ -1061,6 +1094,17 @@ mod tests {
         assert!(parse_body(&drain, br#"{"force": 1}"#).is_err());
         assert!(parse_body(&drain, br#"{"other": true}"#).is_err());
         assert!(parse_body(&Route::Reload, b"x").is_err());
+        // FR-UDP-6: the uplink is optional, the dry run off by default.
+        let reset = |b: &[u8]| parse_body(&Route::UdpFlowsReset, b).map(|b| b.reset);
+        assert_eq!(reset(b""), Ok((None, false)));
+        assert_eq!(
+            reset(br#"{"uplink": "fiber", "dry_run": true}"#),
+            Ok((Some("fiber".into()), true))
+        );
+        assert_eq!(reset(br#"{"dry_run": false}"#), Ok((None, false)));
+        for bad in [&br#"{"uplink": "a b"}"#[..], br#"{"dry": true}"#, br#"{"uplink": 3}"#] {
+            assert!(reset(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
         assert_eq!(parse_body(&Route::Reload, b" \n"), Ok(Body::default()));
         // FR-CFG-9: a conditional reload names a SHA-256 digest.
         let hex = "AB".repeat(32);

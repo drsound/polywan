@@ -206,3 +206,37 @@ EOF");
     assert!(by_port(&entries, 42002).is_none() && by_port(&entries, 42003).is_none());
     sh("nft delete table inet ct10 && nft delete table inet ct10zones");
 }
+
+/// A dump of many entries returns each once (FR-UDP-6's 10 000-candidate
+/// list): about a hundred entries per datagram, the kernel continuing at
+/// each read.
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn a_large_dump_returns_every_entry() {
+    private_netns();
+    sh("ip link set lo up");
+    sh("nft -f - <<'EOF'
+table inet ct10many {
+  chain out {
+    type filter hook output priority 0; policy accept;
+    meta l4proto udp udp dport 6100 ct mark set 0x03000000
+  }
+}
+EOF");
+    for port in 20000..30001 {
+        flow(&format!("127.0.0.1:{port}"), "127.0.0.1:6100");
+    }
+    let entries = dump(Filter::Mark {
+        value: 0x0300_0000,
+        mask: MASK,
+    })
+    .await;
+    let ports: std::collections::BTreeSet<u16> = entries
+        .iter()
+        .filter_map(|e| match e.original.ports {
+            Ports::Ports { src, .. } => Some(src),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((entries.len(), ports.len()), (10_001, 10_001));
+}
