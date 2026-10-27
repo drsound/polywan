@@ -532,14 +532,17 @@ fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> 
     assert!(r.iter().all(|c| c.outcome != Outcome::Ok), "nothing passes yet: {r:?}");
     no_server_traffic(&egress.since(&mark)?, "while the tunnel is down");
     // FR-KS-13: its initiations keep leaving without a handshake for 30 s.
-    f.wait_status(&t, "overlay_not_connecting", Duration::from_secs(50), |s| {
-        has(s, Code::OverlayNotConnecting, "wg0")
-    })?;
+    f.wait_status(
+        &t,
+        "the overlay reported as not connecting",
+        Duration::from_secs(50),
+        |s| has(s, Code::OverlayNotConnecting, "wg0"),
+    )?;
     // Its line, from the transport's entries, all on one uplink (design
     // note 10 D13).
     f.wait_status(&t, "the line named", Duration::from_secs(5), |s| {
         s["findings"].as_array().into_iter().flatten().any(|x| {
-            x["code"] == "overlay_not_connecting"
+            x["code"] == Code::OverlayNotConnecting.as_str()
                 && ["through a:", "through b:"]
                     .iter()
                     .any(|l| x["summary"].as_str().is_some_and(|m| m.contains(l)))
@@ -548,6 +551,7 @@ fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> 
                 })
         })
     })?;
+    ::polywan::doc::testing::expect_code(&f.status()?, Code::OverlayNotConnecting);
     t.router_wg(&format!("set wg0 peer {} endpoint {real}", peer.server.public))?;
     t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
     f.wait_status(&t, "the tunnel up", Duration::from_secs(12), |s| {

@@ -632,12 +632,12 @@ fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
     let mut f = t.start_polywan(&config)?;
     f.wait_installed(&t)?;
     f.wait_settled(&t)?;
-    f.wait_status(&t, "sip_helper", Duration::from_secs(15), |s| {
+    f.wait_status(&t, "the SIP helper reported", Duration::from_secs(15), |s| {
         let rules: Vec<&str> = s["findings"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|x| x["code"] == "sip_helper")
+            .filter(|x| x["code"] == Code::SipHelper.as_str())
             .filter_map(|x| x["object"]["name"].as_str())
             .collect();
         rules.iter().any(|r| r.starts_with("inet m6sip pre handle"))
@@ -1004,7 +1004,7 @@ fn as75_main_routes_unlabelled_flows_and_a_vpn_default() -> Result<()> {
     .with_context(|| f.log())?;
     assert!(!kept(&t, &main[0])?);
     let s = f.status()?;
-    let w = finding(&s, Code::UdpUnlabelledFlows).context("udp_unlabelled_flows")?;
+    let w = finding(&s, Code::UdpUnlabelledFlows).context("the unlabelled flows reported")?;
     assert_eq!(w["object"]["name"], "a/ipv4", "{w}");
     assert!(
         w["detail"]

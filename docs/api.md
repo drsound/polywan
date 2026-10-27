@@ -408,6 +408,7 @@ Event fields: `seq` (increasing within a run), `instance`, `time` (RFC 3339, UTC
 | `vpn_default_changed` | family | `old`, `new` (`in_use`, `none`, `not_used`) | a family's VPN default, or a finding about it, changed; the message names the interface and the prefixes |
 | `bootstrap_window_changed` | overlay | `new` (`open` with its `end`, or `closed` with the `reason`: `complete`, `expired`, `config` or `stopped`) | an overlay's DNS bootstrap window opened or closed |
 | `kill_switch_blocked` | destination | `address`, `port`, `protocol`, `uplink` | the kill switch blocked a destination that no other report explains, maybe an undeclared VPN, or DNS while the VPN was not up; reported once, at most 16 destinations in any 10 minutes (the others are counted in the log and listed in the status's `kill_switch.blocked`); the message says what to do |
+| `udp_flows_recovered` | path | `counts` (`examined`, `deleted`, `ended`, `refused`, `failed`) | an evaluation of [UDP recovery](how-it-works.md#udp-recovery) ended |
 | `udp_flows_reset` | uplink, or daemon without UPLINK | `counts` (`selected`, `deleted`, `ended`, `refused`, `excluded`, `failed`) | a reset ended (not a dry run) |
 | `detection_changed` | the object | `old`, `new` (`active`, `ended`), `code` | a detection of other software's rules, routes, marks or sockets appeared or ended |
 
@@ -460,6 +461,9 @@ With `metrics.listen` set, `GET /metrics` serves, in the Prometheus text format:
 | `polywan_notifications_failed_total` | `channel` (`email`, `hooks`) | failed notification attempts, each retry included, tests excluded |
 | `polywan_overlay_usable` | `overlay`, `family` | 1 while the overlay is usable for some destination of the family |
 | `polywan_vpn_default_active` | `family` | 1 while the family's VPN default is in use |
+| `polywan_udp_recovery_examined_total` | `uplink`, `family` | conntrack entries UDP recovery's evaluations read |
+| `polywan_udp_recovery_entries_total` | `uplink`, `family`, `result` (`deleted`, `ended`, `refused`, `failed`) | flows UDP recovery tried to end |
+| `polywan_udp_recovery_reselected_total` | `uplink`, `family` | ended flows whose destination the main table routes through the failed line, so that they return to it |
 | `polywan_udp_flows_reset_total` | `result` (`deleted`, `ended`, `refused`, `failed`) | flows resets tried to end; dry runs are not counted |
 
 ## Users and groups
