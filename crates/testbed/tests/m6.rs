@@ -405,10 +405,20 @@ fn as75_reset_judges_removed_paths_by_their_retained_nat() -> Result<()> {
     let done = reset(&f, &[])?;
     let b = part(&done, "b").context("b's part")?;
     assert_eq!(b["counts"]["deleted"].as_u64(), Some(2), "both families of b: {done}");
+    // Their next packets start labelled entries before recovery goes off.
+    for fam in Family::ALL {
+        wait_entry(&t, lan_client(fam), 5401, "labelled again", |e| {
+            e.labels.is_some_and(|l| l.has(BIT_R))
+        })?;
+    }
 
-    // b removed, then a restart: entries made on b while recovery is off.
+    // b removed, then a restart: entries made on b while recovery is off,
+    // once b's IPv6 path, added again, is up.
     f.reload_with(&config(false, "dual"))?;
     f.wait_settled(&t)?;
+    f.wait_path_where(&t, "b", Family::V6, "up", Duration::from_secs(15), |p| {
+        p["state"] == "up"
+    })?;
     for fam in Family::ALL {
         flows.push(flow(&t, Node::Client, None, to(fam), 5402)?);
         wait_entry(&t, lan_client(fam), 5402, "on b before the label rules", |e| {
@@ -457,7 +467,9 @@ fn as76_labels_survive_replacements_and_forget_clears_its_bit() -> Result<()> {
 }
 ",
     )?;
-    let pinned = pin("pina", plan::server(fam, 5), "a");
+    // Terminal (no F): recovery keeps its entry when a is removed (its
+    // member has no healthy alternative), so that forget finds it.
+    let pinned = pin("pina", plan::server(fam, 5), "a").replace("fallback = \"balance\"", "fallback = \"block\"");
     let config = |recovery: bool, extra: &str, uplinks: &[UplinkSpec]| {
         polywan::config(
             uplinks,
@@ -478,10 +490,9 @@ fn as76_labels_survive_replacements_and_forget_clears_its_bit() -> Result<()> {
     let _labelled = flow(&t, Node::Client, None, plan::server(fam, 5), 5501)?;
     let a = 64 + 1;
     let labelled = wait_entry(&t, host, 5501, "labelled", |e| e.labels.is_some())?;
-    // F too: the policy falls through while a is down (FR-UDP-2).
     assert_eq!(
         bits(&labelled),
-        [5, BIT_F, BIT_R, a],
+        [5, BIT_R, a],
         "the foreign bit kept by PolyWAN's writes"
     );
     let unchanged = |what: &str, labels: &[u8]| -> Result<()> {
@@ -496,11 +507,11 @@ fn as76_labels_survive_replacements_and_forget_clears_its_bit() -> Result<()> {
     let more = format!("{pinned}{}", pin("pinb", plan::server(fam, 7), "b"));
     f.reload_with(&config(true, &more, &ab()))?;
     f.wait_settled(&t)?;
-    unchanged("after the replacement", &[5, BIT_F, BIT_R, a])?;
+    unchanged("after the replacement", &[5, BIT_R, a])?;
     f.stop()?;
     f.start(&t)?;
     f.wait_installed(&t)?;
-    unchanged("after a restart with keep", &[5, BIT_F, BIT_R, a])?;
+    unchanged("after a restart with keep", &[5, BIT_R, a])?;
 
     // The foreign rule writing a bit of PolyWAN's, found by the startup's
     // inspection.
@@ -518,25 +529,45 @@ fn as76_labels_survive_replacements_and_forget_clears_its_bit() -> Result<()> {
     assert!(!out.status.success(), "{}", polywan::output_text(&out));
     f.wait_exit(&t, Duration::from_secs(10))?;
     faults.disarm()?;
-    unchanged("after the crash", &[5, BIT_F, BIT_R, a])?;
+    unchanged("after the crash", &[5, BIT_R, a])?;
     f.start(&t)?;
     f.wait_installed(&t)?;
-    wait_entry(&t, host, 5501, "a's bit cleared", |e| bits(e) == [5, BIT_F, BIT_R])?;
-    unchanged("the same entry, only a's bit cleared", &[5, BIT_F, BIT_R])?;
-    let out = polywan::succeeded(f.cli_config(&["forget", "uplink", "a", "--json", "--socket", &socket])?)?;
-    let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
-    assert_eq!(answer["result"], "released", "{answer}");
+    wait_entry(&t, host, 5501, "a's bit cleared", |e| bits(e) == [5, BIT_R])?;
+    unchanged("the same entry, only a's bit cleared", &[5, BIT_R])?;
+    // The restart retries the pending clear by itself: the repeated
+    // forget reports the release, or finds a already released (the
+    // receipts do not survive a restart, PK10-D10).
+    let out = f.cli_config(&["forget", "uplink", "a", "--json", "--socket", &socket])?;
+    if out.status.success() {
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(answer["result"], "released", "{answer}");
+    } else {
+        refused(&out, 1, "not_found")?;
+    }
+    let s = f.status()?;
+    let recorded = s["bindings"]["kinds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|k| k["keys"].as_array().into_iter().flatten())
+        .any(|k| k["key"] == "a");
+    assert!(!recorded, "a released: {}", s["bindings"]);
     f.stop()?;
     polywan::succeeded(f.cli_config(&["cleanup"])?)?;
-    unchanged("after cleanup", &[5, BIT_F, BIT_R])?;
+    unchanged("after cleanup", &[5, BIT_R])?;
     Ok(())
 }
 
 /// A strategy and, per family, a policy sending UDP to server `n` through
 /// it.
 fn through(name: &str, tiers: &str, last_resort: &str, n: u8) -> String {
+    through_in(&Family::ALL, name, tiers, last_resort, n)
+}
+
+/// [`through`] for `families` only.
+fn through_in(families: &[Family], name: &str, tiers: &str, last_resort: &str, n: u8) -> String {
     let mut out = format!("[[strategy]]\nname = \"{name}\"\ntiers = {tiers}\nlast_resort = \"{last_resort}\"\n");
-    for fam in Family::ALL {
+    for &fam in families {
         let d = plan::server(fam, n);
         let len = if d.is_ipv4() { 32 } else { 128 };
         out += &format!(
@@ -721,4 +752,304 @@ fn port_of(e: &Entry) -> u16 {
         ::polywan::netlink::conntrack::Ports::Ports { src, .. } => src,
         _ => 0,
     }
+}
+
+/// The ids of `entries`' current entries, by source and port.
+fn current_ids(t: &Topology, entries: &[Entry]) -> Result<Vec<Option<u32>>> {
+    let now = conntrack(t)?;
+    Ok(entries
+        .iter()
+        .map(|e| udp_entry(&now, e.original.src, port_of(e)).map(|n| n.id))
+        .collect())
+}
+
+/// Starts one flow per `(port, server)` from the LAN client in `fam` and
+/// waits for each labelled entry.
+fn labelled_flows(t: &Topology, fam: Family, cases: &[(u16, u8)]) -> Result<(Vec<UdpFlows>, Vec<Entry>)> {
+    let mut flows = Vec::new();
+    for (port, n) in cases {
+        flows.push(flow(t, Node::Client, None, plan::server(fam, *n), *port)?);
+    }
+    let mut entries = Vec::new();
+    for (port, _) in cases {
+        entries.push(wait_entry(t, lan_client(fam), *port, "labelled", |e| {
+            e.labels.is_some_and(|l| l.has(BIT_R))
+        })?);
+    }
+    Ok((flows, entries))
+}
+
+/// Whether the entry of `e`'s flow is still `e` (`true`) or was replaced.
+fn kept(t: &Topology, e: &Entry) -> Result<bool> {
+    Ok(udp_entry(&conntrack(t)?, e.original.src, port_of(e)).is_some_and(|n| n.id == e.id))
+}
+
+/// AS-75 with the kill switch on (an absent overlay declared) and a total
+/// outage: D is false, so `[a]` with `"default"` is kept while `[a], [b]`
+/// waits for a healthy member; with every line down nothing is deleted;
+/// when b recovers while a stays failed, the evaluation runs again at once,
+/// without a new delay, and deletes `[a], [b]`'s entry.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as75_kill_switch_and_a_total_outage() -> Result<()> {
+    let t = build();
+    let fam = Family::V4;
+    let policies = [
+        "[[overlay]]\ninterface = \"wg9\"\n".to_owned(),
+        through_in(&[fam], "ab", "[[\"a\"], [\"b\"]]", "block", 1),
+        through_in(&[fam], "adefault", "[[\"a\"]]", "default", 3),
+    ]
+    .concat();
+    let config = polywan::config(
+        &preferred_a(),
+        &[fam],
+        &HealthSpec::fast(),
+        "overlay_kill_switch = true",
+        &policies,
+    );
+    let mut f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    f.wait_settled(&t)?;
+    let (flows, before) = labelled_flows(&t, fam, &[(5701, 1), (5702, 3)])?;
+    let cursor = f.latest_event()?;
+    for u in [Uplink::A, Uplink::B, Uplink::C] {
+        t.upstream_down(u)?;
+    }
+    for u in ["a", "b", "c"] {
+        f.wait_path_where(&t, u, fam, "down", Duration::from_secs(10), |p| p["state"] == "down")?;
+    }
+    f.wait_event(cursor, "udp_flows_recovered", "0 deleted", 1, Duration::from_secs(20))
+        .with_context(|| f.log())?;
+    assert_eq!(
+        current_ids(&t, &before)?,
+        before.iter().map(|e| Some(e.id)).collect::<Vec<_>>()
+    );
+    let cursor = f.latest_event()?;
+    t.upstream_up(Uplink::B)?;
+    f.wait_path_where(&t, "b", fam, "up", Duration::from_secs(12), |p| p["state"] == "up")?;
+    let up = std::time::Instant::now();
+    f.wait_event(cursor, "udp_flows_recovered", "1 deleted", 1, Duration::from_secs(5))
+        .with_context(|| f.log())?;
+    assert!(up.elapsed() < Duration::from_secs(5), "no new delay");
+    assert!(!kept(&t, &before[0])?, "[a], [b]: b is healthy");
+    assert!(kept(&t, &before[1])?, "[a] default: D is false with the kill switch");
+    drop(flows);
+    f.stop()?;
+    Ok(())
+}
+
+/// AS-75's quality gate: a down for `max_loss` alone deletes nothing; a
+/// failed reachability check while it is down starts the delay, kept when
+/// the line answers again while still down (owner's decision O1).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as75_a_quality_gate_alone_never_triggers() -> Result<()> {
+    let t = build();
+    let fam = Family::V4;
+    let policies = through_in(&[fam], "ab", "[[\"a\"], [\"b\"]]", "block", 1);
+    let health = HealthSpec::fast().with("[health.quality]\nmax_loss = 0.2\n");
+    let config = polywan::config(&preferred_a(), &[fam], &health, "", &policies);
+    let mut f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    f.wait_settled(&t)?;
+    let (flows, before) = labelled_flows(&t, fam, &[(5751, 1)])?;
+    t.drop_probe_echoes(Uplink::A, 3)?;
+    f.wait_path_where(&t, "a", fam, "down for quality", Duration::from_secs(20), |p| {
+        p["state"] == "down" && p["reason"] == "quality_degraded"
+    })?;
+    std::thread::sleep(Duration::from_secs(18));
+    assert!(kept(&t, &before[0])?, "a quality gate alone");
+    let cursor = f.latest_event()?;
+    t.drop_probe_echoes(Uplink::A, 1)?;
+    let failed = std::time::Instant::now();
+    std::thread::sleep(Duration::from_secs(5));
+    // Answering again, still down for quality.
+    t.drop_probe_echoes(Uplink::A, 3)?;
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(kept(&t, &before[0])?, "within the delay");
+    f.wait_event(cursor, "udp_flows_recovered", "1 deleted", 1, Duration::from_secs(12))
+        .with_context(|| f.log())?;
+    let after = failed.elapsed();
+    assert!(
+        after >= Duration::from_secs(15),
+        "the delay from the failed check: {after:?}"
+    );
+    assert!(!kept(&t, &before[0])?);
+    drop(flows);
+    f.stop()?;
+    Ok(())
+}
+
+/// AS-75's removals and `udp_recovery = false`: with recovery turned off
+/// nothing is deleted during a failure; an uplink removed by a reload is
+/// evaluated at once (`[a], [b]` moved by its healthy member, unmatched UDP
+/// by F and D, `[a]` with `"block"` kept), and so is a family disabled on
+/// an uplink (`[b], [c]`'s IPv6 entry when b loses IPv6).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as75_removed_paths_are_evaluated_at_once() -> Result<()> {
+    let t = build();
+    let uplinks = preferred_a();
+    let policies = |with_a: bool| {
+        let mut p = through("bc", "[[\"b\"], [\"c\"]]", "block", 4);
+        if with_a {
+            p += &through("ab", "[[\"a\"], [\"b\"]]", "block", 1);
+            p += &through("ablock", "[[\"a\"]]", "block", 2);
+        }
+        p
+    };
+    // b without IPv6: its section removed.
+    let without_b6 = |text: String| {
+        let at = text.find("name = \"b\"").expect("b");
+        let (head, tail) = text.split_at(at);
+        let tail = tail.replacen("[uplink.ipv6]\nnat = \"masquerade\"\n", "", 1);
+        format!("{head}{tail}")
+    };
+    let config = |recovery: bool, with_a: bool, b6: bool| {
+        let list: &[UplinkSpec] = if with_a { &uplinks } else { &uplinks[1..] };
+        let text = polywan::config(
+            list,
+            &Family::ALL,
+            &HealthSpec::fast(),
+            &format!("udp_recovery = {recovery}"),
+            &policies(with_a),
+        );
+        if b6 { text } else { without_b6(text) }
+    };
+    let mut f = t.start_polywan(&config(true, true, true))?;
+    f.wait_installed(&t)?;
+    f.wait_settled(&t)?;
+    let (mut flows, on_a) = labelled_flows(&t, Family::V4, &[(5801, 1), (5802, 6), (5803, 2)])?;
+    let (more, on_b) = labelled_flows(&t, Family::V6, &[(5804, 4)])?;
+    flows.extend(more);
+    let same = |entries: &[Entry]| -> Result<bool> {
+        Ok(current_ids(&t, entries)? == entries.iter().map(|e| Some(e.id)).collect::<Vec<_>>())
+    };
+    // Recovery off: nothing during a failure.
+    f.reload_with(&config(false, true, true))?;
+    f.wait_settled(&t)?;
+    t.upstream_down(Uplink::A)?;
+    f.wait_path_where(&t, "a", Family::V4, "down", Duration::from_secs(10), |p| {
+        p["state"] == "down"
+    })?;
+    std::thread::sleep(Duration::from_secs(18));
+    assert!(same(&on_a)?, "recovery off");
+    assert_eq!(f.status()?["udp_recovery"]["reason"], "off");
+    t.upstream_up(Uplink::A)?;
+    f.wait_path_where(&t, "a", Family::V4, "up", Duration::from_secs(12), |p| {
+        p["state"] == "up"
+    })?;
+    f.reload_with(&config(true, true, true))?;
+    f.wait_settled(&t)?;
+    // a removed: at once, judged by the entries' labels.
+    let cursor = f.latest_event()?;
+    let removed = std::time::Instant::now();
+    f.reload_with(&config(true, false, true))?;
+    f.wait_event(cursor, "udp_flows_recovered", "on a/ipv4", 1, Duration::from_secs(10))
+        .with_context(|| f.log())?;
+    assert!(removed.elapsed() < Duration::from_secs(10), "no delay");
+    assert!(!kept(&t, &on_a[0])?, "[a], [b]: b healthy");
+    assert!(!kept(&t, &on_a[1])?, "unmatched: F and D");
+    assert!(kept(&t, &on_a[2])?, "[a] block");
+    // b's IPv6 disabled.
+    let cursor = f.latest_event()?;
+    f.reload_with(&config(true, false, false))?;
+    f.wait_event(cursor, "udp_flows_recovered", "on b/ipv6", 1, Duration::from_secs(10))
+        .with_context(|| f.log())?;
+    assert!(!kept(&t, &on_b[0])?, "[b], [c]: c healthy");
+    drop(flows);
+    f.stop()?;
+    Ok(())
+}
+
+/// AS-75's destination routed by main through a, entries made before the
+/// label rules, and a VPN default: the main-routed unmatched flow is
+/// deleted and counted as returning to a; the unlabelled flow is reported
+/// on a's path with the reset command (`udp_unlabelled_flows`), until a
+/// recovers; with a VPN default present when a fails, unmatched entries
+/// (M ∩ H = ∅) are kept.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as75_main_routes_unlabelled_flows_and_a_vpn_default() -> Result<()> {
+    let t = build();
+    let fam = Family::V4;
+    let config = |recovery: bool| {
+        polywan::config(
+            &preferred_a(),
+            &[fam],
+            &HealthSpec::fast(),
+            &format!("udp_recovery = {recovery}"),
+            "",
+        )
+    };
+    let mut f = t.start_polywan(&config(false))?;
+    f.wait_installed(&t)?;
+    let _early = flow(&t, Node::Client, None, plan::server(fam, 5), 5901)?;
+    let early = wait_entry(&t, lan_client(fam), 5901, "before the label rules", |_| true)?;
+    f.reload_with(&config(true))?;
+    f.wait_settled(&t)?;
+    let gw = gateway(&t, fam, Uplink::A)?;
+    t.router()
+        .sh(&format!("ip route add {}/32 via {gw} dev wana", plan::server(fam, 6)))?;
+    let (flows, main) = labelled_flows(&t, fam, &[(5902, 6)])?;
+    let cursor = f.latest_event()?;
+    t.upstream_down(Uplink::A)?;
+    f.wait_event(
+        cursor,
+        "udp_flows_recovered",
+        "1 deleted, 0 ended meanwhile, 0 refused, 0 failed; 1 of the deleted would return to the failed line",
+        1,
+        Duration::from_secs(25),
+    )
+    .with_context(|| f.log())?;
+    assert!(!kept(&t, &main[0])?);
+    let s = f.status()?;
+    let w = finding(&s, Code::UdpUnlabelledFlows).context("udp_unlabelled_flows")?;
+    assert_eq!(w["object"]["name"], "a/ipv4", "{w}");
+    assert!(
+        w["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("polywan reset-udp-flows a")),
+        "{w}"
+    );
+    ::polywan::doc::testing::expect_code(&s, Code::UdpUnlabelledFlows);
+    assert!(kept(&t, &early)?, "an unlabelled entry is never deleted");
+    t.upstream_up(Uplink::A)?;
+    f.wait_status(&t, "the finding ends with a's recovery", Duration::from_secs(15), |s| {
+        finding(s, Code::UdpUnlabelledFlows).is_none()
+    })?;
+    // A VPN default appears while unmatched UDP is pinned to a.
+    t.router().sh(&format!("ip route del {}/32", plan::server(fam, 6)))?;
+    let (more, unmatched) = labelled_flows(&t, fam, &[(5903, 7)])?;
+    // A stock OpenVPN full tunnel (`--redirect-gateway def1`), carried
+    // through b so that a's failure leaves it up.
+    let gw_b = gateway(&t, fam, Uplink::B)?;
+    t.router().sh(&format!(
+        "ip route add {}/32 via {gw_b} dev wanb",
+        plan::ovpn_endpoint(1, fam)
+    ))?;
+    let pki = testbed::vpn::OvpnPki::new()?;
+    let server = t.start_openvpn_server(1, &pki)?;
+    let vpn = t.openvpn_client(
+        &server,
+        &pki,
+        &testbed::vpn::OvpnClient {
+            routes: testbed::vpn::OvpnRoutes::Def1,
+            ..testbed::vpn::OvpnClient::default()
+        },
+    )?;
+    f.wait_status(&t, "the VPN default in use", Duration::from_secs(10), |s| {
+        s["vpn_default"]["ipv4"]["state"] == "in_use"
+    })?;
+    let cursor = f.latest_event()?;
+    t.upstream_down(Uplink::A)?;
+    f.wait_event(cursor, "udp_flows_recovered", "0 deleted", 1, Duration::from_secs(25))
+        .with_context(|| f.log())?;
+    assert!(kept(&t, &unmatched[0])?, "D is false with the VPN default: {}", f.log());
+    drop(vpn);
+    drop(server);
+    drop(more);
+    drop(flows);
+    f.stop()?;
+    Ok(())
 }
