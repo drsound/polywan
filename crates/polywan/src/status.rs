@@ -42,6 +42,34 @@ pub struct Status {
     pub vpn_default: BTreeMap<&'static str, crate::vpn::Published>,
     /// FR-API-6's `kill_switch` (FR-KS-2, FR-KS-9, FR-KS-12).
     pub kill_switch: KillSwitchStatus,
+    /// FR-API-6's `udp_recovery` (FR-UDP-2, PLAT-6).
+    pub udp_recovery: UdpRecoveryStatus,
+}
+
+/// What recovery's best effort is (FR-UDP-2), in the status.
+pub const RECOVERY_NOTE: &str = "UDP recovery is a best-effort reselection based on each flow's original classification: flows are judged by the policy and lines they were classified with, not by the current configuration.";
+
+/// UDP recovery: in effect or not, and the entries awaiting a retry.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UdpRecoveryStatus {
+    /// `active` or `inactive`.
+    pub state: &'static str,
+    /// Why inactive: `off` or `host_mode`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    pub note: &'static str,
+    /// Per failed path, the entries refused as accelerated and retried at
+    /// its next evaluation (PLAT-6).
+    pub refused: Vec<RefusedStatus>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RefusedStatus {
+    pub uplink: String,
+    pub family: &'static str,
+    pub entries: u64,
 }
 
 /// The kill switch: its stages' counts, what it blocked, the local

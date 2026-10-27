@@ -89,13 +89,14 @@ struct PathRuntime {
     /// Since when an automatic IPv6 gateway is awaited on a usable link,
     /// and whether the FR-SYS-3 warning was given.
     gateway_wait: Option<(Instant, bool)>,
+    /// Since when UDP recovery's cause holds (FR-UDP-1).
+    failing_since: Option<Instant>,
 }
 
 impl PathRuntime {
     fn new(discovered: Option<Discovered>, machine: Machine) -> PathRuntime {
         PathRuntime {
             discovered,
-            machine,
             since_ms: now_ms(),
             generation: 0,
             prober: None,
@@ -103,6 +104,18 @@ impl PathRuntime {
             stats: quality::Stats::default(),
             violating: false,
             gateway_wait: None,
+            failing_since: machine.failing().then(Instant::now),
+            machine,
+        }
+    }
+
+    /// After a change of the machine: the cause's start, kept while it
+    /// holds (FR-UDP-1).
+    fn note_cause(&mut self) {
+        if !self.machine.failing() {
+            self.failing_since = None;
+        } else if self.failing_since.is_none() {
+            self.failing_since = Some(Instant::now());
         }
     }
 }
@@ -385,6 +398,16 @@ struct Resetting {
 /// The paths and downlinks a reset judges.
 type ResetInputs = (Vec<crate::flows::ResetPath>, BTreeSet<u32>);
 
+/// A recovery evaluation in the conntrack lane (FR-UDP-3): one uplink's
+/// failed paths with the H and D it judges; cancelled when they change.
+struct Recovering {
+    seq: u64,
+    /// The uplink's name, or a removed uplink's key.
+    uplink: String,
+    keys: Vec<(PathKey, crate::recovery::Judged)>,
+    cancel: crate::flows::Cancel,
+}
+
 /// The settings of one scope and whether they are managed or only checked.
 type SysctlJob = (Vec<sysctl::Setting>, bool);
 
@@ -633,6 +656,11 @@ struct Daemon {
     clear_failed: BTreeSet<String>,
     receipts: VecDeque<Receipt>,
     resetting: Option<Resetting>,
+    /// UDP recovery's failed paths (FR-UDP-1), the evaluation in flight,
+    /// and FR-UDP-5's `udp_unlabelled_flows` findings.
+    recovery: crate::recovery::Scheduler,
+    recovering: Option<Recovering>,
+    unlabelled: Vec<Finding>,
     layout: Layout,
     scope: Scope,
     protocol: u8,
@@ -866,6 +894,19 @@ fn change_event(
 
 /// `forget uplink`'s answer (FR-API-3): `released` with the cleared count,
 /// or `incomplete` with the reason while its clear is pending (FR-MARK-4).
+/// `udp_unlabelled_flows`'s texts (FR-UDP-5; to the owner, T2).
+fn unlabelled_texts(uplink: &str, family: Family, n: u64) -> (String, String) {
+    (
+        format!(
+            "{n} UDP flows on the failed line {uplink} ({}) started before PolyWAN's labels and cannot be moved",
+            family.key()
+        ),
+        format!(
+            "Run polywan reset-udp-flows {uplink} to end them once; their next packet then starts a new flow that PolyWAN classifies and can move. Why: these flows began before PolyWAN's label rules were in place (before PolyWAN started, or before UDP recovery was turned on), so PolyWAN cannot tell which lines they may use and leaves them on the failed line."
+        ),
+    )
+}
+
 fn uplink_forget(key: &str, number: u8, reason: Option<String>, cleared: Option<u64>) -> ForgetAnswer {
     ForgetAnswer {
         result: if reason.is_some() {
@@ -1250,6 +1291,9 @@ pub async fn run(opts: Options) -> Result<()> {
         clear_failed: BTreeSet::new(),
         receipts: VecDeque::new(),
         resetting: None,
+        recovery: crate::recovery::Scheduler::default(),
+        recovering: None,
+        unlabelled: Vec::new(),
         protocol: cfg.routing.route_protocol,
         layout,
         scope,
@@ -3126,7 +3170,9 @@ impl Daemon {
                     (true, false) => Round::Degraded,
                 };
                 debug!(uplink = r.path.uplink.get(), family = %r.path.family, passed = r.passed, reachable = r.reachable, loss = ?p.stats.loss, rtt = ?p.stats.rtt, jitter = ?p.stats.jitter, "probe round");
-                if let Some(t) = p.machine.round(round, h) {
+                let t = p.machine.round(round, h);
+                p.note_cause();
+                if let Some(t) = t {
                     self.transitioned(r.path, t);
                     self.dirty = true;
                     self.write_checkpoint();
@@ -3412,6 +3458,7 @@ impl Daemon {
         if self.manifest.pending_clears.is_empty()
             || self.clearing.is_some()
             || self.resetting.is_some()
+            || self.recovering.is_some()
             || self.reload.is_some()
             || self.applied_generation != self.desired_generation
         {
@@ -3500,6 +3547,10 @@ impl Daemon {
         let answer = match result {
             Ok(()) => {
                 info!(uplink = %c.key, number = c.number, cleared, "forget: label bit cleared, id released");
+                // FR-UDP-1: a removed path stays failed until forgotten.
+                self.recovery
+                    .failed
+                    .retain(|_, f| f.removed.as_ref().is_none_or(|r| r.uplink != c.key));
                 if self.receipts.len() == RECEIPTS {
                     self.receipts.pop_front();
                 }
@@ -3593,7 +3644,7 @@ impl Daemon {
             return;
         }
         let plan = self.reset_plan(uplink.as_deref(), dry_run);
-        let inputs = (plan.paths.clone(), plan.downlinks.clone());
+        let inputs = (plan.paths.clone(), plan.direction.downlinks.clone());
         let seq = self.next_seq();
         let cancel = crate::flows::Cancel::default();
         let job = worker::CtJob::Reset {
@@ -3628,33 +3679,12 @@ impl Daemon {
     }
 
     fn reset_plan(&self, uplink: Option<&str>, dry_run: bool) -> crate::flows::ResetPlan {
-        let mask = self.cfg.routing.fwmark_mask;
-        let history = |key: &str, f: Family| {
-            let h = self.manifest.nat.get(key)?;
-            let nat = match f {
-                Family::V4 => h.ipv4,
-                Family::V6 => h.ipv6,
-            }?;
-            Some(nat != config::Nat::None)
-        };
-        let path = |key: &str, id: UplinkId, translates: [Option<bool>; 2]| crate::flows::ResetPath {
-            uplink: key.to_owned(),
-            value: mask.encode(FieldValue::path(id)),
-            mask: mask.mask(),
-            translates,
-        };
         let mut paths: Vec<_> = self
             .cfg
             .uplinks
             .iter()
             .filter(|u| uplink.is_none_or(|n| n == u.name))
-            .map(|u| {
-                let translates = Family::ALL.map(|f| match u.path(f) {
-                    Some(p) => Some(p.nat.is_some_and(|n| n != config::Nat::None)),
-                    None => history(&u.name, f),
-                });
-                path(&u.name, u.id, translates)
-            })
+            .map(|u| self.reset_path(&u.name, u.id))
             .collect();
         if uplink.is_none() {
             paths.extend(
@@ -3665,14 +3695,44 @@ impl Daemon {
                         b.kind == config::BindingKind::Uplink
                             && !self.cfg.config.uses(config::BindingKind::Uplink, &b.key)
                     })
-                    .filter_map(|b| {
-                        let translates = Family::ALL.map(|f| history(&b.key, f));
-                        Some(path(&b.key, UplinkId::new(b.number)?, translates))
-                    }),
+                    .filter_map(|b| Some(self.reset_path(&b.key, UplinkId::new(b.number)?))),
             );
         }
         crate::flows::ResetPlan {
             paths,
+            direction: self.direction(),
+            dry_run,
+        }
+    }
+
+    /// An uplink's path value and per-family translation, as a reset
+    /// judges them: the running configuration's `nat`, or for a family it
+    /// no longer enables (a reserved id's too) the manifest's history.
+    fn reset_path(&self, key: &str, id: UplinkId) -> crate::flows::ResetPath {
+        let mask = self.cfg.routing.fwmark_mask;
+        let uplink = self.cfg.uplinks.iter().find(|u| u.name == key);
+        let translates = Family::ALL.map(|f| match uplink.and_then(|u| u.path(f)) {
+            Some(p) => Some(p.nat.is_some_and(|n| n != config::Nat::None)),
+            None => {
+                let h = self.manifest.nat.get(key)?;
+                let nat = match f {
+                    Family::V4 => h.ipv4,
+                    Family::V6 => h.ipv6,
+                }?;
+                Some(nat != config::Nat::None)
+            }
+        });
+        crate::flows::ResetPath {
+            uplink: key.to_owned(),
+            value: mask.encode(FieldValue::path(id)),
+            mask: mask.mask(),
+            translates,
+        }
+    }
+
+    /// What FR-UDP-6's direction test reads from the view.
+    fn direction(&self) -> crate::flows::Direction {
+        crate::flows::Direction {
             router: self.system.addresses.values().map(|a| a.address).collect(),
             downlinks: self
                 .system
@@ -3687,7 +3747,6 @@ impl Daemon {
                 .iter()
                 .map(|(id, n)| (*id, nexthop_interfaces(&self.system.nexthops, n)))
                 .collect(),
-            dry_run,
         }
     }
 
@@ -3737,6 +3796,372 @@ impl Daemon {
                 ),
             };
             let _ = reply.send(a);
+        }
+    }
+
+    /// H of FR-UDP-3 in `family`: the uplinks enabling it whose path is up
+    /// and ready, not drained.
+    fn recovery_healthy(&self, family: Family) -> BTreeSet<UplinkId> {
+        self.cfg
+            .uplinks
+            .iter()
+            .filter(|u| u.path(family).is_some() && !self.drained.contains(&u.id))
+            .filter(|u| {
+                self.paths
+                    .get(&PathKey { uplink: u.id, family })
+                    .is_some_and(|p| p.machine.is_up() && p.machine.is_ready())
+            })
+            .map(|u| u.id)
+            .collect()
+    }
+
+    /// The uplink of an installed next hop in `family`, by its ready
+    /// path's interface and gateway.
+    fn uplink_of_hop(&self, family: Family, h: &plan::NextHop) -> Option<UplinkId> {
+        self.paths
+            .iter()
+            .find(|(k, p)| {
+                k.family == family
+                    && p.discovered
+                        .as_ref()
+                        .and_then(|d| d.ready.as_ref().ok())
+                        .is_some_and(|r| r.ifindex == h.ifindex && (h.gateway.is_none() || r.gateway == h.gateway))
+            })
+            .map(|(k, _)| k.uplink)
+    }
+
+    /// H and D for a failed path from the applied snapshot (FR-UDP-3).
+    fn recovery_judged(&self, key: PathKey, routing: &applied::Routing) -> crate::recovery::Judged {
+        let f = key.family;
+        let healthy = self.recovery_healthy(f);
+        let stage = crate::recovery::stage(
+            f,
+            routing,
+            |h| self.uplink_of_hop(f, h),
+            |table| {
+                self.overlays
+                    .current
+                    .iter()
+                    .find(|o| o.outcome.derived().is_some_and(|d| d.table == table))?
+                    .ifindex
+            },
+            |overlays| crate::overlay::union_coverage(&self.system, f, overlays),
+        );
+        crate::recovery::Judged {
+            fallthrough: crate::recovery::decide(key.uplink, &stage, &healthy, self.cfg.routing.overlay_kill_switch),
+            healthy,
+        }
+    }
+
+    /// FR-UDP-1, after every pass and every evaluation's end: the failed
+    /// paths (`planned`: the pass computed a desired generation, which the
+    /// failures without one wait for), their H and D, the cancellation of
+    /// an evaluation whose inputs changed, and the next evaluation.
+    fn schedule_recovery(&mut self, planned: bool) {
+        if !self.cfg.udp_recovery_on() {
+            if let Some(r) = &self.recovering {
+                r.cancel.cancel();
+            }
+            self.recovery.failed.clear();
+            self.set_unlabelled();
+            return;
+        }
+        let configured = |cfg: &Resolved, k: &PathKey| {
+            cfg.manages(k.family) && cfg.uplink(k.uplink).is_some_and(|u| u.path(k.family).is_some())
+        };
+        let mut ended = false;
+        for (k, p) in &self.paths {
+            if configured(&self.cfg, k) {
+                ended |= self.recovery.observe(*k, p.failing_since);
+            }
+        }
+        let cfg = &self.cfg;
+        self.recovery
+            .failed
+            .retain(|k, f| f.removed.is_some() || configured(cfg, k));
+        if ended {
+            self.set_unlabelled();
+        }
+        if planned {
+            self.recovery.planned(self.desired_generation);
+        }
+        if self.recovery.failed.is_empty() {
+            if let Some(r) = &self.recovering {
+                r.cancel.cancel();
+            }
+            return;
+        }
+        let routing = self.applied_routing();
+        let judged: BTreeMap<PathKey, crate::recovery::Judged> = self
+            .recovery
+            .failed
+            .keys()
+            .map(|k| (*k, self.recovery_judged(*k, &routing)))
+            .collect();
+        // PK10-D7: inputs changed, the evaluation stops before its next
+        // batch.
+        if let Some(r) = &self.recovering
+            && r.keys.iter().any(|(k, j)| judged.get(k) != Some(j))
+        {
+            r.cancel.cancel();
+        }
+        // PK10-D6: never on a snapshot that may change at once or a table
+        // not known to be installed; one conntrack job at a time.
+        let quiet = !routing.settling && routing.windows.is_some();
+        if !quiet || self.recovering.is_some() || self.resetting.is_some() || self.clearing.is_some() {
+            return;
+        }
+        let assigned = |k: &PathKey| {
+            self.nft_applied
+                .as_ref()
+                .is_some_and(|(_, a)| a.iter().any(|(x, _)| x == k))
+        };
+        // A removal's artifacts are gone (FR-UDP-1, PK10-D6): its
+        // assignment, and its next hops unless a configured path shares
+        // its interface.
+        let gone = |k: &PathKey, r: &crate::recovery::Removed| {
+            let shared = self
+                .paths
+                .values()
+                .any(|p| p.discovered.as_ref().and_then(|d| d.ifindex) == r.ifindex);
+            let routed = routing.families.get(&k.family).is_some_and(|f| {
+                let mut hops = f
+                    .balancing
+                    .iter()
+                    .chain(f.selections.values().flatten())
+                    .chain(&f.portal);
+                r.ifindex.is_some_and(|i| hops.any(|h| h.ifindex == i))
+            });
+            !assigned(k) && (shared || !routed)
+        };
+        let guarded = |f: Family| routing.families.get(&f).is_some_and(|r| r.transition_guard);
+        let due: Vec<PathKey> = self
+            .recovery
+            .due(Instant::now(), self.applied_generation)
+            .filter(|(k, f)| {
+                f.judged.as_ref() != judged.get(k)
+                    && !guarded(k.family)
+                    && f.removed.as_ref().is_none_or(|r| gone(k, r))
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        let Some(uplink) = due.first().map(|k| k.uplink) else {
+            return;
+        };
+        let keys: Vec<(PathKey, crate::recovery::Judged)> = due
+            .iter()
+            .filter(|k| k.uplink == uplink)
+            .map(|k| (*k, judged[k].clone()))
+            .collect();
+        self.dispatch_recovery(keys);
+    }
+
+    /// Queues the evaluation of one uplink's failed paths (FR-UDP-3, D8):
+    /// families of one uplink share one dump (PK10-D7).
+    fn dispatch_recovery(&mut self, keys: Vec<(PathKey, crate::recovery::Judged)>) {
+        let id = keys[0].0.uplink;
+        let removed = self.recovery.failed.get(&keys[0].0).and_then(|f| f.removed.clone());
+        let name = match (self.cfg.uplink(id), &removed) {
+            (Some(u), _) => u.name.clone(),
+            (None, Some(r)) => r.uplink.clone(),
+            (None, None) => return,
+        };
+        let families = keys
+            .iter()
+            .map(|(k, j)| {
+                let ifindex = match self.paths.get(k).and_then(|p| p.discovered.as_ref()) {
+                    Some(d) => d.ifindex,
+                    None => self.recovery.failed.get(k).and_then(|f| f.removed.as_ref()?.ifindex),
+                };
+                crate::flows::RecoveryFamily {
+                    family: k.family,
+                    healthy: j.healthy.clone(),
+                    fallthrough: j.fallthrough,
+                    // FR-UDP-3: nothing when every path of the family is
+                    // unhealthy; the evaluation still counts.
+                    delete: self
+                        .paths
+                        .iter()
+                        .any(|(p, r)| p.family == k.family && r.machine.is_up()),
+                    ifindex,
+                }
+            })
+            .collect();
+        let plan = crate::flows::RecoveryPlan {
+            path: self.reset_path(&name, id),
+            families,
+            direction: self.direction(),
+        };
+        let seq = self.next_seq();
+        let cancel = crate::flows::Cancel::default();
+        let job = worker::CtJob::Recover {
+            seq,
+            plan: Box::new(plan),
+            cancel: cancel.clone(),
+        };
+        match self.lanes.conntrack(job) {
+            Ok(()) => {
+                for (k, j) in &keys {
+                    let failed_for = self.recovery.failed.get(k).map(|f| f.start.elapsed().as_secs());
+                    info!(uplink = %name, family = %k.family, failed_for_s = ?failed_for, healthy = ?self.cfg.uplink_names(&j.healthy), fallthrough = ?j.fallthrough, "UDP recovery: evaluating the failed path");
+                }
+                self.recovering = Some(Recovering {
+                    seq,
+                    uplink: name,
+                    keys,
+                    cancel,
+                });
+            }
+            Err(Lost::Full) => {}
+            Err(Lost::Closed) => self.lost(),
+        }
+    }
+
+    /// An evaluation ended (FR-UDP-4): its events, metrics and log lines,
+    /// what it judged, the retry of a failed one, FR-UDP-5's findings.
+    fn recovered(&mut self, seq: u64, result: crate::flows::Recovered) {
+        let Some(r) = self.recovering.take_if(|r| r.seq == seq) else {
+            return;
+        };
+        let cancelled = r.cancel.cancelled();
+        let complete = result.error.is_none();
+        let mut counted = Vec::new();
+        for ((key, judged), done) in r.keys.iter().zip(&result.families) {
+            let c = &done.counts;
+            {
+                let mut totals = self.totals();
+                let t = totals.recovery.entry((r.uplink.clone(), key.family)).or_default();
+                t.examined += c.examined;
+                t.deleted += c.deleted;
+                t.ended += c.ended;
+                t.refused += c.refused;
+                t.failed += c.failed;
+                t.reselected += done.reselected;
+            }
+            let mut message = format!(
+                "UDP flows recovered on {}/{}: {} examined, {} deleted, {} ended meanwhile, {} refused, {} failed; {} of the deleted would return to the failed line",
+                r.uplink,
+                key.family.key(),
+                c.examined,
+                c.deleted,
+                c.ended,
+                c.refused,
+                c.failed,
+                done.reselected
+            );
+            if let Some(why) = &result.error {
+                message += &format!(" (stopped: {why})");
+            }
+            info!(uplink = %r.uplink, family = %key.family, "{message}");
+            // FR-UDP-5: the trigger's log line counts the unlabelled flows
+            // and names the reset command.
+            if complete && done.unlabelled > 0 {
+                warn!(
+                    uplink = %r.uplink,
+                    family = %key.family,
+                    "{} {}",
+                    Code::UdpUnlabelledFlows.as_str(),
+                    unlabelled_texts(&r.uplink, key.family, done.unlabelled).0
+                );
+            }
+            self.pending_events.push(
+                NewEvent::new(
+                    EventBody::UdpFlowsRecovered {
+                        counts: Some(c.clone()),
+                    },
+                    message,
+                )
+                .path(&r.uplink, key.family),
+            );
+            let Some(f) = self.recovery.failed.get_mut(key) else {
+                continue;
+            };
+            if complete {
+                f.judged = Some(judged.clone());
+                f.retry = None;
+                f.refused = c.refused;
+                counted.push((*key, done.unlabelled));
+            } else if !cancelled {
+                f.retry = Some(Instant::now() + crate::recovery::RETRY);
+            }
+        }
+        // FR-UDP-5: changed only by a complete dump (PK10-D12).
+        if !counted.is_empty() {
+            let since = events::rfc3339(std::time::SystemTime::now());
+            let objects: Vec<Object> = counted.iter().map(|(k, _)| self.unlabelled_object(k)).collect();
+            let old = self.unlabelled.clone();
+            let mut new: Vec<Finding> = old.iter().filter(|f| !objects.contains(f.object())).cloned().collect();
+            for (k, n) in counted.into_iter().filter(|(_, n)| *n > 0) {
+                let (summary, detail) = unlabelled_texts(&r.uplink, k.family, n);
+                new.extend(logged(Finding::new(
+                    Code::UdpUnlabelledFlows,
+                    Severity::Warning,
+                    Object::path(&r.uplink, k.family),
+                    summary,
+                    detail,
+                    since.clone(),
+                )));
+            }
+            self.replace_unlabelled(new, &old);
+        }
+        self.status_dirty = true;
+        self.schedule_recovery(false);
+    }
+
+    /// A failed path's object, a removed uplink's included.
+    fn unlabelled_object(&self, k: &PathKey) -> Object {
+        let name = self
+            .cfg
+            .uplink(k.uplink)
+            .map(|u| u.name.clone())
+            .or_else(|| self.recovery.failed.get(k)?.removed.as_ref().map(|r| r.uplink.clone()))
+            .unwrap_or_default();
+        Object::path(&name, k.family)
+    }
+
+    /// Keeps the `udp_unlabelled_flows` findings of the failed paths only:
+    /// a path that went `up` ends its finding (design note 10 D11).
+    fn set_unlabelled(&mut self) {
+        if self.unlabelled.is_empty() {
+            return;
+        }
+        let kept: Vec<Object> = self.recovery.failed.keys().map(|k| self.unlabelled_object(k)).collect();
+        let old = self.unlabelled.clone();
+        let new = old.iter().filter(|f| kept.contains(f.object())).cloned().collect();
+        self.replace_unlabelled(new, &old);
+    }
+
+    fn replace_unlabelled(&mut self, new: Vec<Finding>, old: &[Finding]) {
+        if replace_findings(&mut self.unlabelled, new) {
+            self.pending_events.extend(detection_events(old, &self.unlabelled));
+            self.status_dirty = true;
+        }
+    }
+
+    /// FR-API-6's `udp_recovery`.
+    fn recovery_status(&self) -> status::UdpRecoveryStatus {
+        let reason = if self.cfg.downlinks.is_empty() {
+            Some("host_mode")
+        } else if !self.cfg.routing.udp_recovery {
+            Some("off")
+        } else {
+            None
+        };
+        status::UdpRecoveryStatus {
+            state: if reason.is_none() { "active" } else { "inactive" },
+            reason,
+            note: status::RECOVERY_NOTE,
+            refused: self
+                .recovery
+                .failed
+                .iter()
+                .filter(|(_, f)| f.refused > 0)
+                .map(|(k, f)| status::RefusedStatus {
+                    uplink: self.unlabelled_object(k).uplink.unwrap_or_default(),
+                    family: k.family.key(),
+                    entries: f.refused,
+                })
+                .collect(),
         }
     }
 
@@ -3959,6 +4384,7 @@ impl Daemon {
                 .chain(&self.connect_findings)
                 .chain(&self.endpoint_findings)
                 .chain(&self.tailscale_findings)
+                .chain(&self.unlabelled)
                 .chain(&self.bindings.1)
                 .cloned()
                 .collect(),
@@ -3966,6 +4392,7 @@ impl Daemon {
             overlays: self.overlay_status(),
             vpn_default: self.vpn.published().map(|(f, p)| (f.key(), p.clone())).collect(),
             kill_switch: self.kill_switch_status(),
+            udp_recovery: self.recovery_status(),
             selections: self
                 .cfg
                 .selections
@@ -4374,6 +4801,7 @@ impl Daemon {
             }
             let reason = d.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
             let transition = p.machine.set_ready(d.ready.is_ok(), reason);
+            p.note_cause();
             p.discovered = Some(raw);
             input.paths.insert(
                 key,
@@ -6334,13 +6762,39 @@ impl Daemon {
         }
         let closed = self.windows.reload(&self.cfg, &new);
         self.pending_events.extend(closed);
+        // FR-UDP-1: a path the reload removes (its uplink, or that family
+        // on it) counts as failed, evaluated without the delay; every
+        // failed path is evaluated again, and the evaluation in flight
+        // stops (PK10-D7).
+        let now = Instant::now();
+        for u in &self.cfg.uplinks {
+            for f in u.families() {
+                let kept = new.uplinks.iter().any(|n| n.id == u.id && n.path(f).is_some());
+                let key = PathKey {
+                    uplink: u.id,
+                    family: f,
+                };
+                if !kept && self.cfg.manages(f) {
+                    let ifindex = self.paths.get(&key).and_then(|p| p.discovered.as_ref()?.ifindex);
+                    let removed = crate::recovery::Removed {
+                        uplink: u.name.clone(),
+                        ifindex,
+                    };
+                    self.recovery.removed(key, removed, now);
+                }
+            }
+        }
+        self.recovery.reloaded();
+        if let Some(r) = &self.recovering {
+            r.cancel.cancel();
+        }
         self.cfg = new;
         // FR-UDP-1: recovery turned off stops every deletion at once; a
         // reset also stops when what it judges changed (PK10-R1).
         if let Some(r) = &self.resetting
             && (!self.cfg.udp_recovery_on() || {
                 let plan = self.reset_plan(r.uplink.as_deref(), r.dry_run);
-                (plan.paths, plan.downlinks) != r.inputs
+                (plan.paths, plan.direction.downlinks) != r.inputs
             })
         {
             r.cancel.cancel();
@@ -6494,6 +6948,7 @@ impl Daemon {
             }
             Done::Cleared { seq, result } => self.cleared(seq, result),
             Done::Reset { seq, result } => self.reset_done(seq, result),
+            Done::Recovered { seq, result } => self.recovered(seq, result),
             Done::Released { seq, result, manifest } => {
                 self.set_manifest(manifest);
                 self.released(seq, result);
@@ -6521,6 +6976,7 @@ impl Daemon {
             if self.dirty {
                 self.dirty = false;
                 self.step();
+                self.schedule_recovery(self.planned);
                 self.status_dirty = true;
                 // The generation that includes the command's change (FR-API-3).
                 if self.planned
@@ -6579,6 +7035,8 @@ impl Daemon {
                     }
                     _ => None,
                 })
+                // FR-UDP-1: a delay's end, a failed evaluation's retry.
+                .chain(self.recovery.next_wake(Instant::now()))
                 // FR-API-4: a reset's answer at its bound (PK10-R5).
                 .chain(
                     self.resetting

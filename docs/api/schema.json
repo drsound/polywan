@@ -2322,6 +2322,27 @@
       ],
       "type": "object"
     },
+    "RefusedStatus": {
+      "properties": {
+        "entries": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "family": {
+          "type": "string"
+        },
+        "uplink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uplink",
+        "family",
+        "entries"
+      ],
+      "type": "object"
+    },
     "ReloadAnswer": {
       "description": "`reload`'s answer and `reload --json` (FR-CFG-8, FR-API-3).",
       "properties": {
@@ -2707,6 +2728,10 @@
           "description": "`ok` or `degraded`.",
           "type": "string"
         },
+        "udp_recovery": {
+          "$ref": "#/$defs/UdpRecoveryStatus",
+          "description": "FR-API-6's `udp_recovery` (FR-UDP-2, PLAT-6)."
+        },
         "uplinks": {
           "items": {
             "$ref": "#/$defs/UplinkStatus"
@@ -2746,6 +2771,7 @@
         "overlays",
         "vpn_default",
         "kill_switch",
+        "udp_recovery",
         "uptime_seconds"
       ],
       "type": "object"
@@ -2859,6 +2885,38 @@
         "source_port",
         "destination",
         "destination_port"
+      ],
+      "type": "object"
+    },
+    "UdpRecoveryStatus": {
+      "description": "UDP recovery: in effect or not, and the entries awaiting a retry.",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why inactive: `off` or `host_mode`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refused": {
+          "description": "Per failed path, the entries refused as accelerated and retried at\nits next evaluation (PLAT-6).",
+          "items": {
+            "$ref": "#/$defs/RefusedStatus"
+          },
+          "type": "array"
+        },
+        "state": {
+          "description": "`active` or `inactive`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "note",
+        "refused"
       ],
       "type": "object"
     },

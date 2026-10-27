@@ -35,6 +35,20 @@ pub struct Totals {
     pub events_dropped: Vec<(&'static str, u64)>,
     /// Entries resets tried to delete, by result (FR-UDP-6).
     pub flows_reset: BTreeMap<&'static str, u64>,
+    /// UDP recovery's counts by uplink name (a removed uplink's included)
+    /// and family (FR-UDP-4).
+    pub recovery: BTreeMap<(String, Family), Recovery>,
+}
+
+/// One path's UDP recovery totals.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Recovery {
+    pub examined: u64,
+    pub deleted: u64,
+    pub ended: u64,
+    pub refused: u64,
+    pub failed: u64,
+    pub reselected: u64,
 }
 
 impl Totals {
@@ -272,6 +286,41 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
                 ["deleted", "ended", "refused", "failed"].map(|r| (r, c.flows_reset.get(r).copied().unwrap_or(0))),
             ),
         );
+        let recovery = |f: &dyn Fn(&Recovery) -> u64| {
+            c.recovery
+                .iter()
+                .map(|((u, fam), r)| (path(u, fam.key()), f(r).to_string()))
+                .collect::<Vec<_>>()
+        };
+        family(
+            "polywan_udp_recovery_examined_total",
+            "counter",
+            "Entries examined by UDP recovery's evaluations.",
+            recovery(&|r| r.examined),
+        );
+        family(
+            "polywan_udp_recovery_entries_total",
+            "counter",
+            "Entries UDP recovery tried to delete, by result.",
+            c.recovery
+                .iter()
+                .flat_map(|((u, fam), r)| {
+                    [
+                        ("deleted", r.deleted),
+                        ("ended", r.ended),
+                        ("refused", r.refused),
+                        ("failed", r.failed),
+                    ]
+                    .map(|(result, n)| (format!("{},result=\"{result}\"", path(u, fam.key())), n.to_string()))
+                })
+                .collect(),
+        );
+        family(
+            "polywan_udp_recovery_reselected_total",
+            "counter",
+            "Deleted entries whose destination, at deletion time, the main-table bypass routes through the failed path.",
+            recovery(&|r| r.reselected),
+        );
         family(
             "polywan_events_dropped_total",
             "counter",
@@ -387,6 +436,16 @@ mod tests {
         c.repairs.insert(crate::doc::RepairedKind::Rule, 4);
         c.events_dropped = vec![("hooks", 0), ("email", 5)];
         c.flows_reset.insert("deleted", 7);
+        c.recovery.insert(
+            ("a".into(), Family::V4),
+            Recovery {
+                examined: 9,
+                deleted: 4,
+                refused: 1,
+                reselected: 2,
+                ..Recovery::default()
+            },
+        );
         let text = render(&status(), &Mutex::new(c), &f);
         for line in [
             "polywan_build_info{version=\"2.0.0\"} 1",
@@ -408,6 +467,9 @@ mod tests {
             "polywan_apply_failures_total{kind=\"rule\"} 0",
             "polywan_events_dropped_total{notifier=\"email\"} 5",
             "polywan_udp_flows_reset_total{result=\"deleted\"} 7",
+            "polywan_udp_recovery_examined_total{uplink=\"a\",family=\"ipv4\"} 9",
+            "polywan_udp_recovery_entries_total{uplink=\"a\",family=\"ipv4\",result=\"refused\"} 1",
+            "polywan_udp_recovery_reselected_total{uplink=\"a\",family=\"ipv4\"} 2",
             "polywan_udp_flows_reset_total{result=\"refused\"} 0",
             "polywan_notifications_failed_total{channel=\"email\"} 1",
             "polywan_notifications_failed_total{channel=\"hooks\"} 0",

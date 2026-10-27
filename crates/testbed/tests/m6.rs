@@ -2,7 +2,7 @@
 //! UDP recovery, with the daemon under test (`POLYWAN_DAEMON_BIN`) in the
 //! router namespace. Session 10a: the labels' lifecycle and `forget
 //! uplink`'s clear (AS-76), `reset-udp-flows` (AS-77, and AS-75's reset
-//! after a removal and a restart). The router's entries are read with
+//! after a removal and a restart); 10b: UDP recovery (AS-75). The router's entries are read with
 //! PolyWAN's own ctnetlink dump ([`common::conntrack`]).
 //!
 //! They need root and the harness tools: `tests/vm/run-suite.sh`.
@@ -530,4 +530,146 @@ fn as76_labels_survive_replacements_and_forget_clears_its_bit() -> Result<()> {
     polywan::succeeded(f.cli_config(&["cleanup"])?)?;
     unchanged("after cleanup", &[5, BIT_F, BIT_R])?;
     Ok(())
+}
+
+/// A strategy and, per family, a policy sending UDP to server `n` through
+/// it.
+fn through(name: &str, tiers: &str, last_resort: &str, n: u8) -> String {
+    let mut out = format!("[[strategy]]\nname = \"{name}\"\ntiers = {tiers}\nlast_resort = \"{last_resort}\"\n");
+    for fam in Family::ALL {
+        let d = plan::server(fam, n);
+        let len = if d.is_ipv4() { 32 } else { 128 };
+        out += &format!(
+            "[[policy]]\nname = \"{name}-{fam}\"\nfamily = \"{fam}\"\nprotocol = \"udp\"\ndestination = \"{d}/{len}\"\nstrategy = \"{name}\"\n"
+        );
+    }
+    out
+}
+
+/// a preferred, b and c behind it: the default stage uses a alone while
+/// it is up.
+fn preferred_a() -> Vec<UplinkSpec> {
+    vec![
+        UplinkSpec::new(Uplink::A),
+        UplinkSpec::new(Uplink::B).priority(Some(2)),
+        UplinkSpec::new(Uplink::C).priority(Some(2)),
+    ]
+}
+
+/// AS-75's core, both families: a failure that recovers within 15 s
+/// deletes nothing; a sustained failure of a deletes, 15 s after it, the
+/// entries FR-UDP-3's formula selects, judged by their original
+/// classification: a strategy `[a], [b]` (a healthy member, b), `[a]`
+/// with `"default"` and unmatched UDP (F, and the default stage has b and
+/// c), and keeps `[a]` with `"block"` (no healthy member, no F). The
+/// deleted flows' next packets start new entries through another line;
+/// the evaluation's event carries the counts.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
+    let t = build();
+    let policies = [
+        through("ab", "[[\"a\"], [\"b\"]]", "block", 1),
+        through("ablock", "[[\"a\"]]", "block", 2),
+        through("adefault", "[[\"a\"]]", "default", 3),
+    ]
+    .concat();
+    let config = polywan::config(&preferred_a(), &Family::ALL, &HealthSpec::fast(), "", &policies);
+    let mut f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    f.wait_settled(&t)?;
+    // (port, server, deleted)
+    let cases = [(5601, 1, true), (5602, 2, false), (5603, 3, true), (5604, 4, true)];
+    let mut flows = Vec::new();
+    let mut before = Vec::new();
+    for fam in Family::ALL {
+        for (port, n, _) in cases {
+            flows.push(flow(&t, Node::Client, None, plan::server(fam, n), port)?);
+        }
+        for (port, ..) in cases {
+            before.push(wait_entry(&t, lan_client(fam), port, "labelled on a", |e| {
+                e.labels.is_some_and(|l| l.has(BIT_R))
+            })?);
+        }
+    }
+    let unmatched = before
+        .iter()
+        .find(|e| e.original.ports == ports(5604))
+        .context("5604")?;
+    assert_eq!(bits(unmatched), [BIT_F, BIT_R], "unmatched: F, no member");
+    let ids = || -> Result<Vec<Option<u32>>> {
+        let entries = conntrack(&t)?;
+        Ok(before
+            .iter()
+            .map(|e| udp_entry(&entries, e.original.src, port_of(e)).map(|n| n.id))
+            .collect())
+    };
+    let same: Vec<Option<u32>> = before.iter().map(|e| Some(e.id)).collect();
+
+    // A failure that recovers within the delay.
+    t.upstream_down(Uplink::A)?;
+    for fam in Family::ALL {
+        f.wait_path_where(&t, "a", fam, "down", Duration::from_secs(10), |p| p["state"] == "down")?;
+    }
+    let down = std::time::Instant::now();
+    t.upstream_up(Uplink::A)?;
+    for fam in Family::ALL {
+        f.wait_path_where(&t, "a", fam, "up", Duration::from_secs(12), |p| p["state"] == "up")?;
+    }
+    std::thread::sleep((down + Duration::from_secs(17)).saturating_duration_since(std::time::Instant::now()));
+    assert_eq!(ids()?, same, "a recovered within 15 s: nothing deleted");
+
+    // A sustained failure.
+    let cursor = f.latest_event()?;
+    t.upstream_down(Uplink::A)?;
+    for fam in Family::ALL {
+        f.wait_path_where(&t, "a", fam, "down", Duration::from_secs(10), |p| p["state"] == "down")?;
+    }
+    let down = std::time::Instant::now();
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(ids()?, same, "within the delay");
+    // One evaluation per family; a's probes may be examined too.
+    f.wait_event(
+        cursor,
+        "udp_flows_recovered",
+        "3 deleted, 0 ended meanwhile, 0 refused, 0 failed",
+        2,
+        Duration::from_secs(15),
+    )
+    .with_context(|| f.log())?;
+    let after = down.elapsed();
+    assert!(
+        after >= Duration::from_secs(14),
+        "evaluated {after:?} after the failure"
+    );
+    for (e, (port, _, deleted)) in before.iter().zip(cases.iter().chain(&cases)) {
+        if *deleted {
+            let new = wait_entry(&t, e.original.src, *port, "recreated through another line", |n| {
+                n.id != e.id
+            })?;
+            assert_ne!(new.mark, e.mark, "{port}: another path");
+        } else {
+            let kept = wait_entry(&t, e.original.src, *port, "kept", |_| true)?;
+            assert_eq!(kept.id, e.id, "{port} kept");
+        }
+    }
+    let status = f.status()?;
+    assert_eq!(status["udp_recovery"]["state"], "active", "{}", status["udp_recovery"]);
+    drop(flows);
+    f.stop()?;
+    Ok(())
+}
+
+fn ports(port: u16) -> ::polywan::netlink::conntrack::Ports {
+    ::polywan::netlink::conntrack::Ports::Ports {
+        src: port,
+        dst: plan::UDP_SINK_PORT,
+    }
+}
+
+fn port_of(e: &Entry) -> u16 {
+    match e.original.ports {
+        ::polywan::netlink::conntrack::Ports::Ports { src, .. } => src,
+        _ => 0,
+    }
 }

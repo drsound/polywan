@@ -148,6 +148,12 @@ pub enum CtJob {
         plan: crate::flows::ResetPlan,
         cancel: crate::flows::Cancel,
     },
+    /// UDP recovery's evaluation of a failed uplink (FR-UDP-3).
+    Recover {
+        seq: u64,
+        plan: Box<crate::flows::RecoveryPlan>,
+        cancel: crate::flows::Cancel,
+    },
 }
 
 /// Jobs of the persistence lane.
@@ -276,6 +282,11 @@ pub enum Done {
     Reset {
         seq: u64,
         result: crate::flows::Reset,
+    },
+    /// A recovery evaluation ended (FR-UDP-4).
+    Recovered {
+        seq: u64,
+        result: crate::flows::Recovered,
     },
     /// An uplink's id released, or why not; the lane's manifest.
     Released {
@@ -830,6 +841,10 @@ async fn conntrack_lane(mut jobs: mpsc::Receiver<CtJob>, done: mpsc::Sender<Item
             CtJob::Reset { seq, plan, cancel } => Done::Reset {
                 seq,
                 result: crate::flows::reset(&plan, &cancel).await,
+            },
+            CtJob::Recover { seq, plan, cancel } => Done::Recovered {
+                seq,
+                result: crate::flows::recover(&plan, &cancel).await,
             },
         };
         if done.send(report.into()).await.is_err() {

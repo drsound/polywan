@@ -166,6 +166,14 @@ const CANCELLED: &str = "cancelled by a reload that turned UDP recovery off or c
 #[derive(Clone, Debug)]
 pub struct ResetPlan {
     pub paths: Vec<ResetPath>,
+    pub direction: Direction,
+    pub dry_run: bool,
+}
+
+/// What FR-UDP-6's direction test reads besides the main table, frozen
+/// with the job.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Direction {
     /// Every address of the router.
     pub router: BTreeSet<IpAddr>,
     /// The downlinks' interface indexes.
@@ -174,7 +182,6 @@ pub struct ResetPlan {
     /// for routes that carry only `RTA_NH_ID` (`nexthop_compat_mode` 0);
     /// empty for an object that routes through no known interface.
     pub nexthops: BTreeMap<u32, Vec<u32>>,
-    pub dry_run: bool,
 }
 
 /// One uplink's path value and its translation per family.
@@ -207,74 +214,96 @@ pub struct Reset {
     pub error: Option<String>,
 }
 
-/// The main table's answer to "is this source routed through a
-/// downlink?" (FR-UDP-6's direction test), by longest match; a prefix whose
-/// routes carry selectors (a source prefix, a TOS) is ambiguous and
-/// answers no.
+/// Where a prefix's routes of the main table go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Via {
+    /// Through these interfaces (several routes of one metric, or a
+    /// multipath route).
+    Interfaces(BTreeSet<u32>),
+    /// Through no known interface, or not unicast.
+    Nothing,
+    /// Routes with selectors (a source prefix, a TOS): no answer.
+    Ambiguous,
+}
+
+/// The main table's longest matches (FR-UDP-6's direction test, FR-UDP-3's
+/// "reselected the failed path").
 #[derive(Debug, Default)]
 pub struct MainRoutes {
-    /// By truncated prefix: the lowest metric's answer, or `None` when
-    /// ambiguous.
-    prefixes: HashMap<IpNet, (u32, Option<bool>)>,
+    /// By truncated prefix: the lowest metric and where its routes go.
+    prefixes: HashMap<IpNet, (u32, Via)>,
     lengths: BTreeSet<(bool, u8)>,
 }
 
 impl MainRoutes {
-    pub fn add(
-        &mut self,
-        r: &crate::netlink::msg::ObservedRoute,
-        downlinks: &BTreeSet<u32>,
-        nexthops: &BTreeMap<u32, Vec<u32>>,
-    ) {
+    pub fn add(&mut self, r: &crate::netlink::msg::ObservedRoute, nexthops: &BTreeMap<u32, Vec<u32>>) {
         use std::collections::hash_map::Entry;
         let net = crate::detect::prefix(r);
-        let selected = r.source_prefix.is_some() || r.tos != 0;
-        let interfaces: Vec<u32> = match r.nexthop_id {
-            Some(id) if r.nexthops.is_empty() => nexthops.get(&id).cloned().unwrap_or_default(),
+        let interfaces: BTreeSet<u32> = match r.nexthop_id {
+            Some(id) if r.nexthops.is_empty() => nexthops.get(&id).into_iter().flatten().copied().collect(),
             _ => r.nexthops.iter().map(|h| h.ifindex).collect(),
         };
-        let through = r.kind == netlink_packet_route::route::RouteType::Unicast
-            && !interfaces.is_empty()
-            && interfaces.iter().all(|i| downlinks.contains(i));
+        let via = if r.source_prefix.is_some() || r.tos != 0 {
+            Via::Ambiguous
+        } else if r.kind == netlink_packet_route::route::RouteType::Unicast && !interfaces.is_empty() {
+            Via::Interfaces(interfaces)
+        } else {
+            Via::Nothing
+        };
         self.lengths.insert((net.addr().is_ipv4(), net.prefix_len()));
         match self.prefixes.entry(net) {
             Entry::Vacant(v) => {
-                v.insert((r.metric, (!selected).then_some(through)));
+                v.insert((r.metric, via));
             }
             Entry::Occupied(mut o) => {
                 let slot = o.get_mut();
-                match slot.1 {
-                    _ if selected => slot.1 = None,
-                    None => {}
-                    Some(_) if r.metric < slot.0 => *slot = (r.metric, Some(through)),
-                    // Routes of one metric through several interfaces: all
-                    // must be downlinks.
-                    Some(t) if r.metric == slot.0 => slot.1 = Some(t && through),
-                    Some(_) => {}
-                }
+                slot.1 = match (std::mem::replace(&mut slot.1, Via::Nothing), via) {
+                    (Via::Ambiguous, _) | (_, Via::Ambiguous) => Via::Ambiguous,
+                    (_, via) if r.metric < slot.0 => {
+                        slot.0 = r.metric;
+                        via
+                    }
+                    (old, _) if r.metric > slot.0 => old,
+                    (Via::Interfaces(mut a), Via::Interfaces(b)) => {
+                        a.extend(b);
+                        Via::Interfaces(a)
+                    }
+                    _ => Via::Nothing,
+                };
             }
         }
     }
 
-    /// Whether the longest match of `a` goes through a downlink.
-    pub fn through_downlink(&self, a: IpAddr) -> bool {
+    /// Where the longest match of `a` among prefixes longer than `min` goes.
+    fn longest(&self, a: IpAddr, min: Option<u8>) -> Option<&Via> {
         let v4 = a.is_ipv4();
         self.lengths
             .iter()
             .rev()
-            .filter(|(f, _)| *f == v4)
+            .filter(|(f, len)| *f == v4 && min.is_none_or(|m| *len > m))
             .find_map(|(_, len)| {
                 let net = IpNet::new(a, *len).ok()?.trunc();
-                self.prefixes.get(&net)
+                self.prefixes.get(&net).map(|(_, via)| via)
             })
-            .is_some_and(|(_, through)| *through == Some(true))
+    }
+
+    /// Whether the longest match of `a` goes through downlinks only.
+    pub fn through_downlink(&self, a: IpAddr, downlinks: &BTreeSet<u32>) -> bool {
+        matches!(self.longest(a, None), Some(Via::Interfaces(i)) if i.is_subset(downlinks))
+    }
+
+    /// Whether the main bypass (INV-1: routes longer than `/1` or `/7`)
+    /// routes `a` through `ifindex` alone.
+    pub fn bypass_through(&self, a: IpAddr, ifindex: u32) -> bool {
+        let min = if a.is_ipv4() { 1 } else { 7 };
+        matches!(self.longest(a, Some(min)), Some(Via::Interfaces(i)) if i.len() == 1 && i.contains(&ifindex))
     }
 }
 
 /// The main table of both families, read by the job itself: the view keeps
 /// neither the private prefixes routed through a router behind a downlink
 /// nor the routes through the uplinks (design note 9 D2).
-async fn main_routes(plan: &ResetPlan) -> Result<MainRoutes, String> {
+async fn main_routes(direction: &Direction) -> Result<MainRoutes, String> {
     use crate::netlink::msg::{ObservedRoute, TABLE_MAIN, route_dump};
     let client = crate::netlink::Client::new().map_err(|e| format!("netlink socket: {e}"))?;
     let mut main = MainRoutes::default();
@@ -290,7 +319,7 @@ async fn main_routes(plan: &ResetPlan) -> Result<MainRoutes, String> {
                 && let Some(r) = ObservedRoute::parse(m)
                 && r.table == TABLE_MAIN
             {
-                main.add(&r, &plan.downlinks, &plan.nexthops);
+                main.add(&r, &direction.nexthops);
             }
         }
     }
@@ -299,7 +328,7 @@ async fn main_routes(plan: &ResetPlan) -> Result<MainRoutes, String> {
 
 /// Whether an entry is a reset's candidate on its path (FR-UDP-6), once it
 /// is UDP and carries the path value.
-fn candidate(e: &Entry, path: &ResetPath, plan: &ResetPlan, main: &MainRoutes) -> bool {
+fn candidate(e: &Entry, path: &ResetPath, direction: &Direction, main: &MainRoutes) -> bool {
     let src = e.original.src;
     let family = usize::from(!e.is_ipv4());
     e.default_zone()
@@ -307,8 +336,8 @@ fn candidate(e: &Entry, path: &ResetPath, plan: &ResetPlan, main: &MainRoutes) -
         && !e.destination_nat()
         && e.helper.is_none()
         && !e.expected()
-        && !plan.router.contains(&src)
-        && main.through_downlink(src)
+        && !direction.router.contains(&src)
+        && main.through_downlink(src, &direction.downlinks)
         && match path.translates[family] {
             Some(true) => e.source_nat(),
             Some(false) => true,
@@ -338,7 +367,7 @@ pub async fn reset(plan: &ResetPlan, cancel: &Cancel) -> Reset {
 }
 
 async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Result<(), String> {
-    let main = main_routes(plan).await?;
+    let main = main_routes(&plan.direction).await?;
     let mut m = Mutator::new().map_err(|e| format!("conntrack: {e}"))?;
     let mut seen = HashSet::new();
     for path in &plan.paths {
@@ -358,7 +387,7 @@ async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Resul
         while let Some(entries) = dump.next().await.map_err(|e| format!("conntrack dump: {e}"))? {
             let mut selected = Vec::new();
             for e in entries.iter().filter(|e| e.original.protocol == IPPROTO_UDP) {
-                if !candidate(e, path, plan, &main) {
+                if !candidate(e, path, &plan.direction, &main) {
                     done.counts.excluded += 1;
                     continue;
                 }
@@ -391,6 +420,135 @@ async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Resul
                 if let Some(e) = batch.error {
                     return Err(format!("conntrack: {e}"));
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a recovery evaluation judges, frozen when it is queued (design
+/// note 10 D8): one uplink's path value, its evaluated families, and the
+/// inputs of the unlabelled count.
+#[derive(Clone, Debug)]
+pub struct RecoveryPlan {
+    /// The uplink's path value and translations, as a reset sees them
+    /// (FR-UDP-5's unlabelled candidates are the reset's).
+    pub path: ResetPath,
+    pub families: Vec<RecoveryFamily>,
+    pub direction: Direction,
+}
+
+/// One evaluated family: H, D, the failed path's interface, and whether
+/// anything may be deleted (not when every path of the family is
+/// unhealthy, FR-UDP-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryFamily {
+    pub family: Family,
+    pub healthy: BTreeSet<crate::model::UplinkId>,
+    pub fallthrough: crate::recovery::Fallthrough,
+    pub delete: bool,
+    /// The failed path's interface, for FR-UDP-3's "reselected".
+    pub ifindex: Option<u32>,
+}
+
+/// One family's outcome.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FamilyRecovered {
+    pub counts: crate::doc::event::RecoveryCounts,
+    pub reselected: u64,
+    /// The reset's candidates on the path (FR-UDP-5).
+    pub unlabelled: u64,
+}
+
+/// What an evaluation did, per family in the plan's order, and why it
+/// stopped when its dump did not complete.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Recovered {
+    pub families: Vec<FamilyRecovered>,
+    pub error: Option<String>,
+}
+
+/// Why an evaluation stopped when the State cancelled it (PK10-D7).
+const SUPERSEDED: &str = "cancelled: its inputs changed";
+
+/// UDP recovery's evaluation of one failed uplink (FR-UDP-3, FR-UDP-4):
+/// one dump filtered by its path value for every evaluated family, the
+/// entries FR-UDP-3 selects deleted by original tuple and id straight
+/// from it, in batches; the unlabelled candidates counted.
+pub async fn recover(plan: &RecoveryPlan, cancel: &Cancel) -> Recovered {
+    let mut out = Recovered {
+        families: vec![FamilyRecovered::default(); plan.families.len()],
+        error: None,
+    };
+    if let Err(why) = recover_into(plan, cancel, &mut out).await {
+        out.error = Some(why);
+    }
+    out
+}
+
+async fn recover_into(plan: &RecoveryPlan, cancel: &Cancel, out: &mut Recovered) -> Result<(), String> {
+    let main = main_routes(&plan.direction).await?;
+    let mut m = Mutator::new().map_err(|e| format!("conntrack: {e}"))?;
+    let mut seen = HashSet::new();
+    let filter = Filter::Mark {
+        value: plan.path.value,
+        mask: plan.path.mask,
+    };
+    let mut dump = Dump::start(filter).map_err(|e| format!("conntrack dump: {e}"))?;
+    while let Some(entries) = dump.next().await.map_err(|e| format!("conntrack dump: {e}"))? {
+        if cancel.cancelled() {
+            return Err(SUPERSEDED.into());
+        }
+        // Per entry selected: its family's index and whether its
+        // destination returns to the failed path.
+        let mut selected: Vec<(&Entry, usize, bool)> = Vec::new();
+        for e in &entries {
+            let family = if e.is_ipv4() { Family::V4 } else { Family::V6 };
+            let Some(i) = plan.families.iter().position(|f| f.family == family) else {
+                continue;
+            };
+            let f = &plan.families[i];
+            let done = &mut out.families[i];
+            done.counts.examined += 1;
+            if e.mark & plan.path.mask != plan.path.value {
+                continue;
+            }
+            if f.delete && crate::recovery::deletes(e, &f.healthy, f.fallthrough) {
+                let id = e.identity();
+                let repeated = if seen.len() < REMEMBERED {
+                    !seen.insert(id)
+                } else {
+                    seen.contains(&id)
+                };
+                if !repeated {
+                    let back = f.ifindex.is_some_and(|x| main.bypass_through(e.original.dst, x));
+                    selected.push((e, i, back));
+                }
+            } else if e.original.protocol == IPPROTO_UDP && candidate(e, &plan.path, &plan.direction, &main) {
+                done.unlabelled += 1;
+            }
+        }
+        for chunk in selected.chunks(m.batch()) {
+            if cancel.cancelled() {
+                return Err(SUPERSEDED.into());
+            }
+            let entries: Vec<&Entry> = chunk.iter().map(|(e, ..)| *e).collect();
+            let batch: Batch = m.delete(&entries).await.map_err(|e| format!("conntrack: {e}"))?;
+            for ((_, i, back), o) in chunk.iter().zip(&batch.outcomes) {
+                let done = &mut out.families[*i];
+                let c = &mut done.counts;
+                match o {
+                    Some(Ok(())) => {
+                        c.deleted += 1;
+                        done.reselected += u64::from(*back);
+                    }
+                    Some(Err(e)) if e.errno == ENOENT => c.ended += 1,
+                    Some(Err(e)) if e.errno == EBUSY => c.refused += 1,
+                    Some(Err(_)) | None => c.failed += 1,
+                }
+            }
+            if let Some(e) = batch.error {
+                return Err(format!("conntrack: {e}"));
             }
         }
     }
@@ -456,9 +614,9 @@ mod tests {
             route("2001:db8:1::/64", 3, 256),
             route("::/0", 2, 1024),
         ] {
-            main.add(&r, &downlinks, &BTreeMap::new());
+            main.add(&r, &BTreeMap::new());
         }
-        let through = |a: &str| main.through_downlink(a.parse().unwrap());
+        let through = |a: &str| main.through_downlink(a.parse().unwrap(), &downlinks);
         assert!(through("192.168.1.20"), "a downlink's network");
         assert!(through("10.50.1.1"), "a network behind a downlink router");
         assert!(!through("10.50.7.1"), "a longer route through an uplink");
@@ -467,12 +625,24 @@ mod tests {
         assert!(through("2001:db8:1::5"));
         assert!(!through("2001:db8:2::5"));
         let mut both = MainRoutes::default();
-        both.add(&route("10.9.0.0/16", 3, 0), &downlinks, &BTreeMap::new());
-        both.add(&route("10.9.0.0/16", 2, 0), &downlinks, &BTreeMap::new());
+        both.add(&route("10.9.0.0/16", 3, 0), &BTreeMap::new());
+        both.add(&route("10.9.0.0/16", 2, 0), &BTreeMap::new());
         assert!(
-            !both.through_downlink("10.9.0.1".parse().unwrap()),
+            !both.through_downlink("10.9.0.1".parse().unwrap(), &downlinks),
             "one metric, an uplink among them"
         );
+        assert!(
+            !both.bypass_through("10.9.0.1".parse().unwrap(), 2),
+            "not through 2 alone"
+        );
+        // FR-UDP-3's reselected: the main bypass, longer than /1 or /7.
+        assert!(main.bypass_through("10.50.7.1".parse().unwrap(), 2));
+        assert!(
+            !main.bypass_through("8.8.8.8".parse().unwrap(), 2),
+            "the default route is no bypass"
+        );
+        assert!(!main.bypass_through("2001:db8:2::5".parse().unwrap(), 2));
+        assert!(main.bypass_through("172.16.1.1".parse().unwrap(), 2));
     }
 
     /// With `nexthop_compat_mode` 0 a route through a nexthop object carries
@@ -491,9 +661,9 @@ mod tests {
             let mut r = route(dst, 3, 0);
             r.nexthops.clear();
             r.nexthop_id = Some(id);
-            main.add(&r, &downlinks, &objects);
+            main.add(&r, &objects);
         }
-        let through = |a: &str| main.through_downlink(a.parse().unwrap());
+        let through = |a: &str| main.through_downlink(a.parse().unwrap(), &downlinks);
         assert!(through("10.7.0.1"), "an object through a downlink");
         assert!(!through("10.8.0.1"), "a group with an uplink member");
         assert!(!through("10.9.0.1"), "an object through no known interface");
@@ -505,14 +675,12 @@ mod tests {
         use crate::netlink::conntrack::{Labels, Ports};
         let downlinks = BTreeSet::from([3]);
         let mut main = MainRoutes::default();
-        main.add(&route("192.168.1.0/24", 3, 0), &downlinks, &BTreeMap::new());
-        main.add(&route("0.0.0.0/0", 2, 0), &downlinks, &BTreeMap::new());
-        let plan = ResetPlan {
-            paths: Vec::new(),
+        main.add(&route("192.168.1.0/24", 3, 0), &BTreeMap::new());
+        main.add(&route("0.0.0.0/0", 2, 0), &BTreeMap::new());
+        let plan = Direction {
             router: BTreeSet::from(["192.168.1.1".parse().unwrap()]),
             downlinks,
             nexthops: BTreeMap::new(),
-            dry_run: false,
         };
         let path = |v4: Option<bool>| ResetPath {
             uplink: "a".into(),

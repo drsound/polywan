@@ -103,6 +103,11 @@ pub struct Machine {
     /// Cold start: the first completed round sets the state directly.
     optimistic: bool,
     ready: bool,
+    /// UDP recovery's cause (FR-UDP-1, design note 10 O1): since the path
+    /// went `down`, a reachability check failed or readiness was lost; a
+    /// quality gate alone never sets it, later passed rounds keep it, and
+    /// only `up` ends it.
+    failing: bool,
 }
 
 impl Machine {
@@ -118,6 +123,8 @@ impl Machine {
                 failures: 0,
                 optimistic: false,
                 ready: false,
+                // A path not yet discovered is no failure.
+                failing: not_ready_reason != Reason::Startup,
             },
             (true, Some(s)) => Machine {
                 state: s.state,
@@ -126,6 +133,9 @@ impl Machine {
                 failures: s.failures,
                 optimistic: false,
                 ready: true,
+                // A checkpoint does not record the cause: the next failed
+                // check while `down` gives it.
+                failing: false,
             },
             (true, None) => Machine {
                 state: State::Up,
@@ -134,6 +144,7 @@ impl Machine {
                 failures: 0,
                 optimistic: true,
                 ready: true,
+                failing: false,
             },
         }
     }
@@ -154,6 +165,11 @@ impl Machine {
         self.state == State::Up
     }
 
+    /// Whether UDP recovery's cause holds (FR-UDP-1).
+    pub fn failing(&self) -> bool {
+        self.failing
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             state: self.state,
@@ -169,6 +185,7 @@ impl Machine {
         }
         let from = self.state;
         self.state = to;
+        self.failing = to == State::Down && reason != Reason::Degraded;
         Some(Transition { from, to, reason })
     }
 
@@ -182,7 +199,12 @@ impl Machine {
         self.passes = 0;
         self.failures = 0;
         self.optimistic = false;
-        if ready { None } else { self.go(State::Down, reason) }
+        if ready {
+            return None;
+        }
+        let t = self.go(State::Down, reason);
+        self.failing = true;
+        t
     }
 
     /// A completed round (FR-HEALTH-2). Rounds of a path that is not ready
@@ -222,6 +244,9 @@ impl Machine {
             r => {
                 self.passes = 0;
                 self.failures = self.failures.saturating_add(1);
+                if self.state == State::Down && r == Round::Failed {
+                    self.failing = true;
+                }
                 if self.state == State::Up && self.failures >= h.fall {
                     return self.go(State::Down, failure_reason(r));
                 }
@@ -291,6 +316,48 @@ mod tests {
         assert_eq!(m.round(Round::Passed, H), None);
         assert_eq!(m.round(Round::Passed, H), None);
         assert_eq!(m.round(Round::Passed, H).map(|t| t.to), Some(State::Up));
+    }
+
+    /// FR-UDP-1 (design note 10 O1): a quality gate alone is no cause; a
+    /// failed check or a readiness loss while `down` is, and stays until
+    /// `up`, whatever the later rounds give.
+    #[test]
+    fn recovery_cause_follows_reachability_and_readiness() {
+        let up = Snapshot {
+            state: State::Up,
+            passes: 0,
+            failures: 0,
+        };
+        let mut m = Machine::new(true, Reason::Startup, Some(up));
+        m.round(Round::Degraded, H);
+        assert_eq!(m.round(Round::Degraded, H).map(|t| t.reason), Some(Reason::Degraded));
+        assert!(!m.failing(), "down for quality only");
+        m.round(Round::Passed, H);
+        assert!(!m.failing());
+        m.round(Round::Failed, H);
+        assert!(m.failing(), "then a failed check");
+        m.round(Round::Passed, H);
+        m.round(Round::Degraded, H);
+        assert!(m.failing(), "kept while down");
+        for _ in 0..3 {
+            m.round(Round::Passed, H);
+        }
+        assert!(m.is_up() && !m.failing(), "up ends it");
+        m.round(Round::Failed, H);
+        m.round(Round::Failed, H);
+        assert!(m.failing(), "down for a failed check");
+        let mut q = Machine::new(true, Reason::Startup, Some(up));
+        q.round(Round::Degraded, H);
+        q.round(Round::Degraded, H);
+        q.set_ready(false, Reason::CarrierLost);
+        assert!(q.failing(), "down for quality, then a readiness loss");
+        assert!(Machine::new(false, Reason::CarrierLost, None).failing());
+        assert!(!Machine::new(false, Reason::Startup, None).failing());
+        let down = Snapshot {
+            state: State::Down,
+            ..up
+        };
+        assert!(!Machine::new(true, Reason::Startup, Some(down)).failing());
     }
 
     #[test]

@@ -564,17 +564,56 @@ fn tailscale(
 
 /// What `table` offers in `family` through `ifindex`.
 fn offer(system: &System, family: Family, table: u32, ifindex: u32) -> Offer {
-    let len = short_len(family);
     let mut o = Offer::default();
-    // The `/len` blocks the split-default routes cover.
-    let blocks = 1usize << len;
-    let mut covered = vec![false; blocks];
+    let mut covered = vec![false; 1usize << short_len(family)];
+    o.default_route = cover(system, family, table, ifindex, &mut covered, Some(&mut o.rejecting));
+    o.coverage = coverage(o.default_route, &covered);
+    o
+}
+
+/// How much of `family` the default or split-default routes through their
+/// overlay's interface cover together, over every `(table, ifindex)` of
+/// `overlays`: UDP recovery's D (FR-UDP-3, design note 10 D7), the union
+/// over the view rather than each overlay's coverage.
+pub fn union_coverage(system: &System, family: Family, overlays: impl IntoIterator<Item = (u32, u32)>) -> Coverage {
+    let mut covered = vec![false; 1usize << short_len(family)];
+    let mut default = false;
+    for (table, ifindex) in overlays {
+        default |= cover(system, family, table, ifindex, &mut covered, None);
+    }
+    coverage(default, &covered)
+}
+
+fn coverage(default_route: bool, covered: &[bool]) -> Coverage {
+    if default_route || covered.iter().all(|c| *c) {
+        Coverage::WholeFamily
+    } else if covered.iter().any(|c| *c) {
+        Coverage::Partial
+    } else {
+        Coverage::None
+    }
+}
+
+/// Marks the `/len` blocks that `table`'s split-default routes through
+/// `ifindex` cover, and collects its accepted reject routes' prefixes;
+/// whether it holds a default route through `ifindex`.
+fn cover(
+    system: &System,
+    family: Family,
+    table: u32,
+    ifindex: u32,
+    covered: &mut [bool],
+    mut rejects: Option<&mut Vec<IpNet>>,
+) -> bool {
+    let len = short_len(family);
+    let mut default = false;
     for r in system.routes_in(family, table) {
         if rejecting(r) {
             if !r.short()
                 && let Some(p) = r.prefix()
+                && let Some(out) = rejects.as_deref_mut()
             {
-                o.rejecting.push(p);
+                out.push(p);
             }
             continue;
         }
@@ -582,7 +621,7 @@ fn offer(system: &System, family: Family, table: u32, ifindex: u32) -> Offer {
             continue;
         }
         match r.destination {
-            None => o.default_route = true,
+            None => default = true,
             Some((a, l)) if l <= len => {
                 let first = block(a, len);
                 let span = 1usize << (len - l);
@@ -592,14 +631,7 @@ fn offer(system: &System, family: Family, table: u32, ifindex: u32) -> Offer {
             _ => {}
         }
     }
-    o.coverage = if o.default_route || covered.iter().all(|c| *c) {
-        Coverage::WholeFamily
-    } else if covered.iter().any(|c| *c) {
-        Coverage::Partial
-    } else {
-        Coverage::None
-    };
-    o
+    default
 }
 
 /// The index of the `/len` block holding `a`.
