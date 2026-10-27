@@ -862,6 +862,23 @@ pub fn transports_differ(expected: &Table, listing: &crate::nftctl::Listing, now
 /// `structure`; `transports_differ`, whether its transport sets' elements
 /// differ from the derivation (`nftctl::element_drift`). Sorted, each
 /// difference once.
+/// An uplink id a loaded table assigns, with the family its rule is
+/// restricted to (`None`: both).
+pub type Assigned = (u8, Option<Family>);
+
+/// The paths the loaded table assigns, from its listing's structure: each
+/// uplink id with the family its rule is restricted to (`None`: both)
+/// (UDP recovery's removal artifacts, PK10-R14).
+pub fn assigned(structure: &Value, mask: FwMask) -> Vec<Assigned> {
+    let have = Chains::of_listing(structure, mask);
+    have.evaluation()
+        .iter()
+        .filter_map(|c| c.fact(mask))
+        .filter(|f| matches!(f.kind, Kind::Inbound | Kind::Outgoing))
+        .map(|f| (f.id, f.family))
+        .collect()
+}
+
 pub fn compare(
     cfg: &Resolved,
     snapshot: &nft::Snapshot,

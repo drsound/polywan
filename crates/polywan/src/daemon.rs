@@ -774,6 +774,10 @@ struct Daemon {
     sockets_due: bool,
     /// The table last applied and the assignments it holds.
     nft_applied: Option<(Arc<nft::Table>, BTreeSet<Assignment>)>,
+    /// External mode (PK10-R13, R14): the derivation the loaded table last
+    /// matched, and the paths that table assigns (id, family; `None` for
+    /// both); cleared by a mismatch, a missing table or a failed listing.
+    external_matched: Option<(Arc<nft::Table>, Vec<external::Assigned>)>,
     nft_listing: Option<nftctl::Listing>,
     nft_missing: bool,
     /// Configured paths that PolyWAN's table found at startup already assigns
@@ -1387,6 +1391,7 @@ pub async fn run(opts: Options) -> Result<()> {
         sockets_flight: None,
         sockets_due: true,
         nft_applied: None,
+        external_matched: None,
         nft_listing: None,
         nft_missing: false,
         nft_adopted: None,
@@ -2302,6 +2307,7 @@ impl Daemon {
                     self.compare_external(&l);
                 }
                 Ok(None) => {
+                    self.external_matched = None;
                     // Only the missing table is reported (FR-REC-8).
                     self.status_dirty |= replace_findings(&mut self.nft_findings.external, Vec::new());
                     self.recover("external_ruleset_mismatch");
@@ -2313,7 +2319,10 @@ impl Daemon {
                         );
                     }
                 }
-                Err(e) => warn!("nftables listing failed: {e}"),
+                Err(e) => {
+                    self.external_matched = None;
+                    warn!("nftables listing failed: {e}");
+                }
             }
             return;
         }
@@ -2407,8 +2416,13 @@ impl Daemon {
         let since = events::rfc3339(std::time::SystemTime::now());
         let findings: Vec<Finding> = if found.is_empty() {
             self.recover("external_ruleset_mismatch");
+            self.external_matched = Some((
+                self.nft_table.clone(),
+                external::assigned(&l.structure, self.cfg.routing.fwmark_mask),
+            ));
             Vec::new()
         } else {
+            self.external_matched = None;
             self.degrade("external_ruleset_mismatch");
             logged(Finding::new(
                 Code::ExternalRulesetMismatch,
@@ -3706,15 +3720,32 @@ impl Daemon {
 
     /// Whether PolyWAN's installed table is known (PK10-D5, PK10-D6): in
     /// managed mode the table applied, while it is known to be the one
-    /// installed (`routing`'s windows); in external mode the derivation,
-    /// while the loaded table matches it (FR-FW-2).
+    /// installed (`routing`'s windows); in external mode the current
+    /// derivation, once a comparison found the loaded table matching it
+    /// (FR-FW-2, PK10-R13).
     fn table_known(&self, routing: &applied::Routing) -> bool {
         match self.cfg.firewall.mode {
             FirewallMode::Managed => routing.windows.is_some(),
-            FirewallMode::External => {
-                !self.degraded.contains("external_ruleset_missing")
-                    && !self.degraded.contains("external_ruleset_mismatch")
-            }
+            FirewallMode::External => self
+                .external_matched
+                .as_ref()
+                .is_some_and(|(t, _)| t.same_structure(&self.nft_table)),
+        }
+    }
+
+    /// Whether the installed table assigns path `k` (a removal's artifact,
+    /// FR-UDP-1, PK10-D6): in external mode as the loaded table last
+    /// listed does (PK10-R14).
+    fn assigns(&self, k: &PathKey) -> bool {
+        match self.cfg.firewall.mode {
+            FirewallMode::Managed => self
+                .nft_applied
+                .as_ref()
+                .is_some_and(|(_, a)| a.iter().any(|(x, _)| x == k)),
+            FirewallMode::External => self.external_matched.as_ref().is_none_or(|(_, a)| {
+                a.iter()
+                    .any(|(id, f)| *id == k.uplink.get() && f.is_none_or(|f| f == k.family))
+            }),
         }
     }
 
@@ -3947,8 +3978,8 @@ impl Daemon {
     }
 
     /// The uplink of an installed next hop in `family`, by its ready
-    /// path's interface and gateway, else by the interface of a path that
-    /// lost readiness while its route stays installed (PK10-F2: its line is
+    /// path's interface and gateway, else by the interface of a path not
+    /// ready while its route stays installed (PK10-F2, R16: its line is
     /// then known unhealthy, not unknown).
     fn uplink_of_hop(&self, family: Family, h: &plan::NextHop) -> Option<UplinkId> {
         let paths = || self.paths.iter().filter(|(k, _)| k.family == family);
@@ -3959,7 +3990,13 @@ impl Daemon {
                     .and_then(|d| d.ready.as_ref().ok())
                     .is_some_and(|r| r.ifindex == h.ifindex && (h.gateway.is_none() || r.gateway == h.gateway))
             })
-            .or_else(|| paths().find(|(_, p)| p.discovered.as_ref().and_then(|d| d.ifindex) == Some(h.ifindex)))
+            .or_else(|| {
+                paths().find(|(_, p)| {
+                    p.discovered
+                        .as_ref()
+                        .is_some_and(|d| d.ready.is_err() && d.ifindex == Some(h.ifindex))
+                })
+            })
             .map(|(k, _)| k.uplink)
     }
 
@@ -4045,11 +4082,6 @@ impl Daemon {
         if held || self.recovering.is_some() {
             return;
         }
-        let assigned = |k: &PathKey| {
-            self.nft_applied
-                .as_ref()
-                .is_some_and(|(_, a)| a.iter().any(|(x, _)| x == k))
-        };
         // A removal's artifacts are gone (FR-UDP-1, PK10-D6): its
         // assignment, and its next hops unless a configured path shares
         // its interface.
@@ -4066,7 +4098,7 @@ impl Daemon {
                     .chain(&f.portal);
                 r.ifindex.is_some_and(|i| hops.any(|h| h.ifindex == i))
             });
-            !assigned(k) && (shared || !routed)
+            !self.assigns(k) && (shared || !routed)
         };
         let guarded = |f: Family| routing.families.get(&f).is_some_and(|r| r.transition_guard);
         let due: Vec<PathKey> = self
@@ -4969,10 +5001,18 @@ impl Daemon {
                 );
                 d.ready = Err(Reason::RouteInstallFailed);
             }
+            // A path a reload re-adds while unavailable, its uplink's id
+            // retained, may carry labelled flows: its cause holds from the
+            // start (PK10-R15).
+            let readded = self.recovery.failed.get(&key).is_some_and(|f| f.removed.is_some());
+            let first = match d.ready {
+                Err(r) if readded => r,
+                _ => Reason::Startup,
+            };
             let p = self
                 .paths
                 .entry(key)
-                .or_insert_with(|| PathRuntime::new(None, Machine::new(false, Reason::Startup, None)));
+                .or_insert_with(|| PathRuntime::new(None, Machine::new(false, first, None)));
             if key.family == Family::V6 && raw.gateway_missing {
                 let (since, warned) = p.gateway_wait.get_or_insert((Instant::now(), false));
                 let delay = gateway_warning();

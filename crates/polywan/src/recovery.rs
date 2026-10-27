@@ -41,6 +41,10 @@ pub struct Stage {
     /// The uplink of a portal-login window whose element, route and lookup
     /// are installed for the family.
     pub portal: Option<UplinkId>,
+    /// A portal-login window is open for the family and its lookup and a
+    /// route installed, but no next hop names a line (PK10-R16): the stage
+    /// gives no known usable path.
+    pub portal_unknown: bool,
     /// What the overlays whose default-stage lookup is installed cover
     /// together through their interfaces.
     pub overlays: Coverage,
@@ -72,7 +76,8 @@ pub fn stage(
             .and_then(|w| w.get(name))
             .is_some_and(|w| w.iter().any(|(wf, _)| *wf == family))
     };
-    let portal = (f.portal_rule && !f.portal.is_empty())
+    let installed = f.portal_rule && !f.portal.is_empty();
+    let portal = installed
         .then(|| {
             f.portal
                 .iter()
@@ -80,6 +85,14 @@ pub fn stage(
                 .find(|u| open(&crate::nft::portal_set(*u)))
         })
         .flatten();
+    let any_window = || {
+        routing.windows.as_ref().is_some_and(|w| {
+            w.iter()
+                .any(|(name, v)| name.starts_with("portal_") && v.iter().any(|(wf, _)| *wf == family))
+        })
+    };
+    let portal_unknown =
+        portal.is_none() && installed && f.portal.iter().any(|h| uplink_of(h).is_none()) && any_window();
     let overlays = f
         .overlays
         .iter()
@@ -88,6 +101,7 @@ pub fn stage(
         .collect();
     Stage {
         portal,
+        portal_unknown,
         overlays: coverage(overlays),
         vpn_default: f.vpn_default_rule && !f.vpn_default.is_empty(),
         balancing: if f.balancing_rule {
@@ -107,6 +121,9 @@ pub fn decide(p: UplinkId, stage: &Stage, healthy: &BTreeSet<UplinkId>, kill_swi
             (true, false) => Fallthrough::Yes,
             (true, true) => Fallthrough::Unclaimed,
         };
+    }
+    if stage.portal_unknown {
+        return Fallthrough::No;
     }
     match stage.overlays {
         Coverage::WholeFamily => return Fallthrough::Yes,
@@ -297,6 +314,15 @@ mod tests {
         };
         assert_eq!(decide(a, &balancing(&[1, 2]), &healthy, false), Fallthrough::Yes);
         assert_eq!(decide(a, &balancing(&[1]), &healthy, false), Fallthrough::No, "only p");
+        let unknown = Stage {
+            portal_unknown: true,
+            ..balancing(&[1, 2])
+        };
+        assert_eq!(
+            decide(a, &unknown, &healthy, false),
+            Fallthrough::No,
+            "a portal stage of no known line"
+        );
         assert_eq!(
             decide(a, &balancing(&[1, 4]), &healthy, false),
             Fallthrough::No,

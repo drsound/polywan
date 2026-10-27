@@ -189,22 +189,47 @@ pub fn iptables_sip(saved: &[(Family, String)], downlinks: &[String]) -> Vec<(Fa
         .iter()
         .flat_map(|(f, text)| text.lines().map(move |l| (*f, l)))
         .filter(|(_, l)| {
-            let t: Vec<&str> = l.split_whitespace().collect();
-            let has = |a: &str, b: &str| t.windows(2).any(|w| w == [a, b]);
+            let t = arguments(l);
+            let has = |a: &str, b: &str| t.windows(2).any(|w| w[0] == a && w[1] == b);
             let elsewhere = t
                 .iter()
-                .position(|w| *w == "-i")
+                .position(|w| w == "-i")
                 .filter(|i| *i == 0 || t[i - 1] != "!")
                 .and_then(|i| t.get(i + 1))
                 .is_some_and(|n| !n.ends_with('+') && !downlinks.iter().any(|d| d == n));
-            t.first() == Some(&"-A")
-                && t.get(1) != Some(&"OUTPUT")
+            t.first().is_some_and(|a| a == "-A")
+                && t.get(1).is_none_or(|c| c != "OUTPUT")
                 && has("-j", "CT")
                 && has("--helper", "sip")
                 && !elsewhere
         })
         .map(|(f, l)| (f, crate::doc::printable(l, RULE_TEXT)))
         .collect()
+}
+
+/// The arguments of an `iptables-save` line: a quoted argument (a
+/// comment's text) is one, its backslash escapes undone (PK10-R17).
+fn arguments(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut arg, mut quoted, mut started) = (String::new(), false, false);
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quoted => arg.extend(chars.next()),
+            '"' => (quoted, started) = (!quoted, true),
+            c if c.is_whitespace() && !quoted => {
+                if started || !arg.is_empty() {
+                    out.push(std::mem::take(&mut arg));
+                    started = false;
+                }
+            }
+            c => arg.push(c),
+        }
+    }
+    if started || !arg.is_empty() {
+        out.push(arg);
+    }
+    out
 }
 
 /// The bytes of other software's rule text a finding shows, made
@@ -669,6 +694,7 @@ mod tests {
 -A PREROUTING -i wan0 -p udp -m udp --dport 5060 -j CT --helper sip\n\
 -A PREROUTING ! -i wan0 -p udp -j CT --helper sip\n\
 -A PREROUTING -i la+ -j CT --helper sip\n\
+-A PREROUTING -p udp -m comment --comment \"use -i wan0 \\\"later\\\"\" -j CT --helper sip\n\
 -A PREROUTING -p tcp -j CT --helper ftp\n\
 -A voip -j CT --helper sip\n\
 -A OUTPUT -j CT --helper sip\nCOMMIT\n";
@@ -680,6 +706,7 @@ mod tests {
                 "-A PREROUTING -i lan -p udp -m udp --dport 5060 -j CT --helper sip",
                 "-A PREROUTING ! -i wan0 -p udp -j CT --helper sip",
                 "-A PREROUTING -i la+ -j CT --helper sip",
+                "-A PREROUTING -p udp -m comment --comment \"use -i wan0 \\\"later\\\"\" -j CT --helper sip",
                 "-A voip -j CT --helper sip"
             ]
         );
