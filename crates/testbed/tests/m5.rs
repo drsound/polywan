@@ -535,6 +535,19 @@ fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> 
     f.wait_status(&t, "overlay_not_connecting", Duration::from_secs(50), |s| {
         has(s, Code::OverlayNotConnecting, "wg0")
     })?;
+    // Its line, from the transport's entries, all on one uplink (design
+    // note 10 D13).
+    f.wait_status(&t, "the line named", Duration::from_secs(5), |s| {
+        s["findings"].as_array().into_iter().flatten().any(|x| {
+            x["code"] == "overlay_not_connecting"
+                && ["through a:", "through b:"]
+                    .iter()
+                    .any(|l| x["summary"].as_str().is_some_and(|m| m.contains(l)))
+                && x["detail"].as_str().is_some_and(|d| {
+                    d.contains("run polywan portal-login a,") || d.contains("run polywan portal-login b,")
+                })
+        })
+    })?;
     t.router_wg(&format!("set wg0 peer {} endpoint {real}", peer.server.public))?;
     t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
     f.wait_status(&t, "the tunnel up", Duration::from_secs(12), |s| {

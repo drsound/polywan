@@ -555,6 +555,51 @@ async fn recover_into(plan: &RecoveryPlan, cancel: &Cancel, out: &mut Recovered)
     Ok(())
 }
 
+/// The transport entries of a WireGuard device (design note 10 D13,
+/// PK10-D14): per endpoint, a dump filtered in the kernel by UDP and the
+/// ports in the original direction, the destination address compared
+/// here (6.1 to 7.1 compare IPv6 addresses inverted); each entry's default
+/// zone and mark. Every endpoint's dump must complete.
+pub async fn transport(listen_port: u16, endpoints: &[std::net::SocketAddr]) -> Result<Vec<(bool, u32)>, String> {
+    let mut out = Vec::new();
+    for e in endpoints {
+        let filter = Filter::Ports {
+            ipv6: e.is_ipv6(),
+            protocol: IPPROTO_UDP,
+            src: listen_port,
+            dst: e.port(),
+        };
+        let entries = crate::netlink::conntrack::dump_all(filter)
+            .await
+            .map_err(|err| format!("conntrack dump: {err}"))?;
+        out.extend(
+            entries
+                .iter()
+                .filter(|x| x.original.dst == e.ip())
+                .map(|x| (x.default_zone(), x.mark)),
+        );
+    }
+    Ok(out)
+}
+
+/// The uplink a transport's entries all leave through (FR-KS-13, design
+/// note 10 D13): at least one entry, every one in the default zone with
+/// the same uplink's path value; `uplinks` gives each configured uplink's
+/// path value under the mask. An inference, documented: WireGuard's
+/// socket may live in another namespace, a local flow may match.
+pub fn transport_line<'a>(
+    entries: &[(bool, u32)],
+    mask: u32,
+    uplinks: impl IntoIterator<Item = (&'a str, u32)>,
+) -> Option<&'a str> {
+    let (&(_, first), rest) = entries.split_first()?;
+    let value = first & mask;
+    if entries.iter().any(|(zone, _)| !zone) || rest.iter().any(|(_, m)| m & mask != value) {
+        return None;
+    }
+    uplinks.into_iter().find(|(_, v)| *v == value).map(|(n, _)| n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,6 +785,33 @@ mod tests {
         let mut zoned = host;
         zoned.zone = 4;
         assert!(!candidate(&zoned, &path(Some(false)), &plan, &main), "a zone");
+    }
+
+    /// D13's attribution: one uplink's value on every entry, all in the
+    /// default zone.
+    #[test]
+    fn a_transport_names_its_line_only_when_single() {
+        let mask = 0xff00_0000;
+        let uplinks = [("a", 0x0100_0000), ("b", 0x0200_0000)];
+        assert_eq!(transport_line(&[(true, 0x0100_0000)], mask, uplinks), Some("a"));
+        assert_eq!(
+            transport_line(&[(true, 0x0200_0012), (true, 0x0200_0000)], mask, uplinks),
+            Some("b"),
+            "bits outside the field"
+        );
+        assert_eq!(transport_line(&[], mask, uplinks), None, "none found");
+        assert_eq!(
+            transport_line(&[(true, 0x0100_0000), (true, 0x0200_0000)], mask, uplinks),
+            None,
+            "two uplinks"
+        );
+        assert_eq!(transport_line(&[(false, 0x0100_0000)], mask, uplinks), None, "a zone");
+        assert_eq!(
+            transport_line(&[(true, 0x0300_0000)], mask, uplinks),
+            None,
+            "no such uplink"
+        );
+        assert_eq!(transport_line(&[(true, 0)], mask, uplinks), None, "unpinned");
     }
 
     #[test]

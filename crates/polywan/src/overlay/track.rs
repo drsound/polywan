@@ -105,6 +105,9 @@ struct Tunnel {
     /// (PK9-R16); and the last read on both clocks (a clock step resets the
     /// observation, PK9-D11).
     failing: BTreeMap<wireguard::PeerKey, (Instant, Instant)>,
+    /// The failing peers' current endpoints (FR-KS-13's line, design note
+    /// 10 D13).
+    endpoints: BTreeSet<std::net::SocketAddr>,
     read_at: Option<(Instant, SystemTime)>,
     up: bool,
     /// A WireGuard tunnel, whose traffic the reads show (Tailscale's state
@@ -121,6 +124,7 @@ impl Tunnel {
             rx: BTreeMap::new(),
             tx: BTreeMap::new(),
             failing: BTreeMap::new(),
+            endpoints: BTreeSet::new(),
             read_at: None,
             up: false,
             wireguard,
@@ -484,6 +488,11 @@ impl Tracker {
                             (false, _) => {}
                         }
                     }
+                    t.endpoints = peers
+                        .iter()
+                        .filter(|p| failing.contains_key(&p.key))
+                        .filter_map(|p| p.endpoint)
+                        .collect();
                     t.failing = failing;
                     t.tx = peers.iter().map(|p| (p.key, p.tx_bytes)).collect();
                     if t.wireguard {
@@ -709,15 +718,23 @@ impl Tracker {
     }
 
     /// The derived WireGuard overlays whose peers have sent without a
-    /// handshake for 30 s since their transport was authorised (FR-KS-13).
-    pub fn not_connecting(&self, now: Instant) -> Vec<String> {
+    /// handshake for 30 s since their transport was authorised (FR-KS-13),
+    /// with where their transport tries to go.
+    pub fn not_connecting(&self, now: Instant) -> Vec<NotConnecting> {
         self.tunnels
             .iter()
             .filter(|(_, t)| {
                 t.failing_since()
                     .is_some_and(|s| now.duration_since(s) >= NOT_CONNECTING)
             })
-            .map(|(i, _)| i.clone())
+            .map(|(i, t)| NotConnecting {
+                interface: i.clone(),
+                listen_port: match self.devices.get(i) {
+                    Some((at, Device::Read(h))) if *at == t.ifindex => Some(h.listen_port),
+                    _ => None,
+                },
+                endpoints: t.endpoints.iter().copied().collect(),
+            })
             .collect()
     }
 
@@ -799,16 +816,35 @@ impl Tracker {
     }
 }
 
+/// A not-connecting overlay and where its transport tries to go: the
+/// device's listen port, when read on its current index, and its failing
+/// peers' endpoints (design note 10 D13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotConnecting {
+    pub interface: String,
+    pub listen_port: Option<u16>,
+    pub endpoints: Vec<std::net::SocketAddr>,
+}
+
 /// `overlay_not_connecting`'s summary and detail for `overlay` (FR-KS-13),
-/// the line unnamed (package 10 finds it).
-pub fn not_connecting_texts(overlay: &str) -> (String, String) {
-    (
-        format!("{overlay} is not connecting: a login page on the network may block it"),
-        format!(
-            "{} Why: {overlay} is trying to connect through the network you are on without success; a login page would block it, and with the kill switch on NetworkManager cannot detect one.",
-            crate::tailscale::portal_hint(None)
+/// naming `line` when the transport's connections leave through it alone.
+pub fn not_connecting_texts(overlay: &str, line: Option<&str>) -> (String, String) {
+    match line {
+        Some(l) => (
+            format!("{overlay} is not connecting through {l}: a login page on that network may block it"),
+            format!(
+                "{} Why: {overlay} is trying to connect through {l} without success; a login page would block it, and with the kill switch on NetworkManager cannot detect one.",
+                crate::tailscale::portal_hint(Some(l))
+            ),
         ),
-    )
+        None => (
+            format!("{overlay} is not connecting: a login page on the network may block it"),
+            format!(
+                "{} Why: {overlay} is trying to connect through the network you are on without success; a login page would block it, and with the kill switch on NetworkManager cannot detect one.",
+                crate::tailscale::portal_hint(None)
+            ),
+        ),
+    }
 }
 
 /// The WireGuard devices present that no overlay declares.

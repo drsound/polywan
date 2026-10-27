@@ -674,6 +674,11 @@ struct Daemon {
     unlabelled: Vec<Finding>,
     /// The listing of iptables-nft's raw tables in flight (FR-UDP-5).
     sip_flight: Option<u64>,
+    /// FR-KS-13's lines (design note 10 D13): per not-connecting overlay,
+    /// what its transport tried when looked up and the line its entries
+    /// name; the lookup in flight.
+    transport_lines: BTreeMap<String, (crate::overlay::track::NotConnecting, Option<String>)>,
+    transport_flight: Option<(u64, crate::overlay::track::NotConnecting)>,
     layout: Layout,
     scope: Scope,
     protocol: u8,
@@ -1308,6 +1313,8 @@ pub async fn run(opts: Options) -> Result<()> {
         recovering: None,
         unlabelled: Vec::new(),
         sip_flight: None,
+        transport_lines: BTreeMap::new(),
+        transport_flight: None,
         protocol: cfg.routing.route_protocol,
         layout,
         scope,
@@ -4572,19 +4579,88 @@ impl Daemon {
                     since.clone(),
                 )));
             }
-            for i in self.overlays.not_connecting(std::time::Instant::now()) {
-                let (summary, detail) = crate::overlay::track::not_connecting_texts(&i);
+            // The line, once the transport's entries name one (design
+            // note 10 D13); a lookup whose device read changed meanwhile
+            // is done again (PK10-D15).
+            let failing = self.overlays.not_connecting(std::time::Instant::now());
+            self.transport_lines
+                .retain(|i, _| failing.iter().any(|n| n.interface == *i));
+            let mut lookup = None;
+            for n in failing {
+                let line = match self.transport_lines.get(&n.interface) {
+                    Some((key, line)) if *key == n => line.clone(),
+                    _ if n.listen_port.is_none() || n.endpoints.is_empty() => {
+                        self.transport_lines.insert(n.interface.clone(), (n.clone(), None));
+                        None
+                    }
+                    _ => {
+                        lookup.get_or_insert_with(|| n.clone());
+                        None
+                    }
+                };
+                let (summary, detail) = crate::overlay::track::not_connecting_texts(&n.interface, line.as_deref());
                 findings.extend(logged(Finding::new(
                     Code::OverlayNotConnecting,
                     Severity::Info,
-                    Object::new(ObjectKind::Overlay, &i),
+                    Object::new(ObjectKind::Overlay, &n.interface),
                     summary,
                     detail,
                     since.clone(),
                 )));
             }
+            if let Some(n) = lookup {
+                self.lookup_transport(n);
+            }
+        } else {
+            self.transport_lines.clear();
         }
         self.status_dirty |= replace_findings(&mut self.connect_findings, findings);
+    }
+
+    /// Looks a not-connecting overlay's transport entries up in the
+    /// conntrack lane (FR-KS-13, design note 10 D13), one at a time.
+    fn lookup_transport(&mut self, n: crate::overlay::track::NotConnecting) {
+        let Some(listen_port) = n.listen_port else {
+            return;
+        };
+        if self.transport_flight.is_some() {
+            return;
+        }
+        let seq = self.next_seq();
+        let job = worker::CtJob::Transport {
+            seq,
+            listen_port,
+            endpoints: n.endpoints.clone(),
+        };
+        match self.lanes.conntrack(job) {
+            Ok(()) => self.transport_flight = Some((seq, n)),
+            Err(Lost::Full) => {}
+            Err(Lost::Closed) => self.lost(),
+        }
+    }
+
+    fn transport_read(&mut self, seq: u64, result: std::result::Result<Vec<(bool, u32)>, String>) {
+        let Some((_, key)) = self.transport_flight.take_if(|(s, _)| *s == seq) else {
+            return;
+        };
+        let mask = self.cfg.routing.fwmark_mask;
+        let line = match result {
+            Ok(entries) => crate::flows::transport_line(
+                &entries,
+                mask.mask(),
+                self.cfg
+                    .uplinks
+                    .iter()
+                    .map(|u| (u.name.as_str(), mask.encode(FieldValue::path(u.id)))),
+            )
+            .map(str::to_owned),
+            Err(e) => {
+                debug!(overlay = %key.interface, "the transport's entries were not read: {e}");
+                None
+            }
+        };
+        self.transport_lines.insert(key.interface.clone(), (key, line));
+        self.refresh_connect();
     }
 
     /// Reads the WireGuard configuration files again (startup, reloads,
@@ -7041,6 +7117,7 @@ impl Daemon {
             Done::Reset { seq, result } => self.reset_done(seq, result),
             Done::Recovered { seq, result } => self.recovered(seq, result),
             Done::IptablesRaw { seq, saved } => self.iptables_read(seq, saved),
+            Done::Transport { seq, result } => self.transport_read(seq, result),
             Done::Released { seq, result, manifest } => {
                 self.set_manifest(manifest);
                 self.released(seq, result);

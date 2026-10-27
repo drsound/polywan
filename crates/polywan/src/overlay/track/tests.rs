@@ -461,15 +461,16 @@ fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
         let j = t.jobs(at, true, || seq);
         t.completed(&j[0], Ok(device(0xca6c, Some(vec![p]))), at);
     };
+    let names = |v: Vec<NotConnecting>| v.into_iter().map(|n| n.interface).collect::<Vec<_>>();
     // The first read is a baseline; sending without a handshake starts it.
     read(&mut t, start, peer(148, None));
     read(&mut t, start, peer(296, None));
     assert!(t.not_connecting(start + Duration::from_secs(29)).is_empty());
-    assert_eq!(t.not_connecting(start + NOT_CONNECTING), vec!["wg0".to_owned()]);
+    assert_eq!(names(t.not_connecting(start + NOT_CONNECTING)), ["wg0"]);
     // Nothing new at one read: a read between two initiations, still
     // failing.
     read(&mut t, start, peer(296, None));
-    assert_eq!(t.not_connecting(start + NOT_CONNECTING), vec!["wg0".to_owned()]);
+    assert_eq!(names(t.not_connecting(start + NOT_CONNECTING)), ["wg0"]);
     // Nothing sent for longer than QUIET: not failing.
     for (since, last) in t.tunnels.get_mut("wg0").unwrap().failing.values_mut() {
         *last = start - QUIET - Duration::from_secs(1);
@@ -480,14 +481,14 @@ fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
     // A handshake older than 180 s while initiations leave: failing again.
     let old = SystemTime::now() - Duration::from_secs(200);
     read(&mut t, start, peer(444, Some(old)));
-    assert_eq!(t.not_connecting(start + NOT_CONNECTING), vec!["wg0".to_owned()]);
+    assert_eq!(names(t.not_connecting(start + NOT_CONNECTING)), ["wg0"]);
     // A fresh handshake ends it.
     read(&mut t, start, peer(592, Some(SystemTime::now())));
     assert!(t.not_connecting(start + NOT_CONNECTING * 2).is_empty());
     // Per peer (PK9-R16): a healthy peer does not hide a failing one.
     let healthy = |tx: u64| Peer {
         key: wireguard::PeerKey::for_tests(9),
-        endpoint: None,
+        endpoint: Some("192.0.2.9:51820".parse().unwrap()),
         last_handshake: Some(SystemTime::now()),
         rx_bytes: 0,
         tx_bytes: tx,
@@ -498,13 +499,26 @@ fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
         let j = t.jobs(start, true, || seq);
         t.completed(
             &j[0],
-            Ok(device(0xca6c, Some(vec![peer(tx, None), healthy(tx)]))),
+            Ok(device(
+                0xca6c,
+                Some(vec![
+                    Peer {
+                        endpoint: Some("192.0.2.1:51820".parse().unwrap()),
+                        ..peer(tx, None)
+                    },
+                    healthy(tx),
+                ]),
+            )),
             start,
         );
     };
     both(&mut t, 700);
     both(&mut t, 800);
-    assert_eq!(t.not_connecting(start + NOT_CONNECTING), vec!["wg0".to_owned()]);
+    let failing = t.not_connecting(start + NOT_CONNECTING);
+    assert_eq!(names(failing.clone()), ["wg0"]);
+    // Design note 10 D13: where the failing peer's transport tries to go.
+    assert_eq!(failing[0].listen_port, Some(51820), "from the latest read");
+    assert_eq!(failing[0].endpoints, ["192.0.2.1:51820".parse().unwrap()]);
 }
 
 #[test]

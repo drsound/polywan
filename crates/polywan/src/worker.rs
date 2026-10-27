@@ -157,6 +157,13 @@ pub enum CtJob {
         plan: Box<crate::flows::RecoveryPlan>,
         cancel: crate::flows::Cancel,
     },
+    /// A not-connecting overlay's transport entries (FR-KS-13, design note
+    /// 10 D13).
+    Transport {
+        seq: u64,
+        listen_port: u16,
+        endpoints: Vec<std::net::SocketAddr>,
+    },
 }
 
 /// Jobs of the persistence lane.
@@ -294,6 +301,11 @@ pub enum Done {
     Recovered {
         seq: u64,
         result: crate::flows::Recovered,
+    },
+    /// A transport's entries: default zone and mark of each.
+    Transport {
+        seq: u64,
+        result: Result<Vec<(bool, u32)>, String>,
     },
     /// An uplink's id released, or why not; the lane's manifest.
     Released {
@@ -856,6 +868,14 @@ async fn conntrack_lane(mut jobs: mpsc::Receiver<CtJob>, done: mpsc::Sender<Item
             CtJob::Recover { seq, plan, cancel } => Done::Recovered {
                 seq,
                 result: crate::flows::recover(&plan, &cancel).await,
+            },
+            CtJob::Transport {
+                seq,
+                listen_port,
+                endpoints,
+            } => Done::Transport {
+                seq,
+                result: crate::flows::transport(listen_port, &endpoints).await,
             },
         };
         if done.send(report.into()).await.is_err() {
