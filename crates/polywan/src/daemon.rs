@@ -110,13 +110,15 @@ impl PathRuntime {
     }
 
     /// After a change of the machine: the cause's start, kept while it
-    /// holds (FR-UDP-1).
-    fn note_cause(&mut self) {
+    /// holds (FR-UDP-1). Returns whether it started.
+    fn note_cause(&mut self) -> bool {
         if !self.machine.failing() {
             self.failing_since = None;
         } else if self.failing_since.is_none() {
             self.failing_since = Some(Instant::now());
+            return true;
         }
+        false
     }
 }
 
@@ -3272,7 +3274,10 @@ impl Daemon {
                 };
                 debug!(uplink = r.path.uplink.get(), family = %r.path.family, passed = r.passed, reachable = r.reachable, loss = ?p.stats.loss, rtt = ?p.stats.rtt, jitter = ?p.stats.jitter, "probe round");
                 let t = p.machine.round(round, h);
-                p.note_cause();
+                // A cause without a transition (a line down for quality
+                // that stops answering, O1): the pass that plans its
+                // target generation.
+                self.dirty |= p.note_cause();
                 if let Some(t) = t {
                     self.transitioned(r.path, t);
                     self.dirty = true;
@@ -4969,7 +4974,7 @@ impl Daemon {
             }
             let reason = d.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
             let transition = p.machine.set_ready(d.ready.is_ok(), reason);
-            p.note_cause();
+            let _ = p.note_cause();
             p.discovered = Some(raw);
             input.paths.insert(
                 key,
