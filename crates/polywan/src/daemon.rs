@@ -377,7 +377,13 @@ struct Resetting {
     uplink: Option<String>,
     dry_run: bool,
     cancel: crate::flows::Cancel,
+    /// What the reset judges from the configuration: a reload changing
+    /// them cancels it (PK10-R1).
+    inputs: ResetInputs,
 }
+
+/// The paths and downlinks a reset judges.
+type ResetInputs = (Vec<crate::flows::ResetPath>, BTreeSet<u32>);
 
 /// The settings of one scope and whether they are managed or only checked.
 type SysctlJob = (Vec<sysctl::Setting>, bool);
@@ -884,6 +890,22 @@ fn forget_incomplete(key: &str, number: u8, reason: String, cleared: Option<u64>
 
 /// The answer of a reset (FR-UDP-6): the counts over every uplink, and a
 /// dry run's candidates per uplink.
+/// The interfaces a nexthop object routes through (a group's members'), for
+/// the reset's direction test (PK10-R4); empty when any of them is unknown,
+/// a blackhole or a bridge's.
+fn nexthop_interfaces(
+    all: &BTreeMap<u32, crate::netlink::nexthop::NexthopMessage>,
+    n: &crate::netlink::nexthop::NexthopMessage,
+) -> Vec<u32> {
+    let single = |n: &crate::netlink::nexthop::NexthopMessage| n.ifindex.filter(|_| !n.blackhole && !n.fdb);
+    let interfaces: Option<Vec<u32>> = if n.group.is_empty() {
+        single(n).map(|i| vec![i])
+    } else {
+        n.group.iter().map(|m| all.get(m).and_then(single)).collect()
+    };
+    interfaces.unwrap_or_default()
+}
+
 fn reset_answer(dry_run: bool, done: &crate::flows::Reset) -> crate::doc::answer::ResetAnswer {
     use crate::doc::answer::{ResetAnswer, UdpFlow, UplinkResetAnswer};
     use crate::netlink::conntrack::Ports;
@@ -3385,8 +3407,11 @@ impl Daemon {
     /// known and the running configuration's (no rule of PolyWAN's then
     /// writes a forgotten uplink's bit; the job checks the whole ruleset).
     fn dispatch_clear(&mut self) {
+        // Never behind a reset in the lane: a reload would wait for both
+        // (PK10-R2).
         if self.manifest.pending_clears.is_empty()
             || self.clearing.is_some()
+            || self.resetting.is_some()
             || self.reload.is_some()
             || self.applied_generation != self.desired_generation
         {
@@ -3568,6 +3593,7 @@ impl Daemon {
             return;
         }
         let plan = self.reset_plan(uplink.as_deref(), dry_run);
+        let inputs = (plan.paths.clone(), plan.downlinks.clone());
         let seq = self.next_seq();
         let cancel = crate::flows::Cancel::default();
         let job = worker::CtJob::Reset {
@@ -3588,6 +3614,7 @@ impl Daemon {
                     uplink,
                     dry_run,
                     cancel,
+                    inputs,
                 });
             }
             Err(Lost::Full) => {
@@ -3653,6 +3680,12 @@ impl Daemon {
                 .values()
                 .filter(|l| self.cfg.downlinks.contains(&l.name))
                 .map(|l| l.index)
+                .collect(),
+            nexthops: self
+                .system
+                .nexthops
+                .iter()
+                .map(|(id, n)| (*id, nexthop_interfaces(&self.system.nexthops, n)))
                 .collect(),
             dry_run,
         }
@@ -3773,7 +3806,7 @@ impl Daemon {
             if since.elapsed() >= COMMAND_WAIT
                 && let Some(Active::Clearing { key, number, reply, .. }) = self.command.take()
             {
-                let why = "the conntrack label clear is still running, or waits for PolyWAN's table to be applied; PolyWAN completes it by itself, and the same forget command reports its outcome";
+                let why = "the conntrack label clear is still running, or waits for PolyWAN's table to be applied or for a UDP flow reset to end; PolyWAN completes it by itself, and the same forget command reports its outcome";
                 let _ = reply.send(forget_incomplete(&key, number, why.to_owned(), None));
             }
             return;
@@ -6302,9 +6335,13 @@ impl Daemon {
         let closed = self.windows.reload(&self.cfg, &new);
         self.pending_events.extend(closed);
         self.cfg = new;
-        // FR-UDP-1: recovery turned off stops every deletion at once.
-        if !self.cfg.udp_recovery_on()
-            && let Some(r) = &self.resetting
+        // FR-UDP-1: recovery turned off stops every deletion at once; a
+        // reset also stops when what it judges changed (PK10-R1).
+        if let Some(r) = &self.resetting
+            && (!self.cfg.udp_recovery_on() || {
+                let plan = self.reset_plan(r.uplink.as_deref(), r.dry_run);
+                (plan.paths, plan.downlinks) != r.inputs
+            })
         {
             r.cancel.cancel();
         }

@@ -13,6 +13,14 @@ use hyper_util::rt::TokioIo;
 /// most 4 MiB, FR-API-2).
 const MAX_RESPONSE: usize = 8 << 20;
 
+/// A reset's dry run lists up to [`crate::flows::LISTED`] candidates for
+/// each of the 63 uplink ids (PK10-R3).
+const RESET_RESPONSE: usize =
+    crate::model::UplinkId::MAX as usize * crate::flows::LISTED * CANDIDATE_BYTES + MAX_RESPONSE;
+
+/// The largest candidate in JSON, with its separator (two IPv6 addresses).
+const CANDIDATE_BYTES: usize = 160;
+
 /// The failure of a request: the socket could not be reached (no daemon,
 /// or no permission), or the exchange failed.
 #[derive(Debug)]
@@ -61,7 +69,12 @@ pub async fn request(
             .await
             .map_err(|e| Error::Exchange(format!("request: {e}")))?;
         let status = res.status();
-        let body = Limited::new(res.into_body(), MAX_RESPONSE)
+        let limit = if path == "/v1/udp-flows/reset" {
+            RESET_RESPONSE
+        } else {
+            MAX_RESPONSE
+        };
+        let body = Limited::new(res.into_body(), limit)
             .collect()
             .await
             .map_err(|e| Error::Exchange(format!("response: {e}")))?
@@ -71,4 +84,19 @@ pub async fn request(
     tokio::time::timeout(timeout, exchange)
         .await
         .map_err(|_| Error::Exchange(format!("no response within {} s", timeout.as_secs())))?
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_largest_candidate_fits_its_bound() {
+        let a: std::net::IpAddr = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap();
+        let flow = crate::doc::answer::UdpFlow {
+            source: a,
+            source_port: u16::MAX,
+            destination: a,
+            destination_port: u16::MAX,
+        };
+        assert!(serde_json::to_string(&flow).unwrap().len() < super::CANDIDATE_BYTES);
+    }
 }

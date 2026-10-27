@@ -4,7 +4,7 @@
 //! over [`crate::netlink::conntrack`], and stop between batches when their
 //! job is cancelled.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -48,11 +48,14 @@ pub struct Cleared {
 }
 
 /// The hash size, `None` without conntrack in the kernel (no entry can
-/// exist).
+/// exist): the sysctl and the module are both absent, since a hidden
+/// sysctl must not pass for an empty table.
 fn buckets() -> Result<Option<String>, String> {
     match std::fs::read_to_string(BUCKETS) {
         Ok(s) => Ok(Some(s.trim().to_owned())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !Path::new("/sys/module/nf_conntrack").exists() => {
+            Ok(None)
+        }
         Err(e) => Err(format!("{BUCKETS}: {e}")),
     }
 }
@@ -87,13 +90,25 @@ pub async fn clear(bit: u8, nft: &Path, cancel: &Cancel) -> Cleared {
     out
 }
 
-async fn clear_into(bit: u8, nft: &Path, cancel: &Cancel, out: &mut Cleared) -> Result<(), String> {
+/// Fails when no rule may write `bit`: before the dump, and after it, so
+/// that a rule loaded meanwhile keeps the clear pending.
+async fn quiescent(bit: u8, nft: &Path) -> Result<(), String> {
     let ruleset = crate::nftctl::ruleset(nft)
         .await
         .map_err(|e| format!("the ruleset could not be listed: {e}"))?;
-    if let Some(why) = writers(&ruleset, bit) {
-        return Err(why);
-    }
+    writers(&ruleset, bit).map_or(Ok(()), Err)
+}
+
+async fn clear_into(bit: u8, nft: &Path, cancel: &Cancel, out: &mut Cleared) -> Result<(), String> {
+    let cancelled = || {
+        if cancel.cancelled() {
+            Err("cancelled".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    cancelled()?;
+    quiescent(bit, nft).await?;
     let Some(before) = buckets()? else {
         return Ok(());
     };
@@ -102,14 +117,15 @@ async fn clear_into(bit: u8, nft: &Path, cancel: &Cancel, out: &mut Cleared) -> 
     let mut failed = 0u64;
     let mut unknown = 0u64;
     while let Some(entries) = dump.next().await.map_err(|e| format!("conntrack dump: {e}"))? {
+        // A cancelled clear stops at the next datagram, entries carrying
+        // the bit or not (a reload waits for it).
+        cancelled()?;
         let carrying: Vec<&Entry> = entries
             .iter()
             .filter(|e| e.labels.is_some_and(|l| l.has(bit)))
             .collect();
         for chunk in carrying.chunks(m.batch()) {
-            if cancel.cancelled() {
-                return Err("cancelled".into());
-            }
+            cancelled()?;
             let batch: Batch = m.clear_bit(chunk, bit).await.map_err(|e| format!("conntrack: {e}"))?;
             for o in &batch.outcomes {
                 match o {
@@ -133,7 +149,7 @@ async fn clear_into(bit: u8, nft: &Path, cancel: &Cancel, out: &mut Cleared) -> 
     if buckets()?.as_ref() != Some(&before) {
         return Err("the conntrack table was resized during the clear".into());
     }
-    Ok(())
+    quiescent(bit, nft).await
 }
 
 /// The candidates a dry run lists per uplink (FR-UDP-6).
@@ -143,6 +159,9 @@ pub const LISTED: usize = 10_000;
 /// twice (PK10-D2); beyond them, a repeated entry is counted again.
 const REMEMBERED: usize = 65_536;
 
+/// Why a reset stopped when the State cancelled it (PK10-R1).
+const CANCELLED: &str = "cancelled by a reload that turned UDP recovery off or changed the uplinks, downlinks or translations the reset judges; run it again if needed";
+
 /// What a reset judges, frozen when it is queued (design note 10 D9).
 #[derive(Clone, Debug)]
 pub struct ResetPlan {
@@ -151,11 +170,15 @@ pub struct ResetPlan {
     pub router: BTreeSet<IpAddr>,
     /// The downlinks' interface indexes.
     pub downlinks: BTreeSet<u32>,
+    /// The interfaces of the view's nexthop objects (a group's members'),
+    /// for routes that carry only `RTA_NH_ID` (`nexthop_compat_mode` 0);
+    /// empty for an object that routes through no known interface.
+    pub nexthops: BTreeMap<u32, Vec<u32>>,
     pub dry_run: bool,
 }
 
 /// One uplink's path value and its translation per family.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResetPath {
     /// The uplink's name, or a reserved id's key.
     pub uplink: String,
@@ -197,13 +220,22 @@ pub struct MainRoutes {
 }
 
 impl MainRoutes {
-    pub fn add(&mut self, r: &crate::netlink::msg::ObservedRoute, downlinks: &BTreeSet<u32>) {
+    pub fn add(
+        &mut self,
+        r: &crate::netlink::msg::ObservedRoute,
+        downlinks: &BTreeSet<u32>,
+        nexthops: &BTreeMap<u32, Vec<u32>>,
+    ) {
         use std::collections::hash_map::Entry;
         let net = crate::detect::prefix(r);
         let selected = r.source_prefix.is_some() || r.tos != 0;
+        let interfaces: Vec<u32> = match r.nexthop_id {
+            Some(id) if r.nexthops.is_empty() => nexthops.get(&id).cloned().unwrap_or_default(),
+            _ => r.nexthops.iter().map(|h| h.ifindex).collect(),
+        };
         let through = r.kind == netlink_packet_route::route::RouteType::Unicast
-            && !r.nexthops.is_empty()
-            && r.nexthops.iter().all(|h| downlinks.contains(&h.ifindex));
+            && !interfaces.is_empty()
+            && interfaces.iter().all(|i| downlinks.contains(i));
         self.lengths.insert((net.addr().is_ipv4(), net.prefix_len()));
         match self.prefixes.entry(net) {
             Entry::Vacant(v) => {
@@ -242,7 +274,7 @@ impl MainRoutes {
 /// The main table of both families, read by the job itself: the view keeps
 /// neither the private prefixes routed through a router behind a downlink
 /// nor the routes through the uplinks (design note 9 D2).
-async fn main_routes(downlinks: &BTreeSet<u32>) -> Result<MainRoutes, String> {
+async fn main_routes(plan: &ResetPlan) -> Result<MainRoutes, String> {
     use crate::netlink::msg::{ObservedRoute, TABLE_MAIN, route_dump};
     let client = crate::netlink::Client::new().map_err(|e| format!("netlink socket: {e}"))?;
     let mut main = MainRoutes::default();
@@ -258,7 +290,7 @@ async fn main_routes(downlinks: &BTreeSet<u32>) -> Result<MainRoutes, String> {
                 && let Some(r) = ObservedRoute::parse(m)
                 && r.table == TABLE_MAIN
             {
-                main.add(&r, downlinks);
+                main.add(&r, &plan.downlinks, &plan.nexthops);
             }
         }
     }
@@ -306,7 +338,7 @@ pub async fn reset(plan: &ResetPlan, cancel: &Cancel) -> Reset {
 }
 
 async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Result<(), String> {
-    let main = main_routes(&plan.downlinks).await?;
+    let main = main_routes(plan).await?;
     let mut m = Mutator::new().map_err(|e| format!("conntrack: {e}"))?;
     let mut seen = HashSet::new();
     for path in &plan.paths {
@@ -315,6 +347,9 @@ async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Resul
             ..UplinkReset::default()
         });
         let done = out.uplinks.last_mut().expect("pushed");
+        if cancel.cancelled() {
+            return Err(CANCELLED.into());
+        }
         let filter = Filter::Mark {
             value: path.value,
             mask: path.mask,
@@ -347,7 +382,7 @@ async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Resul
             }
             for chunk in selected.chunks(m.batch()) {
                 if cancel.cancelled() {
-                    return Err("cancelled: UDP recovery was turned off".into());
+                    return Err(CANCELLED.into());
                 }
                 let batch: Batch = m.delete(chunk).await.map_err(|e| format!("conntrack: {e}"))?;
                 for o in &batch.outcomes {
@@ -421,7 +456,7 @@ mod tests {
             route("2001:db8:1::/64", 3, 256),
             route("::/0", 2, 1024),
         ] {
-            main.add(&r, &downlinks);
+            main.add(&r, &downlinks, &BTreeMap::new());
         }
         let through = |a: &str| main.through_downlink(a.parse().unwrap());
         assert!(through("192.168.1.20"), "a downlink's network");
@@ -432,12 +467,37 @@ mod tests {
         assert!(through("2001:db8:1::5"));
         assert!(!through("2001:db8:2::5"));
         let mut both = MainRoutes::default();
-        both.add(&route("10.9.0.0/16", 3, 0), &downlinks);
-        both.add(&route("10.9.0.0/16", 2, 0), &downlinks);
+        both.add(&route("10.9.0.0/16", 3, 0), &downlinks, &BTreeMap::new());
+        both.add(&route("10.9.0.0/16", 2, 0), &downlinks, &BTreeMap::new());
         assert!(
             !both.through_downlink("10.9.0.1".parse().unwrap()),
             "one metric, an uplink among them"
         );
+    }
+
+    /// With `nexthop_compat_mode` 0 a route through a nexthop object carries
+    /// only its id (PK10-R4).
+    #[test]
+    fn nexthop_objects_answer_by_their_interfaces() {
+        let downlinks = BTreeSet::from([3]);
+        let objects = BTreeMap::from([(7, vec![3]), (8, vec![3, 2]), (9, Vec::new())]);
+        let mut main = MainRoutes::default();
+        for (dst, id) in [
+            ("10.7.0.0/16", 7),
+            ("10.8.0.0/16", 8),
+            ("10.9.0.0/16", 9),
+            ("10.10.0.0/16", 10),
+        ] {
+            let mut r = route(dst, 3, 0);
+            r.nexthops.clear();
+            r.nexthop_id = Some(id);
+            main.add(&r, &downlinks, &objects);
+        }
+        let through = |a: &str| main.through_downlink(a.parse().unwrap());
+        assert!(through("10.7.0.1"), "an object through a downlink");
+        assert!(!through("10.8.0.1"), "a group with an uplink member");
+        assert!(!through("10.9.0.1"), "an object through no known interface");
+        assert!(!through("10.10.0.1"), "an object the view lacks");
     }
 
     #[test]
@@ -445,12 +505,13 @@ mod tests {
         use crate::netlink::conntrack::{Labels, Ports};
         let downlinks = BTreeSet::from([3]);
         let mut main = MainRoutes::default();
-        main.add(&route("192.168.1.0/24", 3, 0), &downlinks);
-        main.add(&route("0.0.0.0/0", 2, 0), &downlinks);
+        main.add(&route("192.168.1.0/24", 3, 0), &downlinks, &BTreeMap::new());
+        main.add(&route("0.0.0.0/0", 2, 0), &downlinks, &BTreeMap::new());
         let plan = ResetPlan {
             paths: Vec::new(),
             router: BTreeSet::from(["192.168.1.1".parse().unwrap()]),
             downlinks,
+            nexthops: BTreeMap::new(),
             dry_run: false,
         };
         let path = |v4: Option<bool>| ResetPath {
