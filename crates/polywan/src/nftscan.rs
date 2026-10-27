@@ -189,7 +189,15 @@ pub fn iptables_sip(saved: &[(Family, String)], downlinks: &[String]) -> Vec<(Fa
         .iter()
         .flat_map(|(f, text)| text.lines().map(move |l| (*f, l)))
         .filter(|(_, l)| {
-            let t = arguments(l);
+            // The free-text values are no options (PK10-R20).
+            let mut t = arguments(l);
+            let mut i = 0;
+            while i < t.len() {
+                if ["--comment", "--log-prefix", "--nflog-prefix"].contains(&t[i].as_str()) && i + 1 < t.len() {
+                    t.remove(i + 1);
+                }
+                i += 1;
+            }
             let has = |a: &str, b: &str| t.windows(2).any(|w| w[0] == a && w[1] == b);
             let elsewhere = t
                 .iter()
@@ -695,6 +703,7 @@ mod tests {
 -A PREROUTING ! -i wan0 -p udp -j CT --helper sip\n\
 -A PREROUTING -i la+ -j CT --helper sip\n\
 -A PREROUTING -p udp -m comment --comment \"use -i wan0 \\\"later\\\"\" -j CT --helper sip\n\
+-A PREROUTING -m comment --comment \"-i\" -j CT --helper sip\n\
 -A PREROUTING -p tcp -j CT --helper ftp\n\
 -A voip -j CT --helper sip\n\
 -A OUTPUT -j CT --helper sip\nCOMMIT\n";
@@ -707,6 +716,7 @@ mod tests {
                 "-A PREROUTING ! -i wan0 -p udp -j CT --helper sip",
                 "-A PREROUTING -i la+ -j CT --helper sip",
                 "-A PREROUTING -p udp -m comment --comment \"use -i wan0 \\\"later\\\"\" -j CT --helper sip",
+                "-A PREROUTING -m comment --comment \"-i\" -j CT --helper sip",
                 "-A voip -j CT --helper sip"
             ]
         );

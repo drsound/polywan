@@ -2420,6 +2420,8 @@ impl Daemon {
                 self.nft_table.clone(),
                 external::assigned(&l.structure, self.cfg.routing.fwmark_mask),
             ));
+            // A recovery held while the table was unknown.
+            self.schedule_recovery(false);
             Vec::new()
         } else {
             self.external_matched = None;
@@ -5001,14 +5003,11 @@ impl Daemon {
                 );
                 d.ready = Err(Reason::RouteInstallFailed);
             }
-            // A path a reload re-adds while unavailable, its uplink's id
-            // retained, may carry labelled flows: its cause holds from the
-            // start (PK10-R15).
-            let readded = self.recovery.failed.get(&key).is_some_and(|f| f.removed.is_some());
-            let first = match d.ready {
-                Err(r) if readded => r,
-                _ => Reason::Startup,
-            };
+            // A path a reload adds while unavailable may carry labelled
+            // flows (its uplink's id retained from before, whatever recovery
+            // did meanwhile): its cause holds from the start, as at startup
+            // (PK10-R15, R19).
+            let first = d.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
             let p = self
                 .paths
                 .entry(key)
@@ -6576,6 +6575,11 @@ impl Daemon {
                     _ => Duration::ZERO,
                 };
                 self.last_overrun = Some(now);
+                if self.cfg.firewall.mode == FirewallMode::External {
+                    // As for a change of the loaded table (PK10-R18).
+                    self.external_matched = None;
+                    self.table_changes += 1;
+                }
                 self.inspect_nft(false);
                 self.dirty = true;
             }
@@ -6588,7 +6592,10 @@ impl Daemon {
     /// managed mode it is replaced (FR-FW-1, FR-KS-8, design note 7 D10).
     fn table_changed_by_other(&mut self, pid: Option<u32>) {
         if self.cfg.firewall.mode != FirewallMode::Managed {
-            // The administrator's table (FR-FW-2): compared again.
+            // The administrator's table (FR-FW-2): compared again, unknown
+            // until then; a listing in flight is stale (PK10-R18).
+            self.external_matched = None;
+            self.table_changes += 1;
             self.inspect_nft(false);
             return;
         }
