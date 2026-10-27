@@ -1444,15 +1444,9 @@ fn as19_forget_uplink_is_repeated_after_a_crash() -> Result<()> {
     f.wait_installed(&t)?;
     // The pending clear is repeated after the crash, then the id released;
     // c was bound at the start while 1 was still reserved.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while uplink_bindings(&f)?.iter().any(|(k, ..)| k == "a") {
-        anyhow::ensure!(
-            std::time::Instant::now() < deadline,
-            "a's id not released: {:?}",
-            uplink_bindings(&f)?
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    t.wait_for("a's id released", Duration::from_secs(10), || {
+        Ok(!uplink_bindings(&f)?.iter().any(|(k, ..)| k == "a"))
+    })?;
     assert_eq!(uplink_bindings(&f)?, [("b".into(), 2, true), ("c".into(), 3, true)]);
     let manifest = state_body(&f.state.join("manifest.json"), "manifest")?;
     assert!(

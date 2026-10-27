@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use testbed::Topology;
@@ -37,19 +37,17 @@ fn flow(t: &Topology, node: Node, src: Option<IpAddr>, dst: IpAddr, port: u16) -
 
 /// The router's UDP entry from `src` port `port` once `cond` holds.
 fn wait_entry(t: &Topology, src: IpAddr, port: u16, what: &str, cond: impl Fn(&Entry) -> bool) -> Result<Entry> {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        let entries = conntrack(t)?;
-        if let Some(e) = udp_entry(&entries, src, port).filter(|e| cond(e)) {
-            return Ok(e.clone());
-        }
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "{what}: no entry udp {src} port {port} satisfies it: {:?}",
-            udp_entry(&entries, src, port)
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    let mut last = None;
+    let waited = t.wait_for(
+        &format!("{what}: udp {src} port {port}"),
+        Duration::from_secs(8),
+        || {
+            last = udp_entry(&conntrack(t)?, src, port).cloned();
+            Ok(last.as_ref().is_some_and(&cond))
+        },
+    );
+    waited.with_context(|| format!("the last entry seen: {last:?}"))?;
+    last.context("checked")
 }
 
 /// The label bits of an entry, `[]` without labels.

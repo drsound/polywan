@@ -328,11 +328,13 @@ async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Resul
                     continue;
                 }
                 let id = e.identity();
-                if seen.contains(&id) {
+                let repeated = if seen.len() < REMEMBERED {
+                    !seen.insert(id)
+                } else {
+                    seen.contains(&id)
+                };
+                if repeated {
                     continue;
-                }
-                if seen.len() < REMEMBERED {
-                    seen.insert(id);
                 }
                 done.counts.selected += 1;
                 if plan.dry_run {

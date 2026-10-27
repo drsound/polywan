@@ -89,7 +89,13 @@ pub fn attributes(payload: &[u8], offset: usize) -> impl Iterator<Item = Result<
 /// `NETLINK_CAP_ACK` the kernel echoes only the 16-byte header of the
 /// request, followed by the TLVs. No crate parses them (S3).
 pub fn parse_extack(payload: &[u8]) -> Option<String> {
-    let (_, s) = attributes(payload, 16)
+    extack_at(payload, 16)
+}
+
+/// `NLMSGERR_ATTR_MSG` among the TLVs from `offset` (after the echoed
+/// header of an error, or the status of `NLMSG_DONE`).
+pub fn extack_at(payload: &[u8], offset: usize) -> Option<String> {
+    let (_, s) = attributes(payload, offset)
         .map_while(Result::ok)
         .find(|(kind, _)| *kind == 1)?;
     let s = s.split(|b| *b == 0).next().unwrap_or(&[]);

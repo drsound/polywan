@@ -591,9 +591,6 @@ pub async fn reload(socket: &Path, if_digest: Option<&str>, json: bool) -> Resul
     Ok(())
 }
 
-/// `forget KIND NAME` (FR-MARK-4, §9): through the control socket while
-/// the daemon runs; offline only when no daemon listens, never after a
-/// permission or protocol failure. `incomplete` exits with 1 (FR-API-3).
 /// `reset-udp-flows` (FR-UDP-6): the counts per uplink, or a dry run's
 /// candidates; exits with 1 when entries could not be deleted.
 pub async fn reset_udp_flows(socket: &Path, uplink: Option<&str>, dry_run: bool, json: bool) -> Result<()> {
@@ -626,12 +623,12 @@ pub async fn reset_udp_flows(socket: &Path, uplink: Option<&str>, dry_run: bool,
                     n(c, "excluded")
                 );
                 for f in u["candidates"].as_array().into_iter().flatten() {
-                    let at = |a: &str, p: &str| {
-                        let ip = f[a].as_str().unwrap_or("?");
-                        if ip.contains(':') {
-                            format!("[{ip}]:{}", f[p])
-                        } else {
-                            format!("{ip}:{}", f[p])
+                    let at = |a: &str, p: &str| -> String {
+                        let ip = f[a].as_str().and_then(|s| s.parse().ok());
+                        let port = f[p].as_u64().and_then(|p| u16::try_from(p).ok());
+                        match (ip, port) {
+                            (Some(ip), Some(port)) => std::net::SocketAddr::new(ip, port).to_string(),
+                            _ => "?".to_owned(),
                         }
                     };
                     crate::say!(
@@ -672,6 +669,9 @@ pub async fn reset_udp_flows(socket: &Path, uplink: Option<&str>, dry_run: bool,
     Ok(())
 }
 
+/// `forget KIND NAME` (FR-MARK-4, §9): through the control socket while
+/// the daemon runs; offline only when no daemon listens, never after a
+/// permission or protocol failure. `incomplete` exits with 1 (FR-API-3).
 pub async fn forget(
     socket: &Path,
     kind: crate::config::BindingKind,
@@ -756,11 +756,7 @@ async fn forget_offline(
         match done.incomplete {
             Some(why) => answer.reason = Some(why),
             None => {
-                let mut changed = m.clone();
-                changed
-                    .release_cleared(&p.key, p.number, &p.since)
-                    .map_err(|e| anyhow::anyhow!(e))?;
-                dir.write_manifest(&changed)?;
+                crate::worker::release(&dir, &mut m, &p.key, p.number, &p.since).map_err(|e| anyhow::anyhow!(e))?;
                 answer.result = crate::doc::ForgetResult::Released;
             }
         }

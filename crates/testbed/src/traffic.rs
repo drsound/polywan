@@ -544,8 +544,6 @@ impl Topology {
     }
 }
 
-/// A background agent of [`Topology::agent_child`], its output after the
-/// ready line still to read.
 /// Background UDP flows of [`Topology::udp_flows`], stopped when dropped.
 pub struct UdpFlows(std::process::Child);
 
@@ -556,6 +554,8 @@ impl Drop for UdpFlows {
     }
 }
 
+/// A background agent of [`Topology::agent_child`], its output after the
+/// ready line still to read.
 pub struct AgentChild {
     child: Child,
     stdout: BufReader<ChildStdout>,

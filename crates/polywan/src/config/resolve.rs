@@ -210,6 +210,11 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    /// Whether UDP recovery is in effect (FR-UDP-1): on, with downlinks.
+    pub fn udp_recovery_on(&self) -> bool {
+        !self.downlinks.is_empty() && self.routing.udp_recovery
+    }
+
     pub fn structural(&self) -> Structural {
         self.config.structural()
     }

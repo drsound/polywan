@@ -1020,13 +1020,7 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             number,
             since,
         } => {
-            let mut changed = manifest.clone();
-            let result = changed
-                .release_cleared(&key, number, &since)
-                .and_then(|()| dir.write_manifest(&changed).map_err(|e| e.to_string()));
-            if result.is_ok() {
-                manifest = changed;
-            }
+            let result = release(dir, &mut manifest, &key, number, &since);
             let report = Done::Released {
                 seq,
                 result,
@@ -1064,6 +1058,17 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             (None, manifest)
         }
     }
+}
+
+/// Releases an uplink's id once its label clear completed (FR-MARK-4):
+/// only the clear recorded with `number` and `since`, the manifest written;
+/// `manifest` changes only when the write succeeded.
+pub fn release(dir: &StateDir, manifest: &mut Manifest, key: &str, number: u8, since: &str) -> Result<(), String> {
+    let mut changed = manifest.clone();
+    changed.release_cleared(key, number, since)?;
+    dir.write_manifest(&changed).map_err(|e| e.to_string())?;
+    *manifest = changed;
+    Ok(())
 }
 
 /// `forget KIND NAME` (FR-MARK-4), online in the persistence lane and

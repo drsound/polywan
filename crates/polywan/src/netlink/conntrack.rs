@@ -83,7 +83,7 @@ const AF_INET: u8 = 2;
 const AF_INET6: u8 = 10;
 pub const IPPROTO_UDP: u8 = 17;
 
-pub const ENOENT: i32 = 2;
+pub use super::ENOENT;
 pub const EBUSY: i32 = 16;
 pub const ENOSPC: i32 = 28;
 
@@ -165,7 +165,7 @@ impl Labels {
 }
 
 /// A tuple's protocol part.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ports {
     Ports { src: u16, dst: u16 },
     Icmp { kind: u8, code: u8, id: u16 },
@@ -173,7 +173,7 @@ pub enum Ports {
 }
 
 /// A conntrack tuple as parsed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Tuple {
     pub src: IpAddr,
     pub dst: IpAddr,
@@ -260,9 +260,9 @@ impl Entry {
     }
 
     /// What names the entry when a dump repeats it (PK10-D2): the original
-    /// tuple as the kernel wrote it, the zone and the id.
-    pub fn identity(&self) -> (Vec<u8>, u16, u32) {
-        (self.raw_original.clone(), self.zone, self.id)
+    /// tuple, the zones and the id.
+    pub fn identity(&self) -> (Tuple, (Option<u16>, Option<u16>), u16, u32) {
+        (self.original, self.tuple_zones, self.zone, self.id)
     }
 
     /// An entry for tests, with its tuple encoded as the kernel would.
@@ -636,10 +636,7 @@ fn done_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
     let code = status(payload)?;
     Ok((code != 0).then(|| KernelError {
         errno: -code,
-        extack: attributes(payload, 4)
-            .map_while(Result::ok)
-            .find(|(kind, _)| *kind == 1)
-            .map(|(_, s)| String::from_utf8_lossy(s.split(|b| *b == 0).next().unwrap_or(&[])).into_owned()),
+        extack: super::extack_at(payload, 4),
     }))
 }
 
@@ -719,14 +716,17 @@ impl Dump {
 /// thread of its own first).
 pub fn dump_blocking(filter: Filter) -> Result<Vec<Entry>, Error> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    rt.block_on(async {
-        let mut dump = Dump::start(filter)?;
-        let mut out = Vec::new();
-        while let Some(entries) = dump.next().await? {
-            out.extend(entries);
-        }
-        Ok(out)
-    })
+    rt.block_on(dump_all(filter))
+}
+
+/// Every entry `filter` selects, read to the dump's end.
+pub async fn dump_all(filter: Filter) -> Result<Vec<Entry>, Error> {
+    let mut dump = Dump::start(filter)?;
+    let mut out = Vec::new();
+    while let Some(entries) = dump.next().await? {
+        out.extend(entries);
+    }
+    Ok(out)
 }
 
 /// Parses one datagram of the dump of `seq` into `out`; whether the dump
@@ -803,9 +803,6 @@ impl Mutator {
     /// the outcomes already acknowledged (PK10-D17, PK10-D21); `Err` only
     /// when nothing was sent.
     async fn send(&mut self, entries: &[&Entry], request: impl Fn(u32, &Entry) -> Vec<u8>) -> Result<Batch, Error> {
-        if entries.len() > self.batch {
-            return Err(Error::Refused("more requests than one batch"));
-        }
         let mut batch = Batch {
             outcomes: vec![None; entries.len()],
             error: None,
@@ -813,18 +810,15 @@ impl Mutator {
         if entries.is_empty() {
             return Ok(batch);
         }
-        let mut socket = match self.socket.take() {
-            Some(s) => s,
-            None => {
-                let (s, size) = mutation_socket()?;
-                self.batch = size;
-                if entries.len() > size {
-                    self.socket = Some(s);
-                    return Err(Error::Refused("more requests than one batch"));
-                }
-                s
-            }
-        };
+        if self.socket.is_none() {
+            let (s, size) = mutation_socket()?;
+            self.socket = Some(s);
+            self.batch = size;
+        }
+        if entries.len() > self.batch {
+            return Err(Error::Refused("more requests than one batch"));
+        }
+        let mut socket = self.socket.take().expect("created above");
         let first = self.seq.wrapping_add(1);
         let mut datagram = Vec::new();
         for e in entries {

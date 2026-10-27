@@ -254,7 +254,6 @@ enum Active {
     /// `reset-udp-flows` waiting for its job, answered `busy` after
     /// [`COMMAND_WAIT`] (FR-UDP-6).
     Resetting {
-        seq: u64,
         since: Instant,
         reply: oneshot::Sender<Answer>,
     },
@@ -861,36 +860,28 @@ fn change_event(
     .path(uplink, family)
 }
 
-/// The kind of a failed step (FR-REC-5).
-/// `forget uplink`'s answer once its id is released (FR-API-3).
-fn released_answer(key: &str, number: u8, cleared: u64) -> ForgetAnswer {
+/// `forget uplink`'s answer (FR-API-3): `released` with the cleared count,
+/// or `incomplete` with the reason while its clear is pending (FR-MARK-4).
+fn uplink_forget(key: &str, number: u8, reason: Option<String>, cleared: Option<u64>) -> ForgetAnswer {
     ForgetAnswer {
-        result: ForgetResult::Released,
+        result: if reason.is_some() {
+            ForgetResult::Incomplete
+        } else {
+            ForgetResult::Released
+        },
         kind: config::BindingKind::Uplink,
         name: key.to_owned(),
         number: number.into(),
-        reason: None,
-        cleared: Some(cleared),
+        reason,
+        cleared,
     }
 }
 
-/// `forget uplink`'s answer while its clear is pending (FR-MARK-4).
+/// [`uplink_forget`]'s `incomplete` answer, logged.
 fn forget_incomplete(key: &str, number: u8, reason: String, cleared: Option<u64>) -> Answer {
-    let a = ForgetAnswer {
-        result: ForgetResult::Incomplete,
-        kind: config::BindingKind::Uplink,
-        name: key.to_owned(),
-        number: number.into(),
-        reason: Some(reason),
-        cleared,
-    };
+    let a = uplink_forget(key, number, Some(reason), cleared);
     info!(name = %a.name, number = a.number, reason = a.reason.as_deref().unwrap_or(""), "forget: incomplete");
     Answer::json(StatusCode::OK, &a)
-}
-
-/// Whether UDP recovery is in effect (FR-UDP-1): on, with downlinks.
-fn recovery_on(cfg: &Resolved) -> bool {
-    !cfg.downlinks.is_empty() && cfg.routing.udp_recovery
 }
 
 /// The answer of a reset (FR-UDP-6): the counts over every uplink, and a
@@ -903,7 +894,7 @@ fn reset_answer(dry_run: bool, done: &crate::flows::Reset) -> crate::doc::answer
         .uplinks
         .iter()
         .map(|u| {
-            add_counts(&mut counts, &u.counts);
+            counts.add(&u.counts);
             let candidates = dry_run.then(|| {
                 u.listed
                     .iter()
@@ -936,15 +927,7 @@ fn reset_answer(dry_run: bool, done: &crate::flows::Reset) -> crate::doc::answer
     }
 }
 
-fn add_counts(total: &mut ResetCounts, c: &ResetCounts) {
-    total.selected += c.selected;
-    total.deleted += c.deleted;
-    total.ended += c.ended;
-    total.refused += c.refused;
-    total.excluded += c.excluded;
-    total.failed += c.failed;
-}
-
+/// The kind of a failed step (FR-REC-5).
 fn step_kind(kind: FailureKind) -> StepKind {
     match kind {
         FailureKind::Route => StepKind::Route,
@@ -3339,7 +3322,7 @@ impl Daemon {
         {
             let _ = reply.send(Answer::json(
                 StatusCode::OK,
-                &released_answer(&r.key, r.number, r.cleared),
+                &uplink_forget(&r.key, r.number, None, Some(r.cleared)),
             ));
             return;
         }
@@ -3404,10 +3387,10 @@ impl Daemon {
     /// known and the running configuration's (no rule of PolyWAN's then
     /// writes a forgotten uplink's bit; the job checks the whole ruleset).
     fn dispatch_clear(&mut self) {
-        if self.clearing.is_some()
+        if self.manifest.pending_clears.is_empty()
+            || self.clearing.is_some()
             || self.reload.is_some()
             || self.applied_generation != self.desired_generation
-            || self.applied_routing().windows.is_none()
         {
             return;
         }
@@ -3420,6 +3403,9 @@ impl Daemon {
         else {
             return;
         };
+        if self.applied_routing().windows.is_none() {
+            return;
+        }
         let seq = self.next_seq();
         let cancel = crate::flows::Cancel::default();
         let job = worker::CtJob::Clear {
@@ -3500,7 +3486,7 @@ impl Daemon {
                     number: c.number,
                     cleared,
                 });
-                Answer::json(StatusCode::OK, &released_answer(&c.key, c.number, cleared))
+                Answer::json(StatusCode::OK, &uplink_forget(&c.key, c.number, None, Some(cleared)))
             }
             Err(e) => {
                 warn!(uplink = %c.key, "forget_incomplete: the id was not released: {e}");
@@ -3551,7 +3537,7 @@ impl Daemon {
     /// translation (a reserved id's, or a family no longer enabled, from the
     /// manifest's `nat` history), the router's addresses and the downlinks.
     fn start_reset(&mut self, uplink: Option<String>, dry_run: bool, reply: oneshot::Sender<Answer>) {
-        let refusal = if !recovery_on(&self.cfg) {
+        let refusal = if !self.cfg.udp_recovery_on() {
             Some((
                 ErrorCode::UdpRecoveryOff,
                 if self.cfg.downlinks.is_empty() {
@@ -3604,7 +3590,6 @@ impl Daemon {
                     cancel,
                 });
                 self.command = Some(Active::Resetting {
-                    seq,
                     since: Instant::now(),
                     reply,
                 });
@@ -3629,11 +3614,11 @@ impl Daemon {
             }?;
             Some(nat != config::Nat::None)
         };
-        let path = |key: &str, id: UplinkId, now: &dyn Fn(Family) -> Option<Option<bool>>| crate::flows::ResetPath {
+        let path = |key: &str, id: UplinkId, translates: [Option<bool>; 2]| crate::flows::ResetPath {
             uplink: key.to_owned(),
             value: mask.encode(FieldValue::path(id)),
             mask: mask.mask(),
-            translates: Family::ALL.map(|f| now(f).unwrap_or_else(|| history(key, f))),
+            translates,
         };
         let mut paths: Vec<_> = self
             .cfg
@@ -3641,9 +3626,11 @@ impl Daemon {
             .iter()
             .filter(|u| uplink.is_none_or(|n| n == u.name))
             .map(|u| {
-                path(&u.name, u.id, &|f| {
-                    u.path(f).map(|p| Some(p.nat.is_some_and(|n| n != config::Nat::None)))
-                })
+                let translates = Family::ALL.map(|f| match u.path(f) {
+                    Some(p) => Some(p.nat.is_some_and(|n| n != config::Nat::None)),
+                    None => history(&u.name, f),
+                });
+                path(&u.name, u.id, translates)
             })
             .collect();
         if uplink.is_none() {
@@ -3655,7 +3642,10 @@ impl Daemon {
                         b.kind == config::BindingKind::Uplink
                             && !self.cfg.config.uses(config::BindingKind::Uplink, &b.key)
                     })
-                    .filter_map(|b| Some(path(&b.key, UplinkId::new(b.number)?, &|_| None))),
+                    .filter_map(|b| {
+                        let translates = Family::ALL.map(|f| history(&b.key, f));
+                        Some(path(&b.key, UplinkId::new(b.number)?, translates))
+                    }),
             );
         }
         crate::flows::ResetPlan {
@@ -3692,10 +3682,7 @@ impl Daemon {
                     *totals.flows_reset.entry(result).or_default() += n;
                 }
             }
-            let message = format!(
-                "UDP flows reset: {} selected, {} deleted, {} ended meanwhile, {} refused, {} excluded, {} failed",
-                c.selected, c.deleted, c.ended, c.refused, c.excluded, c.failed
-            );
+            let message = format!("UDP flows reset: {c}");
             info!(
                 uplink = r.uplink.as_deref().unwrap_or("every uplink"),
                 error = result.error.as_deref().unwrap_or(""),
@@ -3712,22 +3699,13 @@ impl Daemon {
                 None => event,
             });
         }
-        if let Some(Active::Resetting { reply, .. }) = self
-            .command
-            .take_if(|c| matches!(c, Active::Resetting { seq: s, .. } if *s == seq))
-        {
+        if let Some(Active::Resetting { reply, .. }) = self.command.take_if(|c| matches!(c, Active::Resetting { .. })) {
             let a = match &result.error {
                 None => Answer::json(StatusCode::OK, &answer),
-                Some(why) => {
-                    let c = &answer.counts;
-                    Answer::error(
-                        ErrorCode::Internal,
-                        format!(
-                            "the reset stopped: {why}; so far {} selected, {} deleted, {} ended meanwhile, {} refused, {} excluded, {} failed",
-                            c.selected, c.deleted, c.ended, c.refused, c.excluded, c.failed
-                        ),
-                    )
-                }
+                Some(why) => Answer::error(
+                    ErrorCode::Internal,
+                    format!("the reset stopped: {why}; so far {}", answer.counts),
+                ),
             };
             let _ = reply.send(a);
             self.intent_written();
@@ -3786,24 +3764,25 @@ impl Daemon {
     /// Answers the command in progress once applied, or once it waited too
     /// long.
     fn check_command(&mut self) {
-        if let Some(Active::Resetting { since, .. }) = &self.command {
-            if since.elapsed() >= COMMAND_WAIT
-                && let Some(Active::Resetting { reply, .. }) = self.command.take()
-            {
-                let _ = reply.send(Answer::error(
-                    ErrorCode::Busy,
-                    "the reset was taken and is still running; its counts will be in the udp_flows_reset event",
-                ));
-                self.intent_written();
+        // The conntrack lane's commands: answered after the wait, their
+        // work goes on.
+        if let Some(Active::Resetting { since, .. } | Active::Clearing { since, .. }) = &self.command {
+            if since.elapsed() < COMMAND_WAIT {
+                return;
             }
-            return;
-        }
-        if let Some(Active::Clearing { since, .. }) = &self.command {
-            if since.elapsed() >= COMMAND_WAIT
-                && let Some(Active::Clearing { key, number, reply, .. }) = self.command.take()
-            {
-                let why = "the conntrack label clear is still running, or waits for PolyWAN's table to be applied; PolyWAN completes it by itself, and the same forget command reports its outcome";
-                let _ = reply.send(forget_incomplete(&key, number, why.to_owned(), None));
+            match self.command.take() {
+                Some(Active::Resetting { reply, .. }) => {
+                    let _ = reply.send(Answer::error(
+                        ErrorCode::Busy,
+                        "the reset was taken and is still running; its counts will be in the udp_flows_reset event",
+                    ));
+                    self.intent_written();
+                }
+                Some(Active::Clearing { key, number, reply, .. }) => {
+                    let why = "the conntrack label clear is still running, or waits for PolyWAN's table to be applied; PolyWAN completes it by itself, and the same forget command reports its outcome";
+                    let _ = reply.send(forget_incomplete(&key, number, why.to_owned(), None));
+                }
+                _ => {}
             }
             return;
         }
@@ -6332,7 +6311,7 @@ impl Daemon {
         self.pending_events.extend(closed);
         self.cfg = new;
         // FR-UDP-1: recovery turned off stops every deletion at once.
-        if !recovery_on(&self.cfg)
+        if !self.cfg.udp_recovery_on()
             && let Some(r) = &self.resetting
         {
             r.cancel.cancel();

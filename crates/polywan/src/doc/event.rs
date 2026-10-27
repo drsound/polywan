@@ -97,6 +97,28 @@ pub struct ResetCounts {
     pub failed: u64,
 }
 
+impl ResetCounts {
+    /// Adds another uplink's counts.
+    pub fn add(&mut self, c: &ResetCounts) {
+        self.selected += c.selected;
+        self.deleted += c.deleted;
+        self.ended += c.ended;
+        self.refused += c.refused;
+        self.excluded += c.excluded;
+        self.failed += c.failed;
+    }
+}
+
+impl std::fmt::Display for ResetCounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} selected, {} deleted, {} ended meanwhile, {} refused, {} excluded, {} failed",
+            self.selected, self.deleted, self.ended, self.refused, self.excluded, self.failed
+        )
+    }
+}
+
 /// An event's type and its own contents (FR-EV-1).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

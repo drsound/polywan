@@ -10,9 +10,7 @@
 
 use std::net::UdpSocket;
 
-use polywan::netlink::conntrack::{
-    BIT_R, Batch, Dump, ENOENT, ENOSPC, Entry, Filter, IPPROTO_UDP, Labels, Mutator, Ports,
-};
+use polywan::netlink::conntrack::{BIT_R, Batch, ENOENT, ENOSPC, Entry, Filter, IPPROTO_UDP, Labels, Mutator, Ports};
 
 mod common;
 use common::{private_netns, sh};
@@ -27,12 +25,7 @@ fn flow(from: &str, to: &str) {
 }
 
 async fn dump(filter: Filter) -> Vec<Entry> {
-    let mut d = Dump::start(filter).expect("dump");
-    let mut out = Vec::new();
-    while let Some(v) = d.next().await.expect("dump part") {
-        out.extend(v);
-    }
-    out
+    polywan::netlink::conntrack::dump_all(filter).await.expect("dump")
 }
 
 fn by_port(entries: &[Entry], port: u16) -> Option<&Entry> {
