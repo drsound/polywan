@@ -2307,7 +2307,7 @@ impl Daemon {
                     self.compare_external(&l);
                 }
                 Ok(None) => {
-                    self.external_matched = None;
+                    self.forget_external();
                     // Only the missing table is reported (FR-REC-8).
                     self.status_dirty |= replace_findings(&mut self.nft_findings.external, Vec::new());
                     self.recover("external_ruleset_mismatch");
@@ -2320,7 +2320,7 @@ impl Daemon {
                     }
                 }
                 Err(e) => {
-                    self.external_matched = None;
+                    self.forget_external();
                     warn!("nftables listing failed: {e}");
                 }
             }
@@ -2424,7 +2424,7 @@ impl Daemon {
             self.schedule_recovery(false);
             Vec::new()
         } else {
-            self.external_matched = None;
+            self.forget_external();
             self.degrade("external_ruleset_mismatch");
             logged(Finding::new(
                 Code::ExternalRulesetMismatch,
@@ -6555,6 +6555,10 @@ impl Daemon {
             {
                 self.table_changed_by_other(Some(pid));
             }
+            // External mode: as for a change of the loaded table (PK10-R18,
+            // R21).
+            Event::Kernel(tables) if ours(&tables) && !managed => self.external_changed(),
+            Event::Overrun if !managed => self.external_changed(),
             Event::Kernel(tables) if ours(&tables) => self.inspect_nft(false),
             // A lost change cannot be excluded: the table is replaced.
             Event::Overrun if managed && self.nft_applied.is_none() => self.table_changes += 1,
@@ -6575,11 +6579,6 @@ impl Daemon {
                     _ => Duration::ZERO,
                 };
                 self.last_overrun = Some(now);
-                if self.cfg.firewall.mode == FirewallMode::External {
-                    // As for a change of the loaded table (PK10-R18).
-                    self.external_matched = None;
-                    self.table_changes += 1;
-                }
                 self.inspect_nft(false);
                 self.dirty = true;
             }
@@ -6588,15 +6587,28 @@ impl Daemon {
         }
     }
 
+    /// The administrator's table changed, or a change may have been lost
+    /// (FR-FW-2): it is compared again, unknown until then, and a listing
+    /// in flight is stale (PK10-R18, R21).
+    fn external_changed(&mut self) {
+        self.forget_external();
+        self.table_changes += 1;
+        self.inspect_nft(false);
+    }
+
+    /// External mode's evidence is gone: UDP recovery's evaluation in
+    /// flight stops before its next batch, to run again once a comparison
+    /// matches (PK10-R22).
+    fn forget_external(&mut self) {
+        self.external_matched = None;
+        self.cancel_recovery();
+    }
+
     /// Another process changed PolyWAN's table (`pid`, when known): in
     /// managed mode it is replaced (FR-FW-1, FR-KS-8, design note 7 D10).
     fn table_changed_by_other(&mut self, pid: Option<u32>) {
         if self.cfg.firewall.mode != FirewallMode::Managed {
-            // The administrator's table (FR-FW-2): compared again, unknown
-            // until then; a listing in flight is stale (PK10-R18).
-            self.external_matched = None;
-            self.table_changes += 1;
-            self.inspect_nft(false);
+            self.external_changed();
             return;
         }
         if self.nft_applied.is_none() {
