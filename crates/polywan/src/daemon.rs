@@ -473,6 +473,10 @@ struct NftFindings {
     local: Vec<Finding>,
     /// `firewall.nft_path` runs `nft` as its child (FR-OFL-5).
     forks: Vec<Finding>,
+    /// FR-UDP-5's SIP helper assignments: nftables rules, and iptables-nft
+    /// rules from its own listing.
+    sip: Vec<Finding>,
+    sip_iptables: Vec<Finding>,
 }
 
 impl NftFindings {
@@ -484,6 +488,8 @@ impl NftFindings {
             .chain(&self.kill_switch)
             .chain(&self.local)
             .chain(&self.forks)
+            .chain(&self.sip)
+            .chain(&self.sip_iptables)
     }
 }
 
@@ -504,6 +510,11 @@ fn replace_findings(old: &mut Vec<Finding>, new: Vec<Finding>) -> bool {
     }
     *old = new;
     true
+}
+
+/// The status findings of FR-UDP-5's SIP helper assignments.
+fn sip_findings(found: &checks::Findings, since: &str) -> Vec<Finding> {
+    found.items.iter().filter_map(|d| d.status_finding(since)).collect()
 }
 
 /// The status findings of the writers of PolyWAN's labels and marks
@@ -661,6 +672,8 @@ struct Daemon {
     recovery: crate::recovery::Scheduler,
     recovering: Option<Recovering>,
     unlabelled: Vec<Finding>,
+    /// The listing of iptables-nft's raw tables in flight (FR-UDP-5).
+    sip_flight: Option<u64>,
     layout: Layout,
     scope: Scope,
     protocol: u8,
@@ -1294,6 +1307,7 @@ pub async fn run(opts: Options) -> Result<()> {
         recovery: crate::recovery::Scheduler::default(),
         recovering: None,
         unlabelled: Vec::new(),
+        sip_flight: None,
         protocol: cfg.routing.route_protocol,
         layout,
         scope,
@@ -1937,6 +1951,24 @@ async fn system_findings(system: &System, cfg: &Resolved) -> checks::Findings {
                 .filter_map(|a| ipnet::IpNet::new(a.address, a.prefix_len).ok().map(|n| n.trunc()))
                 .collect();
             f.extend(checks::ruleset(&r, cfg, &downlinks));
+            // FR-UDP-5: iptables-nft's CT targets are read from its own
+            // listing; without it, nothing is reported (best effort).
+            let sip = nftscan::sip_helpers(&r, &cfg.downlinks);
+            let iptables = if sip.xt_ct && cfg.udp_recovery_on() {
+                match nftctl::iptables_raw().await {
+                    Ok(saved) => nftscan::iptables_sip(&saved, &cfg.downlinks),
+                    Err(e) => {
+                        f.notes
+                            .push(format!("cannot inspect iptables-nft's helper assignments: {e}"));
+                        Vec::new()
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+            if cfg.udp_recovery_on() {
+                f.extend(checks::sip_helper(&sip.rules, &iptables));
+            }
         }
         Err(e) => f.notes.push(format!("cannot inspect the nftables ruleset: {e}")),
     }
@@ -2360,8 +2392,67 @@ impl Daemon {
                 let since = events::rfc3339(std::time::SystemTime::now());
                 let found = writer_findings(&checks::writers(r, &self.cfg), &since);
                 self.status_dirty |= replace_findings(&mut self.nft_findings.writers, found);
+                self.record_sip(r, &since);
             }
             Err(e) => warn!("nftables ruleset listing failed: {e}"),
+        }
+    }
+
+    /// FR-UDP-5's SIP helper assignments, from a ruleset listing: those of
+    /// iptables-nft are read with its own listing, which a CT target asks
+    /// for; while it cannot be read, what was found stays.
+    fn record_sip(&mut self, ruleset: &serde_json::Value, since: &str) {
+        let sip = if self.cfg.udp_recovery_on() {
+            nftscan::sip_helpers(ruleset, &self.cfg.downlinks)
+        } else {
+            nftscan::SipHelpers::default()
+        };
+        let found = sip_findings(&checks::sip_helper(&sip.rules, &[]), since);
+        self.replace_sip(false, found);
+        if !sip.xt_ct {
+            self.sip_flight = None;
+            self.replace_sip(true, Vec::new());
+            return;
+        }
+        if self.sip_flight.is_some() {
+            return;
+        }
+        let seq = self.next_seq();
+        match self.lanes.nft(NftJob::IptablesRaw { seq }) {
+            Ok(()) => self.sip_flight = Some(seq),
+            Err(Lost::Full) => {}
+            Err(Lost::Closed) => self.lost(),
+        }
+    }
+
+    fn iptables_read(&mut self, seq: u64, saved: std::result::Result<String, String>) {
+        if self.sip_flight.take_if(|s| *s == seq).is_none() {
+            return;
+        }
+        match saved {
+            Ok(saved) => {
+                let rules = nftscan::iptables_sip(&saved, &self.cfg.downlinks);
+                let since = events::rfc3339(std::time::SystemTime::now());
+                let found = sip_findings(&checks::sip_helper(&[], &rules), &since);
+                self.replace_sip(true, found);
+            }
+            Err(e) => debug!("iptables-nft's helper assignments not read: {e}"),
+        }
+    }
+
+    /// Replaces one part of the SIP helper findings, with their
+    /// `detection_changed` events.
+    fn replace_sip(&mut self, iptables: bool, found: Vec<Finding>) {
+        let slot = if iptables {
+            &mut self.nft_findings.sip_iptables
+        } else {
+            &mut self.nft_findings.sip
+        };
+        let old = slot.clone();
+        if replace_findings(slot, found) {
+            let new = slot.clone();
+            self.pending_events.extend(detection_events(&old, &new));
+            self.status_dirty = true;
         }
     }
 
@@ -6949,6 +7040,7 @@ impl Daemon {
             Done::Cleared { seq, result } => self.cleared(seq, result),
             Done::Reset { seq, result } => self.reset_done(seq, result),
             Done::Recovered { seq, result } => self.recovered(seq, result),
+            Done::IptablesRaw { seq, saved } => self.iptables_read(seq, saved),
             Done::Released { seq, result, manifest } => {
                 self.set_manifest(manifest);
                 self.released(seq, result);

@@ -478,6 +478,33 @@ pub async fn ruleset(nft: &Path) -> Result<Value, String> {
     json(nft, &["-j", "-t", "list", "ruleset"]).await
 }
 
+/// The raw tables of iptables-nft, both families, as `iptables-nft-save -t
+/// raw` writes them: the options of its `CT` targets, which `nft` shows
+/// as opaque (FR-UDP-5). Best effort, bounded.
+pub async fn iptables_raw() -> Result<String, String> {
+    let mut out = String::new();
+    for program in ["iptables-nft-save", "ip6tables-nft-save"] {
+        let spec = crate::subprocess::Spec {
+            program: program.into(),
+            args: vec!["-t".into(), "raw".into()],
+            env: Vec::new(),
+            uid: 0,
+            gid: 0,
+            input: Vec::new(),
+            capture_stdout: true,
+            supervise_descendants: false,
+            input_may_go_unread: true,
+            timeout: std::time::Duration::from_secs(5),
+        };
+        let o = crate::subprocess::run(&spec).await;
+        if !o.end.success() {
+            return Err(format!("{program}: {} {}", o.end, o.stderr.escaped()));
+        }
+        out += &String::from_utf8_lossy(&o.stdout.data);
+    }
+    Ok(out)
+}
+
 /// The JSON listing of PolyWAN's named counters (FR-FW-7, FR-KS-6); with
 /// `record`, of its whole table, for the records of rejected packets with
 /// their counts as well (FR-KS-9): one `nft` run for both. Without the

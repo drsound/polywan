@@ -561,7 +561,9 @@ fn preferred_a() -> Vec<UplinkSpec> {
 /// entries FR-UDP-3's formula selects, judged by their original
 /// classification: a strategy `[a], [b]` (a healthy member, b), `[a]`
 /// with `"default"` and unmatched UDP (F, and the default stage has b and
-/// c), and keeps `[a]` with `"block"` (no healthy member, no F). The
+/// c), and keeps `[a]` with `"block"` (no healthy member, no F) and an
+/// unmatched flow with the kernel's SIP helper, which an nftables rule
+/// assigns (`sip_helper` reported, as for an iptables-nft rule). The
 /// deleted flows' next packets start new entries through another line;
 /// the evaluation's event carries the counts.
 #[test]
@@ -574,12 +576,52 @@ fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
         through("adefault", "[[\"a\"]]", "default", 3),
     ]
     .concat();
-    let config = polywan::config(&preferred_a(), &Family::ALL, &HealthSpec::fast(), "", &policies);
+    // The status reads other tables' rules at full reconciliations.
+    let config = polywan::config(
+        &preferred_a(),
+        &Family::ALL,
+        &HealthSpec::fast(),
+        "reconcile_interval = \"10s\"",
+        &policies,
+    );
+    t.router().nft(
+        "table inet m6sip {
+  ct helper sip-udp { type \"sip\" protocol udp; l3proto inet; }
+  chain pre {
+    type filter hook prerouting priority -150; policy accept;
+    iifname \"lan\" udp sport 5605 ct helper set \"sip-udp\"
+  }
+}
+",
+    )?;
+    let iptables = t
+        .router()
+        .sh("iptables-nft -t raw -A PREROUTING -i lan -p udp --sport 5606 -j CT --helper sip")
+        .is_ok();
     let mut f = t.start_polywan(&config)?;
     f.wait_installed(&t)?;
     f.wait_settled(&t)?;
+    f.wait_status(&t, "sip_helper", Duration::from_secs(15), |s| {
+        let rules: Vec<&str> = s["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|x| x["code"] == "sip_helper")
+            .filter_map(|x| x["object"]["name"].as_str())
+            .collect();
+        rules.iter().any(|r| r.starts_with("inet m6sip pre handle"))
+            && (!iptables || rules.iter().any(|r| r.contains("--sport 5606")))
+    })
+    .with_context(|| f.log())?;
+    ::polywan::doc::testing::expect_code(&f.status()?, Code::SipHelper);
     // (port, server, deleted)
-    let cases = [(5601, 1, true), (5602, 2, false), (5603, 3, true), (5604, 4, true)];
+    let cases = [
+        (5601, 1, true),
+        (5602, 2, false),
+        (5603, 3, true),
+        (5604, 4, true),
+        (5605, 5, false),
+    ];
     let mut flows = Vec::new();
     let mut before = Vec::new();
     for fam in Family::ALL {
@@ -592,11 +634,18 @@ fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
             })?);
         }
     }
-    let unmatched = before
-        .iter()
-        .find(|e| e.original.ports == ports(5604))
-        .context("5604")?;
-    assert_eq!(bits(unmatched), [BIT_F, BIT_R], "unmatched: F, no member");
+    let entry = |port| {
+        before
+            .iter()
+            .find(|e| e.original.ports == ports(port))
+            .context("an entry")
+    };
+    let a = 64 + 1;
+    assert_eq!(bits(entry(5601)?), [BIT_R, a, a + 1], "[a], [b]: M, R");
+    assert_eq!(bits(entry(5602)?), [BIT_R, a], "[a] block: M, R");
+    assert_eq!(bits(entry(5603)?), [BIT_F, BIT_R, a], "[a] default: F, M, R");
+    assert_eq!(bits(entry(5604)?), [BIT_F, BIT_R], "unmatched: F, no member");
+    assert_eq!(entry(5605)?.helper.as_deref(), Some("sip"), "the SIP helper's entry");
     let ids = || -> Result<Vec<Option<u32>>> {
         let entries = conntrack(&t)?;
         Ok(before

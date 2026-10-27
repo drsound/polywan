@@ -89,6 +89,114 @@ pub fn label_writers(ruleset: &Value) -> Vec<(String, Vec<u8>)> {
     v
 }
 
+/// Where the kernel's SIP helper may be assigned to forwarded traffic
+/// (FR-UDP-5, design note 10 D10, PK10-D13): rules of other `ip`, `ip6` and
+/// `inet` tables, in a base chain of the prerouting or forward hook or in
+/// any regular chain (it may be jumped to), with a `ct helper set` naming
+/// a helper object of type `"sip"` of their table (a map counts when one
+/// of its values does; one PolyWAN cannot read counts when the table has
+/// such an object). A rule is left out only when it matches input
+/// interfaces by literal names none of which is a downlink.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SipHelpers {
+    /// `FAMILY TABLE CHAIN handle N`.
+    pub rules: Vec<String>,
+    /// A rule of iptables-nft has a `CT` target, whose options `nft`
+    /// does not show: `iptables-nft-save` tells.
+    pub xt_ct: bool,
+}
+
+pub fn sip_helpers(ruleset: &Value, downlinks: &[String]) -> SipHelpers {
+    let key = |o: &Value, name: &str| {
+        (
+            o["family"].as_str().unwrap_or("").to_owned(),
+            o["table"].as_str().unwrap_or("").to_owned(),
+            o[name].as_str().unwrap_or("").to_owned(),
+        )
+    };
+    let sip: Vec<(String, String, String)> = objects(ruleset)
+        .filter_map(|o| o.get("ct helper"))
+        .filter(|h| h["type"] == "sip")
+        .map(|h| key(h, "name"))
+        .collect();
+    let hooks: std::collections::BTreeMap<(String, String, String), Option<&str>> = objects(ruleset)
+        .filter_map(|o| o.get("chain"))
+        .map(|c| (key(c, "name"), c["hook"].as_str()))
+        .collect();
+    let mut out = SipHelpers::default();
+    for r in objects(ruleset).filter_map(|o| o.get("rule")) {
+        let (family, table, chain) = key(r, "chain");
+        if !["ip", "ip6", "inet"].contains(&family.as_str()) || (family == "inet" && table == TABLE) {
+            continue;
+        }
+        let expr = r.get("expr").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        out.xt_ct |= expr
+            .iter()
+            .any(|s| s["xt"]["type"] == "target" && s["xt"]["name"] == "CT");
+        let hook = hooks
+            .get(&(family.clone(), table.clone(), chain.clone()))
+            .copied()
+            .flatten();
+        if hook.is_some_and(|h| h != "prerouting" && h != "forward") {
+            continue;
+        }
+        let named = |v: &Value| {
+            v.as_str()
+                .is_some_and(|n| sip.contains(&(family.clone(), table.clone(), n.to_owned())))
+        };
+        let assigns = expr.iter().filter_map(|s| s.get("ct helper")).any(|v| match v {
+            Value::String(_) => named(v),
+            _ => match v["map"]["data"]["set"].as_array() {
+                Some(pairs) => pairs.iter().any(|p| p.get(1).is_some_and(named)),
+                None => sip.iter().any(|(f, t, _)| *f == family && *t == table),
+            },
+        });
+        let literal = |v: &Value| v.as_str().filter(|n| !n.contains('*')).map(str::to_owned);
+        let elsewhere = expr.iter().filter_map(|s| s.get("match")).any(|m| {
+            let names: Option<Vec<String>> = match &m["right"] {
+                Value::String(_) => literal(&m["right"]).map(|n| vec![n]),
+                v => v["set"].as_array().and_then(|a| a.iter().map(literal).collect()),
+            };
+            m["left"]["meta"]["key"] == "iifname"
+                && (m["op"] == "==" || m["op"] == "in")
+                && names.is_some_and(|n| !n.iter().any(|i| downlinks.contains(i)))
+        });
+        if assigns && !elsewhere {
+            out.rules.push(format!(
+                "{family} {table} {chain} handle {}",
+                r["handle"].as_u64().unwrap_or(0)
+            ));
+        }
+    }
+    out
+}
+
+/// The rules of `iptables-nft-save -t raw` output that may assign the SIP
+/// helper to forwarded traffic (FR-UDP-5): `-j CT --helper sip` in
+/// `PREROUTING` or a user chain, unless `-i` names a literal interface
+/// that is not a downlink.
+pub fn iptables_sip(saved: &str, downlinks: &[String]) -> Vec<String> {
+    saved
+        .lines()
+        .filter(|l| {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            let has = |a: &str, b: &str| t.windows(2).any(|w| w == [a, b]);
+            let elsewhere = t
+                .iter()
+                .position(|w| *w == "-i")
+                .filter(|i| *i == 0 || t[i - 1] != "!")
+                .and_then(|i| t.get(i + 1))
+                .is_some_and(|n| !n.ends_with('+') && !downlinks.iter().any(|d| d == n));
+            t.first() == Some(&"-A")
+                && t.get(1) != Some(&"OUTPUT")
+                && has("-j", "CT")
+                && has("--helper", "sip")
+                && !elsewhere
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Who writes conntrack label bit `bit` (FR-MARK-4's clear, PK10-D16),
 /// in every table, PolyWAN's own included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -504,6 +612,59 @@ mod tests {
             ("inet polywan", r#"[{"notrack":null}]"#),
         ]);
         assert_eq!(notrack_chains(&r), ["inet raw c"]);
+    }
+
+    /// FR-UDP-5 over the listing of `nft -j list ruleset` (nft 1.1.7, cur):
+    /// a SIP helper object named by a rule, by a map, in a jumped-to
+    /// chain; an FTP helper, an output chain and a rule limited to other
+    /// interfaces are left out; iptables-nft's `CT` target asks for
+    /// `iptables-nft-save`.
+    #[test]
+    fn sip_helper_assignments_are_found() {
+        let listing = r#"{"nftables": [
+{"table": {"family": "inet", "name": "t", "handle": 1}},
+{"chain": {"family": "inet", "table": "t", "name": "pre", "handle": 1, "type": "filter", "hook": "prerouting", "prio": 0, "policy": "accept"}},
+{"chain": {"family": "inet", "table": "t", "name": "sub", "handle": 2}},
+{"chain": {"family": "inet", "table": "t", "name": "out", "handle": 3, "type": "filter", "hook": "output", "prio": 0, "policy": "accept"}},
+{"ct helper": {"family": "inet", "name": "sip-5060", "table": "t", "handle": 3, "type": "sip", "protocol": "udp", "l3proto": "inet"}},
+{"ct helper": {"family": "inet", "name": "ftp-21", "table": "t", "handle": 4, "type": "ftp", "protocol": "tcp", "l3proto": "inet"}},
+{"rule": {"family": "inet", "table": "t", "chain": "pre", "handle": 5, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "lan"}}, {"match": {"op": "==", "left": {"payload": {"protocol": "udp", "field": "dport"}}, "right": 5060}}, {"ct helper": "sip-5060"}]}},
+{"rule": {"family": "inet", "table": "t", "chain": "pre", "handle": 7, "expr": [{"match": {"op": "==", "left": {"payload": {"protocol": "udp", "field": "dport"}}, "right": 5061}}, {"ct helper": {"map": {"key": {"payload": {"protocol": "udp", "field": "dport"}}, "data": {"set": [[5061, "sip-5060"]]}}}}]}},
+{"rule": {"family": "inet", "table": "t", "chain": "pre", "handle": 8, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "wan0"}}, {"ct helper": "sip-5060"}]}},
+{"rule": {"family": "inet", "table": "t", "chain": "pre", "handle": 9, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "lan*"}}, {"ct helper": "sip-5060"}]}},
+{"rule": {"family": "inet", "table": "t", "chain": "pre", "handle": 11, "expr": [{"ct helper": "ftp-21"}]}},
+{"rule": {"family": "inet", "table": "t", "chain": "sub", "handle": 10, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": {"set": ["lan", "wan0"]}}}, {"ct helper": "sip-5060"}]}},
+{"rule": {"family": "inet", "table": "t", "chain": "out", "handle": 12, "expr": [{"ct helper": "sip-5060"}]}},
+{"rule": {"family": "ip", "table": "raw", "chain": "PREROUTING", "handle": 2, "expr": [{"xt": {"type": "target", "name": "CT"}}]}}
+]}"#;
+        let found = sip_helpers(&serde_json::from_str(listing).unwrap(), &["lan".to_owned()]);
+        assert_eq!(
+            found.rules,
+            [
+                "inet t pre handle 5",
+                "inet t pre handle 7",
+                "inet t pre handle 9",
+                "inet t sub handle 10"
+            ]
+        );
+        assert!(found.xt_ct);
+        let saved = "*raw\n:PREROUTING ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\n:voip - [0:0]\n\
+-A PREROUTING -i lan -p udp -m udp --dport 5060 -j CT --helper sip\n\
+-A PREROUTING -i wan0 -p udp -m udp --dport 5060 -j CT --helper sip\n\
+-A PREROUTING ! -i wan0 -p udp -j CT --helper sip\n\
+-A PREROUTING -i la+ -j CT --helper sip\n\
+-A PREROUTING -p tcp -j CT --helper ftp\n\
+-A voip -j CT --helper sip\n\
+-A OUTPUT -j CT --helper sip\nCOMMIT\n";
+        assert_eq!(
+            iptables_sip(saved, &["lan".to_owned()]),
+            [
+                "-A PREROUTING -i lan -p udp -m udp --dport 5060 -j CT --helper sip",
+                "-A PREROUTING ! -i wan0 -p udp -j CT --helper sip",
+                "-A PREROUTING -i la+ -j CT --helper sip",
+                "-A voip -j CT --helper sip"
+            ]
+        );
     }
 
     /// FR-CT-6: label writes of PolyWAN's range, never PolyWAN's own.
