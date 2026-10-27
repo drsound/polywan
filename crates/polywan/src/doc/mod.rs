@@ -87,3 +87,19 @@ pub struct MetricMeta {
     pub labels: &'static [&'static str],
     pub values: &'static [(&'static str, &'static [&'static str])],
 }
+
+/// Printable text of at most `max` bytes: control characters and the
+/// invisible ones that reorder or hide text (bidirectional controls,
+/// zero-width characters) become spaces.
+pub fn printable(s: &str, max: usize) -> String {
+    let invisible = |c: char| matches!(c, '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}');
+    let mut out = String::new();
+    for c in s.chars() {
+        let c = if c.is_control() || invisible(c) { ' ' } else { c };
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}

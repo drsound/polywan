@@ -171,9 +171,9 @@ pub fn sip_helpers(ruleset: &Value, downlinks: &[String]) -> SipHelpers {
                 && names.is_some_and(|n| !n.iter().any(|i| downlinks.iter().any(|d| d == i)))
         });
         if assigns && !elsewhere {
-            out.rules.push(format!(
-                "{family} {table} {chain} handle {}",
-                r["handle"].as_u64().unwrap_or(0)
+            out.rules.push(crate::doc::printable(
+                &format!("{family} {table} {chain} handle {}", r["handle"].as_u64().unwrap_or(0)),
+                RULE_TEXT,
             ));
         }
     }
@@ -202,9 +202,13 @@ pub fn iptables_sip(saved: &str, downlinks: &[String]) -> Vec<String> {
                 && has("--helper", "sip")
                 && !elsewhere
         })
-        .map(str::to_owned)
+        .map(|l| crate::doc::printable(l, RULE_TEXT))
         .collect()
 }
+
+/// The bytes of other software's rule text a finding shows, made
+/// printable: names and comments may hold control characters.
+const RULE_TEXT: usize = 1024;
 
 /// Who writes conntrack label bit `bit` (FR-MARK-4's clear, PK10-D16),
 /// in every table, PolyWAN's own included.

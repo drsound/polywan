@@ -573,9 +573,14 @@ async fn recover_into(plan: &RecoveryPlan, cancel: &Cancel, out: &mut Recovered)
 /// PK10-D14): per family and endpoint port (peers usually share one), a
 /// dump filtered in the kernel by UDP and the ports in the original
 /// direction, the destination addresses compared here (6.1 to 7.1 compare
-/// IPv6 addresses inverted); each entry's default zone and mark. Every
-/// dump must complete.
-pub async fn transport(listen_port: u16, endpoints: &[std::net::SocketAddr]) -> Result<Vec<(bool, u32)>, String> {
+/// IPv6 addresses inverted), the source among the router's addresses (a
+/// LAN host's flow on the same ports is not the transport); each entry's
+/// default zone and mark, kept while streaming. Every dump must complete.
+pub async fn transport(
+    listen_port: u16,
+    endpoints: &[std::net::SocketAddr],
+    router: &BTreeSet<IpAddr>,
+) -> Result<Vec<(bool, u32)>, String> {
     let mut by_port: BTreeMap<(bool, u16), BTreeSet<IpAddr>> = BTreeMap::new();
     for e in endpoints {
         by_port.entry((e.is_ipv6(), e.port())).or_default().insert(e.ip());
@@ -588,15 +593,15 @@ pub async fn transport(listen_port: u16, endpoints: &[std::net::SocketAddr]) -> 
             src: listen_port,
             dst: port,
         };
-        let entries = crate::netlink::conntrack::dump_all(filter)
-            .await
-            .map_err(|err| format!("conntrack dump: {err}"))?;
-        out.extend(
-            entries
-                .iter()
-                .filter(|x| addresses.contains(&x.original.dst))
-                .map(|x| (x.default_zone(), x.mark)),
-        );
+        let mut dump = Dump::start(filter).map_err(|e| format!("conntrack dump: {e}"))?;
+        while let Some(entries) = dump.next().await.map_err(|e| format!("conntrack dump: {e}"))? {
+            out.extend(
+                entries
+                    .iter()
+                    .filter(|x| addresses.contains(&x.original.dst) && router.contains(&x.original.src))
+                    .map(|x| (x.default_zone(), x.mark)),
+            );
+        }
     }
     Ok(out)
 }

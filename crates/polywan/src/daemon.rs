@@ -4222,6 +4222,9 @@ impl Daemon {
             replace_detected(&mut self.unlabelled, new, &mut self.pending_events);
         }
         self.status_dirty = true;
+        // A pending clear goes first: re-evaluations driven by another
+        // line's flapping never hold it back for long.
+        self.dispatch_clear();
         self.schedule_recovery(false);
     }
 
@@ -4651,6 +4654,7 @@ impl Daemon {
             seq,
             listen_port,
             endpoints: n.endpoints.clone(),
+            router: self.system.addresses.values().map(|a| a.address).collect(),
         };
         match self.lanes.conntrack(job) {
             Ok(()) => self.transport_flight = Some((seq, n, self.applied_generation)),
