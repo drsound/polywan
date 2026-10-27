@@ -39,6 +39,9 @@ use socket::{Access, Published, Record};
 pub const CONNECTIONS: usize = 16;
 /// The deadline of an ordinary request (FR-API-4).
 pub const DEADLINE: Duration = Duration::from_secs(10);
+/// How long a reset's answer may wait for its outcome (FR-API-4): the
+/// State answers `busy` at this bound, before the connection's own wait.
+pub const RESET_WAIT: Duration = Duration::from_secs(60);
 /// The longest wait of an events request (FR-API-2).
 pub const MAX_WAIT: Duration = Duration::from_secs(60);
 /// Request heads (FR-API-4); hyper's smallest read buffer.
@@ -789,8 +792,12 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
             ),
         },
         Route::UdpFlowsReset => {
+            // FR-API-4: a reset may wait for its outcome beyond the deadline.
+            let _ = deadline.send(Instant::now() + RESET_WAIT + DEADLINE);
             let (uplink, dry_run) = body.reset;
-            command(Action::ResetUdpFlows { uplink, dry_run }, shared).await
+            // The State answers at RESET_WAIT; the margin is its.
+            let wait = RESET_WAIT + Duration::from_secs(5);
+            command_within(Action::ResetUdpFlows { uplink, dry_run }, shared, wait).await
         }
         Route::Uplink { name: uplink, op } => {
             let action = match op {
@@ -819,13 +826,18 @@ async fn read_body(req: Request<Incoming>, route: &Route) -> Result<Body, (Error
 /// A command goes to the State task, the answer comes back before the
 /// deadline.
 async fn command(action: Action, shared: &Shared) -> Reply {
+    command_within(action, shared, DEADLINE - Duration::from_secs(1)).await
+}
+
+/// [`command`] waiting `wait` for the answer.
+async fn command_within(action: Action, shared: &Shared, wait: Duration) -> Reply {
     let (tx, answer) = oneshot::channel();
     if shared.orders.try_send(Order { action, reply: tx }).is_err() {
         return error(ErrorCode::Busy, "too many commands in progress; not taken");
     }
     // The State task answers within the deadline; the margin leaves time
     // for the response write.
-    match tokio::time::timeout(DEADLINE - Duration::from_secs(1), answer).await {
+    match tokio::time::timeout(wait, answer).await {
         Ok(Ok(a)) => send(a),
         Ok(Err(_)) => error(
             ErrorCode::Busy,

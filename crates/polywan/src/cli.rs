@@ -600,9 +600,15 @@ pub async fn reset_udp_flows(socket: &Path, uplink: Option<&str>, dry_run: bool,
         bail!("{u:?} is not an uplink name");
     }
     let body = serde_json::json!({"uplink": uplink, "dry_run": dry_run}).to_string();
-    let (status, v) = post(socket, "/v1/udp-flows/reset", Some(body), api::DEADLINE)
-        .await
-        .with_context(|| socket.display().to_string())?;
+    // FR-API-4: the daemon may wait up to RESET_WAIT for the outcome.
+    let (status, v) = post(
+        socket,
+        "/v1/udp-flows/reset",
+        Some(body),
+        api::RESET_WAIT + api::DEADLINE,
+    )
+    .await
+    .with_context(|| socket.display().to_string())?;
     if status != StatusCode::OK {
         bail!(
             "reset-udp-flows: {}: {}",

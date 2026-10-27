@@ -251,12 +251,6 @@ enum Active {
         since: Instant,
         reply: oneshot::Sender<Answer>,
     },
-    /// `reset-udp-flows` waiting for its job, answered `busy` after
-    /// [`COMMAND_WAIT`] (FR-UDP-6).
-    Resetting {
-        since: Instant,
-        reply: oneshot::Sender<Answer>,
-    },
     /// Applied when the applied generation reaches `target`, which the pass
     /// after the change sets (FR-REC-5).
     Applying {
@@ -372,9 +366,13 @@ struct Receipt {
 /// Releases remembered for repeated `forget` commands.
 const RECEIPTS: usize = 16;
 
-/// A reset in the conntrack lane (FR-UDP-6).
+/// A reset in the conntrack lane (FR-UDP-6). Its answer waits apart from
+/// the command in progress, so that other commands go on meanwhile, and
+/// is `busy` after [`api::RESET_WAIT`] (FR-API-4).
 struct Resetting {
     seq: u64,
+    since: Instant,
+    reply: Option<oneshot::Sender<Answer>>,
     /// The uplink named, the event's object.
     uplink: Option<String>,
     dry_run: bool,
@@ -3585,13 +3583,11 @@ impl Daemon {
                 );
                 self.resetting = Some(Resetting {
                     seq,
+                    since: Instant::now(),
+                    reply: Some(reply),
                     uplink,
                     dry_run,
                     cancel,
-                });
-                self.command = Some(Active::Resetting {
-                    since: Instant::now(),
-                    reply,
                 });
             }
             Err(Lost::Full) => {
@@ -3699,7 +3695,7 @@ impl Daemon {
                 None => event,
             });
         }
-        if let Some(Active::Resetting { reply, .. }) = self.command.take_if(|c| matches!(c, Active::Resetting { .. })) {
+        if let Some(reply) = r.reply {
             let a = match &result.error {
                 None => Answer::json(StatusCode::OK, &answer),
                 Some(why) => Answer::error(
@@ -3708,7 +3704,6 @@ impl Daemon {
                 ),
             };
             let _ = reply.send(a);
-            self.intent_written();
         }
     }
 
@@ -3764,25 +3759,22 @@ impl Daemon {
     /// Answers the command in progress once applied, or once it waited too
     /// long.
     fn check_command(&mut self) {
-        // The conntrack lane's commands: answered after the wait, their
-        // work goes on.
-        if let Some(Active::Resetting { since, .. } | Active::Clearing { since, .. }) = &self.command {
-            if since.elapsed() < COMMAND_WAIT {
-                return;
-            }
-            match self.command.take() {
-                Some(Active::Resetting { reply, .. }) => {
-                    let _ = reply.send(Answer::error(
-                        ErrorCode::Busy,
-                        "the reset was taken and is still running; its counts will be in the udp_flows_reset event",
-                    ));
-                    self.intent_written();
-                }
-                Some(Active::Clearing { key, number, reply, .. }) => {
-                    let why = "the conntrack label clear is still running, or waits for PolyWAN's table to be applied; PolyWAN completes it by itself, and the same forget command reports its outcome";
-                    let _ = reply.send(forget_incomplete(&key, number, why.to_owned(), None));
-                }
-                _ => {}
+        // FR-API-4: a reset still running at its bound goes on.
+        if let Some(r) = self.resetting.as_mut()
+            && r.since.elapsed() >= crate::api::RESET_WAIT
+            && let Some(reply) = r.reply.take()
+        {
+            let _ = reply.send(Answer::error(
+                ErrorCode::Busy,
+                "the reset was taken and is still running after 60 s; its counts will be in the udp_flows_reset event",
+            ));
+        }
+        if let Some(Active::Clearing { since, .. }) = &self.command {
+            if since.elapsed() >= COMMAND_WAIT
+                && let Some(Active::Clearing { key, number, reply, .. }) = self.command.take()
+            {
+                let why = "the conntrack label clear is still running, or waits for PolyWAN's table to be applied; PolyWAN completes it by itself, and the same forget command reports its outcome";
+                let _ = reply.send(forget_incomplete(&key, number, why.to_owned(), None));
             }
             return;
         }

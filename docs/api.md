@@ -130,7 +130,7 @@ These tests infer the direction from the connection's addresses; they are not a 
 
 A reset flow whose policy still gives it the same line stays there, usually with the same external port; one that moves gets the other line's external address, which ends the sessions that depend on it, and an IPv6 flow without NAT keeps the client's source address, which another provider generally does not route.
 
-It is refused with `udp_recovery_off` while recovery is off (and in host mode, where it has nothing to reset), and with `labels_missing` while PolyWAN's table is not installed, or in external firewall mode not loaded as `export-nft` writes it: without the label rules, a reset flow would come back unlabelled. It goes through the control socket (`POST /v1/udp-flows/reset` with `{"uplink": NAME, "dry_run": BOOL}`, both optional). `--json` prints the answer: `dry_run`, the total `counts`, and `uplinks`, each with its `uplink`, its `counts` and, for a dry run, `candidates` (`source`, `source_port`, `destination`, `destination_port`) and `not_listed`. When a reset takes longer than the request's deadline, the answer is `busy` and the reset completes by itself; its counts are then in the `udp_flows_reset` event.
+It is refused with `udp_recovery_off` while recovery is off (and in host mode, where it has nothing to reset), and with `labels_missing` while PolyWAN's table is not installed, or in external firewall mode not loaded as `export-nft` writes it: without the label rules, a reset flow would come back unlabelled. It goes through the control socket (`POST /v1/udp-flows/reset` with `{"uplink": NAME, "dry_run": BOOL}`, both optional). `--json` prints the answer: `dry_run`, the total `counts`, and `uplinks`, each with its `uplink`, its `counts` and, for a dry run, `candidates` (`source`, `source_port`, `destination`, `destination_port`) and `not_listed`. A reset may take longer than other commands on a large connection table: the command waits up to 60 s for its outcome, while other commands go on meanwhile; beyond that, the answer is `busy` and the reset completes by itself, its counts then in the `udp_flows_reset` event. Only one reset runs at a time.
 
 ### notify-test
 
@@ -166,9 +166,9 @@ The daemon protects its routing from its clients; a client that exceeds a limit 
 
 - Each listener (control socket, status socket, metrics) accepts at most 16 connections at once. Further connections wait in the kernel's listen backlog or are closed at once.
 - Each connection carries one request; the daemon closes it after the response.
-- A request has 10 seconds for its headers, body, handling and response; `GET /v1/events` may additionally wait up to 60 seconds for an event, and `POST /v1/notify-test` for the test's duration.
+- A request has 10 seconds for its headers, body, handling and response; `GET /v1/events` may additionally wait up to 60 seconds for an event, `POST /v1/udp-flows/reset` up to 60 seconds for the reset's outcome, and `POST /v1/notify-test` for the test's duration.
 - Request headers and trailers are limited to 8 KiB and 64 fields each, bodies to 64 KiB (413 beyond).
-- Commands (drain, undrain, forget, reset-udp-flows, reload) run one at a time; when too many wait, the answer is 503 with the code `busy`.
+- Commands (drain, undrain, forget, reload) run one at a time, and a reset beside them; when too many wait, the answer is 503 with the code `busy`.
 
 Status and event requests are served from snapshots and never wait for the routing; a saturated status socket or metrics listener does not take capacity from the control socket.
 
