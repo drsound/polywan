@@ -676,6 +676,7 @@ fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
     assert_eq!(entry(5605)?.helper.as_deref(), Some("sip"), "the SIP helper's entry");
 
     // A failure that recovers within the delay.
+    let quick = f.latest_event()?;
     t.upstream_down(Uplink::A)?;
     wait_state(&f, &t, "a", &Family::ALL, "down", Duration::from_secs(10))?;
     let down = std::time::Instant::now();
@@ -683,6 +684,7 @@ fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
     wait_state(&f, &t, "a", &Family::ALL, "up", Duration::from_secs(12))?;
     std::thread::sleep((down + Duration::from_secs(17)).saturating_duration_since(std::time::Instant::now()));
     assert!(all_kept(&t, &before)?, "a recovered within 15 s: nothing deleted");
+    assert_deleted(&f, quick, 0, "a recovered within 15 s")?;
 
     // A sustained failure.
     let cursor = f.latest_event()?;
@@ -691,6 +693,7 @@ fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
     let down = std::time::Instant::now();
     std::thread::sleep(Duration::from_secs(12));
     assert!(all_kept(&t, &before)?, "within the delay");
+    assert_deleted(&f, cursor, 0, "within the delay")?;
     // One evaluation per family; a's probes may be examined too.
     f.wait_event(
         cursor,
@@ -717,6 +720,7 @@ fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
             assert_eq!(kept.id, e.id, "{port} kept");
         }
     }
+    assert_deleted(&f, cursor, 6, "the sustained failure: 3 per family")?;
     let status = f.status()?;
     assert_eq!(status["udp_recovery"]["state"], "active", "{}", status["udp_recovery"]);
     drop(flows);
@@ -729,6 +733,24 @@ fn port_of(e: &Entry) -> u16 {
         ::polywan::netlink::conntrack::Ports::Ports { src, .. } => src,
         _ => 0,
     }
+}
+
+/// Asserts that recovery's events after `after` deleted `n` entries in all:
+/// an entry deleted and recreated can reuse its old id (`nf_ct_get_id`
+/// hashes the entry's address and original tuple), so the ids alone can
+/// show a deleted flow as kept.
+fn assert_deleted(f: &polywan::Polywan, after: u64, n: u64, what: &str) -> Result<()> {
+    let deleted: u64 = f
+        .events()?
+        .iter()
+        .filter(|(seq, kind, _)| *seq > after && kind == "udp_flows_recovered")
+        .flat_map(|(_, _, line)| {
+            line.split(", ")
+                .filter_map(|p| p.strip_suffix(" deleted")?.parse::<u64>().ok())
+        })
+        .sum();
+    anyhow::ensure!(deleted == n, "{what}: {deleted} deleted, {n} expected\n{}", f.log());
+    Ok(())
 }
 
 /// Whether every flow of `entries` still has its entry (`true`), none
@@ -813,6 +835,7 @@ fn as75_kill_switch_and_a_total_outage() -> Result<()> {
     f.wait_event(cursor, "udp_flows_recovered", "0 deleted", 1, Duration::from_secs(20))
         .with_context(|| f.log())?;
     assert!(all_kept(&t, &before)?, "every line down: nothing deleted");
+    assert_deleted(&f, cursor, 0, "every line down")?;
     let cursor = f.latest_event()?;
     t.upstream_up(Uplink::B)?;
     wait_state(&f, &t, "b", &[fam], "up", Duration::from_secs(12))?;
@@ -822,6 +845,7 @@ fn as75_kill_switch_and_a_total_outage() -> Result<()> {
     assert!(up.elapsed() < Duration::from_secs(5), "no new delay");
     assert!(!kept(&t, &before[0])?, "[a], [b]: b is healthy");
     assert!(kept(&t, &before[1])?, "[a] default: D is false with the kill switch");
+    assert_deleted(&f, cursor, 1, "b recovered: [a], [b] only")?;
     drop(flows);
     f.stop()?;
     Ok(())
@@ -842,12 +866,14 @@ fn as75_a_quality_gate_alone_never_triggers() -> Result<()> {
     f.wait_installed(&t)?;
     f.wait_settled(&t)?;
     let (flows, before) = labelled_flows(&t, fam, &[(5751, 1)])?;
+    let start = f.latest_event()?;
     t.drop_probe_echoes(Uplink::A, 3)?;
     f.wait_path_where(&t, "a", fam, "down for quality", Duration::from_secs(20), |p| {
         p["state"] == "down" && p["reason"] == "quality_degraded"
     })?;
     std::thread::sleep(Duration::from_secs(18));
     assert!(kept(&t, &before[0])?, "a quality gate alone");
+    assert_deleted(&f, start, 0, "a quality gate alone")?;
     let cursor = f.latest_event()?;
     t.drop_probe_echoes(Uplink::A, 1)?;
     let failed = std::time::Instant::now();
@@ -856,6 +882,7 @@ fn as75_a_quality_gate_alone_never_triggers() -> Result<()> {
     t.drop_probe_echoes(Uplink::A, 3)?;
     std::thread::sleep(Duration::from_secs(5));
     assert!(kept(&t, &before[0])?, "within the delay");
+    assert_deleted(&f, cursor, 0, "within the delay")?;
     f.wait_event(cursor, "udp_flows_recovered", "1 deleted", 1, Duration::from_secs(12))
         .with_context(|| f.log())?;
     let after = failed.elapsed();
@@ -912,12 +939,14 @@ fn as75_removed_paths_are_evaluated_at_once() -> Result<()> {
     let (more, on_b) = labelled_flows(&t, Family::V6, &[(5804, 4)])?;
     flows.extend(more);
     // Recovery off: nothing during a failure.
+    let off = f.latest_event()?;
     f.reload_with(&config(false, true, true))?;
     f.wait_settled(&t)?;
     t.upstream_down(Uplink::A)?;
     wait_state(&f, &t, "a", &[Family::V4], "down", Duration::from_secs(10))?;
     std::thread::sleep(Duration::from_secs(18));
     assert!(all_kept(&t, &on_a)?, "recovery off");
+    assert_deleted(&f, off, 0, "recovery off")?;
     assert_eq!(f.status()?["udp_recovery"]["reason"], "off");
     t.upstream_up(Uplink::A)?;
     wait_state(&f, &t, "a", &[Family::V4], "up", Duration::from_secs(12))?;
@@ -933,6 +962,7 @@ fn as75_removed_paths_are_evaluated_at_once() -> Result<()> {
     assert!(!kept(&t, &on_a[0])?, "[a], [b]: b healthy");
     assert!(!kept(&t, &on_a[1])?, "unmatched: F and D");
     assert!(kept(&t, &on_a[2])?, "[a] block");
+    assert_deleted(&f, cursor, 2, "a removed: [a], [b] and unmatched")?;
     // b's IPv6 disabled.
     let cursor = f.latest_event()?;
     f.reload_with(&config(true, false, false))?;
@@ -996,6 +1026,7 @@ fn as75_main_routes_unlabelled_flows_and_a_vpn_default() -> Result<()> {
     );
     ::polywan::doc::testing::expect_code(&s, Code::UdpUnlabelledFlows);
     assert!(kept(&t, &early)?, "an unlabelled entry is never deleted");
+    assert_deleted(&f, cursor, 1, "a failed: the main-routed flow only")?;
     t.upstream_up(Uplink::A)?;
     f.wait_status(&t, "the finding ends with a's recovery", Duration::from_secs(15), |s| {
         finding(s, Code::UdpUnlabelledFlows).is_none()
@@ -1028,6 +1059,7 @@ fn as75_main_routes_unlabelled_flows_and_a_vpn_default() -> Result<()> {
     f.wait_event(cursor, "udp_flows_recovered", "0 deleted", 1, Duration::from_secs(25))
         .with_context(|| f.log())?;
     assert!(kept(&t, &unmatched[0])?, "D is false with the VPN default: {}", f.log());
+    assert_deleted(&f, cursor, 0, "a failed under the VPN default")?;
     drop(vpn);
     drop(server);
     drop(more);
