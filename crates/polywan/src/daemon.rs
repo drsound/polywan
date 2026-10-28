@@ -357,6 +357,10 @@ impl Pending {
 /// it is still pending (within the API's deadline, FR-API-4).
 const COMMAND_WAIT: Duration = Duration::from_secs(8);
 
+/// How long UDP recovery's evaluation in flight outlives a change of the
+/// loaded table in external mode without a matching comparison (PK10-R29).
+const EXTERNAL_GRACE: Duration = Duration::from_secs(5);
+
 /// A label clear in the conntrack lane, then the id's release in the
 /// persistence lane (FR-MARK-4, design note 10 D6).
 struct Clearing {
@@ -403,12 +407,14 @@ type ResetInputs = (Vec<crate::flows::ResetPath>, BTreeSet<u32>);
 /// A not-connecting overlay's line (FR-KS-13, design note 10 D13): what
 /// its transport tried when looked up, the line its entries named, and
 /// when: the lookup is done again once the routing applied changes (the
-/// transport may move) or after [`LINE_REFRESH`].
+/// transport may move) or after [`LINE_REFRESH`]; a failed lookup is not
+/// tried again before `retry` (PK10-R28).
 struct TransportLine {
     key: crate::overlay::track::NotConnecting,
     line: Option<String>,
     generation: u64,
     at: Instant,
+    retry: Instant,
 }
 
 /// How long a not-connecting overlay's line stands without a new lookup.
@@ -778,6 +784,10 @@ struct Daemon {
     /// matched, and the paths that table assigns (id, family; `None` for
     /// both); cleared by a mismatch, a missing table or a failed listing.
     external_matched: Option<(Arc<nft::Table>, Vec<external::Assigned>)>,
+    /// External mode (PK10-R29): when a change of the loaded table cleared
+    /// that evidence; an evaluation in flight stops if no comparison matches
+    /// within [`EXTERNAL_GRACE`] of it, whatever changes follow.
+    external_lapsed: Option<Instant>,
     nft_listing: Option<nftctl::Listing>,
     nft_missing: bool,
     /// Configured paths that PolyWAN's table found at startup already assigns
@@ -1392,6 +1402,7 @@ pub async fn run(opts: Options) -> Result<()> {
         sockets_due: true,
         nft_applied: None,
         external_matched: None,
+        external_lapsed: None,
         nft_listing: None,
         nft_missing: false,
         nft_adopted: None,
@@ -2416,6 +2427,7 @@ impl Daemon {
         let since = events::rfc3339(std::time::SystemTime::now());
         let findings: Vec<Finding> = if found.is_empty() {
             self.recover("external_ruleset_mismatch");
+            self.external_lapsed = None;
             self.external_matched = Some((
                 self.nft_table.clone(),
                 external::assigned(&l.structure, self.cfg.routing.fwmark_mask),
@@ -4672,7 +4684,8 @@ impl Daemon {
                 let line = match self.transport_lines.get(&n.interface) {
                     _ if n.listen_port.is_none() || n.endpoints.is_empty() => None,
                     Some(c) if c.key == n => {
-                        if c.generation != self.applied_generation || c.at.elapsed() >= LINE_REFRESH {
+                        let stale = c.generation != self.applied_generation || c.at.elapsed() >= LINE_REFRESH;
+                        if stale && Instant::now() >= c.retry {
                             lookup.get_or_insert_with(|| n.clone());
                         }
                         c.line.clone()
@@ -4727,40 +4740,59 @@ impl Daemon {
     }
 
     fn transport_read(&mut self, seq: u64, result: std::result::Result<Vec<(bool, u32)>, String>) {
-        let Some((_, key, generation, _)) = self.transport_flight.take_if(|(s, ..)| *s == seq) else {
+        let Some((_, key, generation, cancel)) = self.transport_flight.take_if(|(s, ..)| *s == seq) else {
             return;
         };
         let mask = self.cfg.routing.fwmark_mask;
-        let line = match result {
-            Ok(entries) => crate::flows::transport_line(
-                &entries,
-                mask.mask(),
-                self.cfg
-                    .uplinks
-                    .iter()
-                    .map(|u| (u.name.as_str(), mask.encode(FieldValue::path(u.id)))),
-            )
-            .map(str::to_owned),
+        let now = Instant::now();
+        match result {
+            Ok(entries) => {
+                let line = crate::flows::transport_line(
+                    &entries,
+                    mask.mask(),
+                    self.cfg
+                        .uplinks
+                        .iter()
+                        .map(|u| (u.name.as_str(), mask.encode(FieldValue::path(u.id)))),
+                )
+                .map(str::to_owned);
+                self.transport_lines.insert(
+                    key.interface.clone(),
+                    TransportLine {
+                        key,
+                        line,
+                        generation,
+                        at: now,
+                        retry: now,
+                    },
+                );
+            }
+            // A lookup cancelled for a clear or a reset is done again at the
+            // next pass (PK10-F11).
+            Err(_) if cancel.cancelled() => {}
             // What was named stands, with its own time of renewal, until a
-            // lookup succeeds (PK10-F11).
+            // lookup succeeds (PK10-F11); a failure is tried again after
+            // LINE_REFRESH, never at once (PK10-R28).
             Err(e) => {
                 debug!(overlay = %key.interface, "the transport's entries were not read: {e}");
-                if self.transport_lines.get(&key.interface).is_some_and(|c| c.key == key) {
-                    self.refresh_connect();
-                    return;
+                let retry = now + LINE_REFRESH;
+                match self.transport_lines.get_mut(&key.interface) {
+                    Some(c) if c.key == key => c.retry = retry,
+                    _ => {
+                        self.transport_lines.insert(
+                            key.interface.clone(),
+                            TransportLine {
+                                key,
+                                line: None,
+                                generation,
+                                at: now,
+                                retry,
+                            },
+                        );
+                    }
                 }
-                None
             }
-        };
-        self.transport_lines.insert(
-            key.interface.clone(),
-            TransportLine {
-                key,
-                line,
-                generation,
-                at: Instant::now(),
-            },
-        );
+        }
         self.refresh_connect();
     }
 
@@ -6608,12 +6640,15 @@ impl Daemon {
 
     /// The administrator's table changed, or a change may have been lost
     /// (FR-FW-2): it is compared again, unknown until then, and a listing
-    /// in flight is stale (PK10-R18, R21). Work in flight is cancelled only
-    /// if the comparison no longer matches (`forget_external`): an
+    /// in flight is stale (PK10-R18, R21). A reset that deletes stops at
+    /// once (PK10-R24); UDP recovery's evaluation in flight only if no
+    /// comparison matches within EXTERNAL_GRACE (`forget_external`): an
     /// administrator's frequent set updates do not stop every evaluation
-    /// (PK10-F13).
+    /// (PK10-F13), and a lapse never lasts longer (PK10-R29).
     fn external_changed(&mut self) {
         self.external_matched = None;
+        self.external_lapsed.get_or_insert_with(Instant::now);
+        self.cancel_deleting_reset();
         self.table_changes += 1;
         self.inspect_nft(false);
     }
@@ -6624,7 +6659,19 @@ impl Daemon {
     /// no longer known (PK10-R24).
     fn forget_external(&mut self) {
         self.external_matched = None;
+        self.external_lapsed = None;
         self.cancel_recovery();
+        self.cancel_deleting_reset();
+    }
+
+    /// The end of EXTERNAL_GRACE without a matching comparison.
+    fn check_external_lapse(&mut self) {
+        if self.external_lapsed.is_some_and(|t| t.elapsed() >= EXTERNAL_GRACE) {
+            self.forget_external();
+        }
+    }
+
+    fn cancel_deleting_reset(&self) {
         if let Some(r) = self.resetting.as_ref().filter(|r| !r.dry_run) {
             r.cancel.cancel();
         }
@@ -7299,6 +7346,7 @@ impl Daemon {
                 }
             }
             self.check_command();
+            self.check_external_lapse();
             self.dispatch_clear();
             self.dispatch_wireguard();
             self.dispatch_tailscale();
@@ -7348,6 +7396,8 @@ impl Daemon {
                 })
                 // FR-UDP-1: a delay's end, a failed evaluation's retry.
                 .chain(self.recovery.next_wake(Instant::now()))
+                // PK10-R29: a lapse of external mode's evidence at its bound.
+                .chain(self.external_lapsed.map(|t| t + EXTERNAL_GRACE))
                 // FR-API-4: a reset's answer at its bound (PK10-R5).
                 .chain(
                     self.resetting
