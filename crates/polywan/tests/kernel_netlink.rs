@@ -847,7 +847,13 @@ async fn wireguard_devices_are_read_in_parts() {
     }
     let file = dir.join("wgt.conf");
     std::fs::write(&file, conf).unwrap();
-    sh(&format!("wg setconf wgt {}", file.display()));
+    // A copy of wg: Ubuntu confines /usr/bin/wg by its path (AppArmor) to
+    // configurations under /etc/wireguard.
+    sh(&format!(
+        "cp \"$(command -v wg)\" {d}/wg && {d}/wg setconf wgt {}",
+        file.display(),
+        d = dir.display()
+    ));
     let wg = ifindex("wgt");
     let mut r = Reader::new().unwrap();
     let dev = r.read(wg, true).await.unwrap();
