@@ -302,9 +302,11 @@ fn as77_reset_ends_only_the_flows_recovery_cannot_judge() -> Result<()> {
     f.wait_event(cursor, "udp_flows_reset", "10007 deleted", 1, Duration::from_secs(5))?;
     for (e, (src, port, candidate)) in before.iter().zip(&cases) {
         if *candidate {
-            // Recreated by its next packet, labelled as a new connection.
+            // Recreated by its next packet, labelled as a new connection
+            // (the label tells it: a new entry with the same original tuple
+            // may reuse the old one's memory, hence its id).
             let new = wait_entry(&t, *src, *port, "recreated and labelled", |n| {
-                n.id != e.id && n.labels.is_some_and(|l| l.has(BIT_R))
+                n.labels.is_some_and(|l| l.has(BIT_R))
             })?;
             assert_eq!(new.labels.is_some_and(|l| l.has(5)), *port == 5303, "{src} {port}");
         } else {
@@ -705,10 +707,11 @@ fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
     );
     for (e, (port, _, deleted)) in before.iter().zip(cases.iter().chain(&cases)) {
         if *deleted {
-            let new = wait_entry(&t, e.original.src, *port, "recreated through another line", |n| {
-                n.id != e.id
+            // The path tells it: a new entry with the same original tuple
+            // may reuse the old one's memory, hence its id.
+            wait_entry(&t, e.original.src, *port, "recreated through another line", |n| {
+                n.mark != e.mark
             })?;
-            assert_ne!(new.mark, e.mark, "{port}: another path");
         } else {
             let kept = wait_entry(&t, e.original.src, *port, "kept", |_| true)?;
             assert_eq!(kept.id, e.id, "{port} kept");

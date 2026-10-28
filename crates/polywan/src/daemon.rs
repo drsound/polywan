@@ -357,8 +357,9 @@ impl Pending {
 /// it is still pending (within the API's deadline, FR-API-4).
 const COMMAND_WAIT: Duration = Duration::from_secs(8);
 
-/// How long UDP recovery's evaluation in flight outlives a change of the
-/// loaded table in external mode without a matching comparison (PK10-R29).
+/// How long UDP recovery's evaluation and a deleting reset in flight
+/// outlive a change of the loaded table in external mode without a
+/// matching comparison (PK10-R29).
 const EXTERNAL_GRACE: Duration = Duration::from_secs(5);
 
 /// A label clear in the conntrack lane, then the id's release in the
@@ -785,8 +786,9 @@ struct Daemon {
     /// both); cleared by a mismatch, a missing table or a failed listing.
     external_matched: Option<(Arc<nft::Table>, Vec<external::Assigned>)>,
     /// External mode (PK10-R29): when a change of the loaded table cleared
-    /// that evidence; an evaluation in flight stops if no comparison matches
-    /// within [`EXTERNAL_GRACE`] of it, whatever changes follow.
+    /// that evidence; an evaluation or a deleting reset in flight stops if
+    /// no comparison matches within [`EXTERNAL_GRACE`] of it, whatever
+    /// changes follow.
     external_lapsed: Option<Instant>,
     nft_listing: Option<nftctl::Listing>,
     nft_missing: bool,
@@ -6640,15 +6642,14 @@ impl Daemon {
 
     /// The administrator's table changed, or a change may have been lost
     /// (FR-FW-2): it is compared again, unknown until then, and a listing
-    /// in flight is stale (PK10-R18, R21). A reset that deletes stops at
-    /// once (PK10-R24); UDP recovery's evaluation in flight only if no
-    /// comparison matches within EXTERNAL_GRACE (`forget_external`): an
-    /// administrator's frequent set updates do not stop every evaluation
-    /// (PK10-F13), and a lapse never lasts longer (PK10-R29).
+    /// in flight is stale (PK10-R18, R21). UDP recovery's evaluation and a
+    /// reset that deletes, in flight, stop only if no comparison matches
+    /// within EXTERNAL_GRACE (`forget_external`): an administrator's frequent
+    /// set updates do not stop every evaluation or reset (PK10-F13; owner
+    /// 2026-10-28), and a lapse never lasts longer (PK10-R29).
     fn external_changed(&mut self) {
         self.external_matched = None;
         self.external_lapsed.get_or_insert_with(Instant::now);
-        self.cancel_deleting_reset();
         self.table_changes += 1;
         self.inspect_nft(false);
     }
@@ -6661,19 +6662,15 @@ impl Daemon {
         self.external_matched = None;
         self.external_lapsed = None;
         self.cancel_recovery();
-        self.cancel_deleting_reset();
+        if let Some(r) = self.resetting.as_ref().filter(|r| !r.dry_run) {
+            r.cancel.cancel();
+        }
     }
 
     /// The end of EXTERNAL_GRACE without a matching comparison.
     fn check_external_lapse(&mut self) {
         if self.external_lapsed.is_some_and(|t| t.elapsed() >= EXTERNAL_GRACE) {
             self.forget_external();
-        }
-    }
-
-    fn cancel_deleting_reset(&self) {
-        if let Some(r) = self.resetting.as_ref().filter(|r| !r.dry_run) {
-            r.cancel.cancel();
         }
     }
 
