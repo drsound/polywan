@@ -1605,7 +1605,7 @@ static CODE_META: [CodeMeta; 122] = [
         appears: Where { status: true, check_config: true, startup_log: false, reload: false },
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
-        defined_by: &["FR-OFL-1", "FR-CFG-11"],
+        defined_by: &["FR-OFL-1", "FR-CFG-11", "PLAT-6"],
     },
     // flow_offload_ignored
     CodeMeta {
