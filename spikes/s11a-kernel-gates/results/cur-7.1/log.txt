@@ -1,0 +1,104 @@
+22:50:25 == host kernel 7.1.13+deb13-amd64; nftables v1.1.7 (Commodore Bullmoose #8); conntrack v1.4.8 (conntrack-tools); python 3.13.5
+22:50:25 == case4: flowtable at priority i32::MAX on the ingress hook
+22:50:25 OBS case4: listing: table inet polywan { flowtable ofl_ft { hook ingress priority 2147483647 devices = { "dn0", "up0" } counter } }
+22:50:25 PASS case4: flowtable at 2147483647 accepted and listed back with that priority -- json prio [2147483647]
+22:50:25 PASS case4: the table's own listing loads back (round trip) with the same priority
+22:50:26 PASS case4: probes accelerated (conntrack OFFLOAD) -- after 0.13783324699988952 s
+22:50:28 PASS case4: per-flow forward counters stop increasing (fast path) -- {7100: 0, 7101: 0, 7102: 0, 7103: 0}
+22:50:30 PASS case4: a foreign netdev ingress chain at priority 0 on dn0 sees the accelerated packets -- {7100: 147, 7101: 147, 7102: 147, 7103: 147}
+22:50:31 PASS case4: a foreign inet ingress chain at priority 0 on dn0 sees the accelerated packets -- {7100: 146, 7101: 146, 7102: 146, 7103: 146}
+22:50:31 OBS case4: netdev ingress chain at 2147483647 on dn0, created after the flowtable: rc=0 
+22:50:33 OBS case4: netdev chain at i32::MAX created after the flowtable, counter deltas over 1.5 s (accelerated probes): {7100: 147, 7101: 147, 7102: 147, 7103: 147}
+22:50:36 OBS case4: after a Retire (flowtable re-registered after the chain; rc=0, probes back after 0.028728387999763072 s): {7100: 0, 7101: 0, 7102: 0, 7103: 0}
+22:50:37 OBS case4: chain re-created after the flowtable again: {7100: 147, 7101: 147, 7102: 147, 7103: 147}
+22:50:37 OBS case4: netdev chain at i32::MAX ran (relative to the flowtable) created-after/after-Retire/re-created: before/after/before
+22:50:37 OBS case4: inet ingress chain at 2147483647 on dn0, created after the flowtable: rc=0 
+22:50:39 OBS case4: inet chain at i32::MAX created after the flowtable, counter deltas over 1.5 s (accelerated probes): {7100: 147, 7101: 147, 7102: 147, 7103: 147}
+22:50:41 OBS case4: after a Retire (flowtable re-registered after the chain; rc=0, probes back after 0.029180850999637187 s): {7100: 0, 7101: 0, 7102: 0, 7103: 0}
+22:50:43 OBS case4: chain re-created after the flowtable again: {7100: 147, 7101: 147, 7102: 147, 7103: 147}
+22:50:43 OBS case4: inet chain at i32::MAX ran (relative to the flowtable) created-after/after-Retire/re-created: before/after/before
+22:50:43 PASS case4: no kernel warning in dmesg -- 0 new lines
+22:50:43 == case3: helper refusal
+22:50:43 PASS case3 setup: ct helper objects (ftp, tftp) accepted
+22:50:43 PASS case3: plain connections on the same path are accelerated -- after 0.1113209770001049 s
+22:50:48 PASS case3 hf4 (tcp v4 to 2121): helper attached, both evidences present, packets reach flow add, never offloaded -- helper=ftp evidence o/r=True/True reached flow add +290 in 3 s, slow path +290; ct: tcp      6 300 ESTABLISHED src=10.10.1.2 dst=10.10.2.2 sport=7110 dport=2121 src=10.10.2.2 dst=10.10.1.2 sport=2121 dport=7110 [ASSURED] mark=256 helper=ftp use=1 id=541344668
+22:50:48 PASS case3 ht4 (udp v4 to 6969): helper attached, both evidences present, packets reach flow add, never offloaded -- helper=tftp evidence o/r=True/True reached flow add +290 in 3 s, slow path +290; ct: udp      17 119 src=10.10.1.2 dst=10.10.2.2 sport=7111 dport=6969 src=10.10.2.2 dst=10.10.1.2 sport=6969 dport=7111 [ASSURED] mark=256 helper=tftp use=1 id=207041049
+22:50:48 PASS case3 hf6 (tcp v6 to 2121): helper attached, both evidences present, packets reach flow add, never offloaded -- helper=ftp evidence o/r=True/True reached flow add +290 in 3 s, slow path +290; ct: tcp      6 299 ESTABLISHED src=fd10:1::2 dst=fd10:2::2 sport=7112 dport=2121 src=fd10:2::2 dst=fd10:1::2 sport=2121 dport=7112 [ASSURED] mark=256 helper=ftp use=1 id=2741411943
+22:50:48 PASS case3 ht6 (udp v6 to 6969): helper attached, both evidences present, packets reach flow add, never offloaded -- helper=tftp evidence o/r=True/True reached flow add +290 in 3 s, slow path +290; ct: udp      17 119 src=fd10:1::2 dst=fd10:2::2 sport=7113 dport=6969 src=fd10:2::2 dst=fd10:1::2 sport=6969 dport=7113 [ASSURED] mark=256 helper=tftp use=1 id=4053684519
+22:50:48 PASS case3 u4 (plain udp v4): accelerated, no longer on the slow path -- slow path +0, flow add +0 in 3 s
+22:50:48 PASS case3 t4 (plain tcp v4): accelerated, no longer on the slow path -- slow path +0, flow add +0 in 3 s
+22:50:48 PASS case3 u6 (plain udp v6): accelerated, no longer on the slow path -- slow path +0, flow add +0 in 3 s
+22:50:48 PASS case3 t6 (plain tcp v6): accelerated, no longer on the slow path -- slow path +0, flow add +0 in 3 s
+22:50:49 PASS case3: no kernel warning in dmesg -- 0 new lines
+22:50:49 == case2: the four-statement prepared removal
+22:50:53 PASS case2a setup: every probe accelerated before the removal
+22:50:54 PASS case2a: removal on a table with offload objects and live traffic succeeds -- rc=0  (0.084 s)
+22:50:54 PASS case2a: flowtable gone -- table inet polywan {
+}
+table inet foreign {
+}
+22:50:54 PASS case2a: ofl_admit, ofl_add, ofl_evidence have no rules -- {'ofl_admit': 0, 'ofl_add': 0, 'ofl_evidence': 0}
+22:50:54 OBS case2a: chains left with rules (unreachable: no rule jumps into ofl_a_*/ofl_e_*): {"ofl_a_0": [1, ["jump ofl_a_0_1"]], "ofl_a_0_1": [4, ["@ofl_o_0_4tcp", "@ofl_o_0_4udp", "@ofl_o_0_6tcp", "@ofl_o_0_6udp", "@ofl_r_1_4tcp", "@ofl_r_1_4udp", "@ofl_r_1_6tcp", "@ofl_r_1_6udp", "jump ofl_add"]], "ofl_a_1": [1, ["jump ofl_a_1_0"]], "ofl_a_1_0": [4, ["@ofl_o_1_4tcp", "@ofl_o_1_4udp", "@ofl_o_1_6tcp", "@ofl_o_1_6udp", "@ofl_r_0_4tcp", "@ofl_r_0_4udp", "@ofl_r_0_6tcp", "@ofl_r_0_6udp", "jump ofl_add"]], "ofl_e_0": [8, ["jump ofl_e_0_4tcpo", "jump ofl_e_0_4tcpr", "jump ofl_e_0_4udpo", "jump ofl_e_0_4udpr", "jump ofl_e_0_6tcpo", "jump ofl_e_0_6tcpr", "jump ofl_e_0_6udpo", "jump ofl_e_0_6udpr"]], "ofl_e_0_4tcpo": [2, ["@ofl_o_0_4tcp"]], "ofl_e_0_4tcpr": [2, ["@ofl_r_0_4tcp"]], "ofl_e_0_4udpo": [2, ["@ofl_o_0_4udp"]], "ofl_e_0_4udpr": [2, ["@ofl_r_0_4udp"]], "ofl_e_0_6tcpo": [2, ["@ofl_o_0_6tcp"]], "ofl_e_0_6tcpr": [2, ["@ofl_r_0_6tcp"]], "ofl_e_0_6udpo": [2, ["@ofl_o_0_6udp"]], "ofl_e_0_6udpr": [2, ["@ofl_r_0_6udp"]], "ofl_e_1": [8, ["jump ofl_e_1_4tcpo", "jump ofl_e_1_4tcpr", "jump ofl_e_1_4udpo", "jump ofl_e_1_4udpr", "jump ofl_e_1_6tcpo", "jump ofl_e_1_6tcpr", "jump ofl_e_1_6udpo", "jump ofl_e_1_6udpr"]], "ofl_e_1_4tcpo": [2, ["@ofl_o_1_4tcp"]], "ofl_e_1_4tcpr": [2, ["@ofl_r_1_4tcp"]], "ofl_e_1_4udpo": [2, ["@ofl_o_1_4udp"]], "ofl_e_1_4udpr": [2, ["@ofl_r_1_4udp"]], "ofl_e_1_6tcpo": [2, ["@ofl_o_1_6tcp"]], "ofl_e_1_6tcpr": [2, ["@ofl_r_1_6tcp"]], "ofl_e_1_6udpo": [2, ["@ofl_o_1_6udp"]], "ofl_e_1_6udpr": [2, ["@ofl_r_1_6udp"]]}
+22:50:54 PASS case2a: nothing outside the flushed base chains jumps into the per-slot chains (inert) -- []
+22:50:54 PASS case2a: the rest of the table unchanged
+22:50:54 PASS case2a: accelerated probes back on the slow path -- after 0.06790453199982949 s (4 accelerated before)
+22:50:58 PASS case2a: no admission afterwards (no probe accelerated again over 2 s) -- 0
+22:50:58 PASS case2a: no evidence recorded afterwards (count does not grow, no element for a new flow) -- elements 5128 -> 5128, new-flow elements 0
+22:50:58 PASS case2a: traffic keeps flowing (every probe receives replies, short connections succeed) -- probe replies in 2 s {'u4': 410, 't4': 410, 'u6': 410, 't6': 410}, tcp_ok +1227, udp_ok +1227
+22:50:58 OBS case2a2: the removal run again: rc=1; stderr: '/dev/stdin:4:31-36: Error: Could not process rule: No such file or directory\ndelete flowtable inet polywan ofl_ft\n                              ^^^^^^'
+22:50:58 PASS case2a2: a second removal fails as a whole and changes nothing (why remove-offload checks the flowtable first) -- rc=1
+22:50:58 OBS case2b: the removal on inet polywan without offload objects: rc=1; stderr: '/dev/stdin:1:26-34: Error: Could not process rule: No such file or directory\nflush chain inet polywan ofl_admit\n                         ^^^^^^^^^\n/dev/stdin:2:26-32: Error: Could not process rule: No such file or directory\nflush chain inet polywan ofl_add\n                         ^^^^^^^\n/dev/stdin:3:26-37: Error: Could not process rule: No such file or directory\nflush chain inet polywan ofl_evidence\n                         ^^^^^^^^^^^^\n/dev/stdin:4:31-36: Error: Could not process rule: No such file or directory\ndelete flowtable inet polywan ofl_ft\n                              ^^^^^^'
+22:50:58 PASS case2b: fails as a whole (ENOENT) and leaves the table unchanged -- rc=1
+22:50:58 OBS case2c: the removal with no table inet polywan: rc=1; stderr: '/dev/stdin:1:18-24: Error: Could not process rule: No such file or directory\nflush chain inet polywan ofl_admit\n                 ^^^^^^^\n/dev/stdin:2:18-24: Error: Could not process rule: No such file or directory\nflush chain inet polywan ofl_add\n                 ^^^^^^^\n/dev/stdin:3:18-24: Error: Could not process rule: No such file or directory\nflush chain inet polywan ofl_evidence\n                 ^^^^^^^\n/dev/stdin:4:23-29: Error: Could not process rule: No such file or directory\ndelete flowtable inet polywan ofl_ft\n                      ^^^^^^^'
+22:50:58 PASS case2c: fails (ENOENT) and creates nothing -- rc=1
+22:50:59 OBS case2: nft -j list flowtables with the flowtable: rc=0 {"nftables": [{"metainfo": {"version": "1.1.7", "release_name": "Commodore Bullmoose #8", "json_schema_version": 1}}, {"flowtable": {"family": "inet", "name": "ofl_ft", "table": "polywan", "handle": 62, "hook": "ingress", "prio": 2147483647, "dev": ["dn0", "up0"]}}]}
+22:50:59 OBS case2: after the removal: rc=0 {"nftables": [{"metainfo": {"version": "1.1.7", "release_name": "Commodore Bullmoose #8", "json_schema_version": 1}}]}; nft list flowtable inet polywan ofl_ft: rc=1 'Error: No such file or directory\nlist flowtable inet polywan ofl_ft\n                            ^^^^^^'
+22:50:59 PASS case2: no kernel warning in dmesg -- 0 new lines
+22:50:59 == case1: Retire under concurrent evidence insertion, 400 transactions, 3 control rounds
+22:50:59 OBS table: 23 kept objects, 103 offload objects (rules included), retire text 12746 bytes
+22:51:04 OBS evidence elements with the load running, before the first retirement: 6001
+22:51:05 PASS case1 setup: every probe accelerated before the first round
+22:51:05 OBS probe conntrack ids at the start: {'u4': ['2011042095'], 't4': ['1852039627'], 'u6': ['3580332430'], 't6': ['611376860']}
+22:51:05 PASS control 0: sentinels present before
+22:51:05 PASS control 0: transaction (sets kept) succeeds
+22:51:05 PASS control 0: sentinels survive when the sets are kept
+22:51:06 PASS control 0: probes left the fast path, then were re-admitted despite the drop (evidence kept) -- probe packets on the slow path after the commit 12, then +0 in 0.5 s; all accelerated after 0.13581614600025205 s
+22:51:07 PASS control 1: sentinels present before
+22:51:07 PASS control 1: transaction (sets kept) succeeds
+22:51:07 PASS control 1: sentinels survive when the sets are kept
+22:51:08 PASS control 1: probes left the fast path, then were re-admitted despite the drop (evidence kept) -- probe packets on the slow path after the commit 7, then +0 in 0.5 s; all accelerated after 0.1509834849998697 s
+22:51:09 PASS control 2: sentinels present before
+22:51:09 PASS control 2: transaction (sets kept) succeeds
+22:51:10 PASS control 2: sentinels survive when the sets are kept
+22:51:11 PASS control 2: probes left the fast path, then were re-admitted despite the drop (evidence kept) -- probe packets on the slow path after the commit 10, then +0 in 0.5 s; all accelerated after 0.16840723399991475 s
+22:51:12 PASS round 0: sentinels present before
+22:51:14 PASS round 1: sentinels present before
+22:51:15 PASS round 2: sentinels present before
+22:51:18 PASS round 3: sentinels present before
+22:53:28 progress 50/400: {'rc_fail': 0, 'rest_diff': 0, 'off_diff': 0, 'order_diff': 0, 'sentinel': 0, 'not_cleared': 0, 'readmitted': 0, 'drop_ineffective': 0, 'not_back': 0, 'foreign_wrong': 0, 'invalid': 0, 'entry_replaced': 0}; load {'tcp_ok': 44516, 'tcp_fail': 0, 'udp_ok': 44516, 'udp_fail': 0, 'long_recv': 116079}
+22:56:38 progress 100/400: {'rc_fail': 0, 'rest_diff': 0, 'off_diff': 0, 'order_diff': 0, 'sentinel': 0, 'not_cleared': 0, 'readmitted': 0, 'drop_ineffective': 0, 'not_back': 0, 'foreign_wrong': 0, 'invalid': 0, 'entry_replaced': 0}; load {'tcp_ok': 101400, 'tcp_fail': 0, 'udp_ok': 101400, 'udp_fail': 0, 'long_recv': 264518}
+22:59:47 progress 150/400: {'rc_fail': 0, 'rest_diff': 0, 'off_diff': 0, 'order_diff': 0, 'sentinel': 0, 'not_cleared': 0, 'readmitted': 0, 'drop_ineffective': 0, 'not_back': 0, 'foreign_wrong': 0, 'invalid': 0, 'entry_replaced': 0}; load {'tcp_ok': 158156, 'tcp_fail': 0, 'udp_ok': 158156, 'udp_fail': 0, 'long_recv': 412524}
+23:02:56 progress 200/400: {'rc_fail': 0, 'rest_diff': 0, 'off_diff': 0, 'order_diff': 0, 'sentinel': 0, 'not_cleared': 0, 'readmitted': 0, 'drop_ineffective': 0, 'not_back': 0, 'foreign_wrong': 0, 'invalid': 0, 'entry_replaced': 0}; load {'tcp_ok': 215068, 'tcp_fail': 0, 'udp_ok': 215068, 'udp_fail': 0, 'long_recv': 560922}
+23:06:06 progress 250/400: {'rc_fail': 0, 'rest_diff': 0, 'off_diff': 0, 'order_diff': 0, 'sentinel': 0, 'not_cleared': 0, 'readmitted': 0, 'drop_ineffective': 0, 'not_back': 0, 'foreign_wrong': 0, 'invalid': 0, 'entry_replaced': 0}; load {'tcp_ok': 271862, 'tcp_fail': 0, 'udp_ok': 271861, 'udp_fail': 0, 'long_recv': 708891}
+23:09:16 progress 300/400: {'rc_fail': 0, 'rest_diff': 0, 'off_diff': 0, 'order_diff': 0, 'sentinel': 0, 'not_cleared': 0, 'readmitted': 0, 'drop_ineffective': 0, 'not_back': 0, 'foreign_wrong': 0, 'invalid': 0, 'entry_replaced': 0}; load {'tcp_ok': 328772, 'tcp_fail': 0, 'udp_ok': 328772, 'udp_fail': 0, 'long_recv': 857308}
+23:12:24 progress 350/400: {'rc_fail': 0, 'rest_diff': 0, 'off_diff': 0, 'order_diff': 0, 'sentinel': 0, 'not_cleared': 0, 'readmitted': 0, 'drop_ineffective': 0, 'not_back': 0, 'foreign_wrong': 0, 'invalid': 0, 'entry_replaced': 0}; load {'tcp_ok': 385386, 'tcp_fail': 0, 'udp_ok': 385385, 'udp_fail': 0, 'long_recv': 1004937}
+23:15:34 progress 400/400: {'rc_fail': 0, 'rest_diff': 0, 'off_diff': 0, 'order_diff': 0, 'sentinel': 0, 'not_cleared': 0, 'readmitted': 0, 'drop_ineffective': 0, 'not_back': 0, 'foreign_wrong': 0, 'invalid': 0, 'entry_replaced': 0}; load {'tcp_ok': 442292, 'tcp_fail': 0, 'udp_ok': 442292, 'udp_fail': 0, 'long_recv': 1153395}
+23:15:34 OBS transaction time median 0.0358 s, max 0.0620 s; probes left the fast path median 0.4215803350002716 s max 0.46775685400007205; re-admitted (B) median 2.3252744569999777 max 3.397547573999873
+23:15:34 OBS evidence elements in the listing right after each commit: min 20 median 70 max 110 (inserted between the commit and the listing)
+23:15:34 OBS load at the end: {'tcp_ok': 442292, 'tcp_fail': 0, 'udp_ok': 442292, 'udp_fail': 0, 'long_recv': 1153395}
+23:15:34 OBS listing order changed after Retire in 0 of 400 transactions
+23:15:34 PASS case1: every Retire transaction succeeds (400 run)
+23:15:34 PASS case1: kept objects (mark chain, kill-switch chain, named sets and elements, failure counters) unchanged -- 0
+23:15:34 PASS case1: offload objects re-created with the same structure -- 0
+23:15:34 PASS case1: every evidence set replaced (no sentinel element survives) -- 0
+23:15:34 PASS case1: accelerated probes return to the slow path after every A commit -- 0
+23:15:34 PASS case1: no probe re-admitted while the foreign drop holds (pre-commit evidence gone) -- 0
+23:15:34 PASS case1: the foreign drop in effect after every A commit (its counter grows) -- 0
+23:15:34 PASS case1: the foreign chain holds exactly what each transaction left -- 0
+23:15:34 PASS case1: probes re-admitted after every B commit -- 0
+23:15:34 PASS case1: no invalid round (probes accelerated before each A) -- 0
+23:15:34 PASS case1: every A round observed the probes' original conntrack entries (none replaced) -- 0
+23:15:34 PASS case1: the load kept running (short connections succeeded) -- {'tcp_ok': 442292, 'tcp_fail': 0, 'udp_ok': 442292, 'udp_fail': 0, 'long_recv': 1153395}
+23:15:35 PASS case1 quiescent: Retire with no traffic leaves every evidence set empty -- rc=0 elements=0 
+23:15:35 PASS case1: no kernel warning in dmesg -- 0 new lines
+23:15:35 == summary: 63 PASS, 0 FAIL

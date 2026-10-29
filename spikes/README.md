@@ -28,6 +28,7 @@ Each spike lives in its own directory with the scripts or crates that reproduce 
 | S9 UDP recovery | `s9-udp-recovery/` | Deleting the conntrack entries of forwarded UDP flows stuck on a silently failed uplink, with conntrack labels recording what each flow may use |
 | S10 Address-only multipath hash | `s10-address-hash/` | Whether hashing the balancing route on addresses only gives every address pair a stable uplink without hurting the distribution |
 | S11 NetworkManager VPNs and OpenVPN | `s11-vpn-coexistence/` | VPNs that install an ordinary default route (NetworkManager's plugins, OpenVPN, openconnect, PPP) next to PolyWAN 2.0.0, a VPN default limited to VPN-type interfaces, Tailscale under the kill switch, and ARP settings per uplink |
+| S11a Kernel gates of the flow offload | `s11a-kernel-gates/` | Run during implementation (package 11), before the offload engine's code: the retirement transaction under concurrent evidence insertion with a foreign change in the same transaction, the four-statement prepared removal, the kernel's refusal of connections with a helper, the flowtable at priority 2147483647, and what a retirement does to UDP conntrack timeouts |
 
 ## Environments
 

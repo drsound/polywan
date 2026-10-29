@@ -1,0 +1,35 @@
+23:44:09 == host kernel 7.1.13+deb13-amd64; nftables v1.1.7 (Commodore Bullmoose #8); conntrack v1.4.8 (conntrack-tools); python 3.13.5
+23:44:09 == case5: conntrack timeout after a retirement (flow_offload_fixup_ct)
+23:44:09 OBS case5: defaults: nf_conntrack_udp_timeout_stream=120, nf_flowtable_udp_timeout=30
+23:44:12 OBS case5 stream=120 retirement 0: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:12 PASS case5 stream=120 retirement 0: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:14 OBS case5 stream=120 retirement 1: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:14 PASS case5 stream=120 retirement 1: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:16 OBS case5 stream=120 retirement 2: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:16 PASS case5 stream=120 retirement 2: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:18 OBS case5 stream=120 retirement 3: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:18 PASS case5 stream=120 retirement 3: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:20 OBS case5 stream=120 retirement 4: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:20 PASS case5 stream=120 retirement 4: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:23 OBS case5 stream=30 retirement 0: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:23 PASS case5 stream=30 retirement 0: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:25 OBS case5 stream=30 retirement 1: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:25 PASS case5 stream=30 retirement 1: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:27 OBS case5 stream=30 retirement 2: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:27 PASS case5 stream=30 retirement 2: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:29 OBS case5 stream=30 retirement 3: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:29 PASS case5 stream=30 retirement 3: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:31 OBS case5 stream=30 retirement 4: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:31 PASS case5 stream=30 retirement 4: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:34 OBS case5 stream=20 retirement 0: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:34 PASS case5 stream=20 retirement 0: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:36 OBS case5 stream=20 retirement 1: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:36 PASS case5 stream=20 retirement 1: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:38 OBS case5 stream=20 retirement 2: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:38 PASS case5 stream=20 retirement 2: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:40 OBS case5 stream=20 retirement 3: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:40 PASS case5 stream=20 retirement 3: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:42 OBS case5 stream=20 retirement 4: rc=0 accelerated before=True; entries replaced: none; reversed entries: {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}; UDP entry timeouts now {'u4': ['offloaded'], 'u6': ['offloaded']}
+23:44:42 PASS case5 stream=20 retirement 4: every probe keeps its conntrack entry -- replaced [], reversed {'u4': 0, 't4': 0, 'u6': 0, 't6': 0}
+23:44:43 PASS case5: no kernel warning in dmesg -- 0 new lines
+23:44:43 == summary: 16 PASS, 0 FAIL
