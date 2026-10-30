@@ -7182,8 +7182,10 @@ impl Daemon {
         if absent {
             rt.may_hold = false;
             rt.retire.clear_pending();
-            self.backoffs.remove(OFFLOAD_REMOVAL_ATTEMPT);
         }
+        // The failure's backoff ends with it, else `apply_failed` would
+        // stay (Fable PK11A-F33).
+        self.backoffs.remove(OFFLOAD_REMOVAL_ATTEMPT);
         rt.removal_owed = false;
         rt.left_at_start = false;
         if std::mem::take(&mut rt.removal_failed) {
@@ -7522,9 +7524,13 @@ impl Daemon {
                 true => debug!(replace = flight.replace, "offload retirement completed: cause {cause}"),
                 false => debug!(replace = flight.replace, "offload retirement failed: cause {cause}"),
             }
+            // Any successful retirement, a replacement carrying the objects
+            // included, ends the retry (Fable PK11A-F34).
             if flight.retire_only() {
                 retry = !ok && !rt.retry;
                 rt.retry = retry;
+            } else if ok {
+                rt.retry = false;
             }
         }
         // The elements may have changed even when the transaction failed.
@@ -7979,8 +7985,13 @@ impl Daemon {
                         // next full reconciliation's dump shows the view.
                         Notification::Undecodable(n) => {
                             if self.undecodable == 0 {
+                                let offload = if self.offload.is_some() {
+                                    "; offload retires"
+                                } else {
+                                    ""
+                                };
                                 warn!(
-                                    "a netlink notification could not be decoded: offload retires (it may be a route or rule of another program)"
+                                    "a netlink notification could not be decoded (it may be a route or rule of another program){offload}"
                                 );
                             }
                             self.undecodable += n;
