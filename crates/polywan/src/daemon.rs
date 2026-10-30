@@ -1952,10 +1952,9 @@ pub async fn observe_snapshot(cfg: &Resolved) -> Result<nft::Snapshot> {
 /// that a reload requires.
 pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<checks::Findings> {
     let mut f = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
-    f.extend(checks::offload_inactive(
-        cfg,
-        crate::offload::kernel::Release::running().as_ref(),
-    ));
+    let release = crate::offload::kernel::Release::running();
+    f.extend(checks::offload_inactive(cfg, release.as_ref()));
+    f.extend(checks::offload_udp_timeout(cfg, release.as_ref()));
     f.extend(checks::offload_kernel(
         cfg.routing.flow_offload,
         cfg.firewall.mode == FirewallMode::Managed && !cfg.downlinks.is_empty(),
@@ -6811,6 +6810,32 @@ impl Daemon {
         }
     }
 
+    /// Night decision 22 (FR-OFL-5, FR-OFL-7): on a kernel before 6.14, the
+    /// UDP stream timeout less than 60 s above the flowtable's UDP timeout
+    /// is `offload_udp_timeout` (it suspends with `"auto"` only). No
+    /// notification exists: read at startup and at each full
+    /// reconciliation.
+    fn offload_udp_timeouts(&mut self) {
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        let values = crate::offload::udp_timeouts(rt.kernel.as_ref(), crate::offload::netfilter_sysctl);
+        let short = values.is_some_and(crate::offload::udp_timeouts_short);
+        if short && rt.udp_timeouts != values {
+            let (stream, flowtable) = values.unwrap_or_default();
+            warn!(
+                "{} UDP stream timeout {stream} s, offload's UDP timeout {flowtable} s: restore the defaults or keep the first at least {} s above the second",
+                Code::OffloadUdpTimeout.as_str(),
+                crate::offload::UDP_TIMEOUT_MARGIN
+            );
+        }
+        if rt.udp_timeouts != values {
+            rt.udp_timeouts = values;
+            self.status_dirty = true;
+        }
+        self.offload_reason(Code::OffloadUdpTimeout, short);
+    }
+
     /// Sets or clears a reason of offload as a whole (FR-OFL-7, FR-OFL-9);
     /// the next pass replans.
     fn offload_reason(&mut self, code: Code, present: bool) {
@@ -7607,6 +7632,7 @@ impl Daemon {
         }
         self.request_resync();
         self.inspect_nft(true);
+        self.offload_udp_timeouts();
         // The managers are read again (design note 9 D14), and the
         // WireGuard configuration files (FR-KS-9).
         if let Some(r) = &self.managers_reader {
@@ -8252,6 +8278,7 @@ impl Daemon {
         let mut int = signal(SignalKind::interrupt())?;
         let mut hup = signal(SignalKind::hangup())?;
         let mut next_full = Instant::now() + self.cfg.routing.reconcile_interval;
+        self.offload_udp_timeouts();
         loop {
             // Offload's plan, its suspension and its retirement come before
             // the pass's barriers (Codex PK11-D3): the pass's nftables step

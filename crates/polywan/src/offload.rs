@@ -215,6 +215,10 @@ pub struct Runtime {
     pub removal_owed: bool,
     pub removal_failed: bool,
     pub failed_check: bool,
+    /// The UDP stream timeout and the flowtable's UDP timeout last read
+    /// (seconds, PolyWAN's namespace), on a kernel before 6.14 only (night
+    /// decision 22).
+    pub udp_timeouts: Option<(u64, u64)>,
 }
 
 impl Runtime {
@@ -236,6 +240,7 @@ impl Runtime {
             removal_owed: false,
             removal_failed: false,
             failed_check: false,
+            udp_timeouts: None,
         }
     }
 
@@ -268,6 +273,38 @@ impl Runtime {
         self.plan = Some(plan);
         (objects, transition)
     }
+}
+
+/// The margin of night decision 22 (FR-OFL-5, FR-OFL-7): on a kernel before
+/// 6.14 every retirement leaves an accelerated UDP connection's conntrack
+/// entry the stream timeout minus the flowtable's UDP timeout to live;
+/// below this, a silence of a call, a game or a tunnel can end it.
+pub const UDP_TIMEOUT_MARGIN: u64 = 60;
+
+/// The two timeouts of night decision 22 on `kernel`: read from `read` (a
+/// sysctl's name below `net/netfilter` to its value) only before 6.14,
+/// where the kernel shortens the entries; `None` from 6.14 or when either
+/// cannot be read.
+pub fn udp_timeouts(kernel: Option<&Release>, read: impl Fn(&str) -> Option<u64>) -> Option<(u64, u64)> {
+    kernel.filter(|k| k.version < (6, 14, 0))?;
+    Some((
+        read("nf_conntrack_udp_timeout_stream")?,
+        read("nf_flowtable_udp_timeout")?,
+    ))
+}
+
+/// Whether the timeouts leave less than [`UDP_TIMEOUT_MARGIN`].
+pub fn udp_timeouts_short((stream, flowtable): (u64, u64)) -> bool {
+    stream < flowtable + UDP_TIMEOUT_MARGIN
+}
+
+/// Reads a sysctl below `/proc/sys/net/netfilter`.
+pub fn netfilter_sysctl(name: &str) -> Option<u64> {
+    std::fs::read_to_string(format!("/proc/sys/net/netfilter/{name}"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Whether a link notification of a device in a listed stack retires

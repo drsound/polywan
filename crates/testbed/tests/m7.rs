@@ -353,3 +353,58 @@ fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
     );
     Ok(())
 }
+
+/// AS-74 (part, night decision 22): on a kernel before 6.14 (min), a UDP
+/// stream timeout less than 60 s above the flowtable's UDP timeout
+/// suspends offload with `"auto"`, with its finding, and offload resumes at
+/// the full reconciliation after the defaults are back; from 6.14 (cur) the
+/// settings do not matter.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_a_short_udp_timeout_suspends_before_6_14() -> Result<()> {
+    let t = build();
+    let before = ::polywan::offload::kernel::Release::running().is_some_and(|r| r.version < (6, 14, 0));
+    let mut f = t.prepare_polywan(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "reconcile_interval = \"10s\"",
+        "",
+    ))?;
+    f.set_env("POLYWAN_TEST_OFFLOAD", "1");
+    let stream = |s: u32| {
+        t.router()
+            .sh(&format!("sysctl -qw net.netfilter.nf_conntrack_udp_timeout_stream={s}"))
+    };
+    stream(80)?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    if !before {
+        f.wait_log(&t, "offload_changed: offload active", 1, Duration::from_secs(5))?;
+        assert_eq!(f.status()?["offload"]["reasons"], serde_json::json!([]));
+        stream(120)?;
+        return Ok(());
+    }
+    f.wait_log(
+        &t,
+        "offload_changed: offload suspended: offload_udp_timeout",
+        1,
+        Duration::from_secs(5),
+    )?;
+    assert!(!flowtable_exists(&t)?);
+    let s = f.status()?;
+    let finding = s["findings"]
+        .as_array()
+        .and_then(|v| v.iter().find(|f| f["code"] == "offload_udp_timeout").cloned())
+        .with_context(|| format!("{}", s["findings"]))?;
+    assert!(
+        finding["summary"]
+            .as_str()
+            .is_some_and(|x| x.starts_with("flow offload is suspended: UDP connections would keep only 50 s")),
+        "{finding}"
+    );
+    stream(120)?;
+    f.wait_log(&t, "offload_changed: offload active", 1, Duration::from_secs(25))?;
+    t.wait_for("the flowtable", Duration::from_secs(5), || flowtable_exists(&t))?;
+    Ok(())
+}

@@ -165,6 +165,32 @@ pub fn offload_inactive(cfg: &Resolved, release: Option<&crate::offload::kernel:
     f
 }
 
+/// `offload_udp_timeout` for online `check-config` (night decision 22),
+/// while offload could be active.
+pub fn offload_udp_timeout(cfg: &Resolved, release: Option<&crate::offload::kernel::Release>) -> Findings {
+    let mut f = Findings::default();
+    if crate::offload::inactive(cfg, release).is_some() {
+        return f;
+    }
+    if let Some(values) = crate::offload::udp_timeouts(release, crate::offload::netfilter_sysctl)
+        .filter(|v| crate::offload::udp_timeouts_short(*v))
+    {
+        let reconcile = crate::duration::format(cfg.routing.reconcile_interval);
+        let (summary, detail) = crate::offload::status::udp_timeout_texts(cfg.routing.flow_offload, values, &reconcile);
+        f.items.push(
+            Diagnostic::new(
+                Code::OffloadUdpTimeout,
+                CheckSeverity::Warning,
+                Object::new(ObjectKind::Offload, "offload"),
+                "",
+                detail,
+            )
+            .summarised(summary),
+        );
+    }
+    f
+}
+
 /// PLAT-2: nftables 1.0.6 or later (`nft --version` output).
 pub fn nftables(version_output: &str) -> Findings {
     let mut f = Findings::default();

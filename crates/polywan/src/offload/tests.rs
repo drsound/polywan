@@ -572,3 +572,25 @@ fn unlistable_stacks_are_not_eligible() {
     let objects = p.objects.unwrap();
     assert!(objects.installable() && !objects.ends.contains_key("br-big"));
 }
+
+/// Night decision 22: read before 6.14 only; short below the 60 s margin.
+#[test]
+fn udp_timeouts_are_read_before_6_14_only() {
+    let k = |v| {
+        Some(Release {
+            version: v,
+            name: String::new(),
+        })
+    };
+    let read = |name: &str| match name {
+        "nf_conntrack_udp_timeout_stream" => Some(80),
+        "nf_flowtable_udp_timeout" => Some(30),
+        _ => None,
+    };
+    assert_eq!(super::udp_timeouts(k((6, 1, 190)).as_ref(), read), Some((80, 30)));
+    assert_eq!(super::udp_timeouts(k((6, 14, 0)).as_ref(), read), None);
+    assert_eq!(super::udp_timeouts(None, read), None);
+    assert_eq!(super::udp_timeouts(k((6, 12, 1)).as_ref(), |_| None), None);
+    assert!(super::udp_timeouts_short((80, 30)) && super::udp_timeouts_short((30, 30)));
+    assert!(!super::udp_timeouts_short((90, 30)) && !super::udp_timeouts_short((120, 30)));
+}

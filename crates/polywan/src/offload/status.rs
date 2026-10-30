@@ -104,7 +104,7 @@ pub fn published(rt: Option<&Runtime>, cfg: &Resolved, since: &str) -> Published
         )));
     }
     for r in &reasons {
-        let Some((summary, detail)) = reason_texts(r, cfg) else {
+        let Some((summary, detail)) = reason_texts(r, cfg, rt.and_then(|r| r.udp_timeouts)) else {
             continue;
         };
         let object = match &r.interface {
@@ -174,10 +174,40 @@ pub fn inactive_texts(i: &Inactive) -> (String, String) {
     }
 }
 
+/// `offload_udp_timeout`'s texts (night decision 22, approved by the owner):
+/// `(stream, flowtable)` in seconds, `reconcile` the full reconciliation's
+/// interval as written.
+pub fn udp_timeout_texts(
+    mode: crate::config::FlowOffload,
+    (stream, flowtable): (u64, u64),
+    reconcile: &str,
+) -> (String, String) {
+    let left = stream.saturating_sub(flowtable);
+    let what = format!(
+        "UDP connections keep only {left} s of silence after each offload refresh (UDP stream timeout {stream} s, offload's UDP timeout {flowtable} s)"
+    );
+    let on = mode == crate::config::FlowOffload::On;
+    let summary = if on {
+        what
+    } else {
+        format!(
+            "flow offload is suspended: UDP connections would keep only {left} s of silence after each offload refresh (UDP stream timeout {stream} s, offload's UDP timeout {flowtable} s)"
+        )
+    };
+    let mut detail = format!(
+        "Restore the kernel's defaults (`net.netfilter.nf_conntrack_udp_timeout_stream = 120`, `net.netfilter.nf_flowtable_udp_timeout = 30`) or keep the first at least {} s above the second, for example in a file of /etc/sysctl.d; PolyWAN notices the change at its next full check, within {reconcile}. Why: on Linux before 6.14, each time PolyWAN returns accelerated connections to the normal path, the kernel lets an accelerated UDP connection's conntrack entry live only for the difference of the two settings; a connection silent longer than that loses its entry, and its next packet starts a new one with a new address translation, so calls, games and tunnels can drop.",
+        super::UDP_TIMEOUT_MARGIN
+    );
+    if on {
+        detail.push_str(" With flow_offload = \"on\" PolyWAN keeps offload active anyway; set it to \"auto\" to suspend offload while the settings are like this.");
+    }
+    (summary, detail)
+}
+
 /// The texts of a reason's finding, for PolyWAN's own reasons (FR-OFL-5,
 /// FR-OFL-9); `None` for a reason with a finding of its own elsewhere
 /// (`foreign_flowtable`, `ownership_conflict`).
-fn reason_texts(r: &OffloadReason, cfg: &Resolved) -> Option<(String, String)> {
+fn reason_texts(r: &OffloadReason, cfg: &Resolved, udp: Option<(u64, u64)>) -> Option<(String, String)> {
     let reconcile = crate::duration::format(cfg.routing.reconcile_interval);
     Some(match r.code {
         Code::OffloadRetirementFailed => (
@@ -190,6 +220,7 @@ fn reason_texts(r: &OffloadReason, cfg: &Resolved) -> Option<(String, String)> {
             "flow offload is suspended while PolyWAN reads the system again after lost notifications".to_owned(),
             "Nothing to do: offload resumes once the reading completes. Why: the kernel dropped notifications that tell PolyWAN when to return accelerated connections to the normal path.".to_owned(),
         ),
+        Code::OffloadUdpTimeout => udp_timeout_texts(cfg.routing.flow_offload, udp?, &reconcile),
         Code::OffloadNeighbourOverflow => {
             let device = r.interface.as_deref().unwrap_or("a device");
             (
@@ -210,6 +241,20 @@ mod tests {
 
     /// The kernel's texts name the release, the floor of its series or
     /// 6.6 (owner O4, `pkg11-texts.md`).
+    #[test]
+    fn the_udp_timeout_texts_follow_the_mode() {
+        use crate::config::FlowOffload;
+        let (s, d) = udp_timeout_texts(FlowOffload::Auto, (60, 30), "1m");
+        assert_eq!(
+            s,
+            "flow offload is suspended: UDP connections would keep only 30 s of silence after each offload refresh (UDP stream timeout 60 s, offload's UDP timeout 30 s)"
+        );
+        assert!(d.contains("within 1m.") && !d.contains("keeps offload active anyway"));
+        let (s, d) = udp_timeout_texts(FlowOffload::On, (20, 30), "1m");
+        assert!(s.starts_with("UDP connections keep only 0 s of silence"), "{s}");
+        assert!(d.ends_with("set it to \"auto\" to suspend offload while the settings are like this."));
+    }
+
     #[test]
     fn the_kernel_texts_name_the_remedy() {
         let release = |v, name: &str| {
