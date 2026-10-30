@@ -189,6 +189,8 @@ pub struct Runtime {
     /// installed (Codex PK11A-R19).
     pub neigh: neigh::Cache,
     pub neigh_synced: bool,
+    /// The listed devices the cache's marks follow (Codex PK11A-R23).
+    pub neigh_listed: BTreeSet<u32>,
 }
 
 impl Runtime {
@@ -201,6 +203,7 @@ impl Runtime {
             started: false,
             neigh: neigh::Cache::default(),
             neigh_synced: false,
+            neigh_listed: BTreeSet::new(),
         }
     }
 

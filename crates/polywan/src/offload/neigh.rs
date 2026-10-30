@@ -247,6 +247,18 @@ impl Cache {
         retires
     }
 
+    /// The listed devices changed (Codex PK11A-R23): every entry's mark is
+    /// set again from `listed` (a neighbour's device, an FDB's bridge), so
+    /// that eviction never trusts a mark taken before the change.
+    pub fn relist(&mut self, listed: &std::collections::BTreeSet<u32>) {
+        for ((ifindex, _), k) in &mut self.neighbours.entries {
+            k.listed = listed.contains(ifindex);
+        }
+        for ((bridge, ..), k) in &mut self.fdb.entries {
+            k.listed = listed.contains(bridge);
+        }
+    }
+
     /// The evictions so far: what a retirement dispatched now covers.
     pub fn mark(&self) -> u64 {
         self.evictions
@@ -385,5 +397,25 @@ mod tests {
             !c.observe(fdb(5, 1), false, false, false),
             "an unlisted move never retires"
         );
+    }
+
+    /// Codex PK11A-R23: entries cached before their device was listed are
+    /// marked again when the listed devices change, so that their eviction
+    /// arms O2.
+    #[test]
+    fn relisting_marks_cached_entries() {
+        let mut c = Cache::default();
+        for i in 0..CAPACITY as u32 {
+            let e = Entry::Fdb {
+                bridge: 5,
+                port: 3,
+                mac: i.to_be_bytes().to_vec(),
+                vlan: 0,
+            };
+            c.observe(e, false, true, false);
+        }
+        c.relist(&[5].into());
+        c.observe(fdb(4, 1), false, false, true);
+        assert_eq!(c.mark(), 1, "a listed entry went");
     }
 }

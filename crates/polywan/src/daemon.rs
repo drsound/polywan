@@ -3315,6 +3315,10 @@ impl Daemon {
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
+        if rt.neigh_listed != listed {
+            rt.neigh.relist(&listed);
+            rt.neigh_listed = listed.clone();
+        }
         // Every entry is cached, so that a startup dump that arrives before
         // the first table lists any device still seeds the cache; only
         // entries of listed devices retire.
