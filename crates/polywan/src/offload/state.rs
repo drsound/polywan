@@ -122,21 +122,9 @@ impl Offload {
         }
     }
 
-    /// Whether `reason` holds.
-    pub fn has(&self, reason: &Reason) -> bool {
-        self.reasons.contains_key(reason)
-    }
-
     /// The current reasons with since when.
     pub fn reasons(&self) -> &BTreeMap<Reason, String> {
         &self.reasons
-    }
-
-    /// Whether a reason that concerns offload as a whole suspends it.
-    pub fn globally_suspended(&self, mode: FlowOffload) -> bool {
-        self.reasons
-            .keys()
-            .any(|r| r.interface.is_none() && suspends(mode, r.code))
     }
 
     /// The interfaces whose stacks leave the plan: the bridges of
@@ -155,11 +143,10 @@ impl Offload {
     /// suspend as a whole.
     pub fn wants_objects(&self, mode: FlowOffload, inactive: Option<&Inactive>) -> bool {
         inactive.is_none()
-            && !self.globally_suspended(mode)
             && !self
                 .reasons
                 .keys()
-                .any(|r| r.interface.is_some() && r.code != Code::OffloadBridgeFilter && suspends(mode, r.code))
+                .any(|r| suspends(mode, r.code) && (r.interface.is_none() || r.code != Code::OffloadBridgeFilter))
     }
 
     /// The state shown.

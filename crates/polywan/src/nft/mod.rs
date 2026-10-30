@@ -301,7 +301,12 @@ impl Table {
                 .filter(|c| !offload_chain(&c.name))
                 .cloned()
                 .collect(),
-            sets: self.sets.iter().filter(|s| !evidence_set(&s.name)).cloned().collect(),
+            sets: self
+                .sets
+                .iter()
+                .filter(|s| !matches!(s.kind, SetKind::Evidence(_)))
+                .cloned()
+                .collect(),
             flowtable: None,
             chains: self
                 .chains
@@ -362,7 +367,7 @@ impl Table {
                 };
                 for t in targets {
                     if seen.insert(t)
-                        && let Some(c) = self.chains.iter().find(|c| c.name == t)
+                        && let Some(c) = self.chain(t)
                     {
                         todo.push(c);
                     }

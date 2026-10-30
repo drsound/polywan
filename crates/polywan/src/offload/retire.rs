@@ -178,17 +178,11 @@ impl Retirements {
         cause
     }
 
-    /// A replacement without the offload objects was dispatched (offload
-    /// suspended or inactive): nothing is accelerated once it commits, so
-    /// the events pending now need no retirement.
-    pub fn dispatched_removal(&mut self) {
-        self.pending = None;
-    }
-
-    /// The installed objects are gone or never were (a failed application
-    /// leaves the table unknown, a stop, offload off): pending events need
-    /// no retirement; the next replacement carrying objects retires.
-    pub fn forget_pending(&mut self) {
+    /// The pending events need no retirement: a replacement without the
+    /// offload objects was dispatched (nothing is accelerated once it
+    /// commits), or no objects are installed (the next replacement carrying
+    /// them retires).
+    pub fn clear_pending(&mut self) {
         self.pending = None;
     }
 
@@ -207,7 +201,6 @@ impl Retirements {
             if let Some(later) = self.pending {
                 b.first = b.first.min(later.first);
             }
-            b.immediate = true;
             self.pending = Some(b);
         }
         // A batch formed during the retirement begins at once.
@@ -215,11 +208,6 @@ impl Retirements {
             p.immediate = true;
         }
         Some(running.cause)
-    }
-
-    /// Whether a retirement or replacement carrying the objects runs.
-    pub fn running(&self) -> bool {
-        self.running.is_some()
     }
 
     /// The completed retirements.
@@ -334,7 +322,7 @@ mod tests {
         r.event(Cause::Link, t, false);
         assert_eq!(r.deadline(), None);
         r.event(Cause::Link, t, true);
-        r.dispatched_removal();
+        r.clear_pending();
         assert_eq!(r.deadline(), None);
     }
 

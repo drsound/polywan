@@ -14,21 +14,14 @@ use testbed::Topology;
 use testbed::plan::{self, Family, Node};
 use testbed::polywan::{self, HealthSpec, Polywan};
 
-use ::polywan::netlink::conntrack::Entry;
-
-/// TCP's protocol number.
-const IPPROTO_TCP: u8 = 6;
+use ::polywan::netlink::conntrack::{Entry, IPPROTO_TCP};
 use common::*;
 
 /// The router's TCP entry from the LAN client to `dst`.
 fn tcp_entry(t: &Topology, dst: IpAddr) -> Result<Option<Entry>> {
     Ok(conntrack(t)?.into_iter().find(|e| {
-        e.original.protocol == IPPROTO_TCP && e.original.dst == dst && e.original.src == lan_client(family_of(dst))
+        e.original.protocol == IPPROTO_TCP && e.original.dst == dst && e.original.src == lan_client(Family::of(dst))
     }))
-}
-
-fn family_of(a: IpAddr) -> Family {
-    if a.is_ipv4() { Family::V4 } else { Family::V6 }
 }
 
 /// Waits until the entry to `dst` is accelerated (`offloaded`) or not.

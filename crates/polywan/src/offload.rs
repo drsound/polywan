@@ -234,19 +234,35 @@ pub fn link_retires(old: &crate::netlink::msg::ObservedLink, new: &crate::netlin
 /// nexthop objects than the view had (FR-OFL-5's re-reads, design note 11
 /// F15): remaining lifetimes are not compared, the routes themselves are.
 pub fn routing_differs(old: &crate::system::System, new: &crate::system::System) -> bool {
-    let routes = |s: &crate::system::System| {
-        s.routes
-            .iter()
-            .map(|(k, r)| (*k, r.nexthops.clone(), r.nexthop_id, r.source))
-            .collect::<Vec<_>>()
-    };
     let rules = |s: &crate::system::System| s.rules.iter().map(|r| r.message.clone()).collect::<Vec<_>>();
     let mut a = rules(old);
     let mut b = rules(new);
     let key = |m: &netlink_packet_route::rule::RuleMessage| format!("{m:?}");
-    a.sort_by_key(key);
-    b.sort_by_key(key);
-    old.nexthops != new.nexthops || a != b || routes(old) != routes(new)
+    a.sort_by_cached_key(key);
+    b.sort_by_cached_key(key);
+    old.nexthops != new.nexthops || a != b || routes(old.routes.iter()) != routes(new.routes.iter())
+}
+
+/// What a route is for [`routing_differs`] and [`table_routes`]: its key,
+/// next hops, nexthop object and source, not its remaining lifetime.
+type RouteFacts = (
+    crate::system::RouteKey,
+    Vec<crate::netlink::msg::ObservedHop>,
+    Option<u32>,
+    Option<std::net::IpAddr>,
+);
+
+fn routes<'a>(
+    it: impl Iterator<Item = (&'a crate::system::RouteKey, &'a crate::netlink::msg::ObservedRoute)>,
+) -> Vec<RouteFacts> {
+    it.map(|(k, r)| (*k, r.nexthops.clone(), r.nexthop_id, r.source))
+        .collect()
+}
+
+/// The routes of one table as [`routing_differs`] compares them: a
+/// re-read's difference retires (FR-OFL-5).
+pub fn table_routes(system: &crate::system::System, family: crate::model::Family, table: u32) -> Vec<RouteFacts> {
+    routes(system.routes.iter().filter(|(k, _)| k.0 == family && k.1 == table))
 }
 
 #[cfg(test)]
