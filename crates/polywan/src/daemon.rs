@@ -772,6 +772,9 @@ struct Daemon {
     /// until a resynchronisation's dump completes uninterrupted (FR-OFL-9's
     /// `offload_resync`, Codex PK11A-R17).
     routing_resync_owed: bool,
+    /// The neighbour subscription lost notifications and its dump has not
+    /// arrived yet (FR-OFL-9's `offload_resync`).
+    neigh_resync: bool,
     /// The table of the configuration and the observed snapshot (FR-FW-5).
     nft_table: Arc<nft::Table>,
     /// That table's inputs from the observed system.
@@ -1324,6 +1327,18 @@ pub async fn run(opts: Options) -> Result<()> {
     // The managers' reader (design note 9 D14): never awaited before the
     // first pass or readiness.
     let managers_reader = (!opts.dry_run).then(|| crate::managers::spawn(io.handle(), inbox_tx.clone()));
+    // FR-OFL-5's neighbour and forwarding-database trigger, only with the
+    // offload engine (design note 11 D6).
+    if !opts.dry_run && crate::test_hooks::offload_install() {
+        let tx = inbox_tx.clone();
+        io.handle().spawn(async move {
+            crate::netlink::neigh::run(RECEIVE_BUFFER, |n| {
+                let tx = tx.clone();
+                async move { tx.send(Item::Neighbours(n)).await.is_ok() }
+            })
+            .await;
+        });
+    }
     // The notifiers and the API run on the I/O runtime too.
     let io_handle = io.handle().clone();
     let mut d = Daemon {
@@ -1424,6 +1439,7 @@ pub async fn run(opts: Options) -> Result<()> {
         route_failed: BTreeMap::new(),
         offload_reload: false,
         routing_resync_owed: false,
+        neigh_resync: false,
         offload: crate::test_hooks::offload_install()
             .then(|| crate::offload::Runtime::new(crate::offload::kernel::Release::running())),
         nft_table: nft_table(&cfg, &TableInputs::default()),
@@ -3250,6 +3266,56 @@ impl Daemon {
             .any(|f| f.devices.iter().any(|d| d == name))
     }
 
+    /// What the neighbour subscription forwards (FR-OFL-5, design note 11
+    /// D6, owner O2): every entry goes to the cache; for a device in the
+    /// listed stacks (a neighbour's device, a forwarding database's
+    /// bridge), a different link-layer address, another port, or after an
+    /// eviction an unknown address, retires; a dump fills without retiring
+    /// and completes the resynchronisation that lost notifications began.
+    fn neighbours(&mut self, n: crate::netlink::neigh::Neighbours) {
+        use crate::netlink::neigh::Neighbours;
+        use crate::offload::neigh::Entry;
+        if self.offload.is_none() {
+            return;
+        }
+        let (messages, dump) = match n {
+            Neighbours::Lost(why) => {
+                warn!("{why}: offload suspended until the neighbours are read again");
+                self.neigh_resync = true;
+                self.offload_overrun();
+                return;
+            }
+            Neighbours::Dump(m) => (m, true),
+            Neighbours::Notifications(m) => (m, false),
+        };
+        let listed: BTreeSet<u32> = self
+            .system
+            .links
+            .values()
+            .filter(|l| self.offload_listed(&l.name))
+            .map(|l| l.index)
+            .collect();
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        let mut retires = false;
+        // Every entry is cached, so that a startup dump that arrives before
+        // the first table lists any device still seeds the cache; only
+        // entries of listed devices retire.
+        for m in &messages {
+            if let Some((e, deleted)) = Entry::parse(m) {
+                let device = e.device();
+                retires |= rt.neigh.observe(e, deleted, dump) && listed.contains(&device);
+            }
+        }
+        if retires {
+            self.offload_event(Cause::Neighbour);
+        }
+        if dump && std::mem::take(&mut self.neigh_resync) {
+            self.offload_resync_check();
+        }
+    }
+
     /// Lost notifications (FR-OFL-9, FR-OFL-5): offload is suspended until
     /// the resynchronisation completes, and retired.
     fn offload_overrun(&mut self) {
@@ -3262,7 +3328,7 @@ impl Daemon {
     /// replacement owed after an nftables overrun (FR-OFL-9).
     fn offload_resync_check(&mut self) {
         let managed = self.cfg.firewall.mode == FirewallMode::Managed;
-        if !self.routing_resync_owed && !(self.overrun_due && managed) {
+        if !self.routing_resync_owed && !(self.overrun_due && managed) && !self.neigh_resync {
             self.offload_reason(Code::OffloadResync, false);
         }
     }
@@ -6802,6 +6868,9 @@ impl Daemon {
                 .retire
                 .completed(ok, std::time::Instant::now(), std::time::SystemTime::now());
             rt.started |= ok && flight.replace;
+            if ok {
+                rt.neigh.retired();
+            }
             if ok && flight.replace && flight.after_reload {
                 self.offload_reload = false;
             }
@@ -7902,6 +7971,7 @@ impl Daemon {
                     Some(Item::Probe(r)) => self.probe_report(r),
                     Some(Item::Token(t)) => t.ack(),
                     Some(Item::Managers(v)) => self.managers_read(v),
+                    Some(Item::Neighbours(n)) => self.neighbours(n),
                     None => bail!("the State's inbox closed"),
                 },
                 Some(o) = orders_rx.recv(), if self.command.is_none() && self.reload.is_none() => self.start_order(o),
