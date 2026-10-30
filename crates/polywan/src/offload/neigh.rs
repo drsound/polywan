@@ -125,12 +125,20 @@ struct Kept<V> {
 #[derive(Clone, Debug)]
 struct Kind<K, V> {
     entries: BTreeMap<K, Kept<V>>,
+    /// The keys notified since the current dump began, kept also when
+    /// their entry is evicted (Codex PK11A-R30), up to [`CAPACITY`]; past
+    /// that, `touched_full`, and a dump's entry counts only where the cache
+    /// still holds it.
+    touched: BTreeSet<K>,
+    touched_full: bool,
 }
 
 impl<K, V> Default for Kind<K, V> {
     fn default() -> Self {
         Kind {
             entries: BTreeMap::new(),
+            touched: BTreeSet::new(),
+            touched_full: false,
         }
     }
 }
@@ -149,8 +157,29 @@ enum Outcome {
 
 impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
     /// Records an entry of a notification, or of a dump that began at
-    /// `epoch`; returns what it did and whether a live entry was evicted.
-    fn observe(&mut self, key: K, value: V, deleted: bool, order: u64, dump: Option<u64>) -> (Outcome, bool) {
+    /// `epoch`; `dumping`: a dump is running. Returns what it did and
+    /// whether a live entry was evicted.
+    fn observe(
+        &mut self,
+        key: K,
+        value: V,
+        deleted: bool,
+        order: u64,
+        dump: Option<u64>,
+        dumping: bool,
+    ) -> (Outcome, bool) {
+        if dump.is_some() {
+            let unsafe_new = self.touched_full && !self.entries.contains_key(&key);
+            if unsafe_new || self.touched.contains(&key) {
+                return (Outcome::Kept, false);
+            }
+        } else if dumping && !self.touched.contains(&key) {
+            if self.touched.len() < CAPACITY {
+                self.touched.insert(key.clone());
+            } else {
+                self.touched_full = true;
+            }
+        }
         if let Some(kept) = self.entries.get_mut(&key) {
             match dump {
                 Some(epoch) if kept.noted >= epoch => return (Outcome::Kept, false),
@@ -209,6 +238,11 @@ impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
     fn retain(&mut self, keep: impl Fn(&K) -> bool) {
         self.entries.retain(|k, _| keep(k));
     }
+
+    fn forget_touched(&mut self) {
+        self.touched.clear();
+        self.touched_full = false;
+    }
 }
 
 /// The neighbour and forwarding-database cache of the watched devices
@@ -217,8 +251,9 @@ impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
 pub struct Cache {
     neighbours: Kind<(u32, IpAddr), Vec<u8>>,
     fdb: Kind<(u32, Vec<u8>, u16), u32>,
-    /// The order at which the current dump began.
+    /// The order at which the current dump began, and whether one runs.
     epoch: u64,
+    dumping: bool,
     /// The watched devices have more live entries than the cache keeps: a
     /// live entry was evicted, or a dump did not fit, since the last dump
     /// that fitted began; and the same since the current dump began.
@@ -245,13 +280,15 @@ impl Cache {
                 lladdr,
             } => self
                 .neighbours
-                .observe((ifindex, address), lladdr, deleted, self.order, dump),
+                .observe((ifindex, address), lladdr, deleted, self.order, dump, self.dumping),
             Entry::Fdb {
                 bridge,
                 port,
                 mac,
                 vlan,
-            } => self.fdb.observe((bridge, mac, vlan), port, deleted, self.order, dump),
+            } => self
+                .fdb
+                .observe((bridge, mac, vlan), port, deleted, self.order, dump, self.dumping),
         };
         if evicted_live {
             self.overflow = true;
@@ -268,7 +305,10 @@ impl Cache {
     /// A dump begins.
     pub fn dump_begins(&mut self) {
         self.epoch = self.order + 1;
+        self.dumping = true;
         self.overflow_in_dump = false;
+        self.neighbours.forget_touched();
+        self.fdb.forget_touched();
     }
 
     /// A dump of the devices `watched` completed; `complete`: every entry
@@ -276,6 +316,9 @@ impl Cache {
     pub fn synced(&mut self, watched: &BTreeSet<u32>, complete: bool) {
         self.neighbours.retain(|(ifindex, _)| watched.contains(ifindex));
         self.fdb.retain(|(bridge, ..)| watched.contains(bridge));
+        self.dumping = false;
+        self.neighbours.forget_touched();
+        self.fdb.forget_touched();
         self.overflow = !complete || self.overflow_in_dump;
         self.reseed |= self.overflow;
     }
@@ -382,6 +425,31 @@ mod tests {
             !c.observe(fdb(4, 2), false, false),
             "the notification of the move the dump found"
         );
+    }
+
+    /// Codex PK11A-R30: a key notified during a dump stays newer than the
+    /// dump after its entry's eviction; past the bound of such keys, a
+    /// dump adds nothing the cache does not hold.
+    #[test]
+    fn a_dump_never_restores_an_evicted_notified_entry() {
+        let mut c = dumped([fdb(3, 1)]);
+        c.dump_begins();
+        assert!(c.observe(fdb(4, 1), false, false), "moved during the dump");
+        // Its entry evicted meanwhile.
+        c.fdb.entries.clear();
+        assert!(!c.observe(fdb(3, 1), false, true), "the dump's older port is ignored");
+        assert_eq!(c.len().1, 0, "not restored");
+        c.fdb.touched_full = true;
+        assert!(
+            !c.observe(fdb(3, 2), false, true),
+            "an unsafe new dump entry is dropped"
+        );
+        assert_eq!(c.len().1, 0);
+        c.synced(&[5].into(), true);
+        assert!(c.observe(fdb(3, 1), false, false), "unknown again: retires");
+        c.dump_begins();
+        assert!(!c.observe(fdb(3, 2), false, true), "a new dump starts afresh");
+        assert_eq!(c.len().1, 2);
     }
 
     /// A full cache evicts a chunk, the oldest deleted entries first; an

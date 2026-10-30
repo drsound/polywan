@@ -226,6 +226,9 @@ where
                     return None;
                 }
                 allowed = Instant::now() + if complete { SPACING } else { SPACING_OVERFLOW };
+                // A dump asked for meanwhile keeps the spacing (Codex
+                // PK11A-R31).
+                due = due.map(|d| d.max(allowed));
             }
             changed = control.watched.changed() => {
                 if changed.is_err() {
