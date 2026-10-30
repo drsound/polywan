@@ -290,6 +290,88 @@ impl Table {
         Ok(out)
     }
 
+    /// This table without its offload objects (the failure counters
+    /// included).
+    fn without_offload(&self) -> Table {
+        Table {
+            mask: self.mask,
+            counters: self
+                .counters
+                .iter()
+                .filter(|c| !offload_chain(&c.name))
+                .cloned()
+                .collect(),
+            sets: self.sets.iter().filter(|s| !evidence_set(&s.name)).cloned().collect(),
+            flowtable: None,
+            chains: self
+                .chains
+                .iter()
+                .filter(|c| !offload_chain(&c.name))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// Whether `other` differs from this table at most in its offload
+    /// objects (FR-OFL-7, design note 11 D7): the replacement between them
+    /// suspends, resumes or changes offload alone, and needs no order with
+    /// routing changes, so that it waits for none (Codex PK11-D3).
+    pub fn same_except_offload(&self, other: &Table) -> bool {
+        let (a, b) = (self.without_offload(), other.without_offload());
+        a.same_structure(&b) && a.drifted_sets(&b).is_empty()
+    }
+
+    /// The runtime sets whose elements forwarded packets meet on their way:
+    /// the sets a match of a rule reachable from a base chain on the
+    /// forward or postrouting hook names (jumps and verdict maps followed),
+    /// except the window sets, whose exceptions concern router-originated
+    /// traffic, and the sets the ruleset writes (FR-OFL-5's own element
+    /// changes, design note 11 Q5 and F13, security I2 of 11a-3a): a
+    /// change of their elements retires.
+    pub fn forwarded_sets(&self) -> BTreeSet<String> {
+        let mut todo: Vec<&Chain> = self
+            .chains
+            .iter()
+            .filter(|c| {
+                c.base
+                    .is_some_and(|b| matches!(b.hook, Hook::Forward | Hook::Postrouting))
+            })
+            .collect();
+        let mut seen: BTreeSet<&str> = todo.iter().map(|c| c.name.as_str()).collect();
+        let mut sets = BTreeSet::new();
+        while let Some(chain) = todo.pop() {
+            for line in &chain.lines {
+                let Line::Rule(rule) = line else { continue };
+                let matches = Rule {
+                    matches: rule.matches.clone(),
+                    ..Rule::default()
+                }
+                .render(self.mask);
+                for word in matches.split(|c: char| c.is_whitespace() || c == ',' || c == '{' || c == '}') {
+                    if let Some(name) = word.strip_prefix('@')
+                        && self.set(name).is_some_and(|s| s.kind.runtime())
+                        && !window_set(name)
+                    {
+                        sets.insert(name.to_owned());
+                    }
+                }
+                let targets: Vec<&str> = match &rule.verdict {
+                    Some(Verdict::Jump(t)) => vec![t.as_str()],
+                    Some(Verdict::Vmap { to, .. }) => to.iter().map(|(_, t)| t.as_str()).collect(),
+                    _ => Vec::new(),
+                };
+                for t in targets {
+                    if seen.insert(t)
+                        && let Some(c) = self.chains.iter().find(|c| c.name == t)
+                    {
+                        todo.push(c);
+                    }
+                }
+            }
+        }
+        sets
+    }
+
     /// The offload objects (FR-OFL-2): the flowtable, the evidence sets
     /// and the offload chains, without the failure counters, which stay
     /// across retirements (design note 11 F14). `None` without offload.

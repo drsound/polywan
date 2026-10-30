@@ -1076,3 +1076,45 @@ fn transport_masks_are_fixed_per_overlay_type() {
     assert_eq!(m(0x00ff_0000), [0xff00_ffff]);
     assert_eq!(m(0xff), [0xffff_ff00, 0x00ff_0000]);
 }
+
+/// FR-OFL-7 (design note 11 D7): a table that differs only in its offload
+/// objects (suspended, resumed, another device list) is told apart from
+/// any other difference.
+#[test]
+fn offload_only_differences_are_recognised() {
+    let (cfg, snap) = offload_golden();
+    let with = generate(&cfg, &snap);
+    let without = generate(
+        &cfg,
+        &Snapshot {
+            offload: None,
+            ..snap.clone()
+        },
+    );
+    assert!(with.same_except_offload(&without) && without.same_except_offload(&with));
+    assert!(!with.same_structure(&without));
+    let mut fewer = snap.clone();
+    fewer.offload.as_mut().unwrap().ends.remove("guest");
+    assert!(with.same_except_offload(&generate(&cfg, &fewer)));
+    let mut renamed = snap;
+    renamed.downlinks.insert(0, "lan0".into());
+    assert!(!with.same_except_offload(&generate(&cfg, &renamed)));
+}
+
+/// FR-OFL-5's own element changes (security I2 of 11a-3a): the local
+/// networks' and the transports' sets are met by forwarded packets; the
+/// windows' are not, nor any set the ruleset writes.
+#[test]
+fn forwarded_sets_are_derived_from_the_rules() {
+    let goldens = goldens();
+    let (_, cfg, snap) = goldens.iter().find(|(n, ..)| *n == "ks-router").unwrap();
+    let sets = generate(cfg, snap).forwarded_sets();
+    assert!(sets.iter().any(|s| s.starts_with("local_")), "{sets:?}");
+    assert!(sets.iter().any(|s| transport_set(s)), "{sets:?}");
+    assert!(sets.iter().all(|s| runtime_set(s) && !window_set(s)), "{sets:?}");
+    let (cfg, snap) = offload_golden();
+    assert!(
+        generate(&cfg, &snap).forwarded_sets().iter().all(|s| !evidence_set(s)),
+        "evidence sets are written by the ruleset"
+    );
+}

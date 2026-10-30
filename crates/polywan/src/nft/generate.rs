@@ -1252,6 +1252,14 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
     let mut counters = g.counters();
     let mut sets = g.sets();
     let mut flowtable = None;
+    // The plan builder keeps every plan installable; a producer that did
+    // not would lose every offload object silently (Fable PK11A-F19).
+    if let Some(plan) = snapshot.offload.as_ref().filter(|p| !p.installable()) {
+        tracing::warn!(
+            devices = plan.devices.len(),
+            "offload plan not installable (too many devices or an unlistable name): no offload object installed"
+        );
+    }
     if let Some(plan) = snapshot.offload.as_ref().filter(|p| p.installable()) {
         let o = Offload { plan, mask: g.mask };
         let (c, s) = o.evidence();
