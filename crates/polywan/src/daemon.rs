@@ -6490,9 +6490,12 @@ impl Daemon {
             }
         }
         // Leftovers the start could not remove go with a replacement too,
-        // whatever the repair's conditions (Codex PK11A-R44).
-        let leftovers =
-            managed && self.offload.as_ref().is_some_and(|rt| rt.left_at_start) && !self.backing_off(NFT_ATTEMPT);
+        // whatever the repair's conditions (Codex PK11A-R44); never over a
+        // hold (FR-COEX-4), where the removal by name keeps retrying (R45).
+        let leftovers = managed
+            && !self.held_table
+            && self.offload.as_ref().is_some_and(|rt| rt.left_at_start)
+            && !self.backing_off(NFT_ATTEMPT);
         if (chain_held && with_table || gated) && (repair || leftovers) {
             runnable.push(Op::ApplyNft);
         }
