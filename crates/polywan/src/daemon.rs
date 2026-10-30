@@ -7538,6 +7538,11 @@ impl Daemon {
             self.offload_event(Cause::Routing);
         }
         if let Some(rt) = self.offload.as_mut() {
+            // A committed replacement deletes the whole table first: what a
+            // previous run left is gone, read back or not (Fable PK11A-F36).
+            if flight.replace && result.is_ok() {
+                rt.left_at_start = false;
+            }
             // A replacement read back: carrying the objects, it leaves
             // nothing to remove; without them, their absence is verified
             // (FR-OFL-9), else their removal follows at once.
