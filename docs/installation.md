@@ -94,7 +94,7 @@ curl -fsSL -o /etc/systemd/system/polywan.service \
 systemctl daemon-reload
 ```
 
-The unit expects the binary at `/usr/bin/polywan`; elsewhere, replace `ExecStart=` and `ExecReload=` in a drop-in as shown [below](#changing-the-unit). Then continue from step 2 of the package installation. The state and runtime directories (`/var/lib/polywan`, `/run/polywan`) are created by the unit, or by the daemon itself without systemd.
+The unit expects the binary at `/usr/bin/polywan`; elsewhere, replace `ExecStart=`, `ExecReload=` and `ExecStopPost=` in a drop-in as shown [below](#changing-the-unit). Then continue from step 2 of the package installation. The state and runtime directories (`/var/lib/polywan`, `/run/polywan`) are created by the unit, or by the daemon itself without systemd.
 
 To upgrade, replace the binary and restart the service. To uninstall, follow [removing PolyWAN](#removing-polywan), then delete the binary, the unit, the group and `/etc/polywan`.
 

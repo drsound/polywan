@@ -135,6 +135,14 @@ impl Topology {
         let _ = writeln!(s, "# The run's configuration, lock and options.");
         let _ = writeln!(s, "ExecStart=\nExecStart={}", exec(args));
         let _ = writeln!(s, "ExecReload=\nExecReload={}", exec(reload));
+        // The run's lock (the options before `run`) for the removal of the
+        // offload objects after any exit (FR-OFL-9).
+        let global: Vec<&str> = args.iter().copied().take_while(|a| *a != "run").collect();
+        let _ = writeln!(
+            s,
+            "ExecStopPost=\nExecStopPost={}",
+            exec(&[global.as_slice(), &["remove-offload"]].concat())
+        );
         let _ = writeln!(
             s,
             "# The run's directories ({POLYWAN_ROOT}/{run}: configuration, state, sockets, lock;\n# {EXEC_ROOT}/{run}: executables and their records) in place of the packaged ones."

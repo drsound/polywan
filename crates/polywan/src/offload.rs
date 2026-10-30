@@ -10,6 +10,7 @@ pub mod eligible;
 pub mod kernel;
 pub mod neigh;
 pub mod ppp;
+pub mod remove;
 pub mod retire;
 pub mod state;
 

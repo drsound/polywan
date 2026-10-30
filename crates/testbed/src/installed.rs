@@ -5,8 +5,8 @@
 //! namespace, reading the case's configuration from the daemon's default
 //! path, [`CONFIG`]. For fault injection the binary of the same revision
 //! built with the test hooks is copied to [`INSTRUMENTED`] and a drop-in
-//! replaces only the executable of the unit's `ExecStart=` and
-//! `ExecReload=` and adds the hooks' `Environment=`, so that the shipped
+//! replaces only the executable of the unit's `ExecStart=`, `ExecReload=`
+//! and `ExecStopPost=` and adds the hooks' `Environment=`, so that the shipped
 //! package stays free of test features (SPEC.md §14.1).
 //!
 //! Every change is recorded in the run's ownership record ([`crate::root`]):
@@ -100,7 +100,16 @@ impl InstalledService {
         let texts = unit_texts()?;
         let start = effective(&texts, "ExecStart")?;
         let reload = effective(&texts, "ExecReload")?;
-        let text = dropin(&start, &reload, target, env)?;
+        let stop_post = effective(&texts, "ExecStopPost")?;
+        let text = dropin(
+            &[
+                ("ExecStart", &start),
+                ("ExecReload", &reload),
+                ("ExecStopPost", &stop_post),
+            ],
+            target,
+            env,
+        )?;
         let path = Path::new(DROPIN);
         self.make_dirs(path.parent().context("drop-in path")?)?;
         self.record_once(Owned::DropIn {
@@ -379,14 +388,16 @@ fn replace_executable(command: &str, binary: &Path) -> Result<String> {
     Ok(format!("{prefix}{}{args}", quote(&exe)))
 }
 
-/// The drop-in that runs `binary` in place of the installed executable,
-/// with the hooks' environment.
-fn dropin(start: &str, reload: &str, binary: &Path, env: &[(String, String)]) -> Result<String> {
+/// The drop-in that runs `binary` in place of the installed executable in
+/// each of `commands` (a key and its command line), with the hooks'
+/// environment.
+fn dropin(commands: &[(&str, &str)], binary: &Path, env: &[(String, String)]) -> Result<String> {
     let mut s = String::from(
         "# polywan-testbed: the revision's binary with the test hooks in place of the installed one.\n[Service]\n",
     );
-    let _ = writeln!(s, "ExecStart=\nExecStart={}", replace_executable(start, binary)?);
-    let _ = writeln!(s, "ExecReload=\nExecReload={}", replace_executable(reload, binary)?);
+    for (key, command) in commands {
+        let _ = writeln!(s, "{key}=\n{key}={}", replace_executable(command, binary)?);
+    }
     for (k, v) in env {
         let kv = format!("{k}={v}");
         ensure!(
@@ -409,6 +420,7 @@ mod tests {
         let texts = vec![PACKAGED.to_owned()];
         assert_eq!(effective(&texts, "ExecStart")?, "/usr/bin/polywan run");
         assert_eq!(effective(&texts, "ExecReload")?, "/usr/bin/polywan reload");
+        assert_eq!(effective(&texts, "ExecStopPost")?, "/usr/bin/polywan remove-offload");
         let admin = "[Service]\nExecStart=\nExecStart=/usr/bin/polywan --lock /run/x run\n".to_owned();
         let texts = vec![PACKAGED.to_owned(), admin];
         assert_eq!(effective(&texts, "ExecStart")?, "/usr/bin/polywan --lock /run/x run");
@@ -442,18 +454,21 @@ mod tests {
     }
 
     #[test]
-    fn the_dropin_replaces_both_commands_and_adds_the_hooks() -> Result<()> {
+    fn the_dropin_replaces_the_commands_and_adds_the_hooks() -> Result<()> {
         let env = [("POLYWAN_TEST_FAULTS".to_owned(), "/run/f 1%".to_owned())];
         let text = dropin(
-            "/usr/bin/polywan run",
-            "/usr/bin/polywan reload",
+            &[
+                ("ExecStart", "/usr/bin/polywan run"),
+                ("ExecReload", "/usr/bin/polywan reload"),
+                ("ExecStopPost", "/usr/bin/polywan remove-offload"),
+            ],
             Path::new(INSTRUMENTED),
             &env,
         )?;
         let q = quote(INSTRUMENTED);
         assert!(
             text.contains(&format!(
-                "[Service]\nExecStart=\nExecStart={q} run\nExecReload=\nExecReload={q} reload\n"
+                "[Service]\nExecStart=\nExecStart={q} run\nExecReload=\nExecReload={q} reload\nExecStopPost=\nExecStopPost={q} remove-offload\n"
             )),
             "{text}"
         );

@@ -78,6 +78,7 @@ fn main() -> ExitCode {
                 };
                 cleanup::run(&cfg, &dir).await
             }
+            Command::RemoveOffload => polywan::offload::remove::command(&cli.lock).await,
             Command::Forget {
                 kind,
                 name,

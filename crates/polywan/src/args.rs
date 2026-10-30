@@ -71,6 +71,9 @@ pub enum Command {
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH)]
         config: PathBuf,
     },
+    /// Remove PolyWAN's offload objects with the transaction the daemon
+    /// prepared at startup (the unit runs it after any exit of the daemon).
+    RemoveOffload,
     /// Show the daemon's status (through the status socket by default).
     Status {
         /// Print the raw JSON of GET /v1/status.

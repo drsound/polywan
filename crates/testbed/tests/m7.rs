@@ -270,3 +270,65 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     t.router().sh("ip route del 192.0.2.0/24 dev lo table 4242")?;
     Ok(())
 }
+
+/// AS-74 (part, FR-OFL-9, IMPL-7): `polywan remove-offload` leaves a live
+/// daemon's objects alone (it holds the instance lock); after SIGKILL it
+/// removes them with the transaction prepared at startup, leaving the rest
+/// of the table and the inert per-slot objects, and finds nothing the
+/// second time; the next start installs them again; a clean stop with
+/// `"keep"` removes them and keeps the table.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
+    let t = build();
+    let mut f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let dst = plan::server(Family::V4, 1);
+    let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
+    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    let script = f.lock.parent().context("runtime directory")?.join("offload-remove.nft");
+    let text = std::fs::read_to_string(&script)?;
+    assert!(text.ends_with("delete flowtable inet polywan ofl_ft\n"), "{text}");
+    let remove = |f: &Polywan| -> Result<String> {
+        let out = f.cli(&["remove-offload"])?;
+        let text = polywan::output_text(&out);
+        anyhow::ensure!(out.status.success(), "remove-offload: {text}");
+        Ok(text)
+    };
+    let out = remove(&f)?;
+    assert!(out.contains("owns its offload objects"), "{out}");
+    assert!(flowtable_exists(&t)?, "a live daemon's objects stay");
+    f.kill()?;
+    assert!(flowtable_exists(&t)?, "SIGKILL leaves them");
+    let out = remove(&f)?;
+    assert!(out.contains("offload objects removed"), "{out}");
+    assert!(!flowtable_exists(&t)?);
+    let table = t.router().sh("nft list table inet polywan")?;
+    assert!(
+        table.contains("chain ofl_a_0") && table.contains("chain prerouting"),
+        "{table}"
+    );
+    wait_offloaded(&t, dst, false, Duration::from_secs(2))?;
+    let out = remove(&f)?;
+    assert!(out.contains("no offload objects to remove"), "{out}");
+    // The next start: nothing left to remove, the objects again.
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_log(
+        &t,
+        "offload retirement completed: cause startup",
+        1,
+        Duration::from_secs(5),
+    )?;
+    assert!(!f.log().contains("left by an earlier run removed"), "{}", f.log());
+    wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    let status = f.stop()?;
+    assert!(status.success(), "{status:?}");
+    assert!(f.log().contains("offload objects removed"), "{}", f.log());
+    assert!(!flowtable_exists(&t)?);
+    let table = t.router().sh("nft list table inet polywan")?;
+    assert!(
+        !table.contains("chain ofl_") && table.contains("chain prerouting"),
+        "{table}"
+    );
+    Ok(())
+}

@@ -464,6 +464,54 @@ fn as34_unit_restarts() -> Result<()> {
     Ok(())
 }
 
+/// AS-74 (part, FR-OFL-9, IMPL-10): after SIGKILL the packaged unit's
+/// `ExecStopPost=` runs `polywan remove-offload`: no flowtable of
+/// PolyWAN's is left and the rest of the table stays; the unit restarts
+/// (`Restart=always`) and installs the objects again; after a clean stop
+/// the removal finds nothing and the unit ends with success.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_the_unit_removes_offload_after_sigkill() -> Result<()> {
+    require_unit()?;
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
+    f.set_env("POLYWAN_TEST_OFFLOAD", "1");
+    f.set_unit_options(testbed::unit::UnitOptions {
+        restart: true,
+        extra: "RestartSec=3s\n".into(),
+        ..Default::default()
+    });
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let flowtable = || -> Result<bool> { Ok(t.router().sh("nft list flowtables")?.contains("ofl_ft")) };
+    t.wait_for("the flowtable", Duration::from_secs(10), flowtable)?;
+    let unit = f.unit()?;
+    let pid = unit.main_pid()?.context("a main process")?;
+    testbed::netns::host("kill", ["-KILL", &pid.to_string()])?;
+    t.wait_for("the removal after the exit", Duration::from_secs(3), || {
+        Ok(!flowtable()?)
+    })?;
+    // Logged once its transaction returned (the daemon has exited: not
+    // `wait_log`).
+    t.wait_for("the removal's log line", Duration::from_secs(2), || {
+        Ok(f.log().contains("offload objects removed"))
+    })?;
+    let table = t.router().sh("nft list table inet polywan")?;
+    assert!(table.contains("chain prerouting"), "{table}");
+    t.wait_for("a restart", Duration::from_secs(20), || {
+        Ok(unit.property("NRestarts")? == "1" && unit.active_state()? == "active/running")
+    })?;
+    t.wait_for("the flowtable again", Duration::from_secs(10), flowtable)?;
+    let status = unit.stop()?;
+    assert!(status.success(), "{status:?}\n{}", f.log());
+    assert_eq!(unit.property("Result")?, "success");
+    assert!(!flowtable()?);
+    t.wait_for("the removal's log line", Duration::from_secs(2), || {
+        Ok(f.log().contains("no offload objects to remove"))
+    })?;
+    Ok(())
+}
+
 /// The inode of `path`, which must exist.
 fn inode(path: &std::path::Path) -> Result<u64> {
     use std::os::unix::fs::MetadataExt;

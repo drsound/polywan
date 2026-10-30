@@ -57,6 +57,13 @@ impl Findings {
         self.items.iter().any(Diagnostic::is_error)
     }
 
+    /// An error with a two-level text: its summary, and the detail with the
+    /// remedy first.
+    pub fn error_summarised(&mut self, code: Code, object: Object, summary: String, detail: String) {
+        self.items
+            .push(Diagnostic::new(code, CheckSeverity::Error, object, "", detail).summarised(summary));
+    }
+
     /// The messages of the errors.
     pub fn errors(&self) -> Vec<String> {
         self.items
@@ -699,7 +706,22 @@ pub fn flowtables(ruleset: &Value, config: &Resolved) -> Findings {
     let interfaces: Vec<(&str, &str)> = interfaces.collect();
     let mut v = Findings::default();
     for (ft, selector) in nftctl::flowtable_devices(ruleset) {
-        if managed && ft == own {
+        if ft == own {
+            // Night decision 24: left by a run in managed mode whose
+            // removal did not complete; once, whatever it lists.
+            if !managed
+                && !v
+                    .items
+                    .iter()
+                    .any(|d| d.object == Object::new(ObjectKind::Flowtable, &ft))
+            {
+                v.error_summarised(
+                    Code::ForeignFlowtable,
+                    Object::new(ObjectKind::Flowtable, &ft),
+                    format!("PolyWAN's flowtable {ft} is left over from an earlier run in managed firewall mode"),
+                    "Run `polywan remove-offload` (or `polywan cleanup` with PolyWAN stopped) to remove it. Why: in external firewall mode PolyWAN installs no flowtable, and this one, left by a run in managed mode whose removal did not complete, still accelerates connections past PolyWAN's line choice and kill switch (FR-CT-2)".to_owned(),
+                );
+            }
             continue;
         }
         for (name, role) in &interfaces {
@@ -1287,11 +1309,25 @@ mod tests {
         let external = crate::config::resolved(
             "[firewall]\nmode = \"external\"\n[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
         );
+        // External mode installs none: PolyWAN's own is a leftover, once,
+        // with its remedy (night decision 24).
+        let f = flowtables(&r, &external);
+        assert_eq!(f.errors().len(), 2, "{f:?}");
+        let own = &f.items[0];
         assert_eq!(
-            flowtables(&r, &external).errors().len(),
-            3,
-            "external mode installs none"
+            own.summary.as_deref(),
+            Some("PolyWAN's flowtable inet polywan ofl_ft is left over from an earlier run in managed firewall mode")
         );
+        assert!(
+            own.message
+                .starts_with("Run `polywan remove-offload` (or `polywan cleanup` with PolyWAN stopped)")
+        );
+        let finding = own
+            .finding(crate::doc::Channel::CheckConfig, Path::new("/etc/polywan/config.toml"))
+            .unwrap();
+        let finding = serde_json::to_value(&finding).unwrap();
+        assert_eq!(finding["summary"], own.summary.as_deref().unwrap());
+        assert_eq!(finding["detail"], own.message);
     }
 
     #[test]

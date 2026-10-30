@@ -1315,8 +1315,10 @@ pub async fn run(opts: Options) -> Result<()> {
     let (observer_tx, observer_rx) = mpsc::channel(64);
     let (reconciler_tx, reconciler_rx) = mpsc::channel(64);
     if !opts.dry_run {
-        // IMPL-7, FR-PORTAL-2: windows left by a crash end before any other
-        // mutation (offload objects: package 11).
+        // IMPL-7, FR-OFL-9: offload objects and windows left by a crash end
+        // before any other mutation (FR-PORTAL-2); then this run's removal
+        // is prepared for `remove-offload`.
+        start_offload(&cfg, state::runtime_dir(&opts.lock)).await;
         end_windows(&cfg, layout, &system, &client).await;
         if rewrite_drain {
             state_dir.write_drain(&drain).context("writing the drain state")?;
@@ -1713,6 +1715,37 @@ fn supervise(tasks: Vec<(&'static str, Ended)>) -> Ended {
 /// it, whatever `on_shutdown`, and a start before any other mutation, so
 /// that no window outlives the run that opened it. Failures are logged:
 /// the kernel's timeouts end the set elements anyway (FR-KS-4).
+/// IMPL-7, FR-OFL-9 (design note 11 D10): offload objects that a previous
+/// run left (a crash, a stop whose removal failed) go before any other
+/// mutation, in managed mode, by that run's prepared removal when it is
+/// trusted and passes the grammar, else by this release's; then this run's
+/// removal is written for `polywan remove-offload`. A failure is a warning:
+/// the start's first replacement of the table removes them too.
+async fn start_offload(cfg: &Resolved, runtime_dir: &std::path::Path) {
+    use crate::offload::remove;
+    let nft = &cfg.firewall.nft_path;
+    if cfg.firewall.mode == FirewallMode::Managed {
+        let text = match remove::read(runtime_dir) {
+            Ok(Some(p)) => p.text,
+            Ok(None) => nft::offload_removal(),
+            Err(e) => {
+                warn!("{e}: the removal of this release is used instead");
+                nft::offload_removal()
+            }
+        };
+        match remove::apply(nft, &text).await {
+            Ok(remove::Removed::Applied) => info!("offload objects left by an earlier run removed"),
+            Ok(remove::Removed::Nothing) => {}
+            Err(e) => warn!(
+                "removing the offload objects left by an earlier run: {e}; the first replacement of the table removes them"
+            ),
+        }
+    }
+    if let Err(e) = remove::write(runtime_dir, nft) {
+        warn!("{e}: `polywan remove-offload` will use the removal of its own release");
+    }
+}
+
 async fn end_windows(cfg: &Resolved, layout: Layout, system: &System, client: &Client) {
     if cfg.firewall.mode == FirewallMode::Managed {
         match nftctl::table(&cfg.firewall.nft_path).await {
@@ -8361,8 +8394,11 @@ impl Daemon {
                 Ok(None) | Err(_) => break,
             }
         }
-        // IMPL-7: every stop ends the windows (and package 11 the offload
-        // objects).
+        // IMPL-7: every stop removes the offload objects (FR-OFL-9) and ends
+        // the windows.
+        if self.cfg.firewall.mode == FirewallMode::Managed {
+            self.stop_offload().await;
+        }
         match Client::new() {
             Ok(c) => end_windows(&self.cfg, self.layout, &self.system, &c).await,
             Err(e) => warn!("ending the windows: {e}"),
@@ -8410,6 +8446,44 @@ impl Daemon {
             crate::cleanup::run(&self.cfg.config, &self.state_dir).await?;
         }
         Ok(())
+    }
+
+    /// FR-OFL-9, IMPL-7 (design note 11 D10): every stop removes the
+    /// offload objects, whatever `on_shutdown`: the table without them (nor
+    /// the windows' elements, which end too), verified by reading it back,
+    /// else the removal by fixed names; `polywan remove-offload`, after the
+    /// exit, is the last resort.
+    async fn stop_offload(&mut self) {
+        let nft = self.cfg.firewall.nft_path.clone();
+        match nftctl::table(&nft).await {
+            Ok(None) => return,
+            Ok(Some(l)) if !l.holds_flowtable() => return,
+            _ => {}
+        }
+        let inputs = TableInputs {
+            windows: Vec::new(),
+            offload: None,
+            ..self.nft_inputs.clone()
+        };
+        let table = nft_table(&self.cfg, &inputs);
+        let replaced = match state::boottime_ms() {
+            Ok(now) => nftctl::apply(&nft, &table.transaction(now)).await,
+            Err(e) => Err(format!("reading CLOCK_BOOTTIME: {e}")),
+        };
+        let verified = replaced.is_ok() && matches!(nftctl::table(&nft).await, Ok(Some(l)) if !l.holds_flowtable());
+        if verified {
+            info!("offload objects removed");
+            return;
+        }
+        if let Err(e) = replaced {
+            warn!("replacing the table without the offload objects: {e}; they are removed by name");
+        }
+        match crate::offload::remove::apply(&nft, &nft::offload_removal()).await {
+            Ok(_) => info!("offload objects removed by name"),
+            Err(e) => {
+                error!("offload removal failed at the stop: {e}; `polywan remove-offload` tries again after the exit")
+            }
+        }
     }
 
     fn dry_run(&mut self) -> Result<()> {

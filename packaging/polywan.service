@@ -14,6 +14,10 @@ Type=notify
 NotifyAccess=main
 ExecStart=/usr/bin/polywan run
 ExecReload=/usr/bin/polywan reload
+# After any exit of the daemon, SIGKILL included: no flowtable of PolyWAN's
+# outlives it. Without "-": the unit ends failed only when the removal
+# fails, with offload's guarantees unavailable (FR-OFL-9).
+ExecStopPost=/usr/bin/polywan remove-offload
 Restart=always
 RestartSec=5s
 RestartPreventExitStatus=78

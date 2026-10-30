@@ -530,6 +530,9 @@ pub struct Diagnostic {
     pub line: Option<usize>,
     pub key: String,
     pub message: String,
+    /// The short line of a two-level text (FR-API-7's summary), when it is
+    /// not the message itself, which is then the detail.
+    pub summary: Option<String>,
     pub code: Code,
     pub severity: CheckSeverity,
     pub object: Object,
@@ -548,6 +551,7 @@ impl Diagnostic {
             line: None,
             key: key.into(),
             message: message.into(),
+            summary: None,
             code,
             severity,
             object,
@@ -568,6 +572,12 @@ impl Diagnostic {
     /// A refusal of the file: `config_invalid` at the line and key.
     pub fn invalid(line: Option<usize>, key: impl Into<String>, message: impl Into<String>) -> Diagnostic {
         Diagnostic::error(Code::ConfigInvalid, Object::daemon(), key, message).at(line)
+    }
+
+    /// With a summary of its own: the message is then the detail.
+    pub fn summarised(mut self, summary: impl Into<String>) -> Diagnostic {
+        self.summary = Some(summary.into());
+        self
     }
 
     /// The line it applies to.
@@ -591,7 +601,7 @@ impl Diagnostic {
             self.code,
             severity,
             self.object.clone(),
-            self.to_string(),
+            self.summary.clone().unwrap_or_else(|| self.to_string()),
             self.message.clone(),
             since.to_owned(),
         ))
@@ -599,10 +609,10 @@ impl Diagnostic {
 
     /// The finding of `check-config` or of `reload`'s answer (FR-CFG-8).
     pub fn finding(&self, channel: Channel, file: &Path) -> Option<CheckFinding> {
-        let summary = if self.key.is_empty() {
-            self.message.clone()
-        } else {
-            format!("{}: {}", self.key, self.message)
+        let summary = match (&self.summary, self.key.is_empty()) {
+            (Some(s), _) => s.clone(),
+            (None, true) => self.message.clone(),
+            (None, false) => format!("{}: {}", self.key, self.message),
         };
         let f = logged(CheckFinding::new(
             channel,
