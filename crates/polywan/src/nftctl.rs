@@ -460,14 +460,24 @@ impl Listing {
     /// from being deleted), which is what a removal's read-back verifies
     /// (FR-OFL-9).
     pub fn holds_flowtable(&self) -> bool {
-        self.structure
-            .get("nftables")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|o| o.get("flowtable"))
-            .any(|f| f.get("name").and_then(Value::as_str) == Some(nft::FLOWTABLE))
+        lists_flowtable(&self.structure)
     }
+}
+
+/// Whether a JSON listing (of the table, or of the flowtables) shows
+/// PolyWAN's flowtable.
+pub fn lists_flowtable(listing: &Value) -> bool {
+    listing
+        .get("nftables")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.get("flowtable"))
+        .any(|f| {
+            f.get("family").and_then(Value::as_str) == Some("inet")
+                && f.get("table").and_then(Value::as_str) == Some(nft::TABLE)
+                && f.get("name").and_then(Value::as_str) == Some(nft::FLOWTABLE)
+        })
 }
 
 /// The normalised listing of PolyWAN's table, `None` if it does not exist.
@@ -1086,10 +1096,13 @@ mod tests {
             r#",{"flowtable":{"family":"inet","name":"ofl_ft","table":"polywan","handle":7,"hook":"ingress","prio":2147483647,"dev":["lan","wana"]}}"#,
         );
         assert!(held.holds_flowtable());
-        assert!(
-            !listing(r#",{"flowtable":{"family":"inet","name":"other","table":"polywan","handle":7}}"#)
-                .holds_flowtable()
-        );
+        for other in [
+            r#",{"flowtable":{"family":"inet","name":"other","table":"polywan","handle":7}}"#,
+            r#",{"flowtable":{"family":"inet","name":"ofl_ft","table":"fw4","handle":7}}"#,
+            r#",{"flowtable":{"family":"ip","name":"ofl_ft","table":"polywan","handle":7}}"#,
+        ] {
+            assert!(!listing(other).holds_flowtable(), "{other}");
+        }
     }
 
     fn table_with(sets: Vec<nft::Set>) -> nft::Table {

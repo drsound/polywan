@@ -14,6 +14,7 @@ use testbed::Topology;
 use testbed::plan::{self, Family, Node};
 use testbed::polywan::{self, HealthSpec, Polywan};
 
+use ::polywan::doc::Code;
 use ::polywan::netlink::conntrack::{Entry, IPPROTO_TCP};
 use common::*;
 
@@ -152,20 +153,19 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
             )
         })?;
     }
-    let before = f.log().matches("offload retirement completed").count();
-    let handle = flowtable_handle(&t)?;
+    // What a link change retires as; a neighbour new to the cache may
+    // retire meanwhile, and the flowtable with it.
+    let link_retirements = || {
+        let log = f.log();
+        log.matches(&completed("link")).count() + log.matches(&completed("foreign_routing")).count()
+    };
+    let before = link_retirements();
     t.router()
         .sh("ip link set lan promisc on && ip link set lan promisc off")?;
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(
-        f.log().matches("offload retirement completed").count(),
-        before,
-        "a promiscuity toggle retired:\n{}",
-        f.log()
-    );
-    assert_eq!(flowtable_handle(&t)?, handle, "the flowtable stays");
+    assert_eq!(link_retirements(), before, "a promiscuity toggle retired:\n{}", f.log());
     for d in dsts {
-        assert!(tcp_entry(&t, d)?.is_some_and(|e| e.offloaded()), "still accelerated");
+        wait_offloaded(&t, d, true, Duration::from_secs(5)).context("after the promiscuity toggle")?;
     }
     Ok(())
 }
@@ -319,15 +319,9 @@ fn as73_an_overflowing_bridge_is_named_and_unknown_addresses_retire() -> Result<
         1,
         Duration::from_secs(60),
     )?;
-    let overflow = |s: &serde_json::Value| {
-        s["findings"]
-            .as_array()
-            .and_then(|v| v.iter().find(|f| f["code"] == "offload_neighbour_overflow"))
-            .cloned()
-    };
     let mut finding = None;
     t.wait_for("the overflow's finding", Duration::from_secs(5), || {
-        finding = overflow(&f.status()?);
+        finding = common::finding(&f.status()?, Code::OffloadNeighbourOverflow).cloned();
         Ok(finding.is_some())
     })?;
     let finding = finding.context("checked")?;
@@ -435,11 +429,6 @@ fn as73_retirements_wait_for_an_application_in_flight() -> Result<()> {
     Ok(())
 }
 
-/// Whether PolyWAN's flowtable exists.
-fn flowtable_exists(t: &Topology) -> Result<bool> {
-    Ok(t.router().sh("nft list flowtables")?.contains("ofl_ft"))
-}
-
 /// AS-74 (part, FR-OFL-9): a failed retirement is retried once at once;
 /// when the retry fails too, offload is suspended with
 /// `offload_retirement_failed` and its objects are removed by name at once,
@@ -490,9 +479,7 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     assert_eq!(s["offload"]["state"], "suspended", "{}", s["offload"]);
     assert_eq!(s["offload"]["reasons"][0]["code"], "offload_retirement_failed");
     assert!(
-        s["findings"]
-            .as_array()
-            .is_some_and(|v| v.iter().any(|f| f["code"] == "offload_retirement_failed")),
+        common::finding(&s, Code::OffloadRetirementFailed).is_some(),
         "{}",
         s["findings"]
     );
@@ -617,10 +604,7 @@ fn as74_a_short_udp_timeout_suspends_before_6_14() -> Result<()> {
     )?;
     assert!(!flowtable_exists(&t)?);
     let s = f.status()?;
-    let finding = s["findings"]
-        .as_array()
-        .and_then(|v| v.iter().find(|f| f["code"] == "offload_udp_timeout").cloned())
-        .with_context(|| format!("{}", s["findings"]))?;
+    let finding = common::finding(&s, Code::OffloadUdpTimeout).with_context(|| format!("{}", s["findings"]))?;
     assert!(
         finding["summary"]
             .as_str()
@@ -676,6 +660,14 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
         _ => None,
     };
     let first_port = port(&first);
+    // The status's sample counts it. Later, a retirement (a neighbour new
+    // to the cache) can let another connection's evidence take the sets of
+    // one element: none is accelerated then.
+    f.wait_status(&t, "the accelerated connection sampled", Duration::from_secs(35), |s| {
+        s["offload"]["flowtable"]["connections"]
+            .as_u64()
+            .is_some_and(|n| n >= 1)
+    })?;
     // New connections to the same server are refused evidence: they work,
     // on the slow path.
     let _others: Vec<_> = (0..3)
@@ -720,9 +712,6 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
             }) && s["offload"]["evidence"]["failed_updates"]
                 .as_u64()
                 .is_some_and(|n| n > 0)
-                && s["offload"]["flowtable"]["connections"]
-                    .as_u64()
-                    .is_some_and(|n| n >= 1)
                 && reasons.iter().any(|r| r["code"] == "offload_evidence_pressure")
         },
     )
@@ -730,11 +719,7 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
     // A warning: offload stays active.
     assert_eq!(last["offload"]["state"], "active", "{:#}", last["offload"]);
     assert!(
-        last["findings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|x| x["code"] == "offload_evidence_pressure" && x["severity"] == "warning"),
+        common::finding(&last, Code::OffloadEvidencePressure).is_some_and(|x| x["severity"] == "warning"),
         "{:#}",
         last["findings"]
     );

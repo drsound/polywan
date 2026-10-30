@@ -57,11 +57,11 @@ impl Findings {
         self.items.iter().any(Diagnostic::is_error)
     }
 
-    /// An error with a two-level text: its summary, and the detail with the
-    /// remedy first.
-    pub fn error_summarised(&mut self, code: Code, object: Object, summary: String, detail: String) {
+    /// A finding with a two-level text: its summary, and the detail with
+    /// the remedy first.
+    pub fn summarised(&mut self, code: Code, severity: CheckSeverity, object: Object, summary: String, detail: String) {
         self.items
-            .push(Diagnostic::new(code, CheckSeverity::Error, object, "", detail).summarised(summary));
+            .push(Diagnostic::new(code, severity, object, "", detail).summarised(summary));
     }
 
     /// The messages of the errors.
@@ -151,15 +151,12 @@ pub fn offload_inactive(cfg: &Resolved, release: Option<&crate::offload::kernel:
     let mut f = Findings::default();
     if let Some(i) = crate::offload::inactive(cfg, release) {
         let (summary, detail) = crate::offload::status::inactive_texts(&i);
-        f.items.push(
-            Diagnostic::new(
-                Code::OffloadInactive,
-                CheckSeverity::Info,
-                Object::new(ObjectKind::Offload, i.code()),
-                "",
-                detail,
-            )
-            .summarised(summary),
+        f.summarised(
+            Code::OffloadInactive,
+            CheckSeverity::Info,
+            Object::new(ObjectKind::Offload, i.code()),
+            summary,
+            detail,
         );
     }
     f
@@ -177,15 +174,12 @@ pub fn offload_udp_timeout(cfg: &Resolved, release: Option<&crate::offload::kern
     {
         let reconcile = crate::duration::format(cfg.routing.reconcile_interval);
         let (summary, detail) = crate::offload::status::udp_timeout_texts(cfg.routing.flow_offload, values, &reconcile);
-        f.items.push(
-            Diagnostic::new(
-                Code::OffloadUdpTimeout,
-                CheckSeverity::Warning,
-                Object::new(ObjectKind::Offload, "offload"),
-                "",
-                detail,
-            )
-            .summarised(summary),
+        f.summarised(
+            Code::OffloadUdpTimeout,
+            CheckSeverity::Warning,
+            Object::new(ObjectKind::Offload, "offload"),
+            summary,
+            detail,
         );
     }
     f
@@ -761,8 +755,9 @@ pub fn flowtables(ruleset: &Value, config: &Resolved) -> Findings {
                     .iter()
                     .any(|d| d.object == Object::new(ObjectKind::Flowtable, &ft))
             {
-                v.error_summarised(
+                v.summarised(
                     Code::ForeignFlowtable,
+                    CheckSeverity::Error,
                     Object::new(ObjectKind::Flowtable, &ft),
                     format!("PolyWAN's flowtable {ft} is left over from an earlier run in managed firewall mode"),
                     "Run `polywan remove-offload` (or `polywan cleanup` with PolyWAN stopped) to remove it. Why: in external firewall mode PolyWAN installs no flowtable, and this one, left by a run in managed mode whose removal did not complete, still accelerates connections past PolyWAN's line choice and kill switch (FR-CT-2)".to_owned(),
@@ -973,7 +968,7 @@ pub fn networkd_running() -> bool {
 /// The real UID in the text of `/proc/PID/status` (`Uid:` real, effective,
 /// saved, file system). Unlike the owner of `/proc/PID`, it does not turn
 /// into root for a process that is not dumpable.
-fn real_uid(status: &str) -> Option<u32> {
+pub(crate) fn real_uid(status: &str) -> Option<u32> {
     status
         .lines()
         .find_map(|l| l.strip_prefix("Uid:"))?

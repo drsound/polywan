@@ -281,6 +281,12 @@ pub enum Done {
         seq: u64,
         sample: crate::offload::evidence::Sample,
     },
+    /// Offload's inputs read from the system (IMPL-4); `None` when the
+    /// read panicked.
+    OffloadRead {
+        seq: u64,
+        read: Option<Box<crate::offload::Read>>,
+    },
     IptablesRaw {
         seq: u64,
         saved: Result<Vec<(Family, String)>, String>,
@@ -522,6 +528,25 @@ impl Lanes {
         self.handle.spawn(async move {
             let sample = crate::offload::evidence::sample(sets).await;
             let _ = done.send(Done::OffloadSample { seq, sample }.into()).await;
+        });
+    }
+
+    /// Reads offload's inputs (`offload::read`), off the State's thread.
+    pub fn offload_read(
+        &self,
+        seq: u64,
+        configured: std::collections::BTreeSet<String>,
+        ether: std::collections::BTreeSet<String>,
+        clock: crate::offload::pppd::Clock,
+        kernel: Option<crate::offload::kernel::Release>,
+    ) {
+        let done = self.done.clone();
+        self.handle.spawn(async move {
+            let read = tokio::task::spawn_blocking(move || crate::offload::read(configured, ether, clock, kernel))
+                .await
+                .ok()
+                .map(Box::new);
+            let _ = done.send(Done::OffloadRead { seq, read }.into()).await;
         });
     }
 
@@ -840,20 +865,16 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
     while let Some(job) = jobs.recv().await {
         let report = match job {
             NftJob::Apply { seq, nft, change } => {
-                // A retirement keeps the structure listed; a removal is
-                // read back whatever its outcome, since `ENOENT` may mean
-                // that nothing was installed (FR-OFL-9).
-                let (listed, always) = match &change {
-                    crate::nft::Change::Retire(_) => (false, false),
-                    crate::nft::Change::RemoveOffload => (true, true),
-                    _ => (true, false),
-                };
-                // The fault-injection step of the nftables operation (AS-27).
-                let step = match &change {
-                    crate::nft::Change::Replace(_) => crate::reconcile::Op::ApplyNft.to_string(),
-                    crate::nft::Change::Elements(..) => "apply the nftables elements".to_owned(),
-                    crate::nft::Change::Retire(_) => "retire the offload objects".to_owned(),
-                    crate::nft::Change::RemoveOffload => "remove the offload objects".to_owned(),
+                // The fault-injection step of the nftables operation
+                // (AS-27). A retirement keeps the structure listed; a
+                // removal is read back whatever its outcome, since `ENOENT`
+                // may mean that nothing was installed (FR-OFL-9); other
+                // changes when they succeed.
+                let (step, read_back) = match &change {
+                    crate::nft::Change::Replace(_) => (crate::reconcile::Op::ApplyNft.to_string(), None),
+                    crate::nft::Change::Elements(..) => ("apply the nftables elements".to_owned(), None),
+                    crate::nft::Change::Retire(_) => ("retire the offload objects".to_owned(), Some(false)),
+                    crate::nft::Change::RemoveOffload => ("remove the offload objects".to_owned(), Some(true)),
                 };
                 crate::test_hooks::hold_nft(&step).await;
                 let text = crate::test_hooks::step(step)
@@ -864,7 +885,7 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
                     Ok(t) => nftctl::apply(&nft, &t).await,
                     Err(e) => Err(e),
                 };
-                let listing = if listed && (always || result.is_ok()) {
+                let listing = if read_back.unwrap_or(result.is_ok()) {
                     Some(nftctl::table(&nft).await)
                 } else {
                     None

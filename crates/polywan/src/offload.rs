@@ -234,16 +234,64 @@ pub struct Runtime {
     pub sample_began: Option<tokio::time::Instant>,
     pub sample_flight: Option<(u64, u64)>,
     pub sets_changes: u64,
-    /// FR-OFL-3's PPP inputs (owner O6): the pppd finding of each
-    /// configured interface that is a PPP device, the devices
-    /// `/proc/net/pppoe` lists, read again when due (startup, full
-    /// reconciliations, a link or address change of a PPP device) or when
-    /// the configured PPP devices change, and the offsets between the wall
-    /// and boot clocks the pppd reader compares with.
+    /// The system's inputs read off the State's thread (IMPL-4, [`read`]):
+    /// FR-OFL-3's PPP inputs (owner O6), the pppd finding of each
+    /// configured interface that is a PPP device and the devices
+    /// `/proc/net/pppoe` lists, with the offsets between the wall and boot
+    /// clocks the pppd reader compares with; and night decision 22's UDP
+    /// timeouts. Read again when due (startup, full reconciliations, a link
+    /// or address change of a PPP device) or when a configured PPP device
+    /// has no finding yet, one read at a time; whether one completed.
     pub pppd: BTreeMap<String, ppp::Finding>,
     pub pppoe_sessions: BTreeSet<String>,
-    pub ppp_due: bool,
     pub ppp_clock: pppd::Clock,
+    pub read_due: bool,
+    pub read_flight: Option<(u64, BTreeSet<String>)>,
+    pub read_once: bool,
+}
+
+/// What [`read`] found.
+#[derive(Clone, Debug)]
+pub struct Read {
+    pub pppd: BTreeMap<String, ppp::Finding>,
+    pub sessions: BTreeSet<String>,
+    pub clock: pppd::Clock,
+    pub udp_timeouts: Option<(u64, u64)>,
+}
+
+/// Reads offload's inputs from the system (blocking: small files of
+/// `/proc`, `/run` and `/etc/ppp`, the user database, the clock record's
+/// write): the pppd finding of each PPP device of `configured`, whose
+/// lower devices are plain Ethernet when in `ether`, the PPPoE sessions'
+/// devices when there are any, the clock offsets observed into `clock`,
+/// and the UDP timeouts on `kernel`.
+pub fn read(
+    configured: BTreeSet<String>,
+    ether: BTreeSet<String>,
+    mut clock: pppd::Clock,
+    kernel: Option<Release>,
+) -> Read {
+    clock.observe();
+    let sessions = if configured.is_empty() {
+        BTreeSet::new()
+    } else {
+        ppp::read_session_devices().unwrap_or_default()
+    };
+    let paths = pppd::Paths::system();
+    let is_ether = |n: &str| ether.contains(n);
+    let pppd = configured
+        .into_iter()
+        .map(|n| {
+            let finding = pppd::read(&paths, &n, &is_ether, &clock);
+            (n, finding)
+        })
+        .collect();
+    Read {
+        pppd,
+        sessions,
+        clock,
+        udp_timeouts: udp_timeouts(kernel.as_ref(), netfilter_sysctl),
+    }
 }
 
 impl Runtime {
@@ -273,43 +321,56 @@ impl Runtime {
             sets_changes: 0,
             pppd: BTreeMap::new(),
             pppoe_sessions: BTreeSet::new(),
-            ppp_due: true,
             ppp_clock: pppd::Clock::default(),
+            read_due: true,
+            read_flight: None,
+            read_once: false,
         }
     }
 
-    /// FR-OFL-3's PPP devices' identification under the generator's
-    /// `names`, from NetworkManager's findings (`network_manager`, by
-    /// interface) and pppd's, read again when due (blocking: small files of
-    /// `/proc`, `/run` and `/etc/ppp`).
-    pub fn ppp_identities(
-        &mut self,
-        names: &nft::Snapshot,
-        links: &BTreeMap<u32, ObservedLink>,
-        network_manager: Option<&BTreeMap<String, ppp::Finding>>,
-    ) -> BTreeMap<String, PppIdentity> {
-        let configured: BTreeSet<&String> = names
+    /// The configured interfaces that are PPP devices, under the
+    /// generator's `names`.
+    pub fn ppp_configured(names: &nft::Snapshot, links: &BTreeMap<u32, ObservedLink>) -> BTreeSet<String> {
+        names
             .uplinks
             .values()
             .chain(names.downlinks.values())
             .filter(|n| links.values().any(|l| l.name == **n && l.ppp))
-            .collect();
-        if std::mem::take(&mut self.ppp_due) || !configured.iter().copied().eq(self.pppd.keys()) {
-            self.ppp_clock.observe();
-            self.pppoe_sessions = ppp::read_session_devices().unwrap_or_default();
-            let ether = |n: &str| links.values().any(|l| l.name == n && l.stack.ether);
-            let paths = pppd::Paths::system();
-            self.pppd = configured
-                .into_iter()
-                .map(|n| (n.clone(), pppd::read(&paths, n, &ether, &self.ppp_clock)))
-                .collect();
-        }
-        self.pppd
+            .cloned()
+            .collect()
+    }
+
+    /// Whether the plan must wait for a read: none completed yet, or a
+    /// configured PPP device has no pppd finding.
+    pub fn read_pending(&self, configured: &BTreeSet<String>) -> bool {
+        !self.read_once || configured.iter().any(|n| !self.pppd.contains_key(n))
+    }
+
+    /// A read's results; whether the plan's inputs changed.
+    pub fn take_read(&mut self, read: Read) -> bool {
+        let changed = !self.read_once || self.pppd != read.pppd || self.pppoe_sessions != read.sessions;
+        self.pppd = read.pppd;
+        self.pppoe_sessions = read.sessions;
+        self.ppp_clock = read.clock;
+        self.read_once = true;
+        changed
+    }
+
+    /// FR-OFL-3's identification of the `configured` PPP devices, from
+    /// NetworkManager's findings (`network_manager`, by interface) and
+    /// pppd's last read.
+    pub fn ppp_identities(
+        &self,
+        configured: &BTreeSet<String>,
+        network_manager: Option<&BTreeMap<String, ppp::Finding>>,
+    ) -> BTreeMap<String, PppIdentity> {
+        configured
             .iter()
-            .map(|(name, pppd)| {
+            .map(|name| {
                 let nm = network_manager
                     .and_then(|m| m.get(name))
                     .unwrap_or(&ppp::Finding::Unknown);
+                let pppd = self.pppd.get(name).unwrap_or(&ppp::Finding::Unknown);
                 (name.clone(), ppp::identify(nm, pppd, &self.pppoe_sessions))
             })
             .collect()
@@ -371,11 +432,7 @@ pub fn udp_timeouts_short((stream, flowtable): (u64, u64)) -> bool {
 
 /// Reads a sysctl below `/proc/sys/net/netfilter`.
 pub fn netfilter_sysctl(name: &str) -> Option<u64> {
-    std::fs::read_to_string(format!("/proc/sys/net/netfilter/{name}"))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+    crate::sysctl::read(&format!("net/netfilter/{name}")).ok()?.parse().ok()
 }
 
 /// Whether a link notification of a device in a listed stack retires

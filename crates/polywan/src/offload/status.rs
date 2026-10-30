@@ -256,6 +256,10 @@ pub fn udp_timeout_texts(
 /// The texts of a reason's finding, for PolyWAN's own reasons (FR-OFL-5,
 /// FR-OFL-9); `None` for a reason with a finding of its own elsewhere
 /// (`foreign_flowtable`, `ownership_conflict`).
+// The approved texts below write these numbers out ("16 384 addresses",
+// "after 5 minutes").
+const _: () = assert!(super::neigh::CAPACITY == 16_384 && super::evidence::PRESSURE_CLEAR_MS == 300_000);
+
 fn reason_texts(r: &OffloadReason, cfg: &Resolved, udp: Option<(u64, u64)>) -> Option<(String, String)> {
     let reconcile = crate::duration::format(cfg.routing.reconcile_interval);
     Some(match r.code {

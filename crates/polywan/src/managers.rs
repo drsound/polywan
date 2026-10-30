@@ -135,15 +135,15 @@ async fn ppp(c: &zbus::Connection, nm: &zbus::Proxy<'_>) -> zbus::Result<BTreeMa
             } else {
                 Finding::NotPppoe
             };
-            match found.entry(interface) {
-                std::collections::btree_map::Entry::Vacant(v) => {
-                    v.insert(finding);
-                }
-                std::collections::btree_map::Entry::Occupied(mut o) if *o.get() != finding => {
-                    o.insert(Finding::Unknown);
-                }
-                std::collections::btree_map::Entry::Occupied(_) => {}
-            }
+            // Connections that disagree on a device make it unknown.
+            found
+                .entry(interface)
+                .and_modify(|f| {
+                    if *f != finding {
+                        *f = Finding::Unknown;
+                    }
+                })
+                .or_insert(finding);
         }
     }
     Ok(found)

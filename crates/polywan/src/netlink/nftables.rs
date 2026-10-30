@@ -317,16 +317,14 @@ fn elements_request(seq: u32, table: &str, set: &str) -> Vec<u8> {
         v.push(0);
         attribute(&mut attrs, kind, &v);
     }
-    let len = HEADER + NFGENMSG + attrs.len();
-    let mut m = Vec::with_capacity(len);
-    m.extend_from_slice(&(len as u32).to_ne_bytes());
-    m.extend_from_slice(&((SUBSYSTEM << 8) | GET_SET_ELEMENTS).to_ne_bytes());
-    m.extend_from_slice(&(netlink_packet_core::NLM_F_REQUEST | netlink_packet_core::NLM_F_DUMP).to_ne_bytes());
-    m.extend_from_slice(&seq.to_ne_bytes());
-    m.extend_from_slice(&0u32.to_ne_bytes());
-    m.extend_from_slice(&[INET, 0, 0, 0]);
-    m.extend_from_slice(&attrs);
-    m
+    super::conntrack::nfnetlink_message(
+        SUBSYSTEM,
+        GET_SET_ELEMENTS,
+        netlink_packet_core::NLM_F_REQUEST | netlink_packet_core::NLM_F_DUMP,
+        seq,
+        INET,
+        &attrs,
+    )
 }
 
 /// Adds the elements of one datagram of the dump of `seq` to `count`,

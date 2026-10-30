@@ -318,10 +318,15 @@ pub struct Batch {
 
 /// A ctnetlink request: header, `nfgenmsg`, attributes.
 fn message(kind: u16, flags: u16, seq: u32, family: u8, attrs: &[u8]) -> Vec<u8> {
+    nfnetlink_message(NFNL_SUBSYS_CTNETLINK, kind, flags, seq, family, attrs)
+}
+
+/// A request of nfnetlink's `subsystem`: header, `nfgenmsg`, attributes.
+pub(super) fn nfnetlink_message(subsystem: u16, kind: u16, flags: u16, seq: u32, family: u8, attrs: &[u8]) -> Vec<u8> {
     let len = NLMSG_HEADER + NFGEN_HEADER + attrs.len();
     let mut m = Vec::with_capacity(len);
     m.extend_from_slice(&(len as u32).to_ne_bytes());
-    m.extend_from_slice(&((NFNL_SUBSYS_CTNETLINK << 8) | kind).to_ne_bytes());
+    m.extend_from_slice(&((subsystem << 8) | kind).to_ne_bytes());
     m.extend_from_slice(&flags.to_ne_bytes());
     m.extend_from_slice(&seq.to_ne_bytes());
     m.extend_from_slice(&0u32.to_ne_bytes());

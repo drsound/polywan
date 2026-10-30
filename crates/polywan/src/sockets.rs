@@ -50,7 +50,12 @@ fn sanitise(s: &str, max: usize) -> String {
 /// A process's start time (field 22 of `/proc/PID/stat`), which tells a
 /// process from a later one with the same identifier.
 fn start_time(pid: u32) -> Option<u64> {
-    let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    stat_start_time(&fs::read(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// The start time in the text of `/proc/PID/stat` (`USER_HZ` ticks since
+/// boot).
+pub(crate) fn stat_start_time(stat: &[u8]) -> Option<u64> {
     // The name in parentheses may hold spaces and bytes of any kind: the
     // fields after it, ASCII.
     let rest = stat.get(stat.iter().rposition(|b| *b == b')')? + 2..)?;

@@ -594,6 +594,11 @@ pub fn no_server_traffic(all: &[(Uplink, testbed::capture::Packet)], what: &str)
     );
 }
 
+/// Whether PolyWAN's flowtable exists in the router namespace.
+pub fn flowtable_exists(t: &Topology) -> Result<bool> {
+    Ok(t.router().sh("nft list flowtables")?.contains("ofl_ft"))
+}
+
 /// The active finding of `code` in a status document.
 pub fn finding(status: &serde_json::Value, code: ::polywan::doc::Code) -> Option<&serde_json::Value> {
     status["findings"]

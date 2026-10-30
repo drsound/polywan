@@ -16,8 +16,6 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
 use crate::{nft, nftctl, state};
 
 /// The prepared script's name in the runtime directory.
@@ -92,25 +90,19 @@ pub fn read(runtime_dir: &Path) -> Result<Option<Prepared>, String> {
     }
 }
 
+/// [`read`], with a warning when the script cannot be used: the caller
+/// then uses this release's removal.
+pub fn prepared(runtime_dir: &Path) -> Option<Prepared> {
+    read(runtime_dir).unwrap_or_else(|e| {
+        tracing::warn!("{e}: the removal of this release is used instead");
+        None
+    })
+}
+
 /// Writes the script for `nft_path` in `runtime_dir`, atomically and with
 /// mode 0600.
 pub fn write(runtime_dir: &Path, nft_path: &Path) -> Result<(), String> {
     state::write_atomic(&runtime_dir.join(SCRIPT), script(nft_path).as_bytes()).map_err(|e| e.to_string())
-}
-
-/// Whether a JSON listing of the flowtables shows PolyWAN's.
-pub fn listed(flowtables: &Value) -> bool {
-    flowtables
-        .get("nftables")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|o| o.get("flowtable"))
-        .any(|f| {
-            f.get("family").and_then(Value::as_str) == Some("inet")
-                && f.get("table").and_then(Value::as_str) == Some(nft::TABLE)
-                && f.get("name").and_then(Value::as_str) == Some(nft::FLOWTABLE)
-        })
 }
 
 /// What a removal did.
@@ -127,13 +119,16 @@ pub enum Removed {
 /// PolyWAN's absent. A failed application is a failure unless a listing
 /// then proves the flowtable absent (removed meanwhile).
 pub async fn apply(nft: &Path, text: &str) -> Result<Removed, String> {
-    if nftctl::flowtables(nft).await.is_ok_and(|v| !listed(&v)) {
+    if nftctl::flowtables(nft)
+        .await
+        .is_ok_and(|v| !nftctl::lists_flowtable(&v))
+    {
         return Ok(Removed::Nothing);
     }
     match nftctl::apply(nft, text).await {
         Ok(()) => Ok(Removed::Applied),
         Err(e) => match nftctl::flowtables(nft).await {
-            Ok(v) if !listed(&v) => Ok(Removed::Nothing),
+            Ok(v) if !nftctl::lists_flowtable(&v) => Ok(Removed::Nothing),
             _ => Err(e),
         },
     }
@@ -164,13 +159,7 @@ pub async fn command(lock: &Path) -> anyhow::Result<()> {
             None
         }
     };
-    let prepared = match read(state::runtime_dir(lock)) {
-        Ok(p) => p,
-        Err(e) => {
-            warn!("{e}: the removal of this release is used instead");
-            None
-        }
-    };
+    let prepared = prepared(state::runtime_dir(lock));
     let trusted = |p: &Path| !crate::checks::executable(p, "nft").has_errors();
     let nft = match prepared.as_ref().and_then(|p| p.nft_path.clone()) {
         Some(p) if trusted(&p) => p,
@@ -232,22 +221,5 @@ mod tests {
             assert!(parse(bad.as_bytes()).is_err(), "{bad:?}");
         }
         assert!(parse(&[0xff, b'\n']).is_err());
-    }
-
-    #[test]
-    fn the_listing_tells_polywans_flowtable() {
-        let v = |ft: &str| -> Value {
-            serde_json::from_str(&format!(r#"{{"nftables":[{{"metainfo":{{}}}}{ft}]}}"#)).unwrap()
-        };
-        assert!(!listed(&v("")));
-        assert!(listed(&v(
-            r#",{"flowtable":{"family":"inet","table":"polywan","name":"ofl_ft","handle":3}}"#
-        )));
-        assert!(!listed(&v(
-            r#",{"flowtable":{"family":"inet","table":"fw4","name":"ft","handle":3}}"#
-        )));
-        assert!(!listed(&v(
-            r#",{"flowtable":{"family":"ip","table":"polywan","name":"ofl_ft","handle":3}}"#
-        )));
     }
 }

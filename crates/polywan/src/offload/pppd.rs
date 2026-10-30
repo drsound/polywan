@@ -438,7 +438,7 @@ fn number(word: &str) -> Option<u64> {
 /// The finding of a pppd with command line `argv` (its first word the
 /// program) and `user` its `~/.ppprc` (`None` when pppd reads none: no
 /// home directory), with the modification times of every file read.
-fn options(env: &Env, argv: &[String], user: Option<Source>) -> Result<(Finding, Vec<i64>, Parsed), Unknown> {
+fn options(env: &Env, argv: &[String], user: Option<Source>) -> Result<(Finding, Parsed), Unknown> {
     let mut p = Parser {
         env,
         plugins: Vec::new(),
@@ -465,8 +465,7 @@ fn options(env: &Env, argv: &[String], user: Option<Source>) -> Result<(Finding,
         // No device option: pppd's own terminal, a serial line.
         Some((Transport::Other, _)) | None => Finding::NotPppoe,
     };
-    let times = std::mem::take(&mut p.parsed.times);
-    Ok((finding, times, p.parsed))
+    Ok((finding, p.parsed))
 }
 
 /// The offsets between the wall clock and the boot clock (milliseconds)
@@ -665,14 +664,13 @@ const USER_HZ: i64 = 100;
 /// clock), command line and real user.
 fn pppd_process(paths: &Paths, pid: u32) -> Option<(i64, Vec<String>, u32)> {
     let dir = File::open(paths.proc.join(pid.to_string())).ok()?;
-    let stat = String::from_utf8(proc_file(&dir, "stat", 4096)?).ok()?;
+    let stat = proc_file(&dir, "stat", 4096)?;
     // `PID (COMM) STATE …`: the name may hold spaces and parentheses.
-    let (head, tail) = stat.rsplit_once(')')?;
-    if head.split_once('(')?.1 != "pppd" {
+    let head = &stat[..stat.iter().rposition(|b| *b == b')')?];
+    if head.get(head.iter().position(|b| *b == b'(')? + 1..)? != b"pppd" {
         return None;
     }
-    // The start time is the 22nd field, the 20th after the name.
-    let start: i64 = tail.split_whitespace().nth(19)?.parse().ok()?;
+    let start = i64::try_from(crate::sockets::stat_start_time(&stat)?).ok()?;
     let cmdline = proc_file(&dir, "cmdline", FILE_BYTES_MAX)?;
     let argv: Vec<String> = cmdline
         .split(|b| *b == 0)
@@ -683,13 +681,7 @@ fn pppd_process(paths: &Paths, pid: u32) -> Option<(i64, Vec<String>, u32)> {
         return None;
     }
     let status = String::from_utf8(proc_file(&dir, "status", 16 * 1024)?).ok()?;
-    let uid = status
-        .lines()
-        .find_map(|l| l.strip_prefix("Uid:"))?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
+    let uid = crate::checks::real_uid(&status)?;
     Some((start * 1000 / USER_HZ, argv, uid))
 }
 
@@ -788,10 +780,10 @@ fn identified(
     if clock.min > clock.max || clock.min + start > written + ALLOWANCE_MS {
         return Finding::Unknown;
     }
-    let Ok((finding, times, parsed)) = options(env, argv, user) else {
+    let Ok((finding, parsed)) = options(env, argv, user) else {
         return Finding::Unknown;
     };
-    if times.iter().any(|t| *t > clock.max + start + ALLOWANCE_MS) {
+    if parsed.times.iter().any(|t| *t > clock.max + start + ALLOWANCE_MS) {
         return Finding::Unknown;
     }
     let named = match (&parsed.ifname, &parsed.unit) {

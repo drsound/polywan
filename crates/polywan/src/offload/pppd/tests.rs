@@ -41,7 +41,7 @@ fn finding(list: &[(&str, &str)], argv: &str, user: Option<Source>) -> Option<Fi
         .chain(argv.split_whitespace())
         .map(str::to_owned)
         .collect();
-    options(&env, &argv, user).ok().map(|(f, _, _)| f)
+    options(&env, &argv, user).ok().map(|(f, _)| f)
 }
 
 fn pppoe(device: &str) -> Option<Finding> {
