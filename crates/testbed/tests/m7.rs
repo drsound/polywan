@@ -39,6 +39,18 @@ fn wait_offloaded(t: &Topology, dst: IpAddr, offloaded: bool, timeout: Duration)
     last.context("checked")
 }
 
+/// The handle of PolyWAN's flowtable: a retirement destroys it (every
+/// accelerated connection with it, S11a) and creates a new one.
+fn flowtable_handle(t: &Topology) -> Result<u64> {
+    let listed = t.router().sh("nft -a list flowtable inet polywan ofl_ft")?;
+    listed
+        .split("# handle ")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|h| h.parse().ok())
+        .with_context(|| format!("no handle in {listed}"))
+}
+
 /// Starts the daemon with offload installed (and debug logs, which name
 /// each retirement's cause).
 fn start(t: &Topology, config: &str) -> Result<Polywan> {
@@ -106,9 +118,13 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
     ];
     for (cause, change, undo) in triggers {
         let before = f.log().matches(&completed(cause)).count();
+        let handle = flowtable_handle(&t)?;
         t.router().sh(change)?;
         f.wait_log(&t, &completed(cause), before + 1, Duration::from_secs(2))
             .with_context(|| format!("after {change}"))?;
+        // The flowtable was destroyed and created again: every accelerated
+        // connection went back to the slow path.
+        assert_ne!(flowtable_handle(&t)?, handle, "after {change}");
         // Accelerated again once both directions recorded new evidence.
         for d in dsts {
             wait_offloaded(&t, d, true, Duration::from_secs(5)).with_context(|| format!("after {change}"))?;
@@ -120,6 +136,7 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
     // Promiscuity is no trigger (S8b Q5).
     std::thread::sleep(Duration::from_millis(500));
     let before = f.log().matches("offload retirement completed").count();
+    let handle = flowtable_handle(&t)?;
     t.router()
         .sh("ip link set lan promisc on && ip link set lan promisc off")?;
     std::thread::sleep(Duration::from_millis(500));
@@ -129,6 +146,7 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
         "a promiscuity toggle retired:\n{}",
         f.log()
     );
+    assert_eq!(flowtable_handle(&t)?, handle, "the flowtable stays");
     for d in dsts {
         assert!(tcp_entry(&t, d)?.is_some_and(|e| e.offloaded()), "still accelerated");
     }
