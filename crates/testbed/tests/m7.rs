@@ -426,3 +426,93 @@ fn as73_the_periodic_retirement_follows_the_last_success() -> Result<()> {
     assert!(first.elapsed() >= Duration::from_millis(1500), "{:?}", first.elapsed());
     Ok(())
 }
+
+/// AS-72 (part): with a full evidence set new connections stay on the
+/// slow path and nothing is dropped; the status shows the set's occupancy
+/// and failed updates, the flowtable's connections, and after sustained
+/// refusals `offload_evidence_pressure`, a warning that suspends nothing
+/// (FR-OFL-4, FR-API-6, design note 11 D12). The sets hold one element
+/// (`POLYWAN_TEST_EVIDENCE_SIZE`): a set filled by another program would be
+/// lost at the retirement its change causes.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    f.set_env("POLYWAN_TEST_EVIDENCE_SIZE", "1");
+    let f = start_prepared(&t, f)?;
+    // A first connection settles the neighbours (a new one retires, which
+    // re-creates the sets), fills the sets and is accelerated; its elements
+    // last 30 s after its last packet on the slow path.
+    let server = plan::server(Family::V4, 1);
+    let _first = t.start_flow(Node::Client, server, Duration::from_millis(100))?;
+    let first = wait_offloaded(&t, server, true, Duration::from_secs(5))?;
+    let port = |e: &Entry| match e.original.ports {
+        ::polywan::netlink::conntrack::Ports::Ports { src, .. } => Some(src),
+        _ => None,
+    };
+    let first_port = port(&first);
+    // New connections to the same server are refused evidence: they work,
+    // on the slow path.
+    let _others: Vec<_> = (0..3)
+        .map(|_| t.start_flow(Node::Client, server, Duration::from_millis(100)))
+        .collect::<Result<_>>()?;
+    std::thread::sleep(Duration::from_secs(2));
+    let entries = conntrack(&t)?;
+    let others: Vec<&Entry> = entries
+        .iter()
+        .filter(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == server && port(e) != first_port)
+        .collect();
+    assert_eq!(others.len(), 3, "{entries:?}");
+    assert!(
+        others.iter().all(|e| !e.offloaded()),
+        "accelerated without evidence: {others:?}"
+    );
+    let row = |s: &serde_json::Value| {
+        s["offload"]["evidence"]["sets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| {
+                r["interface"] == "lan"
+                    && r["family"] == "ipv4"
+                    && r["protocol"] == "tcp"
+                    && r["direction"] == "original"
+            })
+            .cloned()
+    };
+    let mut last = serde_json::Value::Null;
+    f.wait_status(
+        &t,
+        "the full set, its failures and the warning",
+        Duration::from_secs(45),
+        |s| {
+            last = s.clone();
+            let reasons = s["offload"]["reasons"].as_array().cloned().unwrap_or_default();
+            row(s).is_some_and(|r| {
+                r["elements"].as_u64() == Some(1)
+                    && r["capacity"].as_u64() == Some(1)
+                    && r["failed_updates"].as_u64().is_some_and(|n| n > 0)
+            }) && s["offload"]["evidence"]["failed_updates"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+                && s["offload"]["flowtable"]["connections"]
+                    .as_u64()
+                    .is_some_and(|n| n >= 1)
+                && reasons.iter().any(|r| r["code"] == "offload_evidence_pressure")
+        },
+    )
+    .with_context(|| format!("the last status: {:#}", last["offload"]))?;
+    // A warning: offload stays active.
+    assert_eq!(last["offload"]["state"], "active", "{:#}", last["offload"]);
+    assert!(
+        last["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|x| x["code"] == "offload_evidence_pressure" && x["severity"] == "warning"),
+        "{:#}",
+        last["findings"]
+    );
+    Ok(())
+}

@@ -11,7 +11,10 @@ use crate::config::Resolved;
 use crate::doc::finding::logged;
 use crate::doc::{Code, Finding, Object, ObjectKind, Severity};
 use crate::events::rfc3339;
-use crate::status::{InterfaceOffload, LastRetirement, OffloadReason, OffloadRetirements, OffloadStatus};
+use crate::status::{
+    EvidenceSetStatus, FlowtableCounters, InterfaceOffload, LastRetirement, OffloadEvidence, OffloadReason,
+    OffloadRetirements, OffloadStatus,
+};
 
 use super::eligible::Eligibility;
 use super::state::Shown;
@@ -28,8 +31,14 @@ pub struct Published {
 
 /// The status of `rt` (`None` while the engine does not run: offload is
 /// then inactive, with the reason the configuration gives, else `off`)
-/// under `cfg`; `since` is when `offload_inactive` began.
-pub fn published(rt: Option<&Runtime>, cfg: &Resolved, since: &str) -> Published {
+/// under `cfg`, with the flowtable the kernel was last given, if any;
+/// `since` is when `offload_inactive` began.
+pub fn published(
+    rt: Option<&Runtime>,
+    cfg: &Resolved,
+    applied: Option<&crate::nft::Flowtable>,
+    since: &str,
+) -> Published {
     let mode = cfg.routing.flow_offload;
     let plan = rt.and_then(|r| r.plan.as_ref());
     let inactive = match (rt, plan) {
@@ -58,6 +67,8 @@ pub fn published(rt: Option<&Runtime>, cfg: &Resolved, since: &str) -> Published
             reason: inactive.as_ref().map(Inactive::code),
             reasons: reasons.clone(),
             retirements: rt.map(retirements).unwrap_or_default(),
+            evidence: rt.map(|r| evidence(r, applied)).unwrap_or_default(),
+            flowtable: rt.and_then(|r| flowtable(r, applied)),
         },
         ..Published::default()
     };
@@ -135,6 +146,44 @@ fn retirements(rt: &Runtime) -> OffloadRetirements {
         }),
         last_success: c.last_success.map(rfc3339),
     }
+}
+
+/// The evidence sets of the flowtable `applied` (FR-OFL-4), with the last
+/// sample's occupancy.
+fn evidence(rt: &Runtime, applied: Option<&crate::nft::Flowtable>) -> OffloadEvidence {
+    let sample = rt.sample.as_ref();
+    OffloadEvidence {
+        failed_updates: rt.failures.total(),
+        sampled: sample.filter(|_| applied.is_some()).map(|s| rfc3339(s.at)),
+        sets: crate::nft::evidence_sets(applied.map(|f| f.inputs.as_slice()).unwrap_or_default())
+            .into_iter()
+            .map(|e| EvidenceSetStatus {
+                elements: sample.and_then(|s| s.elements.get(&e.name).copied()),
+                capacity: crate::nft::evidence_size(),
+                failed_updates: rt.failures.of(&e.name),
+                interface: e.input,
+                family: e.family.key(),
+                protocol: e.protocol.word(),
+                direction: e.direction.word(),
+            })
+            .collect(),
+    }
+}
+
+/// The connections the flowtable `applied` held at the last sample.
+fn flowtable(rt: &Runtime, applied: Option<&crate::nft::Flowtable>) -> Option<FlowtableCounters> {
+    applied?;
+    let s = rt.sample.as_ref()?;
+    let accounted = |n: fn(&crate::netlink::conntrack::Offloaded) -> u64| {
+        s.offloaded.as_ref().filter(|_| s.accounting == Some(true)).map(n)
+    };
+    Some(FlowtableCounters {
+        sampled: rfc3339(s.at),
+        accounting: s.accounting,
+        connections: s.offloaded.map(|o| o.connections),
+        packets: accounted(|o| o.packets),
+        bytes: accounted(|o| o.bytes),
+    })
 }
 
 /// `offload_inactive`'s texts (PLAT-6 and owner O4 for `kernel`).
@@ -221,6 +270,13 @@ fn reason_texts(r: &OffloadReason, cfg: &Resolved, udp: Option<(u64, u64)>) -> O
             "Nothing to do: offload resumes once the reading completes. Why: the kernel dropped notifications that tell PolyWAN when to return accelerated connections to the normal path.".to_owned(),
         ),
         Code::OffloadUdpTimeout => udp_timeout_texts(cfg.routing.flow_offload, udp?, &reconcile),
+        Code::OffloadEvidencePressure => (
+            "flow offload cannot record every new connection: some stay unaccelerated".to_owned(),
+            format!(
+                "Nothing to do if it is brief: those connections work normally, only without acceleration. If it lasts, look in the status (offload.evidence) for the interface whose sets are full, usually many short connections from one device (a scan or a flood). Why: offload accelerates a connection only after recording that its packets passed in both directions, in sets of {} entries per interface, family, protocol and direction; a full set refuses new records. The warning ends after 5 minutes without refusals.",
+                crate::nft::EVIDENCE_SIZE
+            ),
+        ),
         Code::OffloadNeighbourOverflow => {
             let device = r.interface.as_deref().unwrap_or("a device");
             (
@@ -283,7 +339,7 @@ mod tests {
         let cfg = crate::config::resolved(
             "[routing]\nflow_offload = \"on\"\n[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
         );
-        let p = published(None, &cfg, "t");
+        let p = published(None, &cfg, None, "t");
         assert_eq!((p.section.state, p.section.reason), ("inactive", Some("off")));
         assert_eq!(p.findings.len(), 1);
         let mut rt = Runtime::new(Some(Release {
@@ -301,7 +357,7 @@ mod tests {
             "t2",
         );
         rt.removal_failed = true;
-        let p = published(Some(&rt), &cfg, "t");
+        let p = published(Some(&rt), &cfg, None, "t");
         assert_eq!(p.section.state, "removal_failed");
         assert_eq!(p.section.reasons.len(), 2);
         let codes: Vec<Code> = p.findings.iter().map(Finding::code).collect();

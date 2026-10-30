@@ -1267,6 +1267,7 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
             sets.extend(s);
             flowtable = Some(Flowtable {
                 devices: plan.devices.iter().cloned().collect(),
+                inputs: plan.ends.keys().cloned().collect(),
             });
             chains.extend(o.chains());
         }
@@ -1314,6 +1315,38 @@ pub fn evidence_set_name(n: usize, f: Family, p: L4, d: Direction) -> String {
     format!("ofl_{}_{n}_{}{}", direction_letter(d), family_digit(f), p.word())
 }
 
+/// One evidence set (FR-OFL-4): its name, its failure counter, the
+/// interface whose packets it records, and their family, protocol and
+/// direction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceSet {
+    pub name: String,
+    pub counter: String,
+    pub input: String,
+    pub family: Family,
+    pub protocol: L4,
+    pub direction: Direction,
+}
+
+/// The evidence sets of the eligible interfaces `inputs`, in slot order
+/// (a flowtable's [`Flowtable::inputs`]).
+pub fn evidence_sets<'a>(inputs: impl IntoIterator<Item = &'a String>) -> Vec<EvidenceSet> {
+    let mut out = Vec::new();
+    for (n, input) in inputs.into_iter().enumerate() {
+        for (f, p, d) in evidence_kinds() {
+            out.push(EvidenceSet {
+                name: evidence_set_name(n, f, p, d),
+                counter: evidence_counter(n, f, p, d),
+                input: input.clone(),
+                family: f,
+                protocol: p,
+                direction: d,
+            });
+        }
+    }
+    out
+}
+
 /// The failure counter of an evidence set's updates (S8b Q6): `ofl_f_o_0_4tcp`.
 pub fn evidence_counter(n: usize, f: Family, p: L4, d: Direction) -> String {
     format!("ofl_f_{}_{n}_{}{}", direction_letter(d), family_digit(f), p.word())
@@ -1338,22 +1371,20 @@ impl Offload<'_> {
     fn evidence(&self) -> (Vec<Counter>, Vec<Set>) {
         let mut counters = Vec::new();
         let mut sets = Vec::new();
-        for (n, input) in self.names().into_iter().enumerate() {
-            for (f, p, d) in evidence_kinds() {
-                let (p_, d_) = (p.word(), d.word());
-                counters.push(Counter {
-                    name: evidence_counter(n, f, p, d),
-                    comment: format!(
-                        "{f} {p_} {d_} packets that arrived on {input}: evidence updates a full set refused (FR-OFL-4)"
-                    ),
-                });
-                sets.push(Set {
-                    name: evidence_set_name(n, f, p, d),
-                    kind: SetKind::Evidence(f),
-                    comment: format!("{f} {p_} connections whose {d_} packets arrived on {input} and left (FR-OFL-4)"),
-                    elements: Vec::new(),
-                });
-            }
+        for e in evidence_sets(self.plan.ends.keys()) {
+            let (f, p_, d_, input) = (e.family, e.protocol.word(), e.direction.word(), &e.input);
+            counters.push(Counter {
+                name: e.counter,
+                comment: format!(
+                    "{f} {p_} {d_} packets that arrived on {input}: evidence updates a full set refused (FR-OFL-4)"
+                ),
+            });
+            sets.push(Set {
+                name: e.name,
+                kind: SetKind::Evidence(f),
+                comment: format!("{f} {p_} connections whose {d_} packets arrived on {input} and left (FR-OFL-4)"),
+                elements: Vec::new(),
+            });
         }
         (counters, sets)
     }

@@ -7,6 +7,7 @@
 //! triggers compare ([`link_retires`], [`routing_differs`]).
 
 pub mod eligible;
+pub mod evidence;
 pub mod kernel;
 pub mod neigh;
 pub mod ppp;
@@ -219,6 +220,16 @@ pub struct Runtime {
     /// (seconds, PolyWAN's namespace), on a kernel before 6.14 only (night
     /// decision 22).
     pub udp_timeouts: Option<(u64, u64)>,
+    /// The evidence sets' failed updates (FR-OFL-4), the last sample of
+    /// their occupancy and of the flowtable's connections, when the last
+    /// one began, and the sample in flight with the count of changes that
+    /// re-create or delete the sets when it began: one spanning such a
+    /// change is discarded.
+    pub failures: evidence::Failures,
+    pub sample: Option<evidence::Sample>,
+    pub sample_began: Option<tokio::time::Instant>,
+    pub sample_flight: Option<(u64, u64)>,
+    pub sets_changes: u64,
 }
 
 impl Runtime {
@@ -241,6 +252,11 @@ impl Runtime {
             removal_failed: false,
             failed_check: false,
             udp_timeouts: None,
+            failures: evidence::Failures::default(),
+            sample: None,
+            sample_began: None,
+            sample_flight: None,
+            sets_changes: 0,
         }
     }
 

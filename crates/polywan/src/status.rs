@@ -65,6 +65,73 @@ pub struct OffloadStatus {
     /// of one interface are also in its row of `uplinks` or `downlinks`.
     pub reasons: Vec<OffloadReason>,
     pub retirements: OffloadRetirements,
+    /// The evidence sets of the flowtable installed (FR-OFL-4).
+    pub evidence: OffloadEvidence,
+    /// The connections the flowtable holds, from the last sample; absent
+    /// before one, and without a flowtable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flowtable: Option<FlowtableCounters>,
+}
+
+/// The evidence sets (FR-OFL-4): their failed updates, read every 10 s,
+/// and their occupancy, sampled every 30 s while the flowtable is
+/// installed, and within 5 s after a change of the sets.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct OffloadEvidence {
+    /// The updates a full set refused since the start, of every set: those
+    /// connections stayed on the slow path.
+    pub failed_updates: u64,
+    /// When the occupancy was sampled (RFC 3339, UTC); absent before the
+    /// first sample and right after a change of the sets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sampled: Option<String>,
+    pub sets: Vec<EvidenceSetStatus>,
+}
+
+/// One evidence set: the packets of one family, protocol and direction
+/// that arrived on one interface.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct EvidenceSetStatus {
+    pub interface: String,
+    /// `ipv4` or `ipv6`.
+    pub family: &'static str,
+    /// `tcp` or `udp`.
+    pub protocol: &'static str,
+    /// `original` or `reply`.
+    pub direction: &'static str,
+    /// The elements at the last sample; absent when not sampled or not
+    /// readable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elements: Option<u64>,
+    pub capacity: u32,
+    /// Since the start.
+    pub failed_updates: u64,
+}
+
+/// The connections the flowtable held at the last sample (FR-OFL-11),
+/// from conntrack: approximate, since connections enter and leave it all
+/// the time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FlowtableCounters {
+    /// RFC 3339, UTC.
+    pub sampled: String,
+    /// Whether conntrack accounting is on (`net.netfilter.nf_conntrack_acct`):
+    /// without it no packets and bytes are counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accounting: Option<bool>,
+    /// Absent when conntrack could not be read in time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connections: Option<u64>,
+    /// With accounting: conntrack's totals of these connections, both
+    /// directions since each began, the slow path's packets included; they
+    /// can decrease as connections end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packets: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

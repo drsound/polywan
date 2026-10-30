@@ -1389,6 +1389,55 @@
       ],
       "type": "object"
     },
+    "EvidenceSetStatus": {
+      "description": "One evidence set: the packets of one family, protocol and direction\nthat arrived on one interface.",
+      "properties": {
+        "capacity": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "direction": {
+          "description": "`original` or `reply`.",
+          "type": "string"
+        },
+        "elements": {
+          "description": "The elements at the last sample; absent when not sampled or not\nreadable.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failed_updates": {
+          "description": "Since the start.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "family": {
+          "description": "`ipv4` or `ipv6`.",
+          "type": "string"
+        },
+        "interface": {
+          "type": "string"
+        },
+        "protocol": {
+          "description": "`tcp` or `udp`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "interface",
+        "family",
+        "protocol",
+        "direction",
+        "capacity",
+        "failed_updates"
+      ],
+      "type": "object"
+    },
     "ExcludedPrefix": {
       "properties": {
         "overlay": {
@@ -1539,6 +1588,52 @@
         "object",
         "old",
         "new"
+      ],
+      "type": "object"
+    },
+    "FlowtableCounters": {
+      "description": "The connections the flowtable held at the last sample (FR-OFL-11),\nfrom conntrack: approximate, since connections enter and leave it all\nthe time.",
+      "properties": {
+        "accounting": {
+          "description": "Whether conntrack accounting is on (`net.netfilter.nf_conntrack_acct`):\nwithout it no packets and bytes are counted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "connections": {
+          "description": "Absent when conntrack could not be read in time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "packets": {
+          "description": "With accounting: conntrack's totals of these connections, both\ndirections since each began, the slow path's packets included; they\ncan decrease as connections end.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sampled": {
+          "description": "RFC 3339, UTC.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sampled"
       ],
       "type": "object"
     },
@@ -2073,6 +2168,35 @@
       "type": "string",
       "x-polywan-max-bytes": 128
     },
+    "OffloadEvidence": {
+      "description": "The evidence sets (FR-OFL-4): their failed updates, read every 10 s,\nand their occupancy, sampled every 30 s while the flowtable is\ninstalled, and within 5 s after a change of the sets.",
+      "properties": {
+        "failed_updates": {
+          "description": "The updates a full set refused since the start, of every set: those\nconnections stayed on the slow path.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sampled": {
+          "description": "When the occupancy was sampled (RFC 3339, UTC); absent before the\nfirst sample and right after a change of the sets.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sets": {
+          "items": {
+            "$ref": "#/$defs/EvidenceSetStatus"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "failed_updates",
+        "sets"
+      ],
+      "type": "object"
+    },
     "OffloadReason": {
       "properties": {
         "code": {
@@ -2133,6 +2257,21 @@
     "OffloadStatus": {
       "description": "Flow offload's state, its reasons and its retirements.",
       "properties": {
+        "evidence": {
+          "$ref": "#/$defs/OffloadEvidence",
+          "description": "The evidence sets of the flowtable installed (FR-OFL-4)."
+        },
+        "flowtable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowtableCounters"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The connections the flowtable holds, from the last sample; absent\nbefore one, and without a flowtable."
+        },
         "reason": {
           "description": "Why inactive: the first that holds of `off`, `external_mode`,\n`host_mode` and `kernel`.",
           "type": [
@@ -2158,7 +2297,8 @@
       "required": [
         "state",
         "reasons",
-        "retirements"
+        "retirements",
+        "evidence"
       ],
       "type": "object"
     },

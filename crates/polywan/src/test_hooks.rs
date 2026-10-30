@@ -58,6 +58,21 @@ pub fn offload_periodic(default: Duration) -> Duration {
     interval.unwrap_or(default)
 }
 
+/// `POLYWAN_TEST_EVIDENCE_SIZE`: the evidence sets' size instead of
+/// `default`, so that AS-72 fills one with a few connections (design note
+/// 11 D12): a set filled by another program is lost at the retirement its
+/// change causes.
+#[cfg(feature = "test-hooks")]
+pub fn evidence_size(default: u32) -> u32 {
+    static SIZE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let size = *SIZE.get_or_init(|| {
+        std::env::var("POLYWAN_TEST_EVIDENCE_SIZE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    });
+    size.unwrap_or(default)
+}
+
 /// `POLYWAN_TEST_SLOW_WRITES`: a control file holding milliseconds; while it
 /// exists, every job of the persistence lane first waits that long, as a
 /// slow storage device would (IMPL-4 scenarios). Waiting creates
@@ -255,6 +270,11 @@ pub fn gateway_warning(default: Duration) -> Duration {
 
 #[cfg(not(feature = "test-hooks"))]
 pub fn offload_periodic(default: Duration) -> Duration {
+    default
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn evidence_size(default: u32) -> u32 {
     default
 }
 

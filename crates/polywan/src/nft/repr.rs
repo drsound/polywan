@@ -62,6 +62,9 @@ pub struct Flowtable {
     /// Every device of every eligible stack, sorted: Linux 6.1 refuses a
     /// flowtable that names a missing device.
     pub devices: Vec<String>,
+    /// The eligible interfaces in slot order: the inputs of the evidence
+    /// sets ([`super::evidence_sets`]); not rendered.
+    pub inputs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +128,12 @@ pub const RECORD_TIMEOUT_S: u64 = 600;
 /// every retirement; a full set keeps new connections on the slow path.
 pub const EVIDENCE_SIZE: u32 = 16_384;
 
+/// The evidence sets' size: [`EVIDENCE_SIZE`], or a scenario's
+/// (`crate::test_hooks::evidence_size`).
+pub fn evidence_size() -> u32 {
+    crate::test_hooks::evidence_size(EVIDENCE_SIZE)
+}
+
 /// An evidence element expires 30 s after the last packet that refreshed
 /// it (FR-OFL-4).
 pub const EVIDENCE_TIMEOUT_S: u64 = 30;
@@ -143,7 +152,7 @@ impl SetKind {
     fn ruleset_written(self) -> Option<(u32, bool, u64)> {
         match self {
             SetKind::Record { .. } => Some((RECORD_SIZE, true, RECORD_TIMEOUT_S)),
-            SetKind::Evidence(_) => Some((EVIDENCE_SIZE, false, EVIDENCE_TIMEOUT_S)),
+            SetKind::Evidence(_) => Some((evidence_size(), false, EVIDENCE_TIMEOUT_S)),
             _ => None,
         }
     }

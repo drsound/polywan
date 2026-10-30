@@ -17,13 +17,14 @@ use crate::config::Resolved;
 use crate::model::{Family, UplinkId};
 
 pub use generate::{
-    REJECTING, Stage, evidence_counter, evidence_set_name, generate, kill_switch_counter, local_counter,
-    parse_kill_switch_counter, parse_record_set, portal_set, record_set as record_set_name, transport_masks,
+    EvidenceSet, REJECTING, Stage, evidence_counter, evidence_set_name, evidence_sets, generate, kill_switch_counter,
+    local_counter, parse_kill_switch_counter, parse_record_set, portal_set, record_set as record_set_name,
+    transport_masks,
 };
 pub use repr::{
     AddrType, Base, Chain, ChainType, Counter, CtState, Direction, EVIDENCE_SIZE, EVIDENCE_TIMEOUT_S, Element, Field,
     Flowtable, Hook, Ifaces, L4, Label, Line, MarkOp, MarkTest, Match, Ports, RECORD_SIZE, RECORD_TIMEOUT_S, Reject,
-    Rule, Set, SetKind, Side, Statement, Table, Verdict, comment, duration,
+    Rule, Set, SetKind, Side, Statement, Table, Verdict, comment, duration, evidence_size,
 };
 
 /// Name of the managed table (`inet`, FR-FW-1).

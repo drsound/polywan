@@ -18,6 +18,7 @@ use std::io;
 use netlink_sys::{AsyncSocket, AsyncSocketExt, TokioSocket, protocols::NETLINK_NETFILTER};
 
 use super::attributes;
+use super::conntrack::Error;
 
 /// `NFNLGRP_NFTABLES`.
 const GROUP: u32 = 7;
@@ -298,6 +299,96 @@ impl Subscription {
     }
 }
 
+/// `NFT_MSG_NEWSETELEM`, `NFT_MSG_GETSETELEM`.
+const NEW_SET_ELEMENTS: u16 = 12;
+const GET_SET_ELEMENTS: u16 = 13;
+/// `NFTA_SET_ELEM_LIST_TABLE`, `_SET`, `_ELEMENTS`; `NFTA_LIST_ELEM`.
+const LIST_TABLE: u16 = 1;
+const LIST_SET: u16 = 2;
+const LIST_ELEMENTS: u16 = 3;
+const LIST_ELEMENT: u16 = 1;
+
+/// The dump request of the elements of `set` in the inet table `table`.
+fn elements_request(seq: u32, table: &str, set: &str) -> Vec<u8> {
+    use super::conntrack::attribute;
+    let mut attrs = Vec::new();
+    for (kind, name) in [(LIST_TABLE, table), (LIST_SET, set)] {
+        let mut v = name.as_bytes().to_vec();
+        v.push(0);
+        attribute(&mut attrs, kind, &v);
+    }
+    let len = HEADER + NFGENMSG + attrs.len();
+    let mut m = Vec::with_capacity(len);
+    m.extend_from_slice(&(len as u32).to_ne_bytes());
+    m.extend_from_slice(&((SUBSYSTEM << 8) | GET_SET_ELEMENTS).to_ne_bytes());
+    m.extend_from_slice(&(netlink_packet_core::NLM_F_REQUEST | netlink_packet_core::NLM_F_DUMP).to_ne_bytes());
+    m.extend_from_slice(&seq.to_ne_bytes());
+    m.extend_from_slice(&0u32.to_ne_bytes());
+    m.extend_from_slice(&[INET, 0, 0, 0]);
+    m.extend_from_slice(&attrs);
+    m
+}
+
+/// Adds the elements of one datagram of the dump of `seq` to `count`,
+/// without decoding them; whether the dump ended. An interrupted dump (the
+/// set changed while it was read) fails, like a malformed one.
+fn count_datagram(datagram: &[u8], seq: u32, count: &mut u64) -> Result<bool, Error> {
+    use netlink_packet_core::{NLM_F_DUMP_INTR, NLMSG_DONE, NLMSG_ERROR, NLMSG_OVERRUN};
+    let mut done = false;
+    super::conntrack::each_part(datagram, |p| {
+        if p.seq != seq || done {
+            return Ok(());
+        }
+        if p.flags & NLM_F_DUMP_INTR != 0 {
+            return Err(Error::Interrupted);
+        }
+        match p.kind {
+            NLMSG_DONE => match super::conntrack::done_error(p.payload)? {
+                None => done = true,
+                Some(e) => return Err(Error::Kernel(e)),
+            },
+            NLMSG_ERROR => {
+                return Err(match super::conntrack::ack_error(p.payload)? {
+                    Some(e) => Error::Kernel(e),
+                    None => Error::Malformed("an acknowledgement in a dump"),
+                });
+            }
+            NLMSG_OVERRUN => return Err(Error::Io("receive buffer overrun".into())),
+            k if k == (SUBSYSTEM << 8) | NEW_SET_ELEMENTS => {
+                for a in attributes(p.payload, NFGENMSG) {
+                    let (kind, v) = a.map_err(|_| Error::Malformed("element list"))?;
+                    if kind != LIST_ELEMENTS {
+                        continue;
+                    }
+                    for e in attributes(v, 0) {
+                        let (kind, _) = e.map_err(|_| Error::Malformed("element"))?;
+                        *count += u64::from(kind == LIST_ELEMENT);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(done)
+}
+
+/// The number of elements of `set` in the inet table `table` (FR-OFL-4's
+/// occupancy, design note 11 D12), by a dump of its elements on a socket
+/// of its own that must end before `deadline`.
+pub async fn count_elements(table: &str, set: &str, deadline: tokio::time::Instant) -> Result<u64, Error> {
+    let mut socket = super::conntrack::socket()?;
+    let seq = 1;
+    socket.socket_ref().send(&elements_request(seq, table, set), 0)?;
+    let mut count = 0;
+    loop {
+        let datagram = super::conntrack::recv(&mut socket, deadline).await?;
+        if count_datagram(&datagram, seq, &mut count)? {
+            return Ok(count);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +429,50 @@ mod tests {
         ]
         .concat();
         message(NEW_GENERATION, 0, port, &attrs)
+    }
+
+    /// A dump's element list with `n` elements, then its end.
+    fn element_lists(n: usize) -> Vec<u8> {
+        let element = attribute(LIST_ELEMENT | 0x8000, &attribute(1, &[0; 8]));
+        let list = attribute(LIST_ELEMENTS | 0x8000, &element.repeat(n));
+        let attrs = [
+            attribute(LIST_TABLE, b"polywan\0"),
+            attribute(LIST_SET, b"ofl_o_0_4tcp\0"),
+            list,
+        ]
+        .concat();
+        message(NEW_SET_ELEMENTS, INET, 0, &attrs)
+    }
+
+    fn done() -> Vec<u8> {
+        let mut m = Vec::new();
+        m.extend_from_slice(&20u32.to_ne_bytes());
+        m.extend_from_slice(&netlink_packet_core::NLMSG_DONE.to_ne_bytes());
+        m.extend_from_slice(&[0; 10]);
+        m.extend_from_slice(&0i32.to_ne_bytes());
+        m
+    }
+
+    #[test]
+    fn element_dumps_are_counted_without_decoding_and_interrupted_ones_fail() {
+        let mut count = 0;
+        assert_eq!(count_datagram(&element_lists(3), 0, &mut count), Ok(false));
+        let last = [element_lists(2), done()].concat();
+        assert_eq!(count_datagram(&last, 0, &mut count), Ok(true));
+        assert_eq!(count, 5);
+        // Another sequence's messages are not this dump's.
+        let mut other = 0;
+        assert_eq!(count_datagram(&element_lists(4), 9, &mut other), Ok(false));
+        assert_eq!(other, 0);
+        let mut interrupted = element_lists(1);
+        interrupted[6..8].copy_from_slice(&netlink_packet_core::NLM_F_DUMP_INTR.to_ne_bytes());
+        assert_eq!(count_datagram(&interrupted, 0, &mut count), Err(Error::Interrupted));
+        let request = elements_request(7, "polywan", "ofl_o_0_4tcp");
+        assert_eq!(
+            u16::from_ne_bytes([request[4], request[5]]),
+            (SUBSYSTEM << 8) | GET_SET_ELEMENTS
+        );
+        assert_eq!(request[16], INET);
     }
 
     fn table(family: u8, name: &str) -> Table {

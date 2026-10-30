@@ -2706,12 +2706,99 @@ impl Daemon {
         };
         self.forward_watch.read(now, &forwarding::counts(&packets), up);
         self.rejections.read(now, &packets);
+        self.evidence_failures(now, &packets);
         if self.cfg.routing.overlay_kill_switch {
             self.ks.read(std::time::SystemTime::now(), &listing, packets);
         }
         self.refresh_forwarding();
         self.refresh_kill_switch();
         self.refresh_record();
+    }
+
+    /// The evidence sets' failed updates in a reading of the counters at
+    /// `now` (FR-OFL-4, design note 11 D12), and `offload_evidence_pressure`
+    /// when they grow in [`PRESSURE_READINGS`] consecutive readings, until
+    /// none for [`PRESSURE_CLEAR_MS`].
+    ///
+    /// [`PRESSURE_READINGS`]: crate::offload::evidence::PRESSURE_READINGS
+    /// [`PRESSURE_CLEAR_MS`]: crate::offload::evidence::PRESSURE_CLEAR_MS
+    fn evidence_failures(&mut self, now: u64, packets: &BTreeMap<String, u64>) {
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        let total = rt.failures.total();
+        if rt.failures.read(now, packets) {
+            let pressure = rt.failures.pressure();
+            let since = events::rfc3339(std::time::SystemTime::now());
+            rt.state.set(
+                crate::offload::state::Reason::global(Code::OffloadEvidencePressure),
+                pressure,
+                &since,
+            );
+            if pressure {
+                warn!(
+                    "new connections stay on the normal path: offload's evidence sets refused updates in {} consecutive readings of the counters",
+                    crate::offload::evidence::PRESSURE_READINGS
+                );
+            }
+            self.dirty = true;
+        }
+        self.dirty |= rt.failures.total() != total;
+    }
+
+    /// When the next sample of the evidence sets' occupancy and of the
+    /// flowtable's connections is due (owner 2026-10-30, design note 11
+    /// D12): while PolyWAN's flowtable is applied, [`SAMPLE_EVERY`] after
+    /// the last one began, or [`SAMPLE_AGAIN`] after it when a change of the
+    /// sets discarded it; never while a sample or a change of the table is
+    /// in flight (their completions wake the loop).
+    ///
+    /// [`SAMPLE_EVERY`]: crate::offload::evidence::SAMPLE_EVERY
+    /// [`SAMPLE_AGAIN`]: crate::offload::evidence::SAMPLE_AGAIN
+    fn offload_sample_due(&self) -> Option<Instant> {
+        use crate::offload::evidence::{SAMPLE_AGAIN, SAMPLE_EVERY};
+        let rt = self.offload.as_ref()?;
+        self.nft_applied.as_ref()?.0.flowtable.as_ref()?;
+        if rt.sample_flight.is_some() || self.nft_flight.is_some() {
+            return None;
+        }
+        Some(match rt.sample_began {
+            None => Instant::now(),
+            Some(t) if rt.sample.is_some() => t + SAMPLE_EVERY,
+            Some(t) => t + SAMPLE_AGAIN,
+        })
+    }
+
+    /// Takes a sample of the evidence sets and the flowtable's connections
+    /// when one is due.
+    fn offload_sample(&mut self) {
+        if self.offload_sample_due().is_none_or(|at| at > Instant::now()) {
+            return;
+        }
+        let Some(ft) = self.nft_applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref()) else {
+            return;
+        };
+        let sets = nft::evidence_sets(&ft.inputs).into_iter().map(|e| e.name).collect();
+        let seq = self.next_seq();
+        if let Some(rt) = self.offload.as_mut() {
+            rt.sample_flight = Some((seq, rt.sets_changes));
+            rt.sample_began = Some(Instant::now());
+        }
+        self.lanes.offload_sample(seq, sets);
+    }
+
+    fn offload_sampled(&mut self, seq: u64, sample: crate::offload::evidence::Sample) {
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        let Some((_, changes)) = rt.sample_flight.take_if(|(s, _)| *s == seq) else {
+            return;
+        };
+        // A sample spanning a change of the sets is discarded.
+        if changes == rt.sets_changes {
+            rt.sample = Some(sample);
+            self.dirty = true;
+        }
     }
 
     /// What classifies the kill switch's rejections (FR-KS-9, FR-KS-12):
@@ -4960,8 +5047,13 @@ impl Daemon {
             let set = self.active.get(&family).into_iter().flatten();
             active.insert(family.key(), self.cfg.uplink_names(set));
         }
-        let offload =
-            crate::offload::status::published(self.offload.as_ref(), &self.cfg, &events::rfc3339(self.started));
+        let applied = self.nft_applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref());
+        let offload = crate::offload::status::published(
+            self.offload.as_ref(),
+            &self.cfg,
+            applied,
+            &events::rfc3339(self.started),
+        );
         Status {
             version: env!("CARGO_PKG_VERSION"),
             instance: self.bus.instance().to_owned(),
@@ -6702,6 +6794,12 @@ impl Daemon {
                 let mut retirement = false;
                 if let Some(rt) = self.offload.as_mut() {
                     rt.may_hold |= objects;
+                    // The evidence sets are re-created or deleted: the
+                    // occupancy sampled before no longer holds.
+                    if replace || objects || removal {
+                        rt.sets_changes += 1;
+                        rt.sample = None;
+                    }
                     if retire {
                         retirement = rt.retire.dispatched_retire().is_some();
                     } else if objects {
@@ -7320,6 +7418,9 @@ impl Daemon {
                     self.forward_watch.restart();
                     self.rejections
                         .restart(flight.table.counters.iter().map(|c| c.name.clone()));
+                    if let Some(rt) = self.offload.as_mut() {
+                        rt.failures.restart(flight.table.counters.iter().map(|c| &c.name));
+                    }
                     self.nft_listing = listing;
                 }
                 self.nft_applied = Some((flight.table, flight.configured));
@@ -8240,6 +8341,7 @@ impl Daemon {
                 }
             }
             Done::NftCounters { seq, counters, chains } => self.counters_read(seq, counters, chains),
+            Done::OffloadSample { seq, sample } => self.offload_sampled(seq, sample),
             Done::Sysctls {
                 seq,
                 scope,
@@ -8419,6 +8521,8 @@ impl Daemon {
             // FR-FW-7, FR-KS-6: the counters, every 10 s.
             let counters = self.counters_wanted().then_some(self.next_counters);
             let wake_any = counters.map_or(wake, |c| c.min(wake));
+            // Offload's sample of the evidence sets, every 30 s.
+            let wake_any = self.offload_sample_due().map_or(wake_any, |s| s.min(wake_any));
             let wake_any = if self.tailscale_wanted() && self.tailscale_flight.is_none() {
                 wake_any.min(self.next_tailscale)
             } else {
@@ -8441,6 +8545,7 @@ impl Daemon {
                     if counters.is_some_and(|c| Instant::now() >= c) {
                         self.read_counters();
                     }
+                    self.offload_sample();
                     if Instant::now() < wake {
                         // Only the counters were due.
                     } else if Instant::now() >= next_full {

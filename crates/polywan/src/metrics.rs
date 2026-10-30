@@ -231,6 +231,12 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             })
             .collect(),
     );
+    family(
+        "polywan_offload_evidence_update_failures_total",
+        "counter",
+        "Evidence updates a full set refused: those connections stayed on the slow path (FR-OFL-4).",
+        vec![(String::new(), status.offload.evidence.failed_updates.to_string())],
+    );
     let names: BTreeMap<UplinkId, &str> = status
         .uplinks
         .iter()

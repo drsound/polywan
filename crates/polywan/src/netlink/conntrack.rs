@@ -41,6 +41,8 @@ const CTA_TUPLE_REPLY: u16 = 2;
 const CTA_STATUS: u16 = 3;
 const CTA_HELP: u16 = 5;
 const CTA_MARK: u16 = 8;
+const CTA_COUNTERS_ORIG: u16 = 9;
+const CTA_COUNTERS_REPLY: u16 = 10;
 const CTA_ID: u16 = 12;
 const CTA_TUPLE_MASTER: u16 = 14;
 const CTA_ZONE: u16 = 18;
@@ -48,6 +50,9 @@ const CTA_MARK_MASK: u16 = 21;
 const CTA_LABELS: u16 = 22;
 const CTA_LABELS_MASK: u16 = 23;
 const CTA_FILTER: u16 = 25;
+const CTA_STATUS_MASK: u16 = 26;
+const CTA_COUNTERS_PACKETS: u16 = 1;
+const CTA_COUNTERS_BYTES: u16 = 2;
 const CTA_TUPLE_IP: u16 = 1;
 const CTA_TUPLE_PROTO: u16 = 2;
 const CTA_TUPLE_ZONE: u16 = 3;
@@ -225,6 +230,9 @@ pub struct Entry {
     pub helper: Option<String>,
     /// The master tuple's presence: an expected connection.
     pub master: bool,
+    /// The packets and bytes of both directions, with conntrack
+    /// accounting (`nf_conntrack_acct` when the entry was created).
+    pub counters: Option<(u64, u64)>,
     /// `CTA_TUPLE_ORIG`'s payload as the kernel wrote it, sent back to
     /// name the entry.
     raw_original: Vec<u8>,
@@ -290,6 +298,7 @@ impl Entry {
             labels,
             helper: None,
             master: false,
+            counters: None,
             raw_original: raw,
         }
     }
@@ -322,7 +331,7 @@ fn message(kind: u16, flags: u16, seq: u32, family: u8, attrs: &[u8]) -> Vec<u8>
 }
 
 /// Appends an attribute, padded to four bytes.
-fn attribute(out: &mut Vec<u8>, kind: u16, value: &[u8]) {
+pub(super) fn attribute(out: &mut Vec<u8>, kind: u16, value: &[u8]) {
     out.extend_from_slice(&((4 + value.len()) as u16).to_ne_bytes());
     out.extend_from_slice(&kind.to_ne_bytes());
     out.extend_from_slice(value);
@@ -379,6 +388,11 @@ pub enum Filter {
     All,
     /// Both families, the mark under the mask equal to the value.
     Mark { value: u32, mask: u32 },
+    /// Both families, the entries a flowtable holds (`IPS_OFFLOAD`): a
+    /// kernel that knows `CTA_STATUS_MASK` filters by status, an older one
+    /// ignores the attribute, so the caller checks [`Entry::offloaded`]
+    /// too.
+    Offloaded,
     /// One family's entries of a protocol from a source port to a
     /// destination port, original direction (FR-KS-13's transport
     /// entries, design note 10 D13); the addresses are the caller's to
@@ -400,6 +414,10 @@ fn dump_request(seq: u32, filter: Filter) -> Vec<u8> {
         Filter::Mark { value, mask } => {
             attribute(&mut attrs, CTA_MARK, &value.to_be_bytes());
             attribute(&mut attrs, CTA_MARK_MASK, &mask.to_be_bytes());
+        }
+        Filter::Offloaded => {
+            attribute(&mut attrs, CTA_STATUS, &IPS_OFFLOAD.to_be_bytes());
+            attribute(&mut attrs, CTA_STATUS_MASK, &IPS_OFFLOAD.to_be_bytes());
         }
         Filter::Ports {
             ipv6,
@@ -458,6 +476,10 @@ fn u16_of(v: &[u8]) -> Option<u16> {
 
 fn u32_of(v: &[u8]) -> Option<u32> {
     Some(u32::from_be_bytes(v.get(..4)?.try_into().ok()?))
+}
+
+fn u64_of(v: &[u8]) -> Option<u64> {
+    Some(u64::from_be_bytes(v.get(..8)?.try_into().ok()?))
 }
 
 /// A tuple and the zone of its direction, when it carries one.
@@ -543,6 +565,7 @@ fn parse_entry(payload: &[u8]) -> Result<Entry, Error> {
         labels: None,
         helper: None,
         master: false,
+        counters: None,
         raw_original: Vec::new(),
     };
     let (mut original, mut id) = (false, false);
@@ -580,6 +603,19 @@ fn parse_entry(payload: &[u8]) -> Result<Entry, Error> {
                 }
             }
             CTA_TUPLE_MASTER => e.master = true,
+            CTA_COUNTERS_ORIG | CTA_COUNTERS_REPLY => {
+                let (mut packets, mut bytes) = e.counters.unwrap_or_default();
+                for a in attributes(v, 0) {
+                    let (k, v) = a.map_err(bad)?;
+                    let n = u64_of(v).ok_or(Error::Malformed("counter"))?;
+                    match k {
+                        CTA_COUNTERS_PACKETS => packets = packets.saturating_add(n),
+                        CTA_COUNTERS_BYTES => bytes = bytes.saturating_add(n),
+                        _ => {}
+                    }
+                }
+                e.counters = Some((packets, bytes));
+            }
             _ => {}
         }
     }
@@ -590,16 +626,19 @@ fn parse_entry(payload: &[u8]) -> Result<Entry, Error> {
 }
 
 /// One message of a datagram.
-struct Part<'a> {
-    kind: u16,
-    flags: u16,
-    seq: u32,
-    payload: &'a [u8],
+pub(super) struct Part<'a> {
+    pub kind: u16,
+    pub flags: u16,
+    pub seq: u32,
+    pub payload: &'a [u8],
 }
 
 /// Hands each message of a datagram to `each` in order, so that the
 /// messages before a malformed one are kept (PK10-D23).
-fn each_part<'a>(datagram: &'a [u8], mut each: impl FnMut(Part<'a>) -> Result<(), Error>) -> Result<(), Error> {
+pub(super) fn each_part<'a>(
+    datagram: &'a [u8],
+    mut each: impl FnMut(Part<'a>) -> Result<(), Error>,
+) -> Result<(), Error> {
     let mut off = 0;
     while off + NLMSG_HEADER <= datagram.len() {
         let word = |at: usize| u32::from_ne_bytes(datagram[off + at..off + at + 4].try_into().expect("four bytes"));
@@ -631,7 +670,7 @@ fn status(payload: &[u8]) -> Result<i32, Error> {
 
 /// An `NLMSG_ERROR`'s errno, with the extended acknowledgement's message
 /// after the echoed request header (`NETLINK_CAP_ACK`).
-fn ack_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
+pub(super) fn ack_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
     let code = status(payload)?;
     Ok((code != 0).then(|| KernelError {
         errno: -code,
@@ -641,7 +680,7 @@ fn ack_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
 
 /// An `NLMSG_DONE`'s status, whose extended acknowledgement follows it
 /// directly.
-fn done_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
+pub(super) fn done_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
     let code = status(payload)?;
     Ok((code != 0).then(|| KernelError {
         errno: -code,
@@ -649,7 +688,7 @@ fn done_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
     }))
 }
 
-fn socket() -> Result<TokioSocket, Error> {
+pub(super) fn socket() -> Result<TokioSocket, Error> {
     let mut socket = TokioSocket::new(NETLINK_NETFILTER)?;
     let s = socket.socket_mut();
     s.bind_auto()?;
@@ -673,7 +712,7 @@ fn mutation_socket() -> Result<(TokioSocket, usize), Error> {
 
 /// The next datagram before `deadline`; past it, none, even one already
 /// queued (PK10-D22: a ready receive would win over the timer).
-async fn recv(socket: &mut TokioSocket, deadline: Instant) -> Result<Vec<u8>, Error> {
+pub(super) async fn recv(socket: &mut TokioSocket, deadline: Instant) -> Result<Vec<u8>, Error> {
     if Instant::now() >= deadline {
         return Err(Error::TimedOut);
     }
@@ -734,6 +773,36 @@ pub async fn dump_all(filter: Filter) -> Result<Vec<Entry>, Error> {
     let mut out = Vec::new();
     while let Some(entries) = dump.next().await? {
         out.extend(entries);
+    }
+    Ok(out)
+}
+
+/// The entries a flowtable holds (FR-API-6's flowtable counters, design
+/// note 11 D12).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offloaded {
+    pub connections: u64,
+    /// Conntrack's totals of the entries with accounting: the packets and
+    /// bytes of both directions since each connection began, the slow
+    /// path's included.
+    pub packets: u64,
+    pub bytes: u64,
+}
+
+/// Counts the entries a flowtable holds, by a dump that must end within
+/// `within`.
+pub async fn offloaded(within: Duration) -> Result<Offloaded, Error> {
+    let mut dump = Dump::start(Filter::Offloaded)?;
+    dump.deadline = Instant::now() + within;
+    let mut out = Offloaded::default();
+    while let Some(entries) = dump.next().await? {
+        for e in entries.iter().filter(|e| e.offloaded()) {
+            out.connections += 1;
+            if let Some((packets, bytes)) = e.counters {
+                out.packets = out.packets.saturating_add(packets);
+                out.bytes = out.bytes.saturating_add(bytes);
+            }
+        }
     }
     Ok(out)
 }
@@ -900,6 +969,35 @@ mod tests {
         let mut m = message(IPCTNL_MSG_CT_NEW, flags, seq, family, &attrs);
         m[6..8].copy_from_slice(&flags.to_ne_bytes());
         m
+    }
+
+    #[test]
+    fn counters_of_both_directions_are_summed_and_the_offloaded_filter_asks_by_status() {
+        let mut e = Entry::for_tests(udp("192.0.2.1", "198.51.100.1", 1000, 53), 7, 0, None);
+        e.status = IPS_OFFLOAD;
+        let counters = |packets: u64, bytes: u64| {
+            let mut c = Vec::new();
+            attribute(&mut c, CTA_COUNTERS_PACKETS, &packets.to_be_bytes());
+            attribute(&mut c, CTA_COUNTERS_BYTES, &bytes.to_be_bytes());
+            c
+        };
+        let mut extra = Vec::new();
+        nested(&mut extra, CTA_COUNTERS_ORIG, &counters(3, 300));
+        nested(&mut extra, CTA_COUNTERS_REPLY, &counters(2, 1000));
+        let mut out = Vec::new();
+        parse_dump(&entry_message(1, 0, &e, &extra), 1, &mut out).unwrap();
+        assert!(out[0].offloaded());
+        assert_eq!(out[0].counters, Some((5, 1300)));
+        // Without accounting the kernel writes no counters.
+        out.clear();
+        parse_dump(&entry_message(1, 0, &e, &[]), 1, &mut out).unwrap();
+        assert_eq!(out[0].counters, None);
+        let request = dump_request(1, Filter::Offloaded);
+        let attrs: Vec<(u16, Vec<u8>)> = attributes(&request, NLMSG_HEADER + NFGEN_HEADER)
+            .map(|a| a.map(|(k, v)| (k, v.to_vec())).unwrap())
+            .collect();
+        let offload = IPS_OFFLOAD.to_be_bytes().to_vec();
+        assert_eq!(attrs, [(CTA_STATUS, offload.clone()), (CTA_STATUS_MASK, offload)]);
     }
 
     fn done(seq: u32, code: i32) -> Vec<u8> {

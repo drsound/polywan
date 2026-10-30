@@ -818,12 +818,32 @@ async fn retirement_replaces_the_offload_objects_only() {
         v["nftables"][1]["set"]["elem"].as_array().map_or(0, Vec::len)
     };
     assert!(evidence.iter().all(|s| count(s) == 1));
+    // The status's occupancy counts them by PolyWAN's own dump (design
+    // note 11 D12).
+    let elements = async |set: &str| {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        polywan::netlink::nftables::count_elements(nft::TABLE, set, deadline)
+            .await
+            .unwrap()
+    };
+    for s in &evidence {
+        assert_eq!(elements(s).await, 1, "{s}");
+    }
     let change = nft::Change::retirement(Some(&table), &table, false).unwrap();
     assert_eq!(change, nft::Change::Retire(Arc::clone(&table)));
     nft(&change.render(now()).unwrap()).unwrap();
     for s in &evidence {
         assert_eq!(count(s), 0, "{s}");
+        assert_eq!(elements(s).await, 0, "{s}");
     }
+    // A dump over many datagrams.
+    let many: Vec<String> = (0..3000u32)
+        .map(|i| format!("10.0.{}.{} . 192.0.2.2 . 1 . 2 . \"ko-wan\"", i >> 8, i & 255))
+        .collect();
+    let v4 = evidence.iter().find(|s| s.contains("_4")).unwrap();
+    nft(&format!("add element inet polywan {v4} {{ {} }}\n", many.join(", "))).unwrap();
+    assert_eq!(elements(v4).await, 3000);
+    nft(&format!("flush set inet polywan {v4}\n")).unwrap();
     let after = listed();
     // Every object other than the offload ones keeps its handle; the
     // offload objects come back with the same definitions.

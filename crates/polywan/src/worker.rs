@@ -275,6 +275,12 @@ pub enum Done {
         counters: Result<Value, String>,
         chains: Option<Result<Value, String>>,
     },
+    /// The evidence sets' occupancy and the flowtable's connections
+    /// (design note 11 D12).
+    OffloadSample {
+        seq: u64,
+        sample: crate::offload::evidence::Sample,
+    },
     IptablesRaw {
         seq: u64,
         saved: Result<Vec<(Family, String)>, String>,
@@ -505,6 +511,17 @@ impl Lanes {
             .await
             .unwrap_or_default();
             let _ = done.send(Done::Endpoints { seq, read }.into()).await;
+        });
+    }
+
+    /// Samples the evidence sets `sets` and the flowtable's connections
+    /// (design note 11 D12), in a task of its own: never behind a lane's
+    /// jobs, nor holding one up for the dumps' seconds.
+    pub fn offload_sample(&self, seq: u64, sets: Vec<String>) {
+        let done = self.done.clone();
+        self.handle.spawn(async move {
+            let sample = crate::offload::evidence::sample(sets).await;
+            let _ = done.send(Done::OffloadSample { seq, sample }.into()).await;
         });
     }
 
