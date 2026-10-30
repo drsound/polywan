@@ -570,7 +570,8 @@ pub fn normalize(mut v: Value) -> Value {
 }
 
 /// Moves the elements of the runtime sets (FR-FW-5) out of the structure,
-/// and leaves those of the record sets out (FR-KS-9).
+/// and leaves those of the record sets (FR-KS-9) and of the evidence sets
+/// (FR-OFL-4) out.
 pub fn split(mut v: Value) -> Listing {
     let mut elements = BTreeMap::new();
     for o in v
@@ -585,9 +586,10 @@ pub fn split(mut v: Value) -> Listing {
         let Some(name) = set.get("name").and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
-        // The kill switch's records (FR-KS-9): what the ruleset wrote, and
-        // how much of it (`count`, nft 1.1), are no part of the structure.
-        if nft::record_set(&name) {
+        // The kill switch's records (FR-KS-9) and the offload's evidence
+        // (FR-OFL-4, FR-REC-6): what the ruleset wrote, and how much of it
+        // (`count`, nft 1.1), are no part of the structure.
+        if nft::record_set(&name) || nft::evidence_set(&name) {
             set.remove("elem");
             set.remove("count");
         } else if nft::runtime_set(&name) {
@@ -738,8 +740,9 @@ pub fn element_drift(desired: &nft::Table, listed: &BTreeMap<String, Vec<Value>>
                 });
                 have.collect::<Option<Vec<_>>>().is_some_and(|h| merged(h) == want)
             }
-            // Never compared: the ruleset writes the records (FR-KS-9).
-            nft::SetKind::Record { .. } => true,
+            // Never compared: the ruleset writes the records (FR-KS-9)
+            // and the evidence (FR-OFL-4).
+            nft::SetKind::Record { .. } | nft::SetKind::Evidence(_) => true,
             nft::SetKind::Mark | nft::SetKind::MarkIntervals | nft::SetKind::Ifname => {
                 let want: BTreeSet<Canonical> = set
                     .elements
@@ -1055,6 +1058,7 @@ mod tests {
             mask: crate::model::FwMask::DEFAULT,
             counters: Vec::new(),
             sets,
+            flowtable: None,
             chains: Vec::new(),
         }
     }

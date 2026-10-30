@@ -28,7 +28,7 @@ use polywan::state::boottime_ms;
 mod common;
 use common::{private_netns, sh, unshared_sleeper};
 
-const GOLDENS: [(&str, &str); 7] = [
+const GOLDENS: [(&str, &str); 8] = [
     ("ipv4", include_str!("golden/ipv4.nft")),
     ("dual", include_str!("golden/dual.nft")),
     ("policies", include_str!("golden/policies.nft")),
@@ -36,6 +36,7 @@ const GOLDENS: [(&str, &str); 7] = [
     ("ks-laptop", include_str!("golden/ks-laptop.nft")),
     ("ks-ipv4", include_str!("golden/ks-ipv4.nft")),
     ("external", include_str!("golden/external.nft")),
+    ("offload", include_str!("golden/offload.nft")),
 ];
 
 const LIFT: Lift = Lift { groups: true };
@@ -114,6 +115,17 @@ fn dummy(name: &str, address: &str) {
     ));
 }
 
+/// Dummy devices `names`, created if missing.
+fn links(names: &[&str]) {
+    for name in names {
+        let _ = Command::new("ip")
+            .args(["link", "add", name, "type", "dummy"])
+            .stderr(Stdio::null())
+            .status();
+        sh(&format!("ip link set {name} up"));
+    }
+}
+
 /// An observation table after every other chain: a named counter per
 /// rule, counting what leaves.
 fn observe(rules: &[(&str, &str)]) {
@@ -184,6 +196,12 @@ fn tcp_marked(mark: u32, destination: &str) -> String {
 fn goldens_load_into_the_kernel() {
     private_netns();
     for (name, text) in GOLDENS {
+        // A flowtable's devices must exist on Linux 6.1.
+        for devices in text.lines().filter_map(|l| l.trim().strip_prefix("devices = { ")) {
+            for d in devices.trim_end_matches(" }").split(", ") {
+                links(&[d.trim_matches('"')]);
+            }
+        }
         nft(&format!("add table inet polywan\ndelete table inet polywan\n{text}"))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         nft_out(&["list", "table", "inet", "polywan"]);
@@ -714,3 +732,4 @@ async fn external_comparison_finds_stale_tables() {
     let plain = resolved(&format!("{base}[[overlay]]\ninterface = \"pk6wg\"\n{web}{dns}"));
     assert!(compare(&plain, &ks).await.contains(&Mismatch::Stages));
 }
+

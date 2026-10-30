@@ -289,6 +289,7 @@ mod tests {
                 comment: String::new(),
                 elements: vec![window(Family::V4, 5_000), window(Family::V6, 1_000)],
             }],
+            flowtable: None,
             chains: Vec::new(),
         };
         let system = System::default();

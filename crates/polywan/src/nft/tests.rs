@@ -101,6 +101,8 @@ fn goldens() -> Vec<(&'static str, Resolved, Snapshot)> {
     snap.transports
         .insert(!external.routing.fwmark_mask.mask(), BTreeSet::from([0xca6c]));
     v.push(("external", external, snap));
+    let (offload, snap) = offload_golden();
+    v.push(("offload", offload, snap));
     v
 }
 
@@ -429,16 +431,55 @@ fn random_configs(count: usize) -> Vec<Resolved> {
     out
 }
 
-fn written(t: &Table) -> Vec<(&'static str, &Statement)> {
+fn written(t: &Table) -> Vec<(&str, &Statement)> {
     t.rules()
-        .flat_map(|(c, r)| r.statements.iter().map(move |s| (c.name, s)))
+        .flat_map(|(c, r)| r.statements.iter().map(move |s| (c.name.as_str(), s)))
         .collect()
+}
+
+/// The chains a rule's verdict jumps to.
+fn targets(r: &Rule) -> Vec<&str> {
+    match &r.verdict {
+        Some(Verdict::Jump(t)) => vec![t.as_str()],
+        Some(Verdict::Vmap { to, .. }) => to.iter().map(|(_, c)| c.as_str()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// An offload plan over every configured interface of `cfg`, as if each
+/// were eligible, with a lower device; `None` when it pairs none (the plan
+/// builder installs nothing then).
+fn every_end(cfg: &Resolved) -> Option<OffloadPlan> {
+    let mut plan = OffloadPlan::default();
+    for u in &cfg.uplinks {
+        match plan
+            .ends
+            .entry(u.interface.clone())
+            .or_insert_with(|| End::Uplink(BTreeSet::new()))
+        {
+            End::Uplink(ids) => {
+                ids.insert(u.id);
+            }
+            End::Downlink => {}
+        }
+    }
+    for d in &cfg.downlinks {
+        plan.ends.insert(d.clone(), End::Downlink);
+    }
+    plan.devices = plan.ends.keys().cloned().collect();
+    plan.devices.insert("lower0".into());
+    (!plan.pairs().is_empty()).then_some(plan)
 }
 
 #[test]
 fn ruleset_properties_hold_for_random_configurations() {
-    for cfg in random_configs(300) {
-        let t = table(&cfg);
+    for (k, cfg) in random_configs(300).into_iter().enumerate() {
+        // Every other table with offload over every configured interface.
+        let mut snap = Snapshot::from_config(&cfg);
+        if k % 2 == 1 {
+            snap.offload = every_end(&cfg);
+        }
+        let t = generate(&cfg, &snap);
         let text = t.render(NOW);
         let mask = cfg.routing.fwmark_mask;
         // INV-7, FR-FW-4: no accept; verdicts other than return only in the
@@ -456,7 +497,7 @@ fn ruleset_properties_hold_for_random_configurations() {
                     c.name
                 );
             }
-            if let Some(Verdict::Jump(target)) = r.verdict {
+            for target in targets(r) {
                 assert!(t.chain(target).is_some_and(|c| c.base.is_none()), "{target}");
             }
             for m in &r.matches {
@@ -468,7 +509,7 @@ fn ruleset_properties_hold_for_random_configurations() {
         // Every regular chain is reached.
         for c in t.chains.iter().filter(|c| c.base.is_none()) {
             assert!(
-                t.rules().any(|(_, r)| r.verdict == Some(Verdict::Jump(c.name))),
+                t.rules().any(|(_, r)| targets(r).contains(&c.name.as_str())),
                 "{}",
                 c.name
             );
@@ -538,14 +579,19 @@ fn ruleset_properties_hold_for_random_configurations() {
             let Some(first) = rules.iter().position(|r| update(r)) else {
                 continue;
             };
-            assert!(["ks_forward", "ks_output"].contains(&c.name), "{}", c.name);
+            assert!(["ks_forward", "ks_output"].contains(&c.name.as_str()), "{}", c.name);
             for r in &rules[first..] {
                 if update(r) {
-                    assert_eq!((r.statements.len(), r.verdict), (1, None), "{}", r.render(mask));
+                    assert_eq!((r.statements.len(), &r.verdict), (1, &None), "{}", r.render(mask));
                 } else {
                     assert!(matches!(r.verdict, Some(Verdict::Reject(_))), "{}", r.render(mask));
                 }
             }
+        }
+        if let Some(plan) = &snap.offload {
+            offload_properties(&t, plan);
+        } else {
+            assert!(t.flowtable.is_none() && !t.chains.iter().any(|c| offload_chain(&c.name)));
         }
         // Labels only in managed families: an unmanaged family's local
         // policies label nothing (§4.7).
@@ -557,6 +603,163 @@ fn ruleset_properties_hold_for_random_configurations() {
             }
         }
     }
+}
+
+/// FR-OFL-4's properties of the offload objects (design note 11 D2): the
+/// only `flow add` is `ofl_add`'s; every rule that reaches it holds the
+/// evidence of both directions for its pair, of its family and protocol,
+/// and a test of the field; only the admission chain's established
+/// original-direction default-zone packets reach the pairs; uplinks are
+/// never paired; every evidence update is followed by its failure
+/// counter.
+fn offload_properties(t: &Table, plan: &OffloadPlan) {
+    let mask = t.mask;
+    let ends: Vec<&End> = plan.ends.values().collect();
+    let ft = t.flowtable.as_ref().expect("the flowtable");
+    assert_eq!(ft.devices, plan.devices.iter().cloned().collect::<Vec<_>>());
+    let adds: Vec<&str> = t
+        .rules()
+        .filter(|(_, r)| r.statements.contains(&Statement::FlowAdd))
+        .map(|(c, _)| c.name.as_str())
+        .collect();
+    assert_eq!(adds, ["ofl_add"]);
+    assert_eq!(t.render(NOW).matches("flow add @").count(), 1);
+    // Who jumps where: ofl_add only from the pair chains, a pair chain only
+    // from its input's chain, an input's chain only from the admission.
+    for (c, r) in t.rules() {
+        for target in targets(r) {
+            let from = c.name.as_str();
+            if target == "ofl_add" {
+                let (i, o) = slots(from.strip_prefix("ofl_a_").unwrap()).unwrap();
+                assert!(i != o && plan.pairs().contains(&(i, o)), "{from}");
+                assert!(
+                    !matches!((ends[i], ends[o]), (End::Uplink(_), End::Uplink(_))),
+                    "{from}"
+                );
+                let rendered = r.render(mask);
+                let [
+                    Match::L4(l4),
+                    Match::CtMark(_),
+                    Match::Evidence {
+                        set: orig,
+                        family: f1,
+                        on: Side::Output,
+                    },
+                    Match::Evidence {
+                        set: reply,
+                        family: f2,
+                        on: Side::Input,
+                    },
+                ] = r.matches.as_slice()
+                else {
+                    panic!("{rendered}");
+                };
+                let [p] = l4.as_slice() else { panic!("{rendered}") };
+                assert_eq!(f1, f2, "{rendered}");
+                assert_eq!(*orig, evidence_set_name(i, *f1, *p, Direction::Original), "{rendered}");
+                assert_eq!(*reply, evidence_set_name(o, *f1, *p, Direction::Reply), "{rendered}");
+                for set in [orig, reply] {
+                    assert_eq!(t.set(set).map(|s| s.kind), Some(SetKind::Evidence(*f1)), "{set}");
+                }
+            } else if let Some(rest) = target.strip_prefix("ofl_a_") {
+                if let Some((i, _)) = slots(rest) {
+                    assert_eq!(from, format!("ofl_a_{i}"), "{target}");
+                } else {
+                    assert_eq!(from, "ofl_admit", "{target}");
+                    assert_eq!(
+                        r.matches,
+                        [
+                            Match::CtState(CtState::Established),
+                            Match::Direction(Direction::Original),
+                            Match::L4(vec![L4::Tcp, L4::Udp]),
+                            Match::CtZone(0),
+                        ]
+                    );
+                }
+            }
+        }
+    }
+    for base in ["ofl_admit", "ofl_evidence"] {
+        let b = t.chain(base).unwrap().base.unwrap();
+        assert_eq!(b.priority, i32::MAX, "{base}");
+    }
+    // The evidence: an update in a leaf of its own that returns, then the
+    // set's failure counter.
+    for c in t.chains.iter().filter(|c| c.name.starts_with("ofl_e_")) {
+        let rules: Vec<&Rule> = c
+            .lines
+            .iter()
+            .filter_map(|l| match l {
+                Line::Rule(r) => Some(r),
+                Line::Note(_) => None,
+            })
+            .collect();
+        let Some(Statement::Evidence { set, family }) = rules[0].statements.first() else {
+            continue;
+        };
+        assert_eq!(t.set(set).map(|s| s.kind), Some(SetKind::Evidence(*family)));
+        assert_eq!(rules[0].verdict, Some(Verdict::Return));
+        assert_eq!(rules.len(), 2, "{}", c.name);
+        let Some(Statement::Count(counter)) = rules[1].statements.first() else {
+            panic!("{}", c.name)
+        };
+        assert_eq!(*counter, format!("ofl_f_{}", set.strip_prefix("ofl_").unwrap()));
+        assert!(t.counters.iter().any(|x| x.name == *counter), "{counter}");
+    }
+    // Every evidence set is written and read.
+    let text = t.render(NOW);
+    for s in t.sets.iter().filter(|s| matches!(s.kind, SetKind::Evidence(_))) {
+        assert!(evidence_set(&s.name));
+        assert!(text.contains(&format!("update @{} ", s.name)), "{}", s.name);
+    }
+}
+
+/// The input and output slots of a pair chain's suffix (`0_1`).
+fn slots(rest: &str) -> Option<(usize, usize)> {
+    let (i, o) = rest.split_once('_')?;
+    Some((i.parse().ok()?, o.parse().ok()?))
+}
+
+// ---------------------------------------------------------------- offload
+
+/// The offload golden's configuration and plan: a bridge downlink with two
+/// ports, a second downlink, an Ethernet uplink of both families and a
+/// PPPoE uplink over its Ethernet device.
+fn offload_golden() -> (Resolved, Snapshot) {
+    let cfg = config::resolved(&config_text("offload"));
+    let mut snap = Snapshot::from_config(&cfg);
+    let id = |name| End::Uplink(BTreeSet::from([uplink(&cfg, name)]));
+    snap.offload = Some(OffloadPlan {
+        devices: ["br-lan", "eth1", "eth2", "guest", "ppp0", "eth0", "wana"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        ends: [
+            ("br-lan".to_owned(), End::Downlink),
+            ("guest".to_owned(), End::Downlink),
+            ("ppp0".to_owned(), id("b")),
+            ("wana".to_owned(), id("a")),
+        ]
+        .into(),
+    });
+    (cfg, snap)
+}
+
+/// The listing's evidence sets are left out of the comparison like the
+/// kill switch's records (FR-REC-6): their definitions stay.
+#[test]
+fn evidence_sets_are_no_runtime_sets() {
+    assert!(evidence_set("ofl_o_0_4tcp") && evidence_set("ofl_r_12_6udp"));
+    assert!(!evidence_set("ofl_f_o_0_4tcp") && !runtime_set("ofl_o_0_4tcp"));
+    assert!(offload_chain("ofl_e_0_4tcpo") && !offload_chain("forward_count"));
+    let (cfg, snap) = offload_golden();
+    let t = generate(&cfg, &snap);
+    assert!(
+        t.sets
+            .iter()
+            .filter(|s| evidence_set(&s.name))
+            .all(|s| !s.kind.runtime())
+    );
 }
 
 // ---------------------------------------------------------------- FR-MARK-5

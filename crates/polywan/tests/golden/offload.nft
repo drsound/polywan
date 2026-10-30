@@ -1,0 +1,980 @@
+table inet polywan {
+	counter fw_seen_0_ipv4 {
+		comment "downlink br-lan, ipv4: new forwarded connections seen (FR-FW-7)"
+	}
+
+	counter fw_seen_0_ipv6 {
+		comment "downlink br-lan, ipv6: new forwarded connections seen (FR-FW-7)"
+	}
+
+	counter fw_seen_1_ipv4 {
+		comment "downlink guest, ipv4: new forwarded connections seen (FR-FW-7)"
+	}
+
+	counter fw_seen_1_ipv6 {
+		comment "downlink guest, ipv6: new forwarded connections seen (FR-FW-7)"
+	}
+
+	counter fw_left_0_ipv4 {
+		comment "downlink br-lan, ipv4: new forwarded connections that reached postrouting (FR-FW-7)"
+	}
+
+	counter fw_left_0_ipv6 {
+		comment "downlink br-lan, ipv6: new forwarded connections that reached postrouting (FR-FW-7)"
+	}
+
+	counter fw_left_1_ipv4 {
+		comment "downlink guest, ipv4: new forwarded connections that reached postrouting (FR-FW-7)"
+	}
+
+	counter fw_left_1_ipv6 {
+		comment "downlink guest, ipv6: new forwarded connections that reached postrouting (FR-FW-7)"
+	}
+
+	counter ofl_f_o_0_4tcp {
+		comment "ipv4 tcp original packets that arrived on br-lan: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_0_4tcp {
+		comment "ipv4 tcp reply packets that arrived on br-lan: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_0_4udp {
+		comment "ipv4 udp original packets that arrived on br-lan: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_0_4udp {
+		comment "ipv4 udp reply packets that arrived on br-lan: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_0_6tcp {
+		comment "ipv6 tcp original packets that arrived on br-lan: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_0_6tcp {
+		comment "ipv6 tcp reply packets that arrived on br-lan: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_0_6udp {
+		comment "ipv6 udp original packets that arrived on br-lan: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_0_6udp {
+		comment "ipv6 udp reply packets that arrived on br-lan: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_1_4tcp {
+		comment "ipv4 tcp original packets that arrived on guest: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_1_4tcp {
+		comment "ipv4 tcp reply packets that arrived on guest: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_1_4udp {
+		comment "ipv4 udp original packets that arrived on guest: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_1_4udp {
+		comment "ipv4 udp reply packets that arrived on guest: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_1_6tcp {
+		comment "ipv6 tcp original packets that arrived on guest: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_1_6tcp {
+		comment "ipv6 tcp reply packets that arrived on guest: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_1_6udp {
+		comment "ipv6 udp original packets that arrived on guest: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_1_6udp {
+		comment "ipv6 udp reply packets that arrived on guest: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_2_4tcp {
+		comment "ipv4 tcp original packets that arrived on ppp0: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_2_4tcp {
+		comment "ipv4 tcp reply packets that arrived on ppp0: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_2_4udp {
+		comment "ipv4 udp original packets that arrived on ppp0: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_2_4udp {
+		comment "ipv4 udp reply packets that arrived on ppp0: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_2_6tcp {
+		comment "ipv6 tcp original packets that arrived on ppp0: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_2_6tcp {
+		comment "ipv6 tcp reply packets that arrived on ppp0: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_2_6udp {
+		comment "ipv6 udp original packets that arrived on ppp0: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_2_6udp {
+		comment "ipv6 udp reply packets that arrived on ppp0: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_3_4tcp {
+		comment "ipv4 tcp original packets that arrived on wana: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_3_4tcp {
+		comment "ipv4 tcp reply packets that arrived on wana: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_3_4udp {
+		comment "ipv4 udp original packets that arrived on wana: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_3_4udp {
+		comment "ipv4 udp reply packets that arrived on wana: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_3_6tcp {
+		comment "ipv6 tcp original packets that arrived on wana: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_3_6tcp {
+		comment "ipv6 tcp reply packets that arrived on wana: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_o_3_6udp {
+		comment "ipv6 udp original packets that arrived on wana: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	counter ofl_f_r_3_6udp {
+		comment "ipv6 udp reply packets that arrived on wana: evidence updates a full set refused (FR-OFL-4)"
+	}
+
+	set downlinks {
+		type ifname
+		comment "the downlinks' current interface names (FR-FW-5)"
+		elements = { "br-lan", "guest" }
+	}
+
+	set ofl_o_0_4tcp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 tcp connections whose original packets arrived on br-lan and left (FR-OFL-4)"
+	}
+
+	set ofl_r_0_4tcp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 tcp connections whose reply packets arrived on br-lan and left (FR-OFL-4)"
+	}
+
+	set ofl_o_0_4udp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 udp connections whose original packets arrived on br-lan and left (FR-OFL-4)"
+	}
+
+	set ofl_r_0_4udp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 udp connections whose reply packets arrived on br-lan and left (FR-OFL-4)"
+	}
+
+	set ofl_o_0_6tcp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 tcp connections whose original packets arrived on br-lan and left (FR-OFL-4)"
+	}
+
+	set ofl_r_0_6tcp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 tcp connections whose reply packets arrived on br-lan and left (FR-OFL-4)"
+	}
+
+	set ofl_o_0_6udp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 udp connections whose original packets arrived on br-lan and left (FR-OFL-4)"
+	}
+
+	set ofl_r_0_6udp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 udp connections whose reply packets arrived on br-lan and left (FR-OFL-4)"
+	}
+
+	set ofl_o_1_4tcp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 tcp connections whose original packets arrived on guest and left (FR-OFL-4)"
+	}
+
+	set ofl_r_1_4tcp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 tcp connections whose reply packets arrived on guest and left (FR-OFL-4)"
+	}
+
+	set ofl_o_1_4udp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 udp connections whose original packets arrived on guest and left (FR-OFL-4)"
+	}
+
+	set ofl_r_1_4udp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 udp connections whose reply packets arrived on guest and left (FR-OFL-4)"
+	}
+
+	set ofl_o_1_6tcp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 tcp connections whose original packets arrived on guest and left (FR-OFL-4)"
+	}
+
+	set ofl_r_1_6tcp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 tcp connections whose reply packets arrived on guest and left (FR-OFL-4)"
+	}
+
+	set ofl_o_1_6udp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 udp connections whose original packets arrived on guest and left (FR-OFL-4)"
+	}
+
+	set ofl_r_1_6udp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 udp connections whose reply packets arrived on guest and left (FR-OFL-4)"
+	}
+
+	set ofl_o_2_4tcp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 tcp connections whose original packets arrived on ppp0 and left (FR-OFL-4)"
+	}
+
+	set ofl_r_2_4tcp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 tcp connections whose reply packets arrived on ppp0 and left (FR-OFL-4)"
+	}
+
+	set ofl_o_2_4udp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 udp connections whose original packets arrived on ppp0 and left (FR-OFL-4)"
+	}
+
+	set ofl_r_2_4udp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 udp connections whose reply packets arrived on ppp0 and left (FR-OFL-4)"
+	}
+
+	set ofl_o_2_6tcp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 tcp connections whose original packets arrived on ppp0 and left (FR-OFL-4)"
+	}
+
+	set ofl_r_2_6tcp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 tcp connections whose reply packets arrived on ppp0 and left (FR-OFL-4)"
+	}
+
+	set ofl_o_2_6udp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 udp connections whose original packets arrived on ppp0 and left (FR-OFL-4)"
+	}
+
+	set ofl_r_2_6udp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 udp connections whose reply packets arrived on ppp0 and left (FR-OFL-4)"
+	}
+
+	set ofl_o_3_4tcp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 tcp connections whose original packets arrived on wana and left (FR-OFL-4)"
+	}
+
+	set ofl_r_3_4tcp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 tcp connections whose reply packets arrived on wana and left (FR-OFL-4)"
+	}
+
+	set ofl_o_3_4udp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 udp connections whose original packets arrived on wana and left (FR-OFL-4)"
+	}
+
+	set ofl_r_3_4udp {
+		type ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv4 udp connections whose reply packets arrived on wana and left (FR-OFL-4)"
+	}
+
+	set ofl_o_3_6tcp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 tcp connections whose original packets arrived on wana and left (FR-OFL-4)"
+	}
+
+	set ofl_r_3_6tcp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 tcp connections whose reply packets arrived on wana and left (FR-OFL-4)"
+	}
+
+	set ofl_o_3_6udp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 udp connections whose original packets arrived on wana and left (FR-OFL-4)"
+	}
+
+	set ofl_r_3_6udp {
+		type ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index
+		size 16384
+		flags dynamic,timeout
+		timeout 30s
+		comment "ipv6 udp connections whose reply packets arrived on wana and left (FR-OFL-4)"
+	}
+
+	flowtable ofl_ft {
+		hook ingress priority 2147483647
+		devices = { "br-lan", "eth0", "eth1", "eth2", "guest", "ppp0", "wana" }
+		counter
+	}
+
+	chain prerouting {
+		comment "§4.7 step 1: restore the path of known connections, assign new inbound ones, classify forwarded ones"
+		type filter hook prerouting priority -150; policy accept;
+		# Only tracked unicast traffic is marked (§4.8).
+		ct state untracked return
+		meta pkttype != host return
+		# Restore the path value of the connection, for every path id (FR-MARK-3).
+		ct mark & 0xff000000 == 0x01000000 meta mark set meta mark & 0x00ffffff | 0x01000000 return
+		ct mark & 0xff000000 == 0x02000000 meta mark set meta mark & 0x00ffffff | 0x02000000 return
+		ct mark & 0xff000000 == 0x03000000 meta mark set meta mark & 0x00ffffff | 0x03000000 return
+		ct mark & 0xff000000 == 0x04000000 meta mark set meta mark & 0x00ffffff | 0x04000000 return
+		ct mark & 0xff000000 == 0x05000000 meta mark set meta mark & 0x00ffffff | 0x05000000 return
+		ct mark & 0xff000000 == 0x06000000 meta mark set meta mark & 0x00ffffff | 0x06000000 return
+		ct mark & 0xff000000 == 0x07000000 meta mark set meta mark & 0x00ffffff | 0x07000000 return
+		ct mark & 0xff000000 == 0x08000000 meta mark set meta mark & 0x00ffffff | 0x08000000 return
+		ct mark & 0xff000000 == 0x09000000 meta mark set meta mark & 0x00ffffff | 0x09000000 return
+		ct mark & 0xff000000 == 0x0a000000 meta mark set meta mark & 0x00ffffff | 0x0a000000 return
+		ct mark & 0xff000000 == 0x0b000000 meta mark set meta mark & 0x00ffffff | 0x0b000000 return
+		ct mark & 0xff000000 == 0x0c000000 meta mark set meta mark & 0x00ffffff | 0x0c000000 return
+		ct mark & 0xff000000 == 0x0d000000 meta mark set meta mark & 0x00ffffff | 0x0d000000 return
+		ct mark & 0xff000000 == 0x0e000000 meta mark set meta mark & 0x00ffffff | 0x0e000000 return
+		ct mark & 0xff000000 == 0x0f000000 meta mark set meta mark & 0x00ffffff | 0x0f000000 return
+		ct mark & 0xff000000 == 0x10000000 meta mark set meta mark & 0x00ffffff | 0x10000000 return
+		ct mark & 0xff000000 == 0x11000000 meta mark set meta mark & 0x00ffffff | 0x11000000 return
+		ct mark & 0xff000000 == 0x12000000 meta mark set meta mark & 0x00ffffff | 0x12000000 return
+		ct mark & 0xff000000 == 0x13000000 meta mark set meta mark & 0x00ffffff | 0x13000000 return
+		ct mark & 0xff000000 == 0x14000000 meta mark set meta mark & 0x00ffffff | 0x14000000 return
+		ct mark & 0xff000000 == 0x15000000 meta mark set meta mark & 0x00ffffff | 0x15000000 return
+		ct mark & 0xff000000 == 0x16000000 meta mark set meta mark & 0x00ffffff | 0x16000000 return
+		ct mark & 0xff000000 == 0x17000000 meta mark set meta mark & 0x00ffffff | 0x17000000 return
+		ct mark & 0xff000000 == 0x18000000 meta mark set meta mark & 0x00ffffff | 0x18000000 return
+		ct mark & 0xff000000 == 0x19000000 meta mark set meta mark & 0x00ffffff | 0x19000000 return
+		ct mark & 0xff000000 == 0x1a000000 meta mark set meta mark & 0x00ffffff | 0x1a000000 return
+		ct mark & 0xff000000 == 0x1b000000 meta mark set meta mark & 0x00ffffff | 0x1b000000 return
+		ct mark & 0xff000000 == 0x1c000000 meta mark set meta mark & 0x00ffffff | 0x1c000000 return
+		ct mark & 0xff000000 == 0x1d000000 meta mark set meta mark & 0x00ffffff | 0x1d000000 return
+		ct mark & 0xff000000 == 0x1e000000 meta mark set meta mark & 0x00ffffff | 0x1e000000 return
+		ct mark & 0xff000000 == 0x1f000000 meta mark set meta mark & 0x00ffffff | 0x1f000000 return
+		ct mark & 0xff000000 == 0x20000000 meta mark set meta mark & 0x00ffffff | 0x20000000 return
+		ct mark & 0xff000000 == 0x21000000 meta mark set meta mark & 0x00ffffff | 0x21000000 return
+		ct mark & 0xff000000 == 0x22000000 meta mark set meta mark & 0x00ffffff | 0x22000000 return
+		ct mark & 0xff000000 == 0x23000000 meta mark set meta mark & 0x00ffffff | 0x23000000 return
+		ct mark & 0xff000000 == 0x24000000 meta mark set meta mark & 0x00ffffff | 0x24000000 return
+		ct mark & 0xff000000 == 0x25000000 meta mark set meta mark & 0x00ffffff | 0x25000000 return
+		ct mark & 0xff000000 == 0x26000000 meta mark set meta mark & 0x00ffffff | 0x26000000 return
+		ct mark & 0xff000000 == 0x27000000 meta mark set meta mark & 0x00ffffff | 0x27000000 return
+		ct mark & 0xff000000 == 0x28000000 meta mark set meta mark & 0x00ffffff | 0x28000000 return
+		ct mark & 0xff000000 == 0x29000000 meta mark set meta mark & 0x00ffffff | 0x29000000 return
+		ct mark & 0xff000000 == 0x2a000000 meta mark set meta mark & 0x00ffffff | 0x2a000000 return
+		ct mark & 0xff000000 == 0x2b000000 meta mark set meta mark & 0x00ffffff | 0x2b000000 return
+		ct mark & 0xff000000 == 0x2c000000 meta mark set meta mark & 0x00ffffff | 0x2c000000 return
+		ct mark & 0xff000000 == 0x2d000000 meta mark set meta mark & 0x00ffffff | 0x2d000000 return
+		ct mark & 0xff000000 == 0x2e000000 meta mark set meta mark & 0x00ffffff | 0x2e000000 return
+		ct mark & 0xff000000 == 0x2f000000 meta mark set meta mark & 0x00ffffff | 0x2f000000 return
+		ct mark & 0xff000000 == 0x30000000 meta mark set meta mark & 0x00ffffff | 0x30000000 return
+		ct mark & 0xff000000 == 0x31000000 meta mark set meta mark & 0x00ffffff | 0x31000000 return
+		ct mark & 0xff000000 == 0x32000000 meta mark set meta mark & 0x00ffffff | 0x32000000 return
+		ct mark & 0xff000000 == 0x33000000 meta mark set meta mark & 0x00ffffff | 0x33000000 return
+		ct mark & 0xff000000 == 0x34000000 meta mark set meta mark & 0x00ffffff | 0x34000000 return
+		ct mark & 0xff000000 == 0x35000000 meta mark set meta mark & 0x00ffffff | 0x35000000 return
+		ct mark & 0xff000000 == 0x36000000 meta mark set meta mark & 0x00ffffff | 0x36000000 return
+		ct mark & 0xff000000 == 0x37000000 meta mark set meta mark & 0x00ffffff | 0x37000000 return
+		ct mark & 0xff000000 == 0x38000000 meta mark set meta mark & 0x00ffffff | 0x38000000 return
+		ct mark & 0xff000000 == 0x39000000 meta mark set meta mark & 0x00ffffff | 0x39000000 return
+		ct mark & 0xff000000 == 0x3a000000 meta mark set meta mark & 0x00ffffff | 0x3a000000 return
+		ct mark & 0xff000000 == 0x3b000000 meta mark set meta mark & 0x00ffffff | 0x3b000000 return
+		ct mark & 0xff000000 == 0x3c000000 meta mark set meta mark & 0x00ffffff | 0x3c000000 return
+		ct mark & 0xff000000 == 0x3d000000 meta mark set meta mark & 0x00ffffff | 0x3d000000 return
+		ct mark & 0xff000000 == 0x3e000000 meta mark set meta mark & 0x00ffffff | 0x3e000000 return
+		ct mark & 0xff000000 == 0x3f000000 meta mark set meta mark & 0x00ffffff | 0x3f000000 return
+		# Multicast and broadcast that the packet type misses (tunnels deliver
+		# them as host packets) are not assigned either (S2).
+		ip daddr { 224.0.0.0/4, 255.255.255.255 } return
+		ip6 daddr ff00::/8 return
+		meta nfproto ipv4 fib daddr type broadcast return
+		# New inbound connection on an uplink or through an overlay: assign its path (INV-5).
+		meta nfproto ipv4 iifname "wana" ct direction original ct mark set ct mark & 0x00ffffff | 0x01000000 meta mark set meta mark & 0x00ffffff | 0x01000000 return comment "uplink a (id 1), ipv4: inbound"
+		meta nfproto ipv6 iifname "wana" ct direction original ct mark set ct mark & 0x00ffffff | 0x01000000 meta mark set meta mark & 0x00ffffff | 0x01000000 return comment "uplink a (id 1), ipv6: inbound"
+		meta nfproto ipv4 iifname "ppp0" ct direction original ct mark set ct mark & 0x00ffffff | 0x02000000 meta mark set meta mark & 0x00ffffff | 0x02000000 return comment "uplink b (id 2), ipv4: inbound"
+		# Unclaimed UDP: classified by the default stage (FR-UDP-2).
+		iifname @downlinks ct direction original meta l4proto udp ct label set 63 ct label set 64 return
+	}
+
+	chain output {
+		comment "§4.7 step 2: route chain, so that a restored mark triggers a new routing decision"
+		type route hook output priority -150; policy accept;
+		# Probe traffic keeps its probe value (INV-6).
+		meta mark & 0xc0000000 == 0x40000000 return
+		ct state untracked return
+		# Restore the path value of the connection, for every path id (FR-MARK-3).
+		ct mark & 0xff000000 == 0x01000000 meta mark set meta mark & 0x00ffffff | 0x01000000 return
+		ct mark & 0xff000000 == 0x02000000 meta mark set meta mark & 0x00ffffff | 0x02000000 return
+		ct mark & 0xff000000 == 0x03000000 meta mark set meta mark & 0x00ffffff | 0x03000000 return
+		ct mark & 0xff000000 == 0x04000000 meta mark set meta mark & 0x00ffffff | 0x04000000 return
+		ct mark & 0xff000000 == 0x05000000 meta mark set meta mark & 0x00ffffff | 0x05000000 return
+		ct mark & 0xff000000 == 0x06000000 meta mark set meta mark & 0x00ffffff | 0x06000000 return
+		ct mark & 0xff000000 == 0x07000000 meta mark set meta mark & 0x00ffffff | 0x07000000 return
+		ct mark & 0xff000000 == 0x08000000 meta mark set meta mark & 0x00ffffff | 0x08000000 return
+		ct mark & 0xff000000 == 0x09000000 meta mark set meta mark & 0x00ffffff | 0x09000000 return
+		ct mark & 0xff000000 == 0x0a000000 meta mark set meta mark & 0x00ffffff | 0x0a000000 return
+		ct mark & 0xff000000 == 0x0b000000 meta mark set meta mark & 0x00ffffff | 0x0b000000 return
+		ct mark & 0xff000000 == 0x0c000000 meta mark set meta mark & 0x00ffffff | 0x0c000000 return
+		ct mark & 0xff000000 == 0x0d000000 meta mark set meta mark & 0x00ffffff | 0x0d000000 return
+		ct mark & 0xff000000 == 0x0e000000 meta mark set meta mark & 0x00ffffff | 0x0e000000 return
+		ct mark & 0xff000000 == 0x0f000000 meta mark set meta mark & 0x00ffffff | 0x0f000000 return
+		ct mark & 0xff000000 == 0x10000000 meta mark set meta mark & 0x00ffffff | 0x10000000 return
+		ct mark & 0xff000000 == 0x11000000 meta mark set meta mark & 0x00ffffff | 0x11000000 return
+		ct mark & 0xff000000 == 0x12000000 meta mark set meta mark & 0x00ffffff | 0x12000000 return
+		ct mark & 0xff000000 == 0x13000000 meta mark set meta mark & 0x00ffffff | 0x13000000 return
+		ct mark & 0xff000000 == 0x14000000 meta mark set meta mark & 0x00ffffff | 0x14000000 return
+		ct mark & 0xff000000 == 0x15000000 meta mark set meta mark & 0x00ffffff | 0x15000000 return
+		ct mark & 0xff000000 == 0x16000000 meta mark set meta mark & 0x00ffffff | 0x16000000 return
+		ct mark & 0xff000000 == 0x17000000 meta mark set meta mark & 0x00ffffff | 0x17000000 return
+		ct mark & 0xff000000 == 0x18000000 meta mark set meta mark & 0x00ffffff | 0x18000000 return
+		ct mark & 0xff000000 == 0x19000000 meta mark set meta mark & 0x00ffffff | 0x19000000 return
+		ct mark & 0xff000000 == 0x1a000000 meta mark set meta mark & 0x00ffffff | 0x1a000000 return
+		ct mark & 0xff000000 == 0x1b000000 meta mark set meta mark & 0x00ffffff | 0x1b000000 return
+		ct mark & 0xff000000 == 0x1c000000 meta mark set meta mark & 0x00ffffff | 0x1c000000 return
+		ct mark & 0xff000000 == 0x1d000000 meta mark set meta mark & 0x00ffffff | 0x1d000000 return
+		ct mark & 0xff000000 == 0x1e000000 meta mark set meta mark & 0x00ffffff | 0x1e000000 return
+		ct mark & 0xff000000 == 0x1f000000 meta mark set meta mark & 0x00ffffff | 0x1f000000 return
+		ct mark & 0xff000000 == 0x20000000 meta mark set meta mark & 0x00ffffff | 0x20000000 return
+		ct mark & 0xff000000 == 0x21000000 meta mark set meta mark & 0x00ffffff | 0x21000000 return
+		ct mark & 0xff000000 == 0x22000000 meta mark set meta mark & 0x00ffffff | 0x22000000 return
+		ct mark & 0xff000000 == 0x23000000 meta mark set meta mark & 0x00ffffff | 0x23000000 return
+		ct mark & 0xff000000 == 0x24000000 meta mark set meta mark & 0x00ffffff | 0x24000000 return
+		ct mark & 0xff000000 == 0x25000000 meta mark set meta mark & 0x00ffffff | 0x25000000 return
+		ct mark & 0xff000000 == 0x26000000 meta mark set meta mark & 0x00ffffff | 0x26000000 return
+		ct mark & 0xff000000 == 0x27000000 meta mark set meta mark & 0x00ffffff | 0x27000000 return
+		ct mark & 0xff000000 == 0x28000000 meta mark set meta mark & 0x00ffffff | 0x28000000 return
+		ct mark & 0xff000000 == 0x29000000 meta mark set meta mark & 0x00ffffff | 0x29000000 return
+		ct mark & 0xff000000 == 0x2a000000 meta mark set meta mark & 0x00ffffff | 0x2a000000 return
+		ct mark & 0xff000000 == 0x2b000000 meta mark set meta mark & 0x00ffffff | 0x2b000000 return
+		ct mark & 0xff000000 == 0x2c000000 meta mark set meta mark & 0x00ffffff | 0x2c000000 return
+		ct mark & 0xff000000 == 0x2d000000 meta mark set meta mark & 0x00ffffff | 0x2d000000 return
+		ct mark & 0xff000000 == 0x2e000000 meta mark set meta mark & 0x00ffffff | 0x2e000000 return
+		ct mark & 0xff000000 == 0x2f000000 meta mark set meta mark & 0x00ffffff | 0x2f000000 return
+		ct mark & 0xff000000 == 0x30000000 meta mark set meta mark & 0x00ffffff | 0x30000000 return
+		ct mark & 0xff000000 == 0x31000000 meta mark set meta mark & 0x00ffffff | 0x31000000 return
+		ct mark & 0xff000000 == 0x32000000 meta mark set meta mark & 0x00ffffff | 0x32000000 return
+		ct mark & 0xff000000 == 0x33000000 meta mark set meta mark & 0x00ffffff | 0x33000000 return
+		ct mark & 0xff000000 == 0x34000000 meta mark set meta mark & 0x00ffffff | 0x34000000 return
+		ct mark & 0xff000000 == 0x35000000 meta mark set meta mark & 0x00ffffff | 0x35000000 return
+		ct mark & 0xff000000 == 0x36000000 meta mark set meta mark & 0x00ffffff | 0x36000000 return
+		ct mark & 0xff000000 == 0x37000000 meta mark set meta mark & 0x00ffffff | 0x37000000 return
+		ct mark & 0xff000000 == 0x38000000 meta mark set meta mark & 0x00ffffff | 0x38000000 return
+		ct mark & 0xff000000 == 0x39000000 meta mark set meta mark & 0x00ffffff | 0x39000000 return
+		ct mark & 0xff000000 == 0x3a000000 meta mark set meta mark & 0x00ffffff | 0x3a000000 return
+		ct mark & 0xff000000 == 0x3b000000 meta mark set meta mark & 0x00ffffff | 0x3b000000 return
+		ct mark & 0xff000000 == 0x3c000000 meta mark set meta mark & 0x00ffffff | 0x3c000000 return
+		ct mark & 0xff000000 == 0x3d000000 meta mark set meta mark & 0x00ffffff | 0x3d000000 return
+		ct mark & 0xff000000 == 0x3e000000 meta mark set meta mark & 0x00ffffff | 0x3e000000 return
+		ct mark & 0xff000000 == 0x3f000000 meta mark set meta mark & 0x00ffffff | 0x3f000000 return
+	}
+
+	chain forward_count {
+		comment "FR-FW-7: new forwarded connections from each downlink, before other firewalls"
+		type filter hook forward priority -150; policy accept;
+		iifname "br-lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_seen_0_ipv4
+		iifname "br-lan" ct state new meta nfproto ipv6 ip6 daddr != ff00::/8 counter name fw_seen_0_ipv6
+		iifname "guest" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_seen_1_ipv4
+		iifname "guest" ct state new meta nfproto ipv6 ip6 daddr != ff00::/8 counter name fw_seen_1_ipv6
+	}
+
+	chain postrouting {
+		comment "§4.7 step 6: outgoing connections get the path they actually left through"
+		type filter hook postrouting priority -150; policy accept;
+		meta mark & 0xc0000000 == 0x40000000 return
+		ct state untracked return
+		# New forwarded connections that reached postrouting (FR-FW-7).
+		iifname "br-lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_left_0_ipv4
+		iifname "br-lan" ct state new meta nfproto ipv6 ip6 daddr != ff00::/8 counter name fw_left_0_ipv6
+		iifname "guest" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_left_1_ipv4
+		iifname "guest" ct state new meta nfproto ipv6 ip6 daddr != ff00::/8 counter name fw_left_1_ipv6
+		# Only unicast traffic is marked (§4.8).
+		ip daddr { 224.0.0.0/4, 255.255.255.255 } return
+		ip6 daddr ff00::/8 return
+		# Subnet-directed broadcasts of the egress interface (S2).
+		meta nfproto ipv4 fib daddr . oif type broadcast return
+		# Connections that already have a path keep it (INV-2).
+		ct mark & 0xff000000 != 0x00000000 return
+		ct direction != original return
+		meta nfproto ipv4 oifname "wana" ct mark set ct mark & 0x00ffffff | 0x01000000 meta mark set meta mark & 0x00ffffff | 0x01000000 return comment "uplink a (id 1), ipv4: outgoing"
+		meta nfproto ipv6 oifname "wana" ct mark set ct mark & 0x00ffffff | 0x01000000 meta mark set meta mark & 0x00ffffff | 0x01000000 return comment "uplink a (id 1), ipv6: outgoing"
+		meta nfproto ipv4 oifname "ppp0" ct mark set ct mark & 0x00ffffff | 0x02000000 meta mark set meta mark & 0x00ffffff | 0x02000000 return comment "uplink b (id 2), ipv4: outgoing"
+	}
+
+	chain nat {
+		comment "§6: source NAT of traffic from the downlinks"
+		type nat hook postrouting priority 100; policy accept;
+		meta nfproto ipv4 iifname @downlinks oifname "wana" masquerade comment "uplink a (id 1), ipv4"
+		meta nfproto ipv4 iifname @downlinks oifname "ppp0" masquerade comment "uplink b (id 2), ipv4"
+	}
+
+	chain ofl_admit {
+		comment "§4.7 step 5, FR-OFL-4: established connections both evidences show, after every other forward chain"
+		type filter hook forward priority 2147483647; policy accept;
+		ct state established ct direction original meta l4proto { tcp, udp } ct zone 0 iifname vmap { "br-lan" : jump ofl_a_0, "guest" : jump ofl_a_1, "ppp0" : jump ofl_a_2, "wana" : jump ofl_a_3 }
+	}
+
+	chain ofl_a_0 {
+		comment "FR-OFL-4: connections that arrived on br-lan, by their output interface"
+		oifname vmap { "guest" : jump ofl_a_0_1, "ppp0" : jump ofl_a_0_2, "wana" : jump ofl_a_0_3 }
+	}
+
+	chain ofl_a_0_1 {
+		comment "FR-OFL-4: from br-lan to guest, with the evidence of both directions"
+		meta l4proto tcp ct mark & 0xff000000 == 0x00000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_4tcp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_4tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x00000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_4udp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_4udp jump ofl_add
+		meta l4proto tcp ct mark & 0xff000000 == 0x00000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_6tcp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_6tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x00000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_6udp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_6udp jump ofl_add
+	}
+
+	chain ofl_a_0_2 {
+		comment "FR-OFL-4: from br-lan to ppp0, with the evidence of both directions"
+		meta l4proto tcp ct mark & 0xff000000 == 0x02000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_4tcp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_2_4tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x02000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_4udp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_2_4udp jump ofl_add
+		meta l4proto tcp ct mark & 0xff000000 == 0x02000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_6tcp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_2_6tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x02000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_6udp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_2_6udp jump ofl_add
+	}
+
+	chain ofl_a_0_3 {
+		comment "FR-OFL-4: from br-lan to wana, with the evidence of both directions"
+		meta l4proto tcp ct mark & 0xff000000 == 0x01000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_4tcp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_3_4tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x01000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_4udp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_3_4udp jump ofl_add
+		meta l4proto tcp ct mark & 0xff000000 == 0x01000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_6tcp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_3_6tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x01000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_0_6udp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_3_6udp jump ofl_add
+	}
+
+	chain ofl_a_1 {
+		comment "FR-OFL-4: connections that arrived on guest, by their output interface"
+		oifname vmap { "br-lan" : jump ofl_a_1_0, "ppp0" : jump ofl_a_1_2, "wana" : jump ofl_a_1_3 }
+	}
+
+	chain ofl_a_1_0 {
+		comment "FR-OFL-4: from guest to br-lan, with the evidence of both directions"
+		meta l4proto tcp ct mark & 0xff000000 == 0x00000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_4tcp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_4tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x00000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_4udp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_4udp jump ofl_add
+		meta l4proto tcp ct mark & 0xff000000 == 0x00000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_6tcp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_6tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x00000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_6udp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_6udp jump ofl_add
+	}
+
+	chain ofl_a_1_2 {
+		comment "FR-OFL-4: from guest to ppp0, with the evidence of both directions"
+		meta l4proto tcp ct mark & 0xff000000 == 0x02000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_4tcp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_2_4tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x02000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_4udp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_2_4udp jump ofl_add
+		meta l4proto tcp ct mark & 0xff000000 == 0x02000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_6tcp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_2_6tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x02000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_6udp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_2_6udp jump ofl_add
+	}
+
+	chain ofl_a_1_3 {
+		comment "FR-OFL-4: from guest to wana, with the evidence of both directions"
+		meta l4proto tcp ct mark & 0xff000000 == 0x01000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_4tcp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_3_4tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x01000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_4udp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_3_4udp jump ofl_add
+		meta l4proto tcp ct mark & 0xff000000 == 0x01000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_6tcp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_3_6tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x01000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_1_6udp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_3_6udp jump ofl_add
+	}
+
+	chain ofl_a_2 {
+		comment "FR-OFL-4: connections that arrived on ppp0, by their output interface"
+		oifname vmap { "br-lan" : jump ofl_a_2_0, "guest" : jump ofl_a_2_1 }
+	}
+
+	chain ofl_a_2_0 {
+		comment "FR-OFL-4: from ppp0 to br-lan, with the evidence of both directions"
+		meta l4proto tcp ct mark & 0xff000000 == 0x02000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_2_4tcp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_4tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x02000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_2_4udp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_4udp jump ofl_add
+		meta l4proto tcp ct mark & 0xff000000 == 0x02000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_2_6tcp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_6tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x02000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_2_6udp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_6udp jump ofl_add
+	}
+
+	chain ofl_a_2_1 {
+		comment "FR-OFL-4: from ppp0 to guest, with the evidence of both directions"
+		meta l4proto tcp ct mark & 0xff000000 == 0x02000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_2_4tcp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_4tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x02000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_2_4udp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_4udp jump ofl_add
+		meta l4proto tcp ct mark & 0xff000000 == 0x02000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_2_6tcp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_6tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x02000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_2_6udp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_6udp jump ofl_add
+	}
+
+	chain ofl_a_3 {
+		comment "FR-OFL-4: connections that arrived on wana, by their output interface"
+		oifname vmap { "br-lan" : jump ofl_a_3_0, "guest" : jump ofl_a_3_1 }
+	}
+
+	chain ofl_a_3_0 {
+		comment "FR-OFL-4: from wana to br-lan, with the evidence of both directions"
+		meta l4proto tcp ct mark & 0xff000000 == 0x01000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_3_4tcp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_4tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x01000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_3_4udp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_4udp jump ofl_add
+		meta l4proto tcp ct mark & 0xff000000 == 0x01000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_3_6tcp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_6tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x01000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_3_6udp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_0_6udp jump ofl_add
+	}
+
+	chain ofl_a_3_1 {
+		comment "FR-OFL-4: from wana to guest, with the evidence of both directions"
+		meta l4proto tcp ct mark & 0xff000000 == 0x01000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_3_4tcp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_4tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x01000000 ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_3_4udp ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_4udp jump ofl_add
+		meta l4proto tcp ct mark & 0xff000000 == 0x01000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_3_6tcp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_6tcp jump ofl_add
+		meta l4proto udp ct mark & 0xff000000 == 0x01000000 ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif @ofl_o_3_6udp ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . iif @ofl_r_1_6udp jump ofl_add
+	}
+
+	chain ofl_add {
+		comment "FR-OFL-4: the only flow add"
+		flow add @ofl_ft
+	}
+
+	chain ofl_evidence {
+		comment "§4.7 step 9, FR-OFL-4: established packets that reached the end of postrouting, after every NAT chain"
+		type filter hook postrouting priority 2147483647; policy accept;
+		ct state established meta l4proto { tcp, udp } oifname { "br-lan", "guest", "ppp0", "wana" } ct mark & 0xff000000 { 0x00000000, 0x01000000, 0x02000000 } iifname vmap { "br-lan" : jump ofl_e_0, "guest" : jump ofl_e_1, "ppp0" : jump ofl_e_2, "wana" : jump ofl_e_3 }
+	}
+
+	chain ofl_e_0 {
+		comment "FR-OFL-4: the evidence of packets that arrived on br-lan"
+		meta nfproto ipv4 meta l4proto tcp ct direction original jump ofl_e_0_4tcpo
+		meta nfproto ipv4 meta l4proto tcp ct direction reply jump ofl_e_0_4tcpr
+		meta nfproto ipv4 meta l4proto udp ct direction original jump ofl_e_0_4udpo
+		meta nfproto ipv4 meta l4proto udp ct direction reply jump ofl_e_0_4udpr
+		meta nfproto ipv6 meta l4proto tcp ct direction original jump ofl_e_0_6tcpo
+		meta nfproto ipv6 meta l4proto tcp ct direction reply jump ofl_e_0_6tcpr
+		meta nfproto ipv6 meta l4proto udp ct direction original jump ofl_e_0_6udpo
+		meta nfproto ipv6 meta l4proto udp ct direction reply jump ofl_e_0_6udpr
+	}
+
+	chain ofl_e_0_4tcpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_o_0_4tcp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_0_4tcp
+	}
+
+	chain ofl_e_0_4tcpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_r_0_4tcp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_0_4tcp
+	}
+
+	chain ofl_e_0_4udpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_o_0_4udp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_0_4udp
+	}
+
+	chain ofl_e_0_4udpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_r_0_4udp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_0_4udp
+	}
+
+	chain ofl_e_0_6tcpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_o_0_6tcp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_0_6tcp
+	}
+
+	chain ofl_e_0_6tcpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_r_0_6tcp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_0_6tcp
+	}
+
+	chain ofl_e_0_6udpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_o_0_6udp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_0_6udp
+	}
+
+	chain ofl_e_0_6udpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_r_0_6udp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_0_6udp
+	}
+
+	chain ofl_e_1 {
+		comment "FR-OFL-4: the evidence of packets that arrived on guest"
+		meta nfproto ipv4 meta l4proto tcp ct direction original jump ofl_e_1_4tcpo
+		meta nfproto ipv4 meta l4proto tcp ct direction reply jump ofl_e_1_4tcpr
+		meta nfproto ipv4 meta l4proto udp ct direction original jump ofl_e_1_4udpo
+		meta nfproto ipv4 meta l4proto udp ct direction reply jump ofl_e_1_4udpr
+		meta nfproto ipv6 meta l4proto tcp ct direction original jump ofl_e_1_6tcpo
+		meta nfproto ipv6 meta l4proto tcp ct direction reply jump ofl_e_1_6tcpr
+		meta nfproto ipv6 meta l4proto udp ct direction original jump ofl_e_1_6udpo
+		meta nfproto ipv6 meta l4proto udp ct direction reply jump ofl_e_1_6udpr
+	}
+
+	chain ofl_e_1_4tcpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_o_1_4tcp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_1_4tcp
+	}
+
+	chain ofl_e_1_4tcpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_r_1_4tcp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_1_4tcp
+	}
+
+	chain ofl_e_1_4udpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_o_1_4udp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_1_4udp
+	}
+
+	chain ofl_e_1_4udpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_r_1_4udp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_1_4udp
+	}
+
+	chain ofl_e_1_6tcpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_o_1_6tcp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_1_6tcp
+	}
+
+	chain ofl_e_1_6tcpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_r_1_6tcp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_1_6tcp
+	}
+
+	chain ofl_e_1_6udpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_o_1_6udp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_1_6udp
+	}
+
+	chain ofl_e_1_6udpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_r_1_6udp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_1_6udp
+	}
+
+	chain ofl_e_2 {
+		comment "FR-OFL-4: the evidence of packets that arrived on ppp0"
+		meta nfproto ipv4 meta l4proto tcp ct direction original jump ofl_e_2_4tcpo
+		meta nfproto ipv4 meta l4proto tcp ct direction reply jump ofl_e_2_4tcpr
+		meta nfproto ipv4 meta l4proto udp ct direction original jump ofl_e_2_4udpo
+		meta nfproto ipv4 meta l4proto udp ct direction reply jump ofl_e_2_4udpr
+		meta nfproto ipv6 meta l4proto tcp ct direction original jump ofl_e_2_6tcpo
+		meta nfproto ipv6 meta l4proto tcp ct direction reply jump ofl_e_2_6tcpr
+		meta nfproto ipv6 meta l4proto udp ct direction original jump ofl_e_2_6udpo
+		meta nfproto ipv6 meta l4proto udp ct direction reply jump ofl_e_2_6udpr
+	}
+
+	chain ofl_e_2_4tcpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_o_2_4tcp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_2_4tcp
+	}
+
+	chain ofl_e_2_4tcpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_r_2_4tcp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_2_4tcp
+	}
+
+	chain ofl_e_2_4udpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_o_2_4udp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_2_4udp
+	}
+
+	chain ofl_e_2_4udpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_r_2_4udp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_2_4udp
+	}
+
+	chain ofl_e_2_6tcpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_o_2_6tcp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_2_6tcp
+	}
+
+	chain ofl_e_2_6tcpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_r_2_6tcp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_2_6tcp
+	}
+
+	chain ofl_e_2_6udpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_o_2_6udp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_2_6udp
+	}
+
+	chain ofl_e_2_6udpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_r_2_6udp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_2_6udp
+	}
+
+	chain ofl_e_3 {
+		comment "FR-OFL-4: the evidence of packets that arrived on wana"
+		meta nfproto ipv4 meta l4proto tcp ct direction original jump ofl_e_3_4tcpo
+		meta nfproto ipv4 meta l4proto tcp ct direction reply jump ofl_e_3_4tcpr
+		meta nfproto ipv4 meta l4proto udp ct direction original jump ofl_e_3_4udpo
+		meta nfproto ipv4 meta l4proto udp ct direction reply jump ofl_e_3_4udpr
+		meta nfproto ipv6 meta l4proto tcp ct direction original jump ofl_e_3_6tcpo
+		meta nfproto ipv6 meta l4proto tcp ct direction reply jump ofl_e_3_6tcpr
+		meta nfproto ipv6 meta l4proto udp ct direction original jump ofl_e_3_6udpo
+		meta nfproto ipv6 meta l4proto udp ct direction reply jump ofl_e_3_6udpr
+	}
+
+	chain ofl_e_3_4tcpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_o_3_4tcp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_3_4tcp
+	}
+
+	chain ofl_e_3_4tcpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_r_3_4tcp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_3_4tcp
+	}
+
+	chain ofl_e_3_4udpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_o_3_4udp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_3_4udp
+	}
+
+	chain ofl_e_3_4udpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_r_3_4udp { ct original ip saddr . ct original ip daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_3_4udp
+	}
+
+	chain ofl_e_3_6tcpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_o_3_6tcp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_3_6tcp
+	}
+
+	chain ofl_e_3_6tcpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto tcp update @ofl_r_3_6tcp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_3_6tcp
+	}
+
+	chain ofl_e_3_6udpo {
+		comment "FR-OFL-4: record the original evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_o_3_6udp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_o_3_6udp
+	}
+
+	chain ofl_e_3_6udpr {
+		comment "FR-OFL-4: record the reply evidence, count what a full set refuses"
+		meta l4proto udp update @ofl_r_3_6udp { ct original ip6 saddr . ct original ip6 daddr . ct original proto-src . ct original proto-dst . oif } return
+		counter name ofl_f_r_3_6udp
+	}
+}

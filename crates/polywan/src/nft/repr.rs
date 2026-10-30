@@ -11,7 +11,7 @@ use ipnet::IpNet;
 
 use crate::model::{Family, FieldValue, FwMask, UplinkId};
 
-use super::TABLE;
+use super::{FLOWTABLE, OFFLOAD_PRIORITY, TABLE};
 
 /// The nftables limit of a comment, in bytes (`NFTNL_UDATA_COMMENT_MAXLEN`).
 pub const COMMENT_MAX: usize = 128;
@@ -41,14 +41,27 @@ impl Label {
     }
 }
 
-/// A table: named counters, sets and chains, listed in that order as
-/// `nft list ruleset` does.
+/// A table: named counters, sets, the flowtable and chains, listed in that
+/// order as `nft list ruleset` does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Table {
     pub mask: FwMask,
     pub counters: Vec<Counter>,
     pub sets: Vec<Set>,
+    /// PolyWAN's flowtable while offload is active (FR-OFL-2).
+    pub flowtable: Option<Flowtable>,
     pub chains: Vec<Chain>,
+}
+
+/// PolyWAN's flowtable [`FLOWTABLE`] (FR-OFL-2, design note 11 D2): software
+/// offload on the ingress hook at [`OFFLOAD_PRIORITY`], never `flags
+/// offload`, with `counter` so that conntrack accounting includes the
+/// accelerated packets (FR-OFL-11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flowtable {
+    /// Every device of every eligible stack, sorted: Linux 6.1 refuses a
+    /// flowtable that names a missing device.
+    pub devices: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +94,12 @@ pub enum SetKind {
     /// Families with a kernel timeout (portal-login and bootstrap windows,
     /// FR-KS-4, FR-KS-10).
     Window,
+    /// An evidence set of FR-OFL-4 (design note 11 D2): written by the
+    /// evidence chain's `update` rules, never by PolyWAN, each element
+    /// keyed by the conntrack original tuple and an interface index, with
+    /// a timeout of [`EVIDENCE_TIMEOUT_S`] and at most [`EVIDENCE_SIZE`]
+    /// elements. Emptied only by being replaced (FR-OFL-5).
+    Evidence(Family),
     /// The kill switch's record of rejected packets of a stage and family
     /// (FR-KS-9, design note 9 D10): written by the ruleset's `update`
     /// rules, never by PolyWAN, each element with its counter and a
@@ -101,12 +120,32 @@ pub const RECORD_SIZE: u32 = 256;
 /// time since its last packet is the timeout less what remains.
 pub const RECORD_TIMEOUT_S: u64 = 600;
 
+/// The elements of an evidence set (FR-OFL-4, design note 11 PK11-D Q2):
+/// `size` preallocates the hash buckets (256 KiB here), re-allocated at
+/// every retirement; a full set keeps new connections on the slow path.
+pub const EVIDENCE_SIZE: u32 = 16_384;
+
+/// An evidence element expires 30 s after the last packet that refreshed
+/// it (FR-OFL-4).
+pub const EVIDENCE_TIMEOUT_S: u64 = 30;
+
 impl SetKind {
     /// Whether the elements are derived at runtime and updated in their own
     /// transactions (FR-FW-5): they are compared with the desired elements,
     /// never with a recorded listing (FR-REC-6).
     pub fn runtime(self) -> bool {
         matches!(self, SetKind::Mark | SetKind::Addresses(_) | SetKind::Window)
+    }
+
+    /// For the sets the ruleset writes (records and evidence): their size,
+    /// whether each element counts its packets, and their timeout in
+    /// seconds.
+    fn ruleset_written(self) -> Option<(u32, bool, u64)> {
+        match self {
+            SetKind::Record { .. } => Some((RECORD_SIZE, true, RECORD_TIMEOUT_S)),
+            SetKind::Evidence(_) => Some((EVIDENCE_SIZE, false, EVIDENCE_TIMEOUT_S)),
+            _ => None,
+        }
     }
 
     fn declaration(self) -> (&'static str, Option<&'static str>) {
@@ -118,6 +157,14 @@ impl SetKind {
             SetKind::Addresses(Family::V6) => ("ipv6_addr", Some("interval")),
             SetKind::Window => ("nf_proto", Some("timeout")),
             SetKind::Record { family, port } => (record_type(family, port), Some("dynamic,timeout")),
+            SetKind::Evidence(Family::V4) => (
+                "ipv4_addr . ipv4_addr . inet_service . inet_service . iface_index",
+                Some("dynamic,timeout"),
+            ),
+            SetKind::Evidence(Family::V6) => (
+                "ipv6_addr . ipv6_addr . inet_service . inet_service . iface_index",
+                Some("dynamic,timeout"),
+            ),
         }
     }
 }
@@ -151,8 +198,9 @@ pub enum Element {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chain {
-    /// A fixed identifier, never an nftables keyword (`fwd` is one).
-    pub name: &'static str,
+    /// An identifier, never an nftables keyword (`fwd` is one): fixed, or
+    /// numbered by the offload plan's slots (`ofl_a_0`).
+    pub name: String,
     pub purpose: String,
     pub base: Option<Base>,
     pub lines: Vec<Line>,
@@ -233,6 +281,24 @@ pub enum Match {
     RouterIcmpv6,
     Skuid(u32),
     CtLabel(Label),
+    /// `ct zone 0`.
+    CtZone(u16),
+    /// The connection's evidence (FR-OFL-4): its conntrack original tuple
+    /// and the packet's interface `on`, in evidence set `set` of `family`.
+    Evidence {
+        set: String,
+        family: Family,
+        on: Side,
+    },
+}
+
+/// The interface of a packet a key or a map reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// `iif`, `iifname`.
+    Input,
+    /// `oif`, `oifname`.
+    Output,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -245,6 +311,7 @@ pub enum Ifaces {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CtState {
     New,
+    Established,
     Related,
     Untracked,
 }
@@ -313,6 +380,16 @@ pub enum Statement {
         family: Family,
         port: bool,
     },
+    /// `update @SET { KEY }` of an evidence set (FR-OFL-4): the conntrack
+    /// original tuple and the output interface. In a rule of its own that
+    /// returns, followed by its failure counter: a full set, which ends
+    /// only the rule it is in, is then counted (S8b Q6).
+    Evidence {
+        set: String,
+        family: Family,
+    },
+    /// `flow add @ofl_ft` (FR-OFL-4): only in chain `ofl_add`.
+    FlowAdd,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,10 +400,17 @@ pub enum Field {
 
 /// No accept (INV-7): rules end with `return`, or with the kill switch's and
 /// the terminal local policies' verdicts (FR-FW-4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Return,
-    Jump(&'static str),
+    Jump(String),
+    /// `iifname vmap { "NAME" : jump CHAIN, … }`, or `oifname`: a jump by
+    /// the packet's interface name (the offload's dispatch, design note 11
+    /// D2).
+    Vmap {
+        on: Side,
+        to: Vec<(String, String)>,
+    },
     Reject(Reject),
     Drop,
 }
@@ -500,12 +584,13 @@ impl Match {
                 "ct state {}",
                 match s {
                     CtState::New => "new",
+                    CtState::Established => "established",
                     CtState::Related => "related",
                     CtState::Untracked => "untracked",
                 }
             ),
-            Match::Direction(d) => format!("ct direction {}", direction(*d)),
-            Match::NotDirection(d) => format!("ct direction != {}", direction(*d)),
+            Match::Direction(d) => format!("ct direction {}", d.word()),
+            Match::NotDirection(d) => format!("ct direction != {}", d.word()),
             Match::NotPktTypeHost => "meta pkttype != host".into(),
             Match::CtMark(t) => t.render("ct mark"),
             Match::Mark(t) => t.render("meta mark"),
@@ -542,14 +627,38 @@ impl Match {
                 .into(),
             Match::Skuid(u) => format!("meta skuid {u}"),
             Match::CtLabel(l) => format!("ct label {}", l.bit()),
+            Match::CtZone(z) => format!("ct zone {z}"),
+            Match::Evidence { set, family, on } => format!("{} @{set}", evidence_key(*family, *on)),
         }
     }
 }
 
-fn direction(d: Direction) -> &'static str {
-    match d {
-        Direction::Original => "original",
-        Direction::Reply => "reply",
+impl Side {
+    fn word(self) -> &'static str {
+        match self {
+            Side::Input => "iif",
+            Side::Output => "oif",
+        }
+    }
+}
+
+/// An evidence element's key (FR-OFL-4): the conntrack original tuple,
+/// which NAT does not change, and an interface index.
+fn evidence_key(family: Family, on: Side) -> String {
+    let a = ip_word(family);
+    format!(
+        "ct original {a} saddr . ct original {a} daddr . ct original proto-src . ct original proto-dst . {}",
+        on.word()
+    )
+}
+
+impl Direction {
+    /// The direction as nftables writes it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Direction::Original => "original",
+            Direction::Reply => "reply",
+        }
     }
 }
 
@@ -574,15 +683,27 @@ impl Statement {
                 if *port { "th dport . " } else { "" },
                 hex(!mask.mask())
             ),
+            Statement::Evidence { set, family } => {
+                format!("update @{set} {{ {} }}", evidence_key(*family, Side::Output))
+            }
+            Statement::FlowAdd => format!("flow add @{FLOWTABLE}"),
         }
     }
 }
 
 impl Verdict {
-    fn render(self) -> String {
+    fn render(&self) -> String {
         match self {
             Verdict::Return => "return".into(),
             Verdict::Jump(chain) => format!("jump {chain}"),
+            Verdict::Vmap { on, to } => format!(
+                "{}name vmap {{ {} }}",
+                on.word(),
+                to.iter()
+                    .map(|(name, chain)| format!("{} : jump {chain}", quote(name)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Verdict::Reject(Reject::TcpReset) => "reject with tcp reset".into(),
             Verdict::Reject(Reject::AdminProhibited) => "reject with icmpx admin-prohibited".into(),
             Verdict::Drop => "drop".into(),
@@ -594,7 +715,7 @@ impl Rule {
     pub fn render(&self, mask: FwMask) -> String {
         let mut parts: Vec<String> = self.matches.iter().map(Match::render).collect();
         parts.extend(self.statements.iter().map(|s| s.render(mask)));
-        parts.extend(self.verdict.map(Verdict::render));
+        parts.extend(self.verdict.as_ref().map(Verdict::render));
         parts.extend(self.comment.as_deref().map(comment));
         parts.join(" ")
     }
@@ -637,6 +758,15 @@ impl Set {
 pub fn elements_text(elements: &[Element], now_ms: u64) -> Option<String> {
     let e: Vec<String> = elements.iter().filter_map(|e| e.render(now_ms)).collect();
     (!e.is_empty()).then(|| format!("{{ {} }}", e.join(", ")))
+}
+
+impl Flowtable {
+    fn render(&self) -> String {
+        let devices = self.devices.iter().map(|d| quote(d)).collect::<Vec<_>>().join(", ");
+        format!(
+            "\tflowtable {FLOWTABLE} {{\n\t\thook ingress priority {OFFLOAD_PRIORITY}\n\t\tdevices = {{ {devices} }}\n\t\tcounter\n\t}}\n"
+        )
+    }
 }
 
 impl ChainType {
@@ -684,15 +814,18 @@ impl Table {
         for s in &self.sets {
             let (kind, flags) = s.kind.declaration();
             let mut b = format!("\tset {} {{\n\t\ttype {kind}\n", s.name);
-            let record = matches!(s.kind, SetKind::Record { .. });
-            if record {
-                let _ = writeln!(b, "\t\tsize {RECORD_SIZE}");
+            let written = s.kind.ruleset_written();
+            if let Some((size, ..)) = written {
+                let _ = writeln!(b, "\t\tsize {size}");
             }
             if let Some(f) = flags {
                 let _ = writeln!(b, "\t\tflags {f}");
             }
-            if record {
-                let _ = writeln!(b, "\t\tcounter\n\t\ttimeout {}", duration(RECORD_TIMEOUT_S * 1000));
+            if let Some((_, counter, timeout_s)) = written {
+                if counter {
+                    b.push_str("\t\tcounter\n");
+                }
+                let _ = writeln!(b, "\t\ttimeout {}", duration(timeout_s * 1000));
             }
             let _ = writeln!(b, "\t\t{}", comment(&s.comment));
             if let Some(e) = s.elements_text(now_ms) {
@@ -700,6 +833,9 @@ impl Table {
             }
             b.push_str("\t}\n");
             blocks.push(b);
+        }
+        if let Some(ft) = &self.flowtable {
+            blocks.push(ft.render());
         }
         for c in &self.chains {
             let mut b = format!("\tchain {} {{\n\t\t{}\n", c.name, comment(&c.purpose));

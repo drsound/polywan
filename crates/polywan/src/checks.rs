@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::config::{AutoOr, Config, Diagnostic, Resolved};
+use crate::config::{AutoOr, Config, Diagnostic, FirewallMode, Resolved};
 use crate::discover;
 use crate::doc::{CheckSeverity, Code, Object, ObjectKind};
 use crate::model::Family;
 use crate::netlink::msg::TABLE_MAIN;
+use crate::nft;
 use crate::nftctl;
 use crate::nftscan;
 use crate::plan::Layout;
@@ -645,8 +646,13 @@ fn network(a: IpAddr, len: u8) -> IpAddr {
 /// Flowtables whose device selectors match a configured uplink or downlink
 /// (FR-CT-2): by name, also for interfaces that do not exist, a trailing `*`
 /// treated as a possible prefix selector. Software and hardware offload
-/// alike.
+/// alike. PolyWAN's own flowtable is not one of them in managed mode, where
+/// only PolyWAN writes its table (another program's flowtable there is
+/// tampering the table's comparison repairs); in external mode PolyWAN
+/// installs none, so any flowtable counts (design note 11 F2).
 pub fn flowtables(ruleset: &Value, config: &Resolved) -> Findings {
+    let own = format!("inet {} {}", nft::TABLE, nft::FLOWTABLE);
+    let managed = config.firewall.mode == FirewallMode::Managed;
     let interfaces = config
         .uplinks
         .iter()
@@ -655,6 +661,9 @@ pub fn flowtables(ruleset: &Value, config: &Resolved) -> Findings {
     let interfaces: Vec<(&str, &str)> = interfaces.collect();
     let mut v = Findings::default();
     for (ft, selector) in nftctl::flowtable_devices(ruleset) {
+        if managed && ft == own {
+            continue;
+        }
         for (name, role) in &interfaces {
             if crate::nftscan::matches_name(&selector, name) {
                 v.error(Code::ForeignFlowtable, Object::new(ObjectKind::Flowtable, &ft), format!(
@@ -1210,6 +1219,23 @@ mod tests {
             "a trailing * is a possible prefix; unrelated devices are fine: {e:?}"
         );
         assert!(e[0].contains("inet f ft") && e[0].contains("\"wan*\"") && e[0].contains("uplink wana"));
+        // PolyWAN's own flowtable, only in managed mode (design note 11 F2);
+        // another flowtable in PolyWAN's table is not its own.
+        let r: Value = serde_json::from_str(
+            r#"{"nftables":[{"flowtable":{"family":"inet","table":"polywan","name":"ofl_ft","dev":["lan","wana"]}},{"flowtable":{"family":"inet","table":"polywan","name":"other","dev":"lan"}}]}"#,
+        )
+        .unwrap();
+        let e = flowtables(&r, &cfg).errors();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("inet polywan other"), "{e:?}");
+        let external = crate::config::resolved(
+            "[firewall]\nmode = \"external\"\n[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
+        );
+        assert_eq!(
+            flowtables(&r, &external).errors().len(),
+            3,
+            "external mode installs none"
+        );
     }
 
     #[test]

@@ -16,13 +16,13 @@ use crate::config::Resolved;
 use crate::model::{Family, UplinkId};
 
 pub use generate::{
-    REJECTING, Stage, generate, kill_switch_counter, local_counter, parse_kill_switch_counter, parse_record_set,
-    portal_set, record_set as record_set_name, transport_masks,
+    REJECTING, Stage, evidence_counter, evidence_set_name, generate, kill_switch_counter, local_counter,
+    parse_kill_switch_counter, parse_record_set, portal_set, record_set as record_set_name, transport_masks,
 };
 pub use repr::{
-    AddrType, Base, Chain, ChainType, Counter, CtState, Direction, Element, Field, Hook, Ifaces, L4, Label, Line,
-    MarkOp, MarkTest, Match, Ports, RECORD_SIZE, RECORD_TIMEOUT_S, Reject, Rule, Set, SetKind, Statement, Table,
-    Verdict, comment, duration,
+    AddrType, Base, Chain, ChainType, Counter, CtState, Direction, EVIDENCE_SIZE, EVIDENCE_TIMEOUT_S, Element, Field,
+    Flowtable, Hook, Ifaces, L4, Label, Line, MarkOp, MarkTest, Match, Ports, RECORD_SIZE, RECORD_TIMEOUT_S, Reject,
+    Rule, Set, SetKind, Side, Statement, Table, Verdict, comment, duration,
 };
 
 /// Name of the managed table (`inet`, FR-FW-1).
@@ -33,6 +33,59 @@ pub const MARK_PRIORITY: i32 = -150;
 
 /// Priority of the filter stages (§4.7 steps 3, 4 and 7).
 pub const FILTER_PRIORITY: i32 = 0;
+
+/// Priority of the offload admission and evidence chains and of the
+/// flowtable: the last of their hooks (§4.7 steps 5 and 9, FR-OFL-4;
+/// accepted by Linux 6.1 and 7.1 with nftables 1.0.6 and 1.1.7, S11a).
+pub const OFFLOAD_PRIORITY: i32 = i32::MAX;
+
+/// PolyWAN's flowtable (FR-OFL-2). The offload objects' names are fixed or
+/// numbered by slot, so that the prepared removal (FR-OFL-9) and the
+/// retirement name them without the configuration.
+pub const FLOWTABLE: &str = "ofl_ft";
+
+/// What the offload objects accelerate (FR-OFL-2, FR-OFL-3, design note 11
+/// D2): built by the State from the observed system and the eligibility of
+/// FR-OFL-3; `None` in the snapshot while offload is off, inactive or
+/// suspended globally, and then no offload object exists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OffloadPlan {
+    /// The flowtable's devices: every device of every eligible stack that
+    /// exists (lower devices and bridge ports included).
+    pub devices: BTreeSet<String>,
+    /// The eligible configured interfaces by current name. An end's slot is
+    /// its position in this order: the names of the per-slot chains and
+    /// sets carry the slot, never the name.
+    pub ends: BTreeMap<String, End>,
+}
+
+/// An eligible configured interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The interface of these uplinks: a connection between it and a
+    /// downlink is admitted only with one of their path values.
+    Uplink(BTreeSet<UplinkId>),
+    /// A downlink: between two downlinks only with the field zero.
+    Downlink,
+}
+
+impl OffloadPlan {
+    /// The pairs `(input slot, output slot)` whose connections are
+    /// admitted (FR-OFL-4): uplink and downlink both ways, two downlinks.
+    pub fn pairs(&self) -> Vec<(usize, usize)> {
+        let ends: Vec<&End> = self.ends.values().collect();
+        let mut v = Vec::new();
+        for (i, a) in ends.iter().enumerate() {
+            for (o, b) in ends.iter().enumerate() {
+                let admitted = i != o && matches!((a, b), (End::Downlink, _) | (_, End::Downlink));
+                if admitted {
+                    v.push((i, o));
+                }
+            }
+        }
+        v
+    }
+}
 
 /// A window whose set element gates an exception (FR-KS-4, FR-KS-10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,6 +124,8 @@ pub struct Snapshot {
     /// Each uplink's local networks by family (FR-KS-12).
     pub local_networks: BTreeMap<(UplinkId, Family), Vec<IpNet>>,
     pub windows: Vec<Window>,
+    /// The offload objects' plan (FR-OFL-2), `None` without offload.
+    pub offload: Option<OffloadPlan>,
 }
 
 impl Snapshot {
@@ -99,11 +154,12 @@ impl Table {
 
     /// Whether `other` differs from this table at most in its runtime sets'
     /// elements (FR-FW-5): the change between them is then an elements
-    /// transaction (design note 7 D3, CG-R7). A generated record set has no
-    /// elements (the ruleset writes them).
+    /// transaction (design note 7 D3, CG-R7). A generated record or
+    /// evidence set has no elements (the ruleset writes them).
     pub fn same_structure(&self, other: &Table) -> bool {
         self.mask == other.mask
             && self.counters == other.counters
+            && self.flowtable == other.flowtable
             && self.chains == other.chains
             && self.sets.len() == other.sets.len()
             && self.sets.iter().zip(&other.sets).all(|(a, b)| {
@@ -272,6 +328,19 @@ pub fn runtime_set(name: &str) -> bool {
 /// elements, which are never compared, flushed or recorded.
 pub fn record_set(name: &str) -> bool {
     parse_record_set(name).is_some()
+}
+
+/// Whether a set of PolyWAN's table is an evidence set of FR-OFL-4
+/// ([`SetKind::Evidence`]): the ruleset writes its elements, which are never
+/// compared (FR-REC-6), flushed or recorded.
+pub fn evidence_set(name: &str) -> bool {
+    name.starts_with("ofl_o_") || name.starts_with("ofl_r_")
+}
+
+/// Whether a chain of PolyWAN's table is one of the offload chains, which a
+/// retirement re-creates (FR-OFL-5).
+pub fn offload_chain(name: &str) -> bool {
+    name.starts_with("ofl_")
 }
 
 /// Whether a set of PolyWAN's table holds an overlay's transport selectors

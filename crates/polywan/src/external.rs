@@ -357,9 +357,10 @@ fn expected(r: &Rule) -> Canon {
             other => c.other.push(format!("{other:?}")),
         }
     }
-    c.verdict = r.verdict.map(|v| match v {
+    c.verdict = r.verdict.as_ref().map(|v| match v {
         Verdict::Return => "return".to_owned(),
         Verdict::Jump(t) => format!("jump {t}"),
+        Verdict::Vmap { .. } => format!("{v:?}"),
         Verdict::Reject(Reject::TcpReset) => "reject tcp".to_owned(),
         Verdict::Reject(Reject::AdminProhibited) => "reject icmpx".to_owned(),
         Verdict::Drop => "drop".to_owned(),

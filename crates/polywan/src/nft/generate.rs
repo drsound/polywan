@@ -6,10 +6,10 @@
 use std::collections::BTreeSet;
 
 use super::repr::{
-    AddrType, Base, Chain, ChainType, Counter, CtState, Direction, Element, Field, Hook, Ifaces, L4, Label, Line,
-    MarkOp, MarkTest, Match, Ports, Reject, Rule, Set, SetKind, Statement, Table, Verdict,
+    AddrType, Base, Chain, ChainType, Counter, CtState, Direction, Element, Field, Flowtable, Hook, Ifaces, L4, Label,
+    Line, MarkOp, MarkTest, Match, Ports, Reject, Rule, Set, SetKind, Side, Statement, Table, Verdict,
 };
-use super::{FILTER_PRIORITY, MARK_PRIORITY, Snapshot, WindowKind};
+use super::{End, FILTER_PRIORITY, MARK_PRIORITY, OFFLOAD_PRIORITY, OffloadPlan, Snapshot, WindowKind};
 use crate::config::{
     AutoOr, LocalWho, Nat, Protocol, Resolved, ResolvedLocalPolicy, ResolvedOverlay, ResolvedPolicy, ResolvedUplink,
 };
@@ -417,7 +417,7 @@ impl<'a> Gen<'a> {
             }
         }
         Chain {
-            name: "prerouting",
+            name: "prerouting".into(),
             purpose:
                 "§4.7 step 1: restore the path of known connections, assign new inbound ones, classify forwarded ones"
                     .into(),
@@ -493,7 +493,7 @@ impl<'a> Gen<'a> {
         l.push(Self::untracked_skip());
         self.restorations(&mut l);
         Chain {
-            name: "output",
+            name: "output".into(),
             purpose: "§4.7 step 2: route chain, so that a restored mark triggers a new routing decision".into(),
             base: Some(Base {
                 kind: ChainType::Route,
@@ -521,7 +521,9 @@ impl<'a> Gen<'a> {
         if !self.has_terminal_local() && !self.kill_switch {
             return None;
         }
-        let mut l = vec![Line::Rule(Rule::new(Vec::new()).then(Verdict::Jump("local_policies")))];
+        let mut l = vec![Line::Rule(
+            Rule::new(Vec::new()).then(Verdict::Jump("local_policies".into())),
+        )];
         if self.kill_switch {
             let overlays: Vec<(u32, u32)> = self
                 .cfg
@@ -543,10 +545,12 @@ impl<'a> Gen<'a> {
                 })])
                 .returns(),
             ));
-            l.push(Line::Rule(Rule::new(Vec::new()).then(Verdict::Jump("ks_output"))));
+            l.push(Line::Rule(
+                Rule::new(Vec::new()).then(Verdict::Jump("ks_output".into())),
+            ));
         }
         Some(Chain {
-            name: "output_filter",
+            name: "output_filter".into(),
             purpose: "§4.7 step 3: the local policies' filter (FR-POL-6) and the kill switch's output stage".into(),
             base: Self::filter_base(Hook::Output),
             lines: l,
@@ -623,7 +627,7 @@ impl<'a> Gen<'a> {
             }
         }
         Some(Chain {
-            name: "local_policies",
+            name: "local_policies".into(),
             purpose: "FR-POL-6: local policies in declaration order, the terminal ones' verdicts, their labels".into(),
             base: None,
             lines: l,
@@ -803,7 +807,7 @@ impl<'a> Gen<'a> {
             }
         }
         Chain {
-            name: "postrouting",
+            name: "postrouting".into(),
             purpose: "§4.7 step 6: outgoing connections get the path they actually left through".into(),
             base: Some(Base {
                 kind: ChainType::Filter,
@@ -965,7 +969,7 @@ impl<'a> Gen<'a> {
             ),
         };
         Chain {
-            name,
+            name: name.into(),
             purpose: purpose.into(),
             base: None,
             lines: l,
@@ -982,7 +986,7 @@ impl<'a> Gen<'a> {
         let mut l = Vec::new();
         self.forwarded_counts(&mut l, "seen");
         Some(Chain {
-            name: "forward_count",
+            name: "forward_count".into(),
             purpose: "FR-FW-7: new forwarded connections from each downlink, before other firewalls".into(),
             base: Some(Base {
                 kind: ChainType::Filter,
@@ -993,12 +997,12 @@ impl<'a> Gen<'a> {
         })
     }
 
-    fn jump_chain(name: &'static str, purpose: &str, hook: Hook, target: &'static str) -> Chain {
+    fn jump_chain(name: &str, purpose: &str, hook: Hook, target: &str) -> Chain {
         Chain {
-            name,
+            name: name.into(),
             purpose: purpose.into(),
             base: Self::filter_base(hook),
-            lines: vec![Line::Rule(Rule::new(Vec::new()).then(Verdict::Jump(target)))],
+            lines: vec![Line::Rule(Rule::new(Vec::new()).then(Verdict::Jump(target.into())))],
         }
     }
 
@@ -1029,7 +1033,7 @@ impl<'a> Gen<'a> {
             }
         }
         Chain {
-            name: "nat",
+            name: "nat".into(),
             purpose: "§6: source NAT of traffic from the downlinks".into(),
             base: Some(Base {
                 kind: ChainType::Nat,
@@ -1245,11 +1249,295 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
     if g.kill_switch {
         chains.extend([g.stage(Stage::Forward), g.stage(Stage::Output), g.stage(Stage::Post)]);
     }
+    let mut counters = g.counters();
+    let mut sets = g.sets();
+    let mut flowtable = None;
+    if let Some(plan) = &snapshot.offload {
+        let o = Offload { plan, mask: g.mask };
+        let (c, s) = o.evidence();
+        counters.extend(c);
+        sets.extend(s);
+        flowtable = Some(Flowtable {
+            devices: plan.devices.iter().cloned().collect(),
+        });
+        chains.extend(o.chains());
+    }
     Table {
         mask: g.mask,
-        counters: g.counters(),
-        sets: g.sets(),
+        counters,
+        sets,
+        flowtable,
         chains,
+    }
+}
+
+/// The two protocols offload accelerates (FR-OFL-4).
+const OFFLOAD_L4: [L4; 2] = [L4::Tcp, L4::Udp];
+
+/// Every evidence set's family, protocol and direction (FR-OFL-4), in the
+/// order of the sets, counters and leaf chains of a slot.
+fn evidence_kinds() -> impl Iterator<Item = (Family, L4, Direction)> {
+    Family::ALL.into_iter().flat_map(|f| {
+        OFFLOAD_L4
+            .into_iter()
+            .flat_map(move |p| [Direction::Original, Direction::Reply].map(|d| (f, p, d)))
+    })
+}
+
+fn family_digit(f: Family) -> &'static str {
+    match f {
+        Family::V4 => "4",
+        Family::V6 => "6",
+    }
+}
+
+fn direction_letter(d: Direction) -> &'static str {
+    match d {
+        Direction::Original => "o",
+        Direction::Reply => "r",
+    }
+}
+
+/// The evidence set of the packets that arrive on slot `n`, of family `f`,
+/// protocol `p` and direction `d` (FR-OFL-4): `ofl_o_0_4tcp`.
+pub fn evidence_set_name(n: usize, f: Family, p: L4, d: Direction) -> String {
+    format!("ofl_{}_{n}_{}{}", direction_letter(d), family_digit(f), p.word())
+}
+
+/// The failure counter of an evidence set's updates (S8b Q6): `ofl_f_o_0_4tcp`.
+pub fn evidence_counter(n: usize, f: Family, p: L4, d: Direction) -> String {
+    format!("ofl_f_{}_{n}_{}{}", direction_letter(d), family_digit(f), p.word())
+}
+
+/// The offload objects of a plan (FR-OFL-2, FR-OFL-4, design note 11 D2;
+/// the shape S8 and S11a validated): the flowtable, the admission chains
+/// in the forward hook and the evidence chains in postrouting, both last,
+/// the evidence sets per input slot, family, protocol and direction, and
+/// their failure counters.
+struct Offload<'a> {
+    plan: &'a OffloadPlan,
+    mask: FwMask,
+}
+
+impl Offload<'_> {
+    fn names(&self) -> Vec<&str> {
+        self.plan.ends.keys().map(String::as_str).collect()
+    }
+
+    /// The failure counters and the evidence sets of every slot.
+    fn evidence(&self) -> (Vec<Counter>, Vec<Set>) {
+        let mut counters = Vec::new();
+        let mut sets = Vec::new();
+        for (n, input) in self.names().into_iter().enumerate() {
+            for (f, p, d) in evidence_kinds() {
+                let (p_, d_) = (p.word(), d.word());
+                counters.push(Counter {
+                    name: evidence_counter(n, f, p, d),
+                    comment: format!(
+                        "{f} {p_} {d_} packets that arrived on {input}: evidence updates a full set refused (FR-OFL-4)"
+                    ),
+                });
+                sets.push(Set {
+                    name: evidence_set_name(n, f, p, d),
+                    kind: SetKind::Evidence(f),
+                    comment: format!("{f} {p_} connections whose {d_} packets arrived on {input} and left (FR-OFL-4)"),
+                    elements: Vec::new(),
+                });
+            }
+        }
+        (counters, sets)
+    }
+
+    /// A test that the connection's field holds one of `values` (FR-OFL-4).
+    fn field(&self, values: &BTreeSet<u32>) -> Match {
+        Match::CtMark(MarkTest {
+            mask: self.mask.mask(),
+            op: match values.iter().collect::<Vec<_>>()[..] {
+                [one] => MarkOp::Eq(*one),
+                _ => MarkOp::In(values.iter().map(|v| (*v, *v)).collect()),
+            },
+        })
+    }
+
+    /// The path values of an end: its uplinks', none for a downlink.
+    fn values(&self, end: &End) -> BTreeSet<u32> {
+        match end {
+            End::Uplink(ids) => ids.iter().map(|id| self.mask.encode(FieldValue::path(*id))).collect(),
+            End::Downlink => BTreeSet::new(),
+        }
+    }
+
+    fn chains(&self) -> Vec<Chain> {
+        let names = self.names();
+        let ends: Vec<&End> = self.plan.ends.values().collect();
+        let pairs = self.plan.pairs();
+        let mut v = Vec::new();
+        v.push(Chain {
+            name: "ofl_admit".into(),
+            purpose:
+                "§4.7 step 5, FR-OFL-4: established connections both evidences show, after every other forward chain"
+                    .into(),
+            base: Some(Base {
+                kind: ChainType::Filter,
+                hook: Hook::Forward,
+                priority: OFFLOAD_PRIORITY,
+            }),
+            lines: vec![Line::Rule(
+                Rule::new(vec![
+                    Match::CtState(CtState::Established),
+                    Match::Direction(Direction::Original),
+                    Match::L4(OFFLOAD_L4.to_vec()),
+                    Match::CtZone(0),
+                ])
+                .then(Verdict::Vmap {
+                    on: Side::Input,
+                    to: names
+                        .iter()
+                        .enumerate()
+                        .map(|(n, name)| ((*name).to_owned(), format!("ofl_a_{n}")))
+                        .collect(),
+                }),
+            )],
+        });
+        for (i, input) in names.iter().enumerate() {
+            let outputs: Vec<usize> = pairs.iter().filter(|(a, _)| *a == i).map(|(_, o)| *o).collect();
+            v.push(Chain {
+                name: format!("ofl_a_{i}"),
+                purpose: format!("FR-OFL-4: connections that arrived on {input}, by their output interface"),
+                base: None,
+                lines: if outputs.is_empty() {
+                    Vec::new()
+                } else {
+                    let to = outputs
+                        .iter()
+                        .map(|o| (names[*o].to_owned(), format!("ofl_a_{i}_{o}")))
+                        .collect();
+                    vec![Line::Rule(
+                        Rule::new(Vec::new()).then(Verdict::Vmap { on: Side::Output, to }),
+                    )]
+                },
+            });
+            for o in outputs {
+                // The uplink end's path values, or zero between two
+                // downlinks (FR-OFL-4).
+                let mut values = self.values(ends[i]);
+                values.extend(self.values(ends[o]));
+                if values.is_empty() {
+                    values.insert(0);
+                }
+                let field = self.field(&values);
+                let mut lines = Vec::new();
+                for f in Family::ALL {
+                    for p in OFFLOAD_L4 {
+                        lines.push(Line::Rule(
+                            Rule::new(vec![
+                                Match::L4(vec![p]),
+                                field.clone(),
+                                Match::Evidence {
+                                    set: evidence_set_name(i, f, p, Direction::Original),
+                                    family: f,
+                                    on: Side::Output,
+                                },
+                                Match::Evidence {
+                                    set: evidence_set_name(o, f, p, Direction::Reply),
+                                    family: f,
+                                    on: Side::Input,
+                                },
+                            ])
+                            .then(Verdict::Jump("ofl_add".into())),
+                        ));
+                    }
+                }
+                v.push(Chain {
+                    name: format!("ofl_a_{i}_{o}"),
+                    purpose: format!(
+                        "FR-OFL-4: from {input} to {}, with the evidence of both directions",
+                        names[o]
+                    ),
+                    base: None,
+                    lines,
+                });
+            }
+        }
+        v.push(Chain {
+            name: "ofl_add".into(),
+            purpose: "FR-OFL-4: the only flow add".into(),
+            base: None,
+            lines: vec![Line::Rule(Rule::new(Vec::new()).set(Statement::FlowAdd))],
+        });
+        let mut values = BTreeSet::from([0]);
+        for end in &ends {
+            values.extend(self.values(end));
+        }
+        v.push(Chain {
+            name: "ofl_evidence".into(),
+            purpose:
+                "§4.7 step 9, FR-OFL-4: established packets that reached the end of postrouting, after every NAT chain"
+                    .into(),
+            base: Some(Base {
+                kind: ChainType::Filter,
+                hook: Hook::Postrouting,
+                priority: OFFLOAD_PRIORITY,
+            }),
+            lines: vec![Line::Rule(
+                Rule::new(vec![
+                    Match::CtState(CtState::Established),
+                    Match::L4(OFFLOAD_L4.to_vec()),
+                    Match::Oif(Ifaces::Any(names.iter().map(|n| (*n).to_owned()).collect())),
+                    self.field(&values),
+                ])
+                .then(Verdict::Vmap {
+                    on: Side::Input,
+                    to: names
+                        .iter()
+                        .enumerate()
+                        .map(|(n, name)| ((*name).to_owned(), format!("ofl_e_{n}")))
+                        .collect(),
+                }),
+            )],
+        });
+        for (n, input) in names.iter().enumerate() {
+            let leaf = |f: Family, p: L4, d: Direction| {
+                format!("ofl_e_{n}_{}{}{}", family_digit(f), p.word(), direction_letter(d))
+            };
+            let mut dispatch = Vec::new();
+            let mut leaves = Vec::new();
+            for (f, p, d) in evidence_kinds() {
+                dispatch.push(Line::Rule(
+                    Rule::new(vec![Match::NfProto(f), Match::L4(vec![p]), Match::Direction(d)])
+                        .then(Verdict::Jump(leaf(f, p, d))),
+                ));
+                // The protocol in the update's own rule: nftables 1.0.6
+                // types `ct original proto-src` only with it (S11a).
+                leaves.push(Chain {
+                    name: leaf(f, p, d),
+                    purpose: format!(
+                        "FR-OFL-4: record the {} evidence, count what a full set refuses",
+                        d.word()
+                    ),
+                    base: None,
+                    lines: vec![
+                        Line::Rule(
+                            Rule::new(vec![Match::L4(vec![p])])
+                                .set(Statement::Evidence {
+                                    set: evidence_set_name(n, f, p, d),
+                                    family: f,
+                                })
+                                .returns(),
+                        ),
+                        Line::Rule(Rule::new(Vec::new()).set(Statement::Count(evidence_counter(n, f, p, d)))),
+                    ],
+                });
+            }
+            v.push(Chain {
+                name: format!("ofl_e_{n}"),
+                purpose: format!("FR-OFL-4: the evidence of packets that arrived on {input}"),
+                base: None,
+                lines: dispatch,
+            });
+            v.extend(leaves);
+        }
+        v
     }
 }
 

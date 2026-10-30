@@ -85,12 +85,16 @@ case $job in
     if [ "${1:-}" = --root ]; then root=${2:?--root needs a directory}; shift 2; fi
     for f in crates/polywan/tests/golden/*.nft; do
       step "nft --check $(basename "$f")"
+      # A flowtable's devices must exist on Linux 6.1: dummy devices of
+      # their names in the private namespace.
+      devices=$(sed -n 's/^[[:space:]]*devices = { \(.*\) }$/\1/p' "$f" | tr -d '",')
+      make="for d in $devices; do ip link add \"\$d\" type dummy; done"
       if [ -n "$root" ]; then
         $sudo cp "$f" "$root/tmp/golden.nft"
-        $sudo unshare -n chroot "$root" nft --check -f /tmp/golden.nft
+        $sudo unshare -n sh -c "$make && chroot '$root' nft --check -f /tmp/golden.nft"
         $sudo rm -f "$root/tmp/golden.nft"
       else
-        $sudo unshare -n nft --check -f "$f"
+        $sudo unshare -n sh -c "$make && nft --check -f '$f'"
       fi
     done
     ;;
