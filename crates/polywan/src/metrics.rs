@@ -207,6 +207,30 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             })
             .collect(),
     );
+    family(
+        "polywan_offload_active",
+        "gauge",
+        "1 while flow offload is active (FR-OFL-1).",
+        vec![(String::new(), flag(status.offload.state == "active"))],
+    );
+    family(
+        "polywan_offload_retirements_total",
+        "counter",
+        "Completed retirements of the accelerated connections, by the cause of their batch (FR-OFL-5).",
+        crate::offload::retire::Cause::ALL
+            .iter()
+            .map(|c| {
+                let n = status
+                    .offload
+                    .retirements
+                    .by_cause
+                    .get(c.as_str())
+                    .copied()
+                    .unwrap_or(0);
+                (format!("cause=\"{}\"", c.as_str()), n.to_string())
+            })
+            .collect(),
+    );
     let names: BTreeMap<UplinkId, &str> = status
         .uplinks
         .iter()
@@ -372,12 +396,14 @@ mod tests {
                     id: 1,
                     interface: "wana".into(),
                     drained: true,
+                    offload: None,
                 },
                 UplinkStatus {
                     name: "b\"x".into(),
                     id: 2,
                     interface: "wanb".into(),
                     drained: false,
+                    offload: None,
                 },
             ],
             paths: vec![path("a", "down", None), path("b\"x", "up", Some(0.02))],
@@ -580,5 +606,7 @@ mod tests {
         .map(|k| k.as_str())
         .collect();
         check("polywan_apply_failures_total", "kind", &failed);
+        let causes: Vec<&str> = crate::offload::retire::Cause::ALL.iter().map(|c| c.as_str()).collect();
+        check("polywan_offload_retirements_total", "cause", &causes);
     }
 }

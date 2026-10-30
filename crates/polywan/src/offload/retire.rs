@@ -48,6 +48,18 @@ pub enum Cause {
 }
 
 impl Cause {
+    pub const ALL: [Cause; 9] = [
+        Cause::Config,
+        Cause::Routing,
+        Cause::ForeignRouting,
+        Cause::Ruleset,
+        Cause::Neighbour,
+        Cause::Link,
+        Cause::Startup,
+        Cause::Resync,
+        Cause::Periodic,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Cause::Config => "config",
@@ -81,12 +93,14 @@ struct Running {
     batch: Option<Batch>,
 }
 
-/// The completed retirements (FR-API-6, FR-MET-2): count per cause, the
-/// last one's cause and time, and the time of the last successful one.
+/// The completed retirements (FR-API-6, FR-MET-2): count per cause of the
+/// successful ones, the last one's cause, time and outcome, and the time of
+/// the last successful one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub by_cause: BTreeMap<Cause, u64>,
-    pub last: Option<(Cause, std::time::SystemTime)>,
+    pub last: Option<(Cause, std::time::SystemTime, bool)>,
+    pub last_success: Option<std::time::SystemTime>,
 }
 
 /// The scheduler.
@@ -193,9 +207,10 @@ impl Retirements {
     /// the cause of what completed.
     pub fn completed(&mut self, ok: bool, now: Instant, wall: std::time::SystemTime) -> Option<Cause> {
         let running = self.running.take()?;
+        self.counts.last = Some((running.cause, wall, ok));
         if ok {
             *self.counts.by_cause.entry(running.cause).or_default() += 1;
-            self.counts.last = Some((running.cause, wall));
+            self.counts.last_success = Some(wall);
             self.last_success = Some(now);
         } else if let Some(mut b) = running.batch {
             if let Some(later) = self.pending {

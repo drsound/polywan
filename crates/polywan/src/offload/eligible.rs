@@ -25,8 +25,8 @@ pub enum Eligibility {
 }
 
 /// Why a configured interface is not eligible (FR-OFL-3: the status shows
-/// it per interface). The words of [`Reason::code`] are provisional,
-/// pending the owner (`impl-2.1-notes/pkg11-texts.md`).
+/// it per interface), in the words and texts the owner approved (night
+/// decisions 18 and 23).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
     /// `offload = false` on its `[[uplink]]` or `[[downlink]]`.
@@ -79,7 +79,7 @@ pub enum Unsupported {
 }
 
 impl Reason {
-    /// The reason's word in the status (provisional, pending the owner).
+    /// The reason's word in the status.
     pub fn code(&self) -> &'static str {
         match self {
             Reason::Disabled => "disabled",
@@ -87,6 +87,37 @@ impl Reason {
             Reason::Unsupported(_) => "unsupported_device",
             Reason::PppUnidentified => "ppp_unidentified",
             Reason::PppNotPppoe => "ppp_not_pppoe",
+        }
+    }
+}
+
+impl Reason {
+    /// The status line of `interface`'s reason.
+    pub fn summary(&self, interface: &str) -> String {
+        match self {
+            Reason::Disabled => "not accelerated: offload = false on this interface".to_owned(),
+            Reason::Absent => "not accelerated: the interface does not exist".to_owned(),
+            Reason::Unsupported(why) => format!("not accelerated: offload does not support {why}"),
+            Reason::PppUnidentified => {
+                format!("not accelerated: PolyWAN cannot tell which Ethernet device {interface} runs over")
+            }
+            Reason::PppNotPppoe => format!(
+                "not accelerated: {interface} is not a kernel-mode PPPoE line (it is a serial, L2TP or PPTP link, or PPPoE run by a user-mode client), and flow offload supports kernel-mode PPPoE only"
+            ),
+        }
+    }
+
+    /// The detailed status, when there is more to say than the summary.
+    pub fn detail(&self) -> Option<&'static str> {
+        match self {
+            Reason::Disabled => Some("Remove `offload = false` from its [[uplink]] or [[downlink]] to accelerate it."),
+            Reason::Unsupported(_) => Some(
+                "Offload accelerates plain Ethernet and Wi-Fi devices, bridges without VLAN filtering whose ports are such devices or TAP devices, 802.1Q VLANs over plain Ethernet, and kernel-mode PPPoE over those; everything else works as it is, on the normal path.",
+            ),
+            Reason::PppUnidentified => Some(
+                "To accelerate this line, start its PPPoE connection with NetworkManager, or with pppd and its kernel-mode PPPoE plugin, with the options on pppd's command line, in /etc/ppp/options or in /etc/ppp/peers (not in ~/.ppprc), and restart the connection after editing them. Why: the kernel does not say which Ethernet device a PPP device runs over, so PolyWAN reads it from the program that started the connection, and offload must list that device.",
+            ),
+            Reason::Absent | Reason::PppNotPppoe => None,
         }
     }
 }
@@ -105,7 +136,7 @@ impl fmt::Display for Unsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Unsupported::Kind(k) => write!(f, "a device of kind {k}"),
-            Unsupported::NotEthernet => f.write_str("not an Ethernet device"),
+            Unsupported::NotEthernet => f.write_str("a device that is not Ethernet"),
             Unsupported::DsaPort => f.write_str("a port of a DSA switch"),
             Unsupported::Port(m) => write!(f, "a port of {m}"),
             Unsupported::VlanFiltering => f.write_str("a bridge that filters VLANs"),

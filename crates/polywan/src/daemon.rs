@@ -1952,6 +1952,10 @@ pub async fn observe_snapshot(cfg: &Resolved) -> Result<nft::Snapshot> {
 /// that a reload requires.
 pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<checks::Findings> {
     let mut f = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
+    f.extend(checks::offload_inactive(
+        cfg,
+        crate::offload::kernel::Release::running().as_ref(),
+    ));
     f.extend(checks::offload_kernel(
         cfg.routing.flow_offload,
         cfg.firewall.mode == FirewallMode::Managed && !cfg.downlinks.is_empty(),
@@ -4942,6 +4946,8 @@ impl Daemon {
             let set = self.active.get(&family).into_iter().flatten();
             active.insert(family.key(), self.cfg.uplink_names(set));
         }
+        let offload =
+            crate::offload::status::published(self.offload.as_ref(), &self.cfg, &events::rfc3339(self.started));
         Status {
             version: env!("CARGO_PKG_VERSION"),
             instance: self.bus.instance().to_owned(),
@@ -4962,6 +4968,18 @@ impl Daemon {
                     id: u.id.get(),
                     interface: u.interface.clone(),
                     drained: self.drained.contains(&u.id),
+                    offload: offload.interfaces.get(&u.interface).cloned(),
+                })
+                .collect(),
+            downlinks: self
+                .cfg
+                .config
+                .downlinks
+                .iter()
+                .filter_map(|d| d.identity.interface())
+                .map(|name| status::DownlinkStatus {
+                    interface: name.to_owned(),
+                    offload: offload.interfaces.get(name).cloned(),
                 })
                 .collect(),
             paths: self
@@ -5001,6 +5019,7 @@ impl Daemon {
                 .chain(&self.tailscale_findings)
                 .chain(&self.unlabelled)
                 .chain(&self.bindings.1)
+                .chain(&offload.findings)
                 .cloned()
                 .collect(),
             bindings: self.bindings.0.clone(),
@@ -5008,6 +5027,7 @@ impl Daemon {
             vpn_default: self.vpn.published().map(|(f, p)| (f.key(), p.clone())).collect(),
             kill_switch: self.kill_switch_status(),
             udp_recovery: self.recovery_status(),
+            offload: offload.section,
             selections: self
                 .cfg
                 .selections

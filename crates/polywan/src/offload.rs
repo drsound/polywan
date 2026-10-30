@@ -13,6 +13,7 @@ pub mod ppp;
 pub mod remove;
 pub mod retire;
 pub mod state;
+pub mod status;
 
 use std::collections::BTreeSet;
 
@@ -74,7 +75,7 @@ pub struct Plan {
 /// `external_mode`, `host_mode`, `kernel`: the configuration's choices
 /// first, which the user can change at once (night decision 21, the
 /// owner's choice).
-fn inactive(cfg: &Resolved, kernel: Option<&Release>) -> Option<Inactive> {
+pub(crate) fn inactive(cfg: &Resolved, kernel: Option<&Release>) -> Option<Inactive> {
     if cfg.routing.flow_offload == FlowOffload::Off {
         Some(Inactive::Off)
     } else if cfg.firewall.mode != FirewallMode::Managed {

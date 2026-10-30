@@ -260,6 +260,20 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
         1,
         Duration::from_secs(2),
     )?;
+    // The status (FR-API-6): the state, its reason with its finding, the
+    // interfaces' rows.
+    let s = f.status()?;
+    assert_eq!(s["offload"]["state"], "suspended", "{}", s["offload"]);
+    assert_eq!(s["offload"]["reasons"][0]["code"], "offload_retirement_failed");
+    assert!(
+        s["findings"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|f| f["code"] == "offload_retirement_failed")),
+        "{}",
+        s["findings"]
+    );
+    assert_eq!(s["downlinks"][0]["offload"]["eligible"], true, "{}", s["downlinks"]);
+    assert_eq!(s["uplinks"][0]["offload"]["eligible"], true, "{}", s["uplinks"]);
     faults.disarm()?;
     // A full reconciliation (every 10 s) that finds the table consistent
     // ends it, and the objects come back.
@@ -267,6 +281,13 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     f.wait_log(&t, "offload_changed: offload active", 2, Duration::from_secs(2))?;
     t.wait_for("the flowtable again", Duration::from_secs(2), || flowtable_exists(&t))?;
     wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    let s = f.status()?;
+    assert_eq!(s["offload"]["state"], "active", "{}", s["offload"]);
+    assert!(
+        s["offload"]["retirements"]["by_cause"]["startup"] == 1,
+        "{}",
+        s["offload"]
+    );
     t.router().sh("ip route del 192.0.2.0/24 dev lo table 4242")?;
     Ok(())
 }

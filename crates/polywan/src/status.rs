@@ -44,6 +44,86 @@ pub struct Status {
     pub kill_switch: KillSwitchStatus,
     /// FR-API-6's `udp_recovery` (FR-UDP-2, PLAT-6).
     pub udp_recovery: UdpRecoveryStatus,
+    /// FR-API-6's `downlinks`: per downlink its interface and offload's
+    /// use of it (FR-OFL-3); package 17 completes the rows.
+    pub downlinks: Vec<DownlinkStatus>,
+    /// FR-API-6's `offload` (FR-OFL-1, FR-OFL-7, FR-OFL-9, PLAT-6).
+    pub offload: OffloadStatus,
+}
+
+/// Flow offload's state, its reasons and its retirements.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct OffloadStatus {
+    /// `active`, `suspended`, `inactive` or `removal_failed`.
+    pub state: &'static str,
+    /// Why inactive: the first that holds of `off`, `external_mode`,
+    /// `host_mode` and `kernel`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    /// Every reason it is suspended or warned about, with since when; those
+    /// of one interface are also in its row of `uplinks` or `downlinks`.
+    pub reasons: Vec<OffloadReason>,
+    pub retirements: OffloadRetirements,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct OffloadReason {
+    pub code: crate::doc::Code,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    /// RFC 3339, UTC.
+    pub since: String,
+}
+
+/// The retirements (FR-OFL-5, FR-OFL-10, FR-MET-2's causes).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct OffloadRetirements {
+    /// The successful ones, per cause.
+    pub by_cause: BTreeMap<&'static str, u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<LastRetirement>,
+    /// RFC 3339, UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_success: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LastRetirement {
+    pub cause: &'static str,
+    /// RFC 3339, UTC.
+    pub at: String,
+    pub succeeded: bool,
+}
+
+/// Whether offload may use a configured interface and, if not, why
+/// (FR-OFL-3); when it may, the reasons it is suspended for that
+/// interface alone (FR-OFL-7's bridge filter).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct InterfaceOffload {
+    pub eligible: bool,
+    /// `disabled`, `absent`, `unsupported_device`, `ppp_unidentified` or
+    /// `ppp_not_pppoe`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub suspended: Vec<OffloadReason>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DownlinkStatus {
+    pub interface: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offload: Option<InterfaceOffload>,
 }
 
 /// What recovery's best effort is (FR-UDP-2), in the status.
@@ -442,6 +522,9 @@ pub struct UplinkStatus {
     pub id: u8,
     pub interface: String,
     pub drained: bool,
+    /// Offload's use of it (FR-OFL-3), while the offload engine runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offload: Option<InterfaceOffload>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

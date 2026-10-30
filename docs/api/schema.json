@@ -362,6 +362,27 @@
       ],
       "type": "string"
     },
+    "DownlinkStatus": {
+      "properties": {
+        "interface": {
+          "type": "string"
+        },
+        "offload": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InterfaceOffload"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "interface"
+      ],
+      "type": "object"
+    },
     "DrainAnswer": {
       "description": "The answer of a drain or an undrain.",
       "properties": {
@@ -1621,6 +1642,43 @@
       ],
       "type": "string"
     },
+    "InterfaceOffload": {
+      "description": "Whether offload may use a configured interface and, if not, why\n(FR-OFL-3); when it may, the reasons it is suspended for that\ninterface alone (FR-OFL-7's bridge filter).",
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "eligible": {
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "`disabled`, `absent`, `unsupported_device`, `ppp_unidentified` or\n`ppp_not_pppoe`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suspended": {
+          "items": {
+            "$ref": "#/$defs/OffloadReason"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "eligible"
+      ],
+      "type": "object"
+    },
     "KeyBinding": {
       "properties": {
         "in_use": {
@@ -1764,6 +1822,26 @@
         "ready"
       ],
       "type": "string"
+    },
+    "LastRetirement": {
+      "properties": {
+        "at": {
+          "description": "RFC 3339, UTC.",
+          "type": "string"
+        },
+        "cause": {
+          "type": "string"
+        },
+        "succeeded": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cause",
+        "at",
+        "succeeded"
+      ],
+      "type": "object"
     },
     "LaunchAnswer": {
       "description": "The answer of `launch` and `attach` (FR-API-3); a refusal is an\n[`ErrorBody`] whose code is the reason.",
@@ -1994,6 +2072,95 @@
       "description": "An object's name (FR-API-7): the full name, which identifies the\nobject (equality, order, damping), and its published form, bounded in\nbytes: a name longer than the bound keeps its start and gains `~` and\nthe first 8 hexadecimal digits of the SHA-256 of the whole name, so\nthat two names cut alike stay distinct.",
       "type": "string",
       "x-polywan-max-bytes": 128
+    },
+    "OffloadReason": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "interface": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "RFC 3339, UTC.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "since"
+      ],
+      "type": "object"
+    },
+    "OffloadRetirements": {
+      "description": "The retirements (FR-OFL-5, FR-OFL-10, FR-MET-2's causes).",
+      "properties": {
+        "by_cause": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "The successful ones, per cause.",
+          "type": "object"
+        },
+        "last": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LastRetirement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_success": {
+          "description": "RFC 3339, UTC.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "by_cause"
+      ],
+      "type": "object"
+    },
+    "OffloadStatus": {
+      "description": "Flow offload's state, its reasons and its retirements.",
+      "properties": {
+        "reason": {
+          "description": "Why inactive: the first that holds of `off`, `external_mode`,\n`host_mode` and `kernel`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasons": {
+          "description": "Every reason it is suspended or warned about, with since when; those\nof one interface are also in its row of `uplinks` or `downlinks`.",
+          "items": {
+            "$ref": "#/$defs/OffloadReason"
+          },
+          "type": "array"
+        },
+        "retirements": {
+          "$ref": "#/$defs/OffloadRetirements"
+        },
+        "state": {
+          "description": "`active`, `suspended`, `inactive` or `removal_failed`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "reasons",
+        "retirements"
+      ],
+      "type": "object"
     },
     "OnShutdown": {
       "description": "Values of `OnShutdown` (SPEC.md).",
@@ -2679,6 +2846,13 @@
         "config_digest": {
           "type": "string"
         },
+        "downlinks": {
+          "description": "FR-API-6's `downlinks`: per downlink its interface and offload's\nuse of it (FR-OFL-3); package 17 completes the rows.",
+          "items": {
+            "$ref": "#/$defs/DownlinkStatus"
+          },
+          "type": "array"
+        },
         "findings": {
           "description": "The active findings (FR-API-6, FR-API-7); package 17 completes the\nsection (bounds, incidents, the order of degraded findings).",
           "items": {
@@ -2695,6 +2869,10 @@
         "kill_switch": {
           "$ref": "#/$defs/KillSwitchStatus",
           "description": "FR-API-6's `kill_switch` (FR-KS-2, FR-KS-9, FR-KS-12)."
+        },
+        "offload": {
+          "$ref": "#/$defs/OffloadStatus",
+          "description": "FR-API-6's `offload` (FR-OFL-1, FR-OFL-7, FR-OFL-9, PLAT-6)."
         },
         "overlays": {
           "description": "FR-API-6's `overlays` (FR-ROUTE-7, FR-KS-5); package 17 normalises\nthe names.",
@@ -2774,6 +2952,8 @@
         "vpn_default",
         "kill_switch",
         "udp_recovery",
+        "downlinks",
+        "offload",
         "uptime_seconds"
       ],
       "type": "object"
@@ -2981,6 +3161,17 @@
         },
         "name": {
           "type": "string"
+        },
+        "offload": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InterfaceOffload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Offload's use of it (FR-OFL-3), while the offload engine runs."
         }
       },
       "required": [

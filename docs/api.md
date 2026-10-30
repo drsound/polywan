@@ -187,7 +187,19 @@ Status and event requests are served from snapshots and never wait for the routi
   "status": "ok",
   "reasons": [],
   "uplinks": [
-    { "name": "fiber", "id": 1, "interface": "wan0", "drained": false }
+    { "name": "fiber", "id": 1, "interface": "wan0", "drained": false, "offload": { "eligible": true } }
+  ],
+  "downlinks": [
+    { "interface": "br-lan", "offload": { "eligible": true } },
+    {
+      "interface": "bond0",
+      "offload": {
+        "eligible": false,
+        "reason": "unsupported_device",
+        "summary": "not accelerated: offload does not support a device of kind bond",
+        "detail": "Offload accelerates plain Ethernet and Wi-Fi devices, bridges without VLAN filtering whose ports are such devices or TAP devices, 802.1Q VLANs over plain Ethernet, and kernel-mode PPPoE over those; everything else works as it is, on the normal path."
+      }
+    }
   ],
   "paths": [
     {
@@ -288,6 +300,15 @@ Status and event requests are served from snapshots and never wait for the routi
     "note": "UDP recovery is a best-effort reselection based on each flow's original classification: flows are judged by the policy and lines they were classified with, not by the current configuration.",
     "refused": []
   },
+  "offload": {
+    "state": "active",
+    "reasons": [],
+    "retirements": {
+      "by_cause": { "startup": 1, "foreign_routing": 6, "neighbour": 2 },
+      "last": { "cause": "foreign_routing", "at": "2026-10-06T09:58:03Z", "succeeded": true },
+      "last_success": "2026-10-06T09:58:03Z"
+    }
+  },
   "findings": []
 }
 ```
@@ -301,7 +322,8 @@ Status and event requests are served from snapshots and never wait for the routi
 | `generation.desired`, `generation.applied` | the generation of the desired state and the last one fully applied; they differ while changes are being applied or retried |
 | `status` | `ok` or `degraded` |
 | `reasons` | why the status is `degraded`, see below; empty when `ok` |
-| `uplinks[]` | every configured uplink: `name`, `id`, `interface`, `drained` |
+| `uplinks[]` | every configured uplink: `name`, `id`, `interface`, `drained`, and whether [flow offload](configuration.md#flow-offload) may use it (`offload`: `eligible`; if not, the `reason`, `disabled`, `absent`, `unsupported_device`, `ppp_unidentified` or `ppp_not_pppoe`, with a `summary` and a `detail`; if so, the reasons it is `suspended` for this interface alone, with `code` and `since`) |
+| `downlinks[]` | every configured downlink: its `interface` and `offload`, as for uplinks |
 | `paths[]` | every configured path, see below |
 | `active` | for each managed family (`ipv4`, `ipv6`), the names of the uplinks in its active set |
 | `selections` | every selection that has a number (each strategy a policy names, and each uplink named by a policy's `uplink`, as `uplink:NAME`): its `key`, its `number` and, for each managed family, the selected `tier` (counted from 1, absent when none), the selected `members`, the `reason` (`healthy`, `last_resort_ready` or `empty`), with `empty` what its policies then do (`when_empty`: `default`, the default stage, or `block`), and a `message` saying why |
@@ -309,6 +331,7 @@ Status and event requests are served from snapshots and never wait for the routi
 | `vpn_default` | for each managed family, the [VPN default](how-it-works.md#the-vpn-default): its `state`, `in_use` with the `interface` and the `prefixes` copied, `none`, or `not_used` with the codes of the `findings` that say why (`vpn_default_not_chosen`, `vpn_default_not_copied`, `vpn_default_blocked`) |
 | `kill_switch` | the [kill switch](how-it-works.md#the-kill-switch): `state` (`on` or `off`; the other fields only while on); the packets each stage rejected or dropped since the table was last replaced (`stages`: `forward`, `output`, `final`); the destinations it blocked, most recent first, at most 64 (`blocked`, with `blocked_omitted`): the `address`, `port` and `protocol`, the `uplink` the packets were to leave through, the `family`, the `stage`, the rejected `packets` (a program's retries count each time), `first` and `last` times, and what reports it (`report`: `undeclared_vpn`, `dns_blocked` for DNS blocked while no overlay carried it, a local-network code `local_network_blocked`, `local_network_dns_blocked` or `local_network_not_covered`, `local_network` for the link's own discovery and broadcast traffic, `kill_switch_unmanaged_family`, `foreign_mark_socket` with the program in `by`, or `overlay_transport`, a declared overlay's own connections before PolyWAN recognised it, named in `by`); `not_recorded`, the rejected packets the list does not hold (approximate: a full list keeps the destinations it has, and a destination leaves it 10 minutes after its last packet); per uplink, its `local_networks`: per family the networks the local-network exception allows (`allowed`) and the on-link prefixes it leaves out (`excluded`, at most 64, with `excluded_omitted`, each with the `reason`: `public`, `overlay_routes` with the `overlay`, or `default_like`), and with `overlay_kill_switch_allow_local_network` the packets it `permitted`; per overlay with `bootstrap_dns = true`, its DNS bootstrap window (`bootstrap`): `open` `until` its end, or `closed`, with when the `next_allowed` window may open when that is not at once |
 | `udp_recovery` | [UDP recovery](how-it-works.md#udp-recovery): `state` `active`, or `inactive` with its `reason` (`off`, or `host_mode` for a configuration without downlinks); `note`, that recovery is a best-effort reselection based on each flow's original classification; `refused`, per failed path (`uplink`, `family`), the `entries` the kernel refused to delete because they were accelerated (Linux before 6.1.32), retried at the path's next evaluation |
+| `offload` | [flow offload](configuration.md#flow-offload): `state` (`active`, `suspended`, `inactive` with its `reason`, the first that holds of `off`, `external_mode`, `host_mode` and `kernel`, or `removal_failed`); every `reasons` it is suspended or warned about, with `code`, `interface` when it concerns one, and `since`; the `retirements`, which return every accelerated connection to the normal path: the successful ones per cause (`by_cause`: `config`, `routing`, `foreign_routing`, `ruleset`, `neighbour`, `link`, `startup`, `resync`, `periodic`), the `last` one's `cause`, time (`at`) and whether it `succeeded`, and the time of the last successful one (`last_success`) |
 | `bindings` | the numbers PolyWAN has given out (see [forget](#forget)): for each kind (`uplink`, `overlay`, `selection`, `group`), every key with its `number` and whether the running configuration uses it (`in_use`; otherwise reserved until `polywan forget`), and the counts of `used`, `reserved` and `free` numbers (uplinks and overlays share the path ids); `pending_clears` lists the uplinks whose `forget` waits for their label clear, with the `number` and `since` when it was asked |
 
 Degradation reasons:

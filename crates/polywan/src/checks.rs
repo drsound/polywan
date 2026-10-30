@@ -145,6 +145,26 @@ pub fn offload_kernel(
     f
 }
 
+/// `offload_inactive` for online `check-config` (FR-OFL-1, FR-CFG-11,
+/// PLAT-6): the first reason that holds, with its remedy.
+pub fn offload_inactive(cfg: &Resolved, release: Option<&crate::offload::kernel::Release>) -> Findings {
+    let mut f = Findings::default();
+    if let Some(i) = crate::offload::inactive(cfg, release) {
+        let (summary, detail) = crate::offload::status::inactive_texts(&i);
+        f.items.push(
+            Diagnostic::new(
+                Code::OffloadInactive,
+                CheckSeverity::Info,
+                Object::new(ObjectKind::Offload, i.code()),
+                "",
+                detail,
+            )
+            .summarised(summary),
+        );
+    }
+    f
+}
+
 /// PLAT-2: nftables 1.0.6 or later (`nft --version` output).
 pub fn nftables(version_output: &str) -> Findings {
     let mut f = Findings::default();
