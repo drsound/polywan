@@ -901,6 +901,77 @@ def case5(out):
 
 # ------------------------------------------------------------- traffic roles
 
+def gapflow(sport):
+    """A UDP flow to the server that sends every 100 ms while RUNDIR/send
+    exists and is silent otherwise (case6)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind((C4, int(sport))); s.connect((S4, 7000)); s.setblocking(False)
+    while True:
+        if os.path.exists(f"{RUNDIR}/send"):
+            try:
+                s.send(b"g" * 32)
+            except OSError:
+                pass
+        try:
+            while s.recv(256):
+                pass
+        except OSError:
+            pass
+        time.sleep(0.1)
+
+def case6(out):
+    """Night decision 22's margin: after a retirement, kernels before 6.14
+    leave an accelerated UDP entry nf_conntrack_udp_timeout_stream minus
+    nf_flowtable_udp_timeout seconds; a flow silent longer than that loses
+    its entry, a shorter silence keeps it; without a retirement the same
+    silences keep it (the flowtable's own 30 s)."""
+    log("== case6: a silent UDP flow across a retirement (the remaining lifetime)")
+    install()
+    major, minor = (int(x) for x in re.match(r"(\d+)\.(\d+)", os.uname().release).groups())
+    old_fixup = (major, minor) < (6, 14)
+    stream0 = sh("sysctl", "-n", "net.netfilter.nf_conntrack_udp_timeout_stream").stdout.strip()
+    ftudp = int(sh("sysctl", "-n", "net.netfilter.nf_flowtable_udp_timeout").stdout.strip())
+    n0 = len(dmesg_lines())
+    srv = spawn(NS_S, "server", out=f"{out}/server.log")
+    time.sleep(0.5)
+    sport = 7200
+    flag = f"{RUNDIR}/send"
+    try:
+        for stream, gap, retire in ((45, 10, True), (45, 20, True), (45, 20, False), (120, 60, True), (120, 100, True), (120, 100, False)):
+            sport += 1
+            sh("sysctl", "-qw", f"net.netfilter.nf_conntrack_udp_timeout_stream={stream}")
+            open(flag, "w").close()
+            flow = spawn(NS_C, "gapflow", str(sport), out=f"{out}/gapflow.log")
+            probe = ("g", 4, "udp", sport, 7000)
+            t = wait_for(lambda: offloaded(probe), 15)
+            ids = sorted(m for l in ct_lines(4, "udp", sport, 7000) for m in re.findall(r"id=(\d+)", l))
+            os.unlink(flag)
+            time.sleep(0.3)
+            rc = 0
+            if retire:
+                rc, err, _ = nft(retire_text())
+            time.sleep(gap)
+            open(flag, "w").close()
+            time.sleep(1.5)
+            ids2 = sorted(m for l in ct_lines(4, "udp", sport, 7000) for m in re.findall(r"id=(\d+)", l))
+            os.unlink(flag)
+            stop(flow)
+            remaining = max(stream - ftudp, 0)
+            ends = retire and old_fixup and gap > remaining
+            obs(f"case6 stream={stream} silence={gap}s retirement={retire}: accelerated before={t is not None} rc={rc} "
+                f"ids before {ids} after {ids2}; remaining lifetime after a retirement {remaining}s")
+            check(f"case6 stream={stream} silence={gap}s retirement={retire}: "
+                  + ("the entry ends (silence longer than the remaining lifetime)" if ends else "the entry stays"),
+                  t is not None and rc == 0 and bool(ids) and ((ids2 != ids) == ends), f"{ids} -> {ids2}")
+            sh("conntrack", "-D", "-f", "ipv4", "-p", "udp", "--sport", str(sport), "--dport", "7000")
+    finally:
+        sh("sysctl", "-qw", f"net.netfilter.nf_conntrack_udp_timeout_stream={stream0}")
+        if os.path.exists(flag):
+            os.unlink(flag)
+        stop(srv)
+    dmesg_check("case6", n0)
+
 def server():
     sel = selectors.DefaultSelector()
     for fam, addr in ((socket.AF_INET, S4), (socket.AF_INET6, S6)):
@@ -1103,6 +1174,8 @@ def run(out, cases):
                     case4(out)
                 elif c == "case5":
                     case5(out)
+                elif c == "case6":
+                    case6(out)
             except Exception as e:  # a harness error is a failure of that case
                 check(f"{c}: ran without a harness error", False, repr(e))
             for p in list(PROCS):
@@ -1126,6 +1199,8 @@ def main():
         probes(a[1], a[2])
     elif a[0] == "oneflow":
         oneflow(*a[1:5])
+    elif a[0] == "gapflow":
+        gapflow(a[1])
     elif a[0] == "text":   # print the generated nft texts for inspection
         print(table_text(), "\n# --- retire\n", retire_text(extra=FOREIGN_DROP), "\n# --- removal\n", REMOVAL, sep="")
     elif a[0] == "clean":

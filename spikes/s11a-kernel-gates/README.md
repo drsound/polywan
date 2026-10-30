@@ -34,7 +34,7 @@ Acceleration is proven as in S8a: the conntrack entry's `[OFFLOAD]` flag (querie
 
 ## Cases and results
 
-Results per environment: `results/min-6.1/log.txt` and `results/cur-7.1/log.txt` (cases 1–4), `results/*-case5/log.txt` (case 5). PASS lines are asserted checks, OBS lines recorded observations.
+Results per environment: `results/min-6.1/log.txt` and `results/cur-7.1/log.txt` (cases 1–4), `results/*-case5/log.txt` (case 5), `results/*-case6/log.txt` (case 6). PASS lines are asserted checks, OBS lines recorded observations.
 
 ### Case 1 — `Change::Retire` under concurrent evidence insertion
 
@@ -129,7 +129,11 @@ On an affected kernel the fixup sets the entry's expiry to now, so it expires an
 - **Removal (D10)**: as designed; the absence check before running it is necessary, not a refinement.
 - **Helpers (D2)**: the design note's reference should read `nf_ct_ext_exist(ct, NF_CT_EXT_HELPER)`; the conclusion (no rule needed) stands.
 - **Priority (D8)**: the flowtable at 2147483647 works on both; a foreign ingress chain at exactly that priority on a listed device is ordered by registration time and flips at every retirement.
-- **Retirement and UDP timeouts**: case 5. Whether PolyWAN documents, warns about or suspends offload for the configuration that triggers it is open.
+- **Retirement and UDP timeouts**: cases 5 and 6. Owner (night decision 22 and its follow-up): with `"auto"` offload is suspended while the remaining lifetime (`nf_conntrack_udp_timeout_stream` minus `nf_flowtable_udp_timeout`) is below 60 s on a kernel before 6.14; `"on"` only warns.
+
+### Case 6 — a silent UDP flow across a retirement (added 2026-10-30, night decision 22's margin)
+
+One IPv4 UDP flow sends every 100 ms until accelerated, then falls silent; a retirement follows at once (or none, the control); after the silence it sends again, and the conntrack id tells whether its entry survived. On 6.1.190: with the stream timeout at 45 s (15 s remaining after a retirement) a 10 s silence keeps the entry and a 20 s one ends it, and without a retirement 20 s keeps it; with the defaults (120 s, 90 s remaining) a 60 s silence keeps it and a 100 s one ends it, and without a retirement 100 s keeps it (the flowtable's own expiry after 30 s leaves the entry 90 s more, 120 s in all). On 7.1.13 every entry stays. So the remaining lifetime is exactly the difference, and with the defaults a retirement shortens a UDP connection's tolerated silence from 120 s to 90 s on kernels before 6.14 (a documented residual). 7 of 7 checks on each kernel, no kernel warning.
 
 ## Files
 
@@ -138,6 +142,7 @@ On an affected kernel the fixup sets the entry's expiry to now, so it expires an
 | `kg.py` | the whole test: topology, generated nftables text, traffic roles, the four cases (`kg.py run OUTDIR [case …]`, root, disposable host) |
 | `run.sh` | copies `kg.py` to a host, runs it as a transient systemd unit and copies the results back (`run.sh HOST NAME [CASE …]`) |
 | `results/cur-7.1/`, `results/min-6.1/` | cases 1–4: `log.txt` (every check and observation), `case1.json` (per-transaction timings and counts), `REVISION` (sha256 of the `kg.py` that ran: ccf5fca8…, this file without case 5) |
-| `results/cur-7.1-case5/`, `results/min-6.1-case5/` | case 5, run with this `kg.py` (c8a223e7…) |
+| `results/cur-7.1-case5/`, `results/min-6.1-case5/` | case 5, run with `kg.py` c8a223e7… |
+| `results/cur-7.1-case6/`, `results/min-6.1-case6/` | case 6, run with this `kg.py` (06bb98ac…) |
 
 Reproduce: `KG_ITERS=400 ./run.sh HOST NAME` (all cases, case 4 first; cases 2–5 take seconds each; case 1 took 25 minutes on 7.1 and 48 on 6.1, mostly conntrack polling).

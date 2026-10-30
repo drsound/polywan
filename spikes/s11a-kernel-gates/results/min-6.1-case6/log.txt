@@ -1,0 +1,16 @@
+09:08:51 == host kernel 6.1.0-54-amd64; nftables v1.0.6 (Lester Gooch #5); conntrack v1.4.7 (conntrack-tools); python 3.11.2
+09:08:51 == case6: a silent UDP flow across a retirement (the remaining lifetime)
+09:09:04 OBS case6 stream=45 silence=10s retirement=True: accelerated before=True rc=0 ids before ['3686602451'] after ['3686602451']; remaining lifetime after a retirement 15s
+09:09:04 PASS case6 stream=45 silence=10s retirement=True: the entry stays -- ['3686602451'] -> ['3686602451']
+09:09:26 OBS case6 stream=45 silence=20s retirement=True: accelerated before=True rc=0 ids before ['621778486'] after ['1511049341']; remaining lifetime after a retirement 15s
+09:09:26 PASS case6 stream=45 silence=20s retirement=True: the entry ends (silence longer than the remaining lifetime) -- ['621778486'] -> ['1511049341']
+09:09:48 OBS case6 stream=45 silence=20s retirement=False: accelerated before=True rc=0 ids before ['370558152'] after ['370558152']; remaining lifetime after a retirement 15s
+09:09:48 PASS case6 stream=45 silence=20s retirement=False: the entry stays -- ['370558152'] -> ['370558152']
+09:10:51 OBS case6 stream=120 silence=60s retirement=True: accelerated before=True rc=0 ids before ['2155568701'] after ['2155568701']; remaining lifetime after a retirement 90s
+09:10:51 PASS case6 stream=120 silence=60s retirement=True: the entry stays -- ['2155568701'] -> ['2155568701']
+09:12:33 OBS case6 stream=120 silence=100s retirement=True: accelerated before=True rc=0 ids before ['4144328961'] after ['2221009867']; remaining lifetime after a retirement 90s
+09:12:33 PASS case6 stream=120 silence=100s retirement=True: the entry ends (silence longer than the remaining lifetime) -- ['4144328961'] -> ['2221009867']
+09:14:15 OBS case6 stream=120 silence=100s retirement=False: accelerated before=True rc=0 ids before ['1290575731'] after ['1290575731']; remaining lifetime after a retirement 90s
+09:14:15 PASS case6 stream=120 silence=100s retirement=False: the entry stays -- ['1290575731'] -> ['1290575731']
+09:14:15 PASS case6: no kernel warning in dmesg -- 0 new lines
+09:14:15 == summary: 7 PASS, 0 FAIL
