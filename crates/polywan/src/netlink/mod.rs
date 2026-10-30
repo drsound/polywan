@@ -312,6 +312,9 @@ pub struct Subscription {
     pending: std::collections::VecDeque<Notification>,
     /// The receive buffer, kept across drains.
     buf: Box<[u8]>,
+    /// Messages of other senders that could not be decoded, so far: each
+    /// may be a lost notification (security review 11a 3b2, I4).
+    undecodable: u64,
 }
 
 impl Subscription {
@@ -330,7 +333,13 @@ impl Subscription {
             seq: 0,
             pending: std::collections::VecDeque::new(),
             buf: vec![0u8; 64 << 10].into_boxed_slice(),
+            undecodable: 0,
         })
+    }
+
+    /// The messages of other senders that could not be decoded so far.
+    pub fn undecodable(&self) -> u64 {
+        self.undecodable
     }
 
     /// Sends the fence's marker: a request for the loopback link, whose
@@ -364,7 +373,8 @@ impl Subscription {
                 Ok((datagram, _)) => {
                     // A late marker's answer (its fence ended at an
                     // overrun) is dropped.
-                    let (notifications, _) = decode(&datagram, self.port);
+                    let (notifications, _, undecodable) = decode(&datagram, self.port);
+                    self.undecodable += undecodable;
                     self.pending.extend(notifications);
                 }
                 Err(e) if e.raw_os_error() == Some(ENOBUFS) => return Ok(Notification::Overrun),
@@ -386,7 +396,8 @@ impl Subscription {
             }
             match self.socket.socket_ref().recv(&mut &mut self.buf[..], MSG_DONTWAIT) {
                 Ok(n) => {
-                    let (notifications, answers) = decode(&self.buf[..n], self.port);
+                    let (notifications, answers, undecodable) = decode(&self.buf[..n], self.port);
+                    self.undecodable += undecodable;
                     self.pending.extend(notifications);
                     if self.marker.is_some_and(|m| answers.contains(&m)) {
                         self.marker = None;
@@ -409,36 +420,117 @@ impl Subscription {
     }
 }
 
-/// The notifications of one datagram, and the sequence numbers of the
-/// answers to the socket's own requests (messages carrying its port `own`);
-/// a malformed message ends it (the next datagram starts afresh).
-fn decode(datagram: &[u8], own: u32) -> (Vec<Notification>, Vec<u32>) {
+/// The notifications of one datagram, the sequence numbers of the answers
+/// to the socket's own requests (messages carrying its port `own`), and
+/// the count of other messages that could not be decoded; a malformed
+/// message ends it (the next datagram starts afresh).
+fn decode(datagram: &[u8], own: u32) -> (Vec<Notification>, Vec<u32>, u64) {
     let mut out = Vec::new();
     let mut answers = Vec::new();
+    let mut undecodable = 0;
     let mut off = 0;
     while off < datagram.len() {
         let Ok(buf) = netlink_packet_core::NetlinkBuffer::new_checked(&datagram[off..]) else {
+            undecodable += 1;
             break;
         };
         let len = buf.length() as usize;
         if len == 0 {
+            undecodable += 1;
             break;
         }
         if buf.port_number() == own {
             // An answer, possibly an error: never a notification.
             answers.push(buf.sequence_number());
-        } else if let Ok(m) = NetlinkMessage::<Message>::deserialize(&datagram[off..off + len])
-            && let NetlinkPayload::InnerMessage(message) = m.payload
-        {
-            out.push(Notification::Message {
-                message,
-                port: m.header.port_number,
-                flags: m.header.flags,
-            });
+        } else {
+            match NetlinkMessage::<Message>::deserialize(&datagram[off..off + len]) {
+                Ok(m) => {
+                    if let NetlinkPayload::InnerMessage(message) = m.payload {
+                        out.push(Notification::Message {
+                            message,
+                            port: m.header.port_number,
+                            flags: m.header.flags,
+                        });
+                    }
+                }
+                Err(_) => undecodable += 1,
+            }
         }
         off += (len + 3) & !3;
     }
-    (out, answers)
+    (out, answers, undecodable)
+}
+
+/// Runs a dump on a socket of its own, read directly, handing each message
+/// to `each` as it is decoded, so that its size never costs memory beyond
+/// one datagram (security review 11a 3b2, M2); `each` returning `Break`
+/// ends it early (closing the socket ends the kernel's dump). Returns
+/// whether the kernel flagged the dump as interrupted. A message that
+/// cannot be decoded, or no answer for `idle`, fails the dump. With strict
+/// checking, the header and attributes of `filter` select what the kernel
+/// returns (S3).
+pub async fn dump_each(
+    filter: Message,
+    idle: std::time::Duration,
+    mut each: impl FnMut(Message) -> std::ops::ControlFlow<()>,
+) -> Result<bool, KernelError> {
+    let mut socket = netlink_sys::TokioSocket::new(NETLINK_ROUTE).map_err(KernelError::transport)?;
+    let s = socket.socket_mut();
+    let port = s.bind_auto().map_err(KernelError::transport)?.port_number();
+    s.set_netlink_get_strict_chk(true).map_err(KernelError::transport)?;
+    let mut req = NetlinkMessage::from(filter);
+    req.header.flags = NLM_F_REQUEST | NLM_F_DUMP;
+    req.header.sequence_number = 1;
+    req.finalize();
+    let mut buf = vec![0u8; req.buffer_len()];
+    req.serialize(&mut buf);
+    socket.socket_ref().send(&buf, 0).map_err(KernelError::transport)?;
+    let mut interrupted = false;
+    loop {
+        let (datagram, _) = tokio::time::timeout(idle, socket.recv_from_full())
+            .await
+            .map_err(|_| KernelError::transport(format!("no answer within {} s", idle.as_secs())))?
+            .map_err(KernelError::transport)?;
+        let mut off = 0;
+        while off < datagram.len() {
+            let m = NetlinkMessage::<Message>::deserialize(&datagram[off..])
+                .map_err(|e| KernelError::transport(format!("an undecodable dump message: {e}")))?;
+            let len = m.header.length as usize;
+            if len == 0 {
+                return Err(KernelError::transport("an empty dump message"));
+            }
+            off += (len + 3) & !3;
+            if m.header.port_number != port || m.header.sequence_number != 1 {
+                continue;
+            }
+            interrupted |= m.header.flags & NLM_F_DUMP_INTR != 0;
+            match m.payload {
+                NetlinkPayload::Done(d) if d.code < 0 => {
+                    return Err(KernelError {
+                        errno: -d.code,
+                        extack: None,
+                    });
+                }
+                NetlinkPayload::Done(_) => return Ok(interrupted),
+                NetlinkPayload::Error(e) => {
+                    return Err(match e.code {
+                        Some(code) => KernelError {
+                            errno: -code.get(),
+                            extack: parse_extack(&e.header),
+                        },
+                        None => KernelError::transport("an unexpected acknowledgement"),
+                    });
+                }
+                NetlinkPayload::Overrun(_) => return Err(KernelError::transport("receive buffer overrun")),
+                NetlinkPayload::InnerMessage(i) => {
+                    if each(i).is_break() {
+                        return Ok(interrupted);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 #[cfg(test)]

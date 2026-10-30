@@ -16,8 +16,9 @@ pub enum Item {
     /// The managers' reader (design note 9 D14): what NetworkManager shows.
     Managers(crate::managers::View),
     /// The neighbour and forwarding-database subscription of offload's
-    /// trigger (design note 11 D6), on its own socket.
-    Neighbours(crate::netlink::neigh::Neighbours),
+    /// trigger (design note 11 D6), on its own socket, with the generation
+    /// of the subscription that sent it.
+    Neighbours(u64, crate::netlink::neigh::Neighbours),
 }
 
 impl From<Observed> for Item {

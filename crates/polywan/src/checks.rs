@@ -107,6 +107,37 @@ pub fn kernel(osrelease: &str) -> Findings {
     f
 }
 
+/// PLAT-6 (night decision 20): `flow_offload = "on"` on a kernel below
+/// offload's floor, where offload stays inactive in every mode; `forwards`:
+/// managed firewall mode with downlinks (otherwise FR-CFG-11 and FR-FW-2
+/// say why "on" does nothing). `release`: the running kernel's.
+pub fn offload_kernel(
+    flow_offload: crate::config::FlowOffload,
+    forwards: bool,
+    release: Option<&crate::offload::kernel::Release>,
+) -> Findings {
+    let mut f = Findings::default();
+    if flow_offload != crate::config::FlowOffload::On || !forwards || release.is_some_and(|r| r.offload_supported()) {
+        return f;
+    }
+    let target = match release.and_then(|r| r.floor()) {
+        Some((a, b, c)) => format!("{a}.{b}.{c} or later, or to any release from 6.6"),
+        None => "6.6 or later".to_owned(),
+    };
+    let running = release.map_or_else(
+        || "a kernel whose release PolyWAN cannot read".to_owned(),
+        |r| format!("Linux {r}"),
+    );
+    f.warning(
+        Code::FlowOffloadIgnored,
+        Object::setting("routing.flow_offload"),
+        format!(
+            "update the kernel to {target} to use flow offload: flow_offload = \"on\" has no effect on {running}, which lacks nf_tables fixes offload relies on; everything else works as it is (PLAT-6)"
+        ),
+    );
+    f
+}
+
 /// PLAT-2: nftables 1.0.6 or later (`nft --version` output).
 pub fn nftables(version_output: &str) -> Findings {
     let mut f = Findings::default();
@@ -951,6 +982,24 @@ pub fn forwarding(read: impl Fn(&str) -> std::io::Result<String>) -> Vec<Family>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Night decision 20: "on" below offload's kernel floor warns; "auto",
+    /// a supported kernel, or no forwarding does not.
+    #[test]
+    fn on_below_the_offload_floor_warns() {
+        use crate::config::FlowOffload;
+        use crate::offload::kernel::Release;
+        let old = Release::from_sources(None, "#1 SMP Debian 6.1.27-1", "6.1.0-9-amd64");
+        let new = Release::from_sources(None, "#1 SMP Debian 6.1.190-1", "6.1.0-54-amd64");
+        let codes = |f: Findings| f.items.iter().map(|d| d.code).collect::<Vec<_>>();
+        let w = offload_kernel(FlowOffload::On, true, old.as_ref());
+        assert_eq!(codes(w.clone()), [Code::FlowOffloadIgnored]);
+        assert!(w.warnings()[0].contains("6.1.56 or later") && w.warnings()[0].contains("6.1.27 (6.1.0-9-amd64)"));
+        assert!(offload_kernel(FlowOffload::On, true, None).warnings()[0].contains("cannot read"));
+        assert!(offload_kernel(FlowOffload::On, true, new.as_ref()).items.is_empty());
+        assert!(offload_kernel(FlowOffload::Auto, true, old.as_ref()).items.is_empty());
+        assert!(offload_kernel(FlowOffload::On, false, old.as_ref()).items.is_empty());
+    }
 
     /// The remedy's example never touches PolyWAN's bits, also with a field
     /// across two bytes (PK6-R17).

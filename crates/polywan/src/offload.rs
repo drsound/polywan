@@ -71,8 +71,8 @@ pub struct Plan {
 
 /// The inactive reason that applies, the first in the order `off`,
 /// `external_mode`, `host_mode`, `kernel`: the configuration's choices
-/// first, which the user can change at once (night decision 21's
-/// recommendation, pending the owner).
+/// first, which the user can change at once (night decision 21, the
+/// owner's choice).
 fn inactive(cfg: &Resolved, kernel: Option<&Release>) -> Option<Inactive> {
     if cfg.routing.flow_offload == FlowOffload::Off {
         Some(Inactive::Off)
@@ -185,12 +185,18 @@ pub struct Runtime {
     /// first one is the start's retirement (FR-OFL-5 `startup`, CG-F6).
     pub started: bool,
     /// The neighbour and forwarding-database cache (FR-OFL-5, owner O2),
-    /// and whether its first dump completed: until then no object is
-    /// installed (Codex PK11A-R19).
+    /// and whether a dump of the watched devices completed since the
+    /// subscription started: until then no object is installed (Codex
+    /// PK11A-R19).
     pub neigh: neigh::Cache,
     pub neigh_synced: bool,
-    /// The listed devices the cache's marks follow (Codex PK11A-R23).
-    pub neigh_listed: BTreeSet<u32>,
+    /// The devices the subscription watches (Codex PK11A-R23, Fable
+    /// PK11A-F29), and the subscription itself, running only while offload
+    /// can be active (security review 11a 3b2, I3), with the count of those
+    /// started.
+    pub neigh_watched: BTreeSet<u32>,
+    pub neigh_task: Option<crate::netlink::neigh::Handle>,
+    pub neigh_generation: u64,
 }
 
 impl Runtime {
@@ -203,7 +209,9 @@ impl Runtime {
             started: false,
             neigh: neigh::Cache::default(),
             neigh_synced: false,
-            neigh_listed: BTreeSet::new(),
+            neigh_watched: BTreeSet::new(),
+            neigh_task: None,
+            neigh_generation: 0,
         }
     }
 

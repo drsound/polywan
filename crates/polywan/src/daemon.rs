@@ -771,6 +771,11 @@ struct Daemon {
     /// A reload committed whose generation is not applied yet: its
     /// retirement follows (FR-OFL-5).
     offload_reload: bool,
+    /// A retirement just completed: the next pass goes before the next
+    /// retirement, so that one waiting application of PolyWAN's dispatches
+    /// first and retirements never hold the lane back to back (FR-OFL-5,
+    /// night decision 25; security M1 of 3b1).
+    retire_yield: bool,
     /// Routing notifications were lost, or a dump was interrupted: owed
     /// until a resynchronisation's dump completes uninterrupted (FR-OFL-9's
     /// `offload_resync`, Codex PK11A-R17).
@@ -1147,6 +1152,11 @@ pub async fn run(opts: Options) -> Result<()> {
         );
     }
     let mut findings = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
+    findings.extend(checks::offload_kernel(
+        checked.config.routing.flow_offload,
+        checked.config.firewall.mode == FirewallMode::Managed && !checked.config.host_mode(),
+        crate::offload::kernel::Release::running().as_ref(),
+    ));
     if checked.config.firewall.mode == FirewallMode::Managed {
         let v = nftctl::run(&checked.config.firewall.nft_path, &["--version"], None)
             .await
@@ -1330,18 +1340,6 @@ pub async fn run(opts: Options) -> Result<()> {
     // The managers' reader (design note 9 D14): never awaited before the
     // first pass or readiness.
     let managers_reader = (!opts.dry_run).then(|| crate::managers::spawn(io.handle(), inbox_tx.clone()));
-    // FR-OFL-5's neighbour and forwarding-database trigger, only with the
-    // offload engine (design note 11 D6).
-    if !opts.dry_run && crate::test_hooks::offload_install() {
-        let tx = inbox_tx.clone();
-        io.handle().spawn(async move {
-            crate::netlink::neigh::run(RECEIVE_BUFFER, |n| {
-                let tx = tx.clone();
-                async move { tx.send(Item::Neighbours(n)).await.is_ok() }
-            })
-            .await;
-        });
-    }
     // The notifiers and the API run on the I/O runtime too.
     let io_handle = io.handle().clone();
     let mut d = Daemon {
@@ -1441,6 +1439,7 @@ pub async fn run(opts: Options) -> Result<()> {
         drained,
         route_failed: BTreeMap::new(),
         offload_reload: false,
+        retire_yield: false,
         routing_resync_owed: false,
         neigh_resync: false,
         offload: crate::test_hooks::offload_install()
@@ -1914,6 +1913,11 @@ pub async fn observe_snapshot(cfg: &Resolved) -> Result<nft::Snapshot> {
 /// that a reload requires.
 pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<checks::Findings> {
     let mut f = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
+    f.extend(checks::offload_kernel(
+        cfg.routing.flow_offload,
+        cfg.firewall.mode == FirewallMode::Managed && !cfg.downlinks.is_empty(),
+        crate::offload::kernel::Release::running().as_ref(),
+    ));
     if cfg.firewall.mode == FirewallMode::Managed {
         let v = nftctl::run(&cfg.firewall.nft_path, &["--version"], None)
             .await
@@ -3270,67 +3274,144 @@ impl Daemon {
     }
 
     /// What the neighbour subscription forwards (FR-OFL-5, design note 11
-    /// D6, owner O2): every entry goes to the cache; for a device in the
-    /// listed stacks (a neighbour's device, a forwarding database's
-    /// bridge), a different link-layer address, another port, or after an
-    /// eviction an unknown address, retires; a dump's parts fill without
-    /// retiring, and its end lets offload install its objects (the first)
-    /// and completes the resynchronisation that lost notifications began.
-    fn neighbours(&mut self, n: crate::netlink::neigh::Neighbours) {
+    /// D6, owner O2), only the watched devices' entries: a different
+    /// link-layer address, another port, or an unknown address while the
+    /// cache may miss one, retires; a dump's parts fill without retiring,
+    /// and its end lets offload install its objects (the first) and
+    /// completes the resynchronisation that lost notifications began. The
+    /// messages of a subscription ended before are dropped.
+    fn neighbours(&mut self, generation: u64, n: crate::netlink::neigh::Neighbours) {
         use crate::netlink::neigh::Neighbours;
-        use crate::offload::neigh::Entry;
-        let (messages, dump) = match n {
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        if rt.neigh_task.as_ref().is_none_or(|t| t.generation != generation) {
+            return;
+        }
+        match n {
             // Repeated while the subscription keeps failing: reported once.
-            Neighbours::Lost(_) if self.neigh_resync => return,
+            Neighbours::Lost(_) if self.neigh_resync => {}
             Neighbours::Lost(why) => {
                 warn!("{why}: offload suspended until the neighbours are read again");
                 self.neigh_resync = true;
                 self.offload_overrun();
-                return;
             }
-            Neighbours::Dump(m) => (m, true),
-            Neighbours::Notifications(m) => (m, false),
-            // The dump is complete: offload may install its objects, and
-            // the resynchronisation that lost notifications began ends.
-            Neighbours::Synced => {
-                if let Some(rt) = self.offload.as_mut() {
+            Neighbours::DumpBegins => rt.neigh.dump_begins(),
+            Neighbours::Dump(entries) => {
+                for e in entries {
+                    rt.neigh.observe(e, false, true);
+                }
+            }
+            Neighbours::Synced { watched, complete } => {
+                if !complete {
+                    debug!(
+                        "the watched devices have more neighbours or forwarding entries than the cache keeps: unknown addresses retire"
+                    );
+                }
+                rt.neigh.synced(&watched, complete);
+                // The dump read every device watched now.
+                if !watched.is_empty() && watched == rt.neigh_watched {
                     rt.neigh_synced = true;
                 }
                 if std::mem::take(&mut self.neigh_resync) {
                     self.offload_resync_check();
                 }
                 self.dirty = true;
-                return;
             }
+            Neighbours::Notifications(entries) => {
+                let mut retires = false;
+                for (e, deleted) in entries {
+                    // A device no longer watched: the subscription has not
+                    // seen the change yet.
+                    if rt.neigh_watched.contains(&e.device()) {
+                        retires |= rt.neigh.observe(e, deleted, false);
+                    }
+                }
+                if retires {
+                    self.offload_event(Cause::Neighbour);
+                }
+            }
+        }
+        self.neigh_reseed();
+    }
+
+    /// Asks the subscription for a dump when the cache wants one.
+    fn neigh_reseed(&mut self) {
+        if let Some(rt) = self.offload.as_mut()
+            && rt.neigh.take_reseed()
+            && let Some(t) = &rt.neigh_task
+        {
+            t.reseed();
+        }
+    }
+
+    /// Runs the neighbour subscription while offload can be active
+    /// (security review 11a 3b2, I3) and keeps the devices it watches: every
+    /// device of an eligible stack, suspended ones included (Fable
+    /// PK11A-F29), and of a flowtable installed or being installed. A
+    /// subscription that starts begins with an empty cache, and offload's
+    /// objects wait for its first dump (Codex PK11A-R19).
+    fn neigh_follow(&mut self) {
+        let Some(rt) = self.offload.as_ref() else {
+            return;
         };
-        // The listed devices, once per batch (their entries are evicted
-        // last and alone retire, Fable PK11A-F27).
-        let listed: BTreeSet<u32> = self
+        let can_run = rt.plan.as_ref().is_some_and(|p| p.inactive.is_none());
+        let mut names: BTreeSet<&str> = self
+            .nft_tables()
+            .filter_map(|t| t.flowtable.as_ref())
+            .flat_map(|f| f.devices.iter().map(String::as_str))
+            .collect();
+        for i in rt.plan.iter().flat_map(|p| &p.interfaces) {
+            if let crate::offload::eligible::Eligibility::Eligible(stack) = &i.eligibility {
+                names.extend(stack.iter().map(String::as_str));
+            }
+        }
+        let watched: BTreeSet<u32> = self
             .system
             .links
             .values()
-            .filter(|l| self.offload_listed(&l.name))
+            .filter(|l| names.contains(l.name.as_str()))
             .map(|l| l.index)
             .collect();
+        let tx = self.probe_tx.clone();
+        let runtime = self.io.as_ref().map(|io| io.handle().clone());
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
-        if rt.neigh_listed != listed {
-            rt.neigh.relist(&listed);
-            rt.neigh_listed = listed.clone();
-        }
-        // Every entry is cached, so that a startup dump that arrives before
-        // the first table lists any device still seeds the cache; only
-        // entries of listed devices retire.
-        let mut retires = false;
-        for m in &messages {
-            if let Some((e, deleted)) = Entry::parse(m) {
-                let on = listed.contains(&e.device());
-                retires |= rt.neigh.observe(e, deleted, dump, on);
+        match (&rt.neigh_task, can_run) {
+            (None, true) => {
+                let Some(runtime) = runtime else {
+                    return;
+                };
+                rt.neigh_generation += 1;
+                let generation = rt.neigh_generation;
+                rt.neigh = crate::offload::neigh::Cache::default();
+                rt.neigh_synced = false;
+                rt.neigh_watched = watched.clone();
+                rt.neigh_task = Some(crate::netlink::neigh::Handle::spawn(
+                    &runtime,
+                    RECEIVE_BUFFER,
+                    generation,
+                    watched,
+                    move |n| {
+                        let tx = tx.clone();
+                        async move { tx.send(Item::Neighbours(generation, n)).await.is_ok() }
+                    },
+                ));
             }
-        }
-        if retires {
-            self.offload_event(Cause::Neighbour);
+            (Some(_), false) => {
+                rt.neigh_task = None;
+                rt.neigh = crate::offload::neigh::Cache::default();
+                rt.neigh_synced = false;
+                rt.neigh_watched.clear();
+                self.neigh_resync = false;
+                self.offload_resync_check();
+            }
+            (Some(t), true) if rt.neigh_watched != watched => {
+                t.watch(watched.clone());
+                rt.neigh_watched = watched;
+            }
+            _ => {}
         }
     }
 
@@ -6525,15 +6606,6 @@ impl Daemon {
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
-        // No acceleration before the neighbour cache is seeded: a client
-        // that moved before the first dump would never retire (Codex
-        // PK11A-R19). Nothing is reported until then.
-        if !rt.neigh_synced {
-            if self.nft_inputs.offload.take().is_some() {
-                self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
-            }
-            return;
-        }
         // The PPP readers (NetworkManager, pppd) come with block 3c: until
         // then a PPP device is unidentified, not eligible.
         let (ppp, sessions) = (BTreeMap::new(), BTreeSet::new());
@@ -6545,6 +6617,11 @@ impl Daemon {
         // The generator's names (`TableInputs::snapshot`).
         let names = nft::Snapshot::from_config(&self.cfg);
         let (objects, transition) = rt.objects(&self.cfg, &names, &inputs);
+        // No acceleration before the neighbour cache is seeded: a client
+        // that moved before the first dump would never retire (Codex
+        // PK11A-R19); the plan and the state are reported meanwhile (Fable
+        // PK11A-F30).
+        let objects = objects.filter(|_| rt.neigh_synced);
         if let Some(t) = transition {
             info!("offload_changed: {}", t.summary);
             self.pending_events.push(
@@ -6564,6 +6641,7 @@ impl Daemon {
             self.nft_inputs.offload = objects;
             self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
         }
+        self.neigh_follow();
         // Every pass, not only when the objects change: a difference that
         // met an application in flight is replaced once it completes
         // (Codex PK11A-R10).
@@ -6898,6 +6976,7 @@ impl Daemon {
                 .retire
                 .completed(ok, std::time::Instant::now(), std::time::SystemTime::now());
             rt.started |= ok && flight.replace;
+            self.retire_yield = flight.retire_only();
             if ok {
                 rt.neigh.retired(flight.neigh_mark);
             }
@@ -7891,7 +7970,10 @@ impl Daemon {
             if self.dirty {
                 self.offload_plan();
             }
-            self.dispatch_retirement();
+            let yielded = std::mem::take(&mut self.retire_yield);
+            if !yielded {
+                self.dispatch_retirement();
+            }
             if self.dirty {
                 self.dirty = false;
                 self.step();
@@ -7905,6 +7987,11 @@ impl Daemon {
                 {
                     *target = Some(self.desired_generation);
                 }
+            }
+            // After the pass that a completed retirement yielded to: the
+            // next one waits for what that pass dispatched, if anything.
+            if yielded {
+                self.dispatch_retirement();
             }
             self.check_command();
             self.check_external_lapse();
@@ -8001,7 +8088,7 @@ impl Daemon {
                     Some(Item::Probe(r)) => self.probe_report(r),
                     Some(Item::Token(t)) => t.ack(),
                     Some(Item::Managers(v)) => self.managers_read(v),
-                    Some(Item::Neighbours(n)) => self.neighbours(n),
+                    Some(Item::Neighbours(generation, n)) => self.neighbours(generation, n),
                     None => bail!("the State's inbox closed"),
                 },
                 Some(o) = orders_rx.recv(), if self.command.is_none() && self.reload.is_none() => self.start_order(o),
