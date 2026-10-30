@@ -112,6 +112,9 @@ struct Kept<V> {
     /// The order of its last change: the oldest live entries go after
     /// every deleted one.
     changed: u64,
+    /// Its device is in a listed stack (as last observed): such entries
+    /// are evicted after every other one (Fable PK11A-F27).
+    listed: bool,
 }
 
 /// One kind's entries.
@@ -140,16 +143,21 @@ enum Outcome {
 }
 
 impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
-    fn observe(&mut self, key: K, value: V, deleted: bool, order: u64) -> (Outcome, bool) {
+    fn observe(&mut self, key: K, value: V, deleted: bool, order: u64, listed: bool) -> (Outcome, bool) {
         if let Some(kept) = self.entries.get_mut(&key) {
+            kept.listed = listed;
             if deleted {
                 kept.deleted.get_or_insert(order);
                 return (Outcome::Kept, false);
             }
             let moved = kept.value != value;
+            // A refresh keeps the rank; a new value or a return after the
+            // deletion is a change (Codex PK11A-R22).
+            if moved || kept.deleted.is_some() {
+                kept.changed = order;
+            }
             kept.value = value;
             kept.deleted = None;
-            kept.changed = order;
             return (if moved { Outcome::Moved } else { Outcome::Kept }, false);
         }
         if deleted {
@@ -162,29 +170,39 @@ impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
                 value,
                 deleted: None,
                 changed: order,
+                listed,
             },
         );
         (Outcome::New, evicted)
     }
 
-    /// Evicts `n` entries, the oldest deleted ones first, then the least
-    /// recently changed: one pass for many insertions, so that a full
-    /// cache under churn costs little per entry.
+    /// Evicts `n` entries: those of devices outside the listed stacks
+    /// first, then the oldest deleted ones, then the least recently
+    /// changed; one pass for many insertions, so that a full cache under
+    /// churn costs little per entry. Returns whether an entry of a listed
+    /// device went (only that can hide a client's move, O2).
     fn evict(&mut self, n: usize) -> bool {
-        let mut ranked: Vec<((bool, u64), K)> = self
+        let mut ranked: Vec<((bool, bool, u64), K)> = self
             .entries
             .iter()
-            .map(|(key, k)| ((k.deleted.is_none(), k.deleted.unwrap_or(k.changed)), key.clone()))
+            .map(|(key, k)| {
+                (
+                    (k.listed, k.deleted.is_none(), k.deleted.unwrap_or(k.changed)),
+                    key.clone(),
+                )
+            })
             .collect();
         let n = n.min(ranked.len());
         if n == 0 {
             return false;
         }
         ranked.select_nth_unstable_by_key(n - 1, |(rank, _)| *rank);
-        for (_, key) in ranked.into_iter().take(n) {
+        let mut listed = false;
+        for ((l, ..), key) in ranked.into_iter().take(n) {
+            listed |= l;
             self.entries.remove(&key);
         }
-        true
+        listed
     }
 }
 
@@ -193,37 +211,51 @@ impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
 pub struct Cache {
     neighbours: Kind<(u32, IpAddr), Vec<u8>>,
     fdb: Kind<(u32, Vec<u8>, u16), u32>,
-    /// An entry was evicted since the last retirement (O2).
-    evicted: bool,
+    /// Evictions so far, and how many of them a successful retirement
+    /// dispatched after them covered (O2; Codex PK11A-R20: an eviction
+    /// after a retirement's dispatch is not covered by it).
+    evictions: u64,
+    covered: u64,
     order: u64,
 }
 
 impl Cache {
     /// Records `entry` (a deletion when `deleted`); `dump`: from a startup
-    /// or resynchronisation dump. Returns whether it retires (FR-OFL-5).
-    pub fn observe(&mut self, entry: Entry, deleted: bool, dump: bool) -> bool {
+    /// or resynchronisation dump; `listed`: its device is in a listed
+    /// stack. Returns whether it retires (FR-OFL-5): only a listed
+    /// device's entry does.
+    pub fn observe(&mut self, entry: Entry, deleted: bool, dump: bool, listed: bool) -> bool {
         self.order += 1;
         let (outcome, evicted) = match entry {
             Entry::Neighbour {
                 ifindex,
                 address,
                 lladdr,
-            } => self.neighbours.observe((ifindex, address), lladdr, deleted, self.order),
+            } => self
+                .neighbours
+                .observe((ifindex, address), lladdr, deleted, self.order, listed),
             Entry::Fdb {
                 bridge,
                 port,
                 mac,
                 vlan,
-            } => self.fdb.observe((bridge, mac, vlan), port, deleted, self.order),
+            } => self.fdb.observe((bridge, mac, vlan), port, deleted, self.order, listed),
         };
-        let retires = !dump && (outcome == Outcome::Moved || (outcome == Outcome::New && self.evicted));
-        self.evicted |= evicted;
+        let uncovered = self.evictions > self.covered;
+        let retires = listed && !dump && (outcome == Outcome::Moved || (outcome == Outcome::New && uncovered));
+        self.evictions += u64::from(evicted);
         retires
     }
 
-    /// A retirement completed: evicted addresses no longer matter.
-    pub fn retired(&mut self) {
-        self.evicted = false;
+    /// The evictions so far: what a retirement dispatched now covers.
+    pub fn mark(&self) -> u64 {
+        self.evictions
+    }
+
+    /// A retirement dispatched at `mark` completed: the addresses evicted
+    /// before its dispatch no longer matter.
+    pub fn retired(&mut self, mark: u64) {
+        self.covered = self.covered.max(mark);
     }
 
     /// The entries kept per kind (neighbours, forwarding database).
@@ -260,16 +292,25 @@ mod tests {
     #[test]
     fn moves_retire_and_ageing_does_not() {
         let mut c = Cache::default();
-        assert!(!c.observe(neighbour(2, 1, 1), false, true), "a dump fills");
-        assert!(!c.observe(neighbour(2, 1, 1), false, false), "a refresh");
-        assert!(c.observe(neighbour(2, 1, 9), false, false), "another address");
-        assert!(!c.observe(neighbour(2, 1, 9), true, false), "a deletion");
-        assert!(c.observe(neighbour(2, 1, 1), false, false), "back with another address");
-        assert!(!c.observe(fdb(3, 7), false, false), "a new entry, nothing evicted");
-        assert!(!c.observe(fdb(3, 7), true, false), "aged out");
-        assert!(!c.observe(fdb(3, 7), false, false), "learnt again on the same port");
-        assert!(c.observe(fdb(4, 7), false, false), "moved to another port");
-        assert!(!c.observe(fdb(9, 8), true, false), "an unknown deletion");
+        assert!(!c.observe(neighbour(2, 1, 1), false, true, true), "a dump fills");
+        assert!(!c.observe(neighbour(2, 1, 1), false, false, true), "a refresh");
+        assert!(c.observe(neighbour(2, 1, 9), false, false, true), "another address");
+        assert!(!c.observe(neighbour(2, 1, 9), true, false, true), "a deletion");
+        assert!(
+            c.observe(neighbour(2, 1, 1), false, false, true),
+            "back with another address"
+        );
+        assert!(
+            !c.observe(fdb(3, 7), false, false, true),
+            "a new entry, nothing evicted"
+        );
+        assert!(!c.observe(fdb(3, 7), true, false, true), "aged out");
+        assert!(
+            !c.observe(fdb(3, 7), false, false, true),
+            "learnt again on the same port"
+        );
+        assert!(c.observe(fdb(4, 7), false, false, true), "moved to another port");
+        assert!(!c.observe(fdb(9, 8), true, false, true), "an unknown deletion");
         assert_eq!(c.len(), (1, 1));
     }
 
@@ -288,6 +329,7 @@ mod tests {
                 },
                 false,
                 false,
+                true,
             );
         }
         let old = Entry::Fdb {
@@ -296,18 +338,52 @@ mod tests {
             mac: 100u32.to_be_bytes().to_vec(),
             vlan: 0,
         };
-        assert!(!c.observe(old.clone(), true, false), "aged out, kept");
+        assert!(!c.observe(old.clone(), true, false, true), "aged out, kept");
         assert!(
-            !c.observe(fdb(4, 1), false, false),
+            !c.observe(fdb(4, 1), false, false, true),
             "the first eviction: no retirement yet"
         );
         assert_eq!(c.len().1, CAPACITY - EVICT + 1, "a chunk evicted at once");
         // The deleted entry went first: learnt again it is unknown.
-        assert!(c.observe(old, false, false), "unknown after an eviction: retires");
-        c.retired();
+        assert!(c.observe(old, false, false, true), "unknown after an eviction: retires");
+        // A retirement dispatched before a later eviction does not cover it.
+        let mark = c.mark();
+        c.evictions += 1;
+        c.retired(mark);
         assert!(
-            !c.observe(fdb(4, 2), false, false),
+            c.observe(fdb(4, 3), false, false, true),
+            "an eviction after the dispatch still counts"
+        );
+        c.retired(c.mark());
+        assert!(
+            !c.observe(fdb(4, 2), false, false, true),
             "nothing evicted since the retirement"
+        );
+    }
+
+    /// Fable PK11A-F27: entries of devices outside the listed stacks go
+    /// first, and their eviction never makes unknown addresses retire.
+    #[test]
+    fn unlisted_entries_are_evicted_first() {
+        let mut c = Cache::default();
+        for i in 0..CAPACITY as u32 {
+            let e = Entry::Fdb {
+                bridge: 7,
+                port: 3,
+                mac: i.to_be_bytes().to_vec(),
+                vlan: 0,
+            };
+            assert!(!c.observe(e, false, false, false));
+        }
+        assert!(!c.observe(fdb(4, 1), false, false, true));
+        assert_eq!(c.mark(), 0, "only unlisted entries went");
+        assert!(
+            !c.observe(fdb(4, 2), false, false, true),
+            "no eviction of a listed entry"
+        );
+        assert!(
+            !c.observe(fdb(5, 1), false, false, false),
+            "an unlisted move never retires"
         );
     }
 }

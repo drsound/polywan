@@ -60,6 +60,14 @@ fn start(t: &Topology, config: &str) -> Result<Polywan> {
     f.start(t)?;
     f.wait_installed(t)?;
     f.wait_settled(t)?;
+    // The objects come once the neighbour cache is seeded (Codex
+    // PK11A-R19): their first installation is the start's retirement.
+    f.wait_log(
+        t,
+        "offload retirement completed: cause startup",
+        1,
+        Duration::from_secs(5),
+    )?;
     Ok(f)
 }
 
@@ -81,12 +89,6 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
     let f = start(&t, &polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
     let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
     assert!(listed.contains("lan") && listed.contains("hook ingress"), "{listed}");
-    f.wait_log(
-        &t,
-        "offload retirement completed: cause startup",
-        1,
-        Duration::from_secs(5),
-    )?;
     let dsts = [plan::server(Family::V4, 1), plan::server(Family::V6, 1)];
     let _flows: Vec<_> = dsts
         .iter()

@@ -17,8 +17,11 @@ use super::{Client, Message, Notification, Subscription, groups};
 /// What the subscription forwards.
 #[derive(Debug)]
 pub enum Neighbours {
-    /// A dump: fills the cache without retiring.
+    /// A part of a dump: fills the cache without retiring.
     Dump(Vec<RouteNetlinkMessage>),
+    /// The dump is complete (Codex PK11A-R21: parts are bounded, only
+    /// this marker ends a resynchronisation).
+    Synced,
     Notifications(Vec<RouteNetlinkMessage>),
     /// Notifications were lost, or the subscription failed (FR-OFL-9): a
     /// dump follows once it works again.
@@ -30,6 +33,9 @@ const BATCH: usize = 256;
 
 /// The wait before a failed subscription or dump is tried again.
 const RETRY: Duration = Duration::from_secs(1);
+
+/// The longest a dump may take before it counts as failed.
+const DUMP_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Dumps the neighbours of both families and the forwarding databases.
 async fn dump() -> Result<Vec<RouteNetlinkMessage>, String> {
@@ -54,7 +60,10 @@ async fn dump() -> Result<Vec<RouteNetlinkMessage>, String> {
 async fn start(receive_buffer: usize) -> Result<(Subscription, Vec<RouteNetlinkMessage>), String> {
     let sub =
         Subscription::new(&[groups::NEIGH], receive_buffer).map_err(|e| format!("neighbour subscription: {e}"))?;
-    let dumped = dump().await.map_err(|e| format!("neighbour dump: {e}"))?;
+    let dumped = tokio::time::timeout(DUMP_DEADLINE, dump())
+        .await
+        .map_err(|_| "neighbour dump: no answer within 10 s".to_owned())?
+        .map_err(|e| format!("neighbour dump: {e}"))?;
     Ok((sub, dumped))
 }
 
@@ -68,7 +77,14 @@ where
     loop {
         let mut sub = match start(receive_buffer).await {
             Ok((sub, dumped)) => {
-                if !send(Neighbours::Dump(dumped)).await {
+                // In bounded parts, so that the State handles other work
+                // between them.
+                for part in dumped.chunks(BATCH) {
+                    if !send(Neighbours::Dump(part.to_vec())).await {
+                        return;
+                    }
+                }
+                if !send(Neighbours::Synced).await {
                     return;
                 }
                 sub

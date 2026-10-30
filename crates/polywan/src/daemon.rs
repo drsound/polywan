@@ -459,6 +459,9 @@ struct NftFlight {
     /// Dispatched after a reload's commit: a replacement carrying the
     /// objects is that reload's retirement (Fable PK11A-F24).
     after_reload: bool,
+    /// The neighbour cache's evictions at the dispatch: what this
+    /// retirement covers (O2, Codex PK11A-R20).
+    neigh_mark: u64,
 }
 
 impl NftFlight {
@@ -3270,7 +3273,8 @@ impl Daemon {
     /// D6, owner O2): every entry goes to the cache; for a device in the
     /// listed stacks (a neighbour's device, a forwarding database's
     /// bridge), a different link-layer address, another port, or after an
-    /// eviction an unknown address, retires; a dump fills without retiring
+    /// eviction an unknown address, retires; a dump's parts fill without
+    /// retiring, and its end lets offload install its objects (the first)
     /// and completes the resynchronisation that lost notifications began.
     fn neighbours(&mut self, n: crate::netlink::neigh::Neighbours) {
         use crate::netlink::neigh::Neighbours;
@@ -3286,28 +3290,43 @@ impl Daemon {
             }
             Neighbours::Dump(m) => (m, true),
             Neighbours::Notifications(m) => (m, false),
+            // The dump is complete: offload may install its objects, and
+            // the resynchronisation that lost notifications began ends.
+            Neighbours::Synced => {
+                if let Some(rt) = self.offload.as_mut() {
+                    rt.neigh_synced = true;
+                }
+                if std::mem::take(&mut self.neigh_resync) {
+                    self.offload_resync_check();
+                }
+                self.dirty = true;
+                return;
+            }
         };
+        // The listed devices, once per batch (their entries are evicted
+        // last and alone retire, Fable PK11A-F27).
+        let listed: BTreeSet<u32> = self
+            .system
+            .links
+            .values()
+            .filter(|l| self.offload_listed(&l.name))
+            .map(|l| l.index)
+            .collect();
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
         // Every entry is cached, so that a startup dump that arrives before
         // the first table lists any device still seeds the cache; only
         // entries of listed devices retire.
-        let mut moved = BTreeSet::new();
+        let mut retires = false;
         for m in &messages {
             if let Some((e, deleted)) = Entry::parse(m) {
-                let device = e.device();
-                if rt.neigh.observe(e, deleted, dump) {
-                    moved.insert(device);
-                }
+                let on = listed.contains(&e.device());
+                retires |= rt.neigh.observe(e, deleted, dump, on);
             }
         }
-        let listed = |i: &u32| self.system.links.get(i).is_some_and(|l| self.offload_listed(&l.name));
-        if moved.iter().any(listed) {
+        if retires {
             self.offload_event(Cause::Neighbour);
-        }
-        if dump && std::mem::take(&mut self.neigh_resync) {
-            self.offload_resync_check();
         }
     }
 
@@ -6483,6 +6502,7 @@ impl Daemon {
                     retirement,
                     forwarded_elements,
                     after_reload: self.offload_reload,
+                    neigh_mark: self.offload.as_ref().map_or(0, |rt| rt.neigh.mark()),
                 })
             }
             Err(Lost::Full) => self.dirty = true,
@@ -6501,6 +6521,15 @@ impl Daemon {
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
+        // No acceleration before the neighbour cache is seeded: a client
+        // that moved before the first dump would never retire (Codex
+        // PK11A-R19). Nothing is reported until then.
+        if !rt.neigh_synced {
+            if self.nft_inputs.offload.take().is_some() {
+                self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
+            }
+            return;
+        }
         // The PPP readers (NetworkManager, pppd) come with block 3c: until
         // then a PPP device is unidentified, not eligible.
         let (ppp, sessions) = (BTreeMap::new(), BTreeSet::new());
@@ -6866,7 +6895,7 @@ impl Daemon {
                 .completed(ok, std::time::Instant::now(), std::time::SystemTime::now());
             rt.started |= ok && flight.replace;
             if ok {
-                rt.neigh.retired();
+                rt.neigh.retired(flight.neigh_mark);
             }
             if ok && flight.replace && flight.after_reload {
                 self.offload_reload = false;

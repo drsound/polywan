@@ -184,8 +184,11 @@ pub struct Runtime {
     /// A replacement carrying the objects completed since the start: the
     /// first one is the start's retirement (FR-OFL-5 `startup`, CG-F6).
     pub started: bool,
-    /// The neighbour and forwarding-database cache (FR-OFL-5, owner O2).
+    /// The neighbour and forwarding-database cache (FR-OFL-5, owner O2),
+    /// and whether its first dump completed: until then no object is
+    /// installed (Codex PK11A-R19).
     pub neigh: neigh::Cache,
+    pub neigh_synced: bool,
 }
 
 impl Runtime {
@@ -197,6 +200,7 @@ impl Runtime {
             plan: None,
             started: false,
             neigh: neigh::Cache::default(),
+            neigh_synced: false,
         }
     }
 
