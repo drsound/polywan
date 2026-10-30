@@ -259,6 +259,10 @@ pub struct Cache {
     /// that fitted began; and the same since the current dump began.
     overflow: bool,
     overflow_in_dump: bool,
+    /// The overflow may have started, ended or moved to another device
+    /// since [`Cache::take_overflow_change`] (security review 11a 3b2
+    /// confirmation, N4: the device is not searched at every entry).
+    overflow_changed: bool,
     /// A dump is wanted (to tell when the overflow ends).
     reseed: bool,
     order: u64,
@@ -291,6 +295,7 @@ impl Cache {
                 .observe((bridge, mac, vlan), port, deleted, self.order, dump, self.dumping),
         };
         if evicted_live {
+            self.overflow_changed |= !self.overflow;
             self.overflow = true;
             self.overflow_in_dump = true;
             self.reseed = true;
@@ -311,11 +316,26 @@ impl Cache {
         self.fdb.forget_touched();
     }
 
+    /// Forgets everything (lost notifications: a dump that misses an entry
+    /// then leaves it unknown, never stale; security review 11a 3b2
+    /// confirmation, N2).
+    pub fn reset(&mut self) {
+        let overflow = self.overflow;
+        *self = Cache::default();
+        self.overflow_changed = overflow;
+    }
+
+    /// Forgets the entries of devices not in `watched`.
+    pub fn retain_watched(&mut self, watched: &BTreeSet<u32>) {
+        self.neighbours.retain(|(ifindex, _)| watched.contains(ifindex));
+        self.fdb.retain(|(bridge, ..)| watched.contains(bridge));
+    }
+
     /// A dump of the devices `watched` completed; `complete`: every entry
     /// of theirs fitted. The entries of other devices go.
     pub fn synced(&mut self, watched: &BTreeSet<u32>, complete: bool) {
-        self.neighbours.retain(|(ifindex, _)| watched.contains(ifindex));
-        self.fdb.retain(|(bridge, ..)| watched.contains(bridge));
+        self.retain_watched(watched);
+        self.overflow_changed = true;
         self.dumping = false;
         self.neighbours.forget_touched();
         self.fdb.forget_touched();
@@ -323,9 +343,14 @@ impl Cache {
         self.reseed |= self.overflow;
     }
 
-    /// Whether the watched devices have more entries than the cache keeps,
-    /// and then the device with the most entries kept.
-    pub fn overflow(&self) -> Option<u32> {
+    /// When the overflow may have changed since the last call: whether the
+    /// watched devices have more entries than the cache keeps, and then the
+    /// device with the most entries kept.
+    pub fn take_overflow_change(&mut self) -> Option<Option<u32>> {
+        std::mem::take(&mut self.overflow_changed).then(|| self.overflow())
+    }
+
+    fn overflow(&self) -> Option<u32> {
         if !self.overflow {
             return None;
         }
@@ -463,20 +488,20 @@ mod tests {
         }
         c.observe(fdb(4, 1), false, false);
         assert_eq!(c.len().1, CAPACITY - EVICT + 1, "a chunk evicted at once");
-        assert_eq!(c.overflow(), None, "only deleted entries went");
+        assert_eq!(c.take_overflow_change().flatten(), None, "only deleted entries went");
         assert!(!c.take_reseed());
         let old = many(5, 1).next().unwrap();
         assert!(c.observe(old, false, false), "evicted, back: retires");
         let mut c = dumped(many(5, CAPACITY as u32));
         c.observe(fdb(4, 1), false, false);
-        assert_eq!(c.overflow(), Some(5), "a live entry went");
+        assert_eq!(c.take_overflow_change().flatten(), Some(5), "a live entry went");
         assert!(c.take_reseed(), "a dump is wanted");
         c.dump_begins();
         c.synced(&[5].into(), false);
-        assert_eq!(c.overflow(), Some(5), "a dump that did not fit");
+        assert_eq!(c.take_overflow_change().flatten(), Some(5), "a dump that did not fit");
         c.dump_begins();
         c.synced(&[5].into(), true);
-        assert_eq!(c.overflow(), None, "a dump fitted");
+        assert_eq!(c.take_overflow_change().flatten(), None, "a dump fitted");
     }
 
     /// A dump drops the devices no longer watched.
@@ -488,6 +513,19 @@ mod tests {
         c.synced(&[7].into(), true);
         assert_eq!(c.len(), (0, 0));
         assert!(c.observe(neighbour(2, 1, 1), false, false), "unknown again");
+    }
+
+    /// Security review 11a 3b2 confirmation, N2: after lost notifications
+    /// nothing stale stays known; the overflow's end is reported.
+    #[test]
+    fn a_reset_forgets_everything() {
+        let mut c = dumped(many(5, CAPACITY as u32));
+        c.observe(fdb(4, 1), false, false);
+        assert_eq!(c.take_overflow_change(), Some(Some(5)));
+        assert_eq!(c.take_overflow_change(), None, "reported once");
+        c.reset();
+        assert_eq!(c.take_overflow_change(), Some(None), "the overflow ended");
+        assert!(c.observe(fdb(4, 1), false, false), "unknown again: retires");
     }
 
     /// Fable PK11A-F31: the live entries seen least recently go first, so

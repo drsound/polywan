@@ -19,7 +19,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use netlink_packet_route::neighbour::NeighbourMessage;
+use netlink_packet_route::neighbour::{NeighbourAttribute, NeighbourMessage};
 use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
@@ -73,34 +73,53 @@ const STABLE: Duration = Duration::from_secs(60);
 const SPACING: Duration = Duration::from_secs(1);
 const SPACING_OVERFLOW: Duration = Duration::from_secs(30);
 
-/// Dumps the neighbours of both families and the forwarding databases,
-/// keeping the entries of `watched`, at most [`CAPACITY`] of each kind;
-/// returns them and whether they all fitted.
+/// `ENODEV`: a watched device gone since the State's last view.
+const ENODEV: i32 = 19;
+
+/// Dumps the neighbours of both families, and the forwarding database of
+/// each watched device as a bridge, filtered in the kernel (security
+/// review 11a 3b2 confirmation N1: another bridge's flooded table costs
+/// nothing; the bridge dump restarts from its beginning at each part, so
+/// that a million entries take minutes), keeping the entries of
+/// `watched`; it stops past [`CAPACITY`] entries of a kind. Returns them
+/// and whether they all fitted. The kernel never flagged these dumps as
+/// interrupted (I5) and an incomplete dump is harmless (an unknown entry
+/// retires), so the flag is not read.
 async fn dump(watched: &BTreeSet<u32>) -> Result<(Vec<Entry>, bool), String> {
     let mut out = Vec::new();
     let mut complete = true;
-    for family in [AddressFamily::Unspec, AddressFamily::Bridge] {
+    let mut requests = vec![(AddressFamily::Unspec, None)];
+    requests.extend(watched.iter().map(|d| (AddressFamily::Bridge, Some(*d))));
+    let mut kept = [0usize; 2];
+    for (family, master) in requests {
+        let kind = usize::from(master.is_some());
+        if kept[kind] > CAPACITY {
+            continue;
+        }
         let mut m = NeighbourMessage::default();
         m.header.family = family;
-        let mut kept = 0;
-        let interrupted = dump_each(Message::Route(RouteNetlinkMessage::GetNeighbour(m)), IDLE, |m| {
+        if let Some(d) = master {
+            m.attributes.push(NeighbourAttribute::Controller(d));
+        }
+        let result = dump_each(Message::Route(RouteNetlinkMessage::GetNeighbour(m)), IDLE, |m| {
             if let Message::Route(m) = m
                 && let Some((e, false)) = Entry::parse(&m)
                 && watched.contains(&e.device())
             {
-                if kept < CAPACITY {
-                    kept += 1;
-                    out.push(e);
-                } else {
+                kept[kind] += 1;
+                if kept[kind] > CAPACITY {
                     complete = false;
+                    return ControlFlow::Break(());
                 }
+                out.push(e);
             }
             ControlFlow::Continue(())
         })
-        .await
-        .map_err(|e| e.to_string())?;
-        if interrupted {
-            return Err("the neighbour dump was interrupted".into());
+        .await;
+        match result {
+            Ok(_) => {}
+            Err(e) if master.is_some() && e.errno == ENODEV => {}
+            Err(e) => return Err(e.to_string()),
         }
     }
     Ok((out, complete))
@@ -117,37 +136,96 @@ where
     let mut last_loss: Option<Instant> = None;
     loop {
         tokio::time::sleep(pause).await;
+        let mut synced = false;
         let lost = match Subscription::new(&[groups::NEIGH], receive_buffer) {
-            Ok(sub) => match follow(sub.strict(), &mut control, &send).await {
-                Some(lost) => lost,
-                None => return,
+            Ok(sub) => match follow(sub.strict(), &mut control, &send, &mut synced).await {
+                End::Lost(lost) => lost,
+                End::Gone => return,
             },
             Err(e) => format!("neighbour subscription: {e}"),
         };
         if !send(Neighbours::Lost(lost)).await {
             return;
         }
+        // The pause grows while losses repeat within a minute, or while no
+        // dump completes between them (security review 11a 3b2
+        // confirmation, N1).
         let now = Instant::now();
-        pause = if last_loss.is_some_and(|l| now - l < STABLE) {
-            (pause * 2).clamp(Duration::from_secs(1), RETRY_MAX)
-        } else {
+        pause = if synced && last_loss.is_none_or(|l| now - l >= STABLE) {
             Duration::ZERO
+        } else {
+            (pause * 2).clamp(Duration::from_secs(1), RETRY_MAX)
         };
         last_loss = Some(now);
     }
+}
+
+/// How following ended.
+enum End {
+    /// Notifications were lost, or the subscription or a dump failed.
+    Lost(String),
+    /// The State is gone.
+    Gone,
 }
 
 /// The result of a dump: the devices it read, their entries and whether
 /// they all fitted.
 type DumpResult = Result<(BTreeSet<u32>, Vec<Entry>, bool), String>;
 
+/// Forwards `first` and, when `all`, every notification already queued
+/// (otherwise at most a batch more), the watched devices' only.
+async fn forward<F, Fut>(
+    sub: &mut Subscription,
+    first: Option<Notification>,
+    all: bool,
+    watched: &watch::Receiver<BTreeSet<u32>>,
+    send: &F,
+) -> Result<(), End>
+where
+    F: Fn(Neighbours) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let mut pending: Vec<Notification> = first.into_iter().collect();
+    loop {
+        let (more, drained) = sub
+            .drain(BATCH)
+            .map_err(|e| End::Lost(format!("neighbour subscription: {e}")))?;
+        pending.extend(more);
+        let mut batch = Vec::new();
+        let mut overrun = false;
+        {
+            let watched = watched.borrow();
+            for n in pending.drain(..) {
+                match n {
+                    Notification::Message {
+                        message: Message::Route(m),
+                        ..
+                    } => batch.extend(Entry::parse(&m).filter(|(e, _)| watched.contains(&e.device()))),
+                    Notification::Message { .. } => {}
+                    Notification::Overrun => overrun = true,
+                }
+            }
+        }
+        if !batch.is_empty() && !send(Neighbours::Notifications(batch)).await {
+            return Err(End::Gone);
+        }
+        if overrun {
+            return Err(End::Lost("neighbour notifications were lost (ENOBUFS)".to_owned()));
+        }
+        if drained || !all {
+            return Ok(());
+        }
+    }
+}
+
 /// Forwards the notifications, and dumps at the start, when the watched
 /// devices change and when the State asks, concurrently, so that a long
 /// dump never holds a notification back (Codex PK11A-R25): the State takes
 /// a dump's entries only for what no notification since its beginning
-/// touched (R26). Returns why notifications were lost, `None` when the
-/// State is gone.
-async fn follow<F, Fut>(mut sub: Subscription, control: &mut Control, send: &F) -> Option<String>
+/// touched (R26), and every notification queued when a dump completes is
+/// forwarded before its entries (security review 11a 3b2 confirmation,
+/// N3). Sets `synced` when a dump completes.
+async fn follow<F, Fut>(mut sub: Subscription, control: &mut Control, send: &F, synced: &mut bool) -> End
 where
     F: Fn(Neighbours) -> Fut,
     Fut: std::future::Future<Output = bool>,
@@ -163,7 +241,7 @@ where
             due = None;
             let watched = control.watched.borrow_and_update().clone();
             if !send(Neighbours::DumpBegins).await {
-                return None;
+                return End::Gone;
             }
             dumping = Some(Box::pin(async move {
                 let (entries, complete) = dump(&watched).await?;
@@ -178,53 +256,36 @@ where
             }
         };
         tokio::select! {
+            biased;
             n = sub.next() => {
                 let first = match n {
                     Ok(n) => n,
-                    Err(e) => return Some(format!("neighbour subscription: {e}")),
+                    Err(e) => return End::Lost(format!("neighbour subscription: {e}")),
                 };
-                let (more, _) = match sub.drain(BATCH) {
-                    Ok(m) => m,
-                    Err(e) => return Some(format!("neighbour subscription: {e}")),
-                };
-                let mut batch = Vec::new();
-                let mut overrun = false;
-                {
-                    let watched = control.watched.borrow();
-                    for n in std::iter::once(first).chain(more) {
-                        match n {
-                            Notification::Message {
-                                message: Message::Route(m),
-                                ..
-                            } => batch.extend(Entry::parse(&m).filter(|(e, _)| watched.contains(&e.device()))),
-                            Notification::Message { .. } => {}
-                            Notification::Overrun => overrun = true,
-                        }
-                    }
-                }
-                if !batch.is_empty() && !send(Neighbours::Notifications(batch)).await {
-                    return None;
-                }
-                if overrun {
-                    return Some("neighbour notifications were lost (ENOBUFS)".to_owned());
+                if let Err(end) = forward(&mut sub, Some(first), false, &control.watched, send).await {
+                    return end;
                 }
             }
             done = dump_done => {
                 dumping = None;
                 let (watched, entries, complete) = match done {
                     Ok(d) => d,
-                    Err(e) => return Some(format!("neighbour dump: {e}")),
+                    Err(e) => return End::Lost(format!("neighbour dump: {e}")),
                 };
+                if let Err(end) = forward(&mut sub, None, true, &control.watched, send).await {
+                    return end;
+                }
                 // In bounded parts, so that the State handles other work
                 // between them.
                 for part in entries.chunks(BATCH) {
                     if !send(Neighbours::Dump(part.to_vec())).await {
-                        return None;
+                        return End::Gone;
                     }
                 }
                 if !send(Neighbours::Synced { watched, complete }).await {
-                    return None;
+                    return End::Gone;
                 }
+                *synced = true;
                 allowed = Instant::now() + if complete { SPACING } else { SPACING_OVERFLOW };
                 // A dump asked for meanwhile keeps the spacing (Codex
                 // PK11A-R31).
@@ -232,7 +293,7 @@ where
             }
             changed = control.watched.changed() => {
                 if changed.is_err() {
-                    return None;
+                    return End::Gone;
                 }
                 due = Some(allowed.max(Instant::now()));
             }

@@ -3291,6 +3291,7 @@ impl Daemon {
             Neighbours::Lost(_) if self.neigh_resync => {}
             Neighbours::Lost(why) => {
                 warn!("{why}: offload suspended until the neighbours are read again");
+                rt.neigh.reset();
                 self.neigh_resync = true;
                 self.offload_overrun();
             }
@@ -3337,7 +3338,10 @@ impl Daemon {
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
-        let device = rt.neigh.overflow().map(|i| {
+        let Some(device) = rt.neigh.take_overflow_change() else {
+            return;
+        };
+        let device = device.map(|i| {
             self.system
                 .links
                 .get(&i)
@@ -3358,7 +3362,7 @@ impl Daemon {
         }
         if let Some(name) = &device {
             warn!(
-                "{name} has more neighbour or forwarding entries than offload keeps: every address offload does not remember returns accelerated connections to the normal path"
+                "look for a device that sends from many MAC addresses, limit the addresses {name} learns (fdb_max_learned, Linux 6.8 or later) or set offload = false on it: {name} has more neighbour or forwarding entries than offload keeps, so every address offload does not remember returns accelerated connections to the normal path"
             );
         }
         rt.neigh_overflow = device;
@@ -3431,7 +3435,7 @@ impl Daemon {
             }
             (Some(_), false) => {
                 rt.neigh_task = None;
-                rt.neigh = crate::offload::neigh::Cache::default();
+                rt.neigh.reset();
                 rt.neigh_synced = false;
                 rt.neigh_watched.clear();
                 self.neigh_resync = false;
@@ -3440,6 +3444,7 @@ impl Daemon {
             }
             (Some(t), true) if rt.neigh_watched != watched => {
                 t.watch(watched.clone());
+                rt.neigh.retain_watched(&watched);
                 rt.neigh_watched = watched;
             }
             _ => {}
