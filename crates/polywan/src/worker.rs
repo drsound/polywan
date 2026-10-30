@@ -282,10 +282,11 @@ pub enum Done {
         sample: crate::offload::evidence::Sample,
     },
     /// Offload's inputs read from the system (IMPL-4); `None` when the
-    /// read panicked.
+    /// read panicked or, with `ended` false, outlived its deadline.
     OffloadRead {
         seq: u64,
         read: Option<Box<crate::offload::Read>>,
+        ended: bool,
     },
     IptablesRaw {
         seq: u64,
@@ -532,21 +533,33 @@ impl Lanes {
     }
 
     /// Reads offload's inputs (`offload::read`), off the State's thread.
+    /// A read that outlives `offload::READ_DEADLINE` is answered with
+    /// nothing (`ended` false), then again when it ends.
     pub fn offload_read(
         &self,
         seq: u64,
-        configured: std::collections::BTreeSet<String>,
+        configured: std::collections::BTreeSet<crate::offload::PppDevice>,
         ether: std::collections::BTreeSet<String>,
         clock: crate::offload::pppd::Clock,
         kernel: Option<crate::offload::kernel::Release>,
     ) {
         let done = self.done.clone();
         self.handle.spawn(async move {
-            let read = tokio::task::spawn_blocking(move || crate::offload::read(configured, ether, clock, kernel))
-                .await
-                .ok()
-                .map(Box::new);
-            let _ = done.send(Done::OffloadRead { seq, read }.into()).await;
+            let mut job = tokio::task::spawn_blocking(move || crate::offload::read(configured, ether, clock, kernel));
+            let read = match tokio::time::timeout(crate::offload::READ_DEADLINE, &mut job).await {
+                Ok(read) => read,
+                Err(_) => {
+                    let late = Done::OffloadRead {
+                        seq,
+                        read: None,
+                        ended: false,
+                    };
+                    let _ = done.send(late.into()).await;
+                    job.await
+                }
+            };
+            let read = read.ok().map(Box::new);
+            let _ = done.send(Done::OffloadRead { seq, read, ended: true }.into()).await;
         });
     }
 

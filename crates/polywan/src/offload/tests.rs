@@ -609,3 +609,25 @@ fn udp_timeouts_are_read_before_6_14_only() {
     assert!(super::udp_timeouts_short((80, 30)) && super::udp_timeouts_short((30, 30)));
     assert!(!super::udp_timeouts_short((90, 30)) && !super::udp_timeouts_short((120, 30)));
 }
+
+/// Codex PK11A-R37, R38: PPP findings go by name and index, so that a
+/// device created again under the same name waits for its own read; a
+/// failed read leaves the devices it read unidentified, not pending.
+#[test]
+fn ppp_findings_belong_to_one_device() {
+    let mut rt = Runtime::new(None);
+    let ppp0 = ("ppp0".to_owned(), 5);
+    let configured: BTreeSet<PppDevice> = [ppp0.clone()].into();
+    assert!(rt.read_pending(&configured), "before the first read");
+    let read = Read {
+        pppd: [(("ppp0".to_owned(), 4), Finding::Pppoe { device: "eth0".into() })].into(),
+        sessions: ["eth0".to_owned()].into(),
+        clock: pppd::Clock::default(),
+        udp_timeouts: None,
+    };
+    assert!(rt.take_read(read));
+    assert!(rt.read_pending(&configured), "the read was the earlier ppp0's");
+    assert!(rt.read_failed(configured.clone()));
+    assert!(!rt.read_pending(&configured));
+    assert_eq!(rt.ppp_identities(&configured, None)["ppp0"], PppIdentity::Unidentified);
+}

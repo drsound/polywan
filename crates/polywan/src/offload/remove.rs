@@ -116,22 +116,37 @@ pub enum Removed {
 
 /// Applies `text` (the prepared script's checked bytes, or this binary's
 /// statements) with `nft`, unless the listing of the flowtables proves
-/// PolyWAN's absent. A failed application is a failure unless a listing
-/// then proves the flowtable absent (removed meanwhile).
+/// PolyWAN's absent; a removal counts only when a listing then proves it
+/// absent. A prepared script that leaves it (an earlier form with fewer
+/// statements, Codex PK11A-R39) is followed by this binary's statements;
+/// a failed application is a failure unless the flowtable is gone anyway
+/// (removed meanwhile).
 pub async fn apply(nft: &Path, text: &str) -> Result<Removed, String> {
-    if nftctl::flowtables(nft)
-        .await
-        .is_ok_and(|v| !nftctl::lists_flowtable(&v))
-    {
+    let absent = || async {
+        nftctl::flowtables(nft)
+            .await
+            .is_ok_and(|v| !nftctl::lists_flowtable(&v))
+    };
+    if absent().await {
         return Ok(Removed::Nothing);
     }
-    match nftctl::apply(nft, text).await {
-        Ok(()) => Ok(Removed::Applied),
-        Err(e) => match nftctl::flowtables(nft).await {
-            Ok(v) if !nftctl::lists_flowtable(&v) => Ok(Removed::Nothing),
-            _ => Err(e),
-        },
+    let own = nft::offload_removal();
+    let mut error = None;
+    for text in [text, own.as_str()] {
+        let applied = nftctl::apply(nft, text).await;
+        if absent().await {
+            return Ok(if applied.is_ok() {
+                Removed::Applied
+            } else {
+                Removed::Nothing
+            });
+        }
+        error = applied.err().or(error);
+        if text == own {
+            break;
+        }
     }
+    Err(error.unwrap_or_else(|| format!("flowtable {} is still in table inet {}", nft::FLOWTABLE, nft::TABLE)))
 }
 
 /// `polywan remove-offload` (FR-OFL-9, design note 11 D10), run by the

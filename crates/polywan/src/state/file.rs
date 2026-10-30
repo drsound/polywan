@@ -177,12 +177,33 @@ pub fn read_bounded(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, StateErr
 pub fn read_bounded_with(path: &Path, bound: u64) -> Result<Option<(Vec<u8>, std::fs::Metadata)>, StateError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
+    // Only a regular file is opened: opening a device node can act (a
+    // watchdog armed, a terminal acquired; security review 11a 3c, M1).
+    // The descriptor's checks below hold against a replacement meanwhile:
+    // a symbolic link fails to open, and only root can link or create a
+    // device node where this one was.
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(StateError::new(path, Problem::Untrusted("a symbolic link".into())));
+        }
+        Ok(m) if !m.is_file() => {
+            return Err(StateError::new(path, Problem::Untrusted("not a regular file".into())));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(StateError::new(path, Problem::Io(e))),
+    }
     let file = match OpenOptions::new()
         .read(true)
         // O_NONBLOCK: opening a FIFO must not wait for a writer before the
-        // descriptor's type is checked.
+        // descriptor's type is checked; O_NOCTTY: a terminal never becomes
+        // the daemon's.
         .custom_flags(
-            (nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_CLOEXEC | nix::fcntl::OFlag::O_NONBLOCK).bits(),
+            (nix::fcntl::OFlag::O_NOFOLLOW
+                | nix::fcntl::OFlag::O_CLOEXEC
+                | nix::fcntl::OFlag::O_NONBLOCK
+                | nix::fcntl::OFlag::O_NOCTTY)
+                .bits(),
         )
         .open(path)
     {
@@ -378,6 +399,11 @@ mod tests {
             problem(read(&fifo, Kind::Drain)),
             "untrusted: not a regular file",
             "a FIFO without a writer does not block"
+        );
+        // A device node is never opened (security review 11a 3c, M1).
+        assert_eq!(
+            problem(read(Path::new("/dev/null"), Kind::Drain)),
+            "untrusted: not a regular file"
         );
         let mut big = b"polywan drain 2 1\n".to_vec();
         big.resize(64 * 1024 + 1, b' ');

@@ -585,19 +585,18 @@ impl Paths {
     }
 }
 
-/// The most link files looked at in one directory.
+/// The most link files looked at in one directory, and the most entries
+/// of it looked through.
 const LINK_FILES_MAX: usize = 256;
+const ENTRIES_MAX: usize = 16_384;
 
-/// A small file's text, its modification time (milliseconds of the wall
-/// clock) and nothing when it is missing, unreadable or larger than
-/// `bound`.
+/// A small file's text and its modification time (milliseconds of the
+/// wall clock); nothing when it is missing, unreadable, untrusted (not a
+/// regular file of the daemon's user, writable by others, a symbolic link)
+/// or larger than `bound`.
 fn small(path: &Path, bound: u64) -> Option<(String, i64)> {
-    use std::io::Read as _;
-    let file = File::open(path).ok()?;
-    let modified = wall_ms(file.metadata().ok()?.modified().ok()?);
-    let mut text = String::new();
-    file.take(bound + 1).read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= bound).then_some((text, modified))
+    let (text, metadata) = crate::state::file::read_bounded_with(path, bound).ok()??;
+    Some((String::from_utf8(text).ok()?, wall_ms(metadata.modified().ok()?)))
 }
 
 /// The processes `name`'s pid and link files name: `(pid, the file's
@@ -615,15 +614,16 @@ fn candidates(paths: &Paths, name: &str) -> Vec<(u32, i64, Option<String>)> {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        for e in entries.flatten().take(LINK_FILES_MAX) {
-            let file = e.file_name();
-            let Some(link) = file
+        let links = entries.flatten().take(ENTRIES_MAX).filter_map(|e| {
+            let link = e
+                .file_name()
                 .to_str()
                 .and_then(|f| f.strip_prefix("ppp-"))
                 .and_then(|f| f.strip_suffix(".pid"))
-            else {
-                continue;
-            };
+                .map(str::to_owned)?;
+            Some((e, link))
+        });
+        for (e, link) in links.take(LINK_FILES_MAX) {
             let Some((text, time)) = small(&e.path(), 64) else {
                 continue;
             };
@@ -631,7 +631,7 @@ fn candidates(paths: &Paths, name: &str) -> Vec<(u32, i64, Option<String>)> {
             if let (Some(pid), Some(ifname)) = (lines.next().and_then(|l| l.trim().parse().ok()), lines.next())
                 && ifname.trim() == name
             {
-                found.push((pid, time, Some(link.to_owned())));
+                found.push((pid, time, Some(link)));
             }
         }
     }
@@ -682,6 +682,18 @@ fn pppd_process(paths: &Paths, pid: u32) -> Option<(i64, Vec<String>, u32)> {
     }
     let status = String::from_utf8(proc_file(&dir, "status", 16 * 1024)?).ok()?;
     let uid = crate::checks::real_uid(&status)?;
+    // pppd runs as root (set-uid or started by root): another account's
+    // process named so is not one (security review 11a 3c, L1).
+    let effective: u32 = status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    if effective != 0 {
+        return None;
+    }
     Some((start * 1000 / USER_HZ, argv, uid))
 }
 
@@ -753,7 +765,9 @@ pub fn read(paths: &Paths, name: &str, ether: &dyn Fn(&str) -> bool, clock: &Clo
     let mut verdict = None;
     for (pid, written, link) in candidates(paths, name) {
         let f = pppd_process(paths, pid)
-            .map(|(start, argv, uid)| identified(&env, name, (start, &argv, user_options(uid)), written, link, clock))
+            .map(|(start, argv, uid)| {
+                identified(&env, name, (start, &argv, &|| user_options(uid)), written, link, clock)
+            })
             .unwrap_or(Finding::Unknown);
         match &verdict {
             None => verdict = Some(f),
@@ -770,7 +784,7 @@ pub fn read(paths: &Paths, name: &str, ether: &dyn Fn(&str) -> bool, clock: &Clo
 fn identified(
     env: &Env,
     name: &str,
-    (start, argv, user): (i64, &[String], Option<Source>),
+    (start, argv, user): (i64, &[String], &dyn Fn() -> Option<Source>),
     written: i64,
     link: Option<String>,
     clock: &Clock,
@@ -780,7 +794,9 @@ fn identified(
     if clock.min > clock.max || clock.min + start > written + ALLOWANCE_MS {
         return Finding::Unknown;
     }
-    let Ok((finding, parsed)) = options(env, argv, user) else {
+    // The user's file only now: nothing of an account's is opened for a
+    // process that fails the checks (security review 11a 3c, M1).
+    let Ok((finding, parsed)) = options(env, argv, user()) else {
         return Finding::Unknown;
     };
     if parsed.times.iter().any(|t| *t > clock.max + start + ALLOWANCE_MS) {

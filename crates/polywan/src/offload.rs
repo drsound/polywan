@@ -239,21 +239,41 @@ pub struct Runtime {
     /// configured interface that is a PPP device and the devices
     /// `/proc/net/pppoe` lists, with the offsets between the wall and boot
     /// clocks the pppd reader compares with; and night decision 22's UDP
-    /// timeouts. Read again when due (startup, full reconciliations, a link
-    /// or address change of a PPP device) or when a configured PPP device
-    /// has no finding yet, one read at a time; whether one completed.
-    pub pppd: BTreeMap<String, ppp::Finding>,
+    /// timeouts. PPP devices go by name and index, so that a device created
+    /// again under the same name is read again (Codex PK11A-R37). Read
+    /// again when due (startup, full reconciliations, a link or address
+    /// change of a PPP device) or when a configured PPP device has no
+    /// finding yet, one read at a time; whether one completed.
+    pub pppd: BTreeMap<PppDevice, ppp::Finding>,
     pub pppoe_sessions: BTreeSet<String>,
     pub ppp_clock: pppd::Clock,
     pub read_due: bool,
-    pub read_flight: Option<(u64, BTreeSet<String>)>,
+    pub read_flight: Option<ReadFlight>,
     pub read_once: bool,
 }
+
+/// A configured interface that is a PPP device: its name and index.
+pub type PppDevice = (String, u32);
+
+/// The read of offload's inputs in flight: its sequence number, the PPP
+/// devices it reads, and whether the State took an answer already (the
+/// read outlived [`READ_DEADLINE`]: its devices were left unidentified).
+#[derive(Clone, Debug)]
+pub struct ReadFlight {
+    pub seq: u64,
+    pub asked: BTreeSet<PppDevice>,
+    pub answered: bool,
+}
+
+/// How long a read of offload's inputs may take before its PPP devices
+/// count as unidentified (a user database or home directory that does not
+/// answer, Codex PK11A-R38); no other read starts until it ends.
+pub const READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// What [`read`] found.
 #[derive(Clone, Debug)]
 pub struct Read {
-    pub pppd: BTreeMap<String, ppp::Finding>,
+    pub pppd: BTreeMap<PppDevice, ppp::Finding>,
     pub sessions: BTreeSet<String>,
     pub clock: pppd::Clock,
     pub udp_timeouts: Option<(u64, u64)>,
@@ -266,7 +286,7 @@ pub struct Read {
 /// devices when there are any, the clock offsets observed into `clock`,
 /// and the UDP timeouts on `kernel`.
 pub fn read(
-    configured: BTreeSet<String>,
+    configured: BTreeSet<PppDevice>,
     ether: BTreeSet<String>,
     mut clock: pppd::Clock,
     kernel: Option<Release>,
@@ -281,9 +301,9 @@ pub fn read(
     let is_ether = |n: &str| ether.contains(n);
     let pppd = configured
         .into_iter()
-        .map(|n| {
-            let finding = pppd::read(&paths, &n, &is_ether, &clock);
-            (n, finding)
+        .map(|d| {
+            let finding = pppd::read(&paths, &d.0, &is_ether, &clock);
+            (d, finding)
         })
         .collect();
     Read {
@@ -330,20 +350,31 @@ impl Runtime {
 
     /// The configured interfaces that are PPP devices, under the
     /// generator's `names`.
-    pub fn ppp_configured(names: &nft::Snapshot, links: &BTreeMap<u32, ObservedLink>) -> BTreeSet<String> {
-        names
-            .uplinks
+    pub fn ppp_configured(names: &nft::Snapshot, links: &BTreeMap<u32, ObservedLink>) -> BTreeSet<PppDevice> {
+        let configured: BTreeSet<&String> = names.uplinks.values().chain(names.downlinks.values()).collect();
+        links
             .values()
-            .chain(names.downlinks.values())
-            .filter(|n| links.values().any(|l| l.name == **n && l.ppp))
-            .cloned()
+            .filter(|l| l.ppp && configured.contains(&l.name))
+            .map(|l| (l.name.clone(), l.index))
             .collect()
     }
 
     /// Whether the plan must wait for a read: none completed yet, or a
     /// configured PPP device has no pppd finding.
-    pub fn read_pending(&self, configured: &BTreeSet<String>) -> bool {
-        !self.read_once || configured.iter().any(|n| !self.pppd.contains_key(n))
+    pub fn read_pending(&self, configured: &BTreeSet<PppDevice>) -> bool {
+        !self.read_once || configured.iter().any(|d| !self.pppd.contains_key(d))
+    }
+
+    /// A read failed or outlived [`READ_DEADLINE`]: the PPP devices it
+    /// read are unidentified until the next one; the rest stays.
+    pub fn read_failed(&mut self, asked: BTreeSet<PppDevice>) -> bool {
+        let read = Read {
+            pppd: asked.into_iter().map(|d| (d, ppp::Finding::Unknown)).collect(),
+            sessions: self.pppoe_sessions.clone(),
+            clock: self.ppp_clock.clone(),
+            udp_timeouts: self.udp_timeouts,
+        };
+        self.take_read(read)
     }
 
     /// A read's results; whether the plan's inputs changed.
@@ -361,17 +392,17 @@ impl Runtime {
     /// pppd's last read.
     pub fn ppp_identities(
         &self,
-        configured: &BTreeSet<String>,
+        configured: &BTreeSet<PppDevice>,
         network_manager: Option<&BTreeMap<String, ppp::Finding>>,
     ) -> BTreeMap<String, PppIdentity> {
         configured
             .iter()
-            .map(|name| {
+            .map(|device| {
                 let nm = network_manager
-                    .and_then(|m| m.get(name))
+                    .and_then(|m| m.get(&device.0))
                     .unwrap_or(&ppp::Finding::Unknown);
-                let pppd = self.pppd.get(name).unwrap_or(&ppp::Finding::Unknown);
-                (name.clone(), ppp::identify(nm, pppd, &self.pppoe_sessions))
+                let pppd = self.pppd.get(device).unwrap_or(&ppp::Finding::Unknown);
+                (device.0.clone(), ppp::identify(nm, pppd, &self.pppoe_sessions))
             })
             .collect()
     }

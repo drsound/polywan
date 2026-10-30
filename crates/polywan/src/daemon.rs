@@ -1321,11 +1321,12 @@ pub async fn run(opts: Options) -> Result<()> {
     let (inbox_tx, inbox) = mpsc::channel(crate::inbox::CAPACITY);
     let (observer_tx, observer_rx) = mpsc::channel(64);
     let (reconciler_tx, reconciler_rx) = mpsc::channel(64);
+    let mut offload_left = false;
     if !opts.dry_run {
         // IMPL-7, FR-OFL-9: offload objects and windows left by a crash end
         // before any other mutation (FR-PORTAL-2); then this run's removal
         // is prepared for `remove-offload`.
-        start_offload(&cfg, state::runtime_dir(&opts.lock)).await;
+        offload_left = !start_offload(&cfg, state::runtime_dir(&opts.lock)).await;
         end_windows(&cfg, layout, &system, &client).await;
         if rewrite_drain {
             state_dir.write_drain(&drain).context("writing the drain state")?;
@@ -1559,6 +1560,8 @@ pub async fn run(opts: Options) -> Result<()> {
         && let Some(rt) = d.offload.as_mut()
     {
         rt.ppp_clock = crate::offload::pppd::Clock::load(state::runtime_dir(&opts.lock), &d.boot_id);
+        rt.may_hold = offload_left;
+        rt.removal_failed = offload_left;
     }
     // FR-KS-12: the files' `AllowedIPs` before the first pass, whose table
     // cuts them (PK9-R20); the full reconciliations read them through the
@@ -1727,24 +1730,33 @@ fn supervise(tasks: Vec<(&'static str, Ended)>) -> Ended {
 /// run left (a crash, a stop whose removal failed) go before any other
 /// mutation, in managed mode, by that run's prepared removal when it is
 /// trusted and passes the grammar, else by this release's; then this run's
-/// removal is written for `polywan remove-offload`. A failure is a warning:
-/// the start's first replacement of the table removes them too.
-async fn start_offload(cfg: &Resolved, runtime_dir: &std::path::Path) {
+/// removal is written for `polywan remove-offload`. Returns whether none
+/// can be left; otherwise the State removes them by name before its first
+/// pass, as a failed removal (Codex PK11A-R36).
+async fn start_offload(cfg: &Resolved, runtime_dir: &std::path::Path) -> bool {
     use crate::offload::remove;
     let nft = &cfg.firewall.nft_path;
-    if cfg.firewall.mode == FirewallMode::Managed {
-        let text = remove::prepared(runtime_dir).map_or_else(nft::offload_removal, |p| p.text);
-        match remove::apply(nft, &text).await {
-            Ok(remove::Removed::Applied) => info!("offload objects left by an earlier run removed"),
-            Ok(remove::Removed::Nothing) => {}
-            Err(e) => warn!(
-                "removing the offload objects left by an earlier run: {e}; the first replacement of the table removes them"
-            ),
-        }
-    }
+    let removed = cfg.firewall.mode != FirewallMode::Managed
+        || {
+            let text = remove::prepared(runtime_dir).map_or_else(nft::offload_removal, |p| p.text);
+            match remove::apply(nft, &text).await {
+                Ok(remove::Removed::Applied) => {
+                    info!("offload objects left by an earlier run removed");
+                    true
+                }
+                Ok(remove::Removed::Nothing) => true,
+                Err(e) => {
+                    warn!(
+                        "removing the offload objects left by an earlier run: {e}; removed by name again once the daemon runs"
+                    );
+                    false
+                }
+            }
+        };
     if let Err(e) = remove::write(runtime_dir, nft) {
         warn!("{e}: `polywan remove-offload` will use the removal of its own release");
     }
+    removed
 }
 
 /// Ends the portal-login and bootstrap windows (IMPL-7, FR-PORTAL-2,
@@ -6885,8 +6897,10 @@ impl Daemon {
         };
         // The plan waits for the first read of the system's inputs and for
         // a new PPP device's (IMPL-4: read off the State's thread), so that
-        // no transient reason is reported meanwhile.
-        if rt.read_pending(&configured) {
+        // no transient reason is reported meanwhile; never behind a read
+        // that outlived its deadline (security review 11a 3c, L2): a device
+        // it cannot answer for is unidentified.
+        if rt.read_pending(&configured) && !rt.read_flight.as_ref().is_some_and(|f| f.answered) {
             return;
         }
         let nm = self.managers.network_manager.as_ref().and_then(|n| n.ppp.as_ref());
@@ -6956,7 +6970,7 @@ impl Daemon {
     /// Reads offload's inputs from the system when due, or when the plan
     /// waits for them (`configured`: the configured PPP devices), one read
     /// at a time.
-    fn request_offload_read(&mut self, configured: &BTreeSet<String>) {
+    fn request_offload_read(&mut self, configured: &BTreeSet<crate::offload::PppDevice>) {
         let Some(rt) = self.offload.as_ref() else {
             return;
         };
@@ -6975,40 +6989,54 @@ impl Daemon {
             return;
         };
         rt.read_due = false;
-        rt.read_flight = Some((seq, configured.clone()));
+        rt.read_flight = Some(crate::offload::ReadFlight {
+            seq,
+            asked: configured.clone(),
+            answered: false,
+        });
         self.lanes
             .offload_read(seq, configured.clone(), ether, rt.ppp_clock.clone(), rt.kernel.clone());
     }
 
-    /// A read of offload's inputs completed; when it panicked, the PPP
-    /// devices it was for stay unidentified until the next one.
-    fn offload_read(&mut self, seq: u64, read: Option<Box<crate::offload::Read>>) {
+    /// A read of offload's inputs answered: with its result, or, when it
+    /// panicked or outlived its deadline, with the PPP devices it was for
+    /// unidentified until the next read (Codex PK11A-R38). A result that
+    /// comes after such an answer is stale: another read follows.
+    fn offload_read(&mut self, seq: u64, read: Option<Box<crate::offload::Read>>, ended: bool) {
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
-        let Some((_, asked)) = rt.read_flight.take_if(|(s, _)| *s == seq) else {
+        let Some(flight) = rt.read_flight.as_mut().filter(|f| f.seq == seq) else {
             return;
         };
-        let read = match read {
-            Some(r) => *r,
+        let answered = std::mem::replace(&mut flight.answered, true);
+        let asked = flight.asked.clone();
+        if ended {
+            rt.read_flight = None;
+        }
+        let changed = match read {
+            Some(r) if !answered => {
+                let udp_timeouts = r.udp_timeouts;
+                let changed = rt.take_read(*r);
+                self.offload_udp_timeouts(udp_timeouts);
+                changed
+            }
+            Some(_) => {
+                rt.read_due = true;
+                true
+            }
+            None if answered => false,
             None => {
-                warn!("reading offload's inputs failed: its PPP devices stay unidentified until the next reading");
-                crate::offload::Read {
-                    pppd: asked
-                        .into_iter()
-                        .map(|n| (n, crate::offload::ppp::Finding::Unknown))
-                        .collect(),
-                    sessions: BTreeSet::new(),
-                    clock: rt.ppp_clock.clone(),
-                    udp_timeouts: rt.udp_timeouts,
-                }
+                warn!(
+                    "reading offload's inputs {}: its PPP devices stay unidentified until the next reading",
+                    if ended { "failed" } else { "takes longer than 10 s" }
+                );
+                rt.read_failed(asked)
             }
         };
-        let udp_timeouts = read.udp_timeouts;
-        if rt.take_read(read) {
+        if changed {
             self.dirty = true;
         }
-        self.offload_udp_timeouts(udp_timeouts);
     }
 
     /// An event that requires a retirement (FR-OFL-5): scheduled while the
@@ -7457,6 +7485,7 @@ impl Daemon {
         self.dirty = true;
         if flight.removal {
             self.offload_removed(&flight, result, listing);
+            self.nft_settled();
             return;
         }
         // FR-OFL-9: a failed retirement is retried once at once, outside
@@ -7562,9 +7591,14 @@ impl Daemon {
                 self.failed(Failure::new(op, FailureKind::Nftables, error), NFT_ATTEMPT.to_owned())
             }
         }
-        // The counters' reading that waited for a replacement (Fable
-        // PK11A-F22), and the inspection that waited for the application
-        // (design note 11 D5), whatever its outcome.
+        self.nft_settled();
+    }
+
+    /// After any application, its outcome whatever, removals included
+    /// (Codex PK11A-R40): the counters' reading that waited for a
+    /// replacement (Fable PK11A-F22), and the inspection that waited for
+    /// the application (design note 11 D5).
+    fn nft_settled(&mut self) {
         if std::mem::take(&mut self.counters_after) {
             self.read_counters();
         }
@@ -8468,7 +8502,7 @@ impl Daemon {
             Done::WindowWritten { seq, result } => self.window_written(seq, result),
             Done::OverlaysWritten { result } => self.overlays_written(result),
             Done::Endpoints { seq, read } => self.endpoints_read(seq, read),
-            Done::OffloadRead { seq, read } => self.offload_read(seq, read),
+            Done::OffloadRead { seq, read, ended } => self.offload_read(seq, read, ended),
             Done::Tailscale { seq, result } => self.tailscale_read(seq, result),
             Done::Forgotten { seq, result, manifest } => {
                 self.set_manifest(manifest);
@@ -8753,23 +8787,26 @@ impl Daemon {
         if absent().await {
             return;
         }
-        let inputs = TableInputs {
-            windows: Vec::new(),
-            offload: None,
-            ..self.nft_inputs.clone()
-        };
-        let table = nft_table(&self.cfg, &inputs);
-        let replaced = match state::boottime_ms() {
-            Ok(now) => nftctl::apply(&nft, &table.transaction(now)).await,
-            Err(e) => Err(format!("reading CLOCK_BOOTTIME: {e}")),
-        };
-        let verified = replaced.is_ok() && absent().await;
-        if verified {
-            info!("offload objects removed");
-            return;
-        }
-        if let Err(e) = replaced {
-            warn!("replacing the table without the offload objects: {e}; they are removed by name");
+        // Under a hold (FR-COEX-4) the table is not replaced: by name only
+        // (security review 11a 3c, I5).
+        if !self.held_table {
+            let inputs = TableInputs {
+                windows: Vec::new(),
+                offload: None,
+                ..self.nft_inputs.clone()
+            };
+            let table = nft_table(&self.cfg, &inputs);
+            let replaced = match state::boottime_ms() {
+                Ok(now) => nftctl::apply(&nft, &table.transaction(now)).await,
+                Err(e) => Err(format!("reading CLOCK_BOOTTIME: {e}")),
+            };
+            if replaced.is_ok() && absent().await {
+                info!("offload objects removed");
+                return;
+            }
+            if let Err(e) = replaced {
+                warn!("replacing the table without the offload objects: {e}; they are removed by name");
+            }
         }
         match crate::offload::remove::apply(&nft, &nft::offload_removal()).await {
             Ok(_) => info!("offload objects removed by name"),

@@ -610,14 +610,16 @@ fn parse_entry(payload: &[u8]) -> Result<Entry, Error> {
             CTA_TUPLE_MASTER => e.master = true,
             CTA_COUNTERS_ORIG | CTA_COUNTERS_REPLY => {
                 let (mut packets, mut bytes) = e.counters.unwrap_or_default();
+                // Other attributes, `CTA_COUNTERS_PAD` among them (empty,
+                // where 64-bit values need aligning: armv7), are skipped.
                 for a in attributes(v, 0) {
                     let (k, v) = a.map_err(bad)?;
-                    let n = u64_of(v).ok_or(Error::Malformed("counter"))?;
-                    match k {
-                        CTA_COUNTERS_PACKETS => packets = packets.saturating_add(n),
-                        CTA_COUNTERS_BYTES => bytes = bytes.saturating_add(n),
-                        _ => {}
-                    }
+                    let counter = match k {
+                        CTA_COUNTERS_PACKETS => &mut packets,
+                        CTA_COUNTERS_BYTES => &mut bytes,
+                        _ => continue,
+                    };
+                    *counter = counter.saturating_add(u64_of(v).ok_or(Error::Malformed("counter"))?);
                 }
                 e.counters = Some((packets, bytes));
             }
@@ -980,9 +982,13 @@ mod tests {
     fn counters_of_both_directions_are_summed_and_the_offloaded_filter_asks_by_status() {
         let mut e = Entry::for_tests(udp("192.0.2.1", "198.51.100.1", 1000, 53), 7, 0, None);
         e.status = IPS_OFFLOAD;
+        // With the empty padding attribute (`CTA_COUNTERS_PAD`, 3) that
+        // `nla_put_be64` adds where 64-bit values need aligning (armv7).
         let counters = |packets: u64, bytes: u64| {
             let mut c = Vec::new();
+            attribute(&mut c, 3, &[]);
             attribute(&mut c, CTA_COUNTERS_PACKETS, &packets.to_be_bytes());
+            attribute(&mut c, 3, &[]);
             attribute(&mut c, CTA_COUNTERS_BYTES, &bytes.to_be_bytes());
             c
         };

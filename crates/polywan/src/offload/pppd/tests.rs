@@ -212,7 +212,7 @@ fn the_process_and_its_files_are_checked() {
         identified(
             &env,
             name,
-            (start, &argv, None),
+            (start, &argv, &|| None),
             written,
             link.map(str::to_owned),
             clock,
@@ -272,9 +272,9 @@ fn the_process_and_its_files_are_checked() {
         tty: &tty,
     };
     let argv: Vec<String> = ["pppd", "call", "isp"].map(str::to_owned).into();
-    let f = identified(&env, "ppp3", (0, &argv, None), 6_000, Some("dsl".into()), &clock);
+    let f = identified(&env, "ppp3", (0, &argv, &|| None), 6_000, Some("dsl".into()), &clock);
     assert_eq!(f, Finding::Pppoe { device: "eth0".into() });
-    let f = identified(&env, "ppp4", (0, &argv, None), 6_000, Some("dsl".into()), &clock);
+    let f = identified(&env, "ppp4", (0, &argv, &|| None), 6_000, Some("dsl".into()), &clock);
     assert_eq!(f, Finding::Unknown);
 }
 

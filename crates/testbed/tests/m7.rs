@@ -531,6 +531,16 @@ fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
     assert!(flowtable_exists(&t)?, "a live daemon's objects stay");
     f.kill()?;
     assert!(flowtable_exists(&t)?, "SIGKILL leaves them");
+    // A trusted script of an earlier form, without the flowtable's
+    // deletion: this release's statements follow (Codex PK11A-R39).
+    let partial: String = text
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("delete flowtable"))
+        .take(1)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(!partial.is_empty(), "{text}");
+    std::fs::write(&script, &partial)?;
     let out = remove(&f)?;
     assert!(out.contains("offload objects removed"), "{out}");
     assert!(!flowtable_exists(&t)?);
@@ -660,14 +670,6 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
         _ => None,
     };
     let first_port = port(&first);
-    // The status's sample counts it. Later, a retirement (a neighbour new
-    // to the cache) can let another connection's evidence take the sets of
-    // one element: none is accelerated then.
-    f.wait_status(&t, "the accelerated connection sampled", Duration::from_secs(35), |s| {
-        s["offload"]["flowtable"]["connections"]
-            .as_u64()
-            .is_some_and(|n| n >= 1)
-    })?;
     // New connections to the same server are refused evidence: they work,
     // on the slow path.
     let _others: Vec<_> = (0..3)
@@ -698,12 +700,19 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
             .cloned()
     };
     let mut last = serde_json::Value::Null;
+    // The flowtable's connection in any sample: a later retirement (a
+    // neighbour new to the cache) can let other connections' evidence take
+    // the sets of one element, and none is accelerated then.
+    let mut sampled = false;
     f.wait_status(
         &t,
-        "the full set, its failures and the warning",
+        "the full set, its failures, the warning and a sampled connection",
         Duration::from_secs(45),
         |s| {
             last = s.clone();
+            sampled |= s["offload"]["flowtable"]["connections"]
+                .as_u64()
+                .is_some_and(|n| n >= 1);
             let reasons = s["offload"]["reasons"].as_array().cloned().unwrap_or_default();
             row(s).is_some_and(|r| {
                 r["elements"].as_u64() == Some(1)
@@ -712,6 +721,7 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
             }) && s["offload"]["evidence"]["failed_updates"]
                 .as_u64()
                 .is_some_and(|n| n > 0)
+                && sampled
                 && reasons.iter().any(|r| r["code"] == "offload_evidence_pressure")
         },
     )
