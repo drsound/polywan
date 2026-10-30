@@ -768,10 +768,10 @@ struct Daemon {
     /// A reload committed whose generation is not applied yet: its
     /// retirement follows (FR-OFL-5).
     offload_reload: bool,
-    /// A retirement just completed: the next pass goes before the next
-    /// retirement, so that an owed application dispatches first and
-    /// retirements never hold the lane back to back (security M1 of 3b1).
-    retire_yield: bool,
+    /// Routing notifications were lost, or a dump was interrupted: owed
+    /// until a resynchronisation's dump completes uninterrupted (FR-OFL-9's
+    /// `offload_resync`, Codex PK11A-R17).
+    routing_resync_owed: bool,
     /// The table of the configuration and the observed snapshot (FR-FW-5).
     nft_table: Arc<nft::Table>,
     /// That table's inputs from the observed system.
@@ -1423,7 +1423,7 @@ pub async fn run(opts: Options) -> Result<()> {
         drained,
         route_failed: BTreeMap::new(),
         offload_reload: false,
-        retire_yield: false,
+        routing_resync_owed: false,
         offload: crate::test_hooks::offload_install()
             .then(|| crate::offload::Runtime::new(crate::offload::kernel::Release::running())),
         nft_table: nft_table(&cfg, &TableInputs::default()),
@@ -3255,6 +3255,16 @@ impl Daemon {
     fn offload_overrun(&mut self) {
         self.offload_reason(Code::OffloadResync, true);
         self.offload_event(Cause::Resync);
+    }
+
+    /// `offload_resync` ends once nothing lost remains to be read again:
+    /// the routing resynchronisation's uninterrupted dump, and the
+    /// replacement owed after an nftables overrun (FR-OFL-9).
+    fn offload_resync_check(&mut self) {
+        let managed = self.cfg.firewall.mode == FirewallMode::Managed;
+        if !self.routing_resync_owed && !(self.overrun_due && managed) {
+            self.offload_reason(Code::OffloadResync, false);
+        }
     }
 
     /// Re-reads main in both families, whose kept routes follow the uplinks'
@@ -6792,7 +6802,6 @@ impl Daemon {
                 .retire
                 .completed(ok, std::time::Instant::now(), std::time::SystemTime::now());
             rt.started |= ok && flight.replace;
-            self.retire_yield = flight.retire_only();
             if ok && flight.replace && flight.after_reload {
                 self.offload_reload = false;
             }
@@ -6824,9 +6833,7 @@ impl Daemon {
                 // A replacement started after the last overrun pays it.
                 if flight.replace && flight.overruns == self.overruns {
                     self.overrun_due = false;
-                    if !self.resync_flight && !self.resync_again && !self.resync_due {
-                        self.offload_reason(Code::OffloadResync, false);
-                    }
+                    self.offload_resync_check();
                 }
                 self.applied_ops += 1;
                 self.backoffs.remove(NFT_ATTEMPT);
@@ -7206,6 +7213,7 @@ impl Daemon {
                         Notification::Message { message, port, flags } => self.notification(message, port, flags),
                         Notification::Overrun => {
                             warn!("netlink notifications were lost (ENOBUFS): full resynchronisation");
+                            self.routing_resync_owed = true;
                             self.offload_overrun();
                             self.full_reconciliation();
                         }
@@ -7224,19 +7232,18 @@ impl Daemon {
                         if self.offload.is_some() && crate::offload::routing_differs(&self.system, &v.system) {
                             self.offload_event(Cause::ForeignRouting);
                         }
-                        // The resynchronisation completes, unless one more
-                        // follows (lost meanwhile) or the nftables table's
-                        // replacement after an overrun is still owed.
-                        if !self.resync_again
-                            && !self.resync_due
-                            && (!self.overrun_due || self.cfg.firewall.mode != FirewallMode::Managed)
-                        {
-                            self.offload_reason(Code::OffloadResync, false);
+                        // The routing resynchronisation completes with an
+                        // uninterrupted dump, unless one more follows (lost
+                        // meanwhile; Codex PK11A-R17).
+                        if !v.interrupted && !self.resync_again {
+                            self.routing_resync_owed = false;
                         }
+                        self.offload_resync_check();
                         self.system = v.system;
                         // The dump resolved the uplinks itself (PK9-D16).
                         self.scope.resolve(&self.system.links);
                         self.resync_due |= v.interrupted;
+                        self.routing_resync_owed |= v.interrupted;
                     }
                     Err(e) => warn!("full reconciliation dump failed: {e}"),
                 }
@@ -7782,10 +7789,7 @@ impl Daemon {
             if self.dirty {
                 self.offload_plan();
             }
-            let yielded = std::mem::take(&mut self.retire_yield);
-            if !yielded {
-                self.dispatch_retirement();
-            }
+            self.dispatch_retirement();
             if self.dirty {
                 self.dirty = false;
                 self.step();
@@ -7799,11 +7803,6 @@ impl Daemon {
                 {
                     *target = Some(self.desired_generation);
                 }
-            }
-            // After the pass that a completed retirement yielded to: the
-            // next one waits for what that pass dispatched, if anything.
-            if yielded {
-                self.dispatch_retirement();
             }
             self.check_command();
             self.check_external_lapse();
