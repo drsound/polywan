@@ -334,6 +334,7 @@
         "offload_mark_write",
         "offload_inspection_incomplete",
         "offload_evidence_pressure",
+        "offload_neighbour_overflow",
         "offload_inactive",
         "flow_offload_ignored",
         "udp_unlabelled_flows",
