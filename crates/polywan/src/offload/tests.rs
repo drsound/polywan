@@ -1,0 +1,432 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::eligible::{Eligibility, Inputs, Reason, Unsupported};
+use super::kernel::Release;
+use super::ppp::{self, Finding, PppIdentity};
+use super::*;
+use crate::netlink::msg::{ETH_P_8021AD, ETH_P_8021Q, LinkStack, ObservedLink, Vlan};
+
+/// A link of `kind`, Ethernet unless `kind` says otherwise.
+fn link(index: u32, name: &str, kind: Option<&str>) -> ObservedLink {
+    ObservedLink {
+        index,
+        name: name.into(),
+        up: true,
+        lower_up: true,
+        point_to_point: false,
+        kind: kind.map(str::to_owned),
+        ppp: false,
+        mtu: Some(1500),
+        stack: LinkStack {
+            ether: true,
+            ..LinkStack::default()
+        },
+    }
+}
+
+fn port(mut l: ObservedLink, master: u32) -> ObservedLink {
+    l.stack.master = Some(master);
+    l
+}
+
+fn over(mut l: ObservedLink, lower: u32) -> ObservedLink {
+    l.stack.link = Some(lower);
+    l
+}
+
+fn vlan(index: u32, name: &str, lower: u32, protocol: u16) -> ObservedLink {
+    let mut l = over(link(index, name, Some("vlan")), lower);
+    l.stack.vlan = Some(Vlan { id: 7, protocol });
+    l
+}
+
+fn ppp_link(index: u32, name: &str) -> ObservedLink {
+    let mut l = link(index, name, Some("ppp"));
+    l.ppp = true;
+    l.stack.ether = false;
+    l
+}
+
+/// The test system: every device kind FR-OFL-3 names.
+fn links() -> BTreeMap<u32, ObservedLink> {
+    let mut tun = link(13, "tun0", Some("tun"));
+    tun.stack.ether = false;
+    let mut filtering = link(17, "br-vf", Some("bridge"));
+    filtering.stack.vlan_filtering = Some(true);
+    let mut gre = link(19, "gre1", None);
+    gre.stack.ether = false;
+    [
+        link(1, "eth0", None),
+        link(2, "eth1", None),
+        port(link(3, "eth2", None), 10),
+        port(link(4, "wlan0", None), 10),
+        port(link(5, "tap0", Some("tun")), 10),
+        over(link(6, "veth0", Some("veth")), 99),
+        over(link(7, "lan1", None), 1),
+        link(8, "lan2", Some("dsa")),
+        link(9, "bond0", Some("bond")),
+        link(10, "br-lan", Some("bridge")),
+        vlan(11, "eth1.7", 2, ETH_P_8021Q),
+        vlan(12, "eth1.8", 2, ETH_P_8021AD),
+        tun,
+        link(14, "tap1", Some("tun")),
+        port(link(15, "eth3", None), 9),
+        vlan(16, "br-lan.7", 10, ETH_P_8021Q),
+        filtering,
+        link(18, "br-bad", Some("bridge")),
+        gre,
+        port(link(20, "bond1", Some("bond")), 18),
+        vlan(21, "eth1.7.9", 11, ETH_P_8021Q),
+        ppp_link(30, "ppp0"),
+        ppp_link(31, "ppp1"),
+        ppp_link(32, "ppp2"),
+        link(40, "wg0", Some("wireguard")),
+    ]
+    .into_iter()
+    .map(|l| (l.index, l))
+    .collect()
+}
+
+fn check(name: &str, ppp: &BTreeMap<String, PppIdentity>, sessions: &[&str]) -> Eligibility {
+    let links = links();
+    let sessions: BTreeSet<String> = sessions.iter().map(|s| (*s).to_owned()).collect();
+    Inputs {
+        links: &links,
+        ppp,
+        pppoe_devices: &sessions,
+    }
+    .eligibility(name, true)
+}
+
+fn eligible(names: &[&str]) -> Eligibility {
+    Eligibility::Eligible(names.iter().map(|s| (*s).to_owned()).collect())
+}
+
+fn unsupported(u: Unsupported) -> Eligibility {
+    Eligibility::NotEligible(Reason::Unsupported(u))
+}
+
+fn below(device: &str, why: Unsupported) -> Unsupported {
+    Unsupported::below(device, why)
+}
+
+/// FR-OFL-3 per device kind (design note 11 D3, F12, owner O1).
+#[test]
+fn eligibility_follows_the_device_kind() {
+    let none = BTreeMap::new();
+    let c = |name| check(name, &none, &[]);
+    // Plain Ethernet: a card, a veth, Wi-Fi as a bridge port.
+    assert_eq!(c("eth0"), eligible(&["eth0"]));
+    assert_eq!(c("veth0"), eligible(&["veth0"]), "a veth names its peer");
+    // A bridge without VLAN filtering: its ports, Ethernet, Wi-Fi and TAP.
+    assert_eq!(c("br-lan"), eligible(&["br-lan", "eth2", "wlan0", "tap0"]));
+    assert_eq!(c("br-vf"), unsupported(Unsupported::VlanFiltering));
+    assert_eq!(
+        c("br-bad"),
+        unsupported(below("bond1", Unsupported::Kind("bond".into())))
+    );
+    // VLANs: 802.1Q over plain Ethernet only.
+    assert_eq!(c("eth1.7"), eligible(&["eth1.7", "eth1"]));
+    assert_eq!(c("eth1.8"), unsupported(Unsupported::VlanProtocol(ETH_P_8021AD)));
+    assert_eq!(
+        c("br-lan.7"),
+        unsupported(below("br-lan", Unsupported::Kind("bridge".into())))
+    );
+    assert_eq!(
+        c("eth1.7.9"),
+        unsupported(below("eth1.7", Unsupported::Kind("vlan".into())))
+    );
+    // Every other kind, with the reason.
+    assert_eq!(c("lan1"), unsupported(Unsupported::DsaPort), "DSA before Linux 6.2");
+    assert_eq!(c("lan2"), unsupported(Unsupported::DsaPort));
+    assert_eq!(c("bond0"), unsupported(Unsupported::Kind("bond".into())));
+    assert_eq!(c("tun0"), unsupported(Unsupported::Kind("tun".into())));
+    assert_eq!(
+        c("tap1"),
+        unsupported(Unsupported::Kind("tun".into())),
+        "TAP only as a port"
+    );
+    assert_eq!(c("gre1"), unsupported(Unsupported::NotEthernet));
+    assert_eq!(c("wg0"), unsupported(Unsupported::Kind("wireguard".into())));
+    // A configured interface that is a port of another device.
+    assert_eq!(c("eth3"), unsupported(Unsupported::Port("bond0".into())));
+    assert_eq!(c("eth2"), unsupported(Unsupported::Port("br-lan".into())));
+    assert_eq!(c("missing0"), Eligibility::NotEligible(Reason::Absent));
+    let links = links();
+    let empty = BTreeSet::new();
+    let inputs = Inputs {
+        links: &links,
+        ppp: &none,
+        pppoe_devices: &empty,
+    };
+    assert_eq!(
+        inputs.eligibility("eth0", false),
+        Eligibility::NotEligible(Reason::Disabled)
+    );
+    assert_eq!(
+        Reason::Unsupported(below("bond1", Unsupported::Kind("bond".into()))).code(),
+        "unsupported_device"
+    );
+}
+
+/// FR-OFL-3, owner O6: an identified PPPoE device lists every session's
+/// device; otherwise the PPP device is not eligible, with the reason.
+#[test]
+fn pppoe_devices_list_every_session_device() {
+    let ppp: BTreeMap<String, PppIdentity> = [
+        ("ppp0".to_owned(), PppIdentity::Pppoe),
+        ("ppp1".to_owned(), PppIdentity::NotPppoe),
+        ("ppp2".to_owned(), PppIdentity::Unidentified),
+    ]
+    .into();
+    assert_eq!(
+        check("ppp0", &ppp, &["eth0", "eth1.7"]),
+        eligible(&["ppp0", "eth0", "eth1.7", "eth1"])
+    );
+    assert_eq!(
+        check("ppp0", &ppp, &[]),
+        Eligibility::NotEligible(Reason::PppUnidentified),
+        "no session listed"
+    );
+    assert_eq!(
+        check("ppp0", &ppp, &["eth0", "bond0"]),
+        unsupported(below("bond0", Unsupported::Kind("bond".into())))
+    );
+    assert_eq!(
+        check("ppp0", &ppp, &["eth1.8"]),
+        unsupported(below("eth1.8", Unsupported::VlanProtocol(ETH_P_8021AD)))
+    );
+    assert_eq!(
+        check("ppp0", &ppp, &["eth9"]),
+        unsupported(below("eth9", Unsupported::Missing))
+    );
+    assert_eq!(
+        check("ppp1", &ppp, &["eth0"]),
+        Eligibility::NotEligible(Reason::PppNotPppoe)
+    );
+    for name in ["ppp2", "ppp3"] {
+        assert_eq!(
+            check(name, &ppp, &["eth0"]),
+            Eligibility::NotEligible(if name == "ppp3" {
+                Reason::Absent
+            } else {
+                Reason::PppUnidentified
+            })
+        );
+    }
+}
+
+/// FR-OFL-3's order of sources: NetworkManager, then pppd on a listed
+/// device.
+#[test]
+fn ppp_identification_takes_the_first_source_that_knows() {
+    let listed: BTreeSet<String> = ["eth0".to_owned()].into();
+    let pppoe = |d: &str| Finding::Pppoe { device: d.into() };
+    use Finding::{NotPppoe, Unknown};
+    assert_eq!(ppp::identify(&pppoe("eth0"), &NotPppoe, &listed), PppIdentity::Pppoe);
+    assert_eq!(ppp::identify(&NotPppoe, &pppoe("eth0"), &listed), PppIdentity::NotPppoe);
+    assert_eq!(ppp::identify(&Unknown, &pppoe("eth0"), &listed), PppIdentity::Pppoe);
+    assert_eq!(
+        ppp::identify(&Unknown, &pppoe("eth1"), &listed),
+        PppIdentity::Unidentified,
+        "pppd's plugin on a device no session uses"
+    );
+    assert_eq!(ppp::identify(&Unknown, &NotPppoe, &listed), PppIdentity::NotPppoe);
+    assert_eq!(ppp::identify(&Unknown, &Unknown, &listed), PppIdentity::Unidentified);
+}
+
+#[test]
+fn pppoe_sessions_are_read_from_the_kernel_table() {
+    let header = "Id       Address              Device\n";
+    assert_eq!(ppp::session_devices(header), Some(BTreeSet::new()));
+    let two = format!("{header}0000A1B2 52:54:00:12:34:56     eth0\n00000007 52:54:00:12:34:57   eth1.7\n");
+    assert_eq!(
+        ppp::session_devices(&two),
+        Some(["eth0".to_owned(), "eth1.7".to_owned()].into())
+    );
+    for bad in [
+        "",
+        "Id Device\n",
+        &format!("{header}0000A1B2 eth0\n"),
+        &format!("{header}zz 52:54:00:12:34:56 eth0\n"),
+        &format!("{header}0000A1B2 52:54:00:12:34 eth0\n"),
+    ] {
+        assert_eq!(ppp::session_devices(bad), None, "{bad:?}");
+    }
+}
+
+/// PLAT-6 (owner O4): the upstream release from its sources in order, and
+/// the floor.
+#[test]
+fn kernel_floor_reads_the_upstream_release() {
+    let r = |sig: Option<&str>, version: &str, name: &str| Release::from_sources(sig, version, name).unwrap();
+    // Debian 12 (min): the release name says 6.1.0, the version 6.1.190.
+    let min = r(
+        None,
+        "#1 SMP PREEMPT_DYNAMIC Debian 6.1.190-1 (2026-10-16)\n",
+        "6.1.0-54-amd64\n",
+    );
+    assert_eq!(min.version, (6, 1, 190));
+    assert!(min.offload_supported());
+    assert_eq!(min.to_string(), "6.1.190 (6.1.0-54-amd64)");
+    // Debian 13 backports (cur).
+    let cur = r(
+        None,
+        "#1 SMP PREEMPT_DYNAMIC Debian 7.1.13-1~bpo13+1 (2026-09-15)",
+        "7.1.13+deb13-amd64",
+    );
+    assert_eq!((cur.version, cur.to_string().as_str()), ((7, 1, 13), "7.1.13"));
+    // Ubuntu: the signature's last word.
+    let ubuntu = r(
+        Some("Ubuntu 7.0.0-38.38-generic 7.0.14\n"),
+        "#38-Ubuntu SMP PREEMPT_DYNAMIC Fri Sep  4 09:10:14 UTC 2026",
+        "7.0.0-38-generic",
+    );
+    assert_eq!(ubuntu.version, (7, 0, 14));
+    // Raspberry Pi OS: an epoch.
+    let pi = r(
+        None,
+        "#1 SMP PREEMPT Debian 1:6.12.25-1+rpt1 (2025-04-30)",
+        "6.12.25+rpt-rpi-v8",
+    );
+    assert_eq!(pi.version, (6, 12, 25));
+    // The release name otherwise: Debian 12's first release.
+    let old = r(None, "#1 SMP PREEMPT_DYNAMIC", "6.1.0-9-amd64");
+    assert_eq!(old.version, (6, 1, 0));
+    assert!(!old.offload_supported());
+    assert_eq!(old.floor(), Some((6, 1, 56)));
+    assert_eq!(Release::from_sources(None, "", ""), None);
+    let at = |v: (u32, u32, u32)| {
+        Release {
+            version: v,
+            name: String::new(),
+        }
+        .offload_supported()
+    };
+    for (v, ok) in [
+        ((6, 1, 55), false),
+        ((6, 1, 56), true),
+        ((6, 2, 99), false),
+        ((6, 4, 16), false),
+        ((6, 5, 5), false),
+        ((6, 5, 6), true),
+        ((6, 6, 0), true),
+        ((6, 18, 0), true),
+        ((7, 0, 0), true),
+        ((6, 0, 99), false),
+        ((5, 15, 0), false),
+    ] {
+        assert_eq!(at(v), ok, "{v:?}");
+    }
+    let sles = r(None, "", "6.4.0-150600.23.25-default");
+    assert_eq!(
+        (sles.offload_supported(), sles.floor()),
+        (false, None),
+        "no 6.4 release qualifies"
+    );
+}
+
+fn cfg(extra: &str) -> Resolved {
+    crate::config::resolved(&format!(
+        "{extra}[[downlink]]\ninterface = \"br-lan\"\n[[downlink]]\ninterface = \"eth1.7\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"eth0\"\npriority = 1\n[uplink.ipv4]\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"ppp0\"\npriority = 2\n[uplink.ipv4]\n\
+         [[uplink]]\nname = \"c\"\ninterface = \"bond0\"\npriority = 3\n[uplink.ipv4]\n"
+    ))
+}
+
+fn supported() -> Release {
+    Release {
+        version: (6, 1, 190),
+        name: "6.1.0-54-amd64".into(),
+    }
+}
+
+/// FR-OFL-1, FR-OFL-2: the plan's devices are every eligible stack, its
+/// ends the eligible interfaces; inactive reasons in their order.
+#[test]
+fn plan_lists_the_eligible_stacks() {
+    let links = links();
+    let ppp = [("ppp0".to_owned(), PppIdentity::Pppoe)].into();
+    let sessions: BTreeSet<String> = ["eth0".to_owned()].into();
+    let inputs = Inputs {
+        links: &links,
+        ppp: &ppp,
+        pppoe_devices: &sessions,
+    };
+    let c = cfg("");
+    let k = supported();
+    let p = plan(&c, Some(&k), &inputs);
+    assert_eq!(p.inactive, None);
+    let names: Vec<(&str, bool)> = p
+        .interfaces
+        .iter()
+        .map(|i| (i.name.as_str(), matches!(i.eligibility, Eligibility::Eligible(_))))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("eth0", true),
+            ("ppp0", true),
+            ("bond0", false),
+            ("br-lan", true),
+            ("eth1.7", true)
+        ]
+    );
+    let objects = p.objects.unwrap();
+    let id = |name: &str| c.uplinks.iter().find(|u| u.name == name).unwrap().id;
+    assert_eq!(
+        objects.ends,
+        [
+            ("br-lan".to_owned(), End::Downlink),
+            ("eth0".to_owned(), End::Uplink([id("a")].into())),
+            ("eth1.7".to_owned(), End::Downlink),
+            ("ppp0".to_owned(), End::Uplink([id("b")].into())),
+        ]
+        .into()
+    );
+    assert_eq!(
+        objects.devices,
+        ["br-lan", "eth0", "eth1", "eth1.7", "eth2", "ppp0", "tap0", "wlan0"]
+            .into_iter()
+            .map(String::from)
+            .collect()
+    );
+    // Without a pair (a single eligible downlink) nothing is installed.
+    let single = crate::config::resolved(
+        "[[downlink]]\ninterface = \"br-lan\"\n[[uplink]]\nname = \"c\"\ninterface = \"bond0\"\n[uplink.ipv4]\n",
+    );
+    let p = plan(&single, Some(&k), &inputs);
+    assert_eq!((p.inactive, p.objects), (None, None));
+    // The inactive reasons, the configuration's first.
+    let old = Release {
+        version: (6, 1, 27),
+        name: "6.1.0-9-amd64".into(),
+    };
+    let reason = |c: &Resolved, k: Option<&Release>| plan(c, k, &inputs).inactive.map(|i| i.code());
+    assert_eq!(reason(&c, Some(&old)), Some("kernel"));
+    assert_eq!(reason(&c, None), Some("kernel"), "no release read");
+    assert_eq!(
+        reason(&cfg("[routing]\nflow_offload = \"off\"\n"), Some(&old)),
+        Some("off")
+    );
+    assert_eq!(
+        reason(&cfg("[firewall]\nmode = \"external\"\n"), Some(&old)),
+        Some("external_mode")
+    );
+    let host = crate::config::resolved("[[uplink]]\nname = \"a\"\ninterface = \"eth0\"\n[uplink.ipv4]\n");
+    assert_eq!(reason(&host, Some(&old)), Some("host_mode"));
+    let p = plan(&c, Some(&old), &inputs);
+    assert!(
+        p.objects.is_none() && p.interfaces.len() == 5,
+        "eligibility shown while inactive"
+    );
+    // `offload = false` on a downlink.
+    let off = crate::config::resolved(
+        "[[downlink]]\ninterface = \"br-lan\"\noffload = false\n[[downlink]]\ninterface = \"eth1.7\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"eth0\"\n[uplink.ipv4]\n",
+    );
+    let p = plan(&off, Some(&k), &inputs);
+    assert_eq!(p.interfaces[1].eligibility, Eligibility::NotEligible(Reason::Disabled));
+    assert!(!p.objects.unwrap().ends.contains_key("br-lan"));
+}

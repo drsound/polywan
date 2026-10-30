@@ -1,0 +1,240 @@
+//! FR-OFL-3's eligibility of a configured interface (design note 11 D3),
+//! pure over the observed links and the PPP devices' identification: plain
+//! Ethernet devices (veth and Wi-Fi included), bridges without VLAN
+//! filtering whose ports are plain Ethernet or TAP devices (owner O1),
+//! VLANs (802.1Q) over plain Ethernet, and identified PPPoE devices whose
+//! sessions' devices are plain Ethernet or VLANs over plain Ethernet. Each
+//! eligible interface comes with its whole stack, which the flowtable lists
+//! (S8a: Linux 7.1 misdelivers when only the upper device is listed, 7.2
+//! refuses partial stacks).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::netlink::msg::{ETH_P_8021Q, ObservedLink};
+
+use super::ppp::PppIdentity;
+
+/// Whether a configured interface's connections can be accelerated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Eligibility {
+    /// Eligible, with the names of its stack's devices.
+    Eligible(BTreeSet<String>),
+    NotEligible(Reason),
+}
+
+/// Why a configured interface is not eligible (FR-OFL-3: the status shows
+/// it per interface). The words of [`Reason::code`] are provisional,
+/// pending the owner (`impl-2.1-notes/pkg11-texts.md`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// `offload = false` on its `[[uplink]]` or `[[downlink]]`.
+    Disabled,
+    /// The interface does not exist.
+    Absent,
+    /// A device offload does not support, and why.
+    Unsupported(Unsupported),
+    /// A PPP device PolyWAN cannot identify as PPPoE, or whose sessions'
+    /// devices it cannot list.
+    PppUnidentified,
+    /// A PPP device identified as another PPP link: a serial line, L2TP,
+    /// PPTP, or PPPoE run by a user-mode client.
+    PppNotPppoe,
+}
+
+/// The device kinds offload does not support (FR-OFL-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// A device of this link kind (bond, VRF, macvlan, tunnels, overlays,
+    /// VPN-type devices, and TAP devices outside a bridge).
+    Kind(String),
+    /// A device whose link type is not Ethernet, without a link kind.
+    NotEthernet,
+    /// A port of a DSA switch.
+    DsaPort,
+    /// The configured interface is a port of another device (a bridge, a
+    /// bond, a VRF).
+    Port(String),
+    /// A bridge that filters VLANs.
+    VlanFiltering,
+    /// A VLAN of another protocol than 802.1Q (802.1ad).
+    VlanProtocol(u16),
+    /// A device below the configured interface (a bridge's port, a VLAN's
+    /// lower device, a PPPoE session's device) that offload does not
+    /// support, or that does not exist.
+    Below { device: String, why: Box<Unsupported> },
+    /// A device that the stack names and that does not exist.
+    Missing,
+}
+
+impl Reason {
+    /// The reason's word in the status (provisional, pending the owner).
+    pub fn code(&self) -> &'static str {
+        match self {
+            Reason::Disabled => "disabled",
+            Reason::Absent => "absent",
+            Reason::Unsupported(_) => "unsupported_device",
+            Reason::PppUnidentified => "ppp_unidentified",
+            Reason::PppNotPppoe => "ppp_not_pppoe",
+        }
+    }
+}
+
+impl Unsupported {
+    /// `why` of `device`, a device below the configured interface.
+    pub fn below(device: &str, why: Unsupported) -> Unsupported {
+        Unsupported::Below {
+            device: device.to_owned(),
+            why: Box::new(why),
+        }
+    }
+}
+
+impl fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unsupported::Kind(k) => write!(f, "a device of kind {k}"),
+            Unsupported::NotEthernet => f.write_str("not an Ethernet device"),
+            Unsupported::DsaPort => f.write_str("a port of a DSA switch"),
+            Unsupported::Port(m) => write!(f, "a port of {m}"),
+            Unsupported::VlanFiltering => f.write_str("a bridge that filters VLANs"),
+            Unsupported::VlanProtocol(p) => write!(f, "a VLAN of protocol {p:#06x}, not 802.1Q"),
+            Unsupported::Below { device, why } => write!(f, "{device} below it is {why}"),
+            Unsupported::Missing => f.write_str("missing"),
+        }
+    }
+}
+
+/// What the eligibility reads: the observed links, the PPP devices'
+/// identification by name (an absent name is unidentified), and the
+/// devices `/proc/net/pppoe` lists for the namespace's sessions (the
+/// kernel does not tie a session to its PPP device).
+#[derive(Clone, Copy, Debug)]
+pub struct Inputs<'a> {
+    pub links: &'a BTreeMap<u32, ObservedLink>,
+    pub ppp: &'a BTreeMap<String, PppIdentity>,
+    pub pppoe_devices: &'a BTreeSet<String>,
+}
+
+impl Inputs<'_> {
+    fn by_name(&self, name: &str) -> Option<&ObservedLink> {
+        self.links.values().find(|l| l.name == name)
+    }
+
+    fn name_of(&self, index: u32) -> String {
+        self.links
+            .get(&index)
+            .map_or_else(|| format!("device {index}"), |l| l.name.clone())
+    }
+
+    /// Plain Ethernet (FR-OFL-3): link type Ethernet, without a link kind
+    /// (Ethernet cards, Wi-Fi) or a veth; with `tap`, a TAP device too (a
+    /// bridge's port, owner O1). A device without a kind that names another
+    /// as its link is a DSA port (`IFLA_LINK` is its conduit): Linux before
+    /// 6.2 gives DSA ports no kind.
+    fn plain(&self, l: &ObservedLink, tap: bool) -> Result<(), Unsupported> {
+        match l.kind.as_deref() {
+            Some("dsa") => Err(Unsupported::DsaPort),
+            None if l.stack.ether && l.stack.link.is_some() => Err(Unsupported::DsaPort),
+            None | Some("veth") if l.stack.ether => Ok(()),
+            Some("tun") if tap && l.stack.ether => Ok(()),
+            None => Err(Unsupported::NotEthernet),
+            Some(k) => Err(Unsupported::Kind(k.to_owned())),
+        }
+    }
+
+    /// A VLAN (802.1Q) over plain Ethernet: the VLAN and its lower device.
+    fn vlan(&self, l: &ObservedLink) -> Result<BTreeSet<String>, Unsupported> {
+        let vlan = l.stack.vlan.ok_or_else(|| Unsupported::Kind("vlan".into()))?;
+        if vlan.protocol != ETH_P_8021Q {
+            return Err(Unsupported::VlanProtocol(vlan.protocol));
+        }
+        let Some(lower) = l.stack.link.and_then(|i| self.links.get(&i)) else {
+            let name = l
+                .stack
+                .link
+                .map_or_else(|| "its lower device".to_owned(), |i| self.name_of(i));
+            return Err(Unsupported::below(&name, Unsupported::Missing));
+        };
+        self.plain(lower, false)
+            .map_err(|why| Unsupported::below(&lower.name, why))?;
+        Ok(BTreeSet::from([l.name.clone(), lower.name.clone()]))
+    }
+
+    /// A VLAN over plain Ethernet or plain Ethernet: a PPPoE session's
+    /// device and its stack.
+    fn vlan_or_plain(&self, l: &ObservedLink) -> Result<BTreeSet<String>, Unsupported> {
+        if l.kind.as_deref() == Some("vlan") {
+            self.vlan(l)
+        } else {
+            self.plain(l, false).map(|()| BTreeSet::from([l.name.clone()]))
+        }
+    }
+
+    /// A bridge without VLAN filtering whose ports are all plain Ethernet
+    /// or TAP devices: the bridge and its ports.
+    fn bridge(&self, l: &ObservedLink) -> Result<BTreeSet<String>, Unsupported> {
+        if l.stack.vlan_filtering == Some(true) {
+            return Err(Unsupported::VlanFiltering);
+        }
+        let mut stack = BTreeSet::from([l.name.clone()]);
+        for port in self.links.values().filter(|p| p.stack.master == Some(l.index)) {
+            self.plain(port, true)
+                .map_err(|why| Unsupported::below(&port.name, why))?;
+            stack.insert(port.name.clone());
+        }
+        Ok(stack)
+    }
+
+    /// An identified PPPoE device: the PPP device and every device the
+    /// namespace's sessions use, each plain Ethernet or a VLAN over plain
+    /// Ethernet (with its lower device).
+    fn pppoe(&self, l: &ObservedLink) -> Result<BTreeSet<String>, Reason> {
+        match self.ppp.get(&l.name) {
+            Some(PppIdentity::Pppoe) => {}
+            Some(PppIdentity::NotPppoe) => return Err(Reason::PppNotPppoe),
+            Some(PppIdentity::Unidentified) | None => return Err(Reason::PppUnidentified),
+        }
+        if self.pppoe_devices.is_empty() {
+            return Err(Reason::PppUnidentified);
+        }
+        let mut stack = BTreeSet::from([l.name.clone()]);
+        for name in self.pppoe_devices {
+            let d = self.by_name(name).ok_or(Unsupported::Missing);
+            let below = d
+                .and_then(|d| self.vlan_or_plain(d))
+                .map_err(|why| Reason::Unsupported(Unsupported::below(name, why)))?;
+            stack.extend(below);
+        }
+        Ok(stack)
+    }
+
+    /// The stack of the configured interface `name`, `offload` its
+    /// configuration key, or why it is not eligible.
+    fn stack(&self, name: &str, offload: bool) -> Result<BTreeSet<String>, Reason> {
+        if !offload {
+            return Err(Reason::Disabled);
+        }
+        let l = self.by_name(name).ok_or(Reason::Absent)?;
+        if let Some(m) = l.stack.master {
+            return Err(Reason::Unsupported(Unsupported::Port(self.name_of(m))));
+        }
+        if l.ppp {
+            return self.pppoe(l);
+        }
+        match l.kind.as_deref() {
+            Some("bridge") => self.bridge(l),
+            _ => self.vlan_or_plain(l),
+        }
+        .map_err(Reason::Unsupported)
+    }
+
+    /// The eligibility of the configured interface `name`, `offload` its
+    /// configuration key.
+    pub fn eligibility(&self, name: &str, offload: bool) -> Eligibility {
+        match self.stack(name, offload) {
+            Ok(s) => Eligibility::Eligible(s),
+            Err(r) => Eligibility::NotEligible(r),
+        }
+    }
+}

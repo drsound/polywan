@@ -1,0 +1,96 @@
+//! PLAT-6's kernel floor for offload (owner O4): 6.1.56 or later within
+//! 6.1.y, 6.5.6 or later within 6.5.y, any release from 6.6 (the release of
+//! map-element references in the preparation phase, which the retirement
+//! needs, and the repairs of the sets' garbage collection for
+//! CVE-2023-4244); no 6.2.y to 6.4.y release has them all. The upstream
+//! release is read from `/proc/version_signature` when present (Ubuntu),
+//! else from the `Debian [epoch:]x.y.z` token of the kernel's version
+//! string, else from the release name (Debian's `6.1.0-54-amd64` is
+//! 6.1.190).
+
+use std::fmt;
+
+use crate::checks;
+
+/// The first release of each series before 6.6 that has offload's fixes.
+const SERIES_FLOORS: [(u32, u32, u32); 2] = [(6, 1, 56), (6, 5, 6)];
+
+/// The running kernel's upstream release and its release name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: (u32, u32, u32),
+    /// `uname -r`.
+    pub name: String,
+}
+
+impl Release {
+    /// The upstream release from the three sources, in PLAT-6's order:
+    /// `/proc/version_signature` (`signature`), the version string
+    /// (`uname -v`, `version`), the release name (`uname -r`, `name`).
+    /// `None` when none gives a version.
+    pub fn from_sources(signature: Option<&str>, version: &str, name: &str) -> Option<Release> {
+        let upstream = signature
+            .and_then(|s| s.split_whitespace().last())
+            .and_then(checks::version)
+            .or_else(|| debian(version))
+            .or_else(|| checks::version(name))?;
+        Some(Release {
+            version: upstream,
+            name: name.trim().to_owned(),
+        })
+    }
+
+    /// The running kernel's ([`Release::from_sources`] of `/proc`).
+    pub fn running() -> Option<Release> {
+        let read = |p: &str| std::fs::read_to_string(p).ok();
+        Release::from_sources(
+            read("/proc/version_signature").as_deref(),
+            &read("/proc/sys/kernel/version").unwrap_or_default(),
+            &read("/proc/sys/kernel/osrelease").unwrap_or_default(),
+        )
+    }
+
+    /// Whether offload's fixes are in this release (PLAT-6).
+    pub fn offload_supported(&self) -> bool {
+        match self.floor() {
+            Some(floor) => self.version >= floor,
+            None => self.version >= (6, 6, 0),
+        }
+    }
+
+    /// The release to reach within this series' stable releases: `None`
+    /// when no release of the series qualifies (6.2 to 6.4) or the series
+    /// is 6.6 or later.
+    pub fn floor(&self) -> Option<(u32, u32, u32)> {
+        let (major, minor, _) = self.version;
+        SERIES_FLOORS.into_iter().find(|f| (f.0, f.1) == (major, minor))
+    }
+}
+
+impl fmt::Display for Release {
+    /// `6.1.190 (6.1.0-54-amd64)`: the upstream release, then the release
+    /// name when it differs.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (a, b, c) = self.version;
+        let upstream = format!("{a}.{b}.{c}");
+        if self.name.is_empty() || self.name.starts_with(&upstream) {
+            f.write_str(&upstream)
+        } else {
+            write!(f, "{upstream} ({})", self.name)
+        }
+    }
+}
+
+/// The `Debian [epoch:]x.y.z-…` token of a version string (Debian,
+/// Raspberry Pi OS).
+fn debian(version: &str) -> Option<(u32, u32, u32)> {
+    let mut words = version.split_whitespace();
+    while let Some(w) = words.next() {
+        if w == "Debian" {
+            let token = words.next()?;
+            let token = token.split_once(':').map_or(token, |(_, v)| v);
+            return checks::version(token);
+        }
+    }
+    None
+}

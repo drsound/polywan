@@ -119,6 +119,20 @@ async fn routes(c: &Client, f: Family, table: u32) -> Vec<ObservedRoute> {
 
 /// `ip rule show` of PolyWAN's range, whitespace collapsed, without the
 /// protocol.
+/// The links of a dump, by index.
+async fn links(c: &Client) -> std::collections::BTreeMap<u32, ObservedLink> {
+    c.dump(msg::link_dump().into())
+        .await
+        .unwrap()
+        .routing()
+        .filter_map(|m| match m {
+            RouteNetlinkMessage::NewLink(l) => ObservedLink::parse(l),
+            _ => None,
+        })
+        .map(|l| (l.index, l))
+        .collect()
+}
+
 fn ip_rules(f: Family) -> BTreeSet<String> {
     let flag = if f == Family::V4 { "-4" } else { "-6" };
     let out = Command::new("ip").args([flag, "rule", "show"]).output().expect("ip");
@@ -464,17 +478,8 @@ async fn links_and_addresses_are_parsed() {
     private_netns();
     let (d1, _) = topology();
     let c = Client::new().unwrap();
-    let links: Vec<ObservedLink> = c
-        .dump(msg::link_dump().into())
-        .await
-        .unwrap()
-        .routing()
-        .filter_map(|m| match m {
-            RouteNetlinkMessage::NewLink(l) => ObservedLink::parse(l),
-            _ => None,
-        })
-        .collect();
-    let l = links.iter().find(|l| l.name == "d1").unwrap();
+    let links = links(&c).await;
+    let l = links.values().find(|l| l.name == "d1").unwrap();
     assert_eq!(l.index, d1);
     assert!(l.up && !l.point_to_point);
     let mut seen = BTreeSet::new();
@@ -490,6 +495,57 @@ async fn links_and_addresses_are_parsed() {
         }
     }
     assert_eq!(seen, ["192.0.2.2", "2001:db8:1::2"].map(String::from).into());
+}
+
+/// FR-OFL-3 (design note 11 D3) on the kernel's own link dump: the
+/// attributes the offload's eligibility reads, and its verdicts for the
+/// device kinds a namespace can hold (a physical card is a veth here).
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn offload_eligibility_reads_the_kernels_links() {
+    use polywan::offload::eligible::{Eligibility, Inputs, Reason, Unsupported};
+    private_netns();
+    sh(
+        "ip link add ofa0 type veth peer name ofa1 && ip link add ofb0 type veth peer name ofb1 \
+        && ip link add ofbr type bridge && ip link set ofb0 master ofbr \
+        && ip tuntap add oftap mode tap && ip link set oftap master ofbr \
+        && ip tuntap add oftun mode tun && ip link add ofdm type dummy \
+        && ip link add link ofa0 name ofv7 type vlan id 7 \
+        && ip link add link ofa1 name ofq8 type vlan proto 802.1ad id 8 \
+        && ip link add ofvf type bridge vlan_filtering 1 \
+        && for d in ofa0 ofa1 ofb0 ofb1 ofbr oftap ofv7; do ip link set $d up; done",
+    );
+    let links = links(&Client::new().unwrap()).await;
+    let by = |n: &str| links.values().find(|l| l.name == n).unwrap();
+    assert_eq!(by("ofv7").stack.link, Some(by("ofa0").index));
+    assert_eq!(by("ofa0").stack.link, Some(by("ofa1").index), "a veth's peer");
+    assert_eq!(by("ofb0").stack.master, Some(by("ofbr").index));
+    assert_eq!(by("ofbr").stack.vlan_filtering, Some(false));
+    assert_eq!(by("ofa0").stack.address.len(), 6);
+    assert!(by("ofa0").stack.operstate.is_some());
+    assert!(by("oftap").stack.ether && !by("oftun").stack.ether);
+    let (ppp, sessions) = (Default::default(), Default::default());
+    let inputs = Inputs {
+        links: &links,
+        ppp: &ppp,
+        pppoe_devices: &sessions,
+    };
+    let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+    let no = |u| Eligibility::NotEligible(Reason::Unsupported(u));
+    assert_eq!(inputs.eligibility("ofa0", true), Eligibility::Eligible(set(&["ofa0"])));
+    assert_eq!(
+        inputs.eligibility("ofbr", true),
+        Eligibility::Eligible(set(&["ofbr", "ofb0", "oftap"]))
+    );
+    assert_eq!(
+        inputs.eligibility("ofv7", true),
+        Eligibility::Eligible(set(&["ofv7", "ofa0"]))
+    );
+    assert_eq!(inputs.eligibility("ofq8", true), no(Unsupported::VlanProtocol(0x88a8)));
+    assert_eq!(inputs.eligibility("ofvf", true), no(Unsupported::VlanFiltering));
+    assert_eq!(inputs.eligibility("oftap", true), no(Unsupported::Port("ofbr".into())));
+    assert_eq!(inputs.eligibility("oftun", true), no(Unsupported::Kind("tun".into())));
+    assert_eq!(inputs.eligibility("ofdm", true), no(Unsupported::Kind("dummy".into())));
 }
 
 /// Nexthop object messages, which PolyWAN parses itself (FR-DISC-3, IMPL-2):

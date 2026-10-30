@@ -43,6 +43,7 @@ pub mod nftctl;
 pub mod nftscan;
 pub mod notifytest;
 pub mod observer;
+pub mod offload;
 pub mod overlay;
 pub mod plan;
 pub mod probe;
