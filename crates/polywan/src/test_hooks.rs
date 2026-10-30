@@ -90,6 +90,38 @@ pub fn slow_persistence() {
     }
 }
 
+/// `POLYWAN_TEST_HOLD_NFT`: a control file holding part of the name of an
+/// nftables lane's step ([`step`]'s names); while it exists and holds such
+/// a part, the application of that step waits before it begins, in flight
+/// as a slow one would be (AS-73: an event during an application, an
+/// application waiting when a retirement completes). Each wait appends the
+/// step's name to `<file>.held`, so that a scenario knows the lane is held.
+#[cfg(feature = "test-hooks")]
+pub async fn hold_nft(step: &str) {
+    use std::io::Write;
+
+    let Some(path) = std::env::var_os("POLYWAN_TEST_HOLD_NFT").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let holds = || {
+        std::fs::read_to_string(&path).is_ok_and(|t| {
+            let t = t.trim();
+            !t.is_empty() && step.contains(t)
+        })
+    };
+    if !holds() {
+        return;
+    }
+    let mut held = path.clone().into_os_string();
+    held.push(".held");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(held) {
+        let _ = writeln!(f, "{step}");
+    }
+    while holds() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// `POLYWAN_TEST_MAIL_TIMES`: `MINUTE_MS,DEADLINE_MS`, the length of the
 /// minute of email retries and of the rolling hour, and the sendmail
 /// deadline, so that a scenario can cross them (AS-07, AS-25).
@@ -247,6 +279,9 @@ pub fn offload_install() -> bool {
 
 #[cfg(not(feature = "test-hooks"))]
 pub fn slow_persistence() {}
+
+#[cfg(not(feature = "test-hooks"))]
+pub async fn hold_nft(_step: &str) {}
 
 #[cfg(not(feature = "test-hooks"))]
 pub fn mail_times(default: crate::mail::Times) -> crate::mail::Times {

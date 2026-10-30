@@ -780,10 +780,11 @@ struct Daemon {
     /// Other senders' rtnetlink messages that could not be decoded
     /// (security review 11a 3b1, I1).
     undecodable: u64,
-    /// A retirement just completed: the next pass goes before the next
-    /// retirement, so that one waiting application of PolyWAN's dispatches
-    /// first and retirements never hold the lane back to back (FR-OFL-5,
-    /// night decision 25; security M1 of 3b1).
+    /// A retirement just completed: the next pass that finds the nftables
+    /// lane free goes before the next retirement, so that one waiting
+    /// application of PolyWAN's dispatches first and retirements never
+    /// hold the lane back to back (FR-OFL-5, night decision 25; security
+    /// M1 of 3b1).
     retire_yield: bool,
     /// Routing notifications were lost, or a dump was interrupted: owed
     /// until a resynchronisation's dump completes uninterrupted (FR-OFL-9's
@@ -8452,8 +8453,15 @@ impl Daemon {
             if self.dirty {
                 self.offload_plan();
             }
-            let yielded = std::mem::take(&mut self.retire_yield);
-            if !yielded {
+            // The yield lasts until a pass finds the lane free: an ended
+            // `nft` child not yet retired holds the pass back too (PK7-D27),
+            // and its retirement wakes the next one.
+            let yielding = self.retire_yield;
+            let yielded = yielding && self.nft_lane_free();
+            if yielded {
+                self.retire_yield = false;
+            }
+            if !yielding {
                 self.dispatch_retirement();
             }
             if self.dirty {

@@ -82,10 +82,9 @@ fn start_prepared(t: &Topology, mut f: Polywan) -> Result<Polywan> {
 /// nftables table (`ruleset`), an MTU change of a listed device (`link`,
 /// or `foreign_routing` when the kernel notifies its routes first);
 /// a promiscuity toggle of a listed device retires nothing. The start's
-/// replacement is the start's retirement (`startup`). Pending cases: a
-/// Router Advertisement lifetime, a neighbour's new address, a
-/// forwarding-database move, a resynchronisation, 6 hours with an
-/// injected clock, a burst, an event during another application (3b2, 3c).
+/// replacement is the start's retirement (`startup`). The neighbour,
+/// forwarding-database, periodic and in-flight cases follow below; pending:
+/// a Router Advertisement lifetime, a resynchronisation, a burst.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
@@ -173,9 +172,10 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
 
 /// AS-73 (part): a neighbour's new link-layer address on a listed device
 /// retires (`neighbour`), and so does its return; a state change with the
-/// same address does not (FR-OFL-5, design note 11 D6). Pending: a
-/// forwarding-database move on a bridge downlink, an eviction from a full
-/// cache (owner O2, covered by unit tests).
+/// same address does not (FR-OFL-5, design note 11 D6); a neighbour the
+/// cache does not know retires (O2). A VXLAN device's forwarding entries,
+/// which carry a remote address, a port and a VNI, are decoded: the strict
+/// subscription goes on (security review 11a 3b2, I-b).
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as73_a_neighbours_new_address_retires() -> Result<()> {
@@ -208,6 +208,230 @@ fn as73_a_neighbours_new_address_retires() -> Result<()> {
     neighbour(&mac, "reachable")?;
     f.wait_log(&t, completed, before + 2, Duration::from_secs(2))?;
     wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    // An address the cache does not know.
+    t.router()
+        .sh("ip neigh replace 198.51.100.77 lladdr 02:00:00:00:00:77 nud reachable dev lan")?;
+    f.wait_log(&t, completed, before + 3, Duration::from_secs(2))?;
+    // A VXLAN device's entries (on a device offload does not watch).
+    t.router()
+        .sh("ip link add vx0 type vxlan id 42 dstport 4789 && ip link set vx0 up \
+         && bridge fdb append 00:00:00:00:00:00 dev vx0 dst 192.0.2.50 \
+         && bridge fdb add 02:00:00:00:00:62 dev vx0 dst 192.0.2.51 self permanent")?;
+    std::thread::sleep(Duration::from_millis(300));
+    let lost = "offload suspended until the neighbours are read again";
+    assert!(!f.log().contains(lost), "{}", f.log());
+    t.router()
+        .sh("ip neigh replace 198.51.100.78 lladdr 02:00:00:00:00:78 nud reachable dev lan")?;
+    f.wait_log(&t, completed, before + 4, Duration::from_secs(2))?;
+    assert!(!f.log().contains(lost), "{}", f.log());
+    Ok(())
+}
+
+/// The router's bridge downlink, with the bridge's ageing time `ageing`
+/// (centiseconds) set before the daemon starts: a later change is a link
+/// change of a listed stack, which retires.
+fn bridge_downlink(ageing: Option<u32>) -> Result<Topology> {
+    let t = build_with(testbed::Options {
+        downlink: testbed::Downlink::Bridge,
+        ..testbed::Options::default()
+    });
+    if let Some(a) = ageing {
+        t.router().sh(&format!("ip link set lan type bridge ageing_time {a}"))?;
+    }
+    Ok(t)
+}
+
+/// Whether the bridge `lan` holds an entry for `mac`.
+fn fdb_holds(t: &Topology, mac: &str) -> Result<bool> {
+    Ok(t.router().sh("bridge fdb show br lan")?.contains(mac))
+}
+
+/// AS-73 (part, FR-OFL-5, FR-OFL-11): on a bridge downlink, a client's
+/// forwarding entry that ages out retires nothing, nor does its return on
+/// the same port (the cache keeps the last port); back on another port
+/// after its ageing, it retires (`neighbour`). An entry the cache does not
+/// know retires too.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_a_forwarding_move_after_ageing_retires() -> Result<()> {
+    // 3 s: the bridge removes an entry within a few seconds more.
+    let t = bridge_downlink(Some(300))?;
+    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let completed = "offload retirement completed: cause neighbour";
+    let mac = "02:00:00:00:00:51";
+    let learn = |port: &str| {
+        t.router()
+            .sh(&format!("bridge fdb replace {mac} dev {port} master dynamic"))
+    };
+    let aged = || {
+        t.wait_for("the entry's ageing", Duration::from_secs(15), || {
+            Ok(!fdb_holds(&t, mac)?)
+        })
+    };
+    let before = f.log().matches(completed).count();
+    // Without VLAN filtering the bridge adds an entry for VLAN 0 and one
+    // for the port's VLAN 1: one batch or two.
+    learn("lan-client")?;
+    f.wait_log(&t, completed, before + 1, Duration::from_secs(2))
+        .context("an unknown entry")?;
+    std::thread::sleep(Duration::from_millis(300));
+    let learnt = f.log().matches(completed).count();
+    aged()?;
+    learn("lan-client")?;
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        f.log().matches(completed).count(),
+        learnt,
+        "the ageing or the return on the same port retired"
+    );
+    aged()?;
+    std::thread::sleep(Duration::from_millis(300));
+    learn("lan-ctr")?;
+    f.wait_log(&t, completed, learnt + 1, Duration::from_secs(2))
+        .context("back on another port")?;
+    Ok(())
+}
+
+/// AS-73 (part, FR-OFL-5, owner 2026-10-30): more forwarding entries on a
+/// listed bridge than PolyWAN keeps report `offload_neighbour_overflow`,
+/// naming the bridge, and an address it does not know still retires.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_an_overflowing_bridge_is_named_and_unknown_addresses_retire() -> Result<()> {
+    let t = bridge_downlink(None)?;
+    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let entries = ::polywan::offload::neigh::CAPACITY + 500;
+    let batch = f.dir.join("fdb.batch");
+    let text: String = (0..entries)
+        .map(|i| {
+            format!(
+                "fdb add 02:aa:00:00:{:02x}:{:02x} dev lan-ctr master static\n",
+                i >> 8,
+                i & 0xff
+            )
+        })
+        .collect();
+    std::fs::write(&batch, text)?;
+    t.router().sh(&format!("bridge -batch {}", batch.display()))?;
+    f.wait_log(
+        &t,
+        "lan has more neighbour or forwarding entries than offload keeps",
+        1,
+        Duration::from_secs(60),
+    )?;
+    let overflow = |s: &serde_json::Value| {
+        s["findings"]
+            .as_array()
+            .and_then(|v| v.iter().find(|f| f["code"] == "offload_neighbour_overflow"))
+            .cloned()
+    };
+    let mut finding = None;
+    t.wait_for("the overflow's finding", Duration::from_secs(5), || {
+        finding = overflow(&f.status()?);
+        Ok(finding.is_some())
+    })?;
+    let finding = finding.context("checked")?;
+    assert!(finding.to_string().contains("lan has more addresses"), "{finding}");
+    // Once the flood's retirements settled, an address the cache does not
+    // know still retires.
+    let completed = "offload retirement completed";
+    let mut last = f.log().matches(completed).count();
+    t.wait_for("the flood's retirements to settle", Duration::from_secs(60), || {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = f.log().matches(completed).count();
+        Ok(std::mem::replace(&mut last, now) == now)
+    })?;
+    t.router()
+        .sh("bridge fdb add 02:bb:00:00:00:01 dev lan-ctr master static")?;
+    f.wait_log(&t, completed, last + 1, Duration::from_secs(5))?;
+    Ok(())
+}
+
+/// The nftables lane's steps in the faults file from `from` on: the
+/// applications of elements and the retirements.
+fn lane_steps(faults: &Faults, from: usize) -> Vec<String> {
+    faults
+        .steps()
+        .into_iter()
+        .skip(from)
+        .filter(|s| s == ELEMENTS || s == RETIRE)
+        .collect()
+}
+
+const ELEMENTS: &str = "apply the nftables elements";
+const RETIRE: &str = "retire the offload objects";
+
+/// AS-73 (part, FR-OFL-5, night decision 25): a batch whose 20 ms elapse
+/// while one of PolyWAN's nftables applications runs (an element change of
+/// the kill switch's local networks, held in flight by a test hook) starts
+/// when that application completes; an application waiting when a
+/// retirement completes, with another batch pending, goes first, and that
+/// batch's retirement follows it.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_retirements_wait_for_an_application_in_flight() -> Result<()> {
+    let t = build();
+    // The kill switch keeps the local networks in sets of PolyWAN's table;
+    // its overlay need not exist.
+    let mut f = t.prepare_polywan(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "overlay_kill_switch = true\noverlay_kill_switch_allow_local_network = true",
+        "[[overlay]]\ninterface = \"wg0\"\n",
+    ))?;
+    let faults = Faults::new(&mut f);
+    let hold = f.dir.join("hold");
+    f.set_env("POLYWAN_TEST_HOLD_NFT", &hold.display().to_string());
+    let f = start_prepared(&t, f)?;
+    let mut held = 0;
+    let mut wait_held = |what: &str| {
+        held += 1;
+        let path = hold.with_extension("held");
+        t.wait_for(what, Duration::from_secs(3), || {
+            Ok(std::fs::read_to_string(&path).unwrap_or_default().lines().count() >= held)
+        })
+    };
+    let completed = "offload retirement completed";
+    // An on-link private route on A: a local network (an element change)
+    // and another program's route (a retirement's event).
+    let from = faults.steps().len();
+    let before = f.log().matches(completed).count();
+    std::fs::write(&hold, ELEMENTS)?;
+    t.router().sh("ip route add 10.71.0.0/24 dev wana")?;
+    wait_held("the elements held")?;
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(f.log().matches(completed).count(), before, "a retirement ran meanwhile");
+    std::fs::remove_file(&hold)?;
+    f.wait_log(&t, completed, before + 1, Duration::from_secs(2))?;
+    let steps = lane_steps(&faults, from);
+    assert!(steps.starts_with(&[ELEMENTS.into(), RETIRE.into()]), "{steps:?}");
+    // A retirement held; meanwhile another event and an element change.
+    std::thread::sleep(Duration::from_millis(300));
+    let from = faults.steps().len();
+    let before = f.log().matches(completed).count();
+    std::fs::write(&hold, RETIRE)?;
+    t.router().sh("ip route add 192.0.2.0/24 dev lo table 4242")?;
+    wait_held("the retirement held")?;
+    t.router().sh("ip route del 10.71.0.0/24 dev wana")?;
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::remove_file(&hold)?;
+    f.wait_log(&t, completed, before + 2, Duration::from_secs(2))?;
+    let steps = lane_steps(&faults, from);
+    assert!(
+        steps.starts_with(&[RETIRE.into(), ELEMENTS.into(), RETIRE.into()]),
+        "{steps:?}\n{}",
+        f.log()
+            .lines()
+            .rev()
+            .take(60)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    t.router().sh("ip route del 192.0.2.0/24 dev lo table 4242")?;
     Ok(())
 }
 

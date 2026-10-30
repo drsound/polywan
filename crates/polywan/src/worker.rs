@@ -855,6 +855,7 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
                     crate::nft::Change::Retire(_) => "retire the offload objects".to_owned(),
                     crate::nft::Change::RemoveOffload => "remove the offload objects".to_owned(),
                 };
+                crate::test_hooks::hold_nft(&step).await;
                 let text = crate::test_hooks::step(step)
                     .map_err(|e| e.to_string())
                     .and_then(|()| crate::state::boottime_ms().map_err(|e| format!("reading CLOCK_BOOTTIME: {e}")))
