@@ -136,7 +136,16 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
     // Promiscuity is no trigger (S8b Q5): accelerated before the toggle
     // (after the last undo's retirement), still accelerated after it.
     for d in dsts {
-        wait_offloaded(&t, d, true, Duration::from_secs(5)).context("before the promiscuity toggle")?;
+        wait_offloaded(&t, d, true, Duration::from_secs(5)).with_context(|| {
+            let log = f.log();
+            let tail: String = log.chars().skip(log.chars().count().saturating_sub(6000)).collect();
+            format!(
+                "before the promiscuity toggle; ruleset counters:\n{}\nlog tail:\n{tail}",
+                t.router()
+                    .sh("nft list counters table inet polywan")
+                    .unwrap_or_default()
+            )
+        })?;
     }
     let before = f.log().matches("offload retirement completed").count();
     let handle = flowtable_handle(&t)?;
