@@ -118,7 +118,7 @@ where
     loop {
         tokio::time::sleep(pause).await;
         let lost = match Subscription::new(&[groups::NEIGH], receive_buffer) {
-            Ok(sub) => match follow(sub, &mut control, &send).await {
+            Ok(sub) => match follow(sub.strict(), &mut control, &send).await {
                 Some(lost) => lost,
                 None => return,
             },
@@ -137,18 +137,27 @@ where
     }
 }
 
-/// Dumps, then forwards the notifications and dumps again when asked;
-/// returns why notifications were lost, `None` when the State is gone.
+/// The result of a dump: the devices it read, their entries and whether
+/// they all fitted.
+type DumpResult = Result<(BTreeSet<u32>, Vec<Entry>, bool), String>;
+
+/// Forwards the notifications, and dumps at the start, when the watched
+/// devices change and when the State asks, concurrently, so that a long
+/// dump never holds a notification back (Codex PK11A-R25): the State takes
+/// a dump's entries only for what no notification since its beginning
+/// touched (R26). Returns why notifications were lost, `None` when the
+/// State is gone.
 async fn follow<F, Fut>(mut sub: Subscription, control: &mut Control, send: &F) -> Option<String>
 where
     F: Fn(Neighbours) -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    let undecodable = sub.undecodable();
     let mut due = Some(Instant::now());
     let mut allowed = Instant::now();
+    let mut dumping: Option<std::pin::Pin<Box<dyn std::future::Future<Output = DumpResult> + Send>>> = None;
     loop {
-        if let Some(at) = due
+        if dumping.is_none()
+            && let Some(at) = due
             && at <= Instant::now()
         {
             due = None;
@@ -156,23 +165,18 @@ where
             if !send(Neighbours::DumpBegins).await {
                 return None;
             }
-            let (entries, complete) = match dump(&watched).await {
-                Ok(d) => d,
-                Err(e) => return Some(format!("neighbour dump: {e}")),
-            };
-            // In bounded parts, so that the State handles other work
-            // between them.
-            for part in entries.chunks(BATCH) {
-                if !send(Neighbours::Dump(part.to_vec())).await {
-                    return None;
-                }
-            }
-            if !send(Neighbours::Synced { watched, complete }).await {
-                return None;
-            }
-            allowed = Instant::now() + if complete { SPACING } else { SPACING_OVERFLOW };
-            continue;
+            dumping = Some(Box::pin(async move {
+                let (entries, complete) = dump(&watched).await?;
+                Ok((watched, entries, complete))
+            }));
         }
+        let wake = due.filter(|_| dumping.is_none());
+        let dump_done = async {
+            match dumping.as_mut() {
+                Some(d) => d.await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             n = sub.next() => {
                 let first = match n {
@@ -204,9 +208,24 @@ where
                 if overrun {
                     return Some("neighbour notifications were lost (ENOBUFS)".to_owned());
                 }
-                if sub.undecodable() != undecodable {
-                    return Some("a neighbour notification could not be decoded".to_owned());
+            }
+            done = dump_done => {
+                dumping = None;
+                let (watched, entries, complete) = match done {
+                    Ok(d) => d,
+                    Err(e) => return Some(format!("neighbour dump: {e}")),
+                };
+                // In bounded parts, so that the State handles other work
+                // between them.
+                for part in entries.chunks(BATCH) {
+                    if !send(Neighbours::Dump(part.to_vec())).await {
+                        return None;
+                    }
                 }
+                if !send(Neighbours::Synced { watched, complete }).await {
+                    return None;
+                }
+                allowed = Instant::now() + if complete { SPACING } else { SPACING_OVERFLOW };
             }
             changed = control.watched.changed() => {
                 if changed.is_err() {
@@ -217,7 +236,7 @@ where
             () = control.reseed.notified() => {
                 due.get_or_insert(allowed.max(Instant::now()));
             }
-            () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {}
+            () = tokio::time::sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {}
         }
     }
 }

@@ -312,9 +312,11 @@ pub struct Subscription {
     pending: std::collections::VecDeque<Notification>,
     /// The receive buffer, kept across drains.
     buf: Box<[u8]>,
-    /// Messages of other senders that could not be decoded, so far: each
-    /// may be a lost notification (security review 11a 3b2, I4).
-    undecodable: u64,
+    /// Whether a message of another sender that cannot be decoded, which
+    /// may be a lost notification, ends the subscription with an error at
+    /// once (security review 11a 3b2 I4, Codex PK11A-R27); otherwise it is
+    /// skipped.
+    strict: bool,
 }
 
 impl Subscription {
@@ -333,13 +335,26 @@ impl Subscription {
             seq: 0,
             pending: std::collections::VecDeque::new(),
             buf: vec![0u8; 64 << 10].into_boxed_slice(),
-            undecodable: 0,
+            strict: false,
         })
     }
 
-    /// The messages of other senders that could not be decoded so far.
-    pub fn undecodable(&self) -> u64 {
-        self.undecodable
+    /// Makes an undecodable message end the subscription: [`Subscription::next`]
+    /// and [`Subscription::drain`] fail at once (the neighbour subscription,
+    /// where it may be a missed move).
+    pub fn strict(mut self) -> Subscription {
+        self.strict = true;
+        self
+    }
+
+    fn check_undecodable(&self, n: u64) -> io::Result<()> {
+        if self.strict && n > 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a notification could not be decoded",
+            ));
+        }
+        Ok(())
     }
 
     /// Sends the fence's marker: a request for the loopback link, whose
@@ -374,7 +389,7 @@ impl Subscription {
                     // A late marker's answer (its fence ended at an
                     // overrun) is dropped.
                     let (notifications, _, undecodable) = decode(&datagram, self.port);
-                    self.undecodable += undecodable;
+                    self.check_undecodable(undecodable)?;
                     self.pending.extend(notifications);
                 }
                 Err(e) if e.raw_os_error() == Some(ENOBUFS) => return Ok(Notification::Overrun),
@@ -397,7 +412,7 @@ impl Subscription {
             match self.socket.socket_ref().recv(&mut &mut self.buf[..], MSG_DONTWAIT) {
                 Ok(n) => {
                     let (notifications, answers, undecodable) = decode(&self.buf[..n], self.port);
-                    self.undecodable += undecodable;
+                    self.check_undecodable(undecodable)?;
                     self.pending.extend(notifications);
                     if self.marker.is_some_and(|m| answers.contains(&m)) {
                         self.marker = None;
@@ -536,6 +551,26 @@ pub async fn dump_each(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Codex PK11A-R27: a message of another sender that cannot be decoded
+    /// is counted, and a strict subscription fails on it at once.
+    #[tokio::test]
+    async fn undecodable_messages_fail_a_strict_subscription() {
+        // A RTM_NEWNEIGH header whose ndmsg is cut short.
+        let mut datagram = Vec::new();
+        datagram.extend_from_slice(&20u32.to_ne_bytes());
+        datagram.extend_from_slice(&28u16.to_ne_bytes());
+        datagram.extend_from_slice(&0u16.to_ne_bytes());
+        datagram.extend_from_slice(&0u32.to_ne_bytes());
+        datagram.extend_from_slice(&0u32.to_ne_bytes());
+        datagram.extend_from_slice(&[0u8; 4]);
+        let (notifications, answers, undecodable) = decode(&datagram, 77);
+        assert!(notifications.is_empty() && answers.is_empty());
+        assert_eq!(undecodable, 1);
+        let sub = Subscription::new(&[], 1 << 16).expect("a netlink socket");
+        assert!(sub.check_undecodable(1).is_ok(), "counted only");
+        assert!(sub.strict().check_undecodable(1).is_err());
+    }
 
     #[test]
     fn extack_is_parsed_after_the_capped_header() {

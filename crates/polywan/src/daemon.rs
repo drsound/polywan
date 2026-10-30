@@ -459,9 +459,6 @@ struct NftFlight {
     /// Dispatched after a reload's commit: a replacement carrying the
     /// objects is that reload's retirement (Fable PK11A-F24).
     after_reload: bool,
-    /// The neighbour cache's evictions at the dispatch: what this
-    /// retirement covers (O2, Codex PK11A-R20).
-    neigh_mark: u64,
 }
 
 impl NftFlight {
@@ -3288,6 +3285,7 @@ impl Daemon {
         if rt.neigh_task.as_ref().is_none_or(|t| t.generation != generation) {
             return;
         }
+        let mut retires = false;
         match n {
             // Repeated while the subscription keeps failing: reported once.
             Neighbours::Lost(_) if self.neigh_resync => {}
@@ -3297,17 +3295,14 @@ impl Daemon {
                 self.offload_overrun();
             }
             Neighbours::DumpBegins => rt.neigh.dump_begins(),
+            // A dump that finds another value than the cache's retires
+            // (Codex PK11A-R26).
             Neighbours::Dump(entries) => {
                 for e in entries {
-                    rt.neigh.observe(e, false, true);
+                    retires |= rt.neigh.observe(e, false, true);
                 }
             }
             Neighbours::Synced { watched, complete } => {
-                if !complete {
-                    debug!(
-                        "the watched devices have more neighbours or forwarding entries than the cache keeps: unknown addresses retire"
-                    );
-                }
                 rt.neigh.synced(&watched, complete);
                 // The dump read every device watched now.
                 if !watched.is_empty() && watched == rt.neigh_watched {
@@ -3319,7 +3314,6 @@ impl Daemon {
                 self.dirty = true;
             }
             Neighbours::Notifications(entries) => {
-                let mut retires = false;
                 for (e, deleted) in entries {
                     // A device no longer watched: the subscription has not
                     // seen the change yet.
@@ -3327,12 +3321,48 @@ impl Daemon {
                         retires |= rt.neigh.observe(e, deleted, false);
                     }
                 }
-                if retires {
-                    self.offload_event(Cause::Neighbour);
-                }
             }
         }
+        if retires {
+            self.offload_event(Cause::Neighbour);
+        }
+        self.neigh_overflow();
         self.neigh_reseed();
+    }
+
+    /// `offload_neighbour_overflow` (FR-OFL-5, owner 2026-10-30): the
+    /// watched devices have more live entries than the cache keeps,
+    /// reported on the device with the most entries kept.
+    fn neigh_overflow(&mut self) {
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        let device = rt.neigh.overflow().map(|i| {
+            self.system
+                .links
+                .get(&i)
+                .map_or_else(|| i.to_string(), |l| l.name.clone())
+        });
+        if device == rt.neigh_overflow {
+            return;
+        }
+        let since = events::rfc3339(std::time::SystemTime::now());
+        for (name, present) in [(rt.neigh_overflow.take(), false), (device.clone(), true)] {
+            if let Some(name) = name {
+                let reason = crate::offload::state::Reason {
+                    code: Code::OffloadNeighbourOverflow,
+                    interface: Some(name),
+                };
+                rt.state.set(reason, present, &since);
+            }
+        }
+        if let Some(name) = &device {
+            warn!(
+                "{name} has more neighbour or forwarding entries than offload keeps: every address offload does not remember returns accelerated connections to the normal path"
+            );
+        }
+        rt.neigh_overflow = device;
+        self.dirty = true;
     }
 
     /// Asks the subscription for a dump when the cache wants one.
@@ -3406,6 +3436,7 @@ impl Daemon {
                 rt.neigh_watched.clear();
                 self.neigh_resync = false;
                 self.offload_resync_check();
+                self.neigh_overflow();
             }
             (Some(t), true) if rt.neigh_watched != watched => {
                 t.watch(watched.clone());
@@ -6587,7 +6618,6 @@ impl Daemon {
                     retirement,
                     forwarded_elements,
                     after_reload: self.offload_reload,
-                    neigh_mark: self.offload.as_ref().map_or(0, |rt| rt.neigh.mark()),
                 })
             }
             Err(Lost::Full) => self.dirty = true,
@@ -6616,12 +6646,12 @@ impl Daemon {
         };
         // The generator's names (`TableInputs::snapshot`).
         let names = nft::Snapshot::from_config(&self.cfg);
-        let (objects, transition) = rt.objects(&self.cfg, &names, &inputs);
         // No acceleration before the neighbour cache is seeded: a client
         // that moved before the first dump would never retire (Codex
-        // PK11A-R19); the plan and the state are reported meanwhile (Fable
-        // PK11A-F30).
-        let objects = objects.filter(|_| rt.neigh_synced);
+        // PK11A-R19); the plan is computed meanwhile (Fable PK11A-F30), the
+        // state reported once the dump completed or failed (R28).
+        let pending = !rt.neigh_synced && !self.neigh_resync;
+        let (objects, transition) = rt.objects(&self.cfg, &names, &inputs, pending);
         if let Some(t) = transition {
             info!("offload_changed: {}", t.summary);
             self.pending_events.push(
@@ -6977,9 +7007,6 @@ impl Daemon {
                 .completed(ok, std::time::Instant::now(), std::time::SystemTime::now());
             rt.started |= ok && flight.replace;
             self.retire_yield = flight.retire_only();
-            if ok {
-                rt.neigh.retired(flight.neigh_mark);
-            }
             if ok && flight.replace && flight.after_reload {
                 self.offload_reload = false;
             }

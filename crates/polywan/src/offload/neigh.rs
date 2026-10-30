@@ -7,13 +7,12 @@
 //! state changes, refreshes and ageing do not. Entries are kept after their
 //! deletion (FR-OFL-11: a bridge keeps the last port after ageing), each
 //! kind bounded at [`CAPACITY`], the oldest deleted entries evicted first.
-//! Once an entry has been evicted since the last retirement, a new entry
-//! for an address the cache does not know also retires (O2): it may be an
-//! evicted client back on another port. An unknown address also retires
-//! while the cache may miss an entry the kernel has: after a live entry's
-//! eviction or a dump that did not fit, until a dump fits (security review
-//! 11a 3b2, M1(a)), and on a device no dump has read yet. Dumps fill the
-//! cache without retiring.
+//! A notified entry the cache does not know also retires: it may be a
+//! client evicted earlier, back on another port (O2), or one a dump missed
+//! (a dump under changes can skip entries without saying so, Codex
+//! PK11A-R29). Dumps fill the cache without retiring, except where they
+//! find another value than the cache's; a notification since a dump began
+//! is newer than what the dump says (R26).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -117,6 +116,9 @@ struct Kept<V> {
     /// recently go first, after every deleted one, so that the active
     /// clients stay (Fable PK11A-F31).
     seen: u64,
+    /// The order of its last notification (0: none): a dump that began
+    /// before it knows less (Codex PK11A-R26).
+    noted: u64,
 }
 
 /// One kind's entries.
@@ -136,7 +138,8 @@ impl<K, V> Default for Kind<K, V> {
 /// What an entry did to the cache.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
-    /// Unchanged, refreshed, aged out or deleted: no retirement.
+    /// Unchanged, refreshed, aged out, deleted, or older than what a
+    /// notification said: no retirement.
     Kept,
     /// Another link-layer address, another port: a retirement.
     Moved,
@@ -144,41 +147,37 @@ enum Outcome {
     New,
 }
 
-/// What an insertion evicted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Evicted {
-    any: bool,
-    /// An entry the kernel still has.
-    live: bool,
-}
-
 impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
-    fn observe(&mut self, key: K, value: V, deleted: bool, order: u64) -> (Outcome, Evicted) {
+    /// Records an entry of a notification, or of a dump that began at
+    /// `epoch`; returns what it did and whether a live entry was evicted.
+    fn observe(&mut self, key: K, value: V, deleted: bool, order: u64, dump: Option<u64>) -> (Outcome, bool) {
         if let Some(kept) = self.entries.get_mut(&key) {
+            match dump {
+                Some(epoch) if kept.noted >= epoch => return (Outcome::Kept, false),
+                Some(_) => {}
+                None => kept.noted = order,
+            }
             if deleted {
                 kept.deleted.get_or_insert(order);
-                return (Outcome::Kept, Evicted::default());
+                return (Outcome::Kept, false);
             }
             let moved = kept.value != value;
             kept.value = value;
             kept.deleted = None;
             kept.seen = order;
-            return (if moved { Outcome::Moved } else { Outcome::Kept }, Evicted::default());
+            return (if moved { Outcome::Moved } else { Outcome::Kept }, false);
         }
         if deleted {
-            return (Outcome::Kept, Evicted::default());
+            return (Outcome::Kept, false);
         }
-        let evicted = if self.entries.len() >= CAPACITY {
-            self.evict(EVICT)
-        } else {
-            Evicted::default()
-        };
+        let evicted = self.entries.len() >= CAPACITY && self.evict(EVICT);
         self.entries.insert(
             key,
             Kept {
                 value,
                 deleted: None,
                 seen: order,
+                noted: if dump.is_some() { 0 } else { order },
             },
         );
         (Outcome::New, evicted)
@@ -186,8 +185,9 @@ impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
 
     /// Evicts `n` entries: the oldest deleted ones first, then the live
     /// ones seen least recently; one pass for many insertions, so that a
-    /// full cache under churn costs little per entry.
-    fn evict(&mut self, n: usize) -> Evicted {
+    /// full cache under churn costs little per entry. Returns whether a
+    /// live entry went.
+    fn evict(&mut self, n: usize) -> bool {
         let mut ranked: Vec<((bool, u64), K)> = self
             .entries
             .iter()
@@ -195,15 +195,15 @@ impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
             .collect();
         let n = n.min(ranked.len());
         if n == 0 {
-            return Evicted::default();
+            return false;
         }
         ranked.select_nth_unstable_by_key(n - 1, |(rank, _)| *rank);
-        let mut evicted = Evicted { any: true, live: false };
-        for ((live, _), key) in ranked.into_iter().take(n) {
-            evicted.live |= live;
+        let mut live = false;
+        for ((l, _), key) in ranked.into_iter().take(n) {
+            live |= l;
             self.entries.remove(&key);
         }
-        evicted
+        live
     }
 
     fn retain(&mut self, keep: impl Fn(&K) -> bool) {
@@ -217,59 +217,58 @@ impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
 pub struct Cache {
     neighbours: Kind<(u32, IpAddr), Vec<u8>>,
     fdb: Kind<(u32, Vec<u8>, u16), u32>,
-    /// Evictions so far, and how many of them a successful retirement
-    /// dispatched after them covered (O2; Codex PK11A-R20: an eviction
-    /// after a retirement's dispatch is not covered by it).
-    evictions: u64,
-    covered: u64,
-    /// A live entry was evicted, or a dump did not fit, since the last
-    /// dump that fitted began: the cache may miss an entry the kernel has,
-    /// whose later move would look new, so every unknown address retires
-    /// until a dump fits again (security review 11a 3b2, M1(a)); and the
-    /// same since the current dump began.
-    incomplete: bool,
-    incomplete_in_dump: bool,
-    /// The devices whose entries the last dump read: an unknown address of
-    /// another device retires (a device watched since, Fable PK11A-F29).
-    seeded: BTreeSet<u32>,
-    /// A dump is wanted.
+    /// The order at which the current dump began.
+    epoch: u64,
+    /// The watched devices have more live entries than the cache keeps: a
+    /// live entry was evicted, or a dump did not fit, since the last dump
+    /// that fitted began; and the same since the current dump began.
+    overflow: bool,
+    overflow_in_dump: bool,
+    /// A dump is wanted (to tell when the overflow ends).
     reseed: bool,
     order: u64,
 }
 
 impl Cache {
-    /// Records `entry` (a deletion when `deleted`); `dump`: from a dump.
-    /// Returns whether it retires (FR-OFL-5).
+    /// Records `entry` (a deletion when `deleted`); `dump`: from the
+    /// current dump. Returns whether it retires (FR-OFL-5): another value
+    /// than the cache's, also when a dump finds it (Codex PK11A-R26), or a
+    /// notified entry the cache does not know: a new client, one evicted,
+    /// or one a dump missed, which a dump never proves absent (R29).
     pub fn observe(&mut self, entry: Entry, deleted: bool, dump: bool) -> bool {
         self.order += 1;
-        let device = entry.device();
-        let (outcome, evicted) = match entry {
+        let dump = dump.then_some(self.epoch);
+        let (outcome, evicted_live) = match entry {
             Entry::Neighbour {
                 ifindex,
                 address,
                 lladdr,
-            } => self.neighbours.observe((ifindex, address), lladdr, deleted, self.order),
+            } => self
+                .neighbours
+                .observe((ifindex, address), lladdr, deleted, self.order, dump),
             Entry::Fdb {
                 bridge,
                 port,
                 mac,
                 vlan,
-            } => self.fdb.observe((bridge, mac, vlan), port, deleted, self.order),
+            } => self.fdb.observe((bridge, mac, vlan), port, deleted, self.order, dump),
         };
-        let unknown_retires = self.evictions > self.covered || self.incomplete || !self.seeded.contains(&device);
-        let retires = !dump && (outcome == Outcome::Moved || (outcome == Outcome::New && unknown_retires));
-        self.evictions += u64::from(evicted.any);
-        if evicted.live {
-            self.incomplete = true;
-            self.incomplete_in_dump = true;
+        if evicted_live {
+            self.overflow = true;
+            self.overflow_in_dump = true;
             self.reseed = true;
         }
-        retires
+        match outcome {
+            Outcome::Kept => false,
+            Outcome::Moved => true,
+            Outcome::New => dump.is_none(),
+        }
     }
 
     /// A dump begins.
     pub fn dump_begins(&mut self) {
-        self.incomplete_in_dump = false;
+        self.epoch = self.order + 1;
+        self.overflow_in_dump = false;
     }
 
     /// A dump of the devices `watched` completed; `complete`: every entry
@@ -277,25 +276,29 @@ impl Cache {
     pub fn synced(&mut self, watched: &BTreeSet<u32>, complete: bool) {
         self.neighbours.retain(|(ifindex, _)| watched.contains(ifindex));
         self.fdb.retain(|(bridge, ..)| watched.contains(bridge));
-        self.seeded = watched.clone();
-        self.incomplete = !complete || self.incomplete_in_dump;
-        self.reseed |= self.incomplete;
+        self.overflow = !complete || self.overflow_in_dump;
+        self.reseed |= self.overflow;
+    }
+
+    /// Whether the watched devices have more entries than the cache keeps,
+    /// and then the device with the most entries kept.
+    pub fn overflow(&self) -> Option<u32> {
+        if !self.overflow {
+            return None;
+        }
+        let mut count: BTreeMap<u32, usize> = BTreeMap::new();
+        for (ifindex, _) in self.neighbours.entries.keys() {
+            *count.entry(*ifindex).or_default() += 1;
+        }
+        for (bridge, ..) in self.fdb.entries.keys() {
+            *count.entry(*bridge).or_default() += 1;
+        }
+        count.into_iter().max_by_key(|(_, n)| *n).map(|(d, _)| d)
     }
 
     /// Whether a dump is wanted, once.
     pub fn take_reseed(&mut self) -> bool {
         std::mem::take(&mut self.reseed)
-    }
-
-    /// The evictions so far: what a retirement dispatched now covers.
-    pub fn mark(&self) -> u64 {
-        self.evictions
-    }
-
-    /// A retirement dispatched at `mark` completed: the addresses evicted
-    /// before its dispatch no longer matter.
-    pub fn retired(&mut self, mark: u64) {
-        self.covered = self.covered.max(mark);
     }
 
     /// The entries kept per kind (neighbours, forwarding database).
@@ -335,26 +338,28 @@ mod tests {
         })
     }
 
-    /// A cache whose dump read devices 2 and 5.
-    fn seeded() -> Cache {
+    /// A cache filled by a dump of `entries`.
+    fn dumped(entries: impl IntoIterator<Item = Entry>) -> Cache {
         let mut c = Cache::default();
         c.dump_begins();
+        for e in entries {
+            c.observe(e, false, true);
+        }
         c.synced(&[2, 5].into(), true);
         c
     }
 
     /// A new link-layer address or another port retires; refreshes,
     /// deletions (ageing) and dumps do not; a deleted entry keeps its last
-    /// value (FR-OFL-11).
+    /// value (FR-OFL-11); a notified unknown entry retires.
     #[test]
     fn moves_retire_and_ageing_does_not() {
-        let mut c = seeded();
-        assert!(!c.observe(neighbour(2, 1, 1), false, true), "a dump fills");
+        let mut c = dumped([neighbour(2, 1, 1)]);
         assert!(!c.observe(neighbour(2, 1, 1), false, false), "a refresh");
         assert!(c.observe(neighbour(2, 1, 9), false, false), "another address");
         assert!(!c.observe(neighbour(2, 1, 9), true, false), "a deletion");
         assert!(c.observe(neighbour(2, 1, 1), false, false), "back with another address");
-        assert!(!c.observe(fdb(3, 7), false, false), "a new entry, nothing evicted");
+        assert!(c.observe(fdb(3, 7), false, false), "an unknown entry");
         assert!(!c.observe(fdb(3, 7), true, false), "aged out");
         assert!(!c.observe(fdb(3, 7), false, false), "learnt again on the same port");
         assert!(c.observe(fdb(4, 7), false, false), "moved to another port");
@@ -362,103 +367,66 @@ mod tests {
         assert_eq!(c.len(), (1, 1));
     }
 
-    /// O2: the bound evicts a chunk, the oldest deleted entries first; once
-    /// one was evicted, an unknown address retires until the next
-    /// retirement dispatched after it.
+    /// Codex PK11A-R26: a notification since a dump began is newer than
+    /// the dump; a dump that finds another value than the cache's retires.
     #[test]
-    fn evictions_make_unknown_addresses_retire() {
-        let mut c = seeded();
-        for e in many(5, CAPACITY as u32) {
-            c.observe(e, false, true);
-        }
+    fn a_dump_takes_only_what_no_notification_touched() {
+        let mut c = dumped([fdb(3, 1), fdb(3, 2)]);
+        c.dump_begins();
+        assert!(c.observe(fdb(4, 1), false, false), "moved during the dump");
+        assert!(!c.observe(fdb(3, 1), false, true), "the dump's older port is ignored");
+        assert!(c.observe(fdb(4, 2), false, true), "the dump finds a move first");
+        c.synced(&[5].into(), true);
+        assert!(!c.observe(fdb(4, 1), false, false), "the cache kept the notified port");
+        assert!(
+            !c.observe(fdb(4, 2), false, false),
+            "the notification of the move the dump found"
+        );
+    }
+
+    /// A full cache evicts a chunk, the oldest deleted entries first; an
+    /// evicted entry notified again retires (O2); a live entry's eviction
+    /// is an overflow until a dump fits, which asks for a dump.
+    #[test]
+    fn evictions_and_overflow() {
+        let mut c = dumped(many(5, CAPACITY as u32));
         for e in many(5, EVICT as u32) {
             assert!(!c.observe(e, true, false), "aged out, kept");
         }
-        assert!(
-            !c.observe(fdb(4, 1), false, false),
-            "the first eviction: no retirement yet"
-        );
-        assert_eq!(c.len().1, CAPACITY - EVICT + 1, "a chunk evicted at once");
-        assert!(!c.take_reseed(), "only deleted entries went");
-        // The deleted entries went first: learnt again, one is unknown.
-        let old = many(5, 1).next().unwrap();
-        assert!(c.observe(old, false, false), "unknown after an eviction: retires");
-        // A retirement dispatched before a later eviction does not cover it.
-        let mark = c.mark();
-        c.evictions += 1;
-        c.retired(mark);
-        assert!(
-            c.observe(fdb(4, 3), false, false),
-            "an eviction after the dispatch still counts"
-        );
-        c.retired(c.mark());
-        assert!(
-            !c.observe(fdb(4, 2), false, false),
-            "nothing evicted since the retirement"
-        );
-    }
-
-    /// Security review 11a 3b2, M1(a): a live entry's eviction makes every
-    /// unknown address retire, whatever retirement follows, until a dump
-    /// that fits, during which no live entry went.
-    #[test]
-    fn a_live_eviction_holds_until_a_dump_fits() {
-        let mut c = seeded();
-        for e in many(5, CAPACITY as u32) {
-            c.observe(e, false, true);
-        }
         c.observe(fdb(4, 1), false, false);
+        assert_eq!(c.len().1, CAPACITY - EVICT + 1, "a chunk evicted at once");
+        assert_eq!(c.overflow(), None, "only deleted entries went");
+        assert!(!c.take_reseed());
+        let old = many(5, 1).next().unwrap();
+        assert!(c.observe(old, false, false), "evicted, back: retires");
+        let mut c = dumped(many(5, CAPACITY as u32));
+        c.observe(fdb(4, 1), false, false);
+        assert_eq!(c.overflow(), Some(5), "a live entry went");
         assert!(c.take_reseed(), "a dump is wanted");
-        c.retired(c.mark());
-        assert!(
-            c.observe(fdb(4, 2), false, false),
-            "the retirement does not restore the coverage"
-        );
         c.dump_begins();
-        c.observe(fdb(4, 3), false, true);
-        c.synced(&[2, 5].into(), false);
-        assert!(c.take_reseed(), "a dump that did not fit wants another");
-        assert!(c.observe(fdb(4, 4), false, false), "still incomplete");
+        c.synced(&[5].into(), false);
+        assert_eq!(c.overflow(), Some(5), "a dump that did not fit");
         c.dump_begins();
-        for e in many(5, CAPACITY as u32 + 1) {
-            c.observe(e, false, true);
-        }
-        c.synced(&[2, 5].into(), true);
-        assert!(c.observe(fdb(4, 5), false, false), "a live entry went during the dump");
-        c.dump_begins();
-        c.synced(&[2, 5].into(), true);
-        c.retired(c.mark());
-        assert!(
-            !c.observe(fdb(4, 6), false, false),
-            "a dump fitted and the retirement covers the rest"
-        );
+        c.synced(&[5].into(), true);
+        assert_eq!(c.overflow(), None, "a dump fitted");
     }
 
-    /// Fable PK11A-F29: a device no dump has read retires on an unknown
-    /// address; a dump drops the devices no longer watched.
+    /// A dump drops the devices no longer watched.
     #[test]
-    fn unread_devices_retire_on_unknown_addresses() {
-        let mut c = seeded();
-        c.observe(neighbour(2, 1, 1), false, true);
-        assert!(c.observe(neighbour(7, 1, 1), false, false), "device 7 was never read");
+    fn a_dump_drops_unwatched_devices() {
+        let mut c = dumped([neighbour(2, 1, 1), neighbour(7, 1, 1)]);
+        assert_eq!(c.len(), (1, 0), "device 7 is not watched");
         c.dump_begins();
-        c.synced(&[5, 7].into(), true);
-        assert!(!c.observe(neighbour(7, 2, 1), false, false));
-        assert_eq!(c.len(), (2, 0), "device 2's entry went");
-        assert!(
-            c.observe(neighbour(2, 1, 1), false, false),
-            "device 2 is not read any more"
-        );
+        c.synced(&[7].into(), true);
+        assert_eq!(c.len(), (0, 0));
+        assert!(c.observe(neighbour(2, 1, 1), false, false), "unknown again");
     }
 
     /// Fable PK11A-F31: the live entries seen least recently go first, so
     /// that an active client stays.
     #[test]
     fn active_entries_stay() {
-        let mut c = seeded();
-        for e in many(5, CAPACITY as u32) {
-            c.observe(e, false, true);
-        }
+        let mut c = dumped(many(5, CAPACITY as u32));
         let first = many(5, 1).next().unwrap();
         c.observe(first.clone(), false, false);
         c.observe(fdb(4, 1), false, false);

@@ -197,6 +197,8 @@ pub struct Runtime {
     pub neigh_watched: BTreeSet<u32>,
     pub neigh_task: Option<crate::netlink::neigh::Handle>,
     pub neigh_generation: u64,
+    /// The device `offload_neighbour_overflow` names, while reported.
+    pub neigh_overflow: Option<String>,
 }
 
 impl Runtime {
@@ -212,22 +214,31 @@ impl Runtime {
             neigh_watched: BTreeSet::new(),
             neigh_task: None,
             neigh_generation: 0,
+            neigh_overflow: None,
         }
     }
 
     /// The objects the table should carry on `cfg` and the observed system
     /// (the plan with the suspended bridges left out; `None` while
     /// inactive or suspended as a whole, FR-OFL-7), and the state's
-    /// transition since its last report, if any.
+    /// transition since its last report, if any. While offload could be
+    /// active but the neighbour subscription's first dump is `pending`,
+    /// there are no objects and nothing is reported yet (Codex PK11A-R19,
+    /// R28).
     pub fn objects(
         &mut self,
         cfg: &Resolved,
         names: &nft::Snapshot,
         inputs: &Inputs,
+        pending: bool,
     ) -> (Option<nft::OffloadPlan>, Option<state::Transition>) {
         let mode = cfg.routing.flow_offload;
         let suspended = self.state.suspended_interfaces(mode);
         let plan = plan(cfg, names, self.kernel.as_ref(), inputs, &suspended);
+        if pending && plan.inactive.is_none() {
+            self.plan = Some(plan);
+            return (None, None);
+        }
         let objects = plan
             .objects
             .clone()

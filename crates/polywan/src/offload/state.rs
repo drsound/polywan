@@ -47,11 +47,12 @@ const CONFIRMED: [Code; 6] = [
 ];
 
 /// The reasons that only warn, in every mode (FR-OFL-7).
-const WARNING_ONLY: [Code; 4] = [
+const WARNING_ONLY: [Code; 5] = [
     Code::OffloadFwmarkRule,
     Code::OffloadMarkWrite,
     Code::OffloadInspectionIncomplete,
     Code::OffloadEvidencePressure,
+    Code::OffloadNeighbourOverflow,
 ];
 
 /// Whether `code` suspends offload in `mode` (FR-OFL-1, FR-OFL-7): with
