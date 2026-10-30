@@ -254,6 +254,10 @@ pub struct Cache {
     /// The order at which the current dump began, and whether one runs.
     epoch: u64,
     dumping: bool,
+    /// The devices no longer watched since the current dump began: its
+    /// entries of theirs are older than their unwatched interval (Codex
+    /// PK11A-R33).
+    dropped: BTreeSet<u32>,
     /// The watched devices have more live entries than the cache keeps: a
     /// live entry was evicted, or a dump did not fit, since the last dump
     /// that fitted began; and the same since the current dump began.
@@ -276,6 +280,9 @@ impl Cache {
     /// or one a dump missed, which a dump never proves absent (R29).
     pub fn observe(&mut self, entry: Entry, deleted: bool, dump: bool) -> bool {
         self.order += 1;
+        if dump && self.dropped.contains(&entry.device()) {
+            return false;
+        }
         let dump = dump.then_some(self.epoch);
         let (outcome, evicted_live) = match entry {
             Entry::Neighbour {
@@ -311,6 +318,7 @@ impl Cache {
     pub fn dump_begins(&mut self) {
         self.epoch = self.order + 1;
         self.dumping = true;
+        self.dropped.clear();
         self.overflow_in_dump = false;
         self.neighbours.forget_touched();
         self.fdb.forget_touched();
@@ -326,9 +334,20 @@ impl Cache {
     }
 
     /// Forgets the entries of devices not in `watched`.
-    pub fn retain_watched(&mut self, watched: &BTreeSet<u32>) {
+    fn retain_watched(&mut self, watched: &BTreeSet<u32>) {
         self.neighbours.retain(|(ifindex, _)| watched.contains(ifindex));
         self.fdb.retain(|(bridge, ..)| watched.contains(bridge));
+    }
+
+    /// The `devices` are no longer watched: their entries go, and the
+    /// current dump's never come back.
+    pub fn unwatch<'a>(&mut self, devices: impl IntoIterator<Item = &'a u32>) {
+        let devices: BTreeSet<u32> = devices.into_iter().copied().collect();
+        self.neighbours.retain(|(ifindex, _)| !devices.contains(ifindex));
+        self.fdb.retain(|(bridge, ..)| !devices.contains(bridge));
+        if self.dumping {
+            self.dropped.extend(devices);
+        }
     }
 
     /// A dump of the devices `watched` completed; `complete`: every entry
@@ -526,6 +545,22 @@ mod tests {
         c.reset();
         assert_eq!(c.take_overflow_change(), Some(None), "the overflow ended");
         assert!(c.observe(fdb(4, 1), false, false), "unknown again: retires");
+    }
+
+    /// Codex PK11A-R33: a device dropped from the watched ones during a
+    /// dump, then watched again, takes nothing from that dump.
+    #[test]
+    fn a_device_dropped_during_a_dump_takes_nothing_from_it() {
+        let mut c = dumped([fdb(3, 1)]);
+        c.dump_begins();
+        c.unwatch(&[5]);
+        assert_eq!(c.len().1, 0, "its entries went at once");
+        assert!(!c.observe(fdb(3, 1), false, true), "the older dump's entry is dropped");
+        assert_eq!(c.len().1, 0);
+        c.synced(&[5].into(), true);
+        c.dump_begins();
+        assert!(!c.observe(fdb(3, 1), false, true), "a new dump fills again");
+        assert_eq!(c.len().1, 1);
     }
 
     /// Fable PK11A-F31: the live entries seen least recently go first, so

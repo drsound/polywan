@@ -3287,24 +3287,30 @@ impl Daemon {
         }
         let mut retires = false;
         match n {
-            // Repeated while the subscription keeps failing: reported once.
-            Neighbours::Lost(_) if self.neigh_resync => {}
+            // Every loss forgets the cache (Codex PK11A-R32); repeated while
+            // the subscription keeps failing, reported once.
             Neighbours::Lost(why) => {
-                warn!("{why}: offload suspended until the neighbours are read again");
                 rt.neigh.reset();
-                self.neigh_resync = true;
-                self.offload_overrun();
+                if !self.neigh_resync {
+                    warn!("{why}: offload suspended until the neighbours are read again");
+                    self.neigh_resync = true;
+                    self.offload_overrun();
+                }
             }
             Neighbours::DumpBegins => rt.neigh.dump_begins(),
             // A dump that finds another value than the cache's retires
             // (Codex PK11A-R26).
+            // Only the devices watched throughout the dump: one dropped
+            // since it began may have changed meanwhile (R33).
             Neighbours::Dump(entries) => {
                 for e in entries {
-                    retires |= rt.neigh.observe(e, false, true);
+                    if rt.neigh_watched.contains(&e.device()) {
+                        retires |= rt.neigh.observe(e, false, true);
+                    }
                 }
             }
             Neighbours::Synced { watched, complete } => {
-                rt.neigh.synced(&watched, complete);
+                rt.neigh.synced(&rt.neigh_watched, complete);
                 // The dump read every device watched now.
                 if !watched.is_empty() && watched == rt.neigh_watched {
                     rt.neigh_synced = true;
@@ -3444,7 +3450,7 @@ impl Daemon {
             }
             (Some(t), true) if rt.neigh_watched != watched => {
                 t.watch(watched.clone());
-                rt.neigh.retain_watched(&watched);
+                rt.neigh.unwatch(rt.neigh_watched.difference(&watched));
                 rt.neigh_watched = watched;
             }
             _ => {}

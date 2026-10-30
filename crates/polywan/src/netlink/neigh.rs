@@ -172,8 +172,9 @@ enum End {
 /// they all fitted.
 type DumpResult = Result<(BTreeSet<u32>, Vec<Entry>, bool), String>;
 
-/// Forwards `first` and, when `all`, every notification already queued
-/// (otherwise at most a batch more), the watched devices' only.
+/// Forwards `first` and, when `all`, every notification queued up to the
+/// fence's marker (otherwise at most a batch more), the watched devices'
+/// only.
 async fn forward<F, Fut>(
     sub: &mut Subscription,
     first: Option<Notification>,
@@ -224,7 +225,8 @@ where
 /// a dump's entries only for what no notification since its beginning
 /// touched (R26), and every notification queued when a dump completes is
 /// forwarded before its entries (security review 11a 3b2 confirmation,
-/// N3). Sets `synced` when a dump completes.
+/// N3), up to the subscription's fence (R34); neither the notifications nor
+/// a dump's completion take priority. Sets `synced` when a dump completes.
 async fn follow<F, Fut>(mut sub: Subscription, control: &mut Control, send: &F, synced: &mut bool) -> End
 where
     F: Fn(Neighbours) -> Fut,
@@ -256,7 +258,6 @@ where
             }
         };
         tokio::select! {
-            biased;
             n = sub.next() => {
                 let first = match n {
                     Ok(n) => n,
@@ -272,6 +273,12 @@ where
                     Ok(d) => d,
                     Err(e) => return End::Lost(format!("neighbour dump: {e}")),
                 };
+                // What was queued at the completion, up to the fence's
+                // marker, so that sustained notifications cannot hold the
+                // dump's entries back (Codex PK11A-R34).
+                if let Err(e) = sub.mark() {
+                    return End::Lost(format!("neighbour subscription: {e}"));
+                }
                 if let Err(end) = forward(&mut sub, None, true, &control.watched, send).await {
                     return end;
                 }
