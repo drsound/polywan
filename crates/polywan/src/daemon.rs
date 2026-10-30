@@ -456,6 +456,16 @@ struct NftFlight {
     /// An element change of sets forwarded packets meet: it retires at its
     /// completion (FR-OFL-5, `nft::Table::forwarded_sets`).
     forwarded_elements: bool,
+    /// Dispatched after a reload's commit: a replacement carrying the
+    /// objects is that reload's retirement (Fable PK11A-F24).
+    after_reload: bool,
+}
+
+impl NftFlight {
+    /// A `Change::Retire`: the table's structure and assignments stay.
+    fn retire_only(&self) -> bool {
+        self.retirement && !self.replace
+    }
 }
 
 /// A reload in progress: validated on the I/O runtime, then bound in the
@@ -593,6 +603,9 @@ struct Daemon {
     /// counters: a reading that may span one is discarded); when the next
     /// one is due.
     counters_flight: Option<(u64, u64)>,
+    /// A reading of the counters waits for the replacement in flight
+    /// (Fable PK11A-F22).
+    counters_after: bool,
     next_counters: Instant,
     /// A read of the configuration file is in flight (FR-CFG-18).
     file_check: bool,
@@ -603,10 +616,12 @@ struct Daemon {
     /// Sequence numbers of the jobs given to the lanes.
     seq: u64,
     nft_flight: Option<NftFlight>,
-    /// The nftables changes and the whole-table replacements dispatched so
-    /// far: a listing of PolyWAN's table, or of its counters, taken on the
-    /// inspection lane while one was dispatched may predate it (design
-    /// note 11 D5, Fable PK11-F6).
+    /// The nftables changes that alter the table's listing (replacements
+    /// and element changes; not a retirement, which keeps it, Fable
+    /// PK11A-F21) and the whole-table replacements dispatched so far: a
+    /// listing of PolyWAN's table, or of its counters, taken on the
+    /// inspection lane while one was dispatched may predate it (design note
+    /// 11 D5, Fable PK11-F6).
     nft_dispatched: u64,
     replacements_dispatched: u64,
     /// The inspection queued or in flight, `table_changes` and
@@ -753,6 +768,10 @@ struct Daemon {
     /// A reload committed whose generation is not applied yet: its
     /// retirement follows (FR-OFL-5).
     offload_reload: bool,
+    /// A retirement just completed: the next pass goes before the next
+    /// retirement, so that an owed application dispatches first and
+    /// retirements never hold the lane back to back (security M1 of 3b1).
+    retire_yield: bool,
     /// The table of the configuration and the observed snapshot (FR-FW-5).
     nft_table: Arc<nft::Table>,
     /// That table's inputs from the observed system.
@@ -1346,6 +1365,7 @@ pub async fn run(opts: Options) -> Result<()> {
         marked: Vec::new(),
         windows: crate::bootstrap::Windows::default(),
         counters_flight: None,
+        counters_after: false,
         next_counters: Instant::now() + forwarding::READ_EVERY,
         file_check: false,
         reload: None,
@@ -1403,6 +1423,7 @@ pub async fn run(opts: Options) -> Result<()> {
         drained,
         route_failed: BTreeMap::new(),
         offload_reload: false,
+        retire_yield: false,
         offload: crate::test_hooks::offload_install()
             .then(|| crate::offload::Runtime::new(crate::offload::kernel::Release::running())),
         nft_table: nft_table(&cfg, &TableInputs::default()),
@@ -2562,6 +2583,12 @@ impl Daemon {
         if self.counters_flight.is_some() || !self.counters_wanted() {
             return;
         }
+        // A reading during a replacement could list the counters before it
+        // and arrive after it (Codex PK11A-R12): it follows the completion.
+        if self.nft_flight.as_ref().is_some_and(|f| f.replace) {
+            self.counters_after = true;
+            return;
+        }
         let seq = self.next_seq();
         let job = InspectJob::Counters {
             seq,
@@ -2585,9 +2612,9 @@ impl Daemon {
         let Some((_, replacements)) = self.counters_flight.take_if(|(s, _)| *s == seq) else {
             return;
         };
-        // A replacement dispatched since, or in flight, may have reset the
-        // counters while they were listed: the next reading.
-        if replacements != self.replacements_dispatched || self.nft_flight.as_ref().is_some_and(|f| f.replace) {
+        // A replacement dispatched since may have reset the counters while
+        // they were listed: the next reading.
+        if replacements != self.replacements_dispatched {
             return debug!("counters listed across a replacement: discarded");
         }
         match chains {
@@ -5848,10 +5875,13 @@ impl Daemon {
         // A transaction in flight keeps the nftables step as the barrier
         // until its outcome is known, also when the configuration went back
         // to the applied one meanwhile (FR-REC-3, FR-REC-9).
+        // A retirement in flight is no barrier: it changes nothing the
+        // orders rely on (assignments, structure), so routing operations
+        // never wait behind back-to-back retirements (security M1 of 3b1).
         let nft_pending = managed
             && (self.nft_missing
                 || overrun_ready
-                || self.nft_flight.is_some()
+                || self.nft_flight.as_ref().is_some_and(|f| !f.retire_only())
                 || !self.nft_applied.as_ref().is_some_and(|(t, _)| same_table(t, &table)));
         let new_paths = if managed && self.phase != reconcile::Phase::Installing {
             let installed = self.nft_applied.as_ref().map(|(_, a)| a).or(self.nft_adopted.as_ref());
@@ -6312,16 +6342,22 @@ impl Daemon {
     fn dispatch_nft(&mut self, table: Arc<nft::Table>, configured: BTreeSet<Assignment>, overrun_ready: bool) {
         let applied = self.nft_applied.as_ref().map(|(t, _)| &**t);
         let change = nft::Change::between(applied, &table, self.nft_missing || overrun_ready);
-        self.send_nft(change, table, configured);
+        self.send_nft(change, table, configured, None);
     }
 
     /// Queues `change` (to `table`, holding `configured`) on the nftables
     /// lane. A replacement carrying the offload objects counts as a
     /// retirement covering the events pending now (FR-OFL-2), whose
     /// handlers name their causes; with none pending, the start's first is
-    /// `startup` (CG-F6), a later one a configuration change (`config`).
-    /// One without the objects needs none.
-    fn send_nft(&mut self, change: nft::Change, table: Arc<nft::Table>, configured: BTreeSet<Assignment>) {
+    /// `startup` (CG-F6), a later one `otherwise` or a configuration change
+    /// (`config`). One without the objects needs none.
+    fn send_nft(
+        &mut self,
+        change: nft::Change,
+        table: Arc<nft::Table>,
+        configured: BTreeSet<Assignment>,
+        otherwise: Option<Cause>,
+    ) {
         let replace = matches!(change, nft::Change::Replace(_));
         let retire = matches!(change, nft::Change::Retire(_));
         let forwarded_elements = match &change {
@@ -6342,7 +6378,9 @@ impl Daemon {
         };
         match self.lanes.nft(job) {
             Ok(()) => {
-                self.nft_dispatched += 1;
+                if !retire {
+                    self.nft_dispatched += 1;
+                }
                 if replace {
                     self.replacements_dispatched += 1;
                 }
@@ -6354,8 +6392,11 @@ impl Daemon {
                     if retire {
                         retirement = rt.retire.dispatched_retire().is_some();
                     } else if replace && table.flowtable.is_some() {
-                        rt.retire
-                            .dispatched_replace(if rt.started { Cause::Config } else { Cause::Startup });
+                        rt.retire.dispatched_replace(match otherwise {
+                            _ if !rt.started => Cause::Startup,
+                            Some(c) => c,
+                            None => Cause::Config,
+                        });
                         retirement = true;
                     } else if replace {
                         rt.retire.clear_pending();
@@ -6370,6 +6411,7 @@ impl Daemon {
                     overruns: self.overruns,
                     retirement,
                     forwarded_elements,
+                    after_reload: self.offload_reload,
                 })
             }
             Err(Lost::Full) => self.dirty = true,
@@ -6414,11 +6456,13 @@ impl Daemon {
             );
             self.status_dirty = true;
         }
-        if objects == self.nft_inputs.offload {
-            return;
+        if objects != self.nft_inputs.offload {
+            self.nft_inputs.offload = objects;
+            self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
         }
-        self.nft_inputs.offload = objects;
-        self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
+        // Every pass, not only when the objects change: a difference that
+        // met an application in flight is replaced once it completes
+        // (Codex PK11A-R10).
         let alone = self
             .nft_applied
             .as_ref()
@@ -6434,7 +6478,15 @@ impl Daemon {
         {
             let configured = self.nft_applied.as_ref().map(|(_, a)| a.clone()).unwrap_or_default();
             debug!("offload objects changed alone: replaced at once");
-            self.dispatch_nft(Arc::clone(&self.nft_table), configured, false);
+            let table = Arc::clone(&self.nft_table);
+            // An offload-only difference: a device of a stack, or a
+            // suspension's end (Fable PK11A-F24).
+            self.send_nft(
+                nft::Change::Replace(Arc::clone(&table)),
+                table,
+                configured,
+                Some(Cause::Link),
+            );
         }
     }
 
@@ -6490,22 +6542,18 @@ impl Daemon {
         let Some((applied, configured)) = self.nft_applied.clone() else {
             return;
         };
-        self.send_nft(nft::Change::Retire(Arc::clone(&applied)), applied, configured);
+        self.send_nft(nft::Change::Retire(Arc::clone(&applied)), applied, configured, None);
     }
 
     /// Whether a due retirement waits: for the change in flight on the
     /// nftables lane, whose completion wakes the State; or for the
-    /// replacement a repair or a structural change requires, which retires
-    /// and covers the batch.
+    /// replacement a repair requires (the installed table unknown), which
+    /// retires and covers the batch. A structural change still pending
+    /// does not hold it: the retirement re-creates the installed table's
+    /// objects, valid whatever the desired table became, and the
+    /// replacement that follows retires again (Codex PK11A-R11).
     fn retirement_waits(&self) -> bool {
-        !self.nft_lane_free()
-            || self.nft_missing
-            || self.overrun_due
-            || self.held_table
-            || self
-                .nft_applied
-                .as_ref()
-                .is_none_or(|(t, _)| !Arc::ptr_eq(t, &self.nft_table) && !t.same_structure(&self.nft_table))
+        !self.nft_lane_free() || self.nft_missing || self.overrun_due || self.held_table
     }
 
     /// Nothing in flight on the nftables lane: no change, no `nft` child
@@ -6744,6 +6792,10 @@ impl Daemon {
                 .retire
                 .completed(ok, std::time::Instant::now(), std::time::SystemTime::now());
             rt.started |= ok && flight.replace;
+            self.retire_yield = flight.retire_only();
+            if ok && flight.replace && flight.after_reload {
+                self.offload_reload = false;
+            }
             let cause = cause.map_or("none", Cause::as_str);
             match ok {
                 true => debug!(replace = flight.replace, "offload retirement completed: cause {cause}"),
@@ -6772,7 +6824,7 @@ impl Daemon {
                 // A replacement started after the last overrun pays it.
                 if flight.replace && flight.overruns == self.overruns {
                     self.overrun_due = false;
-                    if !self.resync_flight {
+                    if !self.resync_flight && !self.resync_again && !self.resync_due {
                         self.offload_reason(Code::OffloadResync, false);
                     }
                 }
@@ -6795,8 +6847,12 @@ impl Daemon {
                 )
             }
         }
-        // The inspection that waited for the application (design note 11
-        // D5), whatever its outcome.
+        // The counters' reading that waited for a replacement (Fable
+        // PK11A-F22), and the inspection that waited for the application
+        // (design note 11 D5), whatever its outcome.
+        if std::mem::take(&mut self.counters_after) {
+            self.read_counters();
+        }
         if std::mem::take(&mut self.inspect_again) {
             let full = std::mem::take(&mut self.inspection_full);
             self.inspect_nft(full);
@@ -6946,6 +7002,9 @@ impl Daemon {
         // its own (design note 11 D6).
         match &e {
             Event::Transaction { tables, .. } if !ours(tables) => self.offload_event(Cause::Ruleset),
+            // The kernel's own change of another table (an owner's table
+            // released, security L2 of 3b1).
+            Event::Kernel(tables) if !ours(tables) => self.offload_event(Cause::Ruleset),
             Event::Overrun => self.offload_overrun(),
             _ => {}
         }
@@ -7162,13 +7221,15 @@ impl Daemon {
                     Ok(v) => {
                         // FR-OFL-5: a difference the dump shows is another
                         // program's change (design note 11 F15).
-                        if crate::offload::routing_differs(&self.system, &v.system) {
+                        if self.offload.is_some() && crate::offload::routing_differs(&self.system, &v.system) {
                             self.offload_event(Cause::ForeignRouting);
                         }
                         // The resynchronisation completes, unless one more
                         // follows (lost meanwhile) or the nftables table's
                         // replacement after an overrun is still owed.
-                        if !self.resync_again && (!self.overrun_due || self.cfg.firewall.mode != FirewallMode::Managed)
+                        if !self.resync_again
+                            && !self.resync_due
+                            && (!self.overrun_due || self.cfg.firewall.mode != FirewallMode::Managed)
                         {
                             self.offload_reason(Code::OffloadResync, false);
                         }
@@ -7225,12 +7286,21 @@ impl Daemon {
                                 _ => None,
                             })
                             .collect();
+                        let before = self
+                            .offload
+                            .is_some()
+                            .then(|| crate::offload::rules(&self.system.rules));
                         self.system.rules.retain(|o| {
                             !deleted.iter().any(|d| d.message == o.message)
                                 || dumped.iter().any(|d| d.message == o.message)
                         });
                         for m in &messages {
                             self.system.apply(&self.scope, m);
+                        }
+                        // FR-OFL-5: what the rules' re-read finds changed
+                        // (Codex PK11A-R14).
+                        if before.is_some_and(|b| b != crate::offload::rules(&self.system.rules)) {
+                            self.offload_event(Cause::ForeignRouting);
                         }
                         self.backoffs.remove(CONFIRM_ATTEMPT);
                     }
@@ -7253,7 +7323,10 @@ impl Daemon {
                     nftctl::Retirement::Forked => self.nft_path_forks(true),
                     // A transaction counted for the child was another
                     // process's (PK7-D15).
-                    nftctl::Retirement::Other => self.table_changed_by_other(None),
+                    nftctl::Retirement::Other => {
+                        self.offload_event(Cause::Ruleset);
+                        self.table_changed_by_other(None);
+                    }
                     // A failed application, replaced again anyway: its
                     // listing no longer counts (PK7-D26).
                     nftctl::Retirement::Uncertain => self.table_changes += 1,
@@ -7709,7 +7782,10 @@ impl Daemon {
             if self.dirty {
                 self.offload_plan();
             }
-            self.dispatch_retirement();
+            let yielded = std::mem::take(&mut self.retire_yield);
+            if !yielded {
+                self.dispatch_retirement();
+            }
             if self.dirty {
                 self.dirty = false;
                 self.step();
@@ -7724,6 +7800,11 @@ impl Daemon {
                     *target = Some(self.desired_generation);
                 }
             }
+            // After the pass that a completed retirement yielded to: the
+            // next one waits for what that pass dispatched, if anything.
+            if yielded {
+                self.dispatch_retirement();
+            }
             self.check_command();
             self.check_external_lapse();
             self.dispatch_clear();
@@ -7736,6 +7817,8 @@ impl Daemon {
             self.notify_systemd();
             if std::mem::take(&mut self.resync_due) {
                 info!("a netlink dump was still interrupted after its retries: full resynchronisation");
+                // FR-OFL-5: a resynchronisation retires (Codex PK11A-R13).
+                self.offload_event(Cause::Resync);
                 next_full = next_full.min(Instant::now() + RESYNC_AFTER_INTERRUPTED);
             }
             // Only retries that no pass has seen due wake the loop: one that

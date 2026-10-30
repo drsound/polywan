@@ -232,31 +232,51 @@ pub fn link_retires(old: &crate::netlink::msg::ObservedLink, new: &crate::netlin
 
 /// Whether a resynchronisation's dump shows other routes, rules or
 /// nexthop objects than the view had (FR-OFL-5's re-reads, design note 11
-/// F15): remaining lifetimes are not compared, the routes themselves are.
+/// F15): every fact of a route that a forwarding decision reads, its
+/// remaining lifetime excepted (a countdown or a refresh decides nothing;
+/// a route that expires is gone from the dump).
 pub fn routing_differs(old: &crate::system::System, new: &crate::system::System) -> bool {
-    let rules = |s: &crate::system::System| s.rules.iter().map(|r| r.message.clone()).collect::<Vec<_>>();
-    let mut a = rules(old);
-    let mut b = rules(new);
-    let key = |m: &netlink_packet_route::rule::RuleMessage| format!("{m:?}");
-    a.sort_by_cached_key(key);
-    b.sort_by_cached_key(key);
-    old.nexthops != new.nexthops || a != b || routes(old.routes.iter()) != routes(new.routes.iter())
+    old.nexthops != new.nexthops
+        || rules(&old.rules) != rules(&new.rules)
+        || routes(old.routes.iter()) != routes(new.routes.iter())
+}
+
+/// The rules as [`routing_differs`] compares them: their messages, in a
+/// stable order.
+pub fn rules(rules: &[crate::netlink::msg::ObservedRule]) -> Vec<netlink_packet_route::rule::RuleMessage> {
+    let mut v: Vec<_> = rules.iter().map(|r| r.message.clone()).collect();
+    v.sort_by_cached_key(|m| format!("{m:?}"));
+    v
 }
 
 /// What a route is for [`routing_differs`] and [`table_routes`]: its key,
-/// next hops, nexthop object and source, not its remaining lifetime.
+/// next hops, nexthop object, source, type, IPv6 router preference and
+/// whether it has a lifetime (Codex PK11A-R14), not the lifetime left.
 type RouteFacts = (
     crate::system::RouteKey,
     Vec<crate::netlink::msg::ObservedHop>,
     Option<u32>,
     Option<std::net::IpAddr>,
+    netlink_packet_route::route::RouteType,
+    i8,
+    bool,
 );
 
 fn routes<'a>(
     it: impl Iterator<Item = (&'a crate::system::RouteKey, &'a crate::netlink::msg::ObservedRoute)>,
 ) -> Vec<RouteFacts> {
-    it.map(|(k, r)| (*k, r.nexthops.clone(), r.nexthop_id, r.source))
-        .collect()
+    it.map(|(k, r)| {
+        (
+            *k,
+            r.nexthops.clone(),
+            r.nexthop_id,
+            r.source,
+            r.kind,
+            r.preference,
+            r.expires_at.is_some(),
+        )
+    })
+    .collect()
 }
 
 /// The routes of one table as [`routing_differs`] compares them: a
