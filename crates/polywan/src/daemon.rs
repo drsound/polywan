@@ -49,7 +49,7 @@ use crate::state::{self, Checkpoint, Data, InstanceLock, Manifest, PathCheckpoin
 use crate::status::{self, Status};
 use crate::sysctl;
 use crate::system::{Change, Scope, System};
-use crate::worker::{self, Done, Io, Lanes, Lost, NftJob, PersistJob, SysctlScope};
+use crate::worker::{self, Done, InspectJob, Io, Lanes, Lost, NftJob, PersistJob, SysctlScope};
 
 pub struct Options {
     pub config: PathBuf,
@@ -581,8 +581,11 @@ struct Daemon {
     marked: Vec<crate::record::Marked>,
     /// FR-KS-10's bootstrap windows.
     windows: crate::bootstrap::Windows,
-    /// A reading of the counters is in flight; when the next one is due.
-    counters_flight: Option<u64>,
+    /// A reading of the counters is in flight, with the count of
+    /// replacements dispatched when it was (a replacement resets the
+    /// counters: a reading that may span one is discarded); when the next
+    /// one is due.
+    counters_flight: Option<(u64, u64)>,
     next_counters: Instant,
     /// A read of the configuration file is in flight (FR-CFG-18).
     file_check: bool,
@@ -593,10 +596,17 @@ struct Daemon {
     /// Sequence numbers of the jobs given to the lanes.
     seq: u64,
     nft_flight: Option<NftFlight>,
-    /// The inspection queued or in flight, and `table_changes` when it was
-    /// queued: a third party's change counted since makes its listing stale
-    /// (PK7-R1).
-    inspection: Option<(u64, u64)>,
+    /// The nftables changes and the whole-table replacements dispatched so
+    /// far: a listing of PolyWAN's table, or of its counters, taken on the
+    /// inspection lane while one was dispatched may predate it (design
+    /// note 11 D5, Fable PK11-F6).
+    nft_dispatched: u64,
+    replacements_dispatched: u64,
+    /// The inspection queued or in flight, `table_changes` and
+    /// `nft_dispatched` when it was queued: a third party's change counted
+    /// since (PK7-R1), or an application dispatched since, makes its
+    /// listing of the table stale.
+    inspection: Option<(u64, u64, u64)>,
     /// The inspection queued or in flight serves a full reconciliation.
     inspection_full: bool,
     /// An inspection asked for while one was in flight, and whether it
@@ -1290,6 +1300,8 @@ pub async fn run(opts: Options) -> Result<()> {
         lanes,
         seq: 0,
         nft_flight: None,
+        nft_dispatched: 0,
+        replacements_dispatched: 0,
         inspection: None,
         inspection_full: false,
         inspect_after: None,
@@ -1459,12 +1471,13 @@ pub async fn run(opts: Options) -> Result<()> {
         inbox_tx.clone(),
     ));
     let reconciler = tokio::spawn(reconcile::run(client, d.protocol, reconciler_rx, observer_tx));
-    let [nft_lane, persist_lane, wireguard_lane, conntrack_lane] = lane_handles;
+    let [nft_lane, inspect_lane, persist_lane, wireguard_lane, conntrack_lane] = lane_handles;
     let supervised = supervise(vec![
         ("the observer", watch_result(observer)),
         ("the reconciler", watch_result(reconciler)),
         ("the router advertisement listener", watch_unit(listener)),
         ("the nftables lane", watch_unit(nft_lane)),
+        ("the inspection lane", watch_unit(inspect_lane)),
         ("the persistence lane", watch_unit(persist_lane)),
         ("the WireGuard lane", watch_unit(wireguard_lane)),
         ("the conntrack lane", watch_unit(conntrack_lane)),
@@ -2527,14 +2540,14 @@ impl Daemon {
             return;
         }
         let seq = self.next_seq();
-        let job = NftJob::Counters {
+        let job = InspectJob::Counters {
             seq,
             nft: self.cfg.firewall.nft_path.clone(),
             chains: self.forward_watch.suspect(),
             record: self.cfg.routing.overlay_kill_switch,
         };
-        match self.lanes.nft(job) {
-            Ok(()) => self.counters_flight = Some(seq),
+        match self.lanes.inspect(job) {
+            Ok(()) => self.counters_flight = Some((seq, self.replacements_dispatched)),
             Err(Lost::Full) => {}
             Err(Lost::Closed) => self.lost(),
         }
@@ -2546,8 +2559,13 @@ impl Daemon {
         counters: std::result::Result<serde_json::Value, String>,
         chains: Option<std::result::Result<serde_json::Value, String>>,
     ) {
-        if self.counters_flight.take_if(|s| *s == seq).is_none() {
+        let Some((_, replacements)) = self.counters_flight.take_if(|(s, _)| *s == seq) else {
             return;
+        };
+        // A replacement dispatched since, or in flight, may have reset the
+        // counters while they were listed: the next reading.
+        if replacements != self.replacements_dispatched || self.nft_flight.as_ref().is_some_and(|f| f.replace) {
+            return debug!("counters listed across a replacement: discarded");
         }
         match chains {
             Some(Ok(c)) => self.forward_chains = nftscan::forward_chains(&c),
@@ -6197,6 +6215,10 @@ impl Daemon {
         };
         match self.lanes.nft(job) {
             Ok(()) => {
+                self.nft_dispatched += 1;
+                if replace {
+                    self.replacements_dispatched += 1;
+                }
                 if replace && self.overrun_due {
                     self.overrun_attempt = Some(Instant::now());
                 }
@@ -6445,10 +6467,6 @@ impl Daemon {
                 }
                 self.applied_ops += 1;
                 self.backoffs.remove(NFT_ATTEMPT);
-                if std::mem::take(&mut self.inspect_again) {
-                    let full = std::mem::take(&mut self.inspection_full);
-                    self.inspect_nft(full);
-                }
                 // FR-REC-1 step 7 done: active operation.
                 if self.phase == reconcile::Phase::Installing {
                     info!("installation complete: active operation");
@@ -6465,6 +6483,12 @@ impl Daemon {
                     NFT_ATTEMPT.to_owned(),
                 )
             }
+        }
+        // The inspection that waited for the application (design note 11
+        // D5), whatever its outcome.
+        if std::mem::take(&mut self.inspect_again) {
+            let full = std::mem::take(&mut self.inspection_full);
+            self.inspect_nft(full);
         }
     }
 
@@ -6563,21 +6587,25 @@ impl Daemon {
         }
     }
 
-    /// The table, the flowtables and the ruleset are listed by the nftables
-    /// lane, after any application already queued there (IMPL-4); `full`:
-    /// for a full reconciliation (FR-CT-2, FR-COEX-4).
+    /// The table, the flowtables and the ruleset are listed by the
+    /// inspection lane; never while an application is in flight, after
+    /// which they follow (IMPL-4, design note 11 D5, Fable PK11-F6);
+    /// `full`: for a full reconciliation (FR-CT-2, FR-COEX-4).
     fn inspect_nft(&mut self, full: bool) {
         if self.inspection.is_some() {
             self.inspect_after = Some(self.inspect_after.unwrap_or(false) || full);
+        } else if self.nft_flight.is_some() {
+            self.inspect_again = true;
+            self.inspection_full |= full;
         } else {
             self.inspection_full |= full;
             let seq = self.next_seq();
-            let job = NftJob::Inspect {
+            let job = InspectJob::Inspect {
                 seq,
                 nft: self.cfg.firewall.nft_path.clone(),
             };
-            match self.lanes.nft(job) {
-                Ok(()) => self.inspection = Some((seq, self.table_changes)),
+            match self.lanes.inspect(job) {
+                Ok(()) => self.inspection = Some((seq, self.table_changes, self.nft_dispatched)),
                 Err(Lost::Full) => self.inspect_again = true,
                 Err(Lost::Closed) => self.lost(),
             }
@@ -7227,18 +7255,20 @@ impl Daemon {
         match done {
             Done::NftApplied { seq, result } => self.nft_applied(seq, result),
             Done::NftInspected { seq, table, ruleset } => {
-                if let Some((_, changes)) = self.inspection.take_if(|(s, _)| *s == seq) {
+                if let Some((_, changes, dispatched)) = self.inspection.take_if(|(s, ..)| *s == seq) {
                     let full = std::mem::take(&mut self.inspection_full);
                     let after = self.inspect_after.take();
-                    // The lane runs its jobs in order: a listing that arrives
-                    // while a transaction is in flight was taken before it,
-                    // and is discarded (design D10); one more follows. A
-                    // listing taken before a third party's change that the
-                    // State has seen since is stale: it must not cancel the
-                    // repair that change requires (PK7-R1); it is taken again.
-                    // One asked for meanwhile follows (CG-R3).
+                    // A listing that arrives while a transaction is in flight
+                    // may predate it, and is discarded (design D10); one more
+                    // follows its completion. A listing taken before a third
+                    // party's change that the State has seen since, or
+                    // before an application dispatched since (the inspection
+                    // lane runs beside the nftables lane, design note 11
+                    // D5), is stale: it must not cancel the repair that
+                    // change requires (PK7-R1); it is taken again. One asked
+                    // for meanwhile follows (CG-R3).
                     let inspected = ruleset.is_ok() && table.is_ok();
-                    let stale = changes != self.table_changes;
+                    let stale = changes != self.table_changes || dispatched != self.nft_dispatched;
                     if self.nft_flight.is_some() {
                         self.inspect_again = true;
                         self.inspection_full |= full || after == Some(true);

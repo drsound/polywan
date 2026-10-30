@@ -4,9 +4,15 @@
 //! the State task, which keeps handling discovery, probe results and
 //! routing deadlines meanwhile.
 //!
-//! Three lanes keep their own orders: the nftables lane applies
-//! transactions and inspects the ruleset one at a time, so that an
-//! inspection never races an application; the persistence lane owns the
+//! The lanes keep their own orders: the nftables lane applies PolyWAN's
+//! transactions one at a time and does nothing else, so that a retirement
+//! waits at most for one application in flight (FR-OFL-5, design note 11
+//! D5); the inspection lane runs the read-only work (the listings of
+//! PolyWAN's table, of the ruleset and of the counters) one at a time,
+//! and the State never dispatches a listing of its own table while an
+//! application is in flight, and discards one that an application
+//! dispatched since may have made stale (Fable PK11-F6, Codex PK11-D3);
+//! the persistence lane owns the
 //! manifest (every change of it is a job of the lane, so that no write can
 //! overwrite a newer one) and runs its jobs one at a time, health
 //! checkpoints after every administrative job and only the latest of them;
@@ -109,16 +115,21 @@ impl std::fmt::Display for SysctlScope {
     }
 }
 
-/// Jobs of the nftables lane.
+/// Jobs of the nftables lane: mutations only.
 pub enum NftJob {
     /// Applies a change, rendered right before `nft` runs (FR-KS-7), then
     /// lists the table for the comparisons of full reconciliations
-    /// (FR-REC-6).
+    /// (FR-REC-6); a retirement keeps the table's structure, whose listing
+    /// stays the one recorded (design note 11 D4): it is not listed.
     Apply {
         seq: u64,
         nft: PathBuf,
         change: crate::nft::Change,
     },
+}
+
+/// Jobs of the inspection lane: read-only (design note 11 D5).
+pub enum InspectJob {
     /// Lists PolyWAN's table, the flowtables and the rules of the ruleset
     /// (FR-REC-6, FR-CT-2, FR-CT-6, FR-ROUTE-10).
     Inspect { seq: u64, nft: PathBuf },
@@ -365,6 +376,7 @@ pub struct Validated {
 pub struct Lanes {
     handle: Handle,
     nft: mpsc::Sender<NftJob>,
+    inspect: mpsc::Sender<InspectJob>,
     persist: mpsc::Sender<PersistJob>,
     wireguard: mpsc::Sender<crate::overlay::track::Job>,
     conntrack: mpsc::Sender<CtJob>,
@@ -401,13 +413,15 @@ impl Lanes {
         state_dir: StateDir,
         manifest: Manifest,
         done: mpsc::Sender<Item>,
-    ) -> (Lanes, [tokio::task::JoinHandle<()>; 4]) {
+    ) -> (Lanes, [tokio::task::JoinHandle<()>; 5]) {
         let (nft, nft_rx) = mpsc::channel(LANE_QUEUE);
+        let (inspect, inspect_rx) = mpsc::channel(LANE_QUEUE);
         let (persist, persist_rx) = mpsc::channel(LANE_QUEUE);
         let (wireguard, wireguard_rx) = mpsc::channel(LANE_QUEUE);
         let (conntrack, conntrack_rx) = mpsc::channel(LANE_QUEUE);
         let handles = [
             io.handle().spawn(nft_lane(nft_rx, done.clone())),
+            io.handle().spawn(inspect_lane(inspect_rx, done.clone())),
             io.handle()
                 .spawn(persist_lane(persist_rx, done.clone(), state_dir, manifest)),
             io.handle().spawn(wireguard_lane(wireguard_rx, done.clone())),
@@ -417,6 +431,7 @@ impl Lanes {
             Lanes {
                 handle: io.handle().clone(),
                 nft,
+                inspect,
                 persist,
                 wireguard,
                 conntrack,
@@ -429,6 +444,11 @@ impl Lanes {
     /// Queues a job of the nftables lane.
     pub fn nft(&self, job: NftJob) -> Result<(), Lost> {
         self.nft.try_send(job).map_err(Lost::from)
+    }
+
+    /// Queues a job of the inspection lane.
+    pub fn inspect(&self, job: InspectJob) -> Result<(), Lost> {
+        self.inspect.try_send(job).map_err(Lost::from)
     }
 
     /// Queues a job of the persistence lane.
@@ -799,6 +819,7 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
     while let Some(job) = jobs.recv().await {
         let report = match job {
             NftJob::Apply { seq, nft, change } => {
+                let listed = !matches!(change, crate::nft::Change::Retire(_));
                 // The fault-injection step of the nftables operation (AS-27).
                 let step = match &change {
                     crate::nft::Change::Replace(_) => crate::reconcile::Op::ApplyNft.to_string(),
@@ -814,17 +835,30 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
                     Err(e) => Err(e),
                 };
                 let result = match applied {
-                    Ok(()) => Ok(nftctl::table(&nft).await.ok().flatten()),
+                    Ok(()) if listed => Ok(nftctl::table(&nft).await.ok().flatten()),
+                    Ok(()) => Ok(None),
                     Err(e) => Err(e),
                 };
                 Done::NftApplied { seq, result }
             }
-            NftJob::Inspect { seq, nft } => Done::NftInspected {
+        };
+        if done.send(report.into()).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The inspection lane: the read-only listings, one at a time, never
+/// ahead of or behind an application on the nftables lane.
+async fn inspect_lane(mut jobs: mpsc::Receiver<InspectJob>, done: mpsc::Sender<Item>) {
+    while let Some(job) = jobs.recv().await {
+        let report = match job {
+            InspectJob::Inspect { seq, nft } => Done::NftInspected {
                 seq,
                 table: nftctl::table(&nft).await,
                 ruleset: nftctl::ruleset(&nft).await,
             },
-            NftJob::Counters {
+            InspectJob::Counters {
                 seq,
                 nft,
                 chains,
