@@ -1252,7 +1252,7 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
     let mut counters = g.counters();
     let mut sets = g.sets();
     let mut flowtable = None;
-    if let Some(plan) = &snapshot.offload {
+    if let Some(plan) = snapshot.offload.as_ref().filter(|p| p.installable()) {
         let o = Offload { plan, mask: g.mask };
         let (c, s) = o.evidence();
         counters.extend(c);
@@ -1480,9 +1480,12 @@ impl Offload<'_> {
                 priority: OFFLOAD_PRIORITY,
             }),
             lines: vec![Line::Rule(
+                // Only the default zone's connections are admitted, so only
+                // theirs leave evidence (security review I3).
                 Rule::new(vec![
                     Match::CtState(CtState::Established),
                     Match::L4(OFFLOAD_L4.to_vec()),
+                    Match::CtZone(0),
                     Match::Oif(Ifaces::Any(names.iter().map(|n| (*n).to_owned()).collect())),
                     self.field(&values),
                 ])

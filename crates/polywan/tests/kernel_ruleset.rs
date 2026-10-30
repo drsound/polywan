@@ -818,7 +818,7 @@ async fn retirement_replaces_the_offload_objects_only() {
         v["nftables"][1]["set"]["elem"].as_array().map_or(0, Vec::len)
     };
     assert!(evidence.iter().all(|s| count(s) == 1));
-    let change = nft::Change::retirement(Some(&table), &table).unwrap();
+    let change = nft::Change::retirement(Some(&table), &table, false).unwrap();
     assert_eq!(change, nft::Change::Retire(Arc::clone(&table)));
     nft(&change.render(now()).unwrap()).unwrap();
     for s in &evidence {

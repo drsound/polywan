@@ -735,7 +735,7 @@ table inet polywan {
 	chain ofl_evidence {
 		comment "§4.7 step 9, FR-OFL-4: established packets that reached the end of postrouting, after every NAT chain"
 		type filter hook postrouting priority 2147483647; policy accept;
-		ct state established meta l4proto { tcp, udp } oifname { "br-lan", "guest", "ppp0", "wana" } ct mark & 0xff000000 { 0x00000000, 0x01000000, 0x02000000 } iifname vmap { "br-lan" : jump ofl_e_0, "guest" : jump ofl_e_1, "ppp0" : jump ofl_e_2, "wana" : jump ofl_e_3 }
+		ct state established meta l4proto { tcp, udp } ct zone 0 oifname { "br-lan", "guest", "ppp0", "wana" } ct mark & 0xff000000 { 0x00000000, 0x01000000, 0x02000000 } iifname vmap { "br-lan" : jump ofl_e_0, "guest" : jump ofl_e_1, "ppp0" : jump ofl_e_2, "wana" : jump ofl_e_3 }
 	}
 
 	chain ofl_e_0 {

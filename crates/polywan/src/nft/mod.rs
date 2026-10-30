@@ -70,7 +70,27 @@ pub enum End {
     Downlink,
 }
 
+/// The most devices one flowtable lists: Linux refuses a list of 256 or
+/// more (`EFBIG`, `NFT_NETDEVICE_MAX`; measured on 6.1 and 7.1).
+pub const FLOWTABLE_DEVICES_MAX: usize = 255;
+
+/// Whether a device name can be listed in nftables text: the configured
+/// names' alphabet (`config::check_interface_name`). The kernel accepts
+/// more (quotes, `*`), which nftables would misread.
+pub fn listable_device(name: &str) -> bool {
+    crate::config::check_interface_name(name).is_ok()
+}
+
 impl OffloadPlan {
+    /// Whether the kernel can take the plan's objects: the plan builder
+    /// keeps every plan so; the generator installs no offload object
+    /// otherwise, so that offload never fails the rest of the table (the
+    /// kill switch's stages included).
+    pub fn installable(&self) -> bool {
+        self.devices.len() <= FLOWTABLE_DEVICES_MAX
+            && self.devices.iter().chain(self.ends.keys()).all(|d| listable_device(d))
+    }
+
     /// The pairs `(input slot, output slot)` whose connections are
     /// admitted (FR-OFL-4): uplink and downlink both ways, two downlinks.
     pub fn pairs(&self) -> Vec<(usize, usize)> {
@@ -363,17 +383,19 @@ impl Change {
     /// table last applied (FR-OFL-5, design note 11 D4): only the offload
     /// objects when nothing else differs, the whole table otherwise (a
     /// replacement re-creates the objects and is itself a retirement,
-    /// FR-OFL-2). `None` when `desired` has no offload objects.
-    pub fn retirement(applied: Option<&Table>, desired: &Arc<Table>) -> Option<Change> {
+    /// FR-OFL-2), and always for a `repair`, as in [`Change::between`].
+    /// `None` when `desired` has no offload objects.
+    pub fn retirement(applied: Option<&Table>, desired: &Arc<Table>, repair: bool) -> Option<Change> {
         desired.flowtable.as_ref()?;
-        let installed = applied.is_some_and(|t| {
-            std::ptr::eq(t, &**desired)
-                || (t.same_structure(desired)
-                    && t.sets
-                        .iter()
-                        .zip(&desired.sets)
-                        .all(|(a, b)| !a.kind.runtime() || a.elements == b.elements))
-        });
+        let installed = !repair
+            && applied.is_some_and(|t| {
+                std::ptr::eq(t, &**desired)
+                    || (t.same_structure(desired)
+                        && t.sets
+                            .iter()
+                            .zip(&desired.sets)
+                            .all(|(a, b)| !a.kind.runtime() || a.elements == b.elements))
+            });
         Some(if installed {
             Change::Retire(Arc::clone(desired))
         } else {

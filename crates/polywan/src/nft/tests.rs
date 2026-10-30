@@ -803,7 +803,7 @@ fn retirement_recreates_only_the_offload_objects() {
     // The change: a retirement only on the same installed structure.
     let applied = generate(&cfg, &snap);
     assert_eq!(
-        Change::retirement(Some(&applied), &t),
+        Change::retirement(Some(&applied), &t, false),
         Some(Change::Retire(Arc::clone(&t)))
     );
     assert_eq!(Change::Retire(Arc::clone(&t)).render(NOW).unwrap(), text);
@@ -812,16 +812,43 @@ fn retirement_recreates_only_the_offload_objects() {
     let moved = generate(&cfg, &other);
     assert!(!moved.same_structure(&t), "the device list is structure");
     assert_eq!(
-        Change::retirement(Some(&moved), &t),
+        Change::retirement(Some(&moved), &t, false),
         Some(Change::Replace(Arc::clone(&t)))
     );
-    assert_eq!(Change::retirement(None, &t), Some(Change::Replace(Arc::clone(&t))));
+    assert_eq!(
+        Change::retirement(None, &t, false),
+        Some(Change::Replace(Arc::clone(&t)))
+    );
+    assert_eq!(
+        Change::retirement(Some(&applied), &t, true),
+        Some(Change::Replace(Arc::clone(&t))),
+        "a repair replaces the table (PK11A-F16)"
+    );
     let plain = Arc::new(table(&cfg));
-    assert_eq!(Change::retirement(Some(&applied), &plain), None);
+    assert_eq!(Change::retirement(Some(&applied), &plain, false), None);
     assert!(plain.retirement().is_err());
     // Offload objects present or absent are a structure change.
     assert!(!plain.same_structure(&t));
     assert!(matches!(Change::between(Some(&plain), &t, false), Change::Replace(_)));
+}
+
+/// A plan the kernel would refuse (more devices than a flowtable lists, a
+/// name nftables cannot write) installs no offload object, so that offload
+/// never fails the rest of the table (security review M2 of 11a-3a).
+#[test]
+fn an_uninstallable_plan_installs_nothing() {
+    let (cfg, snap) = offload_golden();
+    let plain = table(&cfg);
+    let mut many = snap.clone();
+    let plan = many.offload.as_mut().unwrap();
+    plan.devices
+        .extend((0..FLOWTABLE_DEVICES_MAX).map(|i| format!("vm{i}")));
+    assert!(!plan.installable());
+    assert_eq!(generate(&cfg, &many), plain);
+    let mut odd = snap.clone();
+    odd.offload.as_mut().unwrap().devices.insert("x\"y".into());
+    assert_eq!(generate(&cfg, &odd), plain);
+    assert!(snap.offload.as_ref().unwrap().installable());
 }
 
 /// The listing's evidence sets are left out of the comparison like the
