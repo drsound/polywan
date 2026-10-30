@@ -1,0 +1,143 @@
+//! Flow offload (package 11, SPEC.md §4.8.1), with the daemon under test
+//! (`POLYWAN_DAEMON_BIN`) in the router namespace. The offload objects are
+//! installed only with the internal gate `POLYWAN_TEST_OFFLOAD=1` until
+//! PolyWAN's own-failure path and the scanner exist (design note 11,
+//! night block 3b).
+
+mod common;
+
+use std::net::IpAddr;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use testbed::Topology;
+use testbed::plan::{self, Family, Node};
+use testbed::polywan::{self, HealthSpec, Polywan};
+
+use ::polywan::netlink::conntrack::Entry;
+
+/// TCP's protocol number.
+const IPPROTO_TCP: u8 = 6;
+use common::*;
+
+/// The router's TCP entry from the LAN client to `dst`.
+fn tcp_entry(t: &Topology, dst: IpAddr) -> Result<Option<Entry>> {
+    Ok(conntrack(t)?.into_iter().find(|e| {
+        e.original.protocol == IPPROTO_TCP && e.original.dst == dst && e.original.src == lan_client(family_of(dst))
+    }))
+}
+
+fn family_of(a: IpAddr) -> Family {
+    if a.is_ipv4() { Family::V4 } else { Family::V6 }
+}
+
+/// Waits until the entry to `dst` is accelerated (`offloaded`) or not.
+fn wait_offloaded(t: &Topology, dst: IpAddr, offloaded: bool, timeout: Duration) -> Result<Entry> {
+    let mut last = None;
+    t.wait_for(
+        &format!("the connection to {dst} offloaded = {offloaded}"),
+        timeout,
+        || {
+            last = tcp_entry(t, dst)?;
+            Ok(last.as_ref().is_some_and(|e| e.offloaded() == offloaded))
+        },
+    )
+    .with_context(|| format!("the last entry seen: {last:?}"))?;
+    last.context("checked")
+}
+
+/// Starts the daemon with offload installed (and debug logs, which name
+/// each retirement's cause).
+fn start(t: &Topology, config: &str) -> Result<Polywan> {
+    let mut f = t.prepare_polywan(config)?;
+    f.set_env("POLYWAN_TEST_OFFLOAD", "1");
+    f.set_env("POLYWAN_LOG", "debug");
+    f.start(t)?;
+    f.wait_installed(t)?;
+    f.wait_settled(t)?;
+    Ok(f)
+}
+
+/// AS-73 (part, both families): connections accelerated between a
+/// downlink and an uplink return to the slow path at each trigger and are
+/// accelerated again afterwards: a route that another program inserts in a
+/// table PolyWAN does not use (`foreign_routing`), another program's
+/// nftables table (`ruleset`), an MTU change of a listed device (`link`,
+/// or `foreign_routing` when the kernel notifies its routes first);
+/// a promiscuity toggle of a listed device retires nothing. The start's
+/// replacement is the start's retirement (`startup`). Pending cases: a
+/// Router Advertisement lifetime, a neighbour's new address, a
+/// forwarding-database move, a resynchronisation, 6 hours with an
+/// injected clock, a burst, an event during another application (3b2, 3c).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
+    let t = build();
+    let f = start(&t, &polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
+    let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
+    assert!(listed.contains("lan") && listed.contains("hook ingress"), "{listed}");
+    f.wait_log(
+        &t,
+        "offload retirement completed: cause startup",
+        1,
+        Duration::from_secs(5),
+    )?;
+    let dsts = [plan::server(Family::V4, 1), plan::server(Family::V6, 1)];
+    let _flows: Vec<_> = dsts
+        .iter()
+        .map(|d| t.start_flow(Node::Client, *d, Duration::from_millis(100)))
+        .collect::<Result<_>>()?;
+    for d in dsts {
+        wait_offloaded(&t, d, true, Duration::from_secs(5))?;
+    }
+    // Any cause when `cause` is empty.
+    let completed = |cause: &str| {
+        format!("offload retirement completed: cause {cause}")
+            .trim_end()
+            .to_owned()
+    };
+    let triggers: [(&str, &str, &str); 3] = [
+        (
+            "foreign_routing",
+            "ip route add 192.0.2.0/24 dev lo table 4242",
+            "ip route del 192.0.2.0/24 dev lo table 4242",
+        ),
+        (
+            "ruleset",
+            "nft add table inet m7foreign",
+            "nft delete table inet m7foreign",
+        ),
+        // The kernel may notify the device's routes before the link: the
+        // batch is then counted as foreign_routing.
+        ("", "ip link set lan mtu 1400", "ip link set lan mtu 1500"),
+    ];
+    for (cause, change, undo) in triggers {
+        let before = f.log().matches(&completed(cause)).count();
+        t.router().sh(change)?;
+        f.wait_log(&t, &completed(cause), before + 1, Duration::from_secs(2))
+            .with_context(|| format!("after {change}"))?;
+        // Accelerated again once both directions recorded new evidence.
+        for d in dsts {
+            wait_offloaded(&t, d, true, Duration::from_secs(5)).with_context(|| format!("after {change}"))?;
+        }
+        t.router().sh(undo)?;
+        f.wait_log(&t, &completed(cause), before + 2, Duration::from_secs(2))
+            .with_context(|| format!("after {undo}"))?;
+    }
+    // Promiscuity is no trigger (S8b Q5).
+    std::thread::sleep(Duration::from_millis(500));
+    let before = f.log().matches("offload retirement completed").count();
+    t.router()
+        .sh("ip link set lan promisc on && ip link set lan promisc off")?;
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        f.log().matches("offload retirement completed").count(),
+        before,
+        "a promiscuity toggle retired:\n{}",
+        f.log()
+    );
+    for d in dsts {
+        assert!(tcp_entry(&t, d)?.is_some_and(|e| e.offloaded()), "still accelerated");
+    }
+    Ok(())
+}
