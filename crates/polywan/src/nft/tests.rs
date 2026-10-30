@@ -745,6 +745,85 @@ fn offload_golden() -> (Resolved, Snapshot) {
     (cfg, snap)
 }
 
+/// FR-OFL-5 (design note 11 D4): the retirement flushes and deletes every
+/// offload chain, deletes every evidence set and the flowtable, then
+/// creates exactly the table's offload objects again; never the failure
+/// counters, never another object.
+#[test]
+fn retirement_recreates_only_the_offload_objects() {
+    let (cfg, snap) = offload_golden();
+    let t = Arc::new(generate(&cfg, &snap));
+    let text = t.retirement().unwrap();
+    let chains: Vec<&str> = t
+        .chains
+        .iter()
+        .map(|c| c.name.as_str())
+        .filter(|c| offload_chain(c))
+        .collect();
+    let sets: Vec<&str> = t
+        .sets
+        .iter()
+        .map(|s| s.name.as_str())
+        .filter(|s| evidence_set(s))
+        .collect();
+    assert_eq!(
+        chains.len(),
+        1 + 4 + 10 + 1 + 1 + 4 + 4 * 8,
+        "admission, inputs, pairs, add, evidence, slots, leaves"
+    );
+    assert_eq!(sets.len(), 4 * 8);
+    let mut expected = String::new();
+    for c in &chains {
+        expected += &format!("flush chain inet polywan {c}\n");
+    }
+    for c in &chains {
+        expected += &format!("delete chain inet polywan {c}\n");
+    }
+    for s in &sets {
+        expected += &format!("delete set inet polywan {s}\n");
+    }
+    expected += "delete flowtable inet polywan ofl_ft\n";
+    assert!(text.starts_with(&expected), "{text}");
+    let block = &text[expected.len()..];
+    // The objects again, as the whole table renders them.
+    let whole = t.render(NOW);
+    assert!(block.starts_with("table inet polywan {\n"));
+    for c in &chains {
+        let def = whole
+            .split("\n\n")
+            .find(|b| b.trim_start().starts_with(&format!("chain {c} {{")))
+            .unwrap();
+        assert!(block.contains(def.trim_end_matches('\n')), "{c}");
+    }
+    assert!(block.contains("flowtable ofl_ft {"));
+    assert_eq!(block.matches("\tset ").count(), sets.len());
+    assert_eq!(block.matches("\tchain ").count(), chains.len());
+    assert!(!block.contains("counter ofl_f_"), "the failure counters stay");
+    assert!(!block.contains("chain prerouting") && !block.contains("chain nat"));
+    // The change: a retirement only on the same installed structure.
+    let applied = generate(&cfg, &snap);
+    assert_eq!(
+        Change::retirement(Some(&applied), &t),
+        Some(Change::Retire(Arc::clone(&t)))
+    );
+    assert_eq!(Change::Retire(Arc::clone(&t)).render(NOW).unwrap(), text);
+    let mut other = snap.clone();
+    other.offload.as_mut().unwrap().devices.insert("eth3".into());
+    let moved = generate(&cfg, &other);
+    assert!(!moved.same_structure(&t), "the device list is structure");
+    assert_eq!(
+        Change::retirement(Some(&moved), &t),
+        Some(Change::Replace(Arc::clone(&t)))
+    );
+    assert_eq!(Change::retirement(None, &t), Some(Change::Replace(Arc::clone(&t))));
+    let plain = Arc::new(table(&cfg));
+    assert_eq!(Change::retirement(Some(&applied), &plain), None);
+    assert!(plain.retirement().is_err());
+    // Offload objects present or absent are a structure change.
+    assert!(!plain.same_structure(&t));
+    assert!(matches!(Change::between(Some(&plain), &t, false), Change::Replace(_)));
+}
+
 /// The listing's evidence sets are left out of the comparison like the
 /// kill switch's records (FR-REC-6): their definitions stay.
 #[test]

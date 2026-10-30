@@ -8,6 +8,7 @@ mod generate;
 mod repr;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use ipnet::IpNet;
@@ -268,6 +269,52 @@ impl Table {
         }
         Ok(out)
     }
+
+    /// The offload objects (FR-OFL-2): the flowtable, the evidence sets
+    /// and the offload chains, without the failure counters, which stay
+    /// across retirements (design note 11 F14). `None` without offload.
+    fn offload_objects(&self) -> Option<Table> {
+        Some(Table {
+            mask: self.mask,
+            counters: Vec::new(),
+            sets: self
+                .sets
+                .iter()
+                .filter(|s| matches!(s.kind, SetKind::Evidence(_)))
+                .cloned()
+                .collect(),
+            flowtable: Some(self.flowtable.clone()?),
+            chains: self.chains.iter().filter(|c| offload_chain(&c.name)).cloned().collect(),
+        })
+    }
+
+    /// FR-OFL-5's retirement (design note 11 D4): one transaction that
+    /// flushes and deletes every offload chain, deletes every evidence set
+    /// and the flowtable, then creates them again, so that the evidence is
+    /// emptied by replacing the sets, never by a flush (a flush walks a set
+    /// while the dataplane inserts). The rest of the table, the failure
+    /// counters included, is untouched; its structure stays the one listed
+    /// (S11a: 400 transactions under load on Linux 6.1 and 7.1). Valid only
+    /// on an installed table whose offload objects have this structure.
+    pub fn retirement(&self) -> Result<String, String> {
+        let objects = self
+            .offload_objects()
+            .ok_or_else(|| format!("no offload objects in table inet {TABLE}"))?;
+        let mut out = String::new();
+        for c in &objects.chains {
+            let _ = writeln!(out, "flush chain inet {TABLE} {}", c.name);
+        }
+        for c in &objects.chains {
+            let _ = writeln!(out, "delete chain inet {TABLE} {}", c.name);
+        }
+        for s in &objects.sets {
+            let _ = writeln!(out, "delete set inet {TABLE} {}", s.name);
+        }
+        let _ = writeln!(out, "delete flowtable inet {TABLE} {FLOWTABLE}");
+        // No window set is among the objects: the time does not matter.
+        out.push_str(&objects.render(0));
+        Ok(out)
+    }
 }
 
 /// A change the nftables lane applies, rendered right before `nft` runs so
@@ -280,6 +327,9 @@ pub enum Change {
     /// The elements of runtime sets, from this table (FR-FW-5): each set's
     /// name with the elements applied before.
     Elements(Arc<Table>, Vec<(String, Vec<Element>)>),
+    /// The offload objects of this table, re-created (FR-OFL-5,
+    /// [`Table::retirement`]).
+    Retire(Arc<Table>),
 }
 
 impl Change {
@@ -309,10 +359,33 @@ impl Change {
         }
     }
 
+    /// The retirement of `desired`'s offload objects on `applied`, the
+    /// table last applied (FR-OFL-5, design note 11 D4): only the offload
+    /// objects when nothing else differs, the whole table otherwise (a
+    /// replacement re-creates the objects and is itself a retirement,
+    /// FR-OFL-2). `None` when `desired` has no offload objects.
+    pub fn retirement(applied: Option<&Table>, desired: &Arc<Table>) -> Option<Change> {
+        desired.flowtable.as_ref()?;
+        let installed = applied.is_some_and(|t| {
+            std::ptr::eq(t, &**desired)
+                || (t.same_structure(desired)
+                    && t.sets
+                        .iter()
+                        .zip(&desired.sets)
+                        .all(|(a, b)| !a.kind.runtime() || a.elements == b.elements))
+        });
+        Some(if installed {
+            Change::Retire(Arc::clone(desired))
+        } else {
+            Change::Replace(Arc::clone(desired))
+        })
+    }
+
     pub fn render(&self, now_ms: u64) -> Result<String, String> {
         match self {
             Change::Replace(t) => Ok(t.transaction(now_ms)),
             Change::Elements(t, sets) => t.elements_delta(sets, now_ms),
+            Change::Retire(t) => t.retirement(),
         }
     }
 }

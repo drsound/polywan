@@ -733,3 +733,128 @@ async fn external_comparison_finds_stale_tables() {
     assert!(compare(&plain, &ks).await.contains(&Mismatch::Stages));
 }
 
+/// The listing of PolyWAN's table as JSON objects, with their handles.
+fn listed() -> Vec<serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_str(&nft_out(&["-j", "list", "table", "inet", "polywan"])).unwrap();
+    v["nftables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o.get("metainfo").is_none())
+        .cloned()
+        .collect()
+}
+
+/// The name of a listed object, if it is a counter, set, flowtable or
+/// chain.
+fn object_name(o: &serde_json::Value) -> Option<String> {
+    ["counter", "set", "flowtable", "chain"]
+        .into_iter()
+        .find_map(|k| o.get(k).and_then(|x| x["name"].as_str()).map(|n| format!("{k} {n}")))
+}
+
+/// FR-OFL-2, FR-OFL-5 (design note 11 D2, D4), on this kernel and
+/// nftables: the offload objects load; the retirement empties every
+/// evidence set by replacing it, re-creates the offload objects with the
+/// same structure, and leaves every other object as it was (the same
+/// handles: never re-created), the failure counters included; the listing
+/// recorded before it still compares equal after it (FR-REC-6), the
+/// evidence excluded; and the retirement's change applies on the installed
+/// table only.
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn retirement_replaces_the_offload_objects_only() {
+    private_netns();
+    links(&["ko-lan", "ko-p1", "ko-gst", "ko-wan", "ko-ppp", "ko-eth"]);
+    let cfg = resolved(
+        "[routing]\noverlay_kill_switch = true\n\
+         [[downlink]]\ninterface = \"ko-lan\"\n[[downlink]]\ninterface = \"ko-gst\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"ko-wan\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"none\"\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"ko-ppp\"\npriority = 2\n[uplink.ipv4]\n\
+         [[overlay]]\ninterface = \"ko-wg\"\n",
+    );
+    let mut snap = Snapshot::from_config(&cfg);
+    let id = |name| nft::End::Uplink([uplink(&cfg, name)].into());
+    snap.offload = Some(nft::OffloadPlan {
+        devices: ["ko-lan", "ko-p1", "ko-gst", "ko-wan", "ko-ppp", "ko-eth"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        ends: [
+            ("ko-lan".to_owned(), nft::End::Downlink),
+            ("ko-gst".to_owned(), nft::End::Downlink),
+            ("ko-ppp".to_owned(), id("b")),
+            ("ko-wan".to_owned(), id("a")),
+        ]
+        .into(),
+    });
+    let table = Arc::new(nft::generate(&cfg, &snap));
+    install(&table);
+    let recorded = nftctl::table(&nft_path()).await.unwrap().unwrap();
+    let before = listed();
+    let evidence: Vec<&str> = table
+        .sets
+        .iter()
+        .map(|s| s.name.as_str())
+        .filter(|s| nft::evidence_set(s))
+        .collect();
+    assert_eq!(evidence.len(), 32);
+    // A sentinel in every evidence set, as the dataplane would write it.
+    let sentinels: String = evidence
+        .iter()
+        .map(|s| {
+            let tuple = if s.contains("_4") {
+                "192.0.2.1 . 192.0.2.2 . 1 . 2"
+            } else {
+                "2001:db8::1 . 2001:db8::2 . 1 . 2"
+            };
+            format!("add element inet polywan {s} {{ {tuple} . \"ko-wan\" }}\n")
+        })
+        .collect();
+    nft(&sentinels).unwrap();
+    let count = |set: &str| {
+        let v: serde_json::Value =
+            serde_json::from_str(&nft_out(&["-j", "list", "set", "inet", "polywan", set])).unwrap();
+        v["nftables"][1]["set"]["elem"].as_array().map_or(0, Vec::len)
+    };
+    assert!(evidence.iter().all(|s| count(s) == 1));
+    let change = nft::Change::retirement(Some(&table), &table).unwrap();
+    assert_eq!(change, nft::Change::Retire(Arc::clone(&table)));
+    nft(&change.render(now()).unwrap()).unwrap();
+    for s in &evidence {
+        assert_eq!(count(s), 0, "{s}");
+    }
+    let after = listed();
+    // Every object other than the offload ones keeps its handle; the
+    // offload objects come back with the same definitions.
+    let handles = |l: &[serde_json::Value]| -> BTreeMap<String, serde_json::Value> {
+        l.iter()
+            .filter_map(|o| {
+                let name = object_name(o)?;
+                let kind = name.split(' ').next().unwrap();
+                Some((name.clone(), o[kind]["handle"].clone()))
+            })
+            .collect()
+    };
+    let (b, a) = (handles(&before), handles(&after));
+    assert_eq!(b.keys().collect::<Vec<_>>(), a.keys().collect::<Vec<_>>());
+    for (name, handle) in &b {
+        let offload = name == "flowtable ofl_ft"
+            || name.strip_prefix("chain ").is_some_and(nft::offload_chain)
+            || name.strip_prefix("set ").is_some_and(nft::evidence_set);
+        assert_eq!(offload, a[name] != *handle, "{name}");
+    }
+    assert!(b.contains_key("counter ofl_f_o_0_4tcp"));
+    let again = nftctl::table(&nft_path()).await.unwrap().unwrap();
+    assert_eq!(again.structure, recorded.structure, "the recorded listing stays valid");
+    // FR-CT-2: the flowtable is PolyWAN's own.
+    let flowtables = nftctl::flowtables(&nft_path()).await.unwrap();
+    assert!(polywan::checks::flowtables(&flowtables, &cfg).errors().is_empty());
+    // A retirement of objects the installed table does not have fails as
+    // a whole and changes nothing.
+    let plain = nft::generate(&cfg, &Snapshot::from_config(&cfg));
+    install(&plain);
+    let without = listed();
+    assert!(nft(&table.retirement().unwrap()).is_err());
+    assert_eq!(handles(&listed()), handles(&without));
+}

@@ -803,6 +803,7 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
                 let step = match &change {
                     crate::nft::Change::Replace(_) => crate::reconcile::Op::ApplyNft.to_string(),
                     crate::nft::Change::Elements(..) => "apply the nftables elements".to_owned(),
+                    crate::nft::Change::Retire(_) => "retire the offload objects".to_owned(),
                 };
                 let text = crate::test_hooks::step(step)
                     .map_err(|e| e.to_string())

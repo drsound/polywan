@@ -1613,6 +1613,7 @@ fn orders_match_the_golden() {
             "elements of {}",
             sets.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
         ),
+        crate::nft::Change::Retire(_) => "retire the offload objects".to_owned(),
     };
     out.push_str("## nftables changes (FR-FW-5, FR-REC-2)\n");
     out.push_str(&format!(
