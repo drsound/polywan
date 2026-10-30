@@ -10,7 +10,7 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 use netlink_packet_core::{NLM_F_APPEND, NLM_F_REPLACE};
-use netlink_packet_route::RouteNetlinkMessage;
+use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
 
 use crate::model::Family;
 use crate::netlink::msg::{ObservedAddress, ObservedLink, ObservedRoute, ObservedRule, TABLE_MAIN};
@@ -202,6 +202,16 @@ impl System {
     /// Applies a dumped or notified route netlink message.
     pub fn apply(&mut self, scope: &Scope, m: &RouteNetlinkMessage) -> Change {
         match m {
+            // The bridge's own messages about its ports (`AF_BRIDGE`, the
+            // "master br0 state …" of `ip monitor`, sent on a port's
+            // addition, removal and state changes) carry no link kind and
+            // are no link's whole state: the device's own message
+            // (`AF_UNSPEC`) follows every change PolyWAN observes.
+            RouteNetlinkMessage::NewLink(l) | RouteNetlinkMessage::DelLink(l)
+                if l.header.interface_family == AddressFamily::Bridge =>
+            {
+                Change::None
+            }
             RouteNetlinkMessage::NewLink(l) => match ObservedLink::parse(l) {
                 Some(l) => {
                     let i = l.index;
@@ -427,6 +437,39 @@ mod tests {
     use super::*;
     use crate::netlink::msg;
     use crate::plan::{Action, Rule, RuleKind};
+
+    /// The bridge's messages about a port (`AF_BRIDGE`, no link kind)
+    /// neither replace nor remove the port's link (security review M1 of
+    /// block 11a-3a): a bond port stays a bond, a port leaving the bridge
+    /// stays in the view.
+    #[test]
+    fn bridge_family_link_messages_leave_the_link_alone() {
+        use netlink_packet_route::link::{InfoKind, LinkAttribute, LinkInfo, LinkMessage};
+        let scope = Scope::default();
+        let mut sys = System::default();
+        let message = |family: AddressFamily, kind: bool| {
+            let mut m = LinkMessage::default();
+            m.header.index = 5;
+            m.header.interface_family = family;
+            m.attributes.push(LinkAttribute::IfName("bond0".into()));
+            m.attributes.push(LinkAttribute::Controller(9));
+            if kind {
+                m.attributes
+                    .push(LinkAttribute::LinkInfo(vec![LinkInfo::Kind(InfoKind::Bond)]));
+            }
+            m
+        };
+        let own = message(AddressFamily::Unspec, true);
+        assert_eq!(sys.apply(&scope, &RouteNetlinkMessage::NewLink(own)), Change::Link(5));
+        let bridge = message(AddressFamily::Bridge, false);
+        assert_eq!(
+            sys.apply(&scope, &RouteNetlinkMessage::NewLink(bridge.clone())),
+            Change::None
+        );
+        assert_eq!(sys.links[&5].kind.as_deref(), Some("bond"));
+        assert_eq!(sys.apply(&scope, &RouteNetlinkMessage::DelLink(bridge)), Change::None);
+        assert!(sys.links.contains_key(&5));
+    }
 
     #[test]
     fn a_rule_is_kept_once_whatever_its_source() {

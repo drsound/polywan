@@ -583,6 +583,9 @@ pub struct LinkStack {
     /// `IFLA_LINK` when it names another device: a VLAN's lower device, a
     /// veth's peer, a DSA port's conduit.
     pub link: Option<u32>,
+    /// `IFLA_LINK_NETNSID` present: the device `IFLA_LINK` names is in
+    /// another network namespace, its index not one of this namespace's.
+    pub link_elsewhere: bool,
     /// `IFLA_MASTER`: the bridge, bond or VRF the device is a port of.
     pub master: Option<u32>,
     /// `IFLA_ADDRESS`, the link-layer address.
@@ -630,6 +633,7 @@ impl LinkStack {
         for a in &m.attributes {
             match a {
                 LinkAttribute::Link(l) if *l != m.header.index => s.link = Some(*l),
+                LinkAttribute::LinkNetNsId(_) => s.link_elsewhere = true,
                 LinkAttribute::Controller(c) => s.master = Some(*c),
                 LinkAttribute::Address(a) => s.address.clone_from(a),
                 LinkAttribute::OperState(o) => s.operstate = Some(u8::from(*o)),
@@ -862,6 +866,7 @@ mod tests {
             LinkStack {
                 ether: true,
                 link: Some(3),
+                link_elsewhere: false,
                 master: Some(9),
                 address: vec![2, 0, 0, 0, 0, 1],
                 operstate: Some(u8::from(State::Up)),
