@@ -170,6 +170,55 @@ pub fn plan(
     }
 }
 
+/// Offload's runtime in the State (design note 11 D5 to D7): the kernel
+/// read at startup, the suspension state, the retirement scheduler and the
+/// last plan.
+#[derive(Debug)]
+pub struct Runtime {
+    pub kernel: Option<Release>,
+    pub state: state::Offload,
+    pub retire: retire::Retirements,
+    /// The last plan: each configured interface's eligibility (FR-OFL-3).
+    pub plan: Option<Plan>,
+    /// A replacement carrying the objects completed since the start: the
+    /// first one is the start's retirement (FR-OFL-5 `startup`, CG-F6).
+    pub started: bool,
+}
+
+impl Runtime {
+    pub fn new(kernel: Option<Release>) -> Runtime {
+        Runtime {
+            kernel,
+            state: state::Offload::default(),
+            retire: retire::Retirements::default(),
+            plan: None,
+            started: false,
+        }
+    }
+
+    /// The objects the table should carry on `cfg` and the observed system
+    /// (the plan with the suspended bridges left out; `None` while
+    /// inactive or suspended as a whole, FR-OFL-7), and the state's
+    /// transition since its last report, if any.
+    pub fn objects(
+        &mut self,
+        cfg: &Resolved,
+        names: &nft::Snapshot,
+        inputs: &Inputs,
+    ) -> (Option<nft::OffloadPlan>, Option<state::Transition>) {
+        let mode = cfg.routing.flow_offload;
+        let suspended = self.state.suspended_interfaces(mode);
+        let plan = plan(cfg, names, self.kernel.as_ref(), inputs, &suspended);
+        let objects = plan
+            .objects
+            .clone()
+            .filter(|_| self.state.wants_objects(mode, plan.inactive.as_ref()));
+        let transition = self.state.refresh(mode, plan.inactive.as_ref(), false);
+        self.plan = Some(plan);
+        (objects, transition)
+    }
+}
+
 /// Whether a link notification of a device in a listed stack retires
 /// (FR-OFL-5): its operational state, master, MTU, link-layer address or
 /// name changed; not its promiscuity (S8b Q5) nor anything else.
@@ -188,7 +237,7 @@ pub fn routing_differs(old: &crate::system::System, new: &crate::system::System)
     let routes = |s: &crate::system::System| {
         s.routes
             .iter()
-            .map(|(k, r)| (k.clone(), r.nexthops.clone(), r.nexthop_id, r.source))
+            .map(|(k, r)| (*k, r.nexthops.clone(), r.nexthop_id, r.source))
             .collect::<Vec<_>>()
     };
     let rules = |s: &crate::system::System| s.rules.iter().map(|r| r.message.clone()).collect::<Vec<_>>();

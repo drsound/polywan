@@ -554,7 +554,8 @@ fn unlistable_stacks_are_not_eligible() {
     );
     assert_eq!(
         inputs.eligibility("br-none", true),
-        unsupported(Unsupported::VlanFiltering)
+        unsupported(Unsupported::VlanFilteringUnknown),
+        "fail closed, with its own phrase (PK11A-F20)"
     );
     // 256 devices: the bridge alone is beyond the flowtable's limit.
     let c = crate::config::resolved(

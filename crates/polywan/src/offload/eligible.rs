@@ -58,6 +58,9 @@ pub enum Unsupported {
     Port(String),
     /// A bridge that filters VLANs.
     VlanFiltering,
+    /// A bridge whose VLAN filtering the kernel does not report (Fable
+    /// PK11A-F20: told apart from one that filters).
+    VlanFilteringUnknown,
     /// A VLAN of another protocol than 802.1Q (802.1ad).
     VlanProtocol(u16),
     /// A device below the configured interface (a bridge's port, a VLAN's
@@ -106,6 +109,9 @@ impl fmt::Display for Unsupported {
             Unsupported::DsaPort => f.write_str("a port of a DSA switch"),
             Unsupported::Port(m) => write!(f, "a port of {m}"),
             Unsupported::VlanFiltering => f.write_str("a bridge that filters VLANs"),
+            Unsupported::VlanFilteringUnknown => {
+                f.write_str("a bridge whose VLAN filtering the kernel does not report")
+            }
             Unsupported::VlanProtocol(p) => write!(f, "a VLAN of protocol {p:#06x}, not 802.1Q"),
             Unsupported::Below { device, why } => write!(f, "{device} below it is {why}"),
             Unsupported::Missing => f.write_str("missing"),
@@ -193,8 +199,10 @@ impl Inputs<'_> {
     /// or TAP devices: the bridge and its ports.
     fn bridge(&self, l: &ObservedLink) -> Result<BTreeSet<String>, Unsupported> {
         // Fail closed: the kernel always reports the setting.
-        if l.stack.vlan_filtering != Some(false) {
-            return Err(Unsupported::VlanFiltering);
+        match l.stack.vlan_filtering {
+            Some(false) => {}
+            Some(true) => return Err(Unsupported::VlanFiltering),
+            None => return Err(Unsupported::VlanFilteringUnknown),
         }
         let mut stack = BTreeSet::from([l.name.clone()]);
         for port in self.links.values().filter(|p| p.stack.master == Some(l.index)) {
