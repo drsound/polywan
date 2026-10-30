@@ -202,7 +202,8 @@ where
                         message: Message::Route(m),
                         ..
                     } => batch.extend(Entry::parse(&m).filter(|(e, _)| watched.contains(&e.device()))),
-                    Notification::Message { .. } => {}
+                    // A strict subscription fails on undecodable messages.
+                    Notification::Message { .. } | Notification::Undecodable(_) => {}
                     Notification::Overrun => overrun = true,
                 }
             }

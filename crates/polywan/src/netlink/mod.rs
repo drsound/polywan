@@ -273,6 +273,10 @@ pub enum Notification {
     },
     /// `ENOBUFS`: notifications were lost; the observer must resynchronise.
     Overrun,
+    /// The count of other senders' messages of a datagram that could not
+    /// be decoded (a non-strict subscription): they may be routes or rules
+    /// that the view misses (security review 11a 3b1, I1).
+    Undecodable(u64),
 }
 
 /// `MSG_DONTWAIT` (Linux).
@@ -391,6 +395,9 @@ impl Subscription {
                     let (notifications, _, undecodable) = decode(&datagram, self.port);
                     self.check_undecodable(undecodable)?;
                     self.pending.extend(notifications);
+                    if undecodable > 0 {
+                        self.pending.push_back(Notification::Undecodable(undecodable));
+                    }
                 }
                 Err(e) if e.raw_os_error() == Some(ENOBUFS) => return Ok(Notification::Overrun),
                 Err(e) => return Err(e),
@@ -414,6 +421,9 @@ impl Subscription {
                     let (notifications, answers, undecodable) = decode(&self.buf[..n], self.port);
                     self.check_undecodable(undecodable)?;
                     self.pending.extend(notifications);
+                    if undecodable > 0 {
+                        self.pending.push_back(Notification::Undecodable(undecodable));
+                    }
                     if self.marker.is_some_and(|m| answers.contains(&m)) {
                         self.marker = None;
                         return Ok((self.pending.drain(..).collect(), true));

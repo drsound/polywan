@@ -777,6 +777,9 @@ struct Daemon {
     /// A reload committed whose generation is not applied yet: its
     /// retirement follows (FR-OFL-5).
     offload_reload: bool,
+    /// Other senders' rtnetlink messages that could not be decoded
+    /// (security review 11a 3b1, I1).
+    undecodable: u64,
     /// A retirement just completed: the next pass goes before the next
     /// retirement, so that one waiting application of PolyWAN's dispatches
     /// first and retirements never hold the lane back to back (FR-OFL-5,
@@ -1448,6 +1451,7 @@ pub async fn run(opts: Options) -> Result<()> {
         route_failed: BTreeMap::new(),
         offload_reload: false,
         retire_yield: false,
+        undecodable: 0,
         routing_resync_owed: false,
         neigh_resync: false,
         offload: crate::test_hooks::offload_install()
@@ -4364,6 +4368,12 @@ impl Daemon {
             return;
         };
         let answer = reset_answer(r.dry_run, &result);
+        // FR-UDP-4 as amended (FR-OFL-5): deleted entries may have left
+        // evidence their tuples' next connections would inherit; one
+        // coalesced retirement follows, whatever the reset's outcome.
+        if !r.dry_run && answer.counts.deleted > 0 {
+            self.offload_event(Cause::Routing);
+        }
         if !r.dry_run {
             let c = &answer.counts;
             {
@@ -4644,6 +4654,11 @@ impl Daemon {
         let cancelled = r.cancel.cancelled();
         let complete = result.error.is_none();
         let configured = self.cfg.uplinks.iter().any(|u| u.name == r.uplink);
+        // FR-UDP-4 as amended (FR-OFL-5): an evaluation that deleted
+        // entries, complete, failed or cancelled, retires once.
+        if result.families.iter().any(|f| f.counts.deleted > 0) {
+            self.offload_event(Cause::Routing);
+        }
         let mut counted = Vec::new();
         for ((key, judged), done) in r.keys.iter().zip(&result.families) {
             let c = &done.counts;
@@ -7709,6 +7724,19 @@ impl Daemon {
                             self.routing_resync_owed = true;
                             self.offload_overrun();
                             self.full_reconciliation();
+                        }
+                        // Security review 11a 3b1, I1: possibly another
+                        // program's route or rule (FR-OFL-5), counted; the
+                        // next full reconciliation's dump shows the view.
+                        Notification::Undecodable(n) => {
+                            if self.undecodable == 0 {
+                                warn!(
+                                    "a netlink notification could not be decoded: offload retires (it may be a route or rule of another program)"
+                                );
+                            }
+                            self.undecodable += n;
+                            debug!(total = self.undecodable, "undecodable netlink notifications");
+                            self.offload_event(Cause::ForeignRouting);
                         }
                     }
                 }

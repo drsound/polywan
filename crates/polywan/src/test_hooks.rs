@@ -43,6 +43,21 @@ pub fn gateway_warning(default: Duration) -> Duration {
     delay.unwrap_or(default)
 }
 
+/// `POLYWAN_TEST_OFFLOAD_PERIODIC_MS`: FR-OFL-10's interval, in
+/// milliseconds, instead of `default` (6 hours), so that AS-73 need not
+/// wait for it (design note 11 D14).
+#[cfg(feature = "test-hooks")]
+pub fn offload_periodic(default: Duration) -> Duration {
+    static INTERVAL: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    let interval = *INTERVAL.get_or_init(|| {
+        std::env::var("POLYWAN_TEST_OFFLOAD_PERIODIC_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(Duration::from_millis)
+    });
+    interval.unwrap_or(default)
+}
+
 /// `POLYWAN_TEST_SLOW_WRITES`: a control file holding milliseconds; while it
 /// exists, every job of the persistence lane first waits that long, as a
 /// slow storage device would (IMPL-4 scenarios). Waiting creates
@@ -235,6 +250,11 @@ pub fn tailscale_socket(default: &str) -> std::path::PathBuf {
 
 #[cfg(not(feature = "test-hooks"))]
 pub fn gateway_warning(default: Duration) -> Duration {
+    default
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn offload_periodic(default: Duration) -> Duration {
     default
 }
 

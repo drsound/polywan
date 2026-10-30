@@ -157,7 +157,8 @@ impl Retirements {
         if self.pending.is_some() || self.running.is_some() {
             return None;
         }
-        self.last_success.map(|t| t + PERIODIC)
+        self.last_success
+            .map(|t| t + crate::test_hooks::offload_periodic(PERIODIC))
     }
 
     /// The periodic retirement's event, when its time has come.

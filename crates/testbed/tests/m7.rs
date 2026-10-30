@@ -408,3 +408,21 @@ fn as74_a_short_udp_timeout_suspends_before_6_14() -> Result<()> {
     t.wait_for("the flowtable", Duration::from_secs(5), || flowtable_exists(&t))?;
     Ok(())
 }
+
+/// AS-73 (part, FR-OFL-10, design note 11 D14): the periodic retirement
+/// comes its interval after the last successful one (6 hours, shortened
+/// by the test hook), and again after itself.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_the_periodic_retirement_follows_the_last_success() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    f.set_env("POLYWAN_TEST_OFFLOAD_PERIODIC_MS", "2000");
+    let f = start_prepared(&t, f)?;
+    let periodic = "offload retirement completed: cause periodic";
+    f.wait_log(&t, periodic, 1, Duration::from_secs(4))?;
+    let first = std::time::Instant::now();
+    f.wait_log(&t, periodic, 2, Duration::from_secs(4))?;
+    assert!(first.elapsed() >= Duration::from_millis(1500), "{:?}", first.elapsed());
+    Ok(())
+}
