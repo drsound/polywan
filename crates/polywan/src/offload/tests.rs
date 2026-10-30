@@ -24,6 +24,12 @@ fn link(index: u32, name: &str, kind: Option<&str>) -> ObservedLink {
     }
 }
 
+fn bridge(index: u32, name: &str) -> ObservedLink {
+    let mut l = link(index, name, Some("bridge"));
+    l.stack.vlan_filtering = Some(false);
+    l
+}
+
 fn port(mut l: ObservedLink, master: u32) -> ObservedLink {
     l.stack.master = Some(master);
     l
@@ -65,7 +71,7 @@ fn links() -> BTreeMap<u32, ObservedLink> {
         over(link(7, "lan1", None), 1),
         link(8, "lan2", Some("dsa")),
         link(9, "bond0", Some("bond")),
-        link(10, "br-lan", Some("bridge")),
+        bridge(10, "br-lan"),
         vlan(11, "eth1.7", 2, ETH_P_8021Q),
         vlan(12, "eth1.8", 2, ETH_P_8021AD),
         tun,
@@ -73,7 +79,7 @@ fn links() -> BTreeMap<u32, ObservedLink> {
         port(link(15, "eth3", None), 9),
         vlan(16, "br-lan.7", 10, ETH_P_8021Q),
         filtering,
-        link(18, "br-bad", Some("bridge")),
+        bridge(18, "br-bad"),
         gre,
         port(link(20, "bond1", Some("bond")), 18),
         vlan(21, "eth1.7.9", 11, ETH_P_8021Q),
@@ -81,6 +87,20 @@ fn links() -> BTreeMap<u32, ObservedLink> {
         ppp_link(31, "ppp1"),
         ppp_link(32, "ppp2"),
         link(40, "wg0", Some("wireguard")),
+        // A VLAN moved into this namespace: its lower device's index (1)
+        // is another namespace's, whatever device 1 is here (PK11A-R1).
+        {
+            let mut v = vlan(41, "vlan.far", 1, ETH_P_8021Q);
+            v.stack.link_elsewhere = true;
+            v
+        },
+        // A kind-less device naming a device of another namespace is no
+        // DSA port of this one (PK11A-F15).
+        {
+            let mut l = over(link(42, "far0", None), 1);
+            l.stack.link_elsewhere = true;
+            l
+        },
     ]
     .into_iter()
     .map(|l| (l.index, l))
@@ -135,6 +155,14 @@ fn eligibility_follows_the_device_kind() {
     assert_eq!(
         c("eth1.7.9"),
         unsupported(below("eth1.7", Unsupported::Kind("vlan".into())))
+    );
+    assert_eq!(
+        c("far0"),
+        unsupported(below("its lower device", Unsupported::OtherNamespace))
+    );
+    assert_eq!(
+        c("vlan.far"),
+        unsupported(below("its lower device", Unsupported::OtherNamespace))
     );
     // Every other kind, with the reason.
     assert_eq!(c("lan1"), unsupported(Unsupported::DsaPort), "DSA before Linux 6.2");
@@ -291,6 +319,8 @@ fn kernel_floor_reads_the_upstream_release() {
     );
     assert_eq!(pi.version, (6, 12, 25));
     // The release name otherwise: Debian 12's first release.
+    // A suffix never gives the patch number (PK11A-R3).
+    assert_eq!(r(None, "", "6.1-custom56").version, (6, 1, 0));
     let old = r(None, "#1 SMP PREEMPT_DYNAMIC", "6.1.0-9-amd64");
     assert_eq!(old.version, (6, 1, 0));
     assert!(!old.offload_supported());
@@ -429,4 +459,54 @@ fn plan_lists_the_eligible_stacks() {
     let p = plan(&off, Some(&k), &inputs);
     assert_eq!(p.interfaces[1].eligibility, Eligibility::NotEligible(Reason::Disabled));
     assert!(!p.objects.unwrap().ends.contains_key("br-lan"));
+}
+
+/// Security review M2 of block 11a-3a: a device name nftables cannot list,
+/// or more devices than a flowtable takes, make the interface not
+/// eligible, never the whole table fail; a bridge without the filtering
+/// setting fails closed (I4).
+#[test]
+fn unlistable_stacks_are_not_eligible() {
+    let mut links = links();
+    for (index, name) in [(50, "br-odd"), (52, "br-none")] {
+        let mut b = bridge(index, name);
+        if name == "br-none" {
+            b.stack.vlan_filtering = None;
+        }
+        links.insert(index, b);
+    }
+    links.insert(51, port(link(51, "odd\"0", None), 50));
+    let big = 60;
+    links.insert(big, bridge(big, "br-big"));
+    for p in 0..255 {
+        links.insert(1000 + p, port(link(1000 + p, &format!("vm{p}"), Some("tun")), big));
+    }
+    let (ppp, sessions) = (BTreeMap::new(), BTreeSet::new());
+    let inputs = Inputs {
+        links: &links,
+        ppp: &ppp,
+        pppoe_devices: &sessions,
+    };
+    assert_eq!(
+        inputs.eligibility("br-odd", true),
+        unsupported(below("odd\"0", Unsupported::Name))
+    );
+    assert_eq!(
+        inputs.eligibility("br-none", true),
+        unsupported(Unsupported::VlanFiltering)
+    );
+    // 256 devices: the bridge alone is beyond the flowtable's limit.
+    let c = crate::config::resolved(
+        "[[downlink]]\ninterface = \"br-big\"\n[[downlink]]\ninterface = \"br-lan\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"eth0\"\n[uplink.ipv4]\n",
+    );
+    let p = plan(&c, Some(&supported()), &inputs);
+    assert_eq!(
+        p.interfaces[1].eligibility,
+        unsupported(Unsupported::TooManyDevices),
+        "{:?}",
+        p.interfaces[1]
+    );
+    let objects = p.objects.unwrap();
+    assert!(objects.installable() && !objects.ends.contains_key("br-big"));
 }

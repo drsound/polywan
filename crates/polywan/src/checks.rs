@@ -77,9 +77,16 @@ impl Findings {
     }
 }
 
-/// Parses the leading `major.minor` of a version string.
+/// Parses the leading `major.minor[.patch]` of a version string (after
+/// spaces and a `v`); the patch is 0 when absent, and never taken from a
+/// suffix (`6.1-custom56` is 6.1.0).
 pub fn version(text: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = text.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty());
+    let text = text.trim_start();
+    let text = text.strip_prefix('v').unwrap_or(text);
+    let end = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(text.len());
+    let mut parts = text[..end].split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
     let patch = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);

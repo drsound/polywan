@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::netlink::msg::{ETH_P_8021Q, ObservedLink};
+use crate::nft;
 
 use super::ppp::PppIdentity;
 
@@ -65,6 +66,13 @@ pub enum Unsupported {
     Below { device: String, why: Box<Unsupported> },
     /// A device that the stack names and that does not exist.
     Missing,
+    /// A device of another network namespace.
+    OtherNamespace,
+    /// A device whose name nftables cannot list (quotes, `*`, spaces).
+    Name,
+    /// A stack whose devices would take the flowtable beyond the devices
+    /// it can list ([`nft::FLOWTABLE_DEVICES_MAX`]).
+    TooManyDevices,
 }
 
 impl Reason {
@@ -101,6 +109,11 @@ impl fmt::Display for Unsupported {
             Unsupported::VlanProtocol(p) => write!(f, "a VLAN of protocol {p:#06x}, not 802.1Q"),
             Unsupported::Below { device, why } => write!(f, "{device} below it is {why}"),
             Unsupported::Missing => f.write_str("missing"),
+            Unsupported::OtherNamespace => f.write_str("in another network namespace"),
+            Unsupported::Name => f.write_str("named in a way nftables cannot list"),
+            Unsupported::TooManyDevices => {
+                write!(f, "beyond the {} devices offload can list", nft::FLOWTABLE_DEVICES_MAX)
+            }
         }
     }
 }
@@ -135,6 +148,7 @@ impl Inputs<'_> {
     fn plain(&self, l: &ObservedLink, tap: bool) -> Result<(), Unsupported> {
         match l.kind.as_deref() {
             Some("dsa") => Err(Unsupported::DsaPort),
+            None if l.stack.link_elsewhere => Err(Unsupported::below("its lower device", Unsupported::OtherNamespace)),
             None if l.stack.ether && l.stack.link.is_some() => Err(Unsupported::DsaPort),
             None | Some("veth") if l.stack.ether => Ok(()),
             Some("tun") if tap && l.stack.ether => Ok(()),
@@ -148,6 +162,10 @@ impl Inputs<'_> {
         let vlan = l.stack.vlan.ok_or_else(|| Unsupported::Kind("vlan".into()))?;
         if vlan.protocol != ETH_P_8021Q {
             return Err(Unsupported::VlanProtocol(vlan.protocol));
+        }
+        if l.stack.link_elsewhere {
+            // Its index is another namespace's: never look it up here.
+            return Err(Unsupported::below("its lower device", Unsupported::OtherNamespace));
         }
         let Some(lower) = l.stack.link.and_then(|i| self.links.get(&i)) else {
             let name = l
@@ -174,7 +192,8 @@ impl Inputs<'_> {
     /// A bridge without VLAN filtering whose ports are all plain Ethernet
     /// or TAP devices: the bridge and its ports.
     fn bridge(&self, l: &ObservedLink) -> Result<BTreeSet<String>, Unsupported> {
-        if l.stack.vlan_filtering == Some(true) {
+        // Fail closed: the kernel always reports the setting.
+        if l.stack.vlan_filtering != Some(false) {
             return Err(Unsupported::VlanFiltering);
         }
         let mut stack = BTreeSet::from([l.name.clone()]);
@@ -219,14 +238,19 @@ impl Inputs<'_> {
         if let Some(m) = l.stack.master {
             return Err(Reason::Unsupported(Unsupported::Port(self.name_of(m))));
         }
-        if l.ppp {
-            return self.pppoe(l);
+        let stack = if l.ppp {
+            self.pppoe(l)?
+        } else {
+            match l.kind.as_deref() {
+                Some("bridge") => self.bridge(l),
+                _ => self.vlan_or_plain(l),
+            }
+            .map_err(Reason::Unsupported)?
+        };
+        match stack.iter().find(|d| !nft::listable_device(d)) {
+            Some(d) => Err(Reason::Unsupported(Unsupported::below(d, Unsupported::Name))),
+            None => Ok(stack),
         }
-        match l.kind.as_deref() {
-            Some("bridge") => self.bridge(l),
-            _ => self.vlan_or_plain(l),
-        }
-        .map_err(Reason::Unsupported)
     }
 
     /// The eligibility of the configured interface `name`, `offload` its

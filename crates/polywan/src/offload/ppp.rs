@@ -81,13 +81,25 @@ pub fn session_devices(text: &str) -> Option<BTreeSet<String>> {
     Some(devices)
 }
 
+/// The most bytes of `/proc/net/pppoe` read: about 1 500 sessions. Any
+/// local user can add sessions (no capability is needed to connect a
+/// PPPoE socket), so the read is bounded; beyond it, no stack is listed.
+const SESSIONS_MAX_BYTES: u64 = 64 * 1024;
+
 /// [`session_devices`] of the running namespace: empty when the file is
 /// missing (no `pppoe` module, no session), `None` when it cannot be read
-/// or parsed.
+/// or parsed, or is larger than [`SESSIONS_MAX_BYTES`].
 pub fn read_session_devices() -> Option<BTreeSet<String>> {
-    match std::fs::read_to_string(PPPOE_SESSIONS) {
-        Ok(text) => session_devices(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(BTreeSet::new()),
-        Err(_) => None,
+    use std::io::Read as _;
+    let file = match std::fs::File::open(PPPOE_SESSIONS) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(BTreeSet::new()),
+        Err(_) => return None,
+    };
+    let mut text = String::new();
+    file.take(SESSIONS_MAX_BYTES + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > SESSIONS_MAX_BYTES {
+        return None;
     }
+    session_devices(&text)
 }

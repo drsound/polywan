@@ -14,7 +14,7 @@ use crate::config::{FirewallMode, FlowOffload, Resolved};
 use crate::model::UplinkId;
 use crate::nft::{self, End};
 
-use eligible::{Eligibility, Inputs};
+use eligible::{Eligibility, Inputs, Reason, Unsupported};
 use kernel::Release;
 
 /// Why offload is inactive (FR-API-6's reasons; owner O4 for `kernel`).
@@ -87,6 +87,7 @@ fn inactive(cfg: &Resolved, kernel: Option<&Release>) -> Option<Inactive> {
 /// active, the flowtable's devices (every eligible stack) and the eligible
 /// interfaces as the ends the admission pairs.
 pub fn plan(cfg: &Resolved, kernel: Option<&Release>, inputs: &Inputs) -> Plan {
+    // Interfaces are unique across uplinks and downlinks (FR-CFG-12).
     let mut interfaces = Vec::new();
     for u in &cfg.uplinks {
         interfaces.push(Interface {
@@ -108,27 +109,33 @@ pub fn plan(cfg: &Resolved, kernel: Option<&Release>, inputs: &Inputs) -> Plan {
     let objects = if inactive.is_some() {
         None
     } else {
+        let mut seen = BTreeSet::new();
+        let collisions: BTreeSet<String> = interfaces
+            .iter()
+            .filter(|i| !seen.insert(i.name.clone()))
+            .map(|i| i.name.clone())
+            .collect();
         let mut plan = nft::OffloadPlan::default();
-        for i in &interfaces {
+        for i in &mut interfaces {
             let Eligibility::Eligible(stack) = &i.eligibility else {
                 continue;
             };
-            plan.devices.extend(stack.iter().cloned());
-            match &i.uplink {
-                Some((_, id)) => {
-                    // Uplinks may share an interface.
-                    let end = plan
-                        .ends
-                        .entry(i.name.clone())
-                        .or_insert_with(|| End::Uplink(BTreeSet::new()));
-                    if let End::Uplink(ids) = end {
-                        ids.insert(*id);
-                    }
-                }
-                None => {
-                    plan.ends.insert(i.name.clone(), End::Downlink);
-                }
+            // Interfaces in configuration order until the flowtable is full.
+            if plan.devices.union(stack).count() > nft::FLOWTABLE_DEVICES_MAX {
+                i.eligibility = Eligibility::NotEligible(Reason::Unsupported(Unsupported::TooManyDevices));
+                continue;
             }
+            if collisions.contains(i.name.as_str()) {
+                // Never an end for a name two interfaces claim (FR-CFG-12
+                // refuses it today; package 12's permanent addresses).
+                continue;
+            }
+            plan.devices.extend(stack.iter().cloned());
+            let end = match &i.uplink {
+                Some((_, id)) => End::Uplink(BTreeSet::from([*id])),
+                None => End::Downlink,
+            };
+            plan.ends.insert(i.name.clone(), end);
         }
         (!plan.pairs().is_empty()).then_some(plan)
     };

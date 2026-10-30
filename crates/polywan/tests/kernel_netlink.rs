@@ -16,7 +16,7 @@ use polywan::plan::{self, Input, PathInput, ReadyPath};
 use polywan::select;
 
 mod common;
-use common::{private_netns, sh};
+use common::{private_netns, sh, unshared_sleeper};
 
 /// The validated and resolved configuration (ids in configuration order).
 fn resolved(text: &str) -> config::Resolved {
@@ -515,6 +515,14 @@ async fn offload_eligibility_reads_the_kernels_links() {
         && ip link add ofvf type bridge vlan_filtering 1 \
         && for d in ofa0 ofa1 ofb0 ofb1 ofbr oftap ofv7; do ip link set $d up; done",
     );
+    // A VLAN whose lower device stays in another namespace (PK11A-R1, F15).
+    let mut far = unshared_sleeper();
+    sh(&format!(
+        "ip link add ofc0 type veth peer name ofc1 netns {pid} \
+         && nsenter -t {pid} -n sh -c 'ip link add link ofc1 name ofvfar type vlan id 9 && ip link set ofvfar netns {me}'",
+        pid = far.id(),
+        me = std::process::id()
+    ));
     let links = links(&Client::new().unwrap()).await;
     let by = |n: &str| links.values().find(|l| l.name == n).unwrap();
     assert_eq!(by("ofv7").stack.link, Some(by("ofa0").index));
@@ -546,6 +554,13 @@ async fn offload_eligibility_reads_the_kernels_links() {
     assert_eq!(inputs.eligibility("oftap", true), no(Unsupported::Port("ofbr".into())));
     assert_eq!(inputs.eligibility("oftun", true), no(Unsupported::Kind("tun".into())));
     assert_eq!(inputs.eligibility("ofdm", true), no(Unsupported::Kind("dummy".into())));
+    assert!(by("ofvfar").stack.link_elsewhere && !by("ofv7").stack.link_elsewhere);
+    assert_eq!(
+        inputs.eligibility("ofvfar", true),
+        no(Unsupported::below("its lower device", Unsupported::OtherNamespace))
+    );
+    let _ = far.kill();
+    let _ = far.wait();
 }
 
 /// Nexthop object messages, which PolyWAN parses itself (FR-DISC-3, IMPL-2):
