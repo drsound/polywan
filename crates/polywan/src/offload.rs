@@ -8,6 +8,7 @@
 
 pub mod eligible;
 pub mod kernel;
+pub mod neigh;
 pub mod ppp;
 pub mod retire;
 pub mod state;
@@ -183,6 +184,8 @@ pub struct Runtime {
     /// A replacement carrying the objects completed since the start: the
     /// first one is the start's retirement (FR-OFL-5 `startup`, CG-F6).
     pub started: bool,
+    /// The neighbour and forwarding-database cache (FR-OFL-5, owner O2).
+    pub neigh: neigh::Cache,
 }
 
 impl Runtime {
@@ -193,6 +196,7 @@ impl Runtime {
             retire: retire::Retirements::default(),
             plan: None,
             started: false,
+            neigh: neigh::Cache::default(),
         }
     }
 

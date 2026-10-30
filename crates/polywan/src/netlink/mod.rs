@@ -9,6 +9,7 @@
 
 pub mod conntrack;
 pub mod msg;
+pub mod neigh;
 pub mod nexthop;
 pub mod nftables;
 pub mod sockdiag;
