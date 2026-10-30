@@ -575,6 +575,42 @@ fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
     Ok(())
 }
 
+/// AS-74 (part, IMPL-7, owner 2026-10-30): when the start cannot remove the
+/// offload objects a killed run left, a pass only withdraws routes until
+/// the daemon has removed them by name, which it does at once; the start's
+/// installation completes after that.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_a_start_that_cannot_remove_leftovers_waits_for_their_removal() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let faults = Faults::new(&mut f);
+    let mut f = start_prepared(&t, f)?;
+    f.kill()?;
+    assert!(flowtable_exists(&t)?, "SIGKILL leaves them");
+    faults.arm_matching("left by an earlier run")?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let log = f.log();
+    let warned = log
+        .find("routes are only withdrawn until they are removed")
+        .with_context(|| format!("the start's removal failed:\n{log}"))?;
+    let removed = warned
+        + log[warned..]
+            .find("offload objects removed")
+            .with_context(|| format!("removed by name:\n{log}"))?;
+    let before: Vec<&str> = log[warned..removed]
+        .lines()
+        .filter(|l| ["add ipv", "replace ipv"].iter().any(|op| l.contains(op)))
+        .collect();
+    assert!(
+        before.is_empty(),
+        "routes or rules changed before the removal: {before:?}"
+    );
+    faults.disarm()?;
+    Ok(())
+}
+
 /// AS-74 (part, night decision 22): on a kernel before 6.14 (min), a UDP
 /// stream timeout less than 60 s above the flowtable's UDP timeout
 /// suspends offload with `"auto"`, with its finding, and offload resumes at

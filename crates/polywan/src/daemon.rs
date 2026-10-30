@@ -1562,6 +1562,7 @@ pub async fn run(opts: Options) -> Result<()> {
         rt.ppp_clock = crate::offload::pppd::Clock::load(state::runtime_dir(&opts.lock), &d.boot_id);
         rt.may_hold = offload_left;
         rt.removal_failed = offload_left;
+        rt.left_at_start = offload_left;
     }
     // FR-KS-12: the files' `AllowedIPs` before the first pass, whose table
     // cuts them (PK9-R20); the full reconciliations read them through the
@@ -1739,7 +1740,11 @@ async fn start_offload(cfg: &Resolved, runtime_dir: &std::path::Path) -> bool {
     let removed = cfg.firewall.mode != FirewallMode::Managed
         || {
             let text = remove::prepared(runtime_dir).map_or_else(nft::offload_removal, |p| p.text);
-            match remove::apply(nft, &text).await {
+            let removed = match crate::test_hooks::step("remove the offload objects left by an earlier run") {
+                Ok(()) => remove::apply(nft, &text).await,
+                Err(e) => Err(e.to_string()),
+            };
+            match removed {
                 Ok(remove::Removed::Applied) => {
                     info!("offload objects left by an earlier run removed");
                     true
@@ -1747,7 +1752,7 @@ async fn start_offload(cfg: &Resolved, runtime_dir: &std::path::Path) -> bool {
                 Ok(remove::Removed::Nothing) => true,
                 Err(e) => {
                     warn!(
-                        "removing the offload objects left by an earlier run: {e}; removed by name again once the daemon runs"
+                        "removing the offload objects left by an earlier run: {e}; routes are only withdrawn until they are removed"
                     );
                     false
                 }
@@ -6199,8 +6204,10 @@ impl Daemon {
             self.installing = false;
         }
         // FR-DISC-7: until the global settings are applied, a pass makes
-        // only the withdrawals FR-HEALTH-5 requires (PK7-R6).
-        let gated = !self.sysctls_pending.is_empty() && self.sysctls_unapplied(&SysctlScope::Global, None);
+        // only the withdrawals FR-HEALTH-5 requires (PK7-R6); so too until
+        // offload objects a previous run left are removed (IMPL-7).
+        let gated = (!self.sysctls_pending.is_empty() && self.sysctls_unapplied(&SysctlScope::Global, None))
+            || self.offload.as_ref().is_some_and(|rt| rt.left_at_start);
         self.reread_expired();
         // The outcome of the batch in flight is observed first. A pass may
         // run while a dump is in flight: the dump's result, then the
@@ -7014,29 +7021,26 @@ impl Daemon {
         if ended {
             rt.read_flight = None;
         }
-        let changed = match read {
+        match read {
             Some(r) if !answered => {
                 let udp_timeouts = r.udp_timeouts;
-                let changed = rt.take_read(*r);
+                rt.take_read(*r);
                 self.offload_udp_timeouts(udp_timeouts);
-                changed
             }
-            Some(_) => {
-                rt.read_due = true;
-                true
-            }
-            None if answered => false,
+            Some(_) => rt.read_due = true,
+            None if answered => {}
             None => {
                 warn!(
                     "reading offload's inputs {}: its PPP devices stay unidentified until the next reading",
                     if ended { "failed" } else { "takes longer than 10 s" }
                 );
-                rt.read_failed(asked)
+                rt.read_failed(asked);
             }
-        };
-        if changed {
-            self.dirty = true;
         }
+        // Every answer replans: a plan waiting for a new PPP device stops
+        // waiting once the read passed its deadline, and a read owed starts
+        // once this one ended (Codex PK11A-R43).
+        self.dirty = true;
     }
 
     /// An event that requires a retirement (FR-OFL-5): scheduled while the
@@ -7174,6 +7178,7 @@ impl Daemon {
             self.backoffs.remove(OFFLOAD_REMOVAL_ATTEMPT);
         }
         rt.removal_owed = false;
+        rt.left_at_start = false;
         if std::mem::take(&mut rt.removal_failed) {
             self.recover("offload_removal_failed");
         }

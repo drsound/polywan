@@ -625,9 +625,9 @@ fn ppp_findings_belong_to_one_device() {
         clock: pppd::Clock::default(),
         udp_timeouts: None,
     };
-    assert!(rt.take_read(read));
+    rt.take_read(read);
     assert!(rt.read_pending(&configured), "the read was the earlier ppp0's");
-    assert!(rt.read_failed(configured.clone()));
+    rt.read_failed(configured.clone());
     assert!(!rt.read_pending(&configured));
     assert_eq!(rt.ppp_identities(&configured, None)["ppp0"], PppIdentity::Unidentified);
 }

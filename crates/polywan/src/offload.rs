@@ -216,6 +216,11 @@ pub struct Runtime {
     /// that may end `offload_retirement_failed` completed, its first pass
     /// with nothing to repair ending it.
     pub may_hold: bool,
+    /// Objects a previous run left that the start could not remove: until
+    /// they are, a pass makes only the withdrawals FR-HEALTH-5 requires
+    /// (IMPL-7: their removal comes before any other mutation; owner,
+    /// 2026-10-30, after Codex PK11A-R36, R42).
+    pub left_at_start: bool,
     pub retry: bool,
     pub removal_owed: bool,
     pub removal_failed: bool,
@@ -329,6 +334,7 @@ impl Runtime {
             neigh_generation: 0,
             neigh_overflow: None,
             may_hold: false,
+            left_at_start: false,
             retry: false,
             removal_owed: false,
             removal_failed: false,
@@ -367,24 +373,22 @@ impl Runtime {
 
     /// A read failed or outlived [`READ_DEADLINE`]: the PPP devices it
     /// read are unidentified until the next one; the rest stays.
-    pub fn read_failed(&mut self, asked: BTreeSet<PppDevice>) -> bool {
+    pub fn read_failed(&mut self, asked: BTreeSet<PppDevice>) {
         let read = Read {
             pppd: asked.into_iter().map(|d| (d, ppp::Finding::Unknown)).collect(),
             sessions: self.pppoe_sessions.clone(),
             clock: self.ppp_clock.clone(),
             udp_timeouts: self.udp_timeouts,
         };
-        self.take_read(read)
+        self.take_read(read);
     }
 
-    /// A read's results; whether the plan's inputs changed.
-    pub fn take_read(&mut self, read: Read) -> bool {
-        let changed = !self.read_once || self.pppd != read.pppd || self.pppoe_sessions != read.sessions;
+    /// A read's results.
+    pub fn take_read(&mut self, read: Read) {
         self.pppd = read.pppd;
         self.pppoe_sessions = read.sessions;
         self.ppp_clock = read.clock;
         self.read_once = true;
-        changed
     }
 
     /// FR-OFL-3's identification of the `configured` PPP devices, from
