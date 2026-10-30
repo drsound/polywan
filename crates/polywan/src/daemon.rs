@@ -7234,8 +7234,12 @@ impl Daemon {
                         }
                         // The routing resynchronisation completes with an
                         // uninterrupted dump, unless one more follows (lost
-                        // meanwhile; Codex PK11A-R17).
-                        if !v.interrupted && !self.resync_again {
+                        // meanwhile); an interrupted one owes another and
+                        // suspends until then (Codex PK11A-R17, R18).
+                        if v.interrupted {
+                            self.routing_resync_owed = true;
+                            self.offload_reason(Code::OffloadResync, true);
+                        } else if !self.resync_again {
                             self.routing_resync_owed = false;
                         }
                         self.offload_resync_check();
@@ -7243,7 +7247,6 @@ impl Daemon {
                         // The dump resolved the uplinks itself (PK9-D16).
                         self.scope.resolve(&self.system.links);
                         self.resync_due |= v.interrupted;
-                        self.routing_resync_owed |= v.interrupted;
                     }
                     Err(e) => warn!("full reconciliation dump failed: {e}"),
                 }
@@ -7816,8 +7819,11 @@ impl Daemon {
             self.notify_systemd();
             if std::mem::take(&mut self.resync_due) {
                 info!("a netlink dump was still interrupted after its retries: full resynchronisation");
-                // FR-OFL-5: a resynchronisation retires (Codex PK11A-R13).
-                self.offload_event(Cause::Resync);
+                // FR-OFL-5, FR-OFL-9: a resynchronisation retires, and
+                // suspends until it completes (Codex PK11A-R13, R18; the
+                // startup dump's interruption included).
+                self.routing_resync_owed = true;
+                self.offload_overrun();
                 next_full = next_full.min(Instant::now() + RESYNC_AFTER_INTERRUPTED);
             }
             // Only retries that no pass has seen due wake the loop: one that

@@ -133,8 +133,11 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
         f.wait_log(&t, &completed(cause), before + 2, Duration::from_secs(2))
             .with_context(|| format!("after {undo}"))?;
     }
-    // Promiscuity is no trigger (S8b Q5).
-    std::thread::sleep(Duration::from_millis(500));
+    // Promiscuity is no trigger (S8b Q5): accelerated before the toggle
+    // (after the last undo's retirement), still accelerated after it.
+    for d in dsts {
+        wait_offloaded(&t, d, true, Duration::from_secs(5)).context("before the promiscuity toggle")?;
+    }
     let before = f.log().matches("offload retirement completed").count();
     let handle = flowtable_handle(&t)?;
     t.router()
