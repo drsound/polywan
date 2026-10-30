@@ -850,11 +850,33 @@ async fn retirement_replaces_the_offload_objects_only() {
     // FR-CT-2: the flowtable is PolyWAN's own.
     let flowtables = nftctl::flowtables(&nft_path()).await.unwrap();
     assert!(polywan::checks::flowtables(&flowtables, &cfg).errors().is_empty());
+    // The removal by fixed names (FR-OFL-9, design note 11 D10): the
+    // flowtable goes, the base chains are empty, the per-slot chains and
+    // the evidence sets stay; the read-back tells it.
+    assert!(again.holds_flowtable());
+    nft(&nft::offload_removal()).unwrap();
+    let removed = nftctl::table(&nft_path()).await.unwrap().unwrap();
+    assert!(!removed.holds_flowtable());
+    let left = handles(&listed());
+    assert!(!left.contains_key("flowtable ofl_ft"));
+    assert!(left.contains_key("chain ofl_a_0") && left.contains_key("set ofl_o_0_4tcp"));
+    for c in nft::OFFLOAD_REMOVAL_CHAINS {
+        let rules = nft_out(&["list", "chain", "inet", "polywan", c]);
+        assert!(
+            !rules.contains("jump ") && !rules.contains("flow add @") && !rules.contains("update @"),
+            "{rules}"
+        );
+    }
+    // Again: nothing to remove, the whole transaction fails, nothing changes.
+    assert!(nft(&nft::offload_removal()).is_err());
+    assert_eq!(handles(&listed()), left);
     // A retirement of objects the installed table does not have fails as
     // a whole and changes nothing.
     let plain = nft::generate(&cfg, &Snapshot::from_config(&cfg));
     install(&plain);
     let without = listed();
     assert!(nft(&table.retirement().unwrap()).is_err());
+    assert_eq!(handles(&listed()), handles(&without));
+    assert!(nft(&nft::offload_removal()).is_err(), "no offload objects");
     assert_eq!(handles(&listed()), handles(&without));
 }

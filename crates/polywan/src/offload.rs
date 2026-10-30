@@ -199,6 +199,20 @@ pub struct Runtime {
     pub neigh_generation: u64,
     /// The device `offload_neighbour_overflow` names, while reported.
     pub neigh_overflow: Option<String>,
+    /// PolyWAN's own failures (FR-OFL-9, design note 11 D9): whether the
+    /// kernel may hold the offload objects (a change carrying them was
+    /// dispatched since the last removal verified by reading back); whether
+    /// the last retirement failed, so that the next is its retry; whether
+    /// a removal is owed at once (a replacement without the objects whose
+    /// read-back did not verify their absence), or failed
+    /// (`offload_removal_failed`); and whether the full reconciliation
+    /// that may end `offload_retirement_failed` completed, its first pass
+    /// with nothing to repair ending it.
+    pub may_hold: bool,
+    pub retry: bool,
+    pub removal_owed: bool,
+    pub removal_failed: bool,
+    pub failed_check: bool,
 }
 
 impl Runtime {
@@ -215,6 +229,11 @@ impl Runtime {
             neigh_task: None,
             neigh_generation: 0,
             neigh_overflow: None,
+            may_hold: false,
+            retry: false,
+            removal_owed: false,
+            removal_failed: false,
+            failed_check: false,
         }
     }
 
@@ -243,7 +262,7 @@ impl Runtime {
             .objects
             .clone()
             .filter(|_| self.state.wants_objects(mode, plan.inactive.as_ref()));
-        let transition = self.state.refresh(mode, plan.inactive.as_ref(), false);
+        let transition = self.state.refresh(mode, plan.inactive.as_ref(), self.removal_failed);
         self.plan = Some(plan);
         (objects, transition)
     }

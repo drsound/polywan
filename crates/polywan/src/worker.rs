@@ -256,8 +256,12 @@ pub enum Done {
     },
     NftApplied {
         seq: u64,
-        /// The table listed after the application, or the failure.
-        result: Result<Option<nftctl::Listing>, String>,
+        result: Result<(), String>,
+        /// The table read back after the application (`None` inside when
+        /// it does not exist); `None` when it was not listed: after a
+        /// retirement, which keeps the structure listed, and after a
+        /// failure, except for a removal (design note 11 D9).
+        listing: Option<Result<Option<nftctl::Listing>, String>>,
     },
     NftInspected {
         seq: u64,
@@ -819,27 +823,35 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
     while let Some(job) = jobs.recv().await {
         let report = match job {
             NftJob::Apply { seq, nft, change } => {
-                let listed = !matches!(change, crate::nft::Change::Retire(_));
+                // A retirement keeps the structure listed; a removal is
+                // read back whatever its outcome, since `ENOENT` may mean
+                // that nothing was installed (FR-OFL-9).
+                let (listed, always) = match &change {
+                    crate::nft::Change::Retire(_) => (false, false),
+                    crate::nft::Change::RemoveOffload => (true, true),
+                    _ => (true, false),
+                };
                 // The fault-injection step of the nftables operation (AS-27).
                 let step = match &change {
                     crate::nft::Change::Replace(_) => crate::reconcile::Op::ApplyNft.to_string(),
                     crate::nft::Change::Elements(..) => "apply the nftables elements".to_owned(),
                     crate::nft::Change::Retire(_) => "retire the offload objects".to_owned(),
+                    crate::nft::Change::RemoveOffload => "remove the offload objects".to_owned(),
                 };
                 let text = crate::test_hooks::step(step)
                     .map_err(|e| e.to_string())
                     .and_then(|()| crate::state::boottime_ms().map_err(|e| format!("reading CLOCK_BOOTTIME: {e}")))
                     .and_then(|now| change.render(now));
-                let applied = match text {
+                let result = match text {
                     Ok(t) => nftctl::apply(&nft, &t).await,
                     Err(e) => Err(e),
                 };
-                let result = match applied {
-                    Ok(()) if listed => Ok(nftctl::table(&nft).await.ok().flatten()),
-                    Ok(()) => Ok(None),
-                    Err(e) => Err(e),
+                let listing = if listed && (always || result.is_ok()) {
+                    Some(nftctl::table(&nft).await)
+                } else {
+                    None
                 };
-                Done::NftApplied { seq, result }
+                Done::NftApplied { seq, result, listing }
             }
         };
         if done.send(report.into()).await.is_err() {

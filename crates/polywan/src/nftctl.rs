@@ -454,6 +454,22 @@ pub struct Listing {
     pub elements: BTreeMap<String, Vec<Value>>,
 }
 
+impl Listing {
+    /// Whether the table holds PolyWAN's flowtable: without it nothing is
+    /// accelerated or admitted (a rule that adds to a flowtable keeps it
+    /// from being deleted), which is what a removal's read-back verifies
+    /// (FR-OFL-9).
+    pub fn holds_flowtable(&self) -> bool {
+        self.structure
+            .get("nftables")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o.get("flowtable"))
+            .any(|f| f.get("name").and_then(Value::as_str) == Some(nft::FLOWTABLE))
+    }
+}
+
 /// The normalised listing of PolyWAN's table, `None` if it does not exist.
 pub async fn table(nft: &Path) -> Result<Option<Listing>, String> {
     match run(nft, &["-j", "list", "table", "inet", TABLE], None).await {
@@ -1051,6 +1067,29 @@ mod tests {
         )));
         assert_eq!(empty, full);
         assert!(full.elements.is_empty());
+    }
+
+    /// A removal's read-back (FR-OFL-9): PolyWAN's flowtable is told by
+    /// its name; inert chains and sets left behind do not count.
+    #[test]
+    fn the_read_back_tells_the_flowtable() {
+        let listing = |extra: &str| {
+            split(normalize(
+                serde_json::from_str(&format!(
+                    r#"{{"nftables":[{{"metainfo":{{"version":"1.1.7"}}}},{{"table":{{"family":"inet","name":"polywan","handle":1}}}},{{"chain":{{"family":"inet","table":"polywan","name":"ofl_a_0","handle":4}}}}{extra}]}}"#
+                ))
+                .unwrap(),
+            ))
+        };
+        assert!(!listing("").holds_flowtable());
+        let held = listing(
+            r#",{"flowtable":{"family":"inet","name":"ofl_ft","table":"polywan","handle":7,"hook":"ingress","prio":2147483647,"dev":["lan","wana"]}}"#,
+        );
+        assert!(held.holds_flowtable());
+        assert!(
+            !listing(r#",{"flowtable":{"family":"inet","name":"other","table":"polywan","handle":7}}"#)
+                .holds_flowtable()
+        );
     }
 
     fn table_with(sets: Vec<nft::Set>) -> nft::Table {

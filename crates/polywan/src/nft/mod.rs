@@ -292,7 +292,7 @@ impl Table {
 
     /// This table without its offload objects (the failure counters
     /// included).
-    fn without_offload(&self) -> Table {
+    pub fn without_offload(&self) -> Table {
         Table {
             mask: self.mask,
             counters: self
@@ -437,6 +437,9 @@ pub enum Change {
     /// The offload objects of this table, re-created (FR-OFL-5,
     /// [`Table::retirement`]).
     Retire(Arc<Table>),
+    /// The removal of the offload objects by their fixed names
+    /// ([`offload_removal`], FR-OFL-9), whatever the rest of the table.
+    RemoveOffload,
 }
 
 impl Change {
@@ -495,8 +498,33 @@ impl Change {
             Change::Replace(t) => Ok(t.transaction(now_ms)),
             Change::Elements(t, sets) => t.elements_delta(sets, now_ms),
             Change::Retire(t) => t.retirement(),
+            Change::RemoveOffload => Ok(offload_removal()),
         }
     }
+}
+
+/// The offload chains that the removal flushes (FR-OFL-9, design note 11
+/// D10): the admission and evidence base chains and the one chain that
+/// adds to the flowtable. Every other offload chain is reached only from
+/// these.
+pub const OFFLOAD_REMOVAL_CHAINS: [&str; 3] = ["ofl_admit", "ofl_add", "ofl_evidence"];
+
+/// The transaction that removes the offload objects by their fixed names
+/// (FR-OFL-9, design note 11 D10, S11a): valid whatever the configuration
+/// and the interfaces, so that it is prepared at startup for
+/// `remove-offload` and applied at once when a retirement cannot be
+/// (security review 11a 3b1, M2). After it nothing is admitted or recorded
+/// and the flowtable is gone; the per-slot chains and the evidence sets
+/// stay, unreferenced and inert, until the next replacement. The whole
+/// transaction fails with `ENOENT`, changing nothing, when an object it
+/// names is absent.
+pub fn offload_removal() -> String {
+    let mut out = String::new();
+    for c in OFFLOAD_REMOVAL_CHAINS {
+        let _ = writeln!(out, "flush chain inet {TABLE} {c}");
+    }
+    let _ = writeln!(out, "delete flowtable inet {TABLE} {FLOWTABLE}");
+    out
 }
 
 /// Whether a set of PolyWAN's table holds runtime elements (FR-FW-5), by

@@ -36,14 +36,17 @@ impl Reason {
 }
 
 /// The incompatibilities PolyWAN can confirm (FR-OFL-1), which suspend in
-/// every mode, and its own failures (FR-OFL-9).
-const CONFIRMED: [Code; 6] = [
+/// every mode, its own failures (FR-OFL-9), and the hold of its table's
+/// repairs during an ownership conflict (FR-COEX-4): PolyWAN cannot vouch
+/// for a table it does not repair (security review 11a 3b1, M2).
+const CONFIRMED: [Code; 7] = [
     Code::OffloadNfqueue,
     Code::OffloadBridgeFilter,
     Code::OffloadConntrackZone,
     Code::ForeignFlowtable,
     Code::OffloadRetirementFailed,
     Code::OffloadResync,
+    Code::OwnershipConflict,
 ];
 
 /// The reasons that only warn, in every mode (FR-OFL-7).

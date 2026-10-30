@@ -54,7 +54,11 @@ fn flowtable_handle(t: &Topology) -> Result<u64> {
 /// Starts the daemon with offload installed (and debug logs, which name
 /// each retirement's cause).
 fn start(t: &Topology, config: &str) -> Result<Polywan> {
-    let mut f = t.prepare_polywan(config)?;
+    start_prepared(t, t.prepare_polywan(config)?)
+}
+
+/// [`start`] with the daemon prepared (a failure-injection file set).
+fn start_prepared(t: &Topology, mut f: Polywan) -> Result<Polywan> {
     f.set_env("POLYWAN_TEST_OFFLOAD", "1");
     f.set_env("POLYWAN_LOG", "debug");
     f.start(t)?;
@@ -204,5 +208,65 @@ fn as73_a_neighbours_new_address_retires() -> Result<()> {
     neighbour(&mac, "reachable")?;
     f.wait_log(&t, completed, before + 2, Duration::from_secs(2))?;
     wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    Ok(())
+}
+
+/// Whether PolyWAN's flowtable exists.
+fn flowtable_exists(t: &Topology) -> Result<bool> {
+    Ok(t.router().sh("nft list flowtables")?.contains("ofl_ft"))
+}
+
+/// AS-74 (part, FR-OFL-9): a failed retirement is retried once at once;
+/// when the retry fails too, offload is suspended with
+/// `offload_retirement_failed` and its objects are removed by name at once,
+/// while the table's replacement waits for its backoff (security review
+/// 11a 3b1, M2); it resumes at the next full reconciliation that finds the
+/// table consistent.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "reconcile_interval = \"10s\"",
+        "",
+    ))?;
+    let faults = Faults::new(&mut f);
+    let f = start_prepared(&t, f)?;
+    let dst = plan::server(Family::V4, 1);
+    let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
+    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    faults.arm_matching("retire the offload objects")?;
+    t.router().sh("ip route add 192.0.2.0/24 dev lo table 4242")?;
+    f.wait_log(&t, "offload retirement failed again", 1, Duration::from_secs(2))?;
+    f.wait_log(&t, "offload objects removed", 1, Duration::from_secs(2))?;
+    let steps = faults.steps();
+    assert_eq!(
+        steps
+            .iter()
+            .filter(|s| *s == "retire the offload objects failed")
+            .count(),
+        2,
+        "retried once: {steps:?}"
+    );
+    assert!(steps.iter().any(|s| s == "remove the offload objects"), "{steps:?}");
+    assert!(!flowtable_exists(&t)?, "removed by name");
+    wait_offloaded(&t, dst, false, Duration::from_secs(2))?;
+    f.wait_log(
+        &t,
+        "offload_changed: offload suspended: offload_retirement_failed",
+        1,
+        Duration::from_secs(2),
+    )?;
+    faults.disarm()?;
+    // A full reconciliation (every 10 s) that finds the table consistent
+    // ends it, and the objects come back.
+    f.wait_log(&t, "offload_retirement_failed ends", 1, Duration::from_secs(25))?;
+    f.wait_log(&t, "offload_changed: offload active", 2, Duration::from_secs(2))?;
+    t.wait_for("the flowtable again", Duration::from_secs(2), || flowtable_exists(&t))?;
+    wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    t.router().sh("ip route del 192.0.2.0/24 dev lo table 4242")?;
     Ok(())
 }

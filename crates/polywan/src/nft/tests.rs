@@ -832,6 +832,31 @@ fn retirement_recreates_only_the_offload_objects() {
     assert!(matches!(Change::between(Some(&plain), &t, false), Change::Replace(_)));
 }
 
+/// The removal by fixed names (FR-OFL-9, design note 11 D10): the
+/// admission and evidence base chains and `ofl_add` flushed, the flowtable
+/// deleted, whatever the configuration; the table record keeps the rest of
+/// the table after it.
+#[test]
+fn the_removal_names_only_fixed_offload_objects() {
+    let (cfg, snap) = offload_golden();
+    let t = generate(&cfg, &snap);
+    assert_eq!(
+        offload_removal(),
+        "flush chain inet polywan ofl_admit\n\
+         flush chain inet polywan ofl_add\n\
+         flush chain inet polywan ofl_evidence\n\
+         delete flowtable inet polywan ofl_ft\n"
+    );
+    assert_eq!(Change::RemoveOffload.render(NOW).unwrap(), offload_removal());
+    for c in OFFLOAD_REMOVAL_CHAINS {
+        assert!(t.chains.iter().any(|x| x.name == c), "{c}");
+    }
+    let stripped = t.without_offload();
+    assert!(stripped.flowtable.is_none());
+    assert!(stripped.chains.iter().all(|c| !offload_chain(&c.name)));
+    assert!(stripped.same_structure(&table(&cfg)), "the table without offload");
+}
+
 /// A plan the kernel would refuse (more devices than a flowtable lists, a
 /// name nftables cannot write) installs no offload object, so that offload
 /// never fails the rest of the table (security review M2 of 11a-3a).

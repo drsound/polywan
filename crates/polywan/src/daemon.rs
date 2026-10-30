@@ -174,6 +174,10 @@ const NFT_ATTEMPT: &str = "nftables";
 /// The backoff key of a failed restoration of relinquished sysctls.
 const RELINQUISH_ATTEMPT: &str = "relinquish";
 
+/// The backoff key of a failed removal of the offload objects (FR-OFL-9:
+/// retried under FR-REC-5).
+const OFFLOAD_REMOVAL_ATTEMPT: &str = "offload removal";
+
 /// The backoff key of a failed confirming read (IMPL-4).
 const CONFIRM_ATTEMPT: &str = "confirming read";
 
@@ -459,6 +463,11 @@ struct NftFlight {
     /// Dispatched after a reload's commit: a replacement carrying the
     /// objects is that reload's retirement (Fable PK11A-F24).
     after_reload: bool,
+    /// The change carries the offload objects (a retirement, or a
+    /// replacement of a table with them), or is their removal by fixed
+    /// names (`Change::RemoveOffload`, FR-OFL-9).
+    objects: bool,
+    removal: bool,
 }
 
 impl NftFlight {
@@ -2990,6 +2999,18 @@ impl Daemon {
         }
         let clean = round.removals == self.removals_seen;
         self.full_round = None;
+        // FR-OFL-9: `offload_retirement_failed` ends at this round's first
+        // pass that finds nothing to repair (`nothing_to_do`).
+        if clean
+            && let Some(rt) = self.offload.as_mut()
+            && rt
+                .state
+                .reasons()
+                .contains_key(&crate::offload::state::Reason::global(Code::OffloadRetirementFailed))
+        {
+            rt.failed_check = true;
+            self.dirty = true;
+        }
         let mut cleared = Vec::new();
         for (kind, o) in &mut self.ownership {
             if !o.conflict {
@@ -6226,7 +6247,7 @@ impl Daemon {
                 || self.rules_flight.is_some();
             self.backoffs.retain(|k, _| {
                 wanted.contains(k)
-                    || [SYSCTL_ATTEMPT, NFT_ATTEMPT, RELINQUISH_ATTEMPT].contains(&k.as_str())
+                    || [SYSCTL_ATTEMPT, NFT_ATTEMPT, RELINQUISH_ATTEMPT, OFFLOAD_REMOVAL_ATTEMPT].contains(&k.as_str())
                     || (reading && k == CONFIRM_ATTEMPT)
             });
         }
@@ -6291,6 +6312,11 @@ impl Daemon {
             }
             self.nothing_to_do();
             return;
+        }
+        // Something to repair: not the pass that ends
+        // `offload_retirement_failed` (FR-OFL-9).
+        if let Some(rt) = self.offload.as_mut() {
+            rt.failed_check = false;
         }
         for op in &ops {
             debug!("{op}");
@@ -6577,6 +6603,8 @@ impl Daemon {
     ) {
         let replace = matches!(change, nft::Change::Replace(_));
         let retire = matches!(change, nft::Change::Retire(_));
+        let removal = matches!(change, nft::Change::RemoveOffload);
+        let objects = retire || (replace && table.flowtable.is_some());
         let forwarded_elements = match &change {
             // Window sets concern router-originated traffic only.
             nft::Change::Elements(t, sets)
@@ -6606,18 +6634,20 @@ impl Daemon {
                 }
                 let mut retirement = false;
                 if let Some(rt) = self.offload.as_mut() {
+                    rt.may_hold |= objects;
                     if retire {
                         retirement = rt.retire.dispatched_retire().is_some();
-                    } else if replace && table.flowtable.is_some() {
+                    } else if objects {
                         rt.retire.dispatched_replace(match otherwise {
                             _ if !rt.started => Cause::Startup,
                             Some(c) => c,
                             None => Cause::Config,
                         });
                         retirement = true;
-                    } else if replace {
-                        rt.retire.clear_pending();
                     }
+                    // A replacement without the objects discharges the
+                    // pending events at its verified success, not at its
+                    // dispatch (security review 11a 3b1, M2).
                 }
                 self.nft_flight = Some(NftFlight {
                     seq,
@@ -6629,6 +6659,8 @@ impl Daemon {
                     retirement,
                     forwarded_elements,
                     after_reload: self.offload_reload,
+                    objects,
+                    removal,
                 })
             }
             Err(Lost::Full) => self.dirty = true,
@@ -6644,6 +6676,10 @@ impl Daemon {
     /// offload objects alone is replaced at once, before any unrelated
     /// barrier of the pass (FR-OFL-7, Codex PK11-D3).
     fn offload_plan(&mut self) {
+        // A hold of the table's repairs suspends offload: PolyWAN cannot
+        // vouch for a table it does not repair (security review 11a 3b1,
+        // M2); its objects are removed by name (`dispatch_removal`).
+        self.offload_reason(Code::OwnershipConflict, self.held_table);
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
@@ -6726,13 +6762,13 @@ impl Daemon {
     /// the next pass replans.
     fn offload_reason(&mut self, code: Code, present: bool) {
         if let Some(rt) = self.offload.as_mut() {
-            let since = events::rfc3339(std::time::SystemTime::now());
-            if rt
-                .state
-                .set(crate::offload::state::Reason::global(code), present, &since)
-            {
-                self.dirty = true;
+            let reason = crate::offload::state::Reason::global(code);
+            if rt.state.reasons().contains_key(&reason) == present {
+                return;
             }
+            let since = events::rfc3339(std::time::SystemTime::now());
+            rt.state.set(reason, present, &since);
+            self.dirty = true;
         }
     }
 
@@ -6744,6 +6780,9 @@ impl Daemon {
     /// which retires and covers the batch; without installed objects there
     /// is nothing to retire.
     fn dispatch_retirement(&mut self) {
+        if self.dispatch_removal() {
+            return;
+        }
         let now = std::time::Instant::now();
         let Some(rt) = self.offload.as_mut() else {
             return;
@@ -6766,6 +6805,103 @@ impl Daemon {
             return;
         };
         self.send_nft(nft::Change::Retire(Arc::clone(&applied)), applied, configured, None);
+    }
+
+    /// Removes the offload objects by their fixed names when they must go
+    /// and neither a retirement nor a replacement can remove them now
+    /// (FR-OFL-9, security review 11a 3b1 M2): while the kernel may hold
+    /// them, a due batch or an unwanted object set (a suspension) that a
+    /// held table, a failing replacement's backoff or the spacing after
+    /// lost nftables notifications holds back; a hold of the table's
+    /// repairs itself (PolyWAN cannot vouch for a table it does not
+    /// repair); a replacement whose read-back did not verify their
+    /// absence; and a failed removal, under its own backoff. Only with the
+    /// nftables lane free. Returns whether it dispatched one.
+    fn dispatch_removal(&mut self) -> bool {
+        let Some(rt) = self.offload.as_ref() else {
+            return false;
+        };
+        if !rt.may_hold
+            || self.cfg.firewall.mode != FirewallMode::Managed
+            || !self.nft_lane_free()
+            || self.backing_off(OFFLOAD_REMOVAL_ATTEMPT)
+        {
+            return false;
+        }
+        let now = Instant::now();
+        let blocked = self.held_table
+            || self.backing_off(NFT_ATTEMPT)
+            || (self.overrun_due && self.overrun_next().is_some_and(|w| now < w));
+        let unwanted = self.nft_table.flowtable.is_none() || self.held_table;
+        let owed =
+            rt.removal_owed || rt.removal_failed || (blocked && (unwanted || rt.retire.due(std::time::Instant::now())));
+        if !owed {
+            return false;
+        }
+        info!("the offload objects are removed by name: a retirement or replacement cannot remove them now");
+        let (table, configured) = self
+            .nft_applied
+            .clone()
+            .unwrap_or_else(|| (Arc::clone(&self.nft_table), BTreeSet::new()));
+        self.send_nft(nft::Change::RemoveOffload, table, configured, None);
+        self.nft_flight.is_some()
+    }
+
+    /// The removal by fixed names completed (FR-OFL-9): verified when the
+    /// table read back holds no flowtable of PolyWAN's, whatever the
+    /// transaction's outcome (`ENOENT` when nothing was installed). The
+    /// table record then loses the objects, with the listing read back, so
+    /// that the next comparison sees no third party's change and the next
+    /// replacement carrying them re-creates them; a failure is
+    /// `offload_removal_failed`, retried under FR-REC-5.
+    fn offload_removed(
+        &mut self,
+        flight: &NftFlight,
+        result: std::result::Result<(), String>,
+        listing: Option<std::result::Result<Option<nftctl::Listing>, String>>,
+    ) {
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        rt.removal_owed = false;
+        let verified = match &listing {
+            Some(Ok(l)) => l.as_ref().is_none_or(|l| !l.holds_flowtable()),
+            _ => false,
+        };
+        if verified {
+            rt.may_hold = false;
+            rt.retire.clear_pending();
+            self.backoffs.remove(OFFLOAD_REMOVAL_ATTEMPT);
+            if std::mem::take(&mut rt.removal_failed) {
+                self.recover("offload_removal_failed");
+            }
+            info!("offload objects removed");
+            if result.is_ok() && !self.nft_missing && self.table_changes == flight.changes {
+                if let Some((t, a)) = self.nft_applied.take() {
+                    self.nft_applied = Some((Arc::new(t.without_offload()), a));
+                }
+                self.nft_listing = listing.and_then(std::result::Result::ok).flatten();
+            } else if !self.held_table {
+                self.nft_missing = true;
+            }
+            return;
+        }
+        rt.removal_failed = true;
+        // A committed removal leaves the record behind the kernel.
+        if result.is_ok() && !self.held_table {
+            self.nft_missing = true;
+        }
+        let error = match (result, listing) {
+            (Err(e), _) => e,
+            (Ok(()), Some(Err(e))) => format!("reading the table back: {e}"),
+            (Ok(()), _) => format!("flowtable {} is still in table inet {}", nft::FLOWTABLE, nft::TABLE),
+        };
+        error!("offload removal failed: guarantees unavailable: {error}");
+        self.degrade("offload_removal_failed");
+        self.failed(
+            Failure::new("remove the offload objects", FailureKind::Nftables, error),
+            OFFLOAD_REMOVAL_ATTEMPT.to_owned(),
+        );
     }
 
     /// Whether a due retirement waits: for the change in flight on the
@@ -6820,6 +6956,12 @@ impl Daemon {
     /// applied, the repairs are reported and the installation phase
     /// advances.
     fn nothing_to_do(&mut self) {
+        if let Some(rt) = self.offload.as_mut()
+            && std::mem::take(&mut rt.failed_check)
+        {
+            info!("a full reconciliation found the table consistent: offload_retirement_failed ends");
+            self.offload_reason(Code::OffloadRetirementFailed, false);
+        }
         // Routing and nftables no longer rely on them: the settings a
         // reload relinquished go back last, after the settings that take
         // their place (an ARP scope's, applied at the pass's start).
@@ -7004,11 +7146,25 @@ impl Daemon {
     }
 
     /// The nftables lane applied a transaction, or failed to (FR-REC-5).
-    fn nft_applied(&mut self, seq: u64, result: std::result::Result<Option<nftctl::Listing>, String>) {
+    fn nft_applied(
+        &mut self,
+        seq: u64,
+        result: std::result::Result<(), String>,
+        listing: Option<std::result::Result<Option<nftctl::Listing>, String>>,
+    ) {
         let Some(flight) = self.nft_flight.take_if(|f| f.seq == seq) else {
             return;
         };
         self.dirty = true;
+        if flight.removal {
+            self.offload_removed(&flight, result, listing);
+            return;
+        }
+        // FR-OFL-9: a failed retirement is retried once at once, outside
+        // the backoff and with the table record kept (a retirement keeps
+        // the structure whether it committed or not); a second failure
+        // suspends offload, and its removal follows (`dispatch_removal`).
+        let mut retry = false;
         if flight.retirement
             && let Some(rt) = self.offload.as_mut()
         {
@@ -7026,13 +7182,44 @@ impl Daemon {
                 true => debug!(replace = flight.replace, "offload retirement completed: cause {cause}"),
                 false => debug!(replace = flight.replace, "offload retirement failed: cause {cause}"),
             }
+            if flight.retire_only() {
+                retry = !ok && !rt.retry;
+                rt.retry = retry;
+            }
         }
         // The elements may have changed even when the transaction failed.
         if flight.forwarded_elements {
             self.offload_event(Cause::Routing);
         }
+        if let Some(rt) = self.offload.as_mut() {
+            // A replacement read back: carrying the objects, it leaves
+            // nothing to remove; without them, their absence is verified
+            // (FR-OFL-9), else their removal follows at once.
+            match &listing {
+                Some(Ok(l))
+                    if flight.replace && (flight.objects || l.as_ref().is_none_or(|l| !l.holds_flowtable())) =>
+                {
+                    if !flight.objects {
+                        rt.may_hold = false;
+                        rt.retire.clear_pending();
+                    }
+                    rt.removal_owed = false;
+                    if std::mem::take(&mut rt.removal_failed) {
+                        self.recover("offload_removal_failed");
+                    }
+                }
+                _ if flight.replace && result.is_ok() && !flight.objects && rt.may_hold => {
+                    warn!(
+                        "the replacement without the offload objects could not be verified: they are removed by name"
+                    );
+                    rt.removal_owed = true;
+                }
+                _ => {}
+            }
+        }
+        let listing = listing.and_then(std::result::Result::ok).flatten();
         match result {
-            Ok(listing) => {
+            Ok(()) => {
                 // The kernel holds this table, whatever the configuration
                 // became meanwhile: the next pass compares against it.
                 if flight.replace {
@@ -7059,15 +7246,26 @@ impl Daemon {
                     self.phase = reconcile::Phase::Active;
                 }
             }
+            Err(error) if retry => {
+                warn!("offload retirement failed, retried at once: {error}");
+            }
             Err(error) => {
+                if flight.retire_only() {
+                    // FR-OFL-9: the retry failed too.
+                    error!(
+                        "offload retirement failed again: offload suspended until a full reconciliation finds the table consistent"
+                    );
+                    self.offload_reason(Code::OffloadRetirementFailed, true);
+                }
                 // What the kernel holds is unknown (a transaction may have
                 // committed before the failure): no longer the table
                 // applied, until a replacement succeeds (CG-R15).
                 self.nft_missing = true;
-                self.failed(
-                    Failure::new(Op::ApplyNft.to_string(), FailureKind::Nftables, error),
-                    NFT_ATTEMPT.to_owned(),
-                )
+                let op = match flight.retire_only() {
+                    true => "retire the offload objects".to_owned(),
+                    false => Op::ApplyNft.to_string(),
+                };
+                self.failed(Failure::new(op, FailureKind::Nftables, error), NFT_ATTEMPT.to_owned())
             }
         }
         // The counters' reading that waited for a replacement (Fable
@@ -7897,7 +8095,7 @@ impl Daemon {
     /// A completion of a lane.
     fn completion(&mut self, done: Done) {
         match done {
-            Done::NftApplied { seq, result } => self.nft_applied(seq, result),
+            Done::NftApplied { seq, result, listing } => self.nft_applied(seq, result, listing),
             Done::NftInspected { seq, table, ruleset } => {
                 if let Some((_, changes, dispatched)) = self.inspection.take_if(|(s, ..)| *s == seq) {
                     let full = std::mem::take(&mut self.inspection_full);
