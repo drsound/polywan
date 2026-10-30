@@ -899,4 +899,9 @@ async fn retirement_replaces_the_offload_objects_only() {
     assert_eq!(handles(&listed()), handles(&without));
     assert!(nft(&nft::offload_removal()).is_err(), "no offload objects");
     assert_eq!(handles(&listed()), handles(&without));
+    // Leftovers missing a chain (another release's, Codex PK11A-R44): the
+    // flowtable still goes.
+    nft("delete table inet polywan\ntable inet polywan {\n  flowtable ofl_ft { hook ingress priority 0; }\n  chain ofl_add { }\n}\n").unwrap();
+    nft(&nft::offload_removal()).unwrap();
+    assert!(!handles(&listed()).contains_key("flowtable ofl_ft"));
 }

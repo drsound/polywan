@@ -842,7 +842,10 @@ fn the_removal_names_only_fixed_offload_objects() {
     let t = generate(&cfg, &snap);
     assert_eq!(
         offload_removal(),
-        "flush chain inet polywan ofl_admit\n\
+        "add chain inet polywan ofl_admit\n\
+         add chain inet polywan ofl_add\n\
+         add chain inet polywan ofl_evidence\n\
+         flush chain inet polywan ofl_admit\n\
          flush chain inet polywan ofl_add\n\
          flush chain inet polywan ofl_evidence\n\
          delete flowtable inet polywan ofl_ft\n"

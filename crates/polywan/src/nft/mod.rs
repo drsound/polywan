@@ -516,11 +516,16 @@ pub const OFFLOAD_REMOVAL_CHAINS: [&str; 3] = ["ofl_admit", "ofl_add", "ofl_evid
 /// `remove-offload` and applied at once when a retirement cannot be
 /// (security review 11a 3b1, M2). After it nothing is admitted or recorded
 /// and the flowtable is gone; the per-slot chains and the evidence sets
-/// stay, unreferenced and inert, until the next replacement. The whole
-/// transaction fails with `ENOENT`, changing nothing, when an object it
-/// names is absent.
+/// stay, unreferenced and inert, until the next replacement. A chain it
+/// flushes is added first (`add chain` changes nothing when the chain
+/// exists), so that leftovers missing one are still removed (Codex
+/// PK11A-R44); without the flowtable the whole transaction fails with
+/// `ENOENT`, changing nothing.
 pub fn offload_removal() -> String {
     let mut out = String::new();
+    for c in OFFLOAD_REMOVAL_CHAINS {
+        let _ = writeln!(out, "add chain inet {TABLE} {c}");
+    }
     for c in OFFLOAD_REMOVAL_CHAINS {
         let _ = writeln!(out, "flush chain inet {TABLE} {c}");
     }

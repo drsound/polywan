@@ -6489,7 +6489,11 @@ impl Daemon {
                 break;
             }
         }
-        if (chain_held && with_table || gated) && repair {
+        // Leftovers the start could not remove go with a replacement too,
+        // whatever the repair's conditions (Codex PK11A-R44).
+        let leftovers =
+            managed && self.offload.as_ref().is_some_and(|rt| rt.left_at_start) && !self.backing_off(NFT_ATTEMPT);
+        if (chain_held && with_table || gated) && (repair || leftovers) {
             runnable.push(Op::ApplyNft);
         }
         // IMPL-4: while the nftables lane applies a transaction, the
