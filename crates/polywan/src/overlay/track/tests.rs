@@ -33,6 +33,7 @@ fn system(default: bool) -> System {
             kind: Some("wireguard".into()),
             ppp: false,
             mtu: Some(1420),
+            stack: Default::default(),
         },
     );
     let route = |dst: Option<(std::net::IpAddr, u8)>| ObservedRoute {

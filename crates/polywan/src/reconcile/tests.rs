@@ -1500,6 +1500,7 @@ fn orders_match_the_golden() {
             kind: Some("wireguard".into()),
             ppp: false,
             mtu: Some(1420),
+            stack: Default::default(),
         },
     );
     let mut tunnel = crate::netlink::msg::ObservedRoute::parse(&crate::netlink::msg::route_message(

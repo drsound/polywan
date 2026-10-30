@@ -31,6 +31,7 @@ fn link(index: u32, name: &str, kind: Option<&str>) -> ObservedLink {
         kind: kind.map(Into::into),
         ppp: false,
         mtu: Some(1420),
+        stack: Default::default(),
     }
 }
 

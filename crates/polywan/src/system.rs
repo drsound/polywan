@@ -512,6 +512,7 @@ mod tests {
                     kind: None,
                     ppp: false,
                     mtu: None,
+                    stack: Default::default(),
                 };
                 (i, l)
             })

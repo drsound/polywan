@@ -9,7 +9,9 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use netlink_packet_route::address::{AddressAttribute, AddressFlags, AddressMessage};
-use netlink_packet_route::link::{LinkAttribute, LinkFlags, LinkInfo, LinkLayerType, LinkMessage};
+use netlink_packet_route::link::{
+    InfoBridge, InfoData, InfoVlan, LinkAttribute, LinkFlags, LinkInfo, LinkLayerType, LinkMessage,
+};
 use netlink_packet_route::route::{
     RouteAddress, RouteAttribute, RouteFlags, RouteHeader, RouteMessage, RouteNextHop, RouteNextHopFlags,
     RoutePreference, RouteProtocol, RouteScope, RouteType,
@@ -560,6 +562,96 @@ pub struct ObservedLink {
     /// Link type `ppp` (`ARPHRD_PPP`).
     pub ppp: bool,
     pub mtu: Option<u32>,
+    /// The device's place in a stack of devices (FR-OFL-3).
+    pub stack: LinkStack,
+}
+
+/// `ETH_P_8021Q`: an IEEE 802.1Q VLAN's protocol.
+pub const ETH_P_8021Q: u16 = 0x8100;
+
+/// `ETH_P_8021AD`: an IEEE 802.1ad (QinQ) VLAN's protocol.
+pub const ETH_P_8021AD: u16 = 0x88a8;
+
+/// What the offload's eligibility reads about a device besides its kind
+/// (FR-OFL-3, design note 11 D3), and what its link trigger compares
+/// (FR-OFL-5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkStack {
+    /// Link type Ethernet (`ARPHRD_ETHER`): Ethernet cards, Wi-Fi, veth,
+    /// TAP devices, bridges, VLANs, DSA ports and other virtual devices.
+    pub ether: bool,
+    /// `IFLA_LINK` when it names another device: a VLAN's lower device, a
+    /// veth's peer, a DSA port's conduit.
+    pub link: Option<u32>,
+    /// `IFLA_MASTER`: the bridge, bond or VRF the device is a port of.
+    pub master: Option<u32>,
+    /// `IFLA_ADDRESS`, the link-layer address.
+    pub address: Vec<u8>,
+    /// `IFLA_OPERSTATE` (RFC 2863's values), `None` when not reported.
+    pub operstate: Option<u8>,
+    /// A VLAN device's id and protocol.
+    pub vlan: Option<Vlan>,
+    /// A bridge's `IFLA_BR_VLAN_FILTERING`.
+    pub vlan_filtering: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vlan {
+    pub id: u16,
+    /// `ETH_P_8021Q` or `ETH_P_8021AD`.
+    pub protocol: u16,
+}
+
+impl Vlan {
+    fn parse(attributes: &[InfoVlan]) -> Vlan {
+        attributes.iter().fold(
+            Vlan {
+                id: 0,
+                protocol: ETH_P_8021Q,
+            },
+            |v, a| match a {
+                InfoVlan::Id(id) => Vlan { id: *id, ..v },
+                InfoVlan::Protocol(p) => Vlan {
+                    protocol: u16::from(*p),
+                    ..v
+                },
+                _ => v,
+            },
+        )
+    }
+}
+
+impl LinkStack {
+    fn parse(m: &LinkMessage) -> LinkStack {
+        let mut s = LinkStack {
+            ether: m.header.link_layer_type == LinkLayerType::Ether,
+            ..LinkStack::default()
+        };
+        for a in &m.attributes {
+            match a {
+                LinkAttribute::Link(l) if *l != m.header.index => s.link = Some(*l),
+                LinkAttribute::Controller(c) => s.master = Some(*c),
+                LinkAttribute::Address(a) => s.address.clone_from(a),
+                LinkAttribute::OperState(o) => s.operstate = Some(u8::from(*o)),
+                LinkAttribute::LinkInfo(infos) => {
+                    for i in infos {
+                        match i {
+                            LinkInfo::Data(InfoData::Vlan(v)) => s.vlan = Some(Vlan::parse(v)),
+                            LinkInfo::Data(InfoData::Bridge(b)) => {
+                                s.vlan_filtering = b.iter().find_map(|x| match x {
+                                    InfoBridge::VlanFiltering(on) => Some(*on),
+                                    _ => None,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        s
+    }
 }
 
 impl ObservedLink {
@@ -588,6 +680,7 @@ impl ObservedLink {
                 LinkAttribute::Mtu(n) => Some(*n),
                 _ => None,
             }),
+            stack: LinkStack::parse(m),
         })
     }
 
@@ -728,6 +821,70 @@ mod tests {
         assert!(ovpn.vpn_type());
         assert!(link(None, true).vpn_type(), "a PPP device");
         assert!(!link(None, false).vpn_type(), "an Ethernet device");
+    }
+
+    /// Design note 11 D3: what the offload's eligibility reads about a
+    /// device's stack, as the kernel sends it.
+    #[test]
+    fn links_carry_their_stack() {
+        use netlink_packet_route::link::{InfoKind, State, VlanProtocol};
+        let parse = |attributes: Vec<LinkAttribute>, ether: bool| {
+            let mut m = LinkMessage::default();
+            m.header.index = 7;
+            if ether {
+                m.header.link_layer_type = LinkLayerType::Ether;
+            }
+            m.attributes.push(LinkAttribute::IfName("x0".into()));
+            m.attributes.extend(attributes);
+            let RouteNetlinkMessage::NewLink(m) = reparse(RouteNetlinkMessage::NewLink(m)) else {
+                panic!("a link");
+            };
+            ObservedLink::parse(&m).unwrap().stack
+        };
+        let vlan = parse(
+            vec![
+                LinkAttribute::Link(3),
+                LinkAttribute::Controller(9),
+                LinkAttribute::Address(vec![2, 0, 0, 0, 0, 1]),
+                LinkAttribute::OperState(State::Up),
+                LinkAttribute::LinkInfo(vec![
+                    LinkInfo::Kind(InfoKind::Vlan),
+                    LinkInfo::Data(InfoData::Vlan(vec![
+                        InfoVlan::Id(7),
+                        InfoVlan::Protocol(VlanProtocol::Ieee8021Ad),
+                    ])),
+                ]),
+            ],
+            true,
+        );
+        assert_eq!(
+            vlan,
+            LinkStack {
+                ether: true,
+                link: Some(3),
+                master: Some(9),
+                address: vec![2, 0, 0, 0, 0, 1],
+                operstate: Some(u8::from(State::Up)),
+                vlan: Some(Vlan {
+                    id: 7,
+                    protocol: ETH_P_8021AD
+                }),
+                vlan_filtering: None,
+            }
+        );
+        let bridge = parse(
+            vec![
+                LinkAttribute::Link(7),
+                LinkAttribute::LinkInfo(vec![
+                    LinkInfo::Kind(InfoKind::Bridge),
+                    LinkInfo::Data(InfoData::Bridge(vec![InfoBridge::VlanFiltering(true)])),
+                ]),
+            ],
+            true,
+        );
+        assert_eq!(bridge.link, None, "a link to itself is no lower device");
+        assert_eq!(bridge.vlan_filtering, Some(true));
+        assert!(!parse(Vec::new(), false).ether);
     }
 
     /// Serialises and parses a message, as the kernel would see and echo it.
