@@ -164,3 +164,43 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
     }
     Ok(())
 }
+
+/// AS-73 (part): a neighbour's new link-layer address on a listed device
+/// retires (`neighbour`), and so does its return; a state change with the
+/// same address does not (FR-OFL-5, design note 11 D6). Pending: a
+/// forwarding-database move on a bridge downlink, an eviction from a full
+/// cache (owner O2, covered by unit tests).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_a_neighbours_new_address_retires() -> Result<()> {
+    let t = build();
+    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let dst = plan::server(Family::V4, 2);
+    let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
+    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    let link: serde_json::Value = serde_json::from_str(&t.ns(Node::Client).sh("ip -j link show lan")?)?;
+    let mac = link[0]["address"].as_str().context("the client's address")?.to_owned();
+    let client = plan::LAN_CLIENT_V4;
+    let neighbour = |lladdr: &str, nud: &str| {
+        t.router()
+            .sh(&format!("ip neigh replace {client} lladdr {lladdr} nud {nud} dev lan"))
+    };
+    let completed = "offload retirement completed: cause neighbour";
+    // The same address: cached, nothing retires.
+    neighbour(&mac, "reachable")?;
+    std::thread::sleep(Duration::from_millis(300));
+    let before = f.log().matches(completed).count();
+    let handle = flowtable_handle(&t)?;
+    neighbour(&mac, "stale")?;
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(f.log().matches(completed).count(), before, "a state change retired");
+    assert_eq!(flowtable_handle(&t)?, handle);
+    // Another address, then the real one again: each retires.
+    neighbour("02:00:00:00:00:99", "reachable")?;
+    f.wait_log(&t, completed, before + 1, Duration::from_secs(2))?;
+    assert_ne!(flowtable_handle(&t)?, handle);
+    neighbour(&mac, "reachable")?;
+    f.wait_log(&t, completed, before + 2, Duration::from_secs(2))?;
+    wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    Ok(())
+}
