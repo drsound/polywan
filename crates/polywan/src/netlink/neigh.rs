@@ -12,10 +12,7 @@ use std::time::Duration;
 use netlink_packet_route::neighbour::NeighbourMessage;
 use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
 
-use super::{Client, Message, Notification, Subscription};
-
-/// `RTNLGRP_NEIGH`.
-pub const GROUP: u32 = 3;
+use super::{Client, Message, Notification, Subscription, groups};
 
 /// What the subscription forwards.
 #[derive(Debug)]
@@ -53,6 +50,14 @@ async fn dump() -> Result<Vec<RouteNetlinkMessage>, String> {
     Ok(out)
 }
 
+/// Subscribes, then dumps (a change between both is in either).
+async fn start(receive_buffer: usize) -> Result<(Subscription, Vec<RouteNetlinkMessage>), String> {
+    let sub =
+        Subscription::new(&[groups::NEIGH], receive_buffer).map_err(|e| format!("neighbour subscription: {e}"))?;
+    let dumped = dump().await.map_err(|e| format!("neighbour dump: {e}"))?;
+    Ok((sub, dumped))
+}
+
 /// Runs the subscription, forwarding through `send`; returns when `send`
 /// fails (the State is gone).
 pub async fn run<F, Fut>(receive_buffer: usize, send: F)
@@ -61,30 +66,21 @@ where
     Fut: std::future::Future<Output = bool>,
 {
     loop {
-        let mut sub = match Subscription::new(&[GROUP], receive_buffer) {
-            Ok(s) => s,
+        let mut sub = match start(receive_buffer).await {
+            Ok((sub, dumped)) => {
+                if !send(Neighbours::Dump(dumped)).await {
+                    return;
+                }
+                sub
+            }
             Err(e) => {
-                if !send(Neighbours::Lost(format!("neighbour subscription: {e}"))).await {
+                if !send(Neighbours::Lost(e)).await {
                     return;
                 }
                 tokio::time::sleep(RETRY).await;
                 continue;
             }
         };
-        match dump().await {
-            Ok(d) => {
-                if !send(Neighbours::Dump(d)).await {
-                    return;
-                }
-            }
-            Err(e) => {
-                if !send(Neighbours::Lost(format!("neighbour dump: {e}"))).await {
-                    return;
-                }
-                tokio::time::sleep(RETRY).await;
-                continue;
-            }
-        }
         let lost = loop {
             let first = match sub.next().await {
                 Ok(n) => n,

@@ -247,6 +247,9 @@ pub mod groups {
     pub const IPV6_ROUTE: u32 = 11;
     pub const IPV6_RULE: u32 = 19;
     pub const NEXTHOP: u32 = 32;
+    /// `RTNLGRP_NEIGH`: offload's own subscription (design note 11 D6),
+    /// not the Observer's.
+    pub const NEIGH: u32 = 3;
     pub const ALL: [u32; 8] = [
         LINK,
         IPV4_IFADDR,

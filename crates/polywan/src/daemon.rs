@@ -3275,10 +3275,9 @@ impl Daemon {
     fn neighbours(&mut self, n: crate::netlink::neigh::Neighbours) {
         use crate::netlink::neigh::Neighbours;
         use crate::offload::neigh::Entry;
-        if self.offload.is_none() {
-            return;
-        }
         let (messages, dump) = match n {
+            // Repeated while the subscription keeps failing: reported once.
+            Neighbours::Lost(_) if self.neigh_resync => return,
             Neighbours::Lost(why) => {
                 warn!("{why}: offload suspended until the neighbours are read again");
                 self.neigh_resync = true;
@@ -3288,27 +3287,23 @@ impl Daemon {
             Neighbours::Dump(m) => (m, true),
             Neighbours::Notifications(m) => (m, false),
         };
-        let listed: BTreeSet<u32> = self
-            .system
-            .links
-            .values()
-            .filter(|l| self.offload_listed(&l.name))
-            .map(|l| l.index)
-            .collect();
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
-        let mut retires = false;
         // Every entry is cached, so that a startup dump that arrives before
         // the first table lists any device still seeds the cache; only
         // entries of listed devices retire.
+        let mut moved = BTreeSet::new();
         for m in &messages {
             if let Some((e, deleted)) = Entry::parse(m) {
                 let device = e.device();
-                retires |= rt.neigh.observe(e, deleted, dump) && listed.contains(&device);
+                if rt.neigh.observe(e, deleted, dump) {
+                    moved.insert(device);
+                }
             }
         }
-        if retires {
+        let listed = |i: &u32| self.system.links.get(i).is_some_and(|l| self.offload_listed(&l.name));
+        if moved.iter().any(listed) {
             self.offload_event(Cause::Neighbour);
         }
         if dump && std::mem::take(&mut self.neigh_resync) {

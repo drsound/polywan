@@ -20,6 +20,9 @@ use netlink_packet_route::neighbour::{NeighbourAddress, NeighbourAttribute, Neig
 /// The most entries kept per kind (neighbours, forwarding database).
 pub const CAPACITY: usize = 16_384;
 
+/// The entries evicted at once from a full kind.
+const EVICT: usize = CAPACITY / 16;
+
 /// A neighbour or forwarding-database entry as a notification or a dump
 /// shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,7 +155,7 @@ impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
         if deleted {
             return (Outcome::Kept, false);
         }
-        let evicted = self.entries.len() >= CAPACITY && self.evict();
+        let evicted = self.entries.len() >= CAPACITY && self.evict(EVICT);
         self.entries.insert(
             key,
             Kept {
@@ -164,14 +167,24 @@ impl<K: Ord + Clone, V: PartialEq + Clone> Kind<K, V> {
         (Outcome::New, evicted)
     }
 
-    /// Evicts the oldest deleted entry, else the least recently changed.
-    fn evict(&mut self) -> bool {
-        let oldest = self
+    /// Evicts `n` entries, the oldest deleted ones first, then the least
+    /// recently changed: one pass for many insertions, so that a full
+    /// cache under churn costs little per entry.
+    fn evict(&mut self, n: usize) -> bool {
+        let mut ranked: Vec<((bool, u64), K)> = self
             .entries
             .iter()
-            .min_by_key(|(_, k)| (k.deleted.is_none(), k.deleted.unwrap_or(k.changed)))
-            .map(|(key, _)| key.clone());
-        oldest.is_some_and(|k| self.entries.remove(&k).is_some())
+            .map(|(key, k)| ((k.deleted.is_none(), k.deleted.unwrap_or(k.changed)), key.clone()))
+            .collect();
+        let n = n.min(ranked.len());
+        if n == 0 {
+            return false;
+        }
+        ranked.select_nth_unstable_by_key(n - 1, |(rank, _)| *rank);
+        for (_, key) in ranked.into_iter().take(n) {
+            self.entries.remove(&key);
+        }
+        true
     }
 }
 
@@ -214,7 +227,8 @@ impl Cache {
     }
 
     /// The entries kept per kind (neighbours, forwarding database).
-    pub fn len(&self) -> (usize, usize) {
+    #[cfg(test)]
+    fn len(&self) -> (usize, usize) {
         (self.neighbours.entries.len(), self.fdb.entries.len())
     }
 }
@@ -259,7 +273,7 @@ mod tests {
         assert_eq!(c.len(), (1, 1));
     }
 
-    /// O2: the bound evicts the oldest deleted entries first; once one was
+    /// O2: the bound evicts a chunk, the oldest deleted entries first; once one was
     /// evicted, an unknown address retires until the next retirement.
     #[test]
     fn evictions_make_unknown_addresses_retire() {
@@ -287,7 +301,7 @@ mod tests {
             !c.observe(fdb(4, 1), false, false),
             "the first eviction: no retirement yet"
         );
-        assert_eq!(c.len().1, CAPACITY);
+        assert_eq!(c.len().1, CAPACITY - EVICT + 1, "a chunk evicted at once");
         // The deleted entry went first: learnt again it is unknown.
         assert!(c.observe(old, false, false), "unknown after an eviction: retires");
         c.retired();
