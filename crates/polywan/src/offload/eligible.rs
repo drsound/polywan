@@ -115,7 +115,7 @@ impl Reason {
                 "Offload accelerates plain Ethernet and Wi-Fi devices, bridges without VLAN filtering whose ports are such devices or TAP devices, 802.1Q VLANs over plain Ethernet, and kernel-mode PPPoE over those; everything else works as it is, on the normal path.",
             ),
             Reason::PppUnidentified => Some(
-                "To accelerate this line, start its PPPoE connection with NetworkManager, or with pppd and its kernel-mode PPPoE plugin, with the options on pppd's command line, in /etc/ppp/options or in /etc/ppp/peers (not in ~/.ppprc), and restart the connection after editing them. Why: the kernel does not say which Ethernet device a PPP device runs over, so PolyWAN reads it from the program that started the connection, and offload must list that device.",
+                "To accelerate this line, start its PPPoE connection with NetworkManager, or with pppd and its kernel-mode PPPoE plugin, with the options on pppd's command line or in a file of /etc/ppp/peers, and restart the connection after editing them. Why: the kernel does not say which Ethernet device a PPP device runs over, so PolyWAN reads it from the program that started the connection, and offload must list that device.",
             ),
             Reason::Absent | Reason::PppNotPppoe => None,
         }
