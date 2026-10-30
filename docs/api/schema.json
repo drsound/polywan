@@ -327,6 +327,7 @@
         "offload_conntrack_zone",
         "offload_bridge_filter",
         "offload_retirement_storm",
+        "offload_udp_timeout",
         "offload_retirement_failed",
         "offload_resync",
         "offload_fwmark_rule",
