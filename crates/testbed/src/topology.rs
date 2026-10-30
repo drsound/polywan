@@ -1012,51 +1012,34 @@ exec dnsmasq {common} \
         if self.opts.pppoe {
             let up = self.dir.join("pppd-ip-up");
             write_executable(&up, &ppp_ip_up_script(Uplink::C.os_metric(), self.ppp_accept_ra()))?;
-            r.run(
-                "pppd",
-                [
-                    "plugin",
-                    "pppoe.so",
-                    "nic-wanc",
-                    "noauth",
-                    if self.opts.ipv6 { "+ipv6" } else { "noipv6" },
-                    // The interface identifier the server suggests (::2).
-                    "ipv6cp-accept-local",
-                    "persist",
-                    "maxfail",
-                    "0",
-                    "holdoff",
-                    "1",
-                    "unit",
-                    "0",
-                    "linkname",
-                    &self.ppp_linkname(),
-                    "user",
-                    "testbed",
-                    "noipdefault",
-                    "nodefaultroute",
-                    "mtu",
-                    "1492",
-                    "mru",
-                    "1492",
-                    "lcp-echo-interval",
-                    "1",
-                    "lcp-echo-failure",
-                    "3",
-                    "ip-up-script",
-                    &up.to_string_lossy(),
-                    "ip-down-script",
-                    "/bin/true",
-                    "logfile",
-                    &self.dir.join("pppd.log").to_string_lossy(),
-                ],
-            )?;
+            // The options in a peers file, started with `call` as Debian's
+            // `pon` and ifupdown do: PolyWAN reads them there to identify
+            // the line as kernel-mode PPPoE (FR-OFL-3, AS-72).
+            let ipv6 = if self.opts.ipv6 { "+ipv6" } else { "noipv6" };
+            let options = format!(
+                "plugin pppoe.so\nnic-wanc\nnoauth\n{ipv6}\n\
+                 # The interface identifier the server suggests (::2).\n\
+                 ipv6cp-accept-local\npersist\nmaxfail 0\nholdoff 1\nunit 0\nlinkname {link}\nuser testbed\n\
+                 noipdefault\nnodefaultroute\nmtu 1492\nmru 1492\nlcp-echo-interval 1\nlcp-echo-failure 3\n\
+                 ip-up-script \"{up}\"\nip-down-script /bin/true\nlogfile \"{log}\"\n",
+                link = self.ppp_linkname(),
+                up = up.display(),
+                log = self.dir.join("pppd.log").display(),
+            );
+            let peers = self.ppp_peers_file();
+            fs::write(&peers, options).with_context(|| format!("writing {}", peers.display()))?;
+            r.run("pppd", ["call", &self.ppp_linkname()])?;
         }
         Ok(())
     }
 
     fn ppp_linkname(&self) -> String {
         format!("tb-{}-c", self.run_id)
+    }
+
+    /// Provider C's pppd options, a peers file named like its link.
+    fn ppp_peers_file(&self) -> PathBuf {
+        Path::new("/etc/ppp/peers").join(self.ppp_linkname())
     }
 
     /// Counters installed in the router namespace (table `tb_observe`, owned
@@ -1552,6 +1535,8 @@ pub fn destroy_protecting(run_id: &str, work_root: &Path, init: NsId) -> Result<
     }
     let _ = fs::remove_file(format!("/run/ppp-tb-{run_id}-c.pid"));
     let _ = fs::remove_file(format!("/var/run/ppp-tb-{run_id}-c.pid"));
+    let _ = fs::remove_file(format!("/run/pppd/ppp-tb-{run_id}-c.pid"));
+    let _ = fs::remove_file(format!("/etc/ppp/peers/tb-{run_id}-c"));
     if dir.exists() && !keep_dir {
         // As at creation: whoever controls the work root chose what `dir` is.
         check_work_root(work_root)?;

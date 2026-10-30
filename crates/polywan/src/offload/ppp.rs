@@ -1,13 +1,13 @@
 //! FR-OFL-3's identification of PPP devices (owner O6, design note 11
-//! PK11-D12..D15): whether a PPP device is a kernel-mode PPPoE line. The
-//! kernel does not tie a PPPoE session to its PPP device, so the answer
-//! comes from the program that started the line, in this order:
-//! NetworkManager (an activated PPPoE connection with the device as its
-//! current interface), then the live pppd of the device (its kernel-mode
-//! PPPoE plugin on a device `/proc/net/pppoe` lists); otherwise the device
-//! is unidentified and not eligible. This module holds the decision and
-//! the `/proc/net/pppoe` reader; the NetworkManager and pppd readers
-//! supply [`Finding`]s.
+//! PK11-D12..D15): whether a PPP device is a kernel-mode PPPoE line, and
+//! over which device. The kernel does not tie a PPPoE session to its PPP
+//! device, so the answer comes from the program that started the line, in
+//! this order: NetworkManager (an activated PPPoE connection with the
+//! device as its current interface, `managers`), then the live pppd of the
+//! device (its kernel-mode PPPoE plugin on a device `/proc/net/pppoe`
+//! lists, [`super::pppd`]); otherwise the device is unidentified and not
+//! eligible. This module holds the decision and the `/proc/net/pppoe`
+//! reader.
 
 use std::collections::BTreeSet;
 
@@ -15,10 +15,10 @@ use std::collections::BTreeSet;
 pub const PPPOE_SESSIONS: &str = "/proc/net/pppoe";
 
 /// What PolyWAN concluded about a PPP device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PppIdentity {
-    /// A kernel-mode PPPoE line.
-    Pppoe,
+    /// A kernel-mode PPPoE line over `parent`, its Ethernet device or VLAN.
+    Pppoe { parent: String },
     /// Another PPP link: a serial line, L2TP, PPTP, or PPPoE run by a
     /// user-mode client.
     NotPppoe,
@@ -43,12 +43,14 @@ pub enum Finding {
 /// PPPoE plugin counts only on a device `/proc/net/pppoe` lists.
 pub fn identify(network_manager: &Finding, pppd: &Finding, listed: &BTreeSet<String>) -> PppIdentity {
     match network_manager {
-        Finding::Pppoe { .. } => return PppIdentity::Pppoe,
+        Finding::Pppoe { device } => {
+            return PppIdentity::Pppoe { parent: device.clone() };
+        }
         Finding::NotPppoe => return PppIdentity::NotPppoe,
         Finding::Unknown => {}
     }
     match pppd {
-        Finding::Pppoe { device } if listed.contains(device) => PppIdentity::Pppoe,
+        Finding::Pppoe { device } if listed.contains(device) => PppIdentity::Pppoe { parent: device.clone() },
         Finding::Pppoe { .. } | Finding::Unknown => PppIdentity::Unidentified,
         Finding::NotPppoe => PppIdentity::NotPppoe,
     }

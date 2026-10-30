@@ -198,11 +198,15 @@ fn eligibility_follows_the_device_kind() {
 }
 
 /// FR-OFL-3, owner O6: an identified PPPoE device lists every session's
-/// device; otherwise the PPP device is not eligible, with the reason.
+/// device that offload can list, its own session's required; otherwise
+/// the PPP device is not eligible, with the reason. Another session on a
+/// device offload cannot list leaves the line eligible (security review
+/// 11a 3a, L1).
 #[test]
 fn pppoe_devices_list_every_session_device() {
-    let ppp: BTreeMap<String, PppIdentity> = [
-        ("ppp0".to_owned(), PppIdentity::Pppoe),
+    let over = |parent: &str| PppIdentity::Pppoe { parent: parent.into() };
+    let mut ppp: BTreeMap<String, PppIdentity> = [
+        ("ppp0".to_owned(), over("eth0")),
         ("ppp1".to_owned(), PppIdentity::NotPppoe),
         ("ppp2".to_owned(), PppIdentity::Unidentified),
     ]
@@ -211,19 +215,29 @@ fn pppoe_devices_list_every_session_device() {
         check("ppp0", &ppp, &["eth0", "eth1.7"]),
         eligible(&["ppp0", "eth0", "eth1.7", "eth1"])
     );
+    for sessions in [&[][..], &["eth1.7"]] {
+        assert_eq!(
+            check("ppp0", &ppp, sessions),
+            Eligibility::NotEligible(Reason::PppUnidentified),
+            "the line's own session is not listed: {sessions:?}"
+        );
+    }
     assert_eq!(
-        check("ppp0", &ppp, &[]),
-        Eligibility::NotEligible(Reason::PppUnidentified),
-        "no session listed"
+        check("ppp0", &ppp, &["eth0", "bond0", "eth9"]),
+        eligible(&["ppp0", "eth0"]),
+        "other sessions on devices offload cannot list"
     );
+    ppp.insert("ppp0".into(), over("bond0"));
     assert_eq!(
         check("ppp0", &ppp, &["eth0", "bond0"]),
         unsupported(below("bond0", Unsupported::Kind("bond".into())))
     );
+    ppp.insert("ppp0".into(), over("eth1.8"));
     assert_eq!(
         check("ppp0", &ppp, &["eth1.8"]),
         unsupported(below("eth1.8", Unsupported::VlanProtocol(ETH_P_8021AD)))
     );
+    ppp.insert("ppp0".into(), over("eth9"));
     assert_eq!(
         check("ppp0", &ppp, &["eth9"]),
         unsupported(below("eth9", Unsupported::Missing))
@@ -251,9 +265,10 @@ fn ppp_identification_takes_the_first_source_that_knows() {
     let listed: BTreeSet<String> = ["eth0".to_owned()].into();
     let pppoe = |d: &str| Finding::Pppoe { device: d.into() };
     use Finding::{NotPppoe, Unknown};
-    assert_eq!(ppp::identify(&pppoe("eth0"), &NotPppoe, &listed), PppIdentity::Pppoe);
+    let over = |parent: &str| PppIdentity::Pppoe { parent: parent.into() };
+    assert_eq!(ppp::identify(&pppoe("eth9"), &NotPppoe, &listed), over("eth9"));
     assert_eq!(ppp::identify(&NotPppoe, &pppoe("eth0"), &listed), PppIdentity::NotPppoe);
-    assert_eq!(ppp::identify(&Unknown, &pppoe("eth0"), &listed), PppIdentity::Pppoe);
+    assert_eq!(ppp::identify(&Unknown, &pppoe("eth0"), &listed), over("eth0"));
     assert_eq!(
         ppp::identify(&Unknown, &pppoe("eth1"), &listed),
         PppIdentity::Unidentified,
@@ -382,7 +397,7 @@ fn supported() -> Release {
 #[test]
 fn plan_lists_the_eligible_stacks() {
     let links = links();
-    let ppp = [("ppp0".to_owned(), PppIdentity::Pppoe)].into();
+    let ppp = [("ppp0".to_owned(), PppIdentity::Pppoe { parent: "eth0".into() })].into();
     let sessions: BTreeSet<String> = ["eth0".to_owned()].into();
     let inputs = Inputs {
         links: &links,

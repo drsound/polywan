@@ -516,3 +516,55 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
     );
     Ok(())
 }
+
+/// AS-72 (part, ns; FR-OFL-3, owner O6): PPP devices identified by their
+/// pppd. Provider C's PPPoE line, started with `call` and a peers file, is
+/// eligible with its Ethernet device listed; a PPP link over a
+/// pseudo-terminal (the kind of a serial line) is not PPPoE, and a PPP
+/// device whose pid file is missing is unidentified, each with its reason.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_ppp_devices_are_identified_by_their_pppd() -> Result<()> {
+    let t = build();
+    let id = &t.run_id()[..6];
+    let (serial, unknown) = (format!("tbs{id}"), format!("tbu{id}"));
+    t.router().sh(&format!(
+        "pppd pty 'pppd notty noauth local ifname {unknown} 10.99.0.2:10.99.0.1 nodefaultroute' \
+         noauth local ifname {serial} 10.99.0.1:10.99.0.2 nodefaultroute"
+    ))?;
+    t.wait_for("the PPP link over a pseudo-terminal", Duration::from_secs(10), || {
+        Ok(t.router()
+            .sh(&format!("ip link show {serial} && ip link show {unknown}"))
+            .is_ok())
+    })?;
+    std::fs::remove_file(format!("/run/{unknown}.pid"))?;
+    let extra = format!("[[downlink]]\ninterface = \"{serial}\"\n[[downlink]]\ninterface = \"{unknown}\"\n");
+    let f = start(
+        &t,
+        &polywan::config(&abc(), &[Family::V4], &HealthSpec::fast(), "", &extra),
+    )?;
+    let row = |s: &serde_json::Value, list: &str, key: &str, name: &str| {
+        s[list]
+            .as_array()
+            .and_then(|v| v.iter().find(|r| r[key] == name).cloned())
+            .unwrap_or_default()
+    };
+    // The line comes up on its own schedule: identified at its link's
+    // change.
+    let mut s = serde_json::Value::Null;
+    t.wait_for("provider C's line eligible", Duration::from_secs(20), || {
+        s = f.status()?;
+        Ok(row(&s, "uplinks", "name", "c")["offload"]["eligible"] == true)
+    })
+    .with_context(|| format!("{:#}", s["uplinks"]))?;
+    t.wait_for("the flowtable with the line's stack", Duration::from_secs(5), || {
+        let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
+        Ok(listed.contains("ppp0") && listed.contains("wanc"))
+    })?;
+    let serial_row = row(&s, "downlinks", "interface", &serial);
+    assert_eq!(serial_row["offload"]["reason"], "ppp_not_pppoe", "{serial_row:#}");
+    let unknown_row = row(&s, "downlinks", "interface", &unknown);
+    assert_eq!(unknown_row["offload"]["reason"], "ppp_unidentified", "{unknown_row:#}");
+    let _ = std::fs::remove_file(format!("/run/{serial}.pid"));
+    Ok(())
+}

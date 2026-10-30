@@ -246,23 +246,30 @@ impl Inputs<'_> {
 
     /// An identified PPPoE device: the PPP device and every device the
     /// namespace's sessions use, each plain Ethernet or a VLAN over plain
-    /// Ethernet (with its lower device).
+    /// Ethernet (with its lower device). The line's own session must be
+    /// listed; another session on a device offload cannot list is left out
+    /// rather than refusing the line: any local user can open a session on
+    /// any device (security review 11a 3a, L1).
     fn pppoe(&self, l: &ObservedLink) -> Result<BTreeSet<String>, Reason> {
-        match self.ppp.get(&l.name) {
-            Some(PppIdentity::Pppoe) => {}
+        let parent = match self.ppp.get(&l.name) {
+            Some(PppIdentity::Pppoe { parent }) => parent,
             Some(PppIdentity::NotPppoe) => return Err(Reason::PppNotPppoe),
             Some(PppIdentity::Unidentified) | None => return Err(Reason::PppUnidentified),
-        }
-        if self.pppoe_devices.is_empty() {
+        };
+        if !self.pppoe_devices.contains(parent) {
             return Err(Reason::PppUnidentified);
         }
         let mut stack = BTreeSet::from([l.name.clone()]);
         for name in self.pppoe_devices {
-            let d = self.by_name(name).ok_or(Unsupported::Missing);
-            let below = d
-                .and_then(|d| self.vlan_or_plain(d))
-                .map_err(|why| Reason::Unsupported(Unsupported::below(name, why)))?;
-            stack.extend(below);
+            let below = self
+                .by_name(name)
+                .ok_or(Unsupported::Missing)
+                .and_then(|d| self.vlan_or_plain(d));
+            match below {
+                Ok(below) => stack.extend(below),
+                Err(_) if name != parent => {}
+                Err(why) => return Err(Reason::Unsupported(Unsupported::below(name, why))),
+            }
         }
         Ok(stack)
     }

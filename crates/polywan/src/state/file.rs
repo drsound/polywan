@@ -32,6 +32,8 @@ pub enum Kind {
     StateDir,
     Launch,
     Attachment,
+    /// The runtime directory's clock record (FR-OFL-3's pppd reader).
+    Clock,
 }
 
 impl Kind {
@@ -47,6 +49,7 @@ impl Kind {
             Kind::StateDir => "state-dir",
             Kind::Launch => "launch",
             Kind::Attachment => "attachment",
+            Kind::Clock => "clock",
         }
     }
 
@@ -166,6 +169,12 @@ pub(super) fn read_trusted(path: &Path, kind: Kind) -> Result<Option<Vec<u8>>, S
 /// state files, and the configuration files of other software that
 /// PolyWAN inspects (design note 9 D11).
 pub fn read_bounded(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, StateError> {
+    Ok(read_bounded_with(path, bound)?.map(|(text, _)| text))
+}
+
+/// [`read_bounded`] with the file's metadata, read from the descriptor the
+/// text came from.
+pub fn read_bounded_with(path: &Path, bound: u64) -> Result<Option<(Vec<u8>, std::fs::Metadata)>, StateError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     let file = match OpenOptions::new()
@@ -203,7 +212,7 @@ pub fn read_bounded(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, StateErr
     if text.len() as u64 > bound {
         return untrusted(format!("longer than {bound} bytes"));
     }
-    Ok(Some(text))
+    Ok(Some((text, m)))
 }
 
 /// Checks the header of a file of `kind`. A file without this kind's and

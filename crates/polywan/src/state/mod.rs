@@ -12,7 +12,7 @@ pub mod manifest;
 
 pub use data::{
     CHECKPOINT_MAX_AGE_MS, Checkpoint, Data, DrainState, LastGateway, OverlayRecord, PathCheckpoint, Prefix,
-    Reachability, RememberedOverlay, RunRecord, RunState, StateDirRecord, WindowRecord,
+    ClockRecord, Reachability, RememberedOverlay, RunRecord, RunState, StateDirRecord, WindowRecord,
 };
 pub use file::{Kind, Problem, StateError, write_atomic};
 pub use manifest::{Forgotten, Manifest, ManifestConflict, Mode, NatHistory, PendingClear, RecordedStructure};
@@ -205,6 +205,12 @@ pub fn boot_id() -> io::Result<String> {
 /// `CLOCK_BOOTTIME` in milliseconds, from `/proc/uptime` (which reports it,
 /// suspend included, with centisecond resolution).
 pub fn boottime_ms() -> io::Result<u64> {
+    Ok(uptime_ms()? + crate::test_hooks::boottime_shift_ms())
+}
+
+/// [`boottime_ms`] as the kernel reports it, without the tests' shift: the
+/// clock of the processes' start times.
+pub fn uptime_ms() -> io::Result<u64> {
     let text = fs::read_to_string("/proc/uptime")?;
     let secs = text.split_whitespace().next().unwrap_or("");
     let (int, frac) = secs.split_once('.').unwrap_or((secs, "0"));
@@ -212,7 +218,7 @@ pub fn boottime_ms() -> io::Result<u64> {
     let frac: u64 = format!("{frac:0<3}")[..3]
         .parse()
         .map_err(|_| io::Error::other("bad /proc/uptime"))?;
-    Ok(int * 1000 + frac + crate::test_hooks::boottime_shift_ms())
+    Ok(int * 1000 + frac)
 }
 
 /// The exclusive instance lock (IMPL-6), held while the value lives.

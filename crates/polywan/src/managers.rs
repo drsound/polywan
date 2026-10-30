@@ -9,15 +9,22 @@
 //! method that changes state is ever called. A missing bus, an absent
 //! NetworkManager, a failed call or an expired deadline make the view
 //! unknown, which raises nothing. Package 12 adds the devices'
-//! connectivity and systemd-resolved's servers; the active connections,
-//! evidence that would name a VPN (FR-KS-9), are not read yet.
+//! connectivity and systemd-resolved's servers.
+//!
+//! The active connections give FR-OFL-3's identification of PPP devices
+//! (owner O6): each activated connection's current IP interface, PPPoE
+//! with its parent device as applied (not the saved profile), any other
+//! type not PPPoE. The State asks for a read at each link or address
+//! change of a PPP device, so that a line coming up is identified.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
 use crate::inbox::Item;
+use crate::offload::ppp::Finding;
 
 /// The system bus's socket: without it, nothing is read.
 pub const SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
@@ -32,11 +39,14 @@ const DEADLINE: Duration = Duration::from_secs(10);
 /// (the signals of one change come together).
 const SETTLE: Duration = Duration::from_millis(200);
 
-/// What NetworkManager shows.
+/// What NetworkManager shows: its connectivity check settings, and the
+/// PPP devices of its activated connections by interface name (`None` when
+/// they could not be read).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetworkManager {
     pub check_available: bool,
     pub check_enabled: bool,
+    pub ppp: Option<BTreeMap<String, Finding>>,
 }
 
 impl NetworkManager {
@@ -63,13 +73,80 @@ async fn proxy<'a>(c: &zbus::Connection, path: &'a str, interface: &'a str) -> z
         .await
 }
 
-/// NetworkManager's connectivity check settings.
+/// NetworkManager's connectivity check settings and PPP devices.
 async fn read(c: &zbus::Connection) -> zbus::Result<NetworkManager> {
     let nm = proxy(c, NM_PATH, NM).await?;
+    let ppp = match ppp(c, &nm).await {
+        Ok(p) => Some(p),
+        Err(e) => {
+            tracing::debug!("reading NetworkManager's active connections: {e}");
+            None
+        }
+    };
     Ok(NetworkManager {
         check_available: nm.get_property("ConnectivityCheckAvailable").await?,
         check_enabled: nm.get_property("ConnectivityCheckEnabled").await?,
+        ppp,
     })
+}
+
+/// The most active connections, and devices of one, read.
+const ACTIVE_MAX: usize = 64;
+const DEVICES_MAX: usize = 8;
+
+/// `NM_ACTIVE_CONNECTION_STATE_ACTIVATED`.
+const ACTIVATED: u32 = 2;
+
+/// The interfaces of NetworkManager's activated connections (FR-OFL-3): a
+/// PPPoE connection's over the parent of its applied settings
+/// (`pppoe.parent`, else the device it runs on, an Ethernet device);
+/// another type's not PPPoE; an interface two connections claim, unknown.
+async fn ppp(c: &zbus::Connection, nm: &zbus::Proxy<'_>) -> zbus::Result<BTreeMap<String, Finding>> {
+    use zbus::{OwnedObjectPath, OwnedVariant};
+    type Settings = std::collections::HashMap<String, std::collections::HashMap<String, OwnedVariant>>;
+    let active: Vec<OwnedObjectPath> = nm.get_property("ActiveConnections").await?;
+    let mut found = BTreeMap::new();
+    for a in active.iter().take(ACTIVE_MAX) {
+        let ac = proxy(c, a.as_str(), "org.freedesktop.NetworkManager.Connection.Active").await?;
+        if ac.get_property::<u32>("State").await? != ACTIVATED {
+            continue;
+        }
+        let kind: String = ac.get_property("Type").await?;
+        let devices: Vec<OwnedObjectPath> = ac.get_property("Devices").await?;
+        for d in devices.iter().take(DEVICES_MAX) {
+            let device = proxy(c, d.as_str(), "org.freedesktop.NetworkManager.Device").await?;
+            let interface: String = device.get_property("IpInterface").await?;
+            if interface.is_empty() {
+                continue;
+            }
+            let finding = if kind == "pppoe" {
+                let (applied, _version): (Settings, u64) = device.call("GetAppliedConnection", &(0u32,)).await?;
+                let parent = applied
+                    .get("pppoe")
+                    .and_then(|s| s.get("parent"))
+                    .and_then(|v| <&str>::try_from(v).ok())
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_owned);
+                let device = match parent {
+                    Some(p) => p,
+                    None => device.get_property("Interface").await?,
+                };
+                Finding::Pppoe { device }
+            } else {
+                Finding::NotPppoe
+            };
+            match found.entry(interface) {
+                std::collections::btree_map::Entry::Vacant(v) => {
+                    v.insert(finding);
+                }
+                std::collections::btree_map::Entry::Occupied(mut o) if *o.get() != finding => {
+                    o.insert(Finding::Unknown);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// NetworkManager within the deadline, `None` when unknown.
@@ -214,6 +291,7 @@ mod tests {
         let mut nm = NetworkManager {
             check_available: false,
             check_enabled: true,
+            ppp: None,
         };
         assert!(!nm.checks_connectivity(), "enabled without a URI (CG-R11)");
         nm.check_available = true;

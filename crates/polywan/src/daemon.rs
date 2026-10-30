@@ -1550,6 +1550,12 @@ pub async fn run(opts: Options) -> Result<()> {
         ("the conntrack lane", watch_unit(conntrack_lane)),
     ]);
     d.managers_reader = managers_reader;
+    // FR-OFL-3: the clock offsets this boot's earlier runs saw.
+    if !opts.dry_run
+        && let Some(rt) = d.offload.as_mut()
+    {
+        rt.ppp_clock = crate::offload::pppd::Clock::load(state::runtime_dir(&opts.lock), &d.boot_id);
+    }
     // FR-KS-12: the files' `AllowedIPs` before the first pass, whose table
     // cuts them (PK9-R20); the full reconciliations read them through the
     // lane.
@@ -3195,6 +3201,7 @@ impl Daemon {
         );
         if self.offload.is_some() {
             self.offload_trigger(&message, port, bridge_family);
+            self.ppp_trigger(&message);
         }
         let removed_rule = match &message {
             RouteNetlinkMessage::DelRule(r) => crate::netlink::msg::ObservedRule::parse(r)
@@ -3400,6 +3407,27 @@ impl Daemon {
         };
         if let Some(c) = cause {
             self.offload_event(c);
+        }
+    }
+
+    /// FR-OFL-3: a link or address change of a PPP device identifies the
+    /// PPP devices again, NetworkManager's view read again with them (a pid
+    /// file written late, a line coming up).
+    fn ppp_trigger(&mut self, m: &RouteNetlinkMessage) {
+        let ppp = |i: u32| self.system.links.get(&i).is_some_and(|l| l.ppp);
+        let due = match m {
+            RouteNetlinkMessage::NewLink(l) | RouteNetlinkMessage::DelLink(l) => {
+                ppp(l.header.index) || crate::netlink::msg::ObservedLink::parse(l).is_some_and(|n| n.ppp)
+            }
+            RouteNetlinkMessage::NewAddress(a) | RouteNetlinkMessage::DelAddress(a) => ppp(a.header.index),
+            _ => false,
+        };
+        if due && let Some(rt) = self.offload.as_mut() {
+            rt.ppp_due = true;
+            self.dirty = true;
+            if let Some(r) = &self.managers_reader {
+                let _ = r.try_send(());
+            }
         }
     }
 
@@ -5196,6 +5224,11 @@ impl Daemon {
 
     /// The managers' reader read NetworkManager (design note 9 D14).
     fn managers_read(&mut self, v: crate::managers::View) {
+        let ppp = |v: &crate::managers::View| v.network_manager.as_ref().and_then(|n| n.ppp.clone());
+        if self.offload.is_some() && ppp(&self.managers) != ppp(&v) {
+            // FR-OFL-3's identification of the PPP devices.
+            self.dirty = true;
+        }
         self.managers = v;
         self.refresh_connect();
     }
@@ -6848,16 +6881,16 @@ impl Daemon {
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
-        // The PPP readers (NetworkManager, pppd) come with block 3c: until
-        // then a PPP device is unidentified, not eligible.
-        let (ppp, sessions) = (BTreeMap::new(), BTreeSet::new());
+        // The generator's names (`TableInputs::snapshot`).
+        let names = nft::Snapshot::from_config(&self.cfg);
+        let nm = self.managers.network_manager.as_ref().and_then(|n| n.ppp.as_ref());
+        let ppp = rt.ppp_identities(&names, &self.system.links, nm);
+        let sessions = rt.pppoe_sessions.clone();
         let inputs = crate::offload::eligible::Inputs {
             links: &self.system.links,
             ppp: &ppp,
             pppoe_devices: &sessions,
         };
-        // The generator's names (`TableInputs::snapshot`).
-        let names = nft::Snapshot::from_config(&self.cfg);
         // No acceleration before the neighbour cache is seeded: a client
         // that moved before the first dump would never retire (Codex
         // PK11A-R19); the plan is computed meanwhile (Fable PK11A-F30), the
@@ -7749,6 +7782,9 @@ impl Daemon {
         self.request_resync();
         self.inspect_nft(true);
         self.offload_udp_timeouts();
+        if let Some(rt) = self.offload.as_mut() {
+            rt.ppp_due = true;
+        }
         // The managers are read again (design note 9 D14), and the
         // WireGuard configuration files (FR-KS-9).
         if let Some(r) = &self.managers_reader {

@@ -11,12 +11,13 @@ pub mod evidence;
 pub mod kernel;
 pub mod neigh;
 pub mod ppp;
+pub mod pppd;
 pub mod remove;
 pub mod retire;
 pub mod state;
 pub mod status;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{FirewallMode, FlowOffload, Resolved};
 use crate::model::UplinkId;
@@ -24,6 +25,9 @@ use crate::nft::{self, End};
 
 use eligible::{Eligibility, Inputs, Reason, Unsupported};
 use kernel::Release;
+use ppp::PppIdentity;
+
+use crate::netlink::msg::ObservedLink;
 
 /// Why offload is inactive (FR-API-6's reasons; owner O4 for `kernel`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,6 +234,16 @@ pub struct Runtime {
     pub sample_began: Option<tokio::time::Instant>,
     pub sample_flight: Option<(u64, u64)>,
     pub sets_changes: u64,
+    /// FR-OFL-3's PPP inputs (owner O6): the pppd finding of each
+    /// configured interface that is a PPP device, the devices
+    /// `/proc/net/pppoe` lists, read again when due (startup, full
+    /// reconciliations, a link or address change of a PPP device) or when
+    /// the configured PPP devices change, and the offsets between the wall
+    /// and boot clocks the pppd reader compares with.
+    pub pppd: BTreeMap<String, ppp::Finding>,
+    pub pppoe_sessions: BTreeSet<String>,
+    pub ppp_due: bool,
+    pub ppp_clock: pppd::Clock,
 }
 
 impl Runtime {
@@ -257,7 +271,48 @@ impl Runtime {
             sample_began: None,
             sample_flight: None,
             sets_changes: 0,
+            pppd: BTreeMap::new(),
+            pppoe_sessions: BTreeSet::new(),
+            ppp_due: true,
+            ppp_clock: pppd::Clock::default(),
         }
+    }
+
+    /// FR-OFL-3's PPP devices' identification under the generator's
+    /// `names`, from NetworkManager's findings (`network_manager`, by
+    /// interface) and pppd's, read again when due (blocking: small files of
+    /// `/proc`, `/run` and `/etc/ppp`).
+    pub fn ppp_identities(
+        &mut self,
+        names: &nft::Snapshot,
+        links: &BTreeMap<u32, ObservedLink>,
+        network_manager: Option<&BTreeMap<String, ppp::Finding>>,
+    ) -> BTreeMap<String, PppIdentity> {
+        let configured: BTreeSet<&String> = names
+            .uplinks
+            .values()
+            .chain(names.downlinks.values())
+            .filter(|n| links.values().any(|l| l.name == **n && l.ppp))
+            .collect();
+        if std::mem::take(&mut self.ppp_due) || !configured.iter().copied().eq(self.pppd.keys()) {
+            self.ppp_clock.observe();
+            self.pppoe_sessions = ppp::read_session_devices().unwrap_or_default();
+            let ether = |n: &str| links.values().any(|l| l.name == n && l.stack.ether);
+            let paths = pppd::Paths::system();
+            self.pppd = configured
+                .into_iter()
+                .map(|n| (n.clone(), pppd::read(&paths, n, &ether, &self.ppp_clock)))
+                .collect();
+        }
+        self.pppd
+            .iter()
+            .map(|(name, pppd)| {
+                let nm = network_manager
+                    .and_then(|m| m.get(name))
+                    .unwrap_or(&ppp::Finding::Unknown);
+                (name.clone(), ppp::identify(nm, pppd, &self.pppoe_sessions))
+            })
+            .collect()
     }
 
     /// The objects the table should carry on `cfg` and the observed system
