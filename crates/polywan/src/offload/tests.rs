@@ -365,6 +365,11 @@ fn cfg(extra: &str) -> Resolved {
     ))
 }
 
+/// The plan with the configured names and nothing suspended.
+fn plan_of(c: &Resolved, k: Option<&Release>, inputs: &Inputs) -> Plan {
+    plan(c, &nft::Snapshot::from_config(c), k, inputs, &BTreeSet::new())
+}
+
 fn supported() -> Release {
     Release {
         version: (6, 1, 190),
@@ -386,7 +391,7 @@ fn plan_lists_the_eligible_stacks() {
     };
     let c = cfg("");
     let k = supported();
-    let p = plan(&c, Some(&k), &inputs);
+    let p = plan_of(&c, Some(&k), &inputs);
     assert_eq!(p.inactive, None);
     let names: Vec<(&str, bool)> = p
         .interfaces
@@ -426,14 +431,14 @@ fn plan_lists_the_eligible_stacks() {
     let single = crate::config::resolved(
         "[[downlink]]\ninterface = \"br-lan\"\n[[uplink]]\nname = \"c\"\ninterface = \"bond0\"\n[uplink.ipv4]\n",
     );
-    let p = plan(&single, Some(&k), &inputs);
+    let p = plan_of(&single, Some(&k), &inputs);
     assert_eq!((p.inactive, p.objects), (None, None));
     // The inactive reasons, the configuration's first.
     let old = Release {
         version: (6, 1, 27),
         name: "6.1.0-9-amd64".into(),
     };
-    let reason = |c: &Resolved, k: Option<&Release>| plan(c, k, &inputs).inactive.map(|i| i.code());
+    let reason = |c: &Resolved, k: Option<&Release>| plan_of(c, k, &inputs).inactive.map(|i| i.code());
     assert_eq!(reason(&c, Some(&old)), Some("kernel"));
     assert_eq!(reason(&c, None), Some("kernel"), "no release read");
     assert_eq!(
@@ -446,7 +451,7 @@ fn plan_lists_the_eligible_stacks() {
     );
     let host = crate::config::resolved("[[uplink]]\nname = \"a\"\ninterface = \"eth0\"\n[uplink.ipv4]\n");
     assert_eq!(reason(&host, Some(&old)), Some("host_mode"));
-    let p = plan(&c, Some(&old), &inputs);
+    let p = plan_of(&c, Some(&old), &inputs);
     assert!(
         p.objects.is_none() && p.interfaces.len() == 5,
         "eligibility shown while inactive"
@@ -456,9 +461,65 @@ fn plan_lists_the_eligible_stacks() {
         "[[downlink]]\ninterface = \"br-lan\"\noffload = false\n[[downlink]]\ninterface = \"eth1.7\"\n\
          [[uplink]]\nname = \"a\"\ninterface = \"eth0\"\n[uplink.ipv4]\n",
     );
-    let p = plan(&off, Some(&k), &inputs);
+    let p = plan_of(&off, Some(&k), &inputs);
     assert_eq!(p.interfaces[1].eligibility, Eligibility::NotEligible(Reason::Disabled));
     assert!(!p.objects.unwrap().ends.contains_key("br-lan"));
+}
+
+/// Fable PK11A-F17: the plan names interfaces as the generator's snapshot
+/// does (an interface it does not name is absent); FR-OFL-7: a suspended
+/// bridge stays eligible but leaves the objects with its stack.
+#[test]
+fn plan_follows_the_snapshot_names_and_suspended_bridges() {
+    let links = links();
+    let ppp = BTreeMap::new();
+    let sessions = BTreeSet::new();
+    let inputs = Inputs {
+        links: &links,
+        ppp: &ppp,
+        pppoe_devices: &sessions,
+    };
+    let c = cfg("");
+    let k = supported();
+    let mut names = nft::Snapshot::from_config(&c);
+    // The second downlink (eth1.7) now shows as eth1 (a renamed device the
+    // snapshot follows); the first is not named at all.
+    names.downlinks.insert(1, "eth1".into());
+    names.downlinks.remove(&0);
+    let p = plan(&c, &names, Some(&k), &inputs, &BTreeSet::new());
+    let shown: Vec<(&str, &Eligibility)> = p.interfaces.iter().map(|i| (i.name.as_str(), &i.eligibility)).collect();
+    assert_eq!(shown[3], ("br-lan", &Eligibility::NotEligible(Reason::Absent)));
+    assert_eq!(shown[4], ("eth1", &Eligibility::Eligible(["eth1".to_owned()].into())));
+    let objects = p.objects.unwrap();
+    assert!(objects.ends.contains_key("eth1") && !objects.ends.contains_key("eth1.7"));
+    let suspended: BTreeSet<String> = ["br-lan".to_owned()].into();
+    let p = plan(&c, &nft::Snapshot::from_config(&c), Some(&k), &inputs, &suspended);
+    assert!(matches!(p.interfaces[3].eligibility, Eligibility::Eligible(_)));
+    let objects = p.objects.unwrap();
+    assert!(!objects.ends.contains_key("br-lan"));
+    assert!(!objects.devices.contains("tap0") && !objects.devices.contains("br-lan"));
+}
+
+/// FR-OFL-5's link trigger: operational state, master, MTU, address and
+/// name retire; promiscuity and other attributes do not.
+#[test]
+fn link_changes_that_retire() {
+    let old = link(2, "eth0", None);
+    let changed = |f: &dyn Fn(&mut ObservedLink)| {
+        let mut l = old.clone();
+        f(&mut l);
+        link_retires(&old, &l)
+    };
+    assert!(changed(&|l| l.name = "wan0".into()));
+    assert!(changed(&|l| l.mtu = Some(1400)));
+    assert!(changed(&|l| l.stack.operstate = Some(2)));
+    assert!(changed(&|l| l.stack.master = Some(9)));
+    assert!(changed(&|l| l.stack.address = vec![2, 0, 0, 0, 0, 9]));
+    assert!(
+        !changed(&|l| l.up = !l.up),
+        "flags such as promiscuity are not compared"
+    );
+    assert!(!changed(&|_| {}));
 }
 
 /// Security review M2 of block 11a-3a: a device name nftables cannot list,
@@ -500,7 +561,7 @@ fn unlistable_stacks_are_not_eligible() {
         "[[downlink]]\ninterface = \"br-big\"\n[[downlink]]\ninterface = \"br-lan\"\n\
          [[uplink]]\nname = \"a\"\ninterface = \"eth0\"\n[uplink.ipv4]\n",
     );
-    let p = plan(&c, Some(&supported()), &inputs);
+    let p = plan_of(&c, Some(&supported()), &inputs);
     assert_eq!(
         p.interfaces[1].eligibility,
         unsupported(Unsupported::TooManyDevices),

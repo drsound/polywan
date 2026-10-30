@@ -2,11 +2,15 @@
 //! configured interfaces are eligible (FR-OFL-3, [`eligible`]), whether
 //! offload can be active at all (FR-OFL-1, PLAT-6's kernel floor,
 //! [`kernel`]), and the plan of the offload objects the generator installs
-//! (FR-OFL-2, [`nft::OffloadPlan`]).
+//! (FR-OFL-2, [`nft::OffloadPlan`]); the retirement scheduler
+//! ([`retire`]), the suspension state ([`state`]) and what the State's
+//! triggers compare ([`link_retires`], [`routing_differs`]).
 
 pub mod eligible;
 pub mod kernel;
 pub mod ppp;
+pub mod retire;
+pub mod state;
 
 use std::collections::BTreeSet;
 
@@ -85,24 +89,43 @@ fn inactive(cfg: &Resolved, kernel: Option<&Release>) -> Option<Inactive> {
 /// The offload plan of `cfg` on the observed system (FR-OFL-1 to FR-OFL-4):
 /// each configured interface's eligibility, and while offload can be
 /// active, the flowtable's devices (every eligible stack) and the eligible
-/// interfaces as the ends the admission pairs.
-pub fn plan(cfg: &Resolved, kernel: Option<&Release>, inputs: &Inputs) -> Plan {
+/// interfaces as the ends the admission pairs. The interfaces are named as
+/// in `names`, the generator's snapshot, so that the plan and the rest of
+/// the table always agree (Fable PK11A-F17: package 12's `permanent_mac`
+/// names interfaces by what the system shows); an interface the snapshot
+/// does not name is absent. `suspended` are the interfaces whose stacks
+/// leave the objects (FR-OFL-7's bridge filter), still eligible.
+pub fn plan(
+    cfg: &Resolved,
+    names: &nft::Snapshot,
+    kernel: Option<&Release>,
+    inputs: &Inputs,
+    suspended: &BTreeSet<String>,
+) -> Plan {
     // Interfaces are unique across uplinks and downlinks (FR-CFG-12).
     let mut interfaces = Vec::new();
-    for u in &cfg.uplinks {
+    let mut add = |name: Option<&String>, configured: &str, uplink, offload| {
         interfaces.push(Interface {
-            name: u.interface.clone(),
-            uplink: Some((u.name.clone(), u.id)),
-            eligibility: inputs.eligibility(&u.interface, u.offload),
+            name: name.map_or_else(|| configured.to_owned(), Clone::clone),
+            uplink,
+            eligibility: match name {
+                Some(n) => inputs.eligibility(n, offload),
+                None if offload => Eligibility::NotEligible(Reason::Absent),
+                None => Eligibility::NotEligible(Reason::Disabled),
+            },
         });
+    };
+    for u in &cfg.uplinks {
+        add(
+            names.uplinks.get(&u.id),
+            &u.interface,
+            Some((u.name.clone(), u.id)),
+            u.offload,
+        );
     }
-    for d in &cfg.config.downlinks {
+    for (i, d) in cfg.config.downlinks.iter().enumerate() {
         if let Some(name) = d.identity.interface() {
-            interfaces.push(Interface {
-                name: name.to_owned(),
-                uplink: None,
-                eligibility: inputs.eligibility(name, d.offload),
-            });
+            add(names.downlinks.get(&i), name, None, d.offload);
         }
     }
     let inactive = inactive(cfg, kernel);
@@ -125,9 +148,10 @@ pub fn plan(cfg: &Resolved, kernel: Option<&Release>, inputs: &Inputs) -> Plan {
                 i.eligibility = Eligibility::NotEligible(Reason::Unsupported(Unsupported::TooManyDevices));
                 continue;
             }
-            if collisions.contains(i.name.as_str()) {
+            if collisions.contains(i.name.as_str()) || suspended.contains(&i.name) {
                 // Never an end for a name two interfaces claim (FR-CFG-12
-                // refuses it today; package 12's permanent addresses).
+                // refuses it today; package 12's permanent addresses), nor
+                // for a suspended bridge (FR-OFL-7).
                 continue;
             }
             plan.devices.extend(stack.iter().cloned());
@@ -144,6 +168,36 @@ pub fn plan(cfg: &Resolved, kernel: Option<&Release>, inputs: &Inputs) -> Plan {
         interfaces,
         objects,
     }
+}
+
+/// Whether a link notification of a device in a listed stack retires
+/// (FR-OFL-5): its operational state, master, MTU, link-layer address or
+/// name changed; not its promiscuity (S8b Q5) nor anything else.
+pub fn link_retires(old: &crate::netlink::msg::ObservedLink, new: &crate::netlink::msg::ObservedLink) -> bool {
+    old.name != new.name
+        || old.mtu != new.mtu
+        || old.stack.operstate != new.stack.operstate
+        || old.stack.master != new.stack.master
+        || old.stack.address != new.stack.address
+}
+
+/// Whether a resynchronisation's dump shows other routes, rules or
+/// nexthop objects than the view had (FR-OFL-5's re-reads, design note 11
+/// F15): remaining lifetimes are not compared, the routes themselves are.
+pub fn routing_differs(old: &crate::system::System, new: &crate::system::System) -> bool {
+    let routes = |s: &crate::system::System| {
+        s.routes
+            .iter()
+            .map(|(k, r)| (k.clone(), r.nexthops.clone(), r.nexthop_id, r.source))
+            .collect::<Vec<_>>()
+    };
+    let rules = |s: &crate::system::System| s.rules.iter().map(|r| r.message.clone()).collect::<Vec<_>>();
+    let mut a = rules(old);
+    let mut b = rules(new);
+    let key = |m: &netlink_packet_route::rule::RuleMessage| format!("{m:?}");
+    a.sort_by_key(key);
+    b.sort_by_key(key);
+    old.nexthops != new.nexthops || a != b || routes(old) != routes(new)
 }
 
 #[cfg(test)]
