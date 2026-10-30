@@ -4723,7 +4723,7 @@ impl Daemon {
         };
         let ready = self.attempted
             && !self.installing
-            && self.nft_flight.is_none()
+            && self.nft_flight.as_ref().is_none_or(NftFlight::retire_only)
             && self.relinquish.is_none()
             && self.sysctls_flight.is_empty();
         let pending = n.update(ready, &self.status_line);
@@ -6647,7 +6647,9 @@ impl Daemon {
         let own = |s: &BTreeSet<(Family, u32)>| s.iter().any(|(_, t)| tables.contains(t));
         let outstanding = applied::Outstanding {
             batch: self.batch_flight.is_some(),
-            nft_change: self.nft_flight.is_some(),
+            // A retirement changes nothing installed routing relies on
+            // (Fable PK11A-F26).
+            nft_change: self.nft_flight.as_ref().is_some_and(|f| !f.retire_only()),
             retirement: nftctl::retiring(),
             overrun: self.overrun_due,
             confirmation: !self.confirm.is_empty(),
