@@ -258,6 +258,10 @@ pub struct Runtime {
     pub retry: Option<bool>,
     /// Why the planned table leaves the objects out for now (FR-OFL-9).
     pub withheld: Option<Withheld>,
+    /// The configuration's generation for that sequence: a reload's commit
+    /// starts a new one, and an application dispatched before it no longer
+    /// updates it (Codex PK11A-R50).
+    pub epoch: u64,
     pub removal_owed: bool,
     pub removal_failed: bool,
     pub failed_check: bool,
@@ -373,6 +377,7 @@ impl Runtime {
             left_at_start: false,
             retry: None,
             withheld: None,
+            epoch: 0,
             removal_owed: false,
             removal_failed: false,
             failed_check: false,
@@ -479,14 +484,18 @@ impl Runtime {
     }
 
     /// FR-OFL-9's sequence at the completion of an application of `table`
-    /// (`replace`: a whole replacement, `objects`: carrying the offload
-    /// objects, `retirement`: counted as one), which succeeded when `ok`. A
+    /// dispatched in `epoch` (`replace`: a whole replacement, `objects`:
+    /// carrying the offload objects, `retirement`: counted as one), which
+    /// succeeded when `ok`. An application dispatched before the current
+    /// epoch leaves the sequence alone, its outcome going the core's way
+    /// (Codex PK11A-R50). A
     /// failed retirement is retried once at once; a second failure of a
     /// replacement carrying the objects withholds them, and the same table
     /// without them tells whether the kernel refused the objects or the
     /// table (owner, 2026-10-31; design note 11, security M2 of 3a).
     pub fn sequence(
         &mut self,
+        epoch: u64,
         table: &std::sync::Arc<nft::Table>,
         replace: bool,
         objects: bool,
@@ -494,6 +503,9 @@ impl Runtime {
         ok: bool,
     ) -> Sequence {
         let mut s = Sequence::default();
+        if epoch != self.epoch {
+            return s;
+        }
         // Only the refused table's own fallback is attributed (Codex
         // PK11A-R46), by structure: the runtime sets' elements drift on
         // their own; a table that fails without the objects keeps them out
@@ -524,6 +536,14 @@ impl Runtime {
             }
         }
         s
+    }
+
+    /// A new configuration restarts FR-OFL-9's sequence: no earlier failure
+    /// counts for its table (Fable PK11A-F40, Codex PK11A-R50).
+    pub fn restart_sequence(&mut self) {
+        self.withheld = None;
+        self.retry = None;
+        self.epoch += 1;
     }
 }
 

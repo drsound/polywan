@@ -657,7 +657,7 @@ fn own_failures_follow_fr_ofl_9s_sequence() {
     const WITHOUT: (bool, bool, bool) = (true, false, false);
     const RETIRE: (bool, bool, bool) = (false, false, true);
     let run = |rt: &mut Runtime, t: &std::sync::Arc<nft::Table>, (r, o, x): (bool, bool, bool), ok| {
-        rt.sequence(t, r, o, x, ok)
+        rt.sequence(rt.epoch, t, r, o, x, ok)
     };
     let refused_twice = |rt: &mut Runtime| {
         assert_eq!(run(rt, &a, WITH, false), seq(true, false, None));
@@ -704,4 +704,14 @@ fn own_failures_follow_fr_ofl_9s_sequence() {
     refused_twice(&mut rt);
     run(&mut rt, &a, RETIRE, false);
     assert!(matches!(rt.withheld, Some(Withheld::Probe(_))));
+
+    // A reload commits while a replacement is in flight: its failure leaves
+    // the new configuration's sequence alone, whose first failure is
+    // retried (Codex PK11A-R50).
+    let mut rt = Runtime::new(None);
+    let before = rt.epoch;
+    rt.restart_sequence();
+    assert_eq!(rt.sequence(before, &a, true, true, true, false), Sequence::default());
+    assert_eq!(rt.retry, None);
+    assert_eq!(run(&mut rt, &b, WITH, false), seq(true, false, None));
 }

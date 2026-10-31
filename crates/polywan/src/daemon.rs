@@ -463,6 +463,8 @@ struct NftFlight {
     /// Dispatched after a reload's commit: a replacement carrying the
     /// objects is that reload's retirement (Fable PK11A-F24).
     after_reload: bool,
+    /// FR-OFL-9's sequence when it was dispatched (`offload::Runtime::epoch`).
+    epoch: u64,
     /// The change is the offload objects' removal by fixed names
     /// (`Change::RemoveOffload`, FR-OFL-9).
     removal: bool,
@@ -6890,6 +6892,7 @@ impl Daemon {
                     retirement,
                     forwarded_elements,
                     after_reload: self.offload_reload,
+                    epoch: self.offload.as_ref().map_or(0, |rt| rt.epoch),
                     removal,
                 })
             }
@@ -7544,6 +7547,7 @@ impl Daemon {
         let ok = result.is_ok();
         let sequence = self.offload.as_mut().map_or_else(Default::default, |rt| {
             rt.sequence(
+                flight.epoch,
                 &flight.table,
                 flight.replace,
                 flight.replace_with_objects(),
@@ -8488,10 +8492,10 @@ impl Daemon {
         info!("config_reloaded");
         self.offload_reload = true;
         // A new configuration restarts FR-OFL-9's sequence: no earlier
-        // failure is attributed to its table (Fable PK11A-F40).
+        // failure is attributed to its table (Fable PK11A-F40, Codex
+        // PK11A-R50).
         if let Some(rt) = self.offload.as_mut() {
-            rt.withheld = None;
-            rt.retry = None;
+            rt.restart_sequence();
         }
         self.pending_events.push(NewEvent::new(
             EventBody::config_reloaded(),
