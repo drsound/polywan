@@ -91,6 +91,35 @@ nm_vpn = []
 firefox_snap = false
 flatpak = false
 
+[targets.debian13-homelab]
+# debian13-server's machine as a home-lab host: Docker Engine (its
+# default bridge, a `hassio` network, a Compose-style `br-` network, a
+# published port), libvirt's default NAT network, Incus with incusbr0.
+arch = "x86_64"
+mode = "router"
+desktop = false
+lines = "ifupdown"
+package = "deb"
+kernel_series = "6.12"
+ovpn = false
+lsm = "apparmor"
+secure_boot = false
+firewalls = {}
+resolved = false
+users = true
+netconsole = true
+suspend = true
+hotplug = false
+wifi = false
+pppoe = "ifupdown"
+docker = true
+tailscale = true
+headscale = true
+strongswan = true
+nm_vpn = []
+firefox_snap = false
+flatpak = false
+
 [targets.debian12-k6127]
 # Debian 12 booting Linux 6.1.27 (below PLAT-6's 6.1.32), nftables 1.0.6:
 # the minimum platform under a real boot; router profile, ifupdown.

@@ -991,6 +991,7 @@ mod tests {
                 "alma10",
                 "armv7",
                 "debian12-k6127",
+                "debian13-homelab",
                 "debian13-server",
                 "fedora44-workstation",
                 "omarchy",
