@@ -269,6 +269,12 @@ fn reason_texts(r: &OffloadReason, cfg: &Resolved, udp: Option<(u64, u64)>) -> O
                 "Look in the log for the nftables error; offload resumes by itself at the next full check that finds PolyWAN's table consistent, within {reconcile}. Why: while accelerated connections cannot be returned to the normal path, they could keep a line or a filter that no longer applies."
             ),
         ),
+        Code::OffloadInstallFailed => (
+            "flow offload is suspended: the kernel refused PolyWAN's offload objects".to_owned(),
+            format!(
+                "Look in the log for the nftables error; offload tries again by itself at the next full check, within {reconcile}; everything else works as it is. Why: PolyWAN's table with the offload objects was refused twice, and without them it applied, so PolyWAN keeps it without them rather than hold back the kill switch and routing."
+            ),
+        ),
         Code::OffloadResync => (
             "flow offload is suspended while PolyWAN reads the system again after lost notifications".to_owned(),
             "Nothing to do: offload resumes once the reading completes. Why: the kernel dropped notifications that tell PolyWAN when to return accelerated connections to the normal path.".to_owned(),

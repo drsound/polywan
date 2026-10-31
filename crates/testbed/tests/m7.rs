@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use testbed::Topology;
-use testbed::plan::{self, Family, Node};
+use testbed::plan::{self, Family, Node, Uplink};
 use testbed::polywan::{self, HealthSpec, Polywan};
 
 use ::polywan::doc::Code;
@@ -821,5 +821,340 @@ fn as72_ppp_devices_are_identified_by_their_pppd() -> Result<()> {
     let unknown_row = row(&s, "downlinks", "interface", &unknown);
     assert_eq!(unknown_row["offload"]["reason"], "ppp_unidentified", "{unknown_row:#}");
     let _ = std::fs::remove_file(format!("/run/{serial}.pid"));
+    Ok(())
+}
+
+/// The offload section of `s` shows offload inactive for `reason`, with its
+/// note (`offload_inactive`, a finding of severity info).
+fn assert_inactive(s: &serde_json::Value, reason: &str, summary: &str) {
+    assert_eq!(s["offload"]["state"], "inactive", "{:#}", s["offload"]);
+    assert_eq!(s["offload"]["reason"], reason, "{:#}", s["offload"]);
+    let finding = common::finding(s, Code::OffloadInactive);
+    assert!(
+        finding.is_some_and(|x| x["severity"] == "info" && x["summary"] == summary),
+        "{:#}",
+        s["findings"]
+    );
+}
+
+/// AS-74 (part, FR-OFL-1): in external mode `"auto"` leaves offload off
+/// with a note, in the status and in check-config, and the table the
+/// administrator loads from `export-nft` has no offload object (`"on"` is
+/// refused: AS-57's configuration tests).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_external_mode_leaves_offload_off_with_a_note() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "",
+        "[firewall]\nmode = \"external\"\n",
+    ))?;
+    f.set_env("POLYWAN_TEST_OFFLOAD", "1");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let export = f.cli_config(&["export-nft"])?;
+    anyhow::ensure!(export.status.success(), "{}", polywan::output_text(&export));
+    let ruleset = String::from_utf8_lossy(&export.stdout).into_owned();
+    assert!(!ruleset.contains("ofl_") && !ruleset.contains("flowtable"), "{ruleset}");
+    t.router().nft(&ruleset)?;
+    f.wait_status(&t, "the loaded table matches", Duration::from_secs(15), |s| {
+        !s["reasons"].as_array().is_some_and(|r| {
+            r.iter()
+                .any(|x| x == "external_ruleset_missing" || x == "external_ruleset_mismatch")
+        })
+    })?;
+    let summary = "flow offload is off in external firewall mode";
+    assert_inactive(&f.status()?, "external_mode", summary);
+    assert!(!flowtable_exists(&t)?);
+    let out = f.cli_config(&["check-config"])?;
+    let text = polywan::output_text(&out);
+    assert!(out.status.success() && text.contains(summary), "{text}");
+    Ok(())
+}
+
+/// AS-52 and AS-74 (part, FR-OFL-1): in host mode the status shows offload
+/// inactive with its reason, and no offload object is installed.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as52_host_mode_shows_offload_inactive() -> Result<()> {
+    let t = build_with(testbed::Options::host());
+    let config = polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", "")
+        .replace("[[downlink]]\ninterface = \"lan\"\n", "");
+    assert!(!config.contains("[[downlink]]"), "{config}");
+    let mut f = t.prepare_polywan(&config)?;
+    f.set_env("POLYWAN_TEST_OFFLOAD", "1");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_settled(&t)?;
+    let s = f.status()?;
+    assert_inactive(
+        &s,
+        "host_mode",
+        "flow offload is off: without downlinks nothing is forwarded",
+    );
+    assert!(!flowtable_exists(&t)?);
+    let table = t.router().sh("nft list table inet polywan")?;
+    assert!(!table.contains("ofl_"), "{table}");
+    Ok(())
+}
+
+/// AS-74 (part, FR-OFL-5, FR-OFL-9): lost routing notifications (another
+/// program's burst of routes overrunning a receive buffer the test hook
+/// shrinks) suspend offload with `offload_resync`, which removes the
+/// objects at once (every accelerated connection returns to the slow
+/// path); offload resumes once the resynchronisation's dump completes, and
+/// connections are accelerated again.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_lost_notifications_suspend_until_the_resynchronisation() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    f.set_env("POLYWAN_TEST_RECEIVE_BUFFER", "16384");
+    let f = start_prepared(&t, f)?;
+    let dst = plan::server(Family::V4, 1);
+    let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
+    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    let (suspended, active) = (
+        "offload_changed: offload suspended: offload_resync",
+        "offload_changed: offload active",
+    );
+    let count = |what: &str| f.log().matches(what).count();
+    let (s0, a0) = (count(suspended), count(active));
+    let batch = t.dir().join("routes.batch");
+    let routes: String = (0..20_000u32)
+        .map(|n| format!("route add 10.{}.{}.0/24 dev lo table 4242\n", 100 + n / 256, n % 256))
+        .collect();
+    std::fs::write(&batch, routes)?;
+    t.router().sh(&format!("ip -batch {}", batch.display()))?;
+    f.wait_log(&t, "netlink notifications were lost", 1, Duration::from_secs(5))?;
+    f.wait_log(&t, suspended, s0 + 1, Duration::from_secs(5))?;
+    // A whole replacement gives the objects their handles again: their
+    // absence is what shows the removal.
+    t.wait_for("the flowtable removed", Duration::from_secs(2), || {
+        Ok(!flowtable_exists(&t)?)
+    })?;
+    let tail = || {
+        let log = f.log();
+        let lines: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains("offload") || l.contains("resync"))
+            .collect();
+        lines[lines.len().saturating_sub(40)..].join("\n")
+    };
+    f.wait_log(&t, active, a0 + 1, Duration::from_secs(20))
+        .with_context(tail)?;
+    t.wait_for("the flowtable again", Duration::from_secs(5), || flowtable_exists(&t))?;
+    wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    t.router().sh("ip route flush table 4242")?;
+    Ok(())
+}
+
+/// FR-UDP-4 (design note 11, block 3c item 5): a reset that deleted an
+/// entry is followed by one retirement (cause `routing`), so that a tuple
+/// re-created after the deletion no longer inherits the deleted
+/// connection's evidence.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn a_reset_that_deleted_entries_retires() -> Result<()> {
+    let t = build();
+    let config = |recovery: bool| {
+        polywan::config(
+            &ab(),
+            &[Family::V4],
+            &HealthSpec::fast(),
+            &format!("udp_recovery = {recovery}"),
+            "",
+        )
+    };
+    let f = start(&t, &config(false))?;
+    // An entry created before the label rules: the reset's candidate.
+    let server = plan::server(Family::V4, 1);
+    let client = lan_client(Family::V4);
+    let _udp = t.udp_flows(Node::Client, None, server, 5401..5402, 2000, Duration::from_millis(500))?;
+    t.wait_for("the UDP entry", Duration::from_secs(8), || {
+        Ok(udp_entry(&conntrack(&t)?, client, 5401).is_some())
+    })?;
+    f.reload_with(&config(true))?;
+    f.wait_settled(&t)?;
+    let routing = "offload retirement completed: cause routing";
+    let before = f.log().matches(routing).count();
+    let socket = f.control_socket().display().to_string();
+    let out = f.cli(&["reset-udp-flows", "--json", "--socket", &socket])?;
+    anyhow::ensure!(out.status.success(), "{}", polywan::output_text(&out));
+    let done: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert!(done["counts"]["deleted"].as_u64() >= Some(1), "{}", done["counts"]);
+    f.wait_log(&t, routing, before + 1, Duration::from_secs(2))?;
+    Ok(())
+}
+
+/// AS-74 (part, FR-OFL-9; owner 2026-10-31): a failed replacement of the
+/// table that carries the offload objects is retried once at once; when the
+/// retry fails too, the same table without the objects is applied at once.
+/// When that succeeds the kernel refused the objects: offload is suspended
+/// with `offload_install_failed` and tries again at the next full
+/// reconciliation that finds the table consistent. When it fails too, the
+/// failure is the table's: `apply_failed`, under its backoff, and offload
+/// is not suspended for it.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "reconcile_interval = \"10s\"",
+        "",
+    ))?;
+    let faults = Faults::new(&mut f);
+    let f = start_prepared(&t, f)?;
+    let dst = plan::server(Family::V4, 1);
+    let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
+    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    let table = || t.router().sh("nft list table inet polywan");
+    let with_objects = "apply the nftables table with the offload objects";
+    let (failed_with, failed_without) = (format!("{with_objects} failed"), "apply the nftables table failed");
+    let count = |steps: &[String], what: &str| steps.iter().filter(|s| *s == what).count();
+    let suspended = "offload_changed: offload suspended";
+
+    // Only the objects refused. Another program's chain in PolyWAN's table
+    // is repaired by a replacement.
+    faults.arm_matching(with_objects)?;
+    t.router().sh("nft add chain inet polywan m7foreign")?;
+    f.wait_log(
+        &t,
+        &format!("{suspended}: offload_install_failed"),
+        1,
+        Duration::from_secs(5),
+    )?;
+    t.wait_for("the table repaired", Duration::from_secs(2), || {
+        Ok(!table()?.contains("m7foreign"))
+    })?;
+    let steps = faults.steps();
+    assert_eq!(count(&steps, &failed_with), 2, "retried once: {steps:?}");
+    assert_eq!(count(&steps, failed_without), 0, "{steps:?}");
+    assert!(!flowtable_exists(&t)?);
+    wait_offloaded(&t, dst, false, Duration::from_secs(2))?;
+    let s = f.status()?;
+    let finding = common::finding(&s, Code::OffloadInstallFailed).with_context(|| format!("{}", s["findings"]))?;
+    assert_eq!(
+        finding["summary"], "flow offload is suspended: the kernel refused PolyWAN's offload objects",
+        "{finding}"
+    );
+    faults.disarm()?;
+    f.wait_log(&t, "offload_install_failed ends", 1, Duration::from_secs(25))?;
+    t.wait_for("the flowtable again", Duration::from_secs(5), || flowtable_exists(&t))?;
+    wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+
+    // Every replacement refused: the table's failure, no suspension.
+    let suspensions = f.log().matches(suspended).count();
+    let failures = f.log().matches("apply_failed").count();
+    faults.arm_matching("apply the nftables table")?;
+    t.router().sh("nft add chain inet polywan m7foreign")?;
+    t.wait_for("the table's failure reported", Duration::from_secs(5), || {
+        Ok(f.log().matches("apply_failed").count() > failures)
+    })?;
+    // Arming starts a new list of steps.
+    let steps = faults.steps();
+    assert_eq!(count(&steps, &failed_with), 2, "{steps:?}");
+    assert!(count(&steps, failed_without) >= 1, "{steps:?}");
+    assert_eq!(f.log().matches(suspended).count(), suspensions, "{}", f.log());
+    faults.disarm()?;
+    t.wait_for("the table repaired", Duration::from_secs(5), || {
+        Ok(!table()?.contains("m7foreign"))
+    })?;
+    assert!(flowtable_exists(&t)?);
+    assert_eq!(f.log().matches(suspended).count(), suspensions, "{}", f.log());
+    Ok(())
+}
+
+/// The seconds left on the Router Advertisement default route of `iface`.
+fn ra_expiry(t: &Topology, iface: &str) -> Result<Option<u64>> {
+    let text = t
+        .router()
+        .run("ip", ["-6", "route", "show", "default", "proto", "ra", "dev", iface])?;
+    Ok(text
+        .split_whitespace()
+        .skip_while(|w| *w != "expires")
+        .nth(1)
+        .and_then(|w| w.trim_end_matches("sec").parse().ok()))
+}
+
+/// AS-73 (part): a Router Advertisement default route withdrawn by a zero
+/// lifetime (notified), its return, and its expiry (collected by the kernel
+/// without a notification, seen at PolyWAN's expiry check) each retire,
+/// as another program's or PolyWAN's own routing change; a burst of
+/// another program's routes retires as one batch, or very few.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_router_advertisement_routes_and_a_burst_retire() -> Result<()> {
+    let t = build();
+    let f = start(&t, &polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
+    let dst = plan::server(Family::V6, 1);
+    let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
+    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    let routing = || {
+        let log = f.log();
+        log.matches("offload retirement completed: cause routing").count()
+            + log
+                .matches("offload retirement completed: cause foreign_routing")
+                .count()
+    };
+    let has_default = || Ok(ra_expiry(&t, "wana")?.is_some());
+    // A zero router lifetime: the kernel removes the route, and notifies.
+    let before = routing();
+    t.set_router_lifetime(Uplink::A, 0)?;
+    t.wait_for("A's RA default route withdrawn", Duration::from_secs(15), || {
+        Ok(!has_default()?)
+    })?;
+    t.wait_for("a retirement after the withdrawal", Duration::from_secs(3), || {
+        Ok(routing() > before)
+    })?;
+    // Back.
+    let before = routing();
+    t.set_router_lifetime(Uplink::A, 1800)?;
+    t.wait_for("A's RA default route again", Duration::from_secs(15), has_default)?;
+    t.wait_for("a retirement after the return", Duration::from_secs(3), || {
+        Ok(routing() > before)
+    })?;
+    // A short lifetime, then no more advertisements: the expiry.
+    t.set_router_lifetime(Uplink::A, 8)?;
+    t.wait_for(
+        "A's default route with the short lifetime",
+        Duration::from_secs(15),
+        || Ok(ra_expiry(&t, "wana")?.is_some_and(|s| s <= 8)),
+    )?;
+    t.ns(Node::IspA).nft(
+        "table inet tb_ra {\n  chain out {\n    type filter hook output priority 0; policy accept;\n    icmpv6 type nd-router-advert drop\n  }\n}\n",
+    )?;
+    std::thread::sleep(Duration::from_millis(500));
+    let before = routing();
+    let left = ra_expiry(&t, "wana")?.context("A's default route")?;
+    t.wait_for("A's path route withdrawn", Duration::from_secs(left + 5), || {
+        Ok(path_route(&t, Family::V6, 1001)?.is_empty())
+    })?;
+    t.wait_for("a retirement after the expiry", Duration::from_secs(3), || {
+        Ok(routing() > before)
+    })?;
+    // A burst of another program's routes: one batch, or very few (a
+    // batch counts as its first event's cause).
+    let all = || f.log().matches("offload retirement completed").count();
+    let before = all();
+    let batch = t.dir().join("burst.batch");
+    let routes: String = (0..200u32)
+        .map(|n| format!("route add 10.200.{n}.0/24 dev lo table 4242\n"))
+        .collect();
+    std::fs::write(&batch, routes)?;
+    t.router().sh(&format!("ip -batch {}", batch.display()))?;
+    t.wait_for("a retirement after the burst", Duration::from_secs(2), || {
+        Ok(all() > before)
+    })?;
+    std::thread::sleep(Duration::from_millis(500));
+    let n = all() - before;
+    assert!(n <= 3, "200 routes retired {n} times");
+    t.router().sh("ip route flush table 4242")?;
     Ok(())
 }

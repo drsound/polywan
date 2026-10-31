@@ -937,6 +937,10 @@ struct Daemon {
 
 const RECEIVE_BUFFER: usize = 4 << 20;
 
+/// PolyWAN's own failures that end at a full reconciliation finding the
+/// table consistent (FR-OFL-9).
+const OWN_FAILURES: [Code; 2] = [Code::OffloadRetirementFailed, Code::OffloadInstallFailed];
+
 /// Delay of the full resynchronisation that follows a dump still flagged as
 /// interrupted after its retries; it also bounds how often a kernel that
 /// keeps interrupting dumps makes the daemon resynchronise.
@@ -1262,7 +1266,8 @@ pub async fn run(opts: Options) -> Result<()> {
 
     // Subscribe before the first dump; notifications received meanwhile
     // stay queued and are applied after it (§12.2).
-    let subscription = Subscription::new(&groups::ALL, RECEIVE_BUFFER).context("netlink subscription")?;
+    let subscription = Subscription::new(&groups::ALL, crate::test_hooks::receive_buffer(RECEIVE_BUFFER))
+        .context("netlink subscription")?;
     let nftables = crate::netlink::nftables::Subscription::new(RECEIVE_BUFFER).context("nftables subscription")?;
     let client = Client::new().context("netlink socket")?;
     let own_port = client.port();
@@ -3142,14 +3147,16 @@ impl Daemon {
         }
         let clean = round.removals == self.removals_seen;
         self.full_round = None;
-        // FR-OFL-9: `offload_retirement_failed` ends at this round's first
-        // pass that finds nothing to repair (`nothing_to_do`).
+        // FR-OFL-9: `offload_retirement_failed` and `offload_install_failed`
+        // end at this round's first pass that finds nothing to repair
+        // (`nothing_to_do`).
         if clean
             && let Some(rt) = self.offload.as_mut()
-            && rt
-                .state
-                .reasons()
-                .contains_key(&crate::offload::state::Reason::global(Code::OffloadRetirementFailed))
+            && OWN_FAILURES.iter().any(|c| {
+                rt.state
+                    .reasons()
+                    .contains_key(&crate::offload::state::Reason::global(*c))
+            })
         {
             rt.failed_check = true;
             self.dirty = true;
@@ -7300,8 +7307,19 @@ impl Daemon {
         if let Some(rt) = self.offload.as_mut()
             && std::mem::take(&mut rt.failed_check)
         {
-            info!("a full reconciliation found the table consistent: offload_retirement_failed ends");
-            self.offload_reason(Code::OffloadRetirementFailed, false);
+            for code in OWN_FAILURES {
+                if self.offload.as_ref().is_some_and(|rt| {
+                    rt.state
+                        .reasons()
+                        .contains_key(&crate::offload::state::Reason::global(code))
+                }) {
+                    info!(
+                        "a full reconciliation found the table consistent: {} ends",
+                        code.as_str()
+                    );
+                }
+                self.offload_reason(code, false);
+            }
         }
         // Routing and nftables no longer rely on them: the settings a
         // reload relinquished go back last, after the settings that take
@@ -7502,11 +7520,23 @@ impl Daemon {
             self.nft_settled();
             return;
         }
-        // FR-OFL-9: a failed retirement is retried once at once, outside
-        // the backoff and with the table record kept (a retirement keeps
-        // the structure whether it committed or not); a second failure
-        // suspends offload, and its removal follows (`dispatch_removal`).
+        // FR-OFL-9: a failed retirement, a replacement carrying the objects
+        // included, is retried once at once, outside the backoff (a
+        // retirement keeps the table record: it keeps the structure whether
+        // it committed or not). A second failure of a retirement suspends
+        // offload, and its removal follows (`dispatch_removal`); of a
+        // replacement, the same table without the objects follows at once
+        // (`withheld`), whose outcome tells whether the kernel refused the
+        // objects or the table (owner, 2026-10-31; design note 11, security
+        // M2 of 3a): the kill switch and routing never wait for offload.
         let mut retry = false;
+        let mut withhold = false;
+        let probe = match self.offload.as_mut() {
+            Some(rt) if flight.replace && !flight.replace_with_objects() => {
+                std::mem::take(&mut rt.withheld).then_some(result.is_ok())
+            }
+            _ => None,
+        };
         if flight.retirement
             && let Some(rt) = self.offload.as_mut()
         {
@@ -7524,14 +7554,11 @@ impl Daemon {
                 true => debug!(replace = flight.replace, "offload retirement completed: cause {cause}"),
                 false => debug!(replace = flight.replace, "offload retirement failed: cause {cause}"),
             }
-            // Any successful retirement, a replacement carrying the objects
-            // included, ends the retry (Fable PK11A-F34).
-            if flight.retire_only() {
-                retry = !ok && !rt.retry;
-                rt.retry = retry;
-            } else if ok {
-                rt.retry = false;
-            }
+            // Any successful retirement ends the retry (Fable PK11A-F34).
+            retry = !ok && !rt.retry;
+            rt.retry = retry;
+            withhold = !ok && !retry && flight.replace;
+            rt.withheld = withhold;
         }
         // The elements may have changed even when the transaction failed.
         if flight.forwarded_elements {
@@ -7592,8 +7619,16 @@ impl Daemon {
                     self.phase = reconcile::Phase::Active;
                 }
             }
-            Err(error) if retry => {
-                warn!("offload retirement failed, retried at once: {error}");
+            Err(error) if retry || withhold => {
+                match retry {
+                    true => warn!("offload retirement failed, retried at once: {error}"),
+                    false => {
+                        warn!("the table with the offload objects failed again: applied at once without them: {error}")
+                    }
+                }
+                // What the kernel holds after a failed replacement is
+                // unknown, as below.
+                self.nft_missing |= flight.replace;
             }
             Err(error) => {
                 if flight.retire_only() {
@@ -7613,6 +7648,13 @@ impl Daemon {
                 };
                 self.failed(Failure::new(op, FailureKind::Nftables, error), NFT_ATTEMPT.to_owned())
             }
+        }
+        // Without the objects the table applied: the kernel refused them.
+        if probe == Some(true) {
+            error!(
+                "the kernel refused the table with the offload objects and accepted it without them: offload suspended until the next full check"
+            );
+            self.offload_reason(Code::OffloadInstallFailed, true);
         }
         self.nft_settled();
     }

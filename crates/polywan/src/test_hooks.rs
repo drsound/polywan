@@ -73,6 +73,17 @@ pub fn evidence_size(default: u32) -> u32 {
     size.unwrap_or(default)
 }
 
+/// `POLYWAN_TEST_RECEIVE_BUFFER`: the routing subscription's receive
+/// buffer in bytes instead of `default`, so that a burst of another
+/// program's routes overruns it and AS-74 sees lost notifications.
+#[cfg(feature = "test-hooks")]
+pub fn receive_buffer(default: usize) -> usize {
+    std::env::var("POLYWAN_TEST_RECEIVE_BUFFER")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
 /// `POLYWAN_TEST_SLOW_WRITES`: a control file holding milliseconds; while it
 /// exists, every job of the persistence lane first waits that long, as a
 /// slow storage device would (IMPL-4 scenarios). Waiting creates
@@ -310,6 +321,11 @@ pub fn offload_periodic(default: Duration) -> Duration {
 
 #[cfg(not(feature = "test-hooks"))]
 pub fn evidence_size(default: u32) -> u32 {
+    default
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn receive_buffer(default: usize) -> usize {
     default
 }
 

@@ -222,6 +222,12 @@ pub struct Runtime {
     /// 2026-10-30, after Codex PK11A-R36, R42).
     pub left_at_start: bool,
     pub retry: bool,
+    /// A replacement carrying the objects failed twice: the next one is
+    /// applied at once without them, which tells whether the kernel
+    /// refused the objects (`offload_install_failed`) or the table
+    /// (FR-OFL-9; owner, 2026-10-31). Not a suspension: no state change is
+    /// reported while it runs.
+    pub withheld: bool,
     pub removal_owed: bool,
     pub removal_failed: bool,
     pub failed_check: bool,
@@ -336,6 +342,7 @@ impl Runtime {
             may_hold: false,
             left_at_start: false,
             retry: false,
+            withheld: false,
             removal_owed: false,
             removal_failed: false,
             failed_check: false,
@@ -435,7 +442,7 @@ impl Runtime {
         let objects = plan
             .objects
             .clone()
-            .filter(|_| self.state.wants_objects(mode, plan.inactive.as_ref()));
+            .filter(|_| !self.withheld && self.state.wants_objects(mode, plan.inactive.as_ref()));
         let transition = self.state.refresh(mode, plan.inactive.as_ref(), self.removal_failed);
         self.plan = Some(plan);
         (objects, transition)

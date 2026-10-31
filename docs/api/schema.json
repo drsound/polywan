@@ -329,6 +329,7 @@
         "offload_retirement_storm",
         "offload_udp_timeout",
         "offload_retirement_failed",
+        "offload_install_failed",
         "offload_resync",
         "offload_fwmark_rule",
         "offload_mark_write",

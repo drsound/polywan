@@ -879,11 +879,16 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
         let report = match job {
             NftJob::Apply { seq, nft, change } => {
                 // The fault-injection step of the nftables operation
-                // (AS-27). A retirement keeps the structure listed; a
+                // (AS-27; a replacement carrying the offload objects named
+                // apart, AS-74). A retirement keeps the structure listed; a
                 // removal is read back whatever its outcome, since `ENOENT`
                 // may mean that nothing was installed (FR-OFL-9); other
                 // changes when they succeed.
                 let (step, read_back) = match &change {
+                    crate::nft::Change::Replace(t) if t.flowtable.is_some() => (
+                        format!("{} with the offload objects", crate::reconcile::Op::ApplyNft),
+                        None,
+                    ),
                     crate::nft::Change::Replace(_) => (crate::reconcile::Op::ApplyNft.to_string(), None),
                     crate::nft::Change::Elements(..) => ("apply the nftables elements".to_owned(), None),
                     crate::nft::Change::Retire(_) => ("retire the offload objects".to_owned(), Some(false)),
