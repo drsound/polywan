@@ -631,3 +631,77 @@ fn ppp_findings_belong_to_one_device() {
     assert!(!rt.read_pending(&configured));
     assert_eq!(rt.ppp_identities(&configured, None)["ppp0"], PppIdentity::Unidentified);
 }
+
+/// FR-OFL-9's sequence (owner, 2026-10-31): a replacement carrying the
+/// objects retried once, then the same table without them, whose outcome
+/// tells the kernel's refusal of the objects from the table's own failure;
+/// a table failing without them keeps them out of its retries until one
+/// applies (Fable PK11A-F41); another table's outcome attributes nothing
+/// (Codex PK11A-R46); each kind of retirement has its own retry (Fable
+/// PK11A-F37), which a table without the objects ends (Codex PK11A-R47);
+/// a failed `Retire` keeps a pending withhold (Fable PK11A-F38).
+#[test]
+fn own_failures_follow_fr_ofl_9s_sequence() {
+    let cfg = |extra: &str| {
+        crate::config::resolved(&format!(
+            "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n{extra}"
+        ))
+    };
+    let table = |c: &Resolved| std::sync::Arc::new(nft::generate(c, &nft::Snapshot::from_config(c)));
+    let a = table(&cfg(""));
+    let b = table(&cfg("[[uplink]]\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv4]\n"));
+    assert!(!a.same_structure(&b));
+    let seq = |retry, withhold, probe| Sequence { retry, withhold, probe };
+    // (replace, objects, retirement): the three kinds of application.
+    const WITH: (bool, bool, bool) = (true, true, true);
+    const WITHOUT: (bool, bool, bool) = (true, false, false);
+    const RETIRE: (bool, bool, bool) = (false, false, true);
+    let run = |rt: &mut Runtime, t: &std::sync::Arc<nft::Table>, (r, o, x): (bool, bool, bool), ok| {
+        rt.sequence(t, r, o, x, ok)
+    };
+    let refused_twice = |rt: &mut Runtime| {
+        assert_eq!(run(rt, &a, WITH, false), seq(true, false, None));
+        assert_eq!(run(rt, &a, WITH, false), seq(false, true, None));
+        assert!(matches!(rt.withheld, Some(Withheld::Probe(_))));
+    };
+
+    // The objects refused.
+    let mut rt = Runtime::new(None);
+    refused_twice(&mut rt);
+    assert_eq!(run(&mut rt, &a, WITHOUT, true), seq(false, false, Some(true)));
+    assert!(rt.withheld.is_none());
+
+    // The table refused: its retries go without the objects until one
+    // applies, then the objects are offered again.
+    let mut rt = Runtime::new(None);
+    refused_twice(&mut rt);
+    assert_eq!(run(&mut rt, &a, WITHOUT, false), seq(false, false, Some(false)));
+    assert!(matches!(rt.withheld, Some(Withheld::TableFailed)));
+    assert_eq!(run(&mut rt, &a, WITHOUT, false), Sequence::default());
+    assert!(matches!(rt.withheld, Some(Withheld::TableFailed)));
+    assert_eq!(run(&mut rt, &a, WITHOUT, true), Sequence::default());
+    assert!(rt.withheld.is_none());
+
+    // Another table without the objects (a reload meanwhile): nothing
+    // attributed.
+    let mut rt = Runtime::new(None);
+    refused_twice(&mut rt);
+    assert_eq!(run(&mut rt, &b, WITHOUT, true), Sequence::default());
+    assert!(rt.withheld.is_none());
+
+    // A failed `Retire`, then a replacement's first failure: retried too.
+    let mut rt = Runtime::new(None);
+    assert_eq!(run(&mut rt, &a, RETIRE, false), seq(true, false, None));
+    assert_eq!(run(&mut rt, &a, WITH, false), seq(true, false, None));
+    // A table without the objects applied ends the retry.
+    let mut rt = Runtime::new(None);
+    assert_eq!(run(&mut rt, &a, RETIRE, false), seq(true, false, None));
+    assert_eq!(run(&mut rt, &a, WITHOUT, true), Sequence::default());
+    assert_eq!(run(&mut rt, &a, RETIRE, false), seq(true, false, None));
+
+    // A failed `Retire` keeps the withhold.
+    let mut rt = Runtime::new(None);
+    refused_twice(&mut rt);
+    run(&mut rt, &a, RETIRE, false);
+    assert!(matches!(rt.withheld, Some(Withheld::Probe(_))));
+}

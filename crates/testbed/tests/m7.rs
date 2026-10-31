@@ -1002,8 +1002,9 @@ fn a_reset_that_deleted_entries_retires() -> Result<()> {
 /// When that succeeds the kernel refused the objects: offload is suspended
 /// with `offload_install_failed` and tries again at the next full
 /// reconciliation that finds the table consistent. When it fails too, the
-/// failure is the table's: `apply_failed`, under its backoff, and offload
-/// is not suspended for it.
+/// failure is the table's: `apply_failed`, under its backoff, whose retries
+/// go without the objects until one applies, and offload is not suspended
+/// for it.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()> {
@@ -1063,16 +1064,23 @@ fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()>
     t.wait_for("the table's failure reported", Duration::from_secs(5), || {
         Ok(f.log().matches("apply_failed").count() > failures)
     })?;
-    // Arming starts a new list of steps.
-    let steps = faults.steps();
+    // Arming starts a new list of steps. The backoff's retries go without
+    // the objects while the table fails: one transaction each (Fable
+    // PK11A-F41).
+    let mut steps = Vec::new();
+    t.wait_for("a retry under the backoff", Duration::from_secs(10), || {
+        steps = faults.steps();
+        Ok(count(&steps, failed_without) >= 2)
+    })
+    .with_context(|| format!("{steps:?}"))?;
     assert_eq!(count(&steps, &failed_with), 2, "{steps:?}");
-    assert!(count(&steps, failed_without) >= 1, "{steps:?}");
     assert_eq!(f.log().matches(suspended).count(), suspensions, "{}", f.log());
     faults.disarm()?;
-    t.wait_for("the table repaired", Duration::from_secs(5), || {
+    t.wait_for("the table repaired", Duration::from_secs(10), || {
         Ok(!table()?.contains("m7foreign"))
     })?;
-    assert!(flowtable_exists(&t)?);
+    // Then the objects are offered again.
+    t.wait_for("the flowtable again", Duration::from_secs(5), || flowtable_exists(&t))?;
     assert_eq!(f.log().matches(suspended).count(), suspensions, "{}", f.log());
     Ok(())
 }
@@ -1388,7 +1396,7 @@ fn as72_local_traffic_and_a_helper_are_never_accelerated() -> Result<()> {
         plan::TCP_PORT
     ))?;
     let _f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
-    let _flows = [
+    let [_plain, local_flow, helped_flow] = [
         t.start_flow(Node::Client, plain, Duration::from_millis(100))?,
         t.start_flow(Node::Router, local, Duration::from_millis(100))?,
         t.start_flow(Node::Client, helped, Duration::from_millis(100))?,
@@ -1400,6 +1408,11 @@ fn as72_local_traffic_and_a_helper_are_never_accelerated() -> Result<()> {
     let e = never_offloaded("the connection with a helper", period, || tcp_entry(&t, client, helped))?;
     assert!(e.helper.is_some(), "no helper: {e:?}");
     wait_offloaded(&t, plain, true, Duration::from_secs(1))?;
+    // Both kept exchanging in both directions meanwhile (Codex PK11A-R49).
+    for (what, flow) in [("the router's own", local_flow), ("the helped", helped_flow)] {
+        let report = flow.stop()?;
+        assert!(report.continuous(Duration::from_secs(1)), "{what} flow: {report:?}");
+    }
     Ok(())
 }
 
@@ -1559,12 +1572,20 @@ fn as72_vpn_default_flows_and_the_kill_switchs_final_stage() -> Result<()> {
         &overlay_config(&[fam], &["wg0"], "overlay_kill_switch = true", &pin),
     )?;
     t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
-    let _flows = t.start_flows(Node::Client, [tunnelled, pinned], Duration::from_millis(100))?;
+    let mut flows = t.start_flows(Node::Client, [tunnelled, pinned], Duration::from_millis(100))?;
     wait_offloaded(&t, pinned, true, Duration::from_secs(5))?;
     let client = lan_client(fam);
     never_offloaded("the flow through the tunnel", Duration::from_secs(2), || {
         tcp_entry(&t, client, tunnelled)
     })?;
+    // It kept exchanging through the tunnel meanwhile (Codex PK11A-R49).
+    let report = flows.remove(0).stop()?;
+    assert!(report.continuous(Duration::from_secs(1)), "{report:?}");
+    assert_eq!(
+        report.observed.map(|o| plan::tunnel_of(o.ip()).is_some()),
+        Some(true),
+        "not through the tunnel: {report:?}"
+    );
 
     t.router().ip(&format!("route del default dev wg0 table {TABLE}"))?;
     f.wait_status(&t, "withdrawn", Duration::from_secs(2), |s| {

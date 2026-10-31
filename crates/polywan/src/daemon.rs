@@ -6804,7 +6804,11 @@ impl Daemon {
     /// FR-REC-2, design note 7 D3).
     fn dispatch_nft(&mut self, table: Arc<nft::Table>, configured: BTreeSet<Assignment>, overrun_ready: bool) {
         let applied = self.nft_applied.as_ref().map(|(t, _)| &**t);
-        let change = nft::Change::between(applied, &table, self.nft_missing || overrun_ready);
+        // While the objects are withheld, the next step is a whole
+        // replacement, whatever an inspection found meanwhile (Fable
+        // PK11A-F39).
+        let withheld = self.offload.as_ref().is_some_and(|rt| rt.withheld.is_some());
+        let change = nft::Change::between(applied, &table, self.nft_missing || overrun_ready || withheld);
         self.send_nft(change, table, configured, None);
     }
 
@@ -6913,6 +6917,12 @@ impl Daemon {
         let names = nft::Snapshot::from_config(&self.cfg);
         let configured = crate::offload::Runtime::ppp_configured(&names, &self.system.links);
         self.request_offload_read(&configured);
+        // Withheld objects leave the table at once, whatever the plan waits
+        // for below (Codex PK11A-R48).
+        if self.offload.as_ref().is_some_and(|rt| rt.withheld.is_some()) && self.nft_inputs.offload.is_some() {
+            self.nft_inputs.offload = None;
+            self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
+        }
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
@@ -7189,6 +7199,8 @@ impl Daemon {
         if absent {
             rt.may_hold = false;
             rt.retire.clear_pending();
+            // Nothing left to retry (Codex PK11A-R47).
+            rt.retry = None;
         }
         // The failure's backoff ends with it, else `apply_failed` would
         // stay (Fable PK11A-F33).
@@ -7529,18 +7541,20 @@ impl Daemon {
         // (`withheld`), whose outcome tells whether the kernel refused the
         // objects or the table (owner, 2026-10-31; design note 11, security
         // M2 of 3a): the kill switch and routing never wait for offload.
-        let mut retry = false;
-        let mut withhold = false;
-        let probe = match self.offload.as_mut() {
-            Some(rt) if flight.replace && !flight.replace_with_objects() => {
-                std::mem::take(&mut rt.withheld).then_some(result.is_ok())
-            }
-            _ => None,
-        };
+        let ok = result.is_ok();
+        let sequence = self.offload.as_mut().map_or_else(Default::default, |rt| {
+            rt.sequence(
+                &flight.table,
+                flight.replace,
+                flight.replace_with_objects(),
+                flight.retirement,
+                ok,
+            )
+        });
+        let crate::offload::Sequence { retry, withhold, probe } = sequence;
         if flight.retirement
             && let Some(rt) = self.offload.as_mut()
         {
-            let ok = result.is_ok();
             let cause = rt
                 .retire
                 .completed(ok, std::time::Instant::now(), std::time::SystemTime::now());
@@ -7554,11 +7568,6 @@ impl Daemon {
                 true => debug!(replace = flight.replace, "offload retirement completed: cause {cause}"),
                 false => debug!(replace = flight.replace, "offload retirement failed: cause {cause}"),
             }
-            // Any successful retirement ends the retry (Fable PK11A-F34).
-            retry = !ok && !rt.retry;
-            rt.retry = retry;
-            withhold = !ok && !retry && flight.replace;
-            rt.withheld = withhold;
         }
         // The elements may have changed even when the transaction failed.
         if flight.forwarded_elements {
@@ -8478,6 +8487,12 @@ impl Daemon {
         self.notify_config.send_replace(Arc::new(self.cfg.notify.clone()));
         info!("config_reloaded");
         self.offload_reload = true;
+        // A new configuration restarts FR-OFL-9's sequence: no earlier
+        // failure is attributed to its table (Fable PK11A-F40).
+        if let Some(rt) = self.offload.as_mut() {
+            rt.withheld = None;
+            rt.retry = None;
+        }
         self.pending_events.push(NewEvent::new(
             EventBody::config_reloaded(),
             "the configuration was reloaded",

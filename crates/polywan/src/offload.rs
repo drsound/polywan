@@ -178,6 +178,36 @@ pub fn plan(
     }
 }
 
+/// Why the planned table leaves the offload objects out for now, without
+/// a suspension: no state change is reported meanwhile (FR-OFL-9; owner,
+/// 2026-10-31).
+#[derive(Clone, Debug)]
+pub enum Withheld {
+    /// This replacement carrying them failed twice: the same table without
+    /// them follows at once, and its outcome tells whether the kernel
+    /// refused the objects (`offload_install_failed`) or the table. Another
+    /// table (a reload meanwhile) attributes nothing (Codex PK11A-R46).
+    Probe(std::sync::Arc<nft::Table>),
+    /// The table failed without them too: its retries under FR-REC-5 go
+    /// without them until one applies, one transaction per retry (Fable
+    /// PK11A-F41).
+    TableFailed,
+}
+
+/// What a completed nftables application means for FR-OFL-9's sequence
+/// ([`Runtime::sequence`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Sequence {
+    /// A failed retirement retried at once, outside the backoff.
+    pub retry: bool,
+    /// A replacement carrying the objects failed twice: the same table
+    /// without them follows at once.
+    pub withhold: bool,
+    /// The outcome of that table without the objects: `Some(true)` means
+    /// the kernel refused the objects (`offload_install_failed`).
+    pub probe: Option<bool>,
+}
+
 /// Offload's runtime in the State (design note 11 D5 to D7): the kernel
 /// read at startup, the suspension state, the retirement scheduler and the
 /// last plan.
@@ -221,13 +251,13 @@ pub struct Runtime {
     /// (IMPL-7: their removal comes before any other mutation; owner,
     /// 2026-10-30, after Codex PK11A-R36, R42).
     pub left_at_start: bool,
-    pub retry: bool,
-    /// A replacement carrying the objects failed twice: the next one is
-    /// applied at once without them, which tells whether the kernel
-    /// refused the objects (`offload_install_failed`) or the table
-    /// (FR-OFL-9; owner, 2026-10-31). Not a suspension: no state change is
-    /// reported while it runs.
-    pub withheld: bool,
+    /// The kind of the last failed retirement (`true`: a replacement
+    /// carrying the objects), whose retry the next of that kind is: each
+    /// kind gets its own (Fable PK11A-F37). Any successful retirement and
+    /// a verified absence of the objects end it (Codex PK11A-R47).
+    pub retry: Option<bool>,
+    /// Why the planned table leaves the objects out for now (FR-OFL-9).
+    pub withheld: Option<Withheld>,
     pub removal_owed: bool,
     pub removal_failed: bool,
     pub failed_check: bool,
@@ -341,8 +371,8 @@ impl Runtime {
             neigh_overflow: None,
             may_hold: false,
             left_at_start: false,
-            retry: false,
-            withheld: false,
+            retry: None,
+            withheld: None,
             removal_owed: false,
             removal_failed: false,
             failed_check: false,
@@ -442,10 +472,58 @@ impl Runtime {
         let objects = plan
             .objects
             .clone()
-            .filter(|_| !self.withheld && self.state.wants_objects(mode, plan.inactive.as_ref()));
+            .filter(|_| self.withheld.is_none() && self.state.wants_objects(mode, plan.inactive.as_ref()));
         let transition = self.state.refresh(mode, plan.inactive.as_ref(), self.removal_failed);
         self.plan = Some(plan);
         (objects, transition)
+    }
+
+    /// FR-OFL-9's sequence at the completion of an application of `table`
+    /// (`replace`: a whole replacement, `objects`: carrying the offload
+    /// objects, `retirement`: counted as one), which succeeded when `ok`. A
+    /// failed retirement is retried once at once; a second failure of a
+    /// replacement carrying the objects withholds them, and the same table
+    /// without them tells whether the kernel refused the objects or the
+    /// table (owner, 2026-10-31; design note 11, security M2 of 3a).
+    pub fn sequence(
+        &mut self,
+        table: &std::sync::Arc<nft::Table>,
+        replace: bool,
+        objects: bool,
+        retirement: bool,
+        ok: bool,
+    ) -> Sequence {
+        let mut s = Sequence::default();
+        // Only the refused table's own fallback is attributed (Codex
+        // PK11A-R46), by structure: the runtime sets' elements drift on
+        // their own; a table that fails without the objects keeps them out
+        // of its retries until one applies (Fable PK11A-F41).
+        if replace && !objects {
+            if let Some(Withheld::Probe(failed)) = self.withheld.take()
+                && failed.without_offload().same_structure(&table.without_offload())
+            {
+                s.probe = Some(ok);
+            }
+            match ok {
+                // The kernel holds no objects: nothing to retry (Codex
+                // PK11A-R47).
+                true => self.retry = None,
+                false => self.withheld = Some(Withheld::TableFailed),
+            }
+        }
+        if retirement {
+            // Any successful retirement ends the retry (Fable PK11A-F34);
+            // each kind has its own (PK11A-F37).
+            s.retry = !ok && self.retry != Some(replace);
+            self.retry = s.retry.then_some(replace);
+            s.withhold = !ok && !s.retry && replace;
+            // Set here, never cleared: only the fallback consumes it
+            // (PK11A-F38).
+            if s.withhold {
+                self.withheld = Some(Withheld::Probe(std::sync::Arc::clone(table)));
+            }
+        }
+        s
     }
 }
 
