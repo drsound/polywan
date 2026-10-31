@@ -18,21 +18,27 @@ use ::polywan::doc::Code;
 use ::polywan::netlink::conntrack::{Entry, IPPROTO_TCP};
 use common::*;
 
-/// The router's TCP entry from the LAN client to `dst`.
-fn tcp_entry(t: &Topology, dst: IpAddr) -> Result<Option<Entry>> {
-    Ok(conntrack(t)?.into_iter().find(|e| {
-        e.original.protocol == IPPROTO_TCP && e.original.dst == dst && e.original.src == lan_client(Family::of(dst))
-    }))
+/// The router's TCP entry from `src` to `dst`.
+fn tcp_entry(t: &Topology, src: IpAddr, dst: IpAddr) -> Result<Option<Entry>> {
+    Ok(conntrack(t)?
+        .into_iter()
+        .find(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == dst && e.original.src == src))
 }
 
-/// Waits until the entry to `dst` is accelerated (`offloaded`) or not.
+/// Waits until the entry from the LAN client to `dst` is accelerated
+/// (`offloaded`) or not.
 fn wait_offloaded(t: &Topology, dst: IpAddr, offloaded: bool, timeout: Duration) -> Result<Entry> {
+    wait_offloaded_from(t, lan_client(Family::of(dst)), dst, offloaded, timeout)
+}
+
+/// [`wait_offloaded`] for the entry from `src`.
+fn wait_offloaded_from(t: &Topology, src: IpAddr, dst: IpAddr, offloaded: bool, timeout: Duration) -> Result<Entry> {
     let mut last = None;
     t.wait_for(
-        &format!("the connection to {dst} offloaded = {offloaded}"),
+        &format!("the connection from {src} to {dst} offloaded = {offloaded}"),
         timeout,
         || {
-            last = tcp_entry(t, dst)?;
+            last = tcp_entry(t, src, dst)?;
             Ok(last.as_ref().is_some_and(|e| e.offloaded() == offloaded))
         },
     )
@@ -1201,5 +1207,140 @@ fn as78_offload_objects_through_a_crash_and_a_failed_cleanup() -> Result<()> {
         "the table removed"
     );
     assert!(!flowtable_exists(&t)?);
+    Ok(())
+}
+
+/// A row of `list` (`uplinks` by `name`, `downlinks` by `interface`) in
+/// the status `s`.
+fn status_row(s: &serde_json::Value, list: &str, key: &str, name: &str) -> serde_json::Value {
+    s[list]
+        .as_array()
+        .and_then(|v| v.iter().find(|r| r[key] == name).cloned())
+        .unwrap_or_default()
+}
+
+/// AS-72 (part, ns; FR-OFL-2, FR-OFL-3): connections through each eligible
+/// kind are accelerated: a bridge with its ports as a downlink, a plain
+/// Ethernet downlink, an 802.1Q VLAN over it, PPPoE over Ethernet as an
+/// uplink, and traffic between two downlinks; the flowtable lists every
+/// device of their stacks and the status shows them eligible.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_eligible_devices_are_accelerated() -> Result<()> {
+    let t = bridge_downlink(None)?;
+    // The container's port leaves the bridge: a downlink of its own, with a
+    // VLAN over it.
+    t.router()
+        .sh("ip link set lan-ctr nomaster && ip addr add 10.72.20.1/24 dev lan-ctr \
+         && ip link add link lan-ctr name ctr.72 type vlan id 72 && ip addr add 10.72.72.1/24 dev ctr.72 \
+         && ip link set ctr.72 up")?;
+    // The bridge may take another port's address when one leaves: the
+    // client learns it again.
+    t.client().sh("ip neigh flush dev lan")?;
+    let (over_vlan, over_c) = (plan::server(Family::V4, 3), plan::server(Family::V4, 4));
+    t.container().sh(&format!(
+        "ip addr flush dev eth0 && ip addr add 10.72.20.2/24 dev eth0 && ip route replace default via 10.72.20.1 \
+         && ip link add link eth0 name eth0.72 type vlan id 72 && ip addr add 10.72.72.2/24 dev eth0.72 \
+         && ip link set eth0.72 up && ip route add {over_vlan}/32 via 10.72.72.1 dev eth0.72"
+    ))?;
+    let pin = format!(
+        "[[policy]]\nname = \"to-c\"\nfamily = \"ipv4\"\ndestination = \"{over_c}/32\"\nuplink = \"c\"\nfallback = \"balance\"\n"
+    );
+    let extra = format!("[[downlink]]\ninterface = \"lan-ctr\"\n[[downlink]]\ninterface = \"ctr.72\"\n{pin}");
+    let f = start(
+        &t,
+        &polywan::config(&abc(), &[Family::V4], &HealthSpec::fast(), "", &extra),
+    )?;
+    let mut s = serde_json::Value::Null;
+    t.wait_for("provider C's line eligible", Duration::from_secs(20), || {
+        s = f.status()?;
+        Ok(status_row(&s, "uplinks", "name", "c")["offload"]["eligible"] == true)
+    })
+    .with_context(|| format!("{:#}", s["uplinks"]))?;
+    for ifc in ["lan", "lan-ctr", "ctr.72"] {
+        let row = status_row(&s, "downlinks", "interface", ifc);
+        assert_eq!(row["offload"]["eligible"], true, "{ifc}: {row:#}");
+    }
+    t.wait_for("the flowtable with every stack", Duration::from_secs(5), || {
+        let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
+        Ok(
+            ["lan", "lan-client", "lan-ctr", "ctr.72", "ppp0", "wanc", "wana", "wanb"]
+                .iter()
+                .all(|d| {
+                    listed.contains(&format!("\"{d}\""))
+                        || listed.contains(&format!(" {d},"))
+                        || listed.contains(&format!(" {d} "))
+                }),
+        )
+    })
+    .with_context(|| {
+        t.router()
+            .sh("nft list flowtable inet polywan ofl_ft")
+            .unwrap_or_default()
+    })?;
+    let _server = serve_in(&t, Node::Client)?;
+    let container: IpAddr = "10.72.20.2".parse()?;
+    let vlan_client: IpAddr = "10.72.72.2".parse()?;
+    let client = lan_client(Family::V4);
+    let _flows = [
+        t.start_flow(Node::Client, plan::server(Family::V4, 1), Duration::from_millis(100))?,
+        t.start_flow(Node::Client, over_c, Duration::from_millis(100))?,
+        t.start_flow(Node::Container, over_vlan, Duration::from_millis(100))?,
+        t.start_flow(Node::Container, client, Duration::from_millis(100))?,
+    ];
+    for (what, src, dst) in [
+        ("through the bridge's port", client, plan::server(Family::V4, 1)),
+        ("over PPPoE", client, over_c),
+        ("over the VLAN", vlan_client, over_vlan),
+        ("between two downlinks", container, client),
+    ] {
+        wait_offloaded_from(&t, src, dst, true, Duration::from_secs(5)).context(what)?;
+    }
+    Ok(())
+}
+
+/// AS-72 (part, ns; FR-OFL-3): a bond, a VLAN over a bridge, a tunnel, a
+/// VPN-type (TUN) device and an interface with `offload = false` are never
+/// in the flowtable, and the status names each one's reason.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_ineligible_interfaces_are_named_in_the_status() -> Result<()> {
+    let t = build();
+    t.router().sh("ip link add bond72 type bond && ip link set bond72 up \
+         && ip link add br72 type bridge && ip link set br72 up \
+         && ip link add link br72 name br72.5 type vlan id 5 && ip link set br72.5 up \
+         && ip link add gre72 type gre remote 192.0.2.72 local 192.0.2.73 && ip link set gre72 up \
+         && ip tuntap add tun72 mode tun && ip link set tun72 up \
+         && ip link add link lan name lan.9 type vlan id 9 && ip link set lan.9 up")?;
+    let mut extra = String::new();
+    for ifc in ["bond72", "br72.5", "gre72", "tun72"] {
+        extra += &format!("[[downlink]]\ninterface = \"{ifc}\"\n");
+    }
+    extra += "[[downlink]]\ninterface = \"lan.9\"\noffload = false\n";
+    let f = start(
+        &t,
+        &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", &extra),
+    )?;
+    let s = f.status()?;
+    for (ifc, reason, says) in [
+        ("bond72", "unsupported_device", "a device of kind bond"),
+        ("br72.5", "unsupported_device", "br72"),
+        ("gre72", "unsupported_device", "gre"),
+        ("tun72", "unsupported_device", "a device of kind tun"),
+        ("lan.9", "disabled", "offload = false"),
+    ] {
+        let row = status_row(&s, "downlinks", "interface", ifc);
+        assert_eq!(row["offload"]["eligible"], false, "{ifc}: {row:#}");
+        assert_eq!(row["offload"]["reason"], reason, "{ifc}: {row:#}");
+        assert!(
+            row["offload"]["summary"].as_str().is_some_and(|x| x.contains(says)),
+            "{ifc}: {row:#}"
+        );
+    }
+    let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
+    for ifc in ["bond72", "br72", "gre72", "tun72", "lan.9"] {
+        assert!(!listed.contains(ifc), "{ifc} listed: {listed}");
+    }
+    assert!(listed.contains("lan"), "{listed}");
     Ok(())
 }
