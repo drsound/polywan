@@ -1472,24 +1472,37 @@ fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
         matches!(e.reply.as_ref().map(|r| r.ports), Some(Ports::Ports { dst, .. }) if dst == port),
         "{e:?}"
     );
-    let sends = t.udp_flows(Node::Client, None, gw, port..port + 1, 600, interval)?;
-    t.wait_for("UDP in both directions accelerated", Duration::from_secs(5), || {
-        Ok(entry()?.is_some_and(|e| e.offloaded()))
-    })?;
-    drop((sends, replies));
-    delete()?;
-
-    // The tuple again, within 30 s: accelerated with the evidence it
-    // inherited.
+    // Both directions, then the tuple again within 30 s: accelerated with
+    // the evidence it inherited. A retirement meanwhile (a neighbour's
+    // change under load) empties the sets: that attempt proves nothing and
+    // is repeated.
     let retirements = || f.log().matches("offload retirement completed").count();
-    let before = retirements();
-    let replies = reply_only()?;
-    t.wait_for("the reused tuple accelerated", Duration::from_secs(3), || {
-        Ok(entry()?.is_some_and(|e| e.offloaded()))
-    })
-    .with_context(|| format!("retirements meanwhile: {}", retirements() - before))?;
-    drop(replies);
-    delete()?;
+    let mut replies = Some(replies);
+    for attempt in 1..=3 {
+        let replies_now = match replies.take() {
+            Some(r) => r,
+            None => reply_only()?,
+        };
+        let sends = t.udp_flows(Node::Client, None, gw, port..port + 1, 600, interval)?;
+        t.wait_for("UDP in both directions accelerated", Duration::from_secs(5), || {
+            Ok(entry()?.is_some_and(|e| e.offloaded()))
+        })?;
+        drop((sends, replies_now));
+        delete()?;
+        let before = retirements();
+        let again = reply_only()?;
+        let inherited = t.wait_for("the reused tuple accelerated", Duration::from_secs(3), || {
+            Ok(entry()?.is_some_and(|e| e.offloaded()))
+        });
+        let retired = retirements() - before;
+        drop(again);
+        delete()?;
+        match inherited {
+            Ok(_) => break,
+            Err(_) if retired > 0 && attempt < 3 => continue,
+            Err(e) => return Err(e.context(format!("retirements meanwhile: {retired}"))),
+        }
+    }
 
     // After a retirement, nothing to inherit.
     let ruleset = "offload retirement completed: cause ruleset";
