@@ -131,7 +131,7 @@ fn check_answer(path: &Path, digest: Option<String>, diagnostics: &[Diagnostic])
 }
 
 /// The human output of `check-config` (§9): grouped by code, each with its
-/// message.
+/// message; a two-level text as its summary, then its detail below it.
 fn print_grouped(diagnostics: &[Diagnostic]) {
     let mut codes: Vec<_> = diagnostics.iter().map(|d| (d.severity, d.code)).collect();
     codes.sort();
@@ -139,7 +139,10 @@ fn print_grouped(diagnostics: &[Diagnostic]) {
     for (severity, code) in codes {
         crate::say!("{} {}:", severity.as_str(), code.as_str());
         for d in diagnostics.iter().filter(|d| d.code == code && d.severity == severity) {
-            crate::say!("  {d}");
+            match &d.summary {
+                Some(summary) => crate::say!("  {summary}\n    {d}"),
+                None => crate::say!("  {d}"),
+            }
         }
     }
 }
