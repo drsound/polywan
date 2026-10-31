@@ -10,9 +10,9 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use testbed::Topology;
 use testbed::plan::{self, Family, Node, Uplink};
 use testbed::polywan::{self, HealthSpec, Polywan};
+use testbed::{Outcome, Topology};
 
 use ::polywan::doc::Code;
 use ::polywan::netlink::conntrack::{Entry, IPPROTO_TCP};
@@ -1300,8 +1300,9 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
 }
 
 /// AS-72 (part, ns; FR-OFL-3): a bond, a VLAN over a bridge, a tunnel, a
-/// VPN-type (TUN) device and an interface with `offload = false` are never
-/// in the flowtable, and the status names each one's reason.
+/// VPN-type (TUN) device, an overlay (a WireGuard server's device as a
+/// downlink) and an interface with `offload = false` are never in the
+/// flowtable, and the status names each one's reason.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as72_ineligible_interfaces_are_named_in_the_status() -> Result<()> {
@@ -1311,9 +1312,10 @@ fn as72_ineligible_interfaces_are_named_in_the_status() -> Result<()> {
          && ip link add link br72 name br72.5 type vlan id 5 && ip link set br72.5 up \
          && ip link add gre72 type gre remote 192.0.2.72 local 192.0.2.73 && ip link set gre72 up \
          && ip tuntap add tun72 mode tun && ip link set tun72 up \
-         && ip link add link lan name lan.9 type vlan id 9 && ip link set lan.9 up")?;
+         && ip link add link lan name lan.9 type vlan id 9 && ip link set lan.9 up \
+         && ip link add wg72 type wireguard && ip link set wg72 up")?;
     let mut extra = String::new();
-    for ifc in ["bond72", "br72.5", "gre72", "tun72"] {
+    for ifc in ["bond72", "br72.5", "gre72", "tun72", "wg72"] {
         extra += &format!("[[downlink]]\ninterface = \"{ifc}\"\n");
     }
     extra += "[[downlink]]\ninterface = \"lan.9\"\noffload = false\n";
@@ -1327,6 +1329,7 @@ fn as72_ineligible_interfaces_are_named_in_the_status() -> Result<()> {
         ("br72.5", "unsupported_device", "br72"),
         ("gre72", "unsupported_device", "gre"),
         ("tun72", "unsupported_device", "a device of kind tun"),
+        ("wg72", "unsupported_device", "a device of kind wireguard"),
         ("lan.9", "disabled", "offload = false"),
     ] {
         let row = status_row(&s, "downlinks", "interface", ifc);
@@ -1338,9 +1341,327 @@ fn as72_ineligible_interfaces_are_named_in_the_status() -> Result<()> {
         );
     }
     let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
-    for ifc in ["bond72", "br72", "gre72", "tun72", "lan.9"] {
+    for ifc in ["bond72", "br72", "gre72", "tun72", "wg72", "lan.9"] {
         assert!(!listed.contains(ifc), "{ifc} listed: {listed}");
     }
     assert!(listed.contains("lan"), "{listed}");
+    Ok(())
+}
+
+/// Samples `entry` every 250 ms for `period` and fails as soon as the
+/// connection it returns is accelerated (or gone).
+fn never_offloaded(what: &str, period: Duration, mut entry: impl FnMut() -> Result<Option<Entry>>) -> Result<Entry> {
+    let end = std::time::Instant::now() + period;
+    loop {
+        let e = entry()?.with_context(|| format!("{what}: no entry"))?;
+        anyhow::ensure!(!e.offloaded(), "{what} accelerated: {e:?}");
+        if std::time::Instant::now() >= end {
+            return Ok(e);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// The router's TCP entry to `dst`, from any source.
+fn tcp_entry_to(t: &Topology, dst: IpAddr) -> Result<Option<Entry>> {
+    Ok(conntrack(t)?
+        .into_iter()
+        .find(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == dst))
+}
+
+/// AS-72 (part, FR-OFL-4): the router's own connection (it stands for the
+/// probes too: neither reaches the forward hook) and a connection another
+/// program gives a helper (`ct helper`) are never accelerated, beside a
+/// client's connection that is.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_local_traffic_and_a_helper_are_never_accelerated() -> Result<()> {
+    let t = build();
+    let (plain, local, helped) = (
+        plan::server(Family::V4, 1),
+        plan::server(Family::V4, 2),
+        plan::server(Family::V4, 3),
+    );
+    t.router().sh("modprobe nf_conntrack_ftp")?;
+    t.router().nft(&format!(
+        "table inet m7helper {{\n  ct helper ftp72 {{\n    type \"ftp\" protocol tcp\n  }}\n  chain pre {{\n    type filter hook prerouting priority 0; policy accept;\n    ip daddr {helped} tcp dport {} ct helper set \"ftp72\"\n  }}\n}}\n",
+        plan::TCP_PORT
+    ))?;
+    let _f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let _flows = [
+        t.start_flow(Node::Client, plain, Duration::from_millis(100))?,
+        t.start_flow(Node::Router, local, Duration::from_millis(100))?,
+        t.start_flow(Node::Client, helped, Duration::from_millis(100))?,
+    ];
+    wait_offloaded(&t, plain, true, Duration::from_secs(5))?;
+    let client = lan_client(Family::V4);
+    let period = Duration::from_secs(3);
+    never_offloaded("the router's own connection", period, || tcp_entry_to(&t, local))?;
+    let e = never_offloaded("the connection with a helper", period, || tcp_entry(&t, client, helped))?;
+    assert!(e.helper.is_some(), "no helper: {e:?}");
+    wait_offloaded(&t, plain, true, Duration::from_secs(1))?;
+    Ok(())
+}
+
+/// AS-72 (part, FR-OFL-4, FR-OFL-11): UDP that flows only in the reply
+/// direction after its first exchange is never accelerated; once the
+/// original direction sends too, it is. A connection that reuses that
+/// exact tuple within 30 s of its end inherits its evidence: the same
+/// pattern is accelerated at its second datagram, before it could leave
+/// evidence of its own; after a retirement it is not. Provider A's
+/// namespace sends the replies from the port the client sends to: the
+/// gateway answers nothing there, and the inet node's sink, bound to that
+/// port, stays out of the way.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
+    use ::polywan::netlink::conntrack::Ports;
+    let t = build();
+    let gw: IpAddr = gateway(&t, Family::V4, Uplink::A)?.parse()?;
+    let wana: IpAddr = address(&t, Family::V4, Uplink::A)?.parse()?;
+    let pin = format!(
+        "[[policy]]\nname = \"to-gw\"\nfamily = \"ipv4\"\ndestination = \"{gw}/32\"\nuplink = \"a\"\nfallback = \"balance\"\n"
+    );
+    let f = start(
+        &t,
+        &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", &pin),
+    )?;
+    // A TCP flow settles the neighbours (one new to the cache retires).
+    let server = plan::server(Family::V4, 1);
+    let _tcp = t.start_flow(Node::Client, server, Duration::from_millis(100))?;
+    wait_offloaded(&t, server, true, Duration::from_secs(5))?;
+    let (client, port) = (lan_client(Family::V4), plan::UDP_SINK_PORT);
+    let entry = || Ok(udp_entry(&conntrack(&t)?, client, port).cloned());
+    let interval = Duration::from_millis(100);
+    // The client's first datagram, the provider's replies, the client's
+    // second datagram: reply-only from there on.
+    let reply_only = || -> Result<testbed::traffic::UdpFlows> {
+        t.udp_send(Node::Client, gw, port, 1, interval)?;
+        t.wait_for("the client's entry", Duration::from_secs(2), || Ok(entry()?.is_some()))?;
+        let replies = t.udp_flows(Node::IspA, None, wana, port..port + 1, 600, interval)?;
+        std::thread::sleep(Duration::from_millis(500));
+        t.udp_send(Node::Client, gw, port, 1, interval)?;
+        Ok(replies)
+    };
+    let delete = || -> Result<()> {
+        std::thread::sleep(Duration::from_millis(300));
+        t.router()
+            .run("conntrack", ["-D", "-p", "udp", "--orig-port-src", &port.to_string()])?;
+        anyhow::ensure!(entry()?.is_none(), "the entry is still there");
+        Ok(())
+    };
+    let period = Duration::from_secs(3);
+
+    let replies = reply_only()?;
+    let e = never_offloaded("reply-only UDP", period, entry)?;
+    // The masquerade kept the port: the provider's datagrams are replies.
+    assert!(
+        matches!(e.reply.as_ref().map(|r| r.ports), Some(Ports::Ports { dst, .. }) if dst == port),
+        "{e:?}"
+    );
+    let sends = t.udp_flows(Node::Client, None, gw, port..port + 1, 600, interval)?;
+    t.wait_for("UDP in both directions accelerated", Duration::from_secs(5), || {
+        Ok(entry()?.is_some_and(|e| e.offloaded()))
+    })?;
+    drop((sends, replies));
+    delete()?;
+
+    // The tuple again, within 30 s: accelerated with the evidence it
+    // inherited.
+    let retirements = || f.log().matches("offload retirement completed").count();
+    let before = retirements();
+    let replies = reply_only()?;
+    t.wait_for("the reused tuple accelerated", Duration::from_secs(3), || {
+        Ok(entry()?.is_some_and(|e| e.offloaded()))
+    })
+    .with_context(|| format!("retirements meanwhile: {}", retirements() - before))?;
+    drop(replies);
+    delete()?;
+
+    // After a retirement, nothing to inherit.
+    let ruleset = "offload retirement completed: cause ruleset";
+    let before = f.log().matches(ruleset).count();
+    t.router().sh("nft add table inet m7retire")?;
+    f.wait_log(&t, ruleset, before + 1, Duration::from_secs(2))?;
+    let _replies = reply_only()?;
+    never_offloaded("the reused tuple after a retirement", period, entry)?;
+    Ok(())
+}
+
+/// AS-72 (part, FR-OFL-4, FR-OFL-11): a connection whose replies another
+/// program's forward chain drops is never admitted: the chain's
+/// installation retires (the connection, accelerated before, returns to
+/// the slow path), and its replies, dropped before the evidence chain,
+/// leave no evidence; a connection the chain leaves alone is accelerated
+/// again.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_a_connection_another_forward_chain_drops_is_never_admitted() -> Result<()> {
+    let t = build();
+    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let (dropped, other) = (plan::server(Family::V4, 1), plan::server(Family::V4, 2));
+    let _flows = t.start_flows(Node::Client, [dropped, other], Duration::from_millis(100))?;
+    for d in [dropped, other] {
+        wait_offloaded(&t, d, true, Duration::from_secs(5))?;
+    }
+    let ruleset = "offload retirement completed: cause ruleset";
+    let before = f.log().matches(ruleset).count();
+    t.router().nft(&format!(
+        "table inet m7drop {{\n  counter c {{}}\n  chain drop_replies {{\n    type filter hook forward priority 0; policy accept;\n    ip saddr {dropped} tcp sport {} counter name c drop\n  }}\n}}\n",
+        plan::TCP_PORT
+    ))?;
+    f.wait_log(&t, ruleset, before + 1, Duration::from_secs(2))?;
+    wait_offloaded(&t, other, true, Duration::from_secs(5))?;
+    let client = lan_client(Family::V4);
+    never_offloaded("the dropped connection", Duration::from_secs(3), || {
+        tcp_entry(&t, client, dropped)
+    })?;
+    assert!(t.router().counter("inet", "m7drop", "c")? > 0, "nothing dropped");
+    Ok(())
+}
+
+/// The packets the kill switch's final stage dropped, over every uplink
+/// and family.
+fn final_stage_drops(t: &Topology) -> Result<u64> {
+    let listed: serde_json::Value = serde_json::from_str(&t.router().sh("nft -j list counters table inet polywan")?)?;
+    Ok(listed["nftables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.get("counter"))
+        .filter(|c| c["name"].as_str().is_some_and(|n| n.starts_with("ks_post_")))
+        .filter_map(|c| c["packets"].as_u64())
+        .sum())
+}
+
+/// AS-72 (part, ns; FR-OFL-3, FR-OFL-4, FR-KS-2): under a WireGuard VPN
+/// default with the kill switch, a downlink flow routed through the tunnel
+/// is never accelerated (the overlay is no eligible device, its path value
+/// no uplink's), while one a policy authorises on uplink A is. With the
+/// overlay's default withdrawn, a connection whose original direction only
+/// the final stage drops is never admitted: the evidence chain comes after
+/// it. For forwarded packets the forward stage decides like the final one;
+/// such a packet reaches the final stage when other programs' forward
+/// chains give it the tunnel's transport mark before the forward stage
+/// and take it from the connection's established packets after it.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_vpn_default_flows_and_the_kill_switchs_final_stage() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    wg_quick(&t, fam, Some(1))?;
+    let (tunnelled, pinned, dropped) = (plan::server(fam, 1), plan::server(fam, 2), plan::server(fam, 3));
+    let pin = format!(
+        "[[policy]]\nname = \"pin\"\nfamily = \"ipv4\"\ndestination = \"{pinned}/32\"\nuplink = \"a\"\nfallback = \"block\"\n"
+    );
+    let f = start(
+        &t,
+        &overlay_config(&[fam], &["wg0"], "overlay_kill_switch = true", &pin),
+    )?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
+    let _flows = t.start_flows(Node::Client, [tunnelled, pinned], Duration::from_millis(100))?;
+    wait_offloaded(&t, pinned, true, Duration::from_secs(5))?;
+    let client = lan_client(fam);
+    never_offloaded("the flow through the tunnel", Duration::from_secs(2), || {
+        tcp_entry(&t, client, tunnelled)
+    })?;
+
+    t.router().ip(&format!("route del default dev wg0 table {TABLE}"))?;
+    f.wait_status(&t, "withdrawn", Duration::from_secs(2), |s| {
+        s["overlays"][0]["families"]["ipv4"]["default_route"] == "withdrawn"
+    })?;
+    let port = plan::TCP_PORT;
+    t.router().nft(&format!(
+        "table inet m7mark {{\n  chain early {{\n    type filter hook forward priority -10; policy accept;\n    ip daddr {dropped} tcp dport {port} meta mark set {:#x}\n  }}\n  chain late {{\n    type filter hook forward priority 10; policy accept;\n    ip daddr {dropped} tcp dport {port} ct state established meta mark set 0\n  }}\n}}\n",
+        transport_mark()
+    ))?;
+    let drops = final_stage_drops(&t)?;
+    let r = t.connect_to(
+        Node::Client,
+        &[endpoint(&dropped.to_string(), port)],
+        1,
+        false,
+        Duration::from_secs(3),
+    )?;
+    assert!(r.iter().all(|c| c.outcome != Outcome::Ok), "{r:?}");
+    let e = tcp_entry(&t, client, dropped)?.context("the dropped connection's entry")?;
+    // The server's answer came back: the client's established packets
+    // reached the admission rule, then the final stage.
+    assert!(e.status & IPS_SEEN_REPLY != 0, "{e:?}");
+    assert!(!e.offloaded(), "{e:?}");
+    assert!(final_stage_drops(&t)? > drops, "the final stage dropped nothing");
+    Ok(())
+}
+
+/// The connection saw a reply (`IPS_SEEN_REPLY`).
+const IPS_SEEN_REPLY: u32 = 1 << 1;
+
+/// AS-72 (part, FR-OFL-11): on a bridge downlink, a client whose
+/// forwarding-database entry ages out while its flow is accelerated keeps
+/// receiving through its last port (the flow stays continuous), and
+/// another host's frames to it are flooded until the bridge learns it
+/// again: the container, which knows the client's address, reaches it
+/// while the bridge holds no entry, and the reply teaches the bridge.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_an_aged_out_bridge_client_keeps_receiving_and_is_flooded_to() -> Result<()> {
+    // 3 s.
+    let t = bridge_downlink(Some(300))?;
+    let _f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let link: serde_json::Value = serde_json::from_str(&t.client().sh("ip -j link show lan")?)?;
+    let mac = link[0]["address"].as_str().context("the client's address")?.to_owned();
+    let (client, server) = (lan_client(Family::V4), plan::server(Family::V4, 1));
+    let flow = t.start_flow(Node::Client, server, Duration::from_millis(100))?;
+    wait_offloaded(&t, server, true, Duration::from_secs(5))?;
+    t.container().sh(&format!(
+        "ip neigh replace {client} lladdr {mac} dev eth0 nud permanent"
+    ))?;
+    // Accelerated frames skip the bridge's learning; the client's own
+    // neighbour traffic can teach it again meanwhile.
+    t.wait_for("the client's entry aged out", Duration::from_secs(30), || {
+        Ok(!fdb_holds(&t, &mac)?)
+    })?;
+    wait_offloaded(&t, server, true, Duration::from_secs(1))?;
+    assert_eq!(t.ping(Node::Container, client)?, testbed::traffic::PingOutcome::Reply);
+    t.wait_for("the client learnt again", Duration::from_secs(2), || {
+        fdb_holds(&t, &mac)
+    })?;
+    let report = flow.stop()?;
+    assert!(report.continuous(Duration::from_secs(1)), "{report:?}");
+    Ok(())
+}
+
+/// AS-72 (part, FR-OFL-11): path MTU signalling for an accelerated
+/// connection takes the slow path and reaches the sender. With the links
+/// between the providers and the internet lowered to 1300 bytes under an
+/// accelerated bulk transfer, the client's route to the server learns the
+/// smaller MTU and the transfer completes, in each family.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_path_mtu_signalling_reaches_the_sender() -> Result<()> {
+    let t = build();
+    let _f = start(&t, &polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
+    let mtu = |m: u32| -> Result<()> {
+        for (inet, isp) in [("isp-a", Node::IspA), ("isp-b", Node::IspB)] {
+            t.inet().sh(&format!("ip link set {inet} mtu {m}"))?;
+            t.ns(isp).sh(&format!("ip link set core mtu {m}"))?;
+        }
+        Ok(())
+    };
+    for fam in Family::ALL {
+        let dst = plan::server(fam, 1);
+        std::thread::scope(|s| -> Result<()> {
+            let bulk = s.spawn(|| t.bulk(Node::Client, dst, 2 << 30, Duration::from_secs(120)));
+            wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+            mtu(1300)?;
+            anyhow::ensure!(!bulk.is_finished(), "the transfer ended before the MTU change");
+            let report = bulk.join().map_err(|_| anyhow::anyhow!("the transfer panicked"))??;
+            anyhow::ensure!(report.error.is_none(), "{fam}: {report:?}");
+            Ok(())
+        })?;
+        let route = t.client().sh(&format!("ip {} route get {dst}", fam.flag()))?;
+        assert!(route.contains("mtu 1300"), "{fam}: {route}");
+        mtu(1500)?;
+    }
     Ok(())
 }

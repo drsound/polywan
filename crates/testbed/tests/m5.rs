@@ -26,57 +26,8 @@ use ::polywan::doc::Code;
 use ::polywan::doc::testing::{expect_code, expect_code_in_log};
 use common::*;
 
-/// The overlay's table, as a wg-quick file sets it.
-const TABLE: u32 = 51820;
-
 /// Tailscale's byte of the mark.
 const TAILSCALE: u32 = ::polywan::overlay::TAILSCALE_MASK;
-
-/// The overlay's transport mark: the lowest from wg-quick's 51820 outside
-/// the PolyWAN field and Tailscale's byte, the one FR-ROUTE-7's remedy
-/// proposes first (`0xca6c` with the default field).
-fn transport_mark() -> u32 {
-    let forbidden = polywan::mask() | TAILSCALE;
-    let mut v: u32 = 51820;
-    while v & forbidden != 0 {
-        let b = 31 - (v & forbidden).leading_zeros();
-        v = ((v >> b) + 1) << b;
-    }
-    v
-}
-
-/// A configuration over A and B in `families` declaring the overlays
-/// `overlays`, with `routing` keys and `extra` appended.
-fn overlay_config(families: &[Family], overlays: &[&str], routing: &str, extra: &str) -> String {
-    let mut text = String::new();
-    for o in overlays {
-        text += &format!("[[overlay]]\ninterface = \"{o}\"\n");
-    }
-    text += extra;
-    polywan::config(&ab(), families, &HealthSpec::fast(), routing, &text)
-}
-
-/// The router's wg0 to WireGuard server 1 over `fam`, like a wg-quick
-/// file with `Table = 51820` and `FwMark = 0xca6c`, and the administrator's
-/// masquerade on wg0 so that the server routes the replies of forwarded
-/// traffic (FR-ROUTE-9's documentation).
-fn wg_quick(t: &Topology, fam: Family, keepalive: Option<u16>) -> Result<testbed::vpn::WgPeer> {
-    let peer = t.start_wireguard_peer(1)?;
-    t.wireguard_client(
-        &peer,
-        &WgClient {
-            endpoint: fam,
-            fwmark: Some(transport_mark()),
-            table: Some(TABLE),
-            keepalive,
-            ..WgClient::default()
-        },
-    )?;
-    t.router().nft(
-        "table inet wgnat {\n  chain post {\n    type nat hook postrouting priority 100; policy accept;\n    oifname \"wg0\" masquerade\n  }\n}\n",
-    )?;
-    Ok(peer)
-}
 
 /// The first overlay of the status.
 fn overlay(s: &serde_json::Value) -> &serde_json::Value {
