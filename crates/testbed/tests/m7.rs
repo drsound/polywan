@@ -82,6 +82,70 @@ fn start_prepared(t: &Topology, mut f: Polywan) -> Result<Polywan> {
     Ok(f)
 }
 
+/// Waits until no retirement is in flight and none began for a second:
+/// neighbours that a loaded start learns late retire on their own.
+fn wait_quiet(t: &Topology, f: &Polywan) -> Result<()> {
+    let counts = || {
+        let log = f.log();
+        let ended =
+            log.matches("offload retirement completed").count() + log.matches("offload retirement failed:").count();
+        (log.matches("offload retirement begins").count(), ended)
+    };
+    let mut last = counts();
+    let mut since = std::time::Instant::now();
+    t.wait_for("the retirements to settle", Duration::from_secs(20), || {
+        let now = counts();
+        if now != last {
+            last = now;
+            since = std::time::Instant::now();
+        }
+        Ok(now.0 == now.1 && since.elapsed() >= Duration::from_secs(1))
+    })
+    .map(|_| ())
+}
+
+/// The daemon log's last lines, for a failure's context.
+fn log_tail(f: &Polywan) -> String {
+    let log = f.log();
+    let lines: Vec<&str> = log.lines().collect();
+    format!("log tail:\n{}", lines[lines.len().saturating_sub(80)..].join("\n"))
+}
+
+/// The flowtable, the evidence sets and their refusal counters, for a
+/// failure's context.
+fn offload_objects(t: &Topology) -> String {
+    let listed = t
+        .router()
+        .sh("nft list flowtables; nft list sets inet; nft list counters inet")
+        .unwrap_or_else(|e| e.to_string());
+    let kept: Vec<&str> = listed
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.contains("comment"))
+        .collect();
+    format!("offload objects:\n{}", kept.join("\n"))
+}
+
+/// Waits until provider C's line is eligible and returns that status. The
+/// suite's parallel topologies share `/run` and `/proc`, and each names its
+/// PPP device ppp0: PolyWAN reads their pppd too, and one starting or
+/// ending leaves ppp0 unidentified until the next read, which an address
+/// change of ppp0 brings.
+fn wait_ppp_eligible(t: &Topology, f: &Polywan) -> Result<serde_json::Value> {
+    let mut s = serde_json::Value::Null;
+    let mut poked = std::time::Instant::now();
+    t.wait_for("provider C's line eligible", Duration::from_secs(30), || {
+        s = f.status()?;
+        if poked.elapsed() > Duration::from_secs(3) {
+            t.router()
+                .sh("ip addr add 10.255.72.1/32 dev ppp0 && ip addr del 10.255.72.1/32 dev ppp0")?;
+            poked = std::time::Instant::now();
+        }
+        Ok(status_row(&s, "uplinks", "name", "c")["offload"]["eligible"] == true)
+    })
+    .with_context(|| format!("{:#}", s["uplinks"]))?;
+    Ok(s)
+}
+
 /// AS-73 (part, both families): connections accelerated between a
 /// downlink and an uplink return to the slow path at each trigger and are
 /// accelerated again afterwards: a route that another program inserts in a
@@ -107,69 +171,74 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
     for d in dsts {
         wait_offloaded(&t, d, true, Duration::from_secs(5))?;
     }
-    // Any cause when `cause` is empty.
-    let completed = |cause: &str| {
-        format!("offload retirement completed: cause {cause}")
-            .trim_end()
-            .to_owned()
+    // The events of `causes` and the retirements begun: a batch counts as
+    // its first event's cause, which may be a neighbour's meanwhile.
+    let events = |causes: &[&str]| {
+        let log = f.log();
+        causes
+            .iter()
+            .map(|c| log.matches(&format!("offload retirement event: cause {c}")).count())
+            .sum::<usize>()
     };
-    let triggers: [(&str, &str, &str); 3] = [
+    let completed = || f.log().matches("offload retirement completed").count();
+    // The kernel may notify the device's routes before the link.
+    let link: &[&str] = &["link", "foreign_routing"];
+    let triggers: [(&[&str], &str, &str); 3] = [
         (
-            "foreign_routing",
+            &["foreign_routing"],
             "ip route add 192.0.2.0/24 dev lo table 4242",
             "ip route del 192.0.2.0/24 dev lo table 4242",
         ),
         (
-            "ruleset",
+            &["ruleset"],
             "nft add table inet m7foreign",
             "nft delete table inet m7foreign",
         ),
-        // The kernel may notify the device's routes before the link: the
-        // batch is then counted as foreign_routing.
-        ("", "ip link set lan mtu 1400", "ip link set lan mtu 1500"),
+        (link, "ip link set lan mtu 1400", "ip link set lan mtu 1500"),
     ];
-    for (cause, change, undo) in triggers {
-        let before = f.log().matches(&completed(cause)).count();
-        let handle = flowtable_handle(&t)?;
-        t.router().sh(change)?;
-        f.wait_log(&t, &completed(cause), before + 1, Duration::from_secs(2))
-            .with_context(|| format!("after {change}"))?;
-        // The flowtable was destroyed and created again: every accelerated
-        // connection went back to the slow path.
-        assert_ne!(flowtable_handle(&t)?, handle, "after {change}");
-        // Accelerated again once both directions recorded new evidence.
-        for d in dsts {
-            wait_offloaded(&t, d, true, Duration::from_secs(5)).with_context(|| format!("after {change}"))?;
+    for (causes, change, undo) in triggers {
+        for (step, command) in [("change", change), ("undo", undo)] {
+            wait_quiet(&t, &f)?;
+            let (before, done) = (events(causes), completed());
+            let handle = flowtable_handle(&t)?;
+            t.router().sh(command)?;
+            t.wait_for(&format!("{causes:?} after {command}"), Duration::from_secs(2), || {
+                Ok(events(causes) > before && completed() > done)
+            })
+            .with_context(|| log_tail(&f))?;
+            // The flowtable was destroyed and created again: every
+            // accelerated connection went back to the slow path.
+            assert_ne!(flowtable_handle(&t)?, handle, "after {command}");
+            if step == "change" {
+                // Accelerated again once both directions recorded new
+                // evidence.
+                for d in dsts {
+                    wait_offloaded(&t, d, true, Duration::from_secs(5))
+                        .with_context(|| format!("after {command}\n{}\n{}", offload_objects(&t), log_tail(&f)))?;
+                }
+            }
         }
-        t.router().sh(undo)?;
-        f.wait_log(&t, &completed(cause), before + 2, Duration::from_secs(2))
-            .with_context(|| format!("after {undo}"))?;
     }
     // Promiscuity is no trigger (S8b Q5): accelerated before the toggle
     // (after the last undo's retirement), still accelerated after it.
     for d in dsts {
         wait_offloaded(&t, d, true, Duration::from_secs(5)).with_context(|| {
-            let log = f.log();
-            let tail: String = log.chars().skip(log.chars().count().saturating_sub(6000)).collect();
             format!(
-                "before the promiscuity toggle; ruleset counters:\n{}\nlog tail:\n{tail}",
+                "before the promiscuity toggle; ruleset counters:\n{}\n{}",
                 t.router()
                     .sh("nft list counters table inet polywan")
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                log_tail(&f)
             )
         })?;
     }
-    // What a link change retires as; a neighbour new to the cache may
-    // retire meanwhile, and the flowtable with it.
-    let link_retirements = || {
-        let log = f.log();
-        log.matches(&completed("link")).count() + log.matches(&completed("foreign_routing")).count()
-    };
-    let before = link_retirements();
+    // A neighbour new to the cache may retire meanwhile, and the flowtable
+    // with it.
+    let before = events(link);
     t.router()
         .sh("ip link set lan promisc on && ip link set lan promisc off")?;
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(link_retirements(), before, "a promiscuity toggle retired:\n{}", f.log());
+    assert_eq!(events(link), before, "a promiscuity toggle retired:\n{}", f.log());
     for d in dsts {
         wait_offloaded(&t, d, true, Duration::from_secs(5)).context("after the promiscuity toggle")?;
     }
@@ -197,27 +266,44 @@ fn as73_a_neighbours_new_address_retires() -> Result<()> {
         t.router()
             .sh(&format!("ip neigh replace {client} lladdr {lladdr} nud {nud} dev lan"))
     };
-    let completed = "offload retirement completed: cause neighbour";
+    // The retirements an address causes, named by the daemon's log; other
+    // neighbours (a peer's link-local address new to the cache) may retire
+    // meanwhile.
+    let named = |address: &str| {
+        let address = format!("address: {address},");
+        f.log()
+            .lines()
+            .filter(|l| l.contains("a neighbour or forwarding entry retires") && l.contains(&address))
+            .count()
+    };
+    let client_s = client.to_string();
     // The same address: cached, nothing retires.
     neighbour(&mac, "reachable")?;
-    std::thread::sleep(Duration::from_millis(300));
-    let before = f.log().matches(completed).count();
-    let handle = flowtable_handle(&t)?;
+    wait_quiet(&t, &f)?;
+    let before = named(&client_s);
     neighbour(&mac, "stale")?;
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(f.log().matches(completed).count(), before, "a state change retired");
-    assert_eq!(flowtable_handle(&t)?, handle);
+    wait_quiet(&t, &f)?;
+    assert_eq!(named(&client_s), before, "a state change retired:\n{}", log_tail(&f));
     // Another address, then the real one again: each retires.
+    let handle = flowtable_handle(&t)?;
     neighbour("02:00:00:00:00:99", "reachable")?;
-    f.wait_log(&t, completed, before + 1, Duration::from_secs(2))?;
+    t.wait_for("another address", Duration::from_secs(2), || {
+        Ok(named(&client_s) > before)
+    })?;
+    wait_quiet(&t, &f)?;
     assert_ne!(flowtable_handle(&t)?, handle);
     neighbour(&mac, "reachable")?;
-    f.wait_log(&t, completed, before + 2, Duration::from_secs(2))?;
+    t.wait_for("the real address again", Duration::from_secs(2), || {
+        Ok(named(&client_s) > before + 1)
+    })?;
     wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
     // An address the cache does not know.
     t.router()
         .sh("ip neigh replace 198.51.100.77 lladdr 02:00:00:00:00:77 nud reachable dev lan")?;
-    f.wait_log(&t, completed, before + 3, Duration::from_secs(2))?;
+    t.wait_for("an unknown address", Duration::from_secs(2), || {
+        Ok(named("198.51.100.77") == 1)
+    })?;
     // A VXLAN device's entries (on a device offload does not watch).
     t.router()
         .sh("ip link add vx0 type vxlan id 42 dstport 4789 && ip link set vx0 up \
@@ -228,7 +314,11 @@ fn as73_a_neighbours_new_address_retires() -> Result<()> {
     assert!(!f.log().contains(lost), "{}", f.log());
     t.router()
         .sh("ip neigh replace 198.51.100.78 lladdr 02:00:00:00:00:78 nud reachable dev lan")?;
-    f.wait_log(&t, completed, before + 4, Duration::from_secs(2))?;
+    t.wait_for(
+        "an unknown address after VXLAN's entries",
+        Duration::from_secs(2),
+        || Ok(named("198.51.100.78") == 1),
+    )?;
     assert!(!f.log().contains(lost), "{}", f.log());
     Ok(())
 }
@@ -265,6 +355,9 @@ fn as73_a_forwarding_move_after_ageing_retires() -> Result<()> {
     let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let completed = "offload retirement completed: cause neighbour";
     let mac = "02:00:00:00:00:51";
+    // The entry named by the daemon's log when it retires; other
+    // neighbours may retire meanwhile.
+    let named = || f.log().matches("mac: [2, 0, 0, 0, 0, 81]").count();
     let learn = |port: &str| {
         t.router()
             .sh(&format!("bridge fdb replace {mac} dev {port} master dynamic"))
@@ -280,21 +373,23 @@ fn as73_a_forwarding_move_after_ageing_retires() -> Result<()> {
     learn("lan-client")?;
     f.wait_log(&t, completed, before + 1, Duration::from_secs(2))
         .context("an unknown entry")?;
-    std::thread::sleep(Duration::from_millis(300));
-    let learnt = f.log().matches(completed).count();
+    wait_quiet(&t, &f)?;
+    let learnt = named();
+    assert!(learnt >= 1, "{}", f.log());
     aged()?;
     learn("lan-client")?;
     std::thread::sleep(Duration::from_millis(500));
+    wait_quiet(&t, &f)?;
     assert_eq!(
-        f.log().matches(completed).count(),
+        named(),
         learnt,
-        "the ageing or the return on the same port retired"
+        "the ageing or the return on the same port retired:\n{}",
+        f.log()
     );
     aged()?;
     std::thread::sleep(Duration::from_millis(300));
     learn("lan-ctr")?;
-    f.wait_log(&t, completed, learnt + 1, Duration::from_secs(2))
-        .context("back on another port")?;
+    t.wait_for("back on another port", Duration::from_secs(2), || Ok(named() > learnt))?;
     Ok(())
 }
 
@@ -394,29 +489,46 @@ fn as73_retirements_wait_for_an_application_in_flight() -> Result<()> {
     };
     let completed = "offload retirement completed";
     // An on-link private route on A: a local network (an element change)
-    // and another program's route (a retirement's event).
-    let from = faults.steps().len();
-    let before = f.log().matches(completed).count();
-    std::fs::write(&hold, ELEMENTS)?;
-    t.router().sh("ip route add 10.71.0.0/24 dev wana")?;
-    wait_held("the elements held")?;
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(f.log().matches(completed).count(), before, "a retirement ran meanwhile");
-    std::fs::remove_file(&hold)?;
-    f.wait_log(&t, completed, before + 1, Duration::from_secs(2))?;
-    let steps = lane_steps(&faults, from);
-    assert!(steps.starts_with(&[ELEMENTS.into(), RETIRE.into()]), "{steps:?}");
+    // and another program's route (a retirement's event). Under load the
+    // batch's 20 ms can elapse before the State dispatches the elements:
+    // the retirement then runs first, as specified, and the attempt is
+    // repeated.
+    for attempt in 1..=3 {
+        wait_quiet(&t, &f)?;
+        let from = faults.steps().len();
+        let before = f.log().matches(completed).count();
+        std::fs::write(&hold, ELEMENTS)?;
+        t.router().sh("ip route add 10.71.0.0/24 dev wana")?;
+        wait_held("the elements held")?;
+        std::thread::sleep(Duration::from_millis(300));
+        let first = lane_steps(&faults, from).first().cloned();
+        if first.as_deref() == Some(RETIRE) && attempt < 3 {
+            std::fs::remove_file(&hold)?;
+            t.router().sh("ip route del 10.71.0.0/24 dev wana")?;
+            continue;
+        }
+        assert_eq!(f.log().matches(completed).count(), before, "a retirement ran meanwhile");
+        std::fs::remove_file(&hold)?;
+        f.wait_log(&t, completed, before + 1, Duration::from_secs(2))?;
+        let steps = lane_steps(&faults, from);
+        assert!(steps.starts_with(&[ELEMENTS.into(), RETIRE.into()]), "{steps:?}");
+        break;
+    }
     // A retirement held; meanwhile another event and an element change.
-    std::thread::sleep(Duration::from_millis(300));
+    wait_quiet(&t, &f)?;
     let from = faults.steps().len();
-    let before = f.log().matches(completed).count();
     std::fs::write(&hold, RETIRE)?;
     t.router().sh("ip route add 192.0.2.0/24 dev lo table 4242")?;
     wait_held("the retirement held")?;
     t.router().sh("ip route del 10.71.0.0/24 dev wana")?;
     std::thread::sleep(Duration::from_millis(300));
     std::fs::remove_file(&hold)?;
-    f.wait_log(&t, completed, before + 2, Duration::from_secs(2))?;
+    // A neighbour that retires meanwhile joins the pending batch.
+    t.wait_for(
+        "the held retirement, the elements and a retirement",
+        Duration::from_secs(3),
+        || Ok(lane_steps(&faults, from).len() >= 3),
+    )?;
     let steps = lane_steps(&faults, from);
     assert!(
         steps.starts_with(&[RETIRE.into(), ELEMENTS.into(), RETIRE.into()]),
@@ -680,10 +792,26 @@ fn as73_the_periodic_retirement_follows_the_last_success() -> Result<()> {
     f.set_env("POLYWAN_TEST_OFFLOAD_PERIODIC_MS", "2000");
     let f = start_prepared(&t, f)?;
     let periodic = "offload retirement completed: cause periodic";
-    f.wait_log(&t, periodic, 1, Duration::from_secs(4))?;
-    let first = std::time::Instant::now();
-    f.wait_log(&t, periodic, 2, Duration::from_secs(4))?;
-    assert!(first.elapsed() >= Duration::from_millis(1500), "{:?}", first.elapsed());
+    // Another retirement (a neighbour new to the cache) postpones the next.
+    f.wait_log(&t, periodic, 2, Duration::from_secs(12))?;
+    let log = f.log();
+    // The time of day of a log line (`2026-10-31T10:03:11.800527Z …`).
+    let at = |l: &str| -> Option<f64> {
+        let time = l.split_whitespace().next()?.split('T').nth(1)?.trim_end_matches('Z');
+        let mut parts = time.split(':').map(str::parse::<f64>);
+        Some(parts.next()?.ok()? * 3600.0 + parts.next()?.ok()? * 60.0 + parts.next()?.ok()?)
+    };
+    let completions: Vec<(f64, bool)> = log
+        .lines()
+        .filter(|l| l.contains("offload retirement completed"))
+        .map(|l| Ok((at(l).with_context(|| format!("no time in {l}"))?, l.contains(periodic))))
+        .collect::<Result<_>>()?;
+    // Each periodic retirement 2 s after the previous success of any cause
+    // (a run across midnight would wrap).
+    for w in completions.windows(2).filter(|w| w[1].1) {
+        let gap = (w[1].0 - w[0].0).rem_euclid(86_400.0);
+        assert!(gap >= 1.9, "{gap} s\n{log}");
+    }
     Ok(())
 }
 
@@ -706,6 +834,10 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
     // last 30 s after its last packet on the slow path.
     let server = plan::server(Family::V4, 1);
     let _first = t.start_flow(Node::Client, server, Duration::from_millis(100))?;
+    wait_offloaded(&t, server, true, Duration::from_secs(5))?;
+    // Settled before the others start: a retirement after them can leave
+    // each set of one element to another connection, and none admitted.
+    wait_quiet(&t, &f)?;
     let first = wait_offloaded(&t, server, true, Duration::from_secs(5))?;
     let port = |e: &Entry| match e.original.ports {
         ::polywan::netlink::conntrack::Ports::Ports { src, .. } => Some(src),
@@ -718,16 +850,23 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
         .map(|_| t.start_flow(Node::Client, server, Duration::from_millis(100)))
         .collect::<Result<_>>()?;
     std::thread::sleep(Duration::from_secs(2));
-    let entries = conntrack(&t)?;
-    let others: Vec<&Entry> = entries
-        .iter()
-        .filter(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == server && port(e) != first_port)
+    // A retirement meanwhile (a neighbour new to the cache) empties the
+    // sets of one element, which another connection's evidence may take:
+    // at most one connection is accelerated. A retirement clears the flag
+    // of the connections it returns before its transaction returns
+    // (measured on 6.1 and 7.1).
+    let entries: Vec<Entry> = conntrack(&t)?
+        .into_iter()
+        .filter(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == server)
         .collect();
-    assert_eq!(others.len(), 3, "{entries:?}");
     assert!(
-        others.iter().all(|e| !e.offloaded()),
-        "accelerated without evidence: {others:?}"
+        entries.iter().filter(|e| e.offloaded()).count() <= 1,
+        "accelerated without evidence: {entries:?}\n{}\n{}",
+        offload_objects(&t),
+        log_tail(&f)
     );
+    assert_eq!(entries.len(), 4, "{entries:?}");
+    assert!(entries.iter().any(|e| port(e) == first_port), "{entries:?}");
     let row = |s: &serde_json::Value| {
         s["offload"]["evidence"]["sets"]
             .as_array()
@@ -742,19 +881,16 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
             .cloned()
     };
     let mut last = serde_json::Value::Null;
-    // The flowtable's connection in any sample: a later retirement (a
-    // neighbour new to the cache) can let other connections' evidence take
-    // the sets of one element, and none is accelerated then.
-    let mut sampled = false;
+    // The flowtable's sampled connections are checked with sets of their
+    // usual size (AS-72's eligible devices): here a later retirement (a
+    // neighbour new to the cache) can leave each set of one element to
+    // another connection, and none is admitted then.
     f.wait_status(
         &t,
-        "the full set, its failures, the warning and a sampled connection",
+        "the full set, its failures and the warning",
         Duration::from_secs(45),
         |s| {
             last = s.clone();
-            sampled |= s["offload"]["flowtable"]["connections"]
-                .as_u64()
-                .is_some_and(|n| n >= 1);
             let reasons = s["offload"]["reasons"].as_array().cloned().unwrap_or_default();
             row(s).is_some_and(|r| {
                 r["elements"].as_u64() == Some(1)
@@ -763,7 +899,6 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
             }) && s["offload"]["evidence"]["failed_updates"]
                 .as_u64()
                 .is_some_and(|n| n > 0)
-                && sampled
                 && reasons.iter().any(|r| r["code"] == "offload_evidence_pressure")
         },
     )
@@ -775,6 +910,51 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
         "{:#}",
         last["findings"]
     );
+    Ok(())
+}
+
+/// AS-72 (part, FR-OFL-4): with evidence sets of one element and four
+/// connections running, every retirement (another program's table, ten
+/// times) lets at most one connection be accelerated: admission needs both
+/// directions' evidence, and the sets hold one connection's. A snapshot
+/// after each retirement settles; two accelerated at once would be a
+/// connection admitted without its evidence (seen once on min under load,
+/// unexplained: the failure prints the objects and the log).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_one_element_sets_admit_one_connection_across_retirements() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    f.set_env("POLYWAN_TEST_EVIDENCE_SIZE", "1");
+    let f = start_prepared(&t, f)?;
+    let server = plan::server(Family::V4, 1);
+    let _flows: Vec<_> = (0..4)
+        .map(|_| t.start_flow(Node::Client, server, Duration::from_millis(50)))
+        .collect::<Result<_>>()?;
+    let completed = || f.log().matches("offload retirement completed").count();
+    for round in 0..10 {
+        let before = completed();
+        let change = match round % 2 {
+            0 => "nft add table inet m7storm",
+            _ => "nft delete table inet m7storm",
+        };
+        t.router().sh(change)?;
+        t.wait_for("the retirement", Duration::from_secs(3), || Ok(completed() > before))?;
+        // Every connection sends again on the slow path meanwhile.
+        std::thread::sleep(Duration::from_millis(500));
+        let entries: Vec<Entry> = conntrack(&t)?
+            .into_iter()
+            .filter(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == server)
+            .collect();
+        assert_eq!(entries.len(), 4, "{entries:?}");
+        let accelerated = entries.iter().filter(|e| e.offloaded()).count();
+        assert!(
+            accelerated <= 1,
+            "round {round}: {accelerated} accelerated: {entries:?}\n{}\n{}",
+            offload_objects(&t),
+            log_tail(&f)
+        );
+    }
     Ok(())
 }
 
@@ -812,12 +992,7 @@ fn as72_ppp_devices_are_identified_by_their_pppd() -> Result<()> {
     };
     // The line comes up on its own schedule: identified at its link's
     // change.
-    let mut s = serde_json::Value::Null;
-    t.wait_for("provider C's line eligible", Duration::from_secs(20), || {
-        s = f.status()?;
-        Ok(row(&s, "uplinks", "name", "c")["offload"]["eligible"] == true)
-    })
-    .with_context(|| format!("{:#}", s["uplinks"]))?;
+    let s = wait_ppp_eligible(&t, &f)?;
     t.wait_for("the flowtable with the line's stack", Duration::from_secs(5), || {
         let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
         Ok(listed.contains("ppp0") && listed.contains("wanc"))
@@ -1153,8 +1328,10 @@ fn as73_router_advertisement_routes_and_a_burst_retire() -> Result<()> {
     t.wait_for("a retirement after the expiry", Duration::from_secs(3), || {
         Ok(routing() > before)
     })?;
-    // A burst of another program's routes: one batch, or very few (a
-    // batch counts as its first event's cause).
+    // A burst of another program's routes: a few batches, never one per
+    // route (a batch counts as its first event's cause; under load the
+    // burst outlasts a retirement, and the events meanwhile form the next
+    // batch).
     let all = || f.log().matches("offload retirement completed").count();
     let before = all();
     let batch = t.dir().join("burst.batch");
@@ -1168,7 +1345,7 @@ fn as73_router_advertisement_routes_and_a_burst_retire() -> Result<()> {
     })?;
     std::thread::sleep(Duration::from_millis(500));
     let n = all() - before;
-    assert!(n <= 3, "200 routes retired {n} times");
+    assert!(n <= 10, "200 routes retired {n} times");
     t.router().sh("ip route flush table 4242")?;
     Ok(())
 }
@@ -1259,12 +1436,7 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
         &t,
         &polywan::config(&abc(), &[Family::V4], &HealthSpec::fast(), "", &extra),
     )?;
-    let mut s = serde_json::Value::Null;
-    t.wait_for("provider C's line eligible", Duration::from_secs(20), || {
-        s = f.status()?;
-        Ok(status_row(&s, "uplinks", "name", "c")["offload"]["eligible"] == true)
-    })
-    .with_context(|| format!("{:#}", s["uplinks"]))?;
+    let s = wait_ppp_eligible(&t, &f)?;
     for ifc in ["lan", "lan-ctr", "ctr.72"] {
         let row = status_row(&s, "downlinks", "interface", ifc);
         assert_eq!(row["offload"]["eligible"], true, "{ifc}: {row:#}");
@@ -1304,6 +1476,19 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
     ] {
         wait_offloaded_from(&t, src, dst, true, Duration::from_secs(5)).context(what)?;
     }
+    // The status samples the flowtable's connections (FR-API-6, every
+    // 30 s): a retirement meanwhile can catch a sample between two
+    // admissions, so any sample with some will do.
+    f.wait_status(
+        &t,
+        "the flowtable's connections sampled",
+        Duration::from_secs(70),
+        |s| {
+            s["offload"]["flowtable"]["connections"]
+                .as_u64()
+                .is_some_and(|n| n >= 1)
+        },
+    )?;
     Ok(())
 }
 
@@ -1452,7 +1637,13 @@ fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
         t.udp_send(Node::Client, gw, port, 1, interval)?;
         t.wait_for("the client's entry", Duration::from_secs(2), || Ok(entry()?.is_some()))?;
         let replies = t.udp_flows(Node::IspA, None, wana, port..port + 1, 600, interval)?;
-        std::thread::sleep(Duration::from_millis(500));
+        // The second datagram is the only original packet of an established
+        // entry, admission's one chance: after the first reply, which a
+        // loaded machine can delay.
+        t.wait_for("the provider's first reply", Duration::from_secs(3), || {
+            Ok(entry()?.is_some_and(|e| e.status & IPS_SEEN_REPLY != 0))
+        })?;
+        std::thread::sleep(Duration::from_millis(200));
         t.udp_send(Node::Client, gw, port, 1, interval)?;
         Ok(replies)
     };
@@ -1495,12 +1686,23 @@ fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
             Ok(entry()?.is_some_and(|e| e.offloaded()))
         });
         let retired = retirements() - before;
+        // The exact tuple: a masquerade that took another port (one still
+        // held under load) leaves nothing to inherit either.
+        let last = entry()?;
+        let same = last.as_ref().is_some_and(
+            |e| matches!(e.reply.as_ref().map(|r| r.ports), Some(Ports::Ports { dst, .. }) if dst == port),
+        );
         drop(again);
         delete()?;
         match inherited {
             Ok(_) => break,
-            Err(_) if retired > 0 && attempt < 3 => continue,
-            Err(e) => return Err(e.context(format!("retirements meanwhile: {retired}"))),
+            Err(_) if (retired > 0 || !same) && attempt < 3 => continue,
+            Err(e) => {
+                return Err(e.context(format!(
+                    "retirements meanwhile: {retired}; the entry: {last:?}\n{}",
+                    log_tail(&f)
+                )));
+            }
         }
     }
 

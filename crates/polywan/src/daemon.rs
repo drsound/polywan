@@ -3499,8 +3499,9 @@ impl Daemon {
             // since it began may have changed meanwhile (R33).
             Neighbours::Dump(entries) => {
                 for e in entries {
-                    if rt.neigh_watched.contains(&e.device()) {
-                        retires |= rt.neigh.observe(e, false, true);
+                    if rt.neigh_watched.contains(&e.device()) && rt.neigh.observe(e.clone(), false, true) {
+                        debug!(entry = ?e, "a neighbour or forwarding entry retires");
+                        retires = true;
                     }
                 }
             }
@@ -3519,8 +3520,9 @@ impl Daemon {
                 for (e, deleted) in entries {
                     // A device no longer watched: the subscription has not
                     // seen the change yet.
-                    if rt.neigh_watched.contains(&e.device()) {
-                        retires |= rt.neigh.observe(e, deleted, false);
+                    if rt.neigh_watched.contains(&e.device()) && rt.neigh.observe(e.clone(), deleted, false) {
+                        debug!(entry = ?e, "a neighbour or forwarding entry retires");
+                        retires = true;
                     }
                 }
             }
@@ -6886,6 +6888,9 @@ impl Daemon {
                     // pending events at its verified success, not at its
                     // dispatch (security review 11a 3b1, M2).
                 }
+                if retirement {
+                    debug!(replace, "offload retirement begins");
+                }
                 self.nft_flight = Some(NftFlight {
                     seq,
                     table,
@@ -7079,6 +7084,11 @@ impl Daemon {
     fn offload_event(&mut self, cause: Cause) {
         let installed = self.nft_tables().any(|t| t.flowtable.is_some());
         if let Some(rt) = self.offload.as_mut() {
+            // A batch is counted by its first event's cause: the others
+            // only here.
+            if installed {
+                debug!("offload retirement event: cause {}", cause.as_str());
+            }
             rt.retire.event(cause, std::time::Instant::now(), installed);
         }
     }

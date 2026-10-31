@@ -2821,7 +2821,14 @@ fn ks_core_withdrawn_state_passes_only_the_exceptions() -> Result<()> {
         assert_ne!(t.ping(Node::Router, testbed::plan::server(fam, 1))?, PingOutcome::Reply);
         assert_ne!(t.ping(Node::Client, testbed::plan::server(fam, 1))?, PingOutcome::Reply);
         std::thread::sleep(Duration::from_millis(300));
-        no_server_traffic(&egress.since(&mark)?, &format!("{fam}: unpoliced flows"));
+        // The family's packets only: the previous family's authorised flows
+        // may still be closing.
+        let seen: Vec<_> = egress
+            .since(&mark)?
+            .into_iter()
+            .filter(|(_, p)| p.dst.is_some_and(|d| Family::of(d) == fam))
+            .collect();
+        no_server_traffic(&seen, &format!("{fam}: unpoliced flows"));
         // The forwarded flows take the uplinks the kernel's multipath hash
         // gives them (on Ubuntu 26.04's 7.0 all of them can take B): the
         // forward stage is counted on either; the router's flows include
