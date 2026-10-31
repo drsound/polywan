@@ -651,7 +651,12 @@ fn own_failures_follow_fr_ofl_9s_sequence() {
     let a = table(&cfg(""));
     let b = table(&cfg("[[uplink]]\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv4]\n"));
     assert!(!a.same_structure(&b));
-    let seq = |retry, withhold, probe| Sequence { retry, withhold, probe };
+    let seq = |retry, withhold, probe| Sequence {
+        retry,
+        withhold,
+        suspend: false,
+        probe,
+    };
     // (replace, objects, retirement): the three kinds of application.
     const WITH: (bool, bool, bool) = (true, true, true);
     const WITHOUT: (bool, bool, bool) = (true, false, false);
@@ -689,6 +694,11 @@ fn own_failures_follow_fr_ofl_9s_sequence() {
     assert_eq!(run(&mut rt, &b, WITHOUT, true), Sequence::default());
     assert!(rt.withheld.is_none());
 
+    // A `Retire` failing twice suspends.
+    let mut rt = Runtime::new(None);
+    assert_eq!(run(&mut rt, &a, RETIRE, false), seq(true, false, None));
+    assert!(run(&mut rt, &a, RETIRE, false).suspend);
+
     // A failed `Retire`, then a replacement's first failure: retried too.
     let mut rt = Runtime::new(None);
     assert_eq!(run(&mut rt, &a, RETIRE, false), seq(true, false, None));
@@ -714,4 +724,9 @@ fn own_failures_follow_fr_ofl_9s_sequence() {
     assert_eq!(rt.sequence(before, &a, true, true, true, false), Sequence::default());
     assert_eq!(rt.retry, None);
     assert_eq!(run(&mut rt, &b, WITH, false), seq(true, false, None));
+    // Nor does a `Retire` of the earlier epoch suspend (PK11A-R51).
+    let mut rt = Runtime::new(None);
+    let before = rt.epoch;
+    rt.restart_sequence();
+    assert_eq!(rt.sequence(before, &a, false, false, true, false), Sequence::default());
 }

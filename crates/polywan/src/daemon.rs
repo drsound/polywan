@@ -7555,7 +7555,12 @@ impl Daemon {
                 ok,
             )
         });
-        let crate::offload::Sequence { retry, withhold, probe } = sequence;
+        let crate::offload::Sequence {
+            retry,
+            withhold,
+            suspend,
+            probe,
+        } = sequence;
         if flight.retirement
             && let Some(rt) = self.offload.as_mut()
         {
@@ -7644,7 +7649,7 @@ impl Daemon {
                 self.nft_missing |= flight.replace;
             }
             Err(error) => {
-                if flight.retire_only() {
+                if suspend {
                     // FR-OFL-9: the retry failed too.
                     error!(
                         "offload retirement failed again: offload suspended until a full reconciliation finds the table consistent"

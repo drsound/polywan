@@ -203,6 +203,10 @@ pub struct Sequence {
     /// A replacement carrying the objects failed twice: the same table
     /// without them follows at once.
     pub withhold: bool,
+    /// A retirement that only re-creates the objects failed twice:
+    /// `offload_retirement_failed` (never for an application of an earlier
+    /// epoch, Codex PK11A-R51).
+    pub suspend: bool,
     /// The outcome of that table without the objects: `Some(true)` means
     /// the kernel refused the objects (`offload_install_failed`).
     pub probe: Option<bool>,
@@ -529,6 +533,7 @@ impl Runtime {
             s.retry = !ok && self.retry != Some(replace);
             self.retry = s.retry.then_some(replace);
             s.withhold = !ok && !s.retry && replace;
+            s.suspend = !ok && !s.retry && !replace;
             // Set here, never cleared: only the fallback consumes it
             // (PK11A-F38).
             if s.withhold {
