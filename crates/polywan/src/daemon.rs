@@ -6331,9 +6331,13 @@ impl Daemon {
         // A retirement in flight is no barrier: it changes nothing the
         // orders rely on (assignments, structure), so routing operations
         // never wait behind back-to-back retirements (security M1 of 3b1).
+        // Withheld offload objects always make a step, which consumes them,
+        // whatever an inspection found meanwhile (Fable PK11A-F42).
+        let withheld = self.offload.as_ref().is_some_and(|rt| rt.withheld.is_some());
         let nft_pending = managed
             && (self.nft_missing
                 || overrun_ready
+                || withheld
                 || self.nft_flight.as_ref().is_some_and(|f| !f.retire_only())
                 || !self.nft_applied.as_ref().is_some_and(|(t, _)| same_table(t, &table)));
         let new_paths = if managed && self.phase != reconcile::Phase::Installing {
