@@ -288,10 +288,11 @@ pub struct Runtime {
     /// PK11A-R19).
     pub neigh: neigh::Cache,
     pub neigh_synced: bool,
-    /// The ruleset scanner completed once since the start: until then no
-    /// object is installed, so that a start with an incompatible ruleset
-    /// never installs them (design note 11 D8).
-    pub scanned: bool,
+    /// The scope of the ruleset scanner's last verdict: until a first one
+    /// no object is installed, so that a start with an incompatible ruleset
+    /// never installs them (design note 11 D8), and a verdict for another
+    /// scope is taken again before admitting (Codex PK11B-T46).
+    pub scanned: Option<scan::Scope>,
     /// The devices the subscription watches (Codex PK11A-R23, Fable
     /// PK11A-F29), and the subscription itself, running only while offload
     /// can be active (security review 11a 3b2, I3), with the count of those
@@ -448,7 +449,7 @@ impl Runtime {
             started: false,
             neigh: neigh::Cache::default(),
             neigh_synced: false,
-            scanned: false,
+            scanned: None,
             neigh_watched: BTreeSet::new(),
             neigh_task: None,
             neigh_generation: 0,

@@ -594,13 +594,25 @@ pub struct ScanSources {
     pub nft_saved: Vec<(String, String, Result<String, String>)>,
     pub legacy: Vec<(String, String, Result<String, String>)>,
     pub ebtables: Vec<(String, Result<String, String>)>,
+    /// The places (`FAMILY TABLE`, `iptables-legacy TABLE`, …) whose rules
+    /// this reading could not see whole: their earlier findings stand
+    /// (Codex PK11B-T45).
+    pub failed: Vec<String>,
 }
+
+/// The time all of a scan's other listings may take together (FR-OFL-8's
+/// 1 s verdict, Codex PK11B-T47): what is left after it is unread.
+const SCAN_BUDGET: Duration = Duration::from_millis(800);
 
 /// A bounded run of a listing program: its output, or an error for a
 /// failure, a truncated output or a diagnostic of rules it could not
 /// decode (Codex PK11B-T30: `iptables-nft-save` prints a rule it failed to
 /// convert, then reports the failure).
-async fn listing(program: &str, args: &[&str]) -> Result<String, String> {
+async fn listing(program: &str, args: &[&str], until: std::time::Instant) -> Result<String, String> {
+    let left = until.saturating_duration_since(std::time::Instant::now());
+    if left.is_zero() {
+        return Err(format!("{program}: not read within the scan's time"));
+    }
     let spec = crate::subprocess::Spec {
         program: program.into(),
         args: args.iter().map(|a| (*a).into()).collect(),
@@ -611,7 +623,7 @@ async fn listing(program: &str, args: &[&str]) -> Result<String, String> {
         capture_stdout: true,
         supervise_descendants: false,
         input_may_go_unread: true,
-        timeout: Duration::from_secs(5),
+        timeout: left,
     };
     let o = crate::subprocess::run(&spec).await;
     let stderr = o.stderr.escaped();
@@ -633,12 +645,19 @@ async fn listing(program: &str, args: &[&str]) -> Result<String, String> {
 /// whose module is loaded creates it, empty, in PolyWAN's namespace when
 /// only another namespace used it (owner O8).
 pub async fn scan_sources(nft: &Path, ruleset: &Value) -> ScanSources {
+    let until = std::time::Instant::now() + SCAN_BUDGET;
     let wanted = crate::offload::scan::json::wanted(ruleset);
     let mut out = ScanSources::default();
     for (family, table, name, map) in &wanted.sets {
         let kind = if *map { "map" } else { "set" };
-        if let Ok(v) = json(nft, &["-j", "list", kind, family, table, name]).await {
-            out.sets.push(v);
+        let read = if std::time::Instant::now() < until {
+            json(nft, &["-j", "list", kind, family, table, name]).await.ok()
+        } else {
+            None
+        };
+        match read {
+            Some(v) => out.sets.push(v),
+            None => out.failed.push(format!("{family} {table}")),
         }
     }
     for (family, table) in &wanted.saves {
@@ -647,7 +666,10 @@ pub async fn scan_sources(nft: &Path, ruleset: &Value) -> ScanSources {
         } else {
             "iptables-nft-save"
         };
-        let saved = listing(program, &["-t", table]).await;
+        let saved = listing(program, &["-t", table], until).await;
+        if saved.is_err() {
+            out.failed.push(format!("{family} {table}"));
+        }
         out.nft_saved.push((family.clone(), table.clone(), saved));
     }
     for (family, names, program) in [
@@ -659,13 +681,22 @@ pub async fn scan_sources(nft: &Path, ruleset: &Value) -> ScanSources {
             continue;
         };
         for table in text.split_whitespace() {
-            let saved = listing(program, &["-t", table]).await;
+            let saved = listing(program, &["-t", table], until).await;
+            if saved.is_err() {
+                out.failed.push(format!(
+                    "{} {table}",
+                    crate::offload::scan::save::legacy_program(family)
+                ));
+            }
             out.legacy.push((family.to_owned(), table.to_owned(), saved));
         }
     }
     for table in ["filter", "nat", "broute"] {
         if std::fs::metadata(format!("/sys/module/ebtable_{table}")).is_ok() {
-            let listed = listing("ebtables-legacy", &["-t", table, "-L"]).await;
+            let listed = listing("ebtables-legacy", &["-t", table, "-L"], until).await;
+            if listed.is_err() {
+                out.failed.push(format!("ebtables-legacy {table}"));
+            }
             out.ebtables.push((table.to_owned(), listed));
         }
     }

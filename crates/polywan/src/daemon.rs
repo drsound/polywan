@@ -661,6 +661,14 @@ struct Daemon {
     /// since (PK7-R1), or an application dispatched since, makes its
     /// listing of the table stale.
     inspection: Option<(u64, u64, u64)>,
+    /// Other software's nftables changes seen, and their count when the
+    /// inspection in flight was dispatched: a listing that predates one is
+    /// no verdict of the scanner (Codex PK11B-T48).
+    foreign_changes: u64,
+    inspection_foreign: u64,
+    /// The scanner's last findings, kept for the sources a later reading
+    /// could not see whole (Codex PK11B-T45).
+    scan_found: Vec<crate::offload::scan::Found>,
     /// The inspection queued or in flight serves a full reconciliation.
     inspection_full: bool,
     /// An inspection asked for while one was in flight, and whether it
@@ -1426,6 +1434,9 @@ pub async fn run(opts: Options) -> Result<()> {
         nft_dispatched: 0,
         replacements_dispatched: 0,
         inspection: None,
+        foreign_changes: 0,
+        inspection_foreign: 0,
+        scan_found: Vec::new(),
         inspection_full: false,
         inspect_after: None,
         sysctls_flight: BTreeMap::new(),
@@ -2660,6 +2671,18 @@ impl Daemon {
         self.status_dirty |= replace_findings(&mut self.nft_findings.external, findings);
     }
 
+    /// Another program changed nftables: offload retires (FR-OFL-5), and
+    /// while offload can run, the scanner's verdict follows within 1 s
+    /// (FR-OFL-8); without offload the full reconciliations' inspections
+    /// suffice (FR-CT-4's zones, Codex PK11B-T47).
+    fn foreign_ruleset_changed(&mut self) {
+        self.offload_event(Cause::Ruleset);
+        self.foreign_changes += 1;
+        if self.offload.is_some() {
+            self.inspect_nft(false);
+        }
+    }
+
     /// The offload scanner over a ruleset listing and its other sources
     /// (FR-OFL-7, FR-OFL-8, FR-CT-4): the findings the status shows and
     /// offload's reasons; a failed listing keeps both.
@@ -2678,7 +2701,7 @@ impl Daemon {
         let marks: Vec<u32> = self.overlays.own_marks(field).into_iter().map(|(_, v, _)| v).collect();
         let plan = self.offload.as_ref().and_then(|rt| rt.plan.as_ref());
         let scope = crate::offload::scan_scope(&names, plan, &self.system.links, marks, field);
-        let found = scan::scan(
+        let mut found = scan::scan(
             &scan::Inputs {
                 ruleset: Some(r),
                 sets: &s.sets,
@@ -2688,6 +2711,19 @@ impl Daemon {
             },
             &scope,
         );
+        // What a source this reading missed showed before stands.
+        let unseen = |f: &scan::Found| {
+            s.failed
+                .iter()
+                .any(|p| f.place.starts_with(&format!("{p} ")) || f.place == *p)
+        };
+        let kept: Vec<scan::Found> = self.scan_found.iter().filter(|f| unseen(f)).cloned().collect();
+        for f in kept {
+            if !found.contains(&f) {
+                found.push(f);
+            }
+        }
+        self.scan_found.clone_from(&found);
         let offload = plan.is_some_and(|p| p.inactive.is_none());
         let since = events::rfc3339(std::time::SystemTime::now());
         let findings = sip_findings(
@@ -2723,7 +2759,7 @@ impl Daemon {
         for r in reasons {
             changed |= rt.state.set(r, true, &since);
         }
-        rt.scanned = true;
+        rt.scanned = Some(scope);
         self.dirty |= changed || offload;
     }
 
@@ -7173,8 +7209,19 @@ impl Daemon {
         // that moved before the first dump would never retire (Codex
         // PK11A-R19); the plan is computed meanwhile (Fable PK11A-F30), the
         // state reported once the dump completed or failed (R28).
-        let pending = (!rt.neigh_synced && !self.neigh_resync) || !rt.scanned;
-        let (objects, transition) = rt.objects(&self.cfg, &names, &inputs, pending);
+        let pending = (!rt.neigh_synced && !self.neigh_resync) || rt.scanned.is_none();
+        let (mut objects, transition) = rt.objects(&self.cfg, &names, &inputs, pending);
+        // The scanner's verdict holds for the scope it was given: a new
+        // interface, eligibility or overlay mark is inspected before
+        // offload admits on it (Codex PK11B-T46).
+        let field = self.cfg.routing.fwmark_mask.mask();
+        let marks: Vec<u32> = self.overlays.own_marks(field).into_iter().map(|(_, v, _)| v).collect();
+        let scope = crate::offload::scan_scope(&names, rt.plan.as_ref(), &self.system.links, marks, field);
+        let rescan = objects.is_some() && rt.scanned.as_ref().is_some_and(|s| *s != scope);
+        if rescan {
+            objects = None;
+            self.inspect_nft(false);
+        }
         if let Some(t) = transition {
             info!("offload_changed: {}", t.summary);
             self.pending_events.push(
@@ -8145,7 +8192,10 @@ impl Daemon {
                 nft: self.cfg.firewall.nft_path.clone(),
             };
             match self.lanes.inspect(job) {
-                Ok(()) => self.inspection = Some((seq, self.table_changes, self.nft_dispatched)),
+                Ok(()) => {
+                    self.inspection = Some((seq, self.table_changes, self.nft_dispatched));
+                    self.inspection_foreign = self.foreign_changes;
+                }
                 Err(Lost::Full) => self.inspect_again = true,
                 Err(Lost::Closed) => self.lost(),
             }
@@ -8176,16 +8226,10 @@ impl Daemon {
         // The scanner's verdict follows other software's changes within 1 s
         // (FR-OFL-8): an inspection, coalesced with one in flight.
         match &e {
-            Event::Transaction { tables, .. } if !ours(tables) => {
-                self.offload_event(Cause::Ruleset);
-                self.inspect_nft(false);
-            }
+            Event::Transaction { tables, .. } if !ours(tables) => self.foreign_ruleset_changed(),
             // The kernel's own change of another table (an owner's table
             // released, security L2 of 3b1).
-            Event::Kernel(tables) if !ours(tables) => {
-                self.offload_event(Cause::Ruleset);
-                self.inspect_nft(false);
-            }
+            Event::Kernel(tables) if !ours(tables) => self.foreign_ruleset_changed(),
             Event::Overrun => self.offload_overrun(),
             _ => {}
         }
@@ -8924,7 +8968,12 @@ impl Daemon {
                     }
                     self.record_flowtables(&ruleset, full);
                     self.record_writers(&ruleset);
-                    if !stale {
+                    if stale {
+                    } else if self.inspection_foreign != self.foreign_changes {
+                        // Another program changed nftables since: the
+                        // inspection that change asked for follows.
+                        self.inspect_nft(false);
+                    } else {
                         self.record_scan(&ruleset, scan);
                     }
                     if full && inspected && !stale && !self.inspect_again {

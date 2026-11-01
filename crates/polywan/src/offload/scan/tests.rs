@@ -630,3 +630,152 @@ fn throttled_log_before_a_drop_policy() {
     );
     assert_eq!(codes(&f), [], "{f:#?}");
 }
+
+/// One forward chain of an `inet` table with `rules`, policy `policy`,
+/// and `extra` objects (sets, chains).
+fn forward(policy: &str, rules: Vec<Value>, extra: Vec<Value>) -> Value {
+    let mut objs = vec![
+        json!({"chain": {"family": "inet", "table": "t", "name": "f", "handle": 1, "type": "filter", "hook": "forward", "prio": 0, "policy": policy}}),
+    ];
+    objs.extend(extra);
+    for (i, e) in rules.into_iter().enumerate() {
+        objs.push(json!({"rule": {"family": "inet", "table": "t", "chain": "f", "handle": i + 10, "expr": e}}));
+    }
+    json!({"nftables": objs})
+}
+
+fn run(r: &Value, sc: &Scope) -> Vec<Found> {
+    scan(
+        &Inputs {
+            ruleset: Some(r),
+            ..Inputs::default()
+        },
+        sc,
+    )
+}
+
+/// Codex PK11B-T39 to T44: per-packet maps, base-chain returns, named sets
+/// of other types, compound expressions, IPv6 zones, unread mark writers.
+#[test]
+fn codex_round_two_cases() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    let limit = json!({"limit": {"rate": 1, "per": "second"}});
+    // T39: a limited interface map, then a drop.
+    let r = forward(
+        "accept",
+        vec![
+            json!([limit, {"vmap": {"key": {"meta": {"key": "oifname"}}, "data": {"set": [["eth0", {"accept": null}]]}}}]),
+            json!([{"drop": null}]),
+        ],
+        vec![],
+    );
+    assert!(
+        run(&r, &sc).iter().any(|f| f.code == Code::OffloadEstablishedRule),
+        "T39"
+    );
+    // T39: a map that changes with traffic.
+    let r = forward(
+        "accept",
+        vec![json!([{"vmap": {"key": {"payload": {"protocol": "ip", "field": "saddr"}}, "data": "@dyn"}}])],
+        vec![
+            json!({"map": {"family": "inet", "table": "t", "name": "dyn", "type": "ipv4_addr", "map": "verdict", "flags": ["timeout"]}}),
+        ],
+    );
+    let sets = vec![
+        json!({"nftables": [{"map": {"family": "inet", "table": "t", "name": "dyn", "elem": [["10.0.0.1", {"drop": null}]]}}]}),
+    ];
+    let f = scan(
+        &Inputs {
+            ruleset: Some(&r),
+            sets: &sets,
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert!(
+        f.iter().any(|f| f.code == Code::OffloadEstablishedRule),
+        "T39 map: {f:#?}"
+    );
+    // T40: a limited return from a base chain whose policy drops.
+    let r = forward(
+        "drop",
+        vec![json!([limit, {"return": null}]), json!([{"accept": null}])],
+        vec![],
+    );
+    assert!(run(&r, &sc).iter().any(|f| f.rule == "policy drop"), "T40");
+    // T41: a protocol set compared by name.
+    let r = forward(
+        "accept",
+        vec![
+            json!([{"match": {"op": "==", "left": {"meta": {"key": "l4proto"}}, "right": "@protos"}}, {"queue": {"num": 0}}]),
+        ],
+        vec![json!({"set": {"family": "inet", "table": "t", "name": "protos", "type": "inet_proto"}})],
+    );
+    assert!(run(&r, &sc).iter().any(|f| f.code == Code::OffloadNfqueue), "T41");
+    // T42: a masked TTL.
+    let r = forward(
+        "accept",
+        vec![
+            json!([{"match": {"op": "==", "left": {"&": [{"payload": {"protocol": "ip", "field": "ttl"}}, 1]}, "right": 0}}, {"drop": null}]),
+        ],
+        vec![],
+    );
+    assert!(
+        run(&r, &sc).iter().any(|f| f.code == Code::OffloadEstablishedRule),
+        "T42"
+    );
+    // T43: an IPv6 zone.
+    let r = forward(
+        "accept",
+        vec![
+            json!([{"match": {"op": "==", "left": {"meta": {"key": "nfproto"}}, "right": "ipv6"}}, {"mangle": {"key": {"ct": {"key": "zone"}}, "value": 1}}]),
+        ],
+        vec![],
+    );
+    assert!(
+        run(&r, &sc).iter().any(|f| f.code == Code::ConntrackZoneUnsupported),
+        "T43"
+    );
+}
+
+/// Codex PK11B-T44: an unread MARK target and a partial MARK update are
+/// possible writers of an overlay's mark.
+#[test]
+fn unread_and_partial_writers_end_the_exemption() {
+    let mut sc = scope(&["eth0"], &["lan0"]);
+    sc.overlay_marks = vec![0xca6c];
+    sc.field = 0x0000_0f00;
+    let post = json!({"rule": {"family": "ip", "table": "w", "chain": "post", "handle": 4, "expr": [
+        {"match": {"op": "==", "left": {"meta": {"key": "mark"}}, "right": 51820}}, {"queue": {"num": 0}}]}});
+    let base = |extra: Value| {
+        json!({"nftables": [
+            {"chain": {"family": "ip", "table": "w", "name": "post", "handle": 1, "type": "filter", "hook": "postrouting", "prio": 0, "policy": "accept"}},
+            {"chain": {"family": "ip", "table": "w", "name": "o", "handle": 2, "type": "filter", "hook": "output", "prio": 0, "policy": "accept"}},
+            post.clone(),
+            extra,
+        ]})
+    };
+    let quiet =
+        base(json!({"rule": {"family": "ip", "table": "w", "chain": "o", "handle": 5, "expr": [{"counter": null}]}}));
+    assert!(!run(&quiet, &sc).iter().any(|f| f.code == Code::OffloadNfqueue));
+    let unread = base(
+        json!({"rule": {"family": "ip", "table": "w", "chain": "o", "handle": 5, "expr": [{"xt": {"type": "target", "name": "MARK"}}]}}),
+    );
+    assert!(
+        run(&unread, &sc).iter().any(|f| f.code == Code::OffloadNfqueue),
+        "unread MARK"
+    );
+    let text = "*mangle\n:OUTPUT ACCEPT [0:0]\n-A OUTPUT -j MARK --set-xmark 0xca6c/0xffff\nCOMMIT\n";
+    let legacy = vec![("ip".to_owned(), "mangle".to_owned(), Ok(text.to_owned()))];
+    let r =
+        base(json!({"rule": {"family": "ip", "table": "w", "chain": "o", "handle": 5, "expr": [{"counter": null}]}}));
+    let f = scan(
+        &Inputs {
+            ruleset: Some(&r),
+            legacy: &legacy,
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert!(f.iter().any(|f| f.code == Code::OffloadNfqueue), "partial MARK: {f:#?}");
+}

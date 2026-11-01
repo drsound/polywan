@@ -387,7 +387,7 @@ impl Side {
 
 /// What the scan analyses against: the running configuration's eligible
 /// interfaces and the offload plan.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scope {
     /// The eligible configured interfaces, in slot order.
     pub ends: Vec<String>,
@@ -481,7 +481,8 @@ impl<'a> Scan<'a> {
                 _ => Tri::Maybe,
             },
             Cond::Family { v4, v6 } => match pass {
-                Pass::Bridge => Tri::Maybe,
+                // The zone pass's classes carry no family (PK11B-T43).
+                Pass::Bridge | Pass::Zone => Tri::Maybe,
                 _ => Tri::from(if k.v4 { *v4 } else { *v6 }),
             },
             Cond::Proto(p) => match pass {
@@ -641,9 +642,12 @@ impl<'a> Scan<'a> {
                         break;
                     }
                     Stmt::Vmap(vm) => {
+                        // The exact part as the statements before left it: a
+                        // limit makes the map's verdicts partial (PK11B-T39).
                         self.vmap(
                             vm,
-                            &m,
+                            &m.any,
+                            &exact,
                             &mut live,
                             &mut tainted,
                             &mut back,
@@ -665,9 +669,13 @@ impl<'a> Scan<'a> {
                 tainted = tainted.or(&m.any.and(&live));
             }
         }
+        back_tainted = back_tainted.or(&tainted.and(&live));
+        back = back.or(&live);
+        // A base chain's policy applies to what reaches its end and to what
+        // returns from it, explicitly or through a goto (PK11B-T40).
         if let Some(b) = &chain.base
             && b.policy_drop
-            && !tainted.and(&live).is_empty()
+            && !back_tainted.is_empty()
             && matches!(pass, Pass::Established)
         {
             self.find(
@@ -680,13 +688,11 @@ impl<'a> Scan<'a> {
         }
         if let Some(b) = &chain.base
             && b.policy_drop
-            && !live.is_empty()
+            && !back.is_empty()
             && pass == Pass::Bridge
         {
-            self.bridge_finding(chain, &live, classes, "policy drop", "drops frames");
+            self.bridge_finding(chain, &back, classes, "policy drop", "drops frames");
         }
-        back_tainted = back_tainted.or(&tainted.and(&live));
-        back = back.or(&live);
         memo.insert(key, (back.clone(), back_tainted.clone()));
         (back, back_tainted)
     }
@@ -720,6 +726,10 @@ impl<'a> Scan<'a> {
             Verdict::Return => {
                 *back = back.or(any);
                 *back_tainted = back_tainted.or(&tainted.and(any));
+                // Returned on some packets only (PK11B-T40).
+                if splits {
+                    *back_tainted = back_tainted.or(any);
+                }
                 *live = live.minus(exact);
             }
             Verdict::Jump(t) | Verdict::Goto(t) => {
@@ -751,7 +761,8 @@ impl<'a> Scan<'a> {
     fn vmap(
         &mut self,
         vm: &Vmap,
-        m: &Matched,
+        reached: &Bits,
+        exact_in: &Bits,
         live: &mut Bits,
         tainted: &mut Bits,
         back: &mut Bits,
@@ -777,11 +788,11 @@ impl<'a> Scan<'a> {
         for (values, v) in entries {
             let mut sure = Bits::empty(classes.len());
             let mut any = Bits::empty(classes.len());
-            for i in m.any.ones() {
+            for i in reached.ones() {
                 match self.entry(&vm.key, values, &classes[i], pass) {
                     Tri::True => {
                         any.set(i);
-                        if m.sure.has(i) {
+                        if exact_in.has(i) {
                             sure.set(i);
                         }
                     }
@@ -929,6 +940,18 @@ impl<'a> Scan<'a> {
                 }
                 Stmt::Unknown(u) => {
                     unknown.get_or_insert_with(|| u.clone());
+                }
+                // A map's drop entries are drops too (PK11B-T39).
+                Stmt::Vmap(vm)
+                    if (per_packet || tainted)
+                        && !exempt
+                        && vm.entries.iter().flatten().any(|(_, v)| *v == Verdict::Drop) =>
+                {
+                    established.get_or_insert(if per_packet {
+                        "drops some packets of established connections"
+                    } else {
+                        "drops what earlier rules let through only for some packets"
+                    });
                 }
                 Stmt::Verdict(Verdict::Drop) if (per_packet || tainted) && !exempt => {
                     established.get_or_insert(if per_packet {
@@ -1193,7 +1216,7 @@ pub fn scan(inputs: &Inputs, scope: &Scope) -> Vec<Found> {
                 found.insert(Found {
                     code: Code::OffloadInspectionIncomplete,
                     interface: None,
-                    place: format!("iptables-legacy {family} {table}"),
+                    place: format!("{} {table}", save::legacy_program(family)),
                     rule: String::new(),
                     what: format!("the legacy table could not be read: {}", crate::doc::printable(e, 256)),
                 });

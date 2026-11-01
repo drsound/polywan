@@ -273,6 +273,21 @@ fn number(v: &str) -> Option<u32> {
     }
 }
 
+/// The value a MARK or CONNMARK target writes into the whole mark; `None`
+/// for a partial update (a mask, `--and-mark`, `--or-mark`, …), whose
+/// result depends on the mark already there (PK11B-T44).
+fn full_write(opts: &[Opt]) -> Option<u32> {
+    if opts.len() != 1 {
+        return None;
+    }
+    let (_, v) = ["--set-xmark", "--set-mark"].iter().find_map(|n| values(opts, n))?;
+    let (value, mask) = match v.first()?.split_once('/') {
+        Some((a, b)) => (number(a)?, number(b)?),
+        None => (number(v.first()?)?, u32::MAX),
+    };
+    (mask == u32::MAX).then_some(value)
+}
+
 /// The meaning of a module or target with its options.
 fn meaning(target: bool, name: &str, opts: &[Opt]) -> Vec<Item> {
     use Item::{C, S};
@@ -344,13 +359,10 @@ fn meaning(target: bool, name: &str, opts: &[Opt]) -> Vec<Item> {
             }
             v
         }
-        (true, "MARK") => {
-            let value = ["--set-xmark", "--set-mark"]
-                .iter()
-                .find_map(|n| values(opts, n))
-                .and_then(|(_, v)| v.first().and_then(|m| number(m.split('/').next().unwrap_or(""))));
-            vec![S(Stmt::MarkWrite { copy: false, value })]
-        }
+        (true, "MARK") => vec![S(Stmt::MarkWrite {
+            copy: false,
+            value: full_write(opts),
+        })],
         (true, "CONNMARK") => {
             if values(opts, "--restore-mark").is_some() {
                 vec![S(Stmt::MarkWrite {
@@ -363,11 +375,10 @@ fn meaning(target: bool, name: &str, opts: &[Opt]) -> Vec<Item> {
                     value: None,
                 })]
             } else {
-                let value = ["--set-xmark", "--set-mark"]
-                    .iter()
-                    .find_map(|n| values(opts, n))
-                    .and_then(|(_, v)| v.first().and_then(|m| number(m.split('/').next().unwrap_or(""))));
-                vec![S(Stmt::CtMarkWrite { copy: false, value })]
+                vec![S(Stmt::CtMarkWrite {
+                    copy: false,
+                    value: full_write(opts),
+                })]
             }
         }
         (true, "CT") => {
@@ -422,14 +433,19 @@ fn builtin(table: &str, chain: &str) -> Option<(Hook, i32, Kind)> {
     Some((hook, priority, kind))
 }
 
-/// The chains of an `iptables-legacy-save -t TABLE` output (family `ip` or
-/// `ip6`).
-pub fn legacy_chains(family: &str, table: &str, text: &str) -> Vec<Chain> {
-    let program = if family == "ip6" {
+/// How findings name a legacy family's rules.
+pub fn legacy_program(family: &str) -> &'static str {
+    if family == "ip6" {
         "ip6tables-legacy"
     } else {
         "iptables-legacy"
-    };
+    }
+}
+
+/// The chains of an `iptables-legacy-save -t TABLE` output (family `ip` or
+/// `ip6`).
+pub fn legacy_chains(family: &str, table: &str, text: &str) -> Vec<Chain> {
+    let program = legacy_program(family);
     let Some(t) = parse(text).remove(table) else {
         return Vec::new();
     };

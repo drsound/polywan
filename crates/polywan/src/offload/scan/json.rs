@@ -65,36 +65,54 @@ pub struct Wanted {
     pub saves: BTreeSet<(String, String)>,
 }
 
-/// The most named sets and maps listed for one scan.
-pub const SETS_MAX: usize = 64;
-
 pub fn wanted(ruleset: &Value) -> Wanted {
     let mut w = Wanted::default();
+    // Only the maps and sets a rule references where their elements decide
+    // a path: a vmap's data, an interface match (Codex PK11B-T47).
+    let mut kinds: BTreeMap<SetKey, bool> = BTreeMap::new();
     for o in objects(ruleset) {
-        if let Some(m) = o.get("map").filter(|m| !ours(m)) {
-            if s(m, "map") == "verdict" {
-                w.sets
-                    .push((s(m, "family").into(), s(m, "table").into(), s(m, "name").into(), true));
-            }
+        if let Some(m) = o.get("map").filter(|m| !ours(m))
+            && s(m, "map") == "verdict"
+        {
+            kinds.insert((s(m, "family").into(), s(m, "table").into(), s(m, "name").into()), true);
         } else if let Some(x) = o.get("set").filter(|x| !ours(x))
             && strings(&x["type"]).iter().any(|t| t == "ifname")
         {
-            w.sets
-                .push((s(x, "family").into(), s(x, "table").into(), s(x, "name").into(), false));
-        }
-        if let Some(r) = o.get("rule").filter(|r| !ours(r))
-            && matches!(s(r, "family"), "ip" | "ip6")
-            && r["expr"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e.get("xt"))
-                .any(|x| xt_needs_options(s(x, "type") == "target", s(x, "name")))
-        {
-            w.saves.insert((s(r, "family").into(), s(r, "table").into()));
+            kinds.insert(
+                (s(x, "family").into(), s(x, "table").into(), s(x, "name").into()),
+                false,
+            );
         }
     }
-    w.sets.truncate(SETS_MAX);
+    let mut referenced: BTreeSet<SetKey> = BTreeSet::new();
+    for r in objects(ruleset).filter_map(|o| o.get("rule")).filter(|r| !ours(r)) {
+        let (family, table) = (s(r, "family"), s(r, "table"));
+        for e in r["expr"].as_array().into_iter().flatten() {
+            let name = e["vmap"]["data"].as_str().or_else(|| {
+                let m = &e["match"];
+                matches!(
+                    m["left"]["meta"]["key"].as_str(),
+                    Some("iifname" | "oifname" | "iif" | "oif" | "ibrname" | "obrname")
+                )
+                .then(|| m["right"].as_str())
+                .flatten()
+            });
+            if let Some(n) = name.and_then(|n| n.strip_prefix('@')) {
+                referenced.insert((family.into(), table.into(), n.into()));
+            }
+            if let Some(x) = e.get("xt")
+                && matches!(family, "ip" | "ip6")
+                && xt_needs_options(s(x, "type") == "target", s(x, "name"))
+            {
+                w.saves.insert((family.into(), table.into()));
+            }
+        }
+    }
+    for k in referenced {
+        if let Some(map) = kinds.get(&k) {
+            w.sets.push((k.0, k.1, k.2, *map));
+        }
+    }
     w
 }
 
@@ -375,10 +393,17 @@ impl Ctx<'_> {
                             let found = line.and_then(|l| l.module(target, name, *n));
                             *n += 1;
                             found.unwrap_or_else(|| {
-                                vec![Item::C(Cond::Unknown(format!(
+                                let what = format!(
                                     "iptables-nft's {name} {}, whose options PolyWAN could not read",
                                     if target { "target" } else { "match" }
-                                )))]
+                                );
+                                // An unread target is an unknown effect (a
+                                // possible mark writer, PK11B-T44).
+                                vec![if target {
+                                    Item::S(Stmt::Unknown(what))
+                                } else {
+                                    Item::C(Cond::Unknown(what))
+                                }]
                             })
                         }
                     }
@@ -422,7 +447,22 @@ impl Ctx<'_> {
             "queue" => Stmt::Queue,
             "set" | "map" | "meter" => Stmt::Rewrite("updates a set from traffic"),
             "reset" => Stmt::Rewrite("removes TCP options"),
-            "vmap" => Stmt::Vmap(self.vmap(v)),
+            "vmap" => {
+                // A map that changes with traffic, or keyed by what differs
+                // between packets, acts on some packets (PK11B-T39).
+                let changing = v["data"]
+                    .as_str()
+                    .and_then(|n| n.strip_prefix('@'))
+                    .and_then(|n| self.set(n))
+                    .is_some_and(|s| s.changing);
+                let mut items = vec![S(Stmt::Vmap(self.vmap(v)))];
+                match generic(&v["key"]) {
+                    c @ (Cond::PerPacket(_) | Cond::Unknown(_)) => items.push(Item::C(c)),
+                    _ if changing => items.push(Item::C(Cond::PerPacket("a map that changes with traffic"))),
+                    _ => {}
+                }
+                return items;
+            }
             other => Stmt::Unknown(format!("the statement {other}")),
         })]
     }
@@ -452,8 +492,17 @@ impl Ctx<'_> {
         Vmap { key, entries }
     }
 
-    /// Names of an interface match's right side.
+    /// Names of an interface match's right side; an interface index (a
+    /// number) is not a name (PK11B-T41).
     fn names(&self, right: &Value, negated: bool) -> Names {
+        let indices = right.is_number() || right["set"].as_array().is_some_and(|a| a.iter().any(Value::is_number));
+        if indices {
+            return Names {
+                names: Vec::new(),
+                negated,
+                unknown: true,
+            };
+        }
         if let Some(n) = right.as_str().and_then(|r| r.strip_prefix('@')) {
             return match self.set(n).and_then(|s| s.elems.as_ref()) {
                 Some(e) => Names::of(e.iter().flat_map(|(k, _)| k.clone()).collect(), negated),
@@ -471,7 +520,12 @@ impl Ctx<'_> {
         let op = m["op"].as_str().unwrap_or("==");
         let neg = op == "!=";
         let (left, right) = (&m["left"], &m["right"]);
+        // A named set's values are read only for interface names: other
+        // keys compared with one are unknown values, never an impossible
+        // match (PK11B-T41).
+        let named = right.as_str().is_some_and(|r| r.starts_with('@'));
         let plain = matches!(op, "==" | "!=" | "in");
+        let typed = plain && !named;
         let mut out = Vec::new();
         // A lookup in a set whose contents change with traffic.
         if let Some(n) = right.as_str().and_then(|r| r.strip_prefix('@')) {
@@ -491,15 +545,15 @@ impl Ctx<'_> {
                 "ibrname" if plain => Cond::BrIn(self.names(right, neg)),
                 "obrname" if plain => Cond::BrOut(self.names(right, neg)),
                 "mark" => match right.as_u64().and_then(|v| u32::try_from(v).ok()) {
-                    Some(value) if plain => Cond::Mark {
+                    Some(value) if typed => Cond::Mark {
                         value,
                         mask: u32::MAX,
                         negated: neg,
                     },
                     _ => Cond::Selector,
                 },
-                "nfproto" if plain => family(&strings(right), neg),
-                "l4proto" if plain => protos(&strings(right), neg),
+                "nfproto" if typed => family(&strings(right), neg),
+                "l4proto" if typed => protos(&strings(right), neg),
                 "length" => Cond::PerPacket("the packet length"),
                 "priority" => Cond::PerPacket("the packet priority"),
                 "cpu" | "random" => Cond::PerPacket("state that changes with traffic"),
@@ -511,10 +565,10 @@ impl Ctx<'_> {
                 other => Cond::Unknown(format!("meta {other}")),
             }
         } else if let Some(p) = left.get("payload") {
-            return payload(p, right, op);
+            return payload(p, right, if named { "lookup" } else { op });
         } else if let Some(k) = left["ct"]["key"].as_str() {
             match k {
-                "state" if plain => {
+                "state" if typed => {
                     let states = strings(right);
                     let has = |s: &str| states.iter().any(|x| x == s);
                     Cond::State {
@@ -522,8 +576,8 @@ impl Ctx<'_> {
                         invalid: has("invalid") != neg,
                     }
                 }
-                "l3proto" if plain => family(&strings(right), neg),
-                "protocol" if plain => protos(&strings(right), neg),
+                "l3proto" if typed => family(&strings(right), neg),
+                "protocol" if typed => protos(&strings(right), neg),
                 "bytes" | "packets" | "avgpkt" => Cond::PerPacket("a connection's byte or packet count"),
                 "expiration" => Cond::PerPacket("a connection's remaining lifetime"),
                 "state" | "l3proto" | "protocol" | "mark" | "status" | "direction" | "helper" | "zone" | "label"
@@ -594,6 +648,7 @@ fn protos(names: &[String], neg: bool) -> Cond {
 
 fn payload(p: &Value, right: &Value, op: &str) -> Vec<Item> {
     use Item::C;
+    // `lookup`: compared with a named set, whose values are not read.
     let plain = matches!(op, "==" | "!=" | "in");
     let neg = op == "!=";
     if p.get("base").is_some() {
@@ -637,27 +692,56 @@ fn payload(p: &Value, right: &Value, op: &str) -> Vec<Item> {
     v
 }
 
-/// The class of a generic expression: constant over a connection, per
-/// packet, or unknown.
+/// The class of a generic expression, from its leaves (PK11B-T42):
+/// constant over a connection, per packet, or unknown. A `fib` lookup is a
+/// selector: other than the reverse-path checks FR-OFL-7 exempts, its
+/// answer changes only with routes and rules, whose changes retire every
+/// accelerated connection (FR-OFL-5), with a TOS (`offload_foreign_routing`)
+/// or with a packet mark written per packet (`offload_mark_write`).
 fn generic(e: &Value) -> Cond {
     let Some((k, v)) = e.as_object().and_then(|o| o.iter().next()) else {
         return Cond::Selector;
     };
+    let worst = |parts: Vec<Cond>| {
+        parts
+            .iter()
+            .find(|c| matches!(c, Cond::Unknown(_)))
+            .or_else(|| parts.iter().find(|c| matches!(c, Cond::PerPacket(_))))
+            .cloned()
+            .unwrap_or(Cond::Selector)
+    };
     match k.as_str() {
-        "fib" | "rt" | "socket" | "osf" | "ipsec" | "jhash" | "symhash" | "meta" | "ct" | "payload" => Cond::Selector,
+        "payload" => {
+            if v.get("base").is_some() {
+                return Cond::PerPacket("raw packet payload");
+            }
+            match (s(v, "protocol"), s(v, "field")) {
+                ("ip", "saddr" | "daddr" | "protocol" | "version")
+                | ("ip6", "saddr" | "daddr" | "nexthdr" | "version" | "flowlabel")
+                | ("tcp" | "udp" | "th", "sport" | "dport")
+                | ("ether" | "vlan" | "arp", _) => Cond::Selector,
+                _ => Cond::PerPacket("packet header fields"),
+            }
+        }
+        "meta" => match s(v, "key") {
+            "length" | "priority" | "cpu" | "random" | "time" | "day" | "hour" => {
+                Cond::PerPacket("fields that differ between packets")
+            }
+            _ => Cond::Selector,
+        },
+        "ct" => match s(v, "key") {
+            "bytes" | "packets" | "avgpkt" | "expiration" => Cond::PerPacket("a connection's counters"),
+            _ => Cond::Selector,
+        },
+        "fib" | "rt" | "socket" | "osf" | "ipsec" | "symhash" => Cond::Selector,
+        "jhash" => generic(&v["expr"]),
         "numgen" => Cond::PerPacket("state that changes with traffic"),
         "tcp option" | "exthdr" | "ip option" | "sctp chunk" | "dccp option" => {
             Cond::PerPacket("packet header options")
         }
-        "concat" | "&" | "|" | "^" | "<<" | ">>" => {
-            let parts: Vec<Cond> = v.as_array().into_iter().flatten().map(generic).collect();
-            parts
-                .iter()
-                .find(|c| matches!(c, Cond::Unknown(_)))
-                .or_else(|| parts.iter().find(|c| matches!(c, Cond::PerPacket(_))))
-                .cloned()
-                .unwrap_or(Cond::Selector)
-        }
+        "concat" | "&" | "|" | "^" | "<<" | ">>" => worst(v.as_array().into_iter().flatten().map(generic).collect()),
+        "map" => worst(vec![generic(&v["key"])]),
+        _ if v.is_null() || v.is_number() || v.is_string() => Cond::Selector,
         other => Cond::Unknown(other.to_owned()),
     }
 }
