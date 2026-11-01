@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::config::{AutoOr, Config, Diagnostic, FirewallMode, Resolved};
+use crate::config::{AutoOr, Config, Diagnostic, FirewallMode, FlowOffload, Resolved};
 use crate::discover;
 use crate::doc::{CheckSeverity, Code, Object, ObjectKind};
 use crate::model::Family;
@@ -181,6 +181,107 @@ pub fn offload_udp_timeout(cfg: &Resolved, release: Option<&crate::offload::kern
             summary,
             detail,
         );
+    }
+    f
+}
+
+/// The offload scanner's findings (FR-OFL-7, FR-OFL-8, FR-CT-4; texts
+/// drafted in session 11b-7, awaiting the owner's approval):
+/// `conntrack_zone_unsupported` always, the offload codes only while
+/// offload could be active (`offload`).
+pub fn offload_scan(found: &[crate::offload::scan::Found], mode: FlowOffload, offload: bool) -> Findings {
+    use crate::offload::scan::Found;
+    let mut f = Findings::default();
+    let auto = mode == FlowOffload::Auto;
+    let suspended = |confirmed: bool| auto || (confirmed && mode == FlowOffload::On);
+    let rule_object = |x: &Found| {
+        let r = if x.rule.is_empty() {
+            x.place.clone()
+        } else {
+            format!("{}: {}", x.place, x.rule)
+        };
+        Object::new(ObjectKind::Rule, &r)
+    };
+    let rule_text = |x: &Found| {
+        if x.rule.is_empty() {
+            x.place.clone()
+        } else {
+            format!("rule \"{}\" of {}", x.rule, x.place)
+        }
+    };
+    let on_note =
+        " Set flow_offload = \"on\" to keep offload active anyway: accelerated connections then skip the rule.";
+    for x in found {
+        let r = rule_text(x);
+        let what = &x.what;
+        match x.code {
+            Code::ConntrackZoneUnsupported => {
+                let i = x.interface.as_deref().unwrap_or("?");
+                f.summarised(
+                    x.code,
+                    CheckSeverity::Warning,
+                    Object::new(ObjectKind::Interface, i),
+                    format!("{i}'s traffic gets {what} ({r})"),
+                    format!("Remove the rule that gives {i}'s traffic {what} (on Proxmox, the firewall setting that adds it), or run PolyWAN in a routed virtual machine. Why: PolyWAN keeps connections on their line only in the default conntrack zone."),
+                );
+            }
+            _ if !offload => {}
+            Code::OffloadConntrackZone => {
+                let i = x.interface.as_deref().unwrap_or("?");
+                f.summarised(
+                    x.code,
+                    CheckSeverity::Warning,
+                    Object::new(ObjectKind::Interface, i),
+                    format!("flow offload is suspended: {i}'s traffic gets {what} ({r})"),
+                    format!("See conntrack_zone_unsupported for {i}. Why: the flowtable finds connections only in the default conntrack zone."),
+                );
+            }
+            Code::OffloadBridgeFilter => {
+                let b = x.interface.as_deref().unwrap_or("?");
+                f.summarised(
+                    x.code,
+                    CheckSeverity::Warning,
+                    Object::new(ObjectKind::Interface, b),
+                    format!("flow offload is suspended for {b}: {r} {what} on the bridge"),
+                    format!("Remove the bridge filtering for traffic that PolyWAN routes through {b}, or set offload = false on its downlink to make the choice explicit. Why: accelerated packets enter the flowtable at the bridge's ports and skip the bridge's own filtering."),
+                );
+            }
+            Code::OffloadNfqueue => f.summarised(
+                x.code,
+                CheckSeverity::Warning,
+                rule_object(x),
+                format!("flow offload is suspended: {r} {what}"),
+                "Limit the rule to new connections (ct state new) if the program needs only their first packets, or keep offload suspended. Why: accelerated packets never reach the queue, so the program would stop seeing the connections' traffic; this holds also with flow_offload = \"on\".".to_owned(),
+            ),
+            Code::OffloadEstablishedRule | Code::OffloadIptablesLegacy | Code::OffloadChainPriority => {
+                let summary = if suspended(false) {
+                    format!("flow offload is suspended: {r} {what}")
+                } else {
+                    format!("{r} {what}, which accelerated connections skip")
+                };
+                let remedy = if x.code == Code::OffloadChainPriority {
+                    "Give the chain a priority below 2147483647. Why: chains of equal priority run in an order that depends on when they were registered, so PolyWAN cannot tell whether connections are accelerated before or after them.".to_owned()
+                } else {
+                    format!("Change the rule so that it acts on whole connections (for example only on new ones) or remove it. Why: after a connection's first packets, accelerated packets skip the firewall's rules, so a rule that acts on some packets of an established connection would stop applying to them.{}", if auto { on_note } else { "" })
+                };
+                f.summarised(x.code, CheckSeverity::Warning, rule_object(x), summary, remedy);
+            }
+            Code::OffloadMarkWrite => f.summarised(
+                x.code,
+                CheckSeverity::Warning,
+                rule_object(x),
+                format!("{r} {what} of established traffic, which accelerated connections skip"),
+                "If the mark needs setting once per connection, limit the rule to new connections and restore it with meta mark set ct mark; otherwise set flow_offload = \"off\". Why: accelerated packets skip the rule, so what reads the mark later (routing, shaping, other rules) sees the connection's first value.".to_owned(),
+            ),
+            Code::OffloadInspectionIncomplete => f.summarised(
+                x.code,
+                CheckSeverity::Warning,
+                rule_object(x),
+                format!("PolyWAN cannot tell whether {r} suits flow offload: {what}"),
+                "Check that the rule does not need to see every packet of established connections; if it does, set flow_offload = \"off\". Why: offload stays active, and accelerated packets skip the rule after a connection's first packets.".to_owned(),
+            ),
+            _ => {}
+        }
     }
     f
 }

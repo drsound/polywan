@@ -290,6 +290,8 @@ pub enum Done {
         /// The terse ruleset: the flowtables (FR-CT-2) and the writers of
         /// other tables (§7.4).
         ruleset: Result<Value, String>,
+        /// The offload scanner's other sources, with the ruleset (FR-OFL-8).
+        scan: Option<nftctl::ScanSources>,
     },
     NftCounters {
         seq: u64,
@@ -1054,11 +1056,20 @@ struct TwoPhases {
 async fn inspect_lane(mut jobs: mpsc::Receiver<InspectJob>, done: mpsc::Sender<Item>) {
     while let Some(job) = jobs.recv().await {
         let report = match job {
-            InspectJob::Inspect { seq, nft } => Done::NftInspected {
-                seq,
-                table: nftctl::table(&nft).await,
-                ruleset: nftctl::ruleset(&nft).await,
-            },
+            InspectJob::Inspect { seq, nft } => {
+                let table = nftctl::table(&nft).await;
+                let ruleset = nftctl::ruleset(&nft).await;
+                let scan = match &ruleset {
+                    Ok(r) => Some(nftctl::scan_sources(&nft, r).await),
+                    Err(_) => None,
+                };
+                Done::NftInspected {
+                    seq,
+                    table,
+                    ruleset,
+                    scan,
+                }
+            }
             InspectJob::Counters {
                 seq,
                 nft,

@@ -584,6 +584,94 @@ pub async fn iptables_raw(
     Ok(out)
 }
 
+/// What the offload scanner reads besides the ruleset (design note 11,
+/// "11b session 7"): the named sets and verdict maps the rules reference,
+/// iptables-nft's saved tables whose `xt` options matter, iptables-legacy's
+/// tables and the loaded ebtables-legacy tables (owner O8, O9).
+#[derive(Clone, Debug, Default)]
+pub struct ScanSources {
+    pub sets: Vec<Value>,
+    pub nft_saved: Vec<(String, String, Result<String, String>)>,
+    pub legacy: Vec<(String, String, Result<String, String>)>,
+    pub ebtables: Vec<(String, Result<String, String>)>,
+}
+
+/// A bounded run of a listing program: its output, or an error for a
+/// failure, a truncated output or a diagnostic of rules it could not
+/// decode (Codex PK11B-T30: `iptables-nft-save` prints a rule it failed to
+/// convert, then reports the failure).
+async fn listing(program: &str, args: &[&str]) -> Result<String, String> {
+    let spec = crate::subprocess::Spec {
+        program: program.into(),
+        args: args.iter().map(|a| (*a).into()).collect(),
+        env: Vec::new(),
+        uid: 0,
+        gid: 0,
+        input: Vec::new(),
+        capture_stdout: true,
+        supervise_descendants: false,
+        input_may_go_unread: true,
+        timeout: Duration::from_secs(5),
+    };
+    let o = crate::subprocess::run(&spec).await;
+    let stderr = o.stderr.escaped();
+    if !o.end.success() {
+        return Err(format!("{program}: {} {stderr}", o.end));
+    }
+    if o.stdout.truncated {
+        return Err(format!("{program}: the listing exceeds what is read"));
+    }
+    if stderr.contains("Cannot decode") || stderr.contains("incompatible") || stderr.contains("unsupported") {
+        return Err(format!("{program}: {stderr}"));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout.data).into_owned())
+}
+
+/// The scanner's other sources for `ruleset` (FR-OFL-8). The legacy tables
+/// are those the kernel lists for PolyWAN's namespace, so that no read
+/// loads a module; ebtables-legacy has no such list, and reading a table
+/// whose module is loaded creates it, empty, in PolyWAN's namespace when
+/// only another namespace used it (owner O8).
+pub async fn scan_sources(nft: &Path, ruleset: &Value) -> ScanSources {
+    let wanted = crate::offload::scan::json::wanted(ruleset);
+    let mut out = ScanSources::default();
+    for (family, table, name, map) in &wanted.sets {
+        let kind = if *map { "map" } else { "set" };
+        if let Ok(v) = json(nft, &["-j", "list", kind, family, table, name]).await {
+            out.sets.push(v);
+        }
+    }
+    for (family, table) in &wanted.saves {
+        let program = if family == "ip6" {
+            "ip6tables-nft-save"
+        } else {
+            "iptables-nft-save"
+        };
+        let saved = listing(program, &["-t", table]).await;
+        out.nft_saved.push((family.clone(), table.clone(), saved));
+    }
+    for (family, names, program) in [
+        ("ip", "/proc/net/ip_tables_names", "iptables-legacy-save"),
+        ("ip6", "/proc/net/ip6_tables_names", "ip6tables-legacy-save"),
+    ] {
+        // procfs and sysfs answer at once: no blocking worth a thread.
+        let Ok(text) = std::fs::read_to_string(names) else {
+            continue;
+        };
+        for table in text.split_whitespace() {
+            let saved = listing(program, &["-t", table]).await;
+            out.legacy.push((family.to_owned(), table.to_owned(), saved));
+        }
+    }
+    for table in ["filter", "nat", "broute"] {
+        if std::fs::metadata(format!("/sys/module/ebtable_{table}")).is_ok() {
+            let listed = listing("ebtables-legacy", &["-t", table, "-L"]).await;
+            out.ebtables.push((table.to_owned(), listed));
+        }
+    }
+    out
+}
+
 /// The JSON listing of PolyWAN's named counters (FR-FW-7, FR-KS-6); with
 /// `record`, of its whole table, for the records of rejected packets with
 /// their counts as well (FR-KS-9): one `nft` run for both. Without the

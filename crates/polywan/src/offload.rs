@@ -179,6 +179,62 @@ pub fn plan(
     }
 }
 
+/// The scanner's scope (FR-OFL-8): the configured interfaces by the
+/// generator's names (the zone pass, also without offload) and, while
+/// offload can be active, every eligible interface as an end (a suspended
+/// bridge included, so that its filter's end is seen), the admitted pairs
+/// (FR-OFL-4), the stacks' devices and the bridges' ports.
+pub fn scan_scope(
+    names: &nft::Snapshot,
+    plan: Option<&Plan>,
+    links: &BTreeMap<u32, ObservedLink>,
+    overlay_marks: Vec<u32>,
+    field: u32,
+) -> scan::Scope {
+    let mut s = scan::Scope {
+        overlay_marks,
+        field,
+        ..scan::Scope::default()
+    };
+    for n in names.uplinks.values().chain(names.downlinks.values()) {
+        if !s.configured.contains(n) {
+            s.configured.push(n.clone());
+        }
+    }
+    let Some(p) = plan.filter(|p| p.inactive.is_none()) else {
+        return s;
+    };
+    let mut downlink = Vec::new();
+    for i in &p.interfaces {
+        let Eligibility::Eligible(stack) = &i.eligibility else {
+            continue;
+        };
+        if s.ends.contains(&i.name) {
+            continue;
+        }
+        s.ends.push(i.name.clone());
+        downlink.push(i.uplink.is_none());
+        s.devices.extend(stack.iter().cloned());
+        let bridge = links
+            .values()
+            .any(|l| l.name == i.name && l.kind.as_deref() == Some("bridge"));
+        if bridge {
+            s.bridges.insert(
+                i.name.clone(),
+                stack.iter().filter(|d| **d != i.name).cloned().collect(),
+            );
+        }
+    }
+    for a in 0..s.ends.len() {
+        for b in 0..s.ends.len() {
+            if a != b && (downlink[a] || downlink[b]) {
+                s.pairs.push((a, b));
+            }
+        }
+    }
+    s
+}
+
 /// Why the planned table leaves the offload objects out for now, without
 /// a suspension: no state change is reported meanwhile (FR-OFL-9; owner,
 /// 2026-10-31).
@@ -232,6 +288,10 @@ pub struct Runtime {
     /// PK11A-R19).
     pub neigh: neigh::Cache,
     pub neigh_synced: bool,
+    /// The ruleset scanner completed once since the start: until then no
+    /// object is installed, so that a start with an incompatible ruleset
+    /// never installs them (design note 11 D8).
+    pub scanned: bool,
     /// The devices the subscription watches (Codex PK11A-R23, Fable
     /// PK11A-F29), and the subscription itself, running only while offload
     /// can be active (security review 11a 3b2, I3), with the count of those
@@ -388,6 +448,7 @@ impl Runtime {
             started: false,
             neigh: neigh::Cache::default(),
             neigh_synced: false,
+            scanned: false,
             neigh_watched: BTreeSet::new(),
             neigh_task: None,
             neigh_generation: 0,

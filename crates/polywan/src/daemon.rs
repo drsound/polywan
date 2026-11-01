@@ -534,6 +534,8 @@ struct NftFindings {
     /// rules from its own listing.
     sip: Vec<Finding>,
     sip_iptables: Vec<Finding>,
+    /// The offload scanner's findings (FR-OFL-7, FR-CT-4).
+    scan: Vec<Finding>,
 }
 
 impl NftFindings {
@@ -547,6 +549,7 @@ impl NftFindings {
             .chain(&self.forks)
             .chain(&self.sip)
             .chain(&self.sip_iptables)
+            .chain(&self.scan)
     }
 }
 
@@ -573,6 +576,18 @@ fn replace_findings(old: &mut Vec<Finding>, new: Vec<Finding>) -> bool {
 fn sip_findings(found: &checks::Findings, since: &str) -> Vec<Finding> {
     found.items.iter().filter_map(|d| d.status_finding(since)).collect()
 }
+
+/// The offload reasons the ruleset scanner sets and clears (FR-OFL-7).
+const SCANNED: [Code; 8] = [
+    Code::OffloadEstablishedRule,
+    Code::OffloadNfqueue,
+    Code::OffloadMarkWrite,
+    Code::OffloadChainPriority,
+    Code::OffloadIptablesLegacy,
+    Code::OffloadConntrackZone,
+    Code::OffloadBridgeFilter,
+    Code::OffloadInspectionIncomplete,
+];
 
 /// The status findings of the writers of PolyWAN's labels and marks
 /// (FR-CT-6, FR-ROUTE-10) among a ruleset inspection's.
@@ -2643,6 +2658,73 @@ impl Daemon {
             .collect()
         };
         self.status_dirty |= replace_findings(&mut self.nft_findings.external, findings);
+    }
+
+    /// The offload scanner over a ruleset listing and its other sources
+    /// (FR-OFL-7, FR-OFL-8, FR-CT-4): the findings the status shows and
+    /// offload's reasons; a failed listing keeps both.
+    fn record_scan(
+        &mut self,
+        ruleset: &std::result::Result<serde_json::Value, String>,
+        sources: Option<nftctl::ScanSources>,
+    ) {
+        use crate::offload::scan;
+        use crate::offload::state::Reason;
+        let (Ok(r), Some(s)) = (ruleset, sources) else {
+            return;
+        };
+        let names = nft::Snapshot::from_config(&self.cfg);
+        let field = self.cfg.routing.fwmark_mask.mask();
+        let marks: Vec<u32> = self.overlays.own_marks(field).into_iter().map(|(_, v, _)| v).collect();
+        let plan = self.offload.as_ref().and_then(|rt| rt.plan.as_ref());
+        let scope = crate::offload::scan_scope(&names, plan, &self.system.links, marks, field);
+        let found = scan::scan(
+            &scan::Inputs {
+                ruleset: Some(r),
+                sets: &s.sets,
+                nft_saved: &s.nft_saved,
+                legacy: &s.legacy,
+                ebtables: &s.ebtables,
+            },
+            &scope,
+        );
+        let offload = plan.is_some_and(|p| p.inactive.is_none());
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let findings = sip_findings(
+            &checks::offload_scan(&found, self.cfg.routing.flow_offload, offload),
+            &since,
+        );
+        self.status_dirty |= replace_detected(&mut self.nft_findings.scan, findings, &mut self.pending_events);
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        let reasons: BTreeSet<Reason> = found
+            .iter()
+            .filter(|f| f.code != Code::ConntrackZoneUnsupported)
+            .map(|f| Reason {
+                code: f.code,
+                // Per bridge or per interface where the code says so.
+                interface: matches!(f.code, Code::OffloadBridgeFilter | Code::OffloadConntrackZone)
+                    .then(|| f.interface.clone())
+                    .flatten(),
+            })
+            .collect();
+        let held: Vec<Reason> = rt
+            .state
+            .reasons()
+            .keys()
+            .filter(|r| SCANNED.contains(&r.code) && !reasons.contains(r))
+            .cloned()
+            .collect();
+        let mut changed = false;
+        for r in held {
+            changed |= rt.state.set(r, false, &since);
+        }
+        for r in reasons {
+            changed |= rt.state.set(r, true, &since);
+        }
+        rt.scanned = true;
+        self.dirty |= changed || offload;
     }
 
     /// Other software's writers of PolyWAN's labels and marks, from a
@@ -7091,7 +7173,7 @@ impl Daemon {
         // that moved before the first dump would never retire (Codex
         // PK11A-R19); the plan is computed meanwhile (Fable PK11A-F30), the
         // state reported once the dump completed or failed (R28).
-        let pending = !rt.neigh_synced && !self.neigh_resync;
+        let pending = (!rt.neigh_synced && !self.neigh_resync) || !rt.scanned;
         let (objects, transition) = rt.objects(&self.cfg, &names, &inputs, pending);
         if let Some(t) = transition {
             info!("offload_changed: {}", t.summary);
@@ -8091,11 +8173,19 @@ impl Daemon {
         // FR-OFL-5: every generation the attribution does not give to
         // PolyWAN retires; a transaction on no table of PolyWAN's is never
         // its own (design note 11 D6).
+        // The scanner's verdict follows other software's changes within 1 s
+        // (FR-OFL-8): an inspection, coalesced with one in flight.
         match &e {
-            Event::Transaction { tables, .. } if !ours(tables) => self.offload_event(Cause::Ruleset),
+            Event::Transaction { tables, .. } if !ours(tables) => {
+                self.offload_event(Cause::Ruleset);
+                self.inspect_nft(false);
+            }
             // The kernel's own change of another table (an owner's table
             // released, security L2 of 3b1).
-            Event::Kernel(tables) if !ours(tables) => self.offload_event(Cause::Ruleset),
+            Event::Kernel(tables) if !ours(tables) => {
+                self.offload_event(Cause::Ruleset);
+                self.inspect_nft(false);
+            }
             Event::Overrun => self.offload_overrun(),
             _ => {}
         }
@@ -8799,7 +8889,12 @@ impl Daemon {
                 removed,
                 fenced,
             } => self.nft_applied(seq, result, listing, removed, fenced),
-            Done::NftInspected { seq, table, ruleset } => {
+            Done::NftInspected {
+                seq,
+                table,
+                ruleset,
+                scan,
+            } => {
                 if let Some((_, changes, dispatched)) = self.inspection.take_if(|(s, ..)| *s == seq) {
                     let full = std::mem::take(&mut self.inspection_full);
                     let after = self.inspect_after.take();
@@ -8829,6 +8924,9 @@ impl Daemon {
                     }
                     self.record_flowtables(&ruleset, full);
                     self.record_writers(&ruleset);
+                    if !stale {
+                        self.record_scan(&ruleset, scan);
+                    }
                     if full && inspected && !stale && !self.inspect_again {
                         self.full_round_done(false);
                     }
@@ -8904,6 +9002,9 @@ impl Daemon {
         let mut int = signal(SignalKind::interrupt())?;
         let mut hup = signal(SignalKind::hangup())?;
         let mut next_full = Instant::now() + self.cfg.routing.reconcile_interval;
+        // The scanner's first verdict before offload's objects are installed
+        // (design note 11 D8), after the table's installation if in flight.
+        self.inspect_nft(false);
         loop {
             // Offload's plan, its suspension and its retirement come before
             // the pass's barriers (Codex PK11-D3): the pass's nftables step
