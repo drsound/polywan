@@ -26,6 +26,11 @@ pub const SAMPLE_EVERY: Duration = Duration::from_secs(30);
 /// of the sets (a retirement, a replacement, a removal) discarded it.
 pub const SAMPLE_AGAIN: Duration = Duration::from_secs(5);
 
+/// How long after a retirement's completion a sample waits: until the old
+/// flowtable's deferred destruction, returned connections keep conntrack's
+/// offload flag, which the count of the flowtable's connections reads.
+pub const SAMPLE_SETTLE: Duration = Duration::from_secs(1);
+
 /// How long a sample's dumps may take, each set's and the conntrack
 /// table's: past it the value is unavailable.
 pub const SAMPLE_DEADLINE: Duration = Duration::from_secs(5);

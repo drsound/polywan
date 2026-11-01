@@ -365,10 +365,12 @@ pub fn read(
 
 impl Runtime {
     pub fn new(kernel: Option<Release>) -> Runtime {
+        // FR-OFL-10's repair retirements before 6.14.
+        let repairs = kernel.as_ref().is_some_and(|k| k.version < (6, 14, 0));
         Runtime {
             kernel,
             state: state::Offload::default(),
-            retire: retire::Retirements::default(),
+            retire: retire::Retirements::new(repairs),
             plan: None,
             started: false,
             neigh: neigh::Cache::default(),

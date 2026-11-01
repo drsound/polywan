@@ -25,27 +25,6 @@ fn tcp_entry(t: &Topology, src: IpAddr, dst: IpAddr) -> Result<Option<Entry>> {
         .find(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == dst && e.original.src == src))
 }
 
-/// Waits until the entry from the LAN client to `dst` is accelerated
-/// (`offloaded`) or not.
-fn wait_offloaded(t: &Topology, dst: IpAddr, offloaded: bool, timeout: Duration) -> Result<Entry> {
-    wait_offloaded_from(t, lan_client(Family::of(dst)), dst, offloaded, timeout)
-}
-
-/// [`wait_offloaded`] for the entry from `src`.
-fn wait_offloaded_from(t: &Topology, src: IpAddr, dst: IpAddr, offloaded: bool, timeout: Duration) -> Result<Entry> {
-    let mut last = None;
-    t.wait_for(
-        &format!("the connection from {src} to {dst} offloaded = {offloaded}"),
-        timeout,
-        || {
-            last = tcp_entry(t, src, dst)?;
-            Ok(last.as_ref().is_some_and(|e| e.offloaded() == offloaded))
-        },
-    )
-    .with_context(|| format!("the last entry seen: {last:?}"))?;
-    last.context("checked")
-}
-
 /// The handle of PolyWAN's flowtable: a retirement destroys it (every
 /// accelerated connection with it, S11a) and creates a new one.
 fn flowtable_handle(t: &Topology) -> Result<u64> {
@@ -82,15 +61,17 @@ fn start_prepared(t: &Topology, mut f: Polywan) -> Result<Polywan> {
     Ok(f)
 }
 
+/// The retirements begun and ended (completed or failed), from the log.
+fn retirement_counts(f: &Polywan) -> (usize, usize) {
+    let log = f.log();
+    let ended = log.matches("offload retirement completed").count() + log.matches("offload retirement failed:").count();
+    (log.matches("offload retirement begins").count(), ended)
+}
+
 /// Waits until no retirement is in flight and none began for a second:
 /// neighbours that a loaded start learns late retire on their own.
 fn wait_quiet(t: &Topology, f: &Polywan) -> Result<()> {
-    let counts = || {
-        let log = f.log();
-        let ended =
-            log.matches("offload retirement completed").count() + log.matches("offload retirement failed:").count();
-        (log.matches("offload retirement begins").count(), ended)
-    };
+    let counts = || retirement_counts(f);
     let mut last = counts();
     let mut since = std::time::Instant::now();
     t.wait_for("the retirements to settle", Duration::from_secs(20), || {
@@ -102,6 +83,23 @@ fn wait_quiet(t: &Topology, f: &Polywan) -> Result<()> {
         Ok(now.0 == now.1 && since.elapsed() >= Duration::from_secs(1))
     })
     .map(|_| ())
+}
+
+/// An observation of `meter` during which no retirement ran (a window
+/// that a retirement overlaps can show one connection returned and another
+/// admitted after it, never both accelerated: seen under load, 2026-11-01);
+/// repeated until one is, at most 10 times.
+fn observe_without_retirement(t: &Topology, f: &Polywan, meter: &Meter) -> Result<Vec<Obs>> {
+    let counts = || retirement_counts(f);
+    for _ in 0..10 {
+        let before = counts();
+        let seen = meter.observe(t)?;
+        let after = counts();
+        if before == after && after.0 == after.1 {
+            return Ok(seen);
+        }
+    }
+    anyhow::bail!("a retirement during each of 10 observations\n{}", log_tail(f))
 }
 
 /// The daemon log's last lines, for a failure's context.
@@ -164,12 +162,26 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
     let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
     assert!(listed.contains("lan") && listed.contains("hook ingress"), "{listed}");
     let dsts = [plan::server(Family::V4, 1), plan::server(Family::V6, 1)];
+    // Acceleration judged by the flows' packets ([`Path`]): after a route
+    // change's retirement the flag can miss a re-accelerated connection.
+    let meter = Meter::new(&t, "m7meter", &tcp_rules(&[(dsts[0], None), (dsts[1], None)]))?;
+    let accelerated = |i: usize, what: &str| -> Result<()> {
+        meter
+            .wait(
+                &t,
+                &format!("the flow to {} {what}", dsts[i]),
+                i,
+                Path::Accelerated,
+                Duration::from_secs(5),
+            )
+            .with_context(|| format!("{}\n{}", offload_objects(&t), log_tail(&f)))
+    };
     let _flows: Vec<_> = dsts
         .iter()
         .map(|d| t.start_flow(Node::Client, *d, Duration::from_millis(100)))
         .collect::<Result<_>>()?;
-    for d in dsts {
-        wait_offloaded(&t, d, true, Duration::from_secs(5))?;
+    for i in 0..dsts.len() {
+        accelerated(i, "at first")?;
     }
     // The events of `causes` and the retirements begun: a batch counts as
     // its first event's cause, which may be a neighbour's meanwhile.
@@ -212,23 +224,21 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
             if step == "change" {
                 // Accelerated again once both directions recorded new
                 // evidence.
-                for d in dsts {
-                    wait_offloaded(&t, d, true, Duration::from_secs(5))
-                        .with_context(|| format!("after {command}\n{}\n{}", offload_objects(&t), log_tail(&f)))?;
+                for i in 0..dsts.len() {
+                    accelerated(i, &format!("after {command}"))?;
                 }
             }
         }
     }
     // Promiscuity is no trigger (S8b Q5): accelerated before the toggle
     // (after the last undo's retirement), still accelerated after it.
-    for d in dsts {
-        wait_offloaded(&t, d, true, Duration::from_secs(5)).with_context(|| {
+    for i in 0..dsts.len() {
+        accelerated(i, "before the promiscuity toggle").with_context(|| {
             format!(
-                "before the promiscuity toggle; ruleset counters:\n{}\n{}",
+                "ruleset counters:\n{}",
                 t.router()
                     .sh("nft list counters table inet polywan")
-                    .unwrap_or_default(),
-                log_tail(&f)
+                    .unwrap_or_default()
             )
         })?;
     }
@@ -239,8 +249,8 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
         .sh("ip link set lan promisc on && ip link set lan promisc off")?;
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(events(link), before, "a promiscuity toggle retired:\n{}", f.log());
-    for d in dsts {
-        wait_offloaded(&t, d, true, Duration::from_secs(5)).context("after the promiscuity toggle")?;
+    for i in 0..dsts.len() {
+        accelerated(i, "after the promiscuity toggle")?;
     }
     Ok(())
 }
@@ -255,10 +265,11 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
 #[ignore = "needs root and network namespaces"]
 fn as73_a_neighbours_new_address_retires() -> Result<()> {
     let t = build();
-    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let dst = plan::server(Family::V4, 2);
+    let flows = lan_flows(&t, &[dst])?;
+    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
-    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    flows.wait(&t, dst, true, Duration::from_secs(5))?;
     let link: serde_json::Value = serde_json::from_str(&t.ns(Node::Client).sh("ip -j link show lan")?)?;
     let mac = link[0]["address"].as_str().context("the client's address")?.to_owned();
     let client = plan::LAN_CLIENT_V4;
@@ -297,7 +308,7 @@ fn as73_a_neighbours_new_address_retires() -> Result<()> {
     t.wait_for("the real address again", Duration::from_secs(2), || {
         Ok(named(&client_s) > before + 1)
     })?;
-    wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    flows.wait(&t, dst, true, Duration::from_secs(10))?;
     // An address the cache does not know.
     t.router()
         .sh("ip neigh replace 198.51.100.77 lladdr 02:00:00:00:00:77 nud reachable dev lan")?;
@@ -565,10 +576,11 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
         "",
     ))?;
     let faults = Faults::new(&mut f);
-    let f = start_prepared(&t, f)?;
     let dst = plan::server(Family::V4, 1);
+    let flows = lan_flows(&t, &[dst])?;
+    let f = start_prepared(&t, f)?;
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
-    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    flows.wait(&t, dst, true, Duration::from_secs(5))?;
     faults.arm_matching("retire the offload objects")?;
     t.router().sh("ip route add 192.0.2.0/24 dev lo table 4242")?;
     f.wait_log(&t, "offload retirement failed again", 1, Duration::from_secs(2))?;
@@ -584,7 +596,7 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     );
     assert!(steps.iter().any(|s| s == "remove the offload objects"), "{steps:?}");
     assert!(!flowtable_exists(&t)?, "removed by name");
-    wait_offloaded(&t, dst, false, Duration::from_secs(2))?;
+    flows.wait(&t, dst, false, Duration::from_secs(2))?;
     f.wait_log(
         &t,
         "offload_changed: offload suspended: offload_retirement_failed",
@@ -609,7 +621,7 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     f.wait_log(&t, "offload_retirement_failed ends", 1, Duration::from_secs(25))?;
     f.wait_log(&t, "offload_changed: offload active", 2, Duration::from_secs(2))?;
     t.wait_for("the flowtable again", Duration::from_secs(2), || flowtable_exists(&t))?;
-    wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    flows.wait(&t, dst, true, Duration::from_secs(10))?;
     let s = f.status()?;
     assert_eq!(s["offload"]["state"], "active", "{}", s["offload"]);
     assert!(
@@ -631,10 +643,11 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
 #[ignore = "needs root and network namespaces"]
 fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
     let t = build();
-    let mut f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let dst = plan::server(Family::V4, 1);
+    let flows = lan_flows(&t, &[dst])?;
+    let mut f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
-    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    flows.wait(&t, dst, true, Duration::from_secs(5))?;
     let script = f.lock.parent().context("runtime directory")?.join("offload-remove.nft");
     let text = std::fs::read_to_string(&script)?;
     assert!(text.ends_with("delete flowtable inet polywan ofl_ft\n"), "{text}");
@@ -667,7 +680,7 @@ fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
         table.contains("chain ofl_a_0") && table.contains("chain prerouting"),
         "{table}"
     );
-    wait_offloaded(&t, dst, false, Duration::from_secs(2))?;
+    flows.wait(&t, dst, false, Duration::from_secs(2))?;
     let out = remove(&f)?;
     assert!(out.contains("no offload objects to remove"), "{out}");
     // The next start: nothing left to remove, the objects again.
@@ -680,7 +693,7 @@ fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
         Duration::from_secs(5),
     )?;
     assert!(!f.log().contains("left by an earlier run removed"), "{}", f.log());
-    wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    flows.wait(&t, dst, true, Duration::from_secs(10))?;
     let status = f.stop()?;
     assert!(status.success(), "{status:?}");
     assert!(f.log().contains("offload objects removed"), "{}", f.log());
@@ -781,6 +794,79 @@ fn as74_a_short_udp_timeout_suspends_before_6_14() -> Result<()> {
     Ok(())
 }
 
+/// FR-OFL-10 as amended (owner 2026-11-01): before 6.14, the repair
+/// retirements return connections accelerated without their conntrack flag
+/// (kernel F3b) to the slow path, where they are admitted again with it,
+/// so that conntrack keeps extending their entries (without the flag a UDP
+/// entry expired about 90 s later while its flow ran: measured on 6.1,
+/// design note 11b session 2). TCP flows reach the state within a few
+/// route retirements; UDP flows did not reliably (up to 200 rounds). From
+/// 6.14 no repair retirement runs after route-caused retirements.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_repair_retirements_restore_the_flag_before_6_14() -> Result<()> {
+    let t = build();
+    let before_6_14 = ::polywan::offload::kernel::Release::running().is_some_and(|r| r.version < (6, 14, 0));
+    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let repairs = || f.log().matches("offload retirement completed: cause repair").count();
+    if !before_6_14 {
+        let completed = || f.log().matches("offload retirement completed").count();
+        for change in ["add", "del"] {
+            let before = completed();
+            t.router()
+                .ip(&format!("route {change} 192.0.2.0/24 dev lo table 4242"))?;
+            t.wait_for("the retirement", Duration::from_secs(3), || Ok(completed() > before))?;
+        }
+        std::thread::sleep(Duration::from_secs(45));
+        assert_eq!(repairs(), 0, "repair retirements from 6.14\n{}", log_tail(&f));
+        return Ok(());
+    }
+    let dsts: Vec<IpAddr> = (1..=FLAGLESS_FLOWS).map(|n| plan::server(Family::V4, n)).collect();
+    flow_counters(&t, &dsts)?;
+    let _flows = t.start_flows(Node::Client, dsts.clone(), Duration::from_millis(50))?;
+    let seen = reach_flagless(&t, &f, &dsts)?;
+    eprintln!("before the repairs: {}", tally(&seen));
+    // The first repair 10 s after the last route-caused retirement; it can
+    // fail the same way (1 run in 4, session 2), the second 30 s later.
+    let before = repairs();
+    let mut after = Vec::new();
+    let mut seen = seen;
+    for n in 1..=2 {
+        // Whether each connection still flagless took the slow path across
+        // the repair (returned, then admitted again and its flag cleared
+        // again) or never did (the retirement did not reach it).
+        let counted = flow_counts(&t, dsts.len())?;
+        t.wait_for("a repair retirement", Duration::from_secs(35), || {
+            Ok(repairs() >= before + n)
+        })
+        .with_context(|| log_tail(&f))?;
+        std::thread::sleep(Duration::from_millis(1500));
+        let now = observe(&t, &dsts)?;
+        let moved = flow_counts(&t, dsts.len())?;
+        let stayed: Vec<String> = (0..dsts.len())
+            .filter(|i| seen[*i].0 == Seen::Flagless && now[*i].0 == Seen::Flagless)
+            .map(|i| {
+                format!(
+                    "{}: slow-path packets across the repair {}",
+                    dsts[i],
+                    moved[i] - counted[i]
+                )
+            })
+            .collect();
+        eprintln!("after repair {n}: {}; still flagless: {stayed:?}", tally(&now));
+        let flagless = now.iter().filter(|(s, _)| *s == Seen::Flagless).count();
+        after.push(format!("{} {stayed:?}", tally(&now)));
+        if flagless == 0 {
+            return Ok(());
+        }
+        seen = now;
+    }
+    anyhow::bail!(
+        "connections still accelerated without their flag after both repairs: {after:?}\n{}",
+        log_tail(&f)
+    )
+}
+
 /// AS-73 (part, FR-OFL-10, design note 11 D14): the periodic retirement
 /// comes its interval after the last successful one (6 hours, shortened
 /// by the test hook), and again after itself.
@@ -828,17 +914,21 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
     let t = build();
     let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     f.set_env("POLYWAN_TEST_EVIDENCE_SIZE", "1");
+    let server = plan::server(Family::V4, 1);
+    // The first connection's packets, counted by destination while it is
+    // the only one.
+    let flows = lan_flows(&t, &[server])?;
     let f = start_prepared(&t, f)?;
     // A first connection settles the neighbours (a new one retires, which
     // re-creates the sets), fills the sets and is accelerated; its elements
     // last 30 s after its last packet on the slow path.
-    let server = plan::server(Family::V4, 1);
     let _first = t.start_flow(Node::Client, server, Duration::from_millis(100))?;
-    wait_offloaded(&t, server, true, Duration::from_secs(5))?;
+    flows.wait(&t, server, true, Duration::from_secs(5))?;
     // Settled before the others start: a retirement after them can leave
     // each set of one element to another connection, and none admitted.
     wait_quiet(&t, &f)?;
-    let first = wait_offloaded(&t, server, true, Duration::from_secs(5))?;
+    flows.wait(&t, server, true, Duration::from_secs(5))?;
+    let first = tcp_entry(&t, lan_client(Family::V4), server)?.context("the first connection's entry")?;
     let port = |e: &Entry| match e.original.ports {
         ::polywan::netlink::conntrack::Ports::Ports { src, .. } => Some(src),
         _ => None,
@@ -849,24 +939,35 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
     let _others: Vec<_> = (0..3)
         .map(|_| t.start_flow(Node::Client, server, Duration::from_millis(100)))
         .collect::<Result<_>>()?;
+    let entries: Vec<Entry> = conntrack(&t)?
+        .into_iter()
+        .filter(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == server)
+        .collect();
+    assert_eq!(entries.len(), 4, "{entries:?}");
+    assert!(entries.iter().any(|e| port(e) == first_port), "{entries:?}");
+    // Each connection's packets counted by its source port ([`Path`]):
+    // the meter's table retires, which empties the sets of one element,
+    // and another connection's evidence may take them; at most one
+    // connection is accelerated either way.
+    let flows: Vec<(IpAddr, Option<u16>)> = entries.iter().map(|e| (server, port(e))).collect();
+    let meter = Meter::new(&t, "m7meter", &tcp_rules(&flows))?;
+    wait_quiet(&t, &f)?;
     std::thread::sleep(Duration::from_secs(2));
-    // A retirement meanwhile (a neighbour new to the cache) empties the
-    // sets of one element, which another connection's evidence may take:
-    // at most one connection is accelerated. A retirement clears the flag
-    // of the connections it returns before its transaction returns
-    // (measured on 6.1 and 7.1).
+    let paths = observe_without_retirement(&t, &f, &meter)?;
     let entries: Vec<Entry> = conntrack(&t)?
         .into_iter()
         .filter(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == server)
         .collect();
     assert!(
-        entries.iter().filter(|e| e.offloaded()).count() <= 1,
-        "accelerated without evidence: {entries:?}\n{}\n{}",
+        paths
+            .iter()
+            .filter(|o| matches!(o.path, Path::Accelerated | Path::Mixed))
+            .count()
+            <= 1,
+        "accelerated without evidence: {paths:?} (ports {flows:?})\n{entries:?}\n{}\n{}",
         offload_objects(&t),
         log_tail(&f)
     );
-    assert_eq!(entries.len(), 4, "{entries:?}");
-    assert!(entries.iter().any(|e| port(e) == first_port), "{entries:?}");
     let row = |s: &serde_json::Value| {
         s["offload"]["evidence"]["sets"]
             .as_array()
@@ -931,6 +1032,24 @@ fn as72_one_element_sets_admit_one_connection_across_retirements() -> Result<()>
     let _flows: Vec<_> = (0..4)
         .map(|_| t.start_flow(Node::Client, server, Duration::from_millis(50)))
         .collect::<Result<_>>()?;
+    let sport = |e: &Entry| match e.original.ports {
+        ::polywan::netlink::conntrack::Ports::Ports { src, .. } => Some(src),
+        _ => None,
+    };
+    let entries = || -> Result<Vec<Entry>> {
+        let mut v: Vec<Entry> = conntrack(&t)?
+            .into_iter()
+            .filter(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == server)
+            .collect();
+        v.sort_by_key(sport);
+        Ok(v)
+    };
+    let flows: Vec<(IpAddr, Option<u16>)> = entries()?.iter().map(|e| (server, sport(e))).collect();
+    assert_eq!(flows.len(), 4, "{flows:?}");
+    // Acceleration judged by the packets ([`Path`]); each connection's
+    // flag is shown beside it: a flag on the slow path, or a connection
+    // accelerated without its flag, is the kernel's F3b, not an admission.
+    let meter = Meter::new(&t, "m7meter", &tcp_rules(&flows))?;
     let completed = || f.log().matches("offload retirement completed").count();
     for round in 0..10 {
         let before = completed();
@@ -942,15 +1061,22 @@ fn as72_one_element_sets_admit_one_connection_across_retirements() -> Result<()>
         t.wait_for("the retirement", Duration::from_secs(3), || Ok(completed() > before))?;
         // Every connection sends again on the slow path meanwhile.
         std::thread::sleep(Duration::from_millis(500));
-        let entries: Vec<Entry> = conntrack(&t)?
-            .into_iter()
-            .filter(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == server)
+        let paths = observe_without_retirement(&t, &f, &meter)?;
+        let now = entries()?;
+        assert_eq!(now.len(), 4, "{now:?}");
+        let flagged: Vec<(Obs, bool)> = flows
+            .iter()
+            .zip(&paths)
+            .map(|((_, p), path)| (*path, now.iter().any(|e| sport(e) == *p && e.offloaded())))
             .collect();
-        assert_eq!(entries.len(), 4, "{entries:?}");
-        let accelerated = entries.iter().filter(|e| e.offloaded()).count();
+        eprintln!("round {round}: {flagged:?}");
+        let accelerated = paths
+            .iter()
+            .filter(|o| matches!(o.path, Path::Accelerated | Path::Mixed))
+            .count();
         assert!(
             accelerated <= 1,
-            "round {round}: {accelerated} accelerated: {entries:?}\n{}\n{}",
+            "round {round}: {accelerated} accelerated (path, flag): {flagged:?} (ports {flows:?})\n{now:?}\n{}\n{}",
             offload_objects(&t),
             log_tail(&f)
         );
@@ -1020,6 +1146,305 @@ fn named_counts(t: &Topology, prefix: char, n: usize) -> Result<Vec<u64>> {
         .into_iter()
         .collect::<Option<Vec<u64>>>()
         .context("a flow counter missing")
+}
+
+/// How a flow's packets went over a window, from two counts ([`Meter`])
+/// in the router: those that arrived on its input device and those of them
+/// that took the slow path. The cases that retire with flows running judge
+/// acceleration by this, not by the conntrack OFFLOAD flag: the flag misses
+/// connections accelerated after a route change's retirement and stays on
+/// returned ones until the old flowtable's destruction (kernel F3b, design
+/// note 11b; measured on 6.1 and 7.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Path {
+    /// Arrived, none on the slow path: accelerated.
+    Accelerated,
+    /// Arrived, at least two of them missing from the slow path and some
+    /// on it: accelerated for part of the window (an admission or a
+    /// return).
+    Mixed,
+    /// Arrived, all on the slow path (one tolerated, for the two tables'
+    /// readings).
+    Slow,
+    /// Fewer than two arrived: nothing to judge.
+    Silent,
+}
+
+/// A flow's [`Path`] over a window, with its counts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Obs {
+    path: Path,
+    arrived: u64,
+    slow: u64,
+}
+
+impl Obs {
+    fn of(arrived: u64, slow: u64) -> Obs {
+        let path = match () {
+            () if arrived < 2 => Path::Silent,
+            () if slow == 0 => Path::Accelerated,
+            () if slow + 1 >= arrived => Path::Slow,
+            () => Path::Mixed,
+        };
+        Obs { path, arrived, slow }
+    }
+}
+
+/// Waits until `observe` gives `path` over a whole window.
+fn wait_path(
+    t: &Topology,
+    what: &str,
+    path: Path,
+    timeout: Duration,
+    mut observe: impl FnMut() -> Result<Obs>,
+) -> Result<()> {
+    let mut seen = Vec::new();
+    t.wait_for(&format!("{what} {path:?}"), timeout, || {
+        let now = observe()?;
+        seen.push(now);
+        Ok(now.path == path)
+    })
+    .with_context(|| format!("seen meanwhile: {seen:?}"))
+    .map(|_| ())
+}
+
+impl std::fmt::Debug for Obs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}({}/{})", self.path, self.slow, self.arrived)
+    }
+}
+
+/// The window of a [`Meter`] observation: the flows send every 100 ms or
+/// faster, so at least three packets.
+const WINDOW: Duration = Duration::from_millis(400);
+
+/// Per-flow counters in the router's tables `name`: in a netdev table, on
+/// the ingress hook of the flow's input device before the flowtable's
+/// (which PolyWAN gives the last priority), every packet that arrived; in
+/// an inet table, in prerouting, those that took the slow path (the
+/// flowtable forwards from the ingress hook, so a packet it forwards skips
+/// prerouting). Both are read by one listing, and a packet goes from one
+/// hook to the other within one receive: no packet is in flight between
+/// them (a first version counted in the sender's namespace, where the
+/// queue to the router held up to 200 ms of packets under load). Creating
+/// the tables is another program's nftables change: it retires.
+struct Meter {
+    table: String,
+    n: usize,
+}
+
+impl Meter {
+    /// Counts the flows `rules` select: each an input interface on the
+    /// router and a match (addresses, protocol, ports) that selects the
+    /// flow's packets in the direction counted (before any address
+    /// translation in prerouting).
+    fn new(t: &Topology, table: &str, rules: &[(&str, String)]) -> Result<Meter> {
+        let rules: Vec<(&str, &str, String)> = rules.iter().map(|(iif, r)| (*iif, *iif, r.clone())).collect();
+        Meter::on(t, table, &rules)
+    }
+
+    /// [`Meter::new`] with each flow's ingress device apart from the
+    /// interface prerouting sees: a bridge's port (accelerated packets
+    /// leave from the port's ingress, before the bridge), or a VLAN's
+    /// lower device.
+    fn on(t: &Topology, table: &str, rules: &[(&str, &str, String)]) -> Result<Meter> {
+        let counters = |prefix: char| -> String {
+            (0..rules.len())
+                .map(|i| format!("  counter {prefix}{i} {{}}\n"))
+                .collect()
+        };
+        let mut ingress = format!("table netdev {table} {{\n{}", counters('s'));
+        let devices: std::collections::BTreeSet<&str> = rules.iter().map(|(dev, _, _)| *dev).collect();
+        for dev in devices {
+            ingress += &format!(
+                "  chain in_{} {{\n    type filter hook ingress device \"{dev}\" priority 0; policy accept;\n",
+                dev.replace(['-', '.'], "_")
+            );
+            for (i, (_, _, rule)) in rules.iter().enumerate().filter(|(_, (d, _, _))| *d == dev) {
+                ingress += &format!("    {rule} counter name \"s{i}\"\n");
+            }
+            ingress += "  }\n";
+        }
+        ingress += "}\n";
+        let mut pre = format!(
+            "table inet {table} {{\n{}  chain pre {{\n    type filter hook prerouting priority -150; policy accept;\n",
+            counters('c')
+        );
+        for (i, (_, iif, rule)) in rules.iter().enumerate() {
+            pre += &format!("    iifname \"{iif}\" {rule} counter name \"c{i}\"\n");
+        }
+        pre += "  }\n}\n";
+        t.router().nft(&format!("{ingress}{pre}"))?;
+        Ok(Meter {
+            table: table.to_owned(),
+            n: rules.len(),
+        })
+    }
+
+    /// The flows' counts, arrived and slow, from one listing.
+    fn counts(&self, t: &Topology) -> Result<(Vec<u64>, Vec<u64>)> {
+        let listed: serde_json::Value = serde_json::from_str(&t.router().sh("nft -j list counters")?)?;
+        let (mut arrived, mut slow) = (vec![None; self.n], vec![None; self.n]);
+        for c in listed["nftables"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o.get("counter"))
+            .filter(|c| c["table"] == self.table.as_str())
+        {
+            let name = c["name"].as_str().unwrap_or_default();
+            let (list, index) = match (c["family"].as_str(), name.get(..1)) {
+                (Some("netdev"), Some("s")) => (&mut arrived, &name[1..]),
+                (Some("inet"), Some("c")) => (&mut slow, &name[1..]),
+                _ => continue,
+            };
+            if let Some(slot) = index.parse::<usize>().ok().and_then(|i| list.get_mut(i)) {
+                *slot = c["packets"].as_u64();
+            }
+        }
+        let all = |v: Vec<Option<u64>>| {
+            v.into_iter()
+                .collect::<Option<Vec<u64>>>()
+                .context("a meter counter missing")
+        };
+        Ok((all(arrived)?, all(slow)?))
+    }
+
+    /// Each flow's [`Obs`] over [`WINDOW`].
+    fn observe(&self, t: &Topology) -> Result<Vec<Obs>> {
+        let (a1, c1) = self.counts(t)?;
+        std::thread::sleep(WINDOW);
+        let (a2, c2) = self.counts(t)?;
+        Ok((0..self.n).map(|i| Obs::of(a2[i] - a1[i], c2[i] - c1[i])).collect())
+    }
+
+    /// Waits until flow `i` was seen taking `path` over a whole window.
+    fn wait(&self, t: &Topology, what: &str, i: usize, path: Path, timeout: Duration) -> Result<()> {
+        wait_path(t, what, path, timeout, || Ok(self.observe(t)?[i]))
+    }
+
+    /// Fails if flow `i` bypasses the slow path in any window over
+    /// `period`.
+    fn never_accelerated(&self, t: &Topology, what: &str, i: usize, period: Duration) -> Result<()> {
+        let end = std::time::Instant::now() + period;
+        let mut seen = Vec::new();
+        while std::time::Instant::now() < end {
+            let now = self.observe(t)?[i];
+            seen.push(now);
+            anyhow::ensure!(
+                matches!(now.path, Path::Slow | Path::Silent),
+                "{what} accelerated: {seen:?}"
+            );
+        }
+        anyhow::ensure!(seen.iter().any(|o| o.path == Path::Slow), "{what} never sent: {seen:?}");
+        Ok(())
+    }
+}
+
+/// Flows judged by a [`Meter`] (table `m7flows`) and named by an address
+/// (each flow's destination, or its server for replies), each counted on
+/// one or more devices it can arrive on, summed. Created before PolyWAN
+/// starts, its tables retire nothing.
+struct Flows {
+    meter: Meter,
+    flows: Vec<(IpAddr, Vec<usize>)>,
+}
+
+/// A counting point of a [`Flows`] flow: ingress device, the interface
+/// prerouting sees, and the match.
+type Point = (&'static str, &'static str, String);
+
+impl Flows {
+    fn new(t: &Topology, flows: Vec<(IpAddr, Vec<Point>)>) -> Result<Flows> {
+        let mut rules = Vec::new();
+        let mut named = Vec::new();
+        for (key, points) in flows {
+            let first = rules.len();
+            rules.extend(points);
+            named.push((key, (first..rules.len()).collect()));
+        }
+        let refs: Vec<(&str, &str, String)> = rules.iter().map(|(d, i, r)| (*d, *i, r.clone())).collect();
+        Ok(Flows {
+            meter: Meter::on(t, "m7flows", &refs)?,
+            flows: named,
+        })
+    }
+
+    /// The flow `key`'s [`Obs`] over a window.
+    fn observe(&self, t: &Topology, key: IpAddr) -> Result<Obs> {
+        let points = self.points(key)?;
+        let (a1, c1) = self.meter.counts(t)?;
+        std::thread::sleep(WINDOW);
+        let (a2, c2) = self.meter.counts(t)?;
+        let sum = |v: &[u64], w: &[u64]| points.iter().map(|i| w[*i] - v[*i]).sum::<u64>();
+        Ok(Obs::of(sum(&a1, &a2), sum(&c1, &c2)))
+    }
+
+    /// Waits until the flow `key` is accelerated over a whole window, or
+    /// (`accelerated` false) all on the slow path.
+    fn wait(&self, t: &Topology, key: IpAddr, accelerated: bool, timeout: Duration) -> Result<()> {
+        let path = if accelerated { Path::Accelerated } else { Path::Slow };
+        wait_path(t, &format!("the flow of {key}"), path, timeout, || self.observe(t, key))
+    }
+
+    /// Fails if any two of the flow `key`'s packets over `period` bypassed
+    /// the slow path, or fewer than two arrived: one count over the whole
+    /// period, since a flow whose packets another chain drops sends ever
+    /// more rarely (TCP's retransmission backoff).
+    fn never(&self, t: &Topology, what: &str, key: IpAddr, period: Duration) -> Result<()> {
+        let points = self.points(key)?;
+        let (a1, c1) = self.meter.counts(t)?;
+        std::thread::sleep(period);
+        let (a2, c2) = self.meter.counts(t)?;
+        let sum = |v: &[u64], w: &[u64]| points.iter().map(|i| w[*i] - v[*i]).sum::<u64>();
+        let seen = Obs::of(sum(&a1, &a2), sum(&c1, &c2));
+        anyhow::ensure!(seen.path == Path::Slow, "{what}: {seen:?}");
+        Ok(())
+    }
+
+    fn points(&self, key: IpAddr) -> Result<&Vec<usize>> {
+        self.flows
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, p)| p)
+            .with_context(|| format!("no flow {key} metered"))
+    }
+}
+
+/// A TCP flow's original direction from `src` to `dst`'s test port.
+fn tcp_point(ingress: &'static str, iif: &'static str, src: IpAddr, dst: IpAddr) -> Point {
+    let ip = ip(Family::of(dst));
+    (
+        ingress,
+        iif,
+        format!("{ip} saddr {src} {ip} daddr {dst} tcp dport {}", plan::TCP_PORT),
+    )
+}
+
+/// [`Flows`] of TCP flows from the LAN client (device `lan`), one to each
+/// of `dsts`.
+fn lan_flows(t: &Topology, dsts: &[IpAddr]) -> Result<Flows> {
+    Flows::new(
+        t,
+        dsts.iter()
+            .map(|d| (*d, vec![tcp_point("lan", "lan", lan_client(Family::of(*d)), *d)]))
+            .collect(),
+    )
+}
+
+/// [`Meter`] rules for TCP flows from the LAN client to the test servers'
+/// port, one per destination and, when given, per source port.
+fn tcp_rules(flows: &[(IpAddr, Option<u16>)]) -> Vec<(&'static str, String)> {
+    flows
+        .iter()
+        .map(|(d, sport)| {
+            let sport = sport.map(|p| format!(" tcp sport {p}")).unwrap_or_default();
+            (
+                "lan",
+                format!("{} daddr {d} tcp dport {}{sport}", ip(Family::of(*d)), plan::TCP_PORT),
+            )
+        })
+        .collect()
 }
 
 /// How a flow's connection was seen over 300 ms: by its entry's OFFLOAD
@@ -1208,8 +1633,15 @@ fn as72_the_kill_switch_catches_connections_accelerated_without_their_flag() -> 
     let mut egress = t.capture_uplinks()?;
     let start_mark = egress.mark()?;
     let before = flow_counts(&t, dsts.len())?;
-    // The table's replacement is the retirement: no event line before it.
-    let completed = || f.log().matches("offload retirement completed: cause config").count();
+    // The table's replacement is the retirement, counted by the cause of
+    // any event pending at its dispatch (the trace table's `ruleset`
+    // under load, 2026-11-01), `config` otherwise.
+    let completed = || {
+        f.log()
+            .lines()
+            .filter(|l| l.contains("offload retirement completed: cause") && l.contains("replace=true"))
+            .count()
+    };
     let done = completed();
     f.reload_with(&overlay_config(
         &Family::ALL,
@@ -1390,10 +1822,15 @@ fn as72_ppp_devices_are_identified_by_their_pppd() -> Result<()> {
         "pppd pty 'pppd notty noauth local ifname {unknown} 10.99.0.2:10.99.0.1 nodefaultroute' \
          noauth local ifname {serial} 10.99.0.1:10.99.0.2 nodefaultroute"
     ))?;
+    // pppd creates its device before it writes its pid file: under load
+    // the device was seen first in 10 of 15 starts (min, 2026-11-01).
     t.wait_for("the PPP link over a pseudo-terminal", Duration::from_secs(10), || {
         Ok(t.router()
             .sh(&format!("ip link show {serial} && ip link show {unknown}"))
-            .is_ok())
+            .is_ok()
+            && [&serial, &unknown]
+                .iter()
+                .all(|d| std::path::Path::new(&format!("/run/{d}.pid")).exists()))
     })?;
     std::fs::remove_file(format!("/run/{unknown}.pid"))?;
     let extra = format!("[[downlink]]\ninterface = \"{serial}\"\n[[downlink]]\ninterface = \"{unknown}\"\n");
@@ -1511,10 +1948,11 @@ fn as74_lost_notifications_suspend_until_the_resynchronisation() -> Result<()> {
     let t = build();
     let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     f.set_env("POLYWAN_TEST_RECEIVE_BUFFER", "16384");
-    let f = start_prepared(&t, f)?;
     let dst = plan::server(Family::V4, 1);
+    let flows = lan_flows(&t, &[dst])?;
+    let f = start_prepared(&t, f)?;
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
-    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    flows.wait(&t, dst, true, Duration::from_secs(5))?;
     let (suspended, active) = (
         "offload_changed: offload suspended: offload_resync",
         "offload_changed: offload active",
@@ -1545,7 +1983,7 @@ fn as74_lost_notifications_suspend_until_the_resynchronisation() -> Result<()> {
     f.wait_log(&t, active, a0 + 1, Duration::from_secs(20))
         .with_context(tail)?;
     t.wait_for("the flowtable again", Duration::from_secs(5), || flowtable_exists(&t))?;
-    wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    flows.wait(&t, dst, true, Duration::from_secs(10))?;
     t.router().sh("ip route flush table 4242")?;
     Ok(())
 }
@@ -1577,7 +2015,10 @@ fn a_reset_that_deleted_entries_retires() -> Result<()> {
     })?;
     f.reload_with(&config(true))?;
     f.wait_settled(&t)?;
-    let routing = "offload retirement completed: cause routing";
+    // The deletions' event; its batch is counted by its first event's
+    // cause (a neighbour's under load, 2026-11-01), so the completion is
+    // awaited as the retirements settling.
+    let routing = "offload retirement event: cause routing";
     let before = f.log().matches(routing).count();
     let socket = f.control_socket().display().to_string();
     let out = f.cli(&["reset-udp-flows", "--json", "--socket", &socket])?;
@@ -1585,6 +2026,7 @@ fn a_reset_that_deleted_entries_retires() -> Result<()> {
     let done: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     assert!(done["counts"]["deleted"].as_u64() >= Some(1), "{}", done["counts"]);
     f.wait_log(&t, routing, before + 1, Duration::from_secs(2))?;
+    wait_quiet(&t, &f)?;
     Ok(())
 }
 
@@ -1609,10 +2051,11 @@ fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()>
         "",
     ))?;
     let faults = Faults::new(&mut f);
-    let f = start_prepared(&t, f)?;
     let dst = plan::server(Family::V4, 1);
+    let flows = lan_flows(&t, &[dst])?;
+    let f = start_prepared(&t, f)?;
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
-    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    flows.wait(&t, dst, true, Duration::from_secs(5))?;
     let table = || t.router().sh("nft list table inet polywan");
     let with_objects = "apply the nftables table with the offload objects";
     let (failed_with, failed_without) = (format!("{with_objects} failed"), "apply the nftables table failed");
@@ -1636,7 +2079,7 @@ fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()>
     assert_eq!(count(&steps, &failed_with), 2, "retried once: {steps:?}");
     assert_eq!(count(&steps, failed_without), 0, "{steps:?}");
     assert!(!flowtable_exists(&t)?);
-    wait_offloaded(&t, dst, false, Duration::from_secs(2))?;
+    flows.wait(&t, dst, false, Duration::from_secs(2))?;
     let s = f.status()?;
     let finding = common::finding(&s, Code::OffloadInstallFailed).with_context(|| format!("{}", s["findings"]))?;
     assert_eq!(
@@ -1646,7 +2089,7 @@ fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()>
     faults.disarm()?;
     f.wait_log(&t, "offload_install_failed ends", 1, Duration::from_secs(25))?;
     t.wait_for("the flowtable again", Duration::from_secs(5), || flowtable_exists(&t))?;
-    wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+    flows.wait(&t, dst, true, Duration::from_secs(10))?;
 
     // Every replacement refused: the table's failure, no suspension.
     let suspensions = f.log().matches(suspended).count();
@@ -1698,10 +2141,11 @@ fn ra_expiry(t: &Topology, iface: &str) -> Result<Option<u64>> {
 #[ignore = "needs root and network namespaces"]
 fn as73_router_advertisement_routes_and_a_burst_retire() -> Result<()> {
     let t = build();
-    let f = start(&t, &polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
     let dst = plan::server(Family::V6, 1);
+    let flows = lan_flows(&t, &[dst])?;
+    let f = start(&t, &polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
-    wait_offloaded(&t, dst, true, Duration::from_secs(5))?;
+    flows.wait(&t, dst, true, Duration::from_secs(5))?;
     let routing = || {
         let log = f.log();
         log.matches("offload retirement completed: cause routing").count()
@@ -1849,6 +2293,21 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
         "[[policy]]\nname = \"to-c\"\nfamily = \"ipv4\"\ndestination = \"{over_c}/32\"\nuplink = \"c\"\nfallback = \"balance\"\n"
     );
     let extra = format!("[[downlink]]\ninterface = \"lan-ctr\"\n[[downlink]]\ninterface = \"ctr.72\"\n{pin}");
+    let container: IpAddr = "10.72.20.2".parse()?;
+    let vlan_client: IpAddr = "10.72.72.2".parse()?;
+    let client = lan_client(Family::V4);
+    let server = plan::server(Family::V4, 1);
+    // Counted where each arrives: the client's bridge port, the VLAN's
+    // lower device, the container's own downlink.
+    let flows = Flows::new(
+        &t,
+        vec![
+            (server, vec![tcp_point("lan-client", "lan", client, server)]),
+            (over_c, vec![tcp_point("lan-client", "lan", client, over_c)]),
+            (over_vlan, vec![tcp_point("lan-ctr", "ctr.72", vlan_client, over_vlan)]),
+            (client, vec![tcp_point("lan-ctr", "lan-ctr", container, client)]),
+        ],
+    )?;
     let f = start(
         &t,
         &polywan::config(&abc(), &[Family::V4], &HealthSpec::fast(), "", &extra),
@@ -1876,22 +2335,21 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
             .unwrap_or_default()
     })?;
     let _server = serve_in(&t, Node::Client)?;
-    let container: IpAddr = "10.72.20.2".parse()?;
-    let vlan_client: IpAddr = "10.72.72.2".parse()?;
-    let client = lan_client(Family::V4);
     let _flows = [
-        t.start_flow(Node::Client, plan::server(Family::V4, 1), Duration::from_millis(100))?,
+        t.start_flow(Node::Client, server, Duration::from_millis(100))?,
         t.start_flow(Node::Client, over_c, Duration::from_millis(100))?,
         t.start_flow(Node::Container, over_vlan, Duration::from_millis(100))?,
         t.start_flow(Node::Container, client, Duration::from_millis(100))?,
     ];
-    for (what, src, dst) in [
-        ("through the bridge's port", client, plan::server(Family::V4, 1)),
-        ("over PPPoE", client, over_c),
-        ("over the VLAN", vlan_client, over_vlan),
-        ("between two downlinks", container, client),
+    for (what, dst) in [
+        ("through the bridge's port", server),
+        ("over PPPoE", over_c),
+        ("over the VLAN", over_vlan),
+        ("between two downlinks", client),
     ] {
-        wait_offloaded_from(&t, src, dst, true, Duration::from_secs(5)).context(what)?;
+        flows
+            .wait(&t, dst, true, Duration::from_secs(5))
+            .with_context(|| format!("{what}\n{}\n{}", offload_objects(&t), log_tail(&f)))?;
     }
     // The status samples the flowtable's connections (FR-API-6, every
     // 30 s): a retirement meanwhile can catch a sample between two
@@ -1958,27 +2416,6 @@ fn as72_ineligible_interfaces_are_named_in_the_status() -> Result<()> {
     Ok(())
 }
 
-/// Samples `entry` every 250 ms for `period` and fails as soon as the
-/// connection it returns is accelerated (or gone).
-fn never_offloaded(what: &str, period: Duration, mut entry: impl FnMut() -> Result<Option<Entry>>) -> Result<Entry> {
-    let end = std::time::Instant::now() + period;
-    loop {
-        let e = entry()?.with_context(|| format!("{what}: no entry"))?;
-        anyhow::ensure!(!e.offloaded(), "{what} accelerated: {e:?}");
-        if std::time::Instant::now() >= end {
-            return Ok(e);
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-}
-
-/// The router's TCP entry to `dst`, from any source.
-fn tcp_entry_to(t: &Topology, dst: IpAddr) -> Result<Option<Entry>> {
-    Ok(conntrack(t)?
-        .into_iter()
-        .find(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == dst))
-}
-
 /// AS-72 (part, FR-OFL-4): the router's own connection (it stands for the
 /// probes too: neither reaches the forward hook) and a connection another
 /// program gives a helper (`ct helper`) are never accelerated, beside a
@@ -1997,19 +2434,30 @@ fn as72_local_traffic_and_a_helper_are_never_accelerated() -> Result<()> {
         "table inet m7helper {{\n  ct helper ftp72 {{\n    type \"ftp\" protocol tcp\n  }}\n  chain pre {{\n    type filter hook prerouting priority 0; policy accept;\n    ip daddr {helped} tcp dport {} ct helper set \"ftp72\"\n  }}\n}}\n",
         plan::TCP_PORT
     ))?;
+    let client = lan_client(Family::V4);
+    // The router's own connection counted by its replies, on either line.
+    let replies = |u: &'static str| (u, u, format!("ip saddr {local} tcp sport {}", plan::TCP_PORT));
+    let flows = Flows::new(
+        &t,
+        vec![
+            (plain, vec![tcp_point("lan", "lan", client, plain)]),
+            (helped, vec![tcp_point("lan", "lan", client, helped)]),
+            (local, vec![replies("wana"), replies("wanb")]),
+        ],
+    )?;
     let _f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let [_plain, local_flow, helped_flow] = [
         t.start_flow(Node::Client, plain, Duration::from_millis(100))?,
         t.start_flow(Node::Router, local, Duration::from_millis(100))?,
         t.start_flow(Node::Client, helped, Duration::from_millis(100))?,
     ];
-    wait_offloaded(&t, plain, true, Duration::from_secs(5))?;
-    let client = lan_client(Family::V4);
+    flows.wait(&t, plain, true, Duration::from_secs(5))?;
     let period = Duration::from_secs(3);
-    never_offloaded("the router's own connection", period, || tcp_entry_to(&t, local))?;
-    let e = never_offloaded("the connection with a helper", period, || tcp_entry(&t, client, helped))?;
+    flows.never(&t, "the router's own connection", local, period)?;
+    flows.never(&t, "the connection with a helper", helped, period)?;
+    let e = tcp_entry(&t, client, helped)?.context("the helped connection's entry")?;
     assert!(e.helper.is_some(), "no helper: {e:?}");
-    wait_offloaded(&t, plain, true, Duration::from_secs(1))?;
+    flows.wait(&t, plain, true, Duration::from_secs(2))?;
     // Both kept exchanging in both directions meanwhile (Codex PK11A-R49).
     for (what, flow) in [("the router's own", local_flow), ("the helped", helped_flow)] {
         let report = flow.stop()?;
@@ -2041,16 +2489,43 @@ fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
         &t,
         &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", &pin),
     )?;
+    let (client, port) = (lan_client(Family::V4), plan::UDP_SINK_PORT);
+    // Acceleration judged by the datagrams ([`Path`]) in each direction:
+    // the client's, and the provider's replies (to the masquerade's
+    // address, before the reverse translation in prerouting).
+    let ports = format!("udp sport {port} udp dport {port}");
+    let original = Meter::new(&t, "m7orig", &[("lan", format!("ip daddr {gw} {ports}"))])?;
+    let reply = Meter::new(&t, "m7reply", &[("wana", format!("ip saddr {gw} {ports}"))])?;
+    // Diagnostics for a reused tuple left on the slow path (seen under
+    // load, 2026-11-01): the client's datagrams traced, and the evidence
+    // for the tuple just before the second datagram.
+    t.router().nft(&format!(
+        "table inet m7trace {{\n  chain pre {{\n    type filter hook prerouting priority -350; policy accept;\n    iifname \"lan\" ip daddr {gw} {ports} meta nftrace set 1\n  }}\n}}\n"
+    ))?;
+    let trace = t.dir().join("m7trace.log");
+    let mut tracer = t.router().spawn("nft", ["monitor", "trace"], &trace)?;
+    let evidence = || -> String {
+        let listed = t.router().sh("nft list sets inet").unwrap_or_else(|e| e.to_string());
+        let (mut set, mut out) = ("", String::new());
+        for l in listed.lines() {
+            if let Some(name) = l.trim().strip_prefix("set ") {
+                set = name;
+            } else if l.contains(&format!(". {port} . {port}")) {
+                out += &format!("  {set}{}\n", l.trim());
+            }
+        }
+        out
+    };
     // A TCP flow settles the neighbours (one new to the cache retires).
     let server = plan::server(Family::V4, 1);
+    let flows = lan_flows(&t, &[server])?;
     let _tcp = t.start_flow(Node::Client, server, Duration::from_millis(100))?;
-    wait_offloaded(&t, server, true, Duration::from_secs(5))?;
-    let (client, port) = (lan_client(Family::V4), plan::UDP_SINK_PORT);
-    let entry = || Ok(udp_entry(&conntrack(&t)?, client, port).cloned());
+    flows.wait(&t, server, true, Duration::from_secs(5))?;
+    let entry = || -> Result<Option<Entry>> { Ok(udp_entry(&conntrack(&t)?, client, port).cloned()) };
     let interval = Duration::from_millis(100);
     // The client's first datagram, the provider's replies, the client's
     // second datagram: reply-only from there on.
-    let reply_only = || -> Result<testbed::traffic::UdpFlows> {
+    let reply_only = || -> Result<(testbed::traffic::UdpFlows, String)> {
         t.udp_send(Node::Client, gw, port, 1, interval)?;
         t.wait_for("the client's entry", Duration::from_secs(2), || Ok(entry()?.is_some()))?;
         let replies = t.udp_flows(Node::IspA, None, wana, port..port + 1, 600, interval)?;
@@ -2061,8 +2536,9 @@ fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
             Ok(entry()?.is_some_and(|e| e.status & IPS_SEEN_REPLY != 0))
         })?;
         std::thread::sleep(Duration::from_millis(200));
+        let seen = evidence();
         t.udp_send(Node::Client, gw, port, 1, interval)?;
-        Ok(replies)
+        Ok((replies, seen))
     };
     let delete = || -> Result<()> {
         std::thread::sleep(Duration::from_millis(300));
@@ -2073,8 +2549,9 @@ fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
     };
     let period = Duration::from_secs(3);
 
-    let replies = reply_only()?;
-    let e = never_offloaded("reply-only UDP", period, entry)?;
+    let (replies, _) = reply_only()?;
+    reply.never_accelerated(&t, "reply-only UDP", 0, period)?;
+    let e = entry()?.context("the reply-only entry")?;
     // The masquerade kept the port: the provider's datagrams are replies.
     assert!(
         matches!(e.reply.as_ref().map(|r| r.ports), Some(Ports::Ports { dst, .. }) if dst == port),
@@ -2089,19 +2566,22 @@ fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
     for attempt in 1..=3 {
         let replies_now = match replies.take() {
             Some(r) => r,
-            None => reply_only()?,
+            None => reply_only()?.0,
         };
         let sends = t.udp_flows(Node::Client, None, gw, port..port + 1, 600, interval)?;
-        t.wait_for("UDP in both directions accelerated", Duration::from_secs(5), || {
-            Ok(entry()?.is_some_and(|e| e.offloaded()))
-        })?;
+        original.wait(
+            &t,
+            "UDP in both directions",
+            0,
+            Path::Accelerated,
+            Duration::from_secs(5),
+        )?;
+        // A retirement from here on empties the sets.
+        let before = retirements();
         drop((sends, replies_now));
         delete()?;
-        let before = retirements();
-        let again = reply_only()?;
-        let inherited = t.wait_for("the reused tuple accelerated", Duration::from_secs(3), || {
-            Ok(entry()?.is_some_and(|e| e.offloaded()))
-        });
+        let (again, seen) = reply_only()?;
+        let inherited = reply.wait(&t, "the reused tuple", 0, Path::Accelerated, Duration::from_secs(3));
         let retired = retirements() - before;
         // The exact tuple: a masquerade that took another port (one still
         // held under load) leaves nothing to inherit either.
@@ -2115,8 +2595,12 @@ fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
             Ok(_) => break,
             Err(_) if (retired > 0 || !same) && attempt < 3 => continue,
             Err(e) => {
+                let _ = tracer.kill();
+                let _ = tracer.wait();
                 return Err(e.context(format!(
-                    "retirements meanwhile: {retired}; the entry: {last:?}\n{}",
+                    "retirements meanwhile: {retired}; the entry: {last:?}\nevidence for the tuple before the second datagram:\n{seen}{}\n{}\n{}",
+                    last_trace(&trace, "iif \"lan\""),
+                    offload_objects(&t),
                     log_tail(&f)
                 )));
             }
@@ -2129,8 +2613,22 @@ fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
     t.router().sh("nft add table inet m7retire")?;
     f.wait_log(&t, ruleset, before + 1, Duration::from_secs(2))?;
     let _replies = reply_only()?;
-    never_offloaded("the reused tuple after a retirement", period, entry)?;
+    reply.never_accelerated(&t, "the reused tuple after a retirement", 0, period)?;
+    let _ = tracer.kill();
+    let _ = tracer.wait();
     Ok(())
+}
+
+/// The lines of the last packet in an `nft monitor trace` log that has a
+/// line containing `marker`.
+fn last_trace(trace: &std::path::Path, marker: &str) -> String {
+    let text = std::fs::read_to_string(trace).unwrap_or_default();
+    let id = |l: &str| l.split_whitespace().nth(2).map(str::to_owned);
+    let Some(last) = text.lines().filter(|l| l.contains(marker)).filter_map(id).next_back() else {
+        return "trace: nothing".into();
+    };
+    let lines: Vec<&str> = text.lines().filter(|l| id(l).as_deref() == Some(&last)).collect();
+    format!("trace of the last datagram:\n{}", lines.join("\n"))
 }
 
 /// AS-72 (part, FR-OFL-4, FR-OFL-11): a connection whose replies another
@@ -2143,11 +2641,29 @@ fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
 #[ignore = "needs root and network namespaces"]
 fn as72_a_connection_another_forward_chain_drops_is_never_admitted() -> Result<()> {
     let t = build();
-    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let (dropped, other) = (plan::server(Family::V4, 1), plan::server(Family::V4, 2));
+    // The dropped connection counted in both directions: its replies too
+    // (on either line), which the other chain drops after prerouting.
+    let client = lan_client(Family::V4);
+    let replies = |u: &'static str| (u, u, format!("ip saddr {dropped} tcp sport {}", plan::TCP_PORT));
+    let flows = Flows::new(
+        &t,
+        vec![
+            (
+                dropped,
+                vec![
+                    tcp_point("lan", "lan", client, dropped),
+                    replies("wana"),
+                    replies("wanb"),
+                ],
+            ),
+            (other, vec![tcp_point("lan", "lan", client, other)]),
+        ],
+    )?;
+    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let _flows = t.start_flows(Node::Client, [dropped, other], Duration::from_millis(100))?;
     for d in [dropped, other] {
-        wait_offloaded(&t, d, true, Duration::from_secs(5))?;
+        flows.wait(&t, d, true, Duration::from_secs(5))?;
     }
     let ruleset = "offload retirement completed: cause ruleset";
     let before = f.log().matches(ruleset).count();
@@ -2156,11 +2672,8 @@ fn as72_a_connection_another_forward_chain_drops_is_never_admitted() -> Result<(
         plan::TCP_PORT
     ))?;
     f.wait_log(&t, ruleset, before + 1, Duration::from_secs(2))?;
-    wait_offloaded(&t, other, true, Duration::from_secs(5))?;
-    let client = lan_client(Family::V4);
-    never_offloaded("the dropped connection", Duration::from_secs(3), || {
-        tcp_entry(&t, client, dropped)
-    })?;
+    flows.wait(&t, other, true, Duration::from_secs(5))?;
+    flows.never(&t, "the dropped connection", dropped, Duration::from_secs(3))?;
     assert!(t.router().counter("inet", "m7drop", "c")? > 0, "nothing dropped");
     Ok(())
 }
@@ -2199,17 +2712,16 @@ fn as72_vpn_default_flows_and_the_kill_switchs_final_stage() -> Result<()> {
     let pin = format!(
         "[[policy]]\nname = \"pin\"\nfamily = \"ipv4\"\ndestination = \"{pinned}/32\"\nuplink = \"a\"\nfallback = \"block\"\n"
     );
+    let metered = lan_flows(&t, &[tunnelled, pinned])?;
     let f = start(
         &t,
         &overlay_config(&[fam], &["wg0"], "overlay_kill_switch = true", &pin),
     )?;
     t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
     let mut flows = t.start_flows(Node::Client, [tunnelled, pinned], Duration::from_millis(100))?;
-    wait_offloaded(&t, pinned, true, Duration::from_secs(5))?;
+    metered.wait(&t, pinned, true, Duration::from_secs(5))?;
     let client = lan_client(fam);
-    never_offloaded("the flow through the tunnel", Duration::from_secs(2), || {
-        tcp_entry(&t, client, tunnelled)
-    })?;
+    metered.never(&t, "the flow through the tunnel", tunnelled, Duration::from_secs(2))?;
     // It kept exchanging through the tunnel meanwhile (Codex PK11A-R49).
     let report = flows.remove(0).stop()?;
     assert!(report.continuous(Duration::from_secs(1)), "{report:?}");
@@ -2260,12 +2772,14 @@ const IPS_SEEN_REPLY: u32 = 1 << 1;
 fn as72_an_aged_out_bridge_client_keeps_receiving_and_is_flooded_to() -> Result<()> {
     // 3 s.
     let t = bridge_downlink(Some(300))?;
+    let (client, server) = (lan_client(Family::V4), plan::server(Family::V4, 1));
+    // Counted on the client's bridge port.
+    let flows = Flows::new(&t, vec![(server, vec![tcp_point("lan-client", "lan", client, server)])])?;
     let _f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let link: serde_json::Value = serde_json::from_str(&t.client().sh("ip -j link show lan")?)?;
     let mac = link[0]["address"].as_str().context("the client's address")?.to_owned();
-    let (client, server) = (lan_client(Family::V4), plan::server(Family::V4, 1));
     let flow = t.start_flow(Node::Client, server, Duration::from_millis(100))?;
-    wait_offloaded(&t, server, true, Duration::from_secs(5))?;
+    flows.wait(&t, server, true, Duration::from_secs(5))?;
     t.container().sh(&format!(
         "ip neigh replace {client} lladdr {mac} dev eth0 nud permanent"
     ))?;
@@ -2274,7 +2788,7 @@ fn as72_an_aged_out_bridge_client_keeps_receiving_and_is_flooded_to() -> Result<
     t.wait_for("the client's entry aged out", Duration::from_secs(30), || {
         Ok(!fdb_holds(&t, &mac)?)
     })?;
-    wait_offloaded(&t, server, true, Duration::from_secs(1))?;
+    flows.wait(&t, server, true, Duration::from_secs(2))?;
     assert_eq!(t.ping(Node::Container, client)?, testbed::traffic::PingOutcome::Reply);
     t.wait_for("the client learnt again", Duration::from_secs(2), || {
         fdb_holds(&t, &mac)
@@ -2293,6 +2807,7 @@ fn as72_an_aged_out_bridge_client_keeps_receiving_and_is_flooded_to() -> Result<
 #[ignore = "needs root and network namespaces"]
 fn as72_path_mtu_signalling_reaches_the_sender() -> Result<()> {
     let t = build();
+    let flows = lan_flows(&t, &Family::ALL.map(|fam| plan::server(fam, 1)))?;
     let _f = start(&t, &polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
     let mtu = |m: u32| -> Result<()> {
         for (inet, isp) in [("isp-a", Node::IspA), ("isp-b", Node::IspB)] {
@@ -2305,7 +2820,7 @@ fn as72_path_mtu_signalling_reaches_the_sender() -> Result<()> {
         let dst = plan::server(fam, 1);
         std::thread::scope(|s| -> Result<()> {
             let bulk = s.spawn(|| t.bulk(Node::Client, dst, 2 << 30, Duration::from_secs(120)));
-            wait_offloaded(&t, dst, true, Duration::from_secs(10))?;
+            flows.wait(&t, dst, true, Duration::from_secs(10))?;
             mtu(1300)?;
             anyhow::ensure!(!bulk.is_finished(), "the transfer ended before the MTU change");
             let report = bulk.join().map_err(|_| anyhow::anyhow!("the transfer panicked"))??;

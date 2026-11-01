@@ -2774,10 +2774,12 @@ impl Daemon {
     /// D12): while PolyWAN's flowtable is applied, [`SAMPLE_EVERY`] after
     /// the last one began, or [`SAMPLE_AGAIN`] after it when a change of the
     /// sets discarded it; never while a sample or a change of the table is
-    /// in flight (their completions wake the loop).
+    /// in flight (their completions wake the loop), nor within
+    /// [`SAMPLE_SETTLE`] of the last retirement.
     ///
     /// [`SAMPLE_EVERY`]: crate::offload::evidence::SAMPLE_EVERY
     /// [`SAMPLE_AGAIN`]: crate::offload::evidence::SAMPLE_AGAIN
+    /// [`SAMPLE_SETTLE`]: crate::offload::evidence::SAMPLE_SETTLE
     fn offload_sample_due(&self) -> Option<Instant> {
         use crate::offload::evidence::{SAMPLE_AGAIN, SAMPLE_EVERY};
         let rt = self.offload.as_ref()?;
@@ -2785,11 +2787,20 @@ impl Daemon {
         if rt.sample_flight.is_some() || self.nft_flight.is_some() {
             return None;
         }
-        Some(match rt.sample_began {
+        let due = match rt.sample_began {
             None => Instant::now(),
             Some(t) if rt.sample.is_some() => t + SAMPLE_EVERY,
             Some(t) => t + SAMPLE_AGAIN,
-        })
+        };
+        // Never in the second after a retirement: until the old flowtable's
+        // deferred destruction the returned connections keep their offload
+        // flag (measured: the count up to all of them wrong at once, right
+        // from half a second on; FR-API-6, design note 11b session 3).
+        let settled = rt
+            .retire
+            .last_success()
+            .map(|t| Instant::from_std(t + crate::offload::evidence::SAMPLE_SETTLE));
+        Some(settled.map_or(due, |s| due.max(s)))
     }
 
     /// Takes a sample of the evidence sets and the flowtable's connections
@@ -7148,7 +7159,7 @@ impl Daemon {
         };
         let installed = self.nft_applied.as_ref().is_some_and(|(t, _)| t.flowtable.is_some());
         if installed {
-            rt.retire.periodic(now);
+            rt.retire.timed(now);
         }
         if !rt.retire.due(now) {
             return;
@@ -8756,7 +8767,7 @@ impl Daemon {
                         .map(|r| r.since + crate::api::RESET_WAIT),
                 )
                 // FR-OFL-5, FR-OFL-10: a batch's beginning, the periodic
-                // retirement; one already due waits for the completion
+                // and repair retirements; one already due waits for the completion
                 // that holds it.
                 .chain(self.offload.as_ref().and_then(|rt| {
                     let now = Instant::now();
@@ -8765,8 +8776,8 @@ impl Daemon {
                         .deadline()
                         .map(Instant::from_std)
                         .filter(|at| *at > now || !self.retirement_waits());
-                    let periodic = rt.retire.next_periodic().map(Instant::from_std).filter(|at| *at > now);
-                    batch.into_iter().chain(periodic).min()
+                    let timed = rt.retire.next_timed().map(Instant::from_std).filter(|at| *at > now);
+                    batch.into_iter().chain(timed).min()
                 }))
                 .fold(next_full, Instant::min);
             // FR-FW-7, FR-KS-6: the counters, every 10 s.

@@ -3406,7 +3406,7 @@ pub const METRICS: [MetricMeta; 39] = [
         name: "polywan_offload_retirements_total",
         kind: MetricKind::Counter,
         labels: &["cause"],
-        values: &[("cause", &["config", "routing", "foreign_routing", "ruleset", "neighbour", "link", "startup", "resync", "periodic"])],
+        values: &[("cause", &["config", "routing", "foreign_routing", "ruleset", "neighbour", "link", "startup", "resync", "periodic", "repair"])],
     },
     MetricMeta {
         name: "polywan_offload_evidence_update_failures_total",
