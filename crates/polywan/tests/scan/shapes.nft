@@ -1,0 +1,86 @@
+table inet shapes {
+	set dyn { type ipv4_addr; flags dynamic,timeout; timeout 1m; }
+	set ifs { type ifname; elements = { "eth0", "lan0" } }
+	map vm { type ifname : verdict; elements = { "eth0" : jump c1, "lan0" : accept } }
+	chain c1 {
+		ct state new accept
+		return
+	}
+	chain forw {
+		type filter hook forward priority filter + 10; policy accept;
+		ct state established,related accept
+		ct state { established, related } accept
+		ct state vmap { established : accept, related : accept, invalid : drop }
+		ct state invalid drop
+		ct state != established counter
+		iifname "eth*" oifname != { "lan0", "lan1" } counter
+		iifname @ifs jump c1
+		iifname vmap @vm
+		oifname vmap { "eth0" : goto c1, "lan0" : drop }
+		meta l4proto { tcp, udp } th dport 53 accept
+		tcp flags syn / syn,rst counter accept
+		tcp flags & (fin|syn|rst|ack) == syn tcp option maxseg size set rt mtu
+		tcp flags syn tcp option maxseg size set 1400
+		tcp flags & (syn|rst) == syn limit rate 10/second accept
+		limit rate 5/minute log prefix "x"
+		meta length > 1000 drop
+		ip saddr @dyn drop
+		update @dyn { ip saddr limit rate 10/second } accept
+		ct count over 10 reject
+		quota over 10 mbytes drop
+		meta hour "08:00"-"17:00" drop
+		@th,16,16 0x35 drop
+		ip dscp set cs1
+		meta priority set 1:2
+		ip ttl set 64
+		meta mark set ct mark
+		meta mark set ct mark and 0xff
+		meta mark set 0x10
+		ct mark set meta mark
+		meta mark 0xca6c accept
+		meta mark & 0xff == 0x1 accept
+		queue num 1 bypass
+		fib saddr . iif oif missing drop
+		fib saddr . mark . iif oif missing drop
+		fib daddr type local accept
+		ip daddr 10.0.0.0/8 tcp dport { 80, 443 } accept
+		ct helper set "ftph"
+		notrack
+		ct zone set 1
+		ct zone set iifname map { "eth0" : 2 }
+		ct original zone set 3
+		ct bytes > 1000000 drop
+		ct label set 1
+		numgen random mod 2 0 drop
+		counter name "cn"
+		reject with tcp reset
+		goto c1
+	}
+	counter cn { }
+	ct helper ftph { type "ftp" protocol tcp; }
+	chain pre {
+		type filter hook prerouting priority -300; policy accept;
+		iif "lo" accept
+		meta nfproto ipv4 accept
+	}
+	chain natpost {
+		type nat hook postrouting priority srcnat; policy accept;
+		oifname "eth0" masquerade
+	}
+}
+table netdev ing {
+	chain c {
+		type filter hook ingress devices = { lo } priority 2147483647; policy accept;
+		counter
+	}
+}
+table bridge br {
+	chain f {
+		type filter hook forward priority 0; policy drop;
+		iifname "veth0" accept
+	}
+	chain i {
+		type filter hook input priority 0; policy accept;
+		meta ibrname "br0" ether type ip drop
+	}
+}

@@ -1,0 +1,2 @@
+{"nftables": [{"metainfo": {"version": "1.0.6", "release_name": "Lester Gooch #5", "json_schema_version": 1}}, {"map": {"family": "inet", "name": "vm", "table": "shapes", "type": "ifname", "handle": 9, "map": "verdict", "elem": [["eth0", {"jump": {"target": "c1"}}], ["lan0", {"accept": null}]]}}]}
+{"nftables": [{"metainfo": {"version": "1.0.6", "release_name": "Lester Gooch #5", "json_schema_version": 1}}, {"set": {"family": "inet", "name": "ifs", "table": "shapes", "type": "ifname", "handle": 8, "elem": ["eth0", "lan0"]}}]}

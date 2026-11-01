@@ -14,6 +14,7 @@ pub mod ppp;
 pub mod pppd;
 pub mod remove;
 pub mod retire;
+pub mod scan;
 pub mod state;
 pub mod status;
 

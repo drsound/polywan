@@ -1,0 +1,632 @@
+use serde_json::{Value, json};
+
+use super::*;
+
+const DL_117: &str = include_str!("../../../tests/scan/docker-libvirt-1.1.7.json");
+const DL_106: &str = include_str!("../../../tests/scan/docker-libvirt-1.0.6.json");
+const DL_V4: &str = include_str!("../../../tests/scan/docker-libvirt.v4.save");
+const DL_V6: &str = include_str!("../../../tests/scan/docker-libvirt.v6.save");
+const SHAPES_117: &str = include_str!("../../../tests/scan/shapes-1.1.7.json");
+const SHAPES_106: &str = include_str!("../../../tests/scan/shapes-1.0.6.json");
+const SHAPES_SETS_117: &str = include_str!("../../../tests/scan/shapes-1.1.7.sets.json");
+const SHAPES_SETS_106: &str = include_str!("../../../tests/scan/shapes-1.0.6.sets.json");
+
+fn parse(s: &str) -> Value {
+    serde_json::from_str(s).unwrap()
+}
+
+/// A scope with `uplinks` and `downlinks`, every downlink pair admitted.
+fn scope(uplinks: &[&str], downlinks: &[&str]) -> Scope {
+    let ends: Vec<String> = uplinks.iter().chain(downlinks).map(|s| (*s).to_owned()).collect();
+    let down = |i: usize| i >= uplinks.len();
+    let mut pairs = Vec::new();
+    for i in 0..ends.len() {
+        for o in 0..ends.len() {
+            if i != o && (down(i) || down(o)) {
+                pairs.push((i, o));
+            }
+        }
+    }
+    Scope {
+        devices: ends.iter().cloned().collect(),
+        configured: ends.clone(),
+        ends,
+        pairs,
+        field: 0x0000_ff00,
+        ..Scope::default()
+    }
+}
+
+fn codes(found: &[Found]) -> Vec<(Code, String, String)> {
+    found
+        .iter()
+        .map(|f| (f.code, f.place.clone(), f.what.clone()))
+        .collect()
+}
+
+fn saves() -> Vec<(String, String, Result<String, String>)> {
+    let mut v = Vec::new();
+    for (family, text) in [("ip", DL_V4), ("ip6", DL_V6)] {
+        for t in ["filter", "mangle", "raw", "nat"] {
+            v.push((family.to_owned(), t.to_owned(), Ok(text.to_owned())));
+        }
+    }
+    v
+}
+
+/// The home-lab inventory's Docker 29 and libvirt rules (iptables-nft,
+/// both nftables versions) leave offload active without warnings once the
+/// `xt` options are read (FR-OFL-8).
+#[test]
+fn docker_and_libvirt_are_clean() {
+    let sc = scope(&["eth0"], &["lan0", "docker0", "virbr0", "br-0a1b2c3d4e5f"]);
+    for text in [DL_117, DL_106] {
+        let r = parse(text);
+        let w = json::wanted(&r);
+        assert!(w.saves.contains(&("ip".to_owned(), "filter".to_owned())), "{w:?}");
+        let saved = saves();
+        let found = scan(
+            &Inputs {
+                ruleset: Some(&r),
+                nft_saved: &saved,
+                ..Inputs::default()
+            },
+            &sc,
+        );
+        assert_eq!(codes(&found), [], "{found:#?}");
+        // Without iptables-nft-save, Docker's established accept is opaque.
+        let found = scan(
+            &Inputs {
+                ruleset: Some(&r),
+                ..Inputs::default()
+            },
+            &sc,
+        );
+        assert!(
+            found
+                .iter()
+                .all(|f| f.code == Code::OffloadInspectionIncomplete && f.what.contains("conntrack")),
+            "{found:#?}"
+        );
+        assert!(!found.is_empty());
+    }
+}
+
+/// Every construct of the shapes fixture, on both nftables versions: what
+/// the forward chain's rules give once an earlier rule no longer accepts
+/// established traffic.
+#[test]
+fn shapes_classify_as_designed() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    for (text, sets) in [(SHAPES_117, SHAPES_SETS_117), (SHAPES_106, SHAPES_SETS_106)] {
+        let mut r = parse(text);
+        // Drop the established accepts and the vmaps (which end every
+        // path) so that every rule is reached.
+        for o in r["nftables"].as_array_mut().unwrap() {
+            if let Some(e) = o.get_mut("rule").and_then(|r| r.get_mut("expr"))
+                && (e.to_string().contains("established") || e.to_string().contains("vmap"))
+            {
+                *e = json!([{"counter": {"packets": 0, "bytes": 0}}]);
+            }
+        }
+        let sets: Vec<Value> = sets.lines().map(parse).collect();
+        let found = scan(
+            &Inputs {
+                ruleset: Some(&r),
+                sets: &sets,
+                ..Inputs::default()
+            },
+            &sc,
+        );
+        let has = |code: Code, what: &str| found.iter().any(|f| f.code == code && f.what.contains(what));
+        assert!(has(Code::OffloadNfqueue, "NFQUEUE"), "{found:#?}");
+        assert!(has(Code::OffloadEstablishedRule, "DSCP"));
+        assert!(has(Code::OffloadEstablishedRule, "priority"));
+        assert!(has(Code::OffloadEstablishedRule, "TTL"));
+        assert!(has(Code::OffloadEstablishedRule, "drops some packets"));
+        assert!(has(Code::OffloadEstablishedRule, "updates a set"));
+        assert!(has(Code::OffloadMarkWrite, "packet mark"));
+        assert!(has(Code::OffloadMarkWrite, "connection mark"));
+        assert!(has(Code::OffloadInspectionIncomplete, "ct label set"));
+        assert!(has(Code::ConntrackZoneUnsupported, "zone 1"));
+        assert!(has(Code::OffloadConntrackZone, "computed"));
+        assert!(!has(Code::OffloadChainPriority, ""));
+        // The netdev chain at the flowtable's priority on `lo`: not listed
+        // (1.1.7 shows its device; 1.0.6 does not, and it counts).
+        let ingress = found.iter().any(|f| f.place == "netdev ing c");
+        assert_eq!(ingress, text == SHAPES_106, "{found:#?}");
+    }
+}
+
+/// O5: SYN-only rules with verdicts, MSS clamping or an anonymous limit
+/// are no cause; a named limit or another effect is.
+#[test]
+fn syn_rules_follow_the_exception() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    let rules = |exprs: Vec<Value>| -> Value {
+        let mut objs = vec![
+            json!({"table": {"family": "inet", "name": "t", "handle": 1}}),
+            json!({"chain": {"family": "inet", "table": "t", "name": "f", "handle": 1, "type": "filter", "hook": "forward", "prio": 0, "policy": "accept"}}),
+            json!({"chain": {"family": "inet", "table": "t", "name": "synf", "handle": 2}}),
+        ];
+        for (i, e) in exprs.into_iter().enumerate() {
+            let chain = if e.to_string().contains("\"in-synf\"") {
+                "synf"
+            } else {
+                "f"
+            };
+            let e = serde_json::from_str::<Value>(&e.to_string().replace("\"in-synf\",", "")).unwrap();
+            objs.push(json!({"rule": {"family": "inet", "table": "t", "chain": chain, "handle": i + 10, "expr": e}}));
+        }
+        json!({"nftables": objs})
+    };
+    let syn = json!({"match": {"op": "==", "left": {"&": [{"payload": {"protocol": "tcp", "field": "flags"}}, ["syn", "rst"]]}, "right": "syn"}});
+    let r = rules(vec![
+        json!([syn.clone(), {"mangle": {"key": {"tcp option": {"name": "maxseg", "field": "size"}}, "value": {"rt": {"key": "mtu"}}}}]),
+        json!([syn.clone(), {"limit": {"rate": 10, "per": "second"}}, {"accept": null}]),
+        json!([syn.clone(), {"drop": null}]),
+        json!([syn.clone(), {"jump": {"target": "synf"}}]),
+        json!(["in-synf", {"limit": {"rate": 25, "per": "second"}}, {"return": null}]),
+        json!(["in-synf", {"drop": null}]),
+    ]);
+    let found = scan(
+        &Inputs {
+            ruleset: Some(&r),
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert_eq!(codes(&found), [], "{found:#?}");
+    let r = rules(vec![
+        json!([syn.clone(), {"limit": "named"}, {"drop": null}]),
+        json!([syn.clone(), {"queue": {"num": 1}}]),
+    ]);
+    let found = scan(
+        &Inputs {
+            ruleset: Some(&r),
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert!(found.iter().any(|f| f.code == Code::OffloadNfqueue), "{found:#?}");
+    assert!(
+        found.iter().any(|f| f.code == Code::OffloadEstablishedRule),
+        "{found:#?}"
+    );
+    // MSS clamping on every packet is a rewrite.
+    let r = rules(vec![
+        json!([{"mangle": {"key": {"tcp option": {"name": "maxseg", "field": "size"}}, "value": 1400}}]),
+    ]);
+    let found = scan(
+        &Inputs {
+            ruleset: Some(&r),
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert!(found.iter().any(|f| f.what.contains("MSS")), "{found:#?}");
+}
+
+/// Verdict maps split exactly by interface and state: after the shapes'
+/// two interface maps nothing established is left (eth0's classes leave
+/// through `goto c1`, lan0's are accepted or dropped).
+#[test]
+fn vmaps_split_exactly() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    for (text, sets) in [(SHAPES_117, SHAPES_SETS_117), (SHAPES_106, SHAPES_SETS_106)] {
+        let mut r = parse(text);
+        let rules = r["nftables"].as_array_mut().unwrap();
+        // Keep the forward chain's rules up to its second vmap, then a queue.
+        let mut seen = 0;
+        rules.retain(|o| {
+            let Some(rule) = o.get("rule") else { return true };
+            if rule["chain"] != "forw" {
+                return true;
+            }
+            let keep = seen < 2;
+            if rule["expr"].to_string().contains("vmap") && !rule["expr"].to_string().contains("state") {
+                seen += 1;
+            }
+            keep
+        });
+        rules.push(json!({"rule": {"family": "inet", "table": "shapes", "chain": "forw", "handle": 99, "expr": [{"queue": {"num": 0}}]}}));
+        let sets: Vec<Value> = sets.lines().map(parse).collect();
+        let found = scan(
+            &Inputs {
+                ruleset: Some(&r),
+                sets: &sets,
+                ..Inputs::default()
+            },
+            &sc,
+        );
+        assert!(!found.iter().any(|f| f.code == Code::OffloadNfqueue), "{found:#?}");
+        // Without the named map's elements the map is unreadable.
+        let found = scan(
+            &Inputs {
+                ruleset: Some(&r),
+                ..Inputs::default()
+            },
+            &sc,
+        );
+        assert!(
+            found
+                .iter()
+                .any(|f| f.code == Code::OffloadInspectionIncomplete && f.what.contains("verdict map")),
+            "{found:#?}"
+        );
+    }
+}
+
+/// A rate-limited accept before a drop, a limit only throttling a log, a
+/// per-packet jump into a dropping chain (the taint of a path).
+#[test]
+fn per_packet_splits_taint_later_drops() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    let chain = |policy: &str, rules: Vec<Value>| -> Value {
+        let mut objs = vec![
+            json!({"chain": {"family": "ip", "table": "t", "name": "f", "handle": 1, "type": "filter", "hook": "forward", "prio": 0, "policy": policy}}),
+        ];
+        objs.push(json!({"chain": {"family": "ip", "table": "t", "name": "x", "handle": 2}}));
+        for (i, (c, e)) in rules
+            .into_iter()
+            .map(|r| (r[0].as_str().unwrap().to_owned(), r[1].clone()))
+            .enumerate()
+        {
+            objs.push(json!({"rule": {"family": "ip", "table": "t", "chain": c, "handle": i + 10, "expr": e}}));
+        }
+        json!({"nftables": objs})
+    };
+    let run = |r: &Value| {
+        scan(
+            &Inputs {
+                ruleset: Some(r),
+                ..Inputs::default()
+            },
+            &sc,
+        )
+    };
+    let limit = json!({"limit": {"rate": 10, "per": "second"}});
+    // Throttled logging: nothing.
+    assert_eq!(
+        codes(&run(&chain("accept", vec![json!(["f", [limit, {"log": null}]])]))),
+        []
+    );
+    // A limited accept, then the policy drop.
+    let f = run(&chain("drop", vec![json!(["f", [limit, {"accept": null}]])]));
+    assert!(f.iter().any(|f| f.rule == "policy drop"), "{f:#?}");
+    // ... with the policy accept: nothing.
+    assert_eq!(
+        codes(&run(&chain("accept", vec![json!(["f", [limit, {"accept": null}]])]))),
+        []
+    );
+    // A per-packet jump into a dropping chain.
+    let len = json!({"match": {"op": ">", "left": {"meta": {"key": "length"}}, "right": 1000}});
+    let f = run(&chain(
+        "accept",
+        vec![
+            json!(["f", [len, {"jump": {"target": "x"}}]]),
+            json!(["x", [{"drop": null}]]),
+        ],
+    ));
+    assert!(f.iter().any(|f| f.place == "ip t x"), "{f:#?}");
+    // An exact established accept first hides everything after it.
+    let est = json!({"match": {"op": "in", "left": {"ct": {"key": "state"}}, "right": ["established", "related"]}});
+    let f = run(&chain(
+        "drop",
+        vec![
+            json!(["f", [est, {"accept": null}]]),
+            json!(["f", [limit, {"accept": null}]]),
+            json!(["f", [{"queue": {"num": 0}}]]),
+        ],
+    ));
+    assert_eq!(codes(&f), []);
+}
+
+/// wg-quick's mangle rules: the overlay's own mark is exempt; with a
+/// writer of that mark it is not.
+#[test]
+fn overlay_mark_is_exempt_without_writers() {
+    let mut sc = scope(&["eth0"], &["lan0"]);
+    sc.overlay_marks = vec![0xca6c];
+    sc.field = 0x0000_0f00;
+    let r = |extra: Option<Value>| -> Value {
+        let mut objs = vec![
+            json!({"chain": {"family": "ip", "table": "wg-quick-wg0", "name": "premangle", "handle": 1, "type": "filter", "hook": "prerouting", "prio": -150, "policy": "accept"}}),
+            json!({"chain": {"family": "ip", "table": "wg-quick-wg0", "name": "postmangle", "handle": 2, "type": "filter", "hook": "postrouting", "prio": -150, "policy": "accept"}}),
+            json!({"rule": {"family": "ip", "table": "wg-quick-wg0", "chain": "premangle", "handle": 3, "expr": [
+                {"match": {"op": "==", "left": {"meta": {"key": "l4proto"}}, "right": "udp"}},
+                {"mangle": {"key": {"meta": {"key": "mark"}}, "value": {"ct": {"key": "mark"}}}}]}}),
+            json!({"rule": {"family": "ip", "table": "wg-quick-wg0", "chain": "postmangle", "handle": 4, "expr": [
+                {"match": {"op": "==", "left": {"meta": {"key": "l4proto"}}, "right": "udp"}},
+                {"match": {"op": "==", "left": {"meta": {"key": "mark"}}, "right": 51820}},
+                {"mangle": {"key": {"ct": {"key": "mark"}}, "value": {"meta": {"key": "mark"}}}}]}}),
+        ];
+        objs.extend(extra);
+        json!({"nftables": objs})
+    };
+    let run = |r: &Value| {
+        scan(
+            &Inputs {
+                ruleset: Some(r),
+                ..Inputs::default()
+            },
+            &sc,
+        )
+    };
+    assert_eq!(codes(&run(&r(None))), []);
+    let writer = json!({"rule": {"family": "ip", "table": "wg-quick-wg0", "chain": "premangle", "handle": 5, "expr": [
+        {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "lo"}},
+        {"mangle": {"key": {"meta": {"key": "mark"}}, "value": 51820}}]}});
+    let f = run(&r(Some(writer)));
+    assert!(
+        f.iter()
+            .any(|f| f.code == Code::OffloadMarkWrite && f.place.ends_with("postmangle")),
+        "{f:#?}"
+    );
+}
+
+/// A nat chain and an output chain are never reached by established
+/// forwarded traffic; a foreign chain at the offload chains' priority is
+/// reported.
+#[test]
+fn skipped_chains_and_priority() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    let r = json!({"nftables": [
+        {"chain": {"family": "inet", "table": "t", "name": "n", "handle": 1, "type": "nat", "hook": "postrouting", "prio": 100, "policy": "accept"}},
+        {"rule": {"family": "inet", "table": "t", "chain": "n", "handle": 2, "expr": [{"queue": {"num": 0}}]}},
+        {"chain": {"family": "inet", "table": "t", "name": "o", "handle": 3, "type": "filter", "hook": "output", "prio": 0, "policy": "accept"}},
+        {"rule": {"family": "inet", "table": "t", "chain": "o", "handle": 4, "expr": [{"queue": {"num": 0}}]}},
+        {"chain": {"family": "inet", "table": "t", "name": "late", "handle": 5, "type": "filter", "hook": "forward", "prio": 2147483647, "policy": "accept"}},
+    ]});
+    let f = scan(
+        &Inputs {
+            ruleset: Some(&r),
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert_eq!(
+        f.iter().map(|f| f.code).collect::<Vec<_>>(),
+        [Code::OffloadChainPriority],
+        "{f:#?}"
+    );
+}
+
+/// Owner O9: iptables-legacy's rules analysed like nftables', with their
+/// own code.
+#[test]
+fn legacy_rules_are_analysed() {
+    let sc = scope(&["eth0"], &["lan0", "docker0", "virbr0", "br-0a1b2c3d4e5f"]);
+    let legacy: Vec<(String, String, Result<String, String>)> = ["filter", "mangle", "raw", "nat"]
+        .iter()
+        .map(|t| ("ip".to_owned(), (*t).to_owned(), Ok(DL_V4.to_owned())))
+        .collect();
+    let f = scan(
+        &Inputs {
+            legacy: &legacy,
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert_eq!(codes(&f), [], "{f:#?}");
+    let text = "*filter\n:FORWARD DROP [0:0]\n-A FORWARD -m conntrack --ctstate NEW -m limit --limit 3/min -j ACCEPT\n-A FORWARD -i lan0 -m limit --limit 3/min -j ACCEPT\n-A FORWARD -i lan0 -j NFQUEUE --queue-num 1\nCOMMIT\n";
+    let legacy = vec![("ip".to_owned(), "filter".to_owned(), Ok(text.to_owned()))];
+    let f = scan(
+        &Inputs {
+            legacy: &legacy,
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert!(
+        f.iter()
+            .any(|f| f.code == Code::OffloadIptablesLegacy && f.rule == "policy drop"),
+        "{f:#?}"
+    );
+    assert!(f.iter().any(|f| f.code == Code::OffloadNfqueue), "{f:#?}");
+    let legacy = vec![(
+        "ip".to_owned(),
+        "filter".to_owned(),
+        Err("permission denied".to_owned()),
+    )];
+    let f = scan(
+        &Inputs {
+            legacy: &legacy,
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert_eq!(
+        f.iter().map(|f| f.code).collect::<Vec<_>>(),
+        [Code::OffloadInspectionIncomplete]
+    );
+}
+
+/// Owner O8 and FR-OFL-7: bridge filtering on a listed bridge, by ebtables
+/// or an nftables bridge table, suspends that bridge only.
+#[test]
+fn bridge_filtering_names_its_bridge() {
+    let mut sc = scope(&["eth0"], &["br0", "br1"]);
+    sc.bridges
+        .insert("br0".into(), ["veth0".to_owned(), "veth1".to_owned()].into());
+    sc.bridges.insert("br1".into(), ["tap0".to_owned()].into());
+    let listing = "Bridge table: filter\n\nBridge chain: INPUT, entries: 0, policy: ACCEPT\n\nBridge chain: FORWARD, entries: 1, policy: ACCEPT\n-i veth+ -j DROP \n\nBridge chain: OUTPUT, entries: 0, policy: ACCEPT\n";
+    let eb = vec![("filter".to_owned(), Ok(listing.to_owned()))];
+    let f = scan(
+        &Inputs {
+            ebtables: &eb,
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert_eq!(
+        f.iter().map(|f| (f.code, f.interface.clone())).collect::<Vec<_>>(),
+        [(Code::OffloadBridgeFilter, Some("br0".to_owned()))],
+        "{f:#?}"
+    );
+    let r = json!({"nftables": [
+        {"chain": {"family": "bridge", "table": "b", "name": "i", "handle": 1, "type": "filter", "hook": "input", "prio": 0, "policy": "accept"}},
+        {"rule": {"family": "bridge", "table": "b", "chain": "i", "handle": 2, "expr": [
+            {"match": {"op": "==", "left": {"meta": {"key": "ibrname"}}, "right": "br1"}}, {"drop": null}]}},
+    ]});
+    let f = scan(
+        &Inputs {
+            ruleset: Some(&r),
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert_eq!(
+        f.iter().map(|f| (f.code, f.interface.clone())).collect::<Vec<_>>(),
+        [(Code::OffloadBridgeFilter, Some("br1".to_owned()))],
+        "{f:#?}"
+    );
+}
+
+/// Misaligned iptables-nft-save lines leave the options unread.
+#[test]
+fn misaligned_saves_are_not_used() {
+    let sc = scope(&["eth0"], &["docker0"]);
+    let r = parse(DL_117);
+    // A line missing in the save: counts differ.
+    let short = DL_V4.replacen("-A DOCKER-CT -o docker0", "-A DOCKER-XX -o docker0", 1);
+    let saved = vec![("ip".to_owned(), "filter".to_owned(), Ok(short))];
+    let f = scan(
+        &Inputs {
+            ruleset: Some(&r),
+            nft_saved: &saved,
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert!(f.iter().any(|f| f.code == Code::OffloadInspectionIncomplete), "{f:#?}");
+}
+
+/// Codex PK11B-T33: before conntrack's prerouting hook an established
+/// connection's packet reads `invalid`, so an established accept there
+/// hides nothing.
+#[test]
+fn state_before_conntrack_reads_invalid() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    let est = json!({"match": {"op": "in", "left": {"ct": {"key": "state"}}, "right": ["established", "related"]}});
+    for (prio, queued) in [(-300, true), (-150, false)] {
+        let r = json!({"nftables": [
+            {"chain": {"family": "inet", "table": "t", "name": "raw", "handle": 1, "type": "filter", "hook": "prerouting", "prio": prio, "policy": "accept"}},
+            {"rule": {"family": "inet", "table": "t", "chain": "raw", "handle": 2, "expr": [est.clone(), {"accept": null}]}},
+            {"rule": {"family": "inet", "table": "t", "chain": "raw", "handle": 3, "expr": [{"queue": {"num": 0}}]}},
+        ]});
+        let f = scan(
+            &Inputs {
+                ruleset: Some(&r),
+                ..Inputs::default()
+            },
+            &sc,
+        );
+        assert_eq!(
+            f.iter().any(|f| f.code == Code::OffloadNfqueue),
+            queued,
+            "{prio}: {f:#?}"
+        );
+    }
+}
+
+/// Codex PK11B-T36: an ingress chain on an accelerated device at the
+/// flowtable's priority suspends whatever its rules; one on another
+/// device or earlier does not.
+#[test]
+fn ingress_chains_at_the_flowtable_priority() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    for (dev, prio, found) in [
+        ("eth0", 2147483647, true),
+        ("eth9", 2147483647, false),
+        ("eth0", 0, false),
+    ] {
+        let r = json!({"nftables": [
+            {"chain": {"family": "netdev", "table": "n", "name": "i", "handle": 1, "dev": dev, "type": "filter", "hook": "ingress", "prio": prio, "policy": "accept"}},
+        ]});
+        let f = scan(
+            &Inputs {
+                ruleset: Some(&r),
+                ..Inputs::default()
+            },
+            &sc,
+        );
+        assert_eq!(
+            f.iter().any(|f| f.code == Code::OffloadEstablishedRule),
+            found,
+            "{dev} {prio}: {f:#?}"
+        );
+    }
+}
+
+/// Codex PK11B-T35: CHECKSUM fills checksums; only libvirt's DHCP rule is
+/// exempt.
+#[test]
+fn checksum_is_a_rewrite_except_for_dhcp_replies() {
+    let sc = scope(&["eth0"], &["virbr0"]);
+    for (port, found) in [(68, false), (53, true)] {
+        let r = json!({"nftables": [
+            {"chain": {"family": "ip", "table": "mangle", "name": "POSTROUTING", "handle": 1, "type": "filter", "hook": "postrouting", "prio": -150, "policy": "accept"}},
+            {"rule": {"family": "ip", "table": "mangle", "chain": "POSTROUTING", "handle": 2, "expr": [
+                {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "virbr0"}},
+                {"match": {"op": "==", "left": {"payload": {"protocol": "udp", "field": "dport"}}, "right": port}},
+                {"xt": {"type": "target", "name": "CHECKSUM"}}]}},
+        ]});
+        let f = scan(
+            &Inputs {
+                ruleset: Some(&r),
+                ..Inputs::default()
+            },
+            &sc,
+        );
+        assert_eq!(f.iter().any(|f| f.what.contains("checksums")), found, "{port}: {f:#?}");
+    }
+}
+
+/// Codex PK11B-T37: an interface vmap's misses continue.
+#[test]
+fn vmap_misses_continue() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    let r = json!({"nftables": [
+        {"chain": {"family": "inet", "table": "t", "name": "f", "handle": 1, "type": "filter", "hook": "forward", "prio": 0, "policy": "accept"}},
+        {"rule": {"family": "inet", "table": "t", "chain": "f", "handle": 2, "expr": [
+            {"vmap": {"key": {"meta": {"key": "oifname"}}, "data": {"set": [["eth0", {"accept": null}]]}}}]}},
+        {"rule": {"family": "inet", "table": "t", "chain": "f", "handle": 3, "expr": [
+            {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "lan0"}}, {"queue": {"num": 0}}]}},
+        {"rule": {"family": "inet", "table": "t", "chain": "f", "handle": 4, "expr": [
+            {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "eth0"}},
+            {"mangle": {"key": {"payload": {"protocol": "ip", "field": "dscp"}}, "value": 8}}]}},
+    ]});
+    let f = scan(
+        &Inputs {
+            ruleset: Some(&r),
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert_eq!(
+        f.iter().map(|f| f.code).collect::<Vec<_>>(),
+        [Code::OffloadNfqueue],
+        "{f:#?}"
+    );
+}
+
+/// A throttled log before a dropping policy splits nothing (Codex
+/// PK11B-T38's "logging only").
+#[test]
+fn throttled_log_before_a_drop_policy() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    let r = json!({"nftables": [
+        {"chain": {"family": "inet", "table": "t", "name": "f", "handle": 1, "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}},
+        {"rule": {"family": "inet", "table": "t", "chain": "f", "handle": 2, "expr": [
+            {"limit": {"rate": 3, "per": "minute"}}, {"log": {"prefix": "x"}}]}},
+    ]});
+    let f = scan(
+        &Inputs {
+            ruleset: Some(&r),
+            ..Inputs::default()
+        },
+        &sc,
+    );
+    assert_eq!(codes(&f), [], "{f:#?}");
+}

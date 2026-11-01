@@ -217,7 +217,7 @@ pub fn iptables_sip(saved: &[(Family, String)], downlinks: &[String]) -> Vec<(Fa
 
 /// The arguments of an `iptables-save` line: a quoted argument (a
 /// comment's text) is one, its backslash escapes undone (PK10-R17).
-fn arguments(line: &str) -> Vec<String> {
+pub(crate) fn arguments(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let (mut arg, mut quoted, mut started) = (String::new(), false, false);
     let mut chars = line.chars();
