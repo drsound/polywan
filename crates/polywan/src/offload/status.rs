@@ -199,7 +199,7 @@ pub fn inactive_texts(i: &Inactive) -> (String, String) {
         ),
         Inactive::HostMode => (
             "flow offload is off: it accelerates only the traffic of declared downlinks, and there are none".to_owned(),
-            "Declare the bridges of this machine's containers or virtual machines as [[downlink]] to accelerate their traffic; offload then starts by itself. Why: in host mode PolyWAN routes their traffic like the machine's own, but offload accelerates only connections between a declared downlink and a line.".to_owned(),
+            "Declare the bridges of this machine's containers or virtual machines as [[downlink]] to accelerate their traffic; offload then starts by itself. Why: in host mode PolyWAN routes their traffic like the machine's own, but offload accelerates only connections of declared downlinks.".to_owned(),
         ),
         Inactive::Kernel(release) => {
             let summary = match release {

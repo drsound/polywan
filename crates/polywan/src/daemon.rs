@@ -1043,20 +1043,30 @@ fn unlabelled_texts(uplink: &str, configured: bool, family: Family, n: u64) -> (
 /// `from`, the interfaces with their counts, by name.
 fn undeclared_texts(uplink: &str, family: Family, from: &[(String, u64)]) -> (String, String) {
     let n: u64 = from.iter().map(|(_, n)| n).sum();
-    let names: Vec<&str> = from.iter().map(|(i, _)| i.as_str()).collect();
-    let names = match names.as_slice() {
-        [one] => (*one).to_owned(),
+    let list = |v: Vec<String>| match v.as_slice() {
+        [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
         [] => String::new(),
     };
-    let it = if from.len() == 1 { "it is" } else { "they are" };
+    let names = list(from.iter().map(|(i, _)| i.clone()).collect());
+    // Each interface's count when there are several (PK11B-T26).
+    let counted = if from.len() == 1 {
+        names.clone()
+    } else {
+        list(from.iter().map(|(i, k)| format!("{i} ({k})")).collect())
+    };
+    let (it, each) = if from.len() == 1 {
+        ("it is not a downlink", "")
+    } else {
+        ("they are not downlinks", "each ")
+    };
     (
         format!(
-            "{n} UDP flows from {names} stay on the failed line {uplink} ({}): {it} not a downlink",
+            "{n} UDP flows from {counted} stay on the failed line {uplink} ({}): {it}",
             family.key()
         ),
         format!(
-            "Declare {names} as a [[downlink]] so that UDP recovery moves their flows to a working line when a line fails; until then these flows stay on the failed line until they end. Why: PolyWAN routes the traffic of interfaces that are not downlinks (such as a container engine's or a hypervisor's bridge) but records which lines a flow may use only for downlinks, and moves only flows it has recorded."
+            "Declare {names} {each}as a [[downlink]] so that UDP recovery moves their flows to a working line when a line fails; until then these flows stay on the failed line until they end. Why: PolyWAN routes the traffic of interfaces that are not downlinks (such as a container engine's or a hypervisor's bridge) but records which lines a flow may use only for downlinks, and moves only flows it has recorded."
         ),
     )
 }
@@ -9235,6 +9245,27 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-UDP-5 as amended: one interface, then several with their counts
+    /// (PK11B-T26).
+    #[test]
+    fn undeclared_texts_name_the_interfaces() {
+        let (s, d) = undeclared_texts("a", Family::V4, &[("docker0".into(), 3)]);
+        assert_eq!(
+            s,
+            "3 UDP flows from docker0 stay on the failed line a (ipv4): it is not a downlink"
+        );
+        assert!(d.starts_with("Declare docker0 as a [[downlink]]"), "{d}");
+        let (s, d) = undeclared_texts("b", Family::V6, &[("docker0".into(), 2), ("virbr0".into(), 20)]);
+        assert_eq!(
+            s,
+            "22 UDP flows from docker0 (2) and virbr0 (20) stay on the failed line b (ipv6): they are not downlinks"
+        );
+        assert!(
+            d.starts_with("Declare docker0 and virbr0 each as a [[downlink]]"),
+            "{d}"
+        );
+    }
 
     #[test]
     fn remembered_cuts_keep_the_record_and_filter_the_files() {

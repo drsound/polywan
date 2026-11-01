@@ -594,36 +594,48 @@ fn nat_kind(s: &Value) -> Option<NatKind> {
 }
 
 /// The families a NAT rule of a table of `family` can translate: the
-/// table's for `ip` and `ip6`; else its source networks', its `snat`
-/// statement's, or both.
+/// table's for `ip` and `ip6`; else both, narrowed by every family
+/// constraint of the rule (`meta nfproto`, any match on an IPv4 or IPv6
+/// header field, whatever its operator, the `snat` statement's family) and
+/// by its positive source networks' families (PK11B-T25). Contradictory
+/// constraints leave none (the rule matches nothing).
 fn nat_families(family: &str, src: Option<&[Interval]>, expr: &[Value]) -> Vec<Family> {
-    let both = vec![Family::V4, Family::V6];
     match family {
-        "ip" => vec![Family::V4],
-        "ip6" => vec![Family::V6],
-        _ => {
-            if let Some(src) = src {
-                let mut f: Vec<Family> = Vec::new();
-                for (v4, ..) in src {
-                    let g = if *v4 { Family::V4 } else { Family::V6 };
-                    if !f.contains(&g) {
-                        f.push(g);
-                    }
-                }
-                f.sort_by_key(|g| *g != Family::V4);
-                return f;
+        "ip" => return vec![Family::V4],
+        "ip6" => return vec![Family::V6],
+        _ => {}
+    }
+    let of = |s: &str| match s {
+        "ip" | "ipv4" => Some(Family::V4),
+        "ip6" | "ipv6" => Some(Family::V6),
+        _ => None,
+    };
+    let mut f = vec![Family::V4, Family::V6];
+    let mut keep = |g: Family| f.retain(|x| *x == g);
+    for s in expr {
+        if let Some(m) = s.get("match") {
+            if let Some(g) = m["left"]["payload"]["protocol"].as_str().and_then(of) {
+                keep(g);
             }
-            match expr
-                .iter()
-                .find_map(|s| s.get("snat"))
-                .and_then(|n| n["family"].as_str())
+            if m["left"]["meta"]["key"] == "nfproto"
+                && matches!(m["op"].as_str(), Some("==" | "in"))
+                && let Some(g) = m["right"].as_str().and_then(of)
             {
-                Some("ip") => vec![Family::V4],
-                Some("ip6") => vec![Family::V6],
-                _ => both,
+                keep(g);
             }
         }
+        if let Some(g) = s.get("snat").and_then(|n| n["family"].as_str()).and_then(of) {
+            keep(g);
+        }
     }
+    if let Some(src) = src {
+        let listed: Vec<Family> = src
+            .iter()
+            .map(|(v4, ..)| if *v4 { Family::V4 } else { Family::V6 })
+            .collect();
+        f.retain(|g| listed.contains(g));
+    }
+    f
 }
 
 /// An interval as a user reads it: an address, a prefix, or a range.
@@ -1025,6 +1037,58 @@ mod tests {
         assert_eq!(
             source_nat(&rules(&[("ip polywan", r#"[{"masquerade":null}]"#)]), &["wana"], &[]).len(),
             1
+        );
+    }
+
+    /// PK11B-T25: an inet rule's family from its constraints.
+    #[test]
+    fn nat_families_follow_the_rules_constraints() {
+        let e = |j: &str| -> Vec<Value> { serde_json::from_str(j).unwrap() };
+        let both = vec![Family::V4, Family::V6];
+        assert_eq!(nat_families("inet", None, &e(r#"[{"masquerade":null}]"#)), both);
+        assert_eq!(
+            nat_families(
+                "inet",
+                None,
+                &e(r#"[{"match":{"op":"==","left":{"meta":{"key":"nfproto"}},"right":"ipv4"}},{"masquerade":null}]"#)
+            ),
+            [Family::V4]
+        );
+        assert_eq!(
+            nat_families(
+                "inet",
+                None,
+                &e(
+                    r#"[{"match":{"op":"!=","left":{"payload":{"protocol":"ip6","field":"daddr"}},"right":"fd00::1"}},{"masquerade":null}]"#
+                )
+            ),
+            [Family::V6],
+            "a negative IPv6 match"
+        );
+        assert_eq!(
+            nat_families(
+                "inet",
+                None,
+                &e(
+                    r#"[{"match":{"op":"!=","left":{"payload":{"protocol":"ip","field":"saddr"}},"right":"10.0.0.1"}},{"masquerade":null}]"#
+                )
+            ),
+            [Family::V4],
+            "a negative source match"
+        );
+        assert_eq!(
+            nat_families("inet", None, &e(r#"[{"snat":{"family":"ip6","addr":"2001:db8::1"}}]"#)),
+            [Family::V6]
+        );
+        assert_eq!(nat_families("ip", None, &e(r#"[{"masquerade":null}]"#)), [Family::V4]);
+        assert!(
+            nat_families(
+                "inet",
+                None,
+                &e(r#"[{"match":{"op":"==","left":{"meta":{"key":"nfproto"}},"right":"ipv4"}},{"snat":{"family":"ip6","addr":"2001:db8::1"}}]"#)
+            )
+            .is_empty(),
+            "contradictory"
         );
     }
 
