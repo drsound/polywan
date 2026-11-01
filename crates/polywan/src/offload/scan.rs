@@ -606,7 +606,7 @@ impl<'a> Scan<'a> {
             );
             // A SYN-only rule never splits a connection's established
             // packets (O5): it neither taints nor ends anything for them.
-            let syn_exempt = rule_syn && !syn && pass == Pass::Established;
+            let syn_exempt = rule_syn && !syn && pass == Pass::Established && only_verdicts(rule);
             let mut exact = if syn_exempt {
                 Bits::empty(classes.len())
             } else {
@@ -646,7 +646,7 @@ impl<'a> Scan<'a> {
                         // limit makes the map's verdicts partial (PK11B-T39).
                         self.vmap(
                             vm,
-                            &rule.text,
+                            rule,
                             &m.any,
                             &exact,
                             &mut live,
@@ -762,7 +762,7 @@ impl<'a> Scan<'a> {
     fn vmap(
         &mut self,
         vm: &Vmap,
-        rule_text: &str,
+        rule: &Rule,
         reached: &Bits,
         exact_in: &Bits,
         live: &mut Bits,
@@ -807,12 +807,14 @@ impl<'a> Scan<'a> {
             }
             // A drop entry the reached classes select, on a split or tainted
             // path, drops some packets (PK11B-T39, T52).
-            if *v == Verdict::Drop && !syn && pass == Pass::Established && (splits || !tainted.and(&any).is_empty()) {
+            let exempt = syn && only_verdicts(rule);
+            if *v == Verdict::Drop && !exempt && pass == Pass::Established && (splits || !tainted.and(&any).is_empty())
+            {
                 self.find(
                     Code::OffloadEstablishedRule,
                     None,
                     chain,
-                    rule_text,
+                    &rule.text,
                     "drops some packets of established connections",
                 );
             }
@@ -896,14 +898,7 @@ impl<'a> Scan<'a> {
             _ => None,
         });
         let mut established: Option<&str> = None;
-        // O5: under SYN, only verdicts, MSS clamping and an anonymous limit.
-        let only_verdicts = rule.stmts.iter().all(|s| {
-            matches!(
-                s,
-                Stmt::Harmless | Stmt::Mss | Stmt::Limit { named: false } | Stmt::Verdict(_) | Stmt::Vmap(_)
-            ) || matches!(s, Stmt::MarkWrite { copy: true, .. })
-        });
-        let exempt = syn && only_verdicts && pass == Pass::Established;
+        let exempt = syn && only_verdicts(rule) && pass == Pass::Established;
         for s in &rule.stmts {
             match s {
                 Stmt::Queue => {
@@ -1153,6 +1148,17 @@ impl<'a> Scan<'a> {
             self.run(ci, &classes, Pass::Bridge);
         }
     }
+}
+
+/// O5: under SYN, a rule whose effects are only verdicts, MSS clamping and
+/// an anonymous limit is no cause.
+fn only_verdicts(rule: &Rule) -> bool {
+    rule.stmts.iter().all(|s| {
+        matches!(
+            s,
+            Stmt::Harmless | Stmt::Mss | Stmt::Limit { named: false } | Stmt::Verdict(_) | Stmt::Vmap(_)
+        ) || matches!(s, Stmt::MarkWrite { copy: true, .. })
+    })
 }
 
 /// The established code of a legacy rule (owner O9).

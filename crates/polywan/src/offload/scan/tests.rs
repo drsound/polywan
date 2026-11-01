@@ -804,3 +804,23 @@ fn codex_round_three_cases() {
     );
     assert!(run(&r, &sc).iter().any(|f| f.code == Code::OffloadNfqueue), "T51");
 }
+
+/// Codex PK11B-T54: a SYN rule's map drop is exempt after an anonymous
+/// limit, not after a named one.
+#[test]
+fn syn_map_drops_follow_the_exception() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    let syn = json!({"match": {"op": "==", "left": {"&": [{"payload": {"protocol": "tcp", "field": "flags"}}, ["syn", "rst"]]}, "right": "syn"}});
+    let vmap = json!({"vmap": {"key": {"meta": {"key": "oifname"}}, "data": {"set": [["eth0", {"drop": null}]]}}});
+    for (limit, found) in [
+        (json!({"limit": {"rate": 1, "per": "second"}}), false),
+        (json!({"limit": "named"}), true),
+    ] {
+        let r = forward("accept", vec![json!([syn.clone(), limit, vmap.clone()])], vec![]);
+        assert_eq!(
+            run(&r, &sc).iter().any(|f| f.code == Code::OffloadEstablishedRule),
+            found,
+            "{r}"
+        );
+    }
+}

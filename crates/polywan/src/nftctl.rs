@@ -324,6 +324,12 @@ fn initial_pid_namespace() -> bool {
 /// Runs `nft` with arguments and optional standard input; returns stdout.
 /// The binary's trust is verified right before each execution (FR-CFG-5).
 pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    run_within(nft, args, input, DEADLINE).await
+}
+
+/// [`run`] with a shorter deadline (the scanner's budget, Codex
+/// PK11B-T53): the same supervised ending of the process group.
+pub async fn run_within(nft: &Path, args: &[&str], input: Option<&str>, deadline: Duration) -> Result<String, String> {
     let trust = crate::checks::executable(nft, "firewall.nft_path");
     if trust.has_errors() {
         return Err(trust.errors().join("; "));
@@ -371,7 +377,7 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
         Ok::<_, String>((status, out, err.data))
     };
     let started = std::time::Instant::now();
-    let outcome = tokio::time::timeout(DEADLINE, work).await;
+    let outcome = tokio::time::timeout(deadline, work).await;
     tracing::debug!(args = ?args, elapsed = ?started.elapsed(), "nft ran");
     // A child that did not finish is ended and reaped before it is
     // retired: its transaction, committed or not, is then queued before the
@@ -415,7 +421,7 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
         }
     }
     match outcome {
-        Err(_) => Err(format!("nft did not finish within {} s", DEADLINE.as_secs())),
+        Err(_) => Err(format!("nft did not finish within {} ms", deadline.as_millis())),
         Ok(Err(e)) => Err(e),
         Ok(Ok((status, out, err))) if status.success() => {
             let _ = err;
@@ -650,16 +656,16 @@ pub async fn scan_sources(nft: &Path, ruleset: &Value) -> ScanSources {
     let mut out = ScanSources::default();
     for (family, table, name, map) in &wanted.sets {
         let kind = if *map { "map" } else { "set" };
-        // Within the budget's remainder: a slow listing is dropped, its
-        // `nft` killed with it (`kill_on_drop`; PK11B-T50).
+        // Within the budget's remainder, ended like any `nft` run (Codex
+        // PK11B-T50, T53).
         let left = until.saturating_duration_since(std::time::Instant::now());
         let read = if left.is_zero() {
             None
         } else {
-            tokio::time::timeout(left, json(nft, &["-j", "list", kind, family, table, name]))
+            run_within(nft, &["-j", "list", kind, family, table, name], None, left)
                 .await
                 .ok()
-                .and_then(Result::ok)
+                .and_then(|text| serde_json::from_str(&text).ok())
         };
         match read {
             Some(v) => out.sets.push(v),
