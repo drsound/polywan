@@ -26,9 +26,10 @@ pub const SAMPLE_EVERY: Duration = Duration::from_secs(30);
 /// of the sets (a retirement, a replacement, a removal) discarded it.
 pub const SAMPLE_AGAIN: Duration = Duration::from_secs(5);
 
-/// How long after a retirement's completion a sample waits: until the old
-/// flowtable's deferred destruction, returned connections keep conntrack's
-/// offload flag, which the count of the flowtable's connections reads.
+/// How long after a retirement's completion a sample waits: the returned
+/// connections enter the new flowtable only at their next packets in both
+/// directions, so a sample taken at once counts fewer than the flowtable
+/// soon holds again (Fable PK11B-F-T10).
 pub const SAMPLE_SETTLE: Duration = Duration::from_secs(1);
 
 /// How long a sample's dumps may take, each set's and the conntrack

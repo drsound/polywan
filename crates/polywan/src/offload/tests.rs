@@ -363,6 +363,39 @@ fn kernel_floor_reads_the_upstream_release() {
     ] {
         assert_eq!(at(v), ok, "{v:?}");
     }
+    // The barrier of the two-phase retirement (FR-OFL-5): below 6.1.98,
+    // 6.6.39 and 6.10 in their series; Ubuntu 24.04's 6.8 (backported, not
+    // shown by its upstream version) included.
+    let conditional = |v: (u32, u32, u32)| {
+        Release {
+            version: v,
+            name: String::new(),
+        }
+        .conditional_flush()
+    };
+    for (v, barrier) in [
+        ((6, 1, 56), true),
+        ((6, 1, 97), true),
+        ((6, 1, 98), false),
+        ((6, 1, 190), false),
+        ((6, 5, 6), true),
+        ((6, 6, 38), true),
+        ((6, 6, 39), false),
+        ((6, 7, 12), true),
+        ((6, 9, 12), true),
+        ((6, 10, 0), false),
+        ((6, 12, 60), false),
+        ((7, 1, 13), false),
+    ] {
+        assert_eq!(conditional(v), barrier, "{v:?}");
+    }
+    let noble = r(
+        Some("Ubuntu 6.8.0-90.91-generic 6.8.12\n"),
+        "#91-Ubuntu SMP PREEMPT_DYNAMIC",
+        "6.8.0-90-generic",
+    );
+    assert!(noble.conditional_flush());
+    assert!(!min.conditional_flush());
     let sles = r(None, "", "6.4.0-150600.23.25-default");
     assert_eq!(
         (sles.offload_supported(), sles.floor()),
@@ -703,6 +736,33 @@ fn own_failures_follow_fr_ofl_9s_sequence() {
     let mut rt = Runtime::new(None);
     assert_eq!(run(&mut rt, &a, RETIRE, false), seq(true, false, None));
     assert_eq!(run(&mut rt, &a, WITH, false), seq(true, false, None));
+    // A `Retire` whose second transaction failed is retried by a
+    // replacement, which counts as the retirement's retry: its failure
+    // suspends (Codex PK11B-T17).
+    let mut rt = Runtime::new(None);
+    assert_eq!(run(&mut rt, &a, RETIRE, false), seq(true, false, None));
+    rt.retry_by_replacement = true;
+    let s = run(&mut rt, &a, WITH, false);
+    assert!(s.suspend && !s.retry && !s.withhold, "{s:?}");
+    assert!(!rt.retry_by_replacement);
+    // A suspension's replacement without the objects in between ends that
+    // identity: a later replacement's first failure is retried as its own
+    // (Codex PK11B-T24).
+    let mut rt = Runtime::new(None);
+    assert_eq!(run(&mut rt, &a, RETIRE, false), seq(true, false, None));
+    rt.retry_by_replacement = true;
+    assert_eq!(run(&mut rt, &a, WITHOUT, true), Sequence::default());
+    assert!(!rt.retry_by_replacement);
+    assert_eq!(run(&mut rt, &a, WITH, false), seq(true, false, None));
+    // The first installation keeps the barrier where the flush is
+    // conditional, an unknown kernel included (Codex PK11B-T23).
+    let release = |v| Release {
+        version: v,
+        name: String::new(),
+    };
+    assert!(Runtime::new(None).unfenced);
+    assert!(Runtime::new(Some(release((6, 1, 90)))).unfenced);
+    assert!(!Runtime::new(Some(release((6, 1, 190)))).unfenced);
     // A table without the objects applied ends the retry.
     let mut rt = Runtime::new(None);
     assert_eq!(run(&mut rt, &a, RETIRE, false), seq(true, false, None));

@@ -125,7 +125,21 @@ pub enum NftJob {
         seq: u64,
         nft: PathBuf,
         change: crate::nft::Change,
+        phases: Phases,
     },
+}
+
+/// How the nftables lane applies a change (FR-OFL-5 as amended,
+/// [`crate::nft::Phase`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phases {
+    /// One transaction.
+    One,
+    /// A change carrying the offload objects while old ones may remain:
+    /// the removal, the barrier when `barrier`, then the installation, in
+    /// one job, so that nothing else interleaves and the State sees one
+    /// completion. Every failure is read back.
+    Two { barrier: bool },
 }
 
 /// Jobs of the inspection lane: read-only (design note 11 D5).
@@ -260,8 +274,15 @@ pub enum Done {
         /// The table read back after the application (`None` inside when
         /// it does not exist); `None` when it was not listed: after a
         /// retirement, which keeps the structure listed, and after a
-        /// failure, except for a removal (design note 11 D9).
+        /// failure, except for a removal and a change applied in two
+        /// phases (design note 11 D9, Codex PK11B-T5).
         listing: Option<Result<Option<nftctl::Listing>, String>>,
+        /// A change applied in two phases failed after its removal
+        /// committed: the old objects were removed.
+        removed: bool,
+        /// A change applied in two phases got past its removal and barrier:
+        /// the old flowtable's destruction is complete.
+        fenced: bool,
     },
     NftInspected {
         seq: u64,
@@ -877,13 +898,21 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
 async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
     while let Some(job) = jobs.recv().await {
         let report = match job {
-            NftJob::Apply { seq, nft, change } => {
+            NftJob::Apply {
+                seq,
+                nft,
+                change,
+                phases,
+            } => {
                 // The fault-injection step of the nftables operation
                 // (AS-27; a replacement carrying the offload objects named
-                // apart, AS-74). A retirement keeps the structure listed; a
-                // removal is read back whatever its outcome, since `ENOENT`
-                // may mean that nothing was installed (FR-OFL-9); other
-                // changes when they succeed.
+                // apart, AS-74; each phase of a change applied in two
+                // phases named after it). A retirement keeps the structure
+                // listed; a removal is read back whatever its outcome,
+                // since `ENOENT` may mean that nothing was installed
+                // (FR-OFL-9), and so is every failure of a change applied
+                // in two phases (Codex PK11B-T5); other changes when they
+                // succeed.
                 let (step, read_back) = match &change {
                     crate::nft::Change::Replace(t) if t.flowtable.is_some() => (
                         format!("{} with the offload objects", crate::reconcile::Op::ApplyNft),
@@ -894,27 +923,130 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
                     crate::nft::Change::Retire(_) => ("retire the offload objects".to_owned(), Some(false)),
                     crate::nft::Change::RemoveOffload => ("remove the offload objects".to_owned(), Some(true)),
                 };
-                crate::test_hooks::hold_nft(&step).await;
-                let text = crate::test_hooks::step(step)
-                    .map_err(|e| e.to_string())
-                    .and_then(|()| crate::state::boottime_ms().map_err(|e| format!("reading CLOCK_BOOTTIME: {e}")))
-                    .and_then(|now| change.render(now));
-                let result = match text {
-                    Ok(t) => nftctl::apply(&nft, &t).await,
-                    Err(e) => Err(e),
+                let TwoPhases {
+                    result,
+                    removed,
+                    fenced,
+                } = match phases {
+                    Phases::Two { barrier } if change.carries_offload() => {
+                        two_phases(&nft, &change, &step, barrier).await
+                    }
+                    _ => TwoPhases {
+                        result: run_step(&nft, &step, |now| change.render(now)).await,
+                        removed: false,
+                        fenced: false,
+                    },
                 };
-                let listing = if read_back.unwrap_or(result.is_ok()) {
+                let two = matches!(phases, Phases::Two { .. });
+                let listing = if read_back.unwrap_or(result.is_ok()) || (two && result.is_err()) {
                     Some(nftctl::table(&nft).await)
                 } else {
                     None
                 };
-                Done::NftApplied { seq, result, listing }
+                Done::NftApplied {
+                    seq,
+                    result,
+                    listing,
+                    removed,
+                    fenced,
+                }
             }
         };
         if done.send(report.into()).await.is_err() {
             return;
         }
     }
+}
+
+/// One `nft` run of the nftables lane: held and fault-injected under
+/// `step` (test hooks), rendered right before it runs (FR-KS-7).
+async fn run_step(nft: &Path, step: &str, render: impl FnOnce(u64) -> Result<String, String>) -> Result<(), String> {
+    crate::test_hooks::hold_nft(step).await;
+    let text = crate::test_hooks::step(step)
+        .map_err(|e| e.to_string())
+        .and_then(|()| crate::state::boottime_ms().map_err(|e| format!("reading CLOCK_BOOTTIME: {e}")))
+        .and_then(render);
+    match text {
+        Ok(t) => nftctl::apply(nft, &t).await,
+        Err(e) => Err(e),
+    }
+}
+
+/// A change carrying the offload objects applied in two phases
+/// ([`crate::nft::Phase`], FR-OFL-5 as amended): the removal, whose `nft`
+/// exits only once the old flowtable is destroyed; on a kernel whose flush
+/// is conditional the barrier, retried once (Codex PK11B-T12: admission
+/// stays off meanwhile); then the installation. Between the runs the State
+/// judges each child's transactions ([`nftctl::fence`]); a fence that
+/// fails stops the change. Returns the outcome, whether the removal
+/// committed before a later failure, and whether the old flowtable's
+/// destruction is known complete (the removal's `nft` exited on a kernel
+/// whose flush is unconditional, or the barrier committed): when not, the
+/// next change carrying the objects keeps the barrier (Codex PK11B-T16).
+async fn two_phases(nft: &Path, change: &crate::nft::Change, step: &str, barrier: bool) -> TwoPhases {
+    use crate::nft::Phase;
+    let started = std::time::Instant::now();
+    let name = |p: Phase| format!("{step}: {}", p.word());
+    let failed = |e: String, removed: bool| TwoPhases {
+        result: Err(e),
+        removed,
+        fenced: false,
+    };
+    if let Err(e) = run_step(nft, &name(Phase::Removal), |now| {
+        change.render_phase(Phase::Removal, now)
+    })
+    .await
+    {
+        return failed(e, false);
+    }
+    let removal = started.elapsed();
+    if let Err(e) = nftctl::fence().await {
+        return failed(e, true);
+    }
+    if barrier {
+        let mut outcome = Err(String::new());
+        for _ in 0..2 {
+            outcome = run_step(nft, &name(Phase::Barrier), |now| {
+                change.render_phase(Phase::Barrier, now)
+            })
+            .await;
+            if let Err(e) = nftctl::fence().await {
+                return failed(e, true);
+            }
+            if outcome.is_ok() {
+                break;
+            }
+        }
+        if let Err(e) = outcome {
+            return failed(
+                format!("the barrier after the offload objects' removal failed: {e}"),
+                true,
+            );
+        }
+    }
+    let installing = started.elapsed();
+    let result = run_step(nft, &name(Phase::Installation), |now| {
+        change.render_phase(Phase::Installation, now)
+    })
+    .await;
+    tracing::debug!(
+        removal_ms = removal.as_millis(),
+        barrier_ms = (installing - removal).as_millis(),
+        installation_ms = (started.elapsed() - installing).as_millis(),
+        "offload objects applied in two phases"
+    );
+    TwoPhases {
+        removed: result.is_err(),
+        result,
+        fenced: true,
+    }
+}
+
+/// The outcome of [`two_phases`].
+struct TwoPhases {
+    result: Result<(), String>,
+    removed: bool,
+    fenced: bool,
 }
 
 /// The inspection lane: the read-only listings, one at a time, never

@@ -96,6 +96,42 @@ pub fn retiring() -> bool {
     IN_TRANSIT.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
+/// Woken when no retirement is in transit any more ([`fence`]).
+static SETTLED: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+
+fn settled() -> &'static tokio::sync::Notify {
+    SETTLED.get_or_init(tokio::sync::Notify::new)
+}
+
+/// How long [`fence`] waits at most.
+const FENCE: Duration = Duration::from_secs(10);
+
+/// Waits until the State has judged every ended `nft` child's
+/// transactions ([`retiring`] false): between the runs of one change applied
+/// in phases, so that a transaction of the next child is never attributed
+/// while the previous child's record is still there (Codex PK11B-T3: a
+/// forking `nft_path` script, or a pid namespace of its own, would see two
+/// writing children and count the change as another process's). Bounded:
+/// past [`FENCE`] it fails and the change stops there: a retirement still
+/// in transit may be a process group not yet reaped, which could still
+/// commit (CG-R14), so no other run may start (Codex PK11B-T18).
+pub async fn fence() -> Result<(), String> {
+    let wait = async {
+        loop {
+            let notified = settled().notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !retiring() {
+                return;
+            }
+            notified.await;
+        }
+    };
+    tokio::time::timeout(FENCE, wait)
+        .await
+        .map_err(|_| format!("an earlier nft run was not judged within {} s", FENCE.as_secs()))
+}
+
 /// The ended `nft` children, from now on: the Observer forwards their
 /// transactions, then the State retires them ([`retire`]). Without a
 /// receiver (the CLI) they are forgotten after [`OWN_FOR`].
@@ -235,7 +271,12 @@ fn retire_in(initial: bool, pid: u32, succeeded: bool) -> Retirement {
             std::sync::atomic::Ordering::SeqCst,
             std::sync::atomic::Ordering::SeqCst,
         ) {
-            Ok(_) => break,
+            Ok(_) => {
+                if n == 1 {
+                    settled().notify_waiters();
+                }
+                break;
+            }
             Err(now) => n = now,
         }
     }
@@ -359,6 +400,7 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
             IN_TRANSIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if tx.send((pid, succeeded)).is_err() {
                 IN_TRANSIT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                settled().notify_waiters();
             }
         } else {
             // CG-R14: a child or group that outlives the reap bound keeps
@@ -435,6 +477,7 @@ fn hold_retirement(
         }
         if tx.send((pid, succeeded)).is_err() {
             IN_TRANSIT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            settled().notify_waiters();
         }
     });
 }

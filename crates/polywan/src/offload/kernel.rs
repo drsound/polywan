@@ -58,6 +58,25 @@ impl Release {
         }
     }
 
+    /// Whether the release of a netfilter socket waits for the deferred
+    /// destruction of the tables' objects only when some is queued, not
+    /// while it already runs (FR-OFL-5 as amended, design note 11b session
+    /// 4): `nft_rcv_nl_event` flushes the destroy work under
+    /// `if (!list_empty(&nf_tables_destroy_list))` until upstream
+    /// 9f6958ba2e90, in stable 6.1.98 and 6.6.39, mainline 6.10. There the
+    /// two-phase retirement needs its barrier transaction between the
+    /// phases. Ubuntu's 6.8 has the change backported, which its upstream
+    /// version cannot show: it gets the barrier too, harmless where the
+    /// flush already waits.
+    pub fn conditional_flush(&self) -> bool {
+        let (major, minor, patch) = self.version;
+        match (major, minor) {
+            (6, 1) => patch < 98,
+            (6, 6) => patch < 39,
+            _ => (major, minor) < (6, 10),
+        }
+    }
+
     /// The release to reach within this series' stable releases: `None`
     /// when no release of the series qualifies (6.2 to 6.4) or the series
     /// is 6.6 or later.

@@ -25,10 +25,26 @@ fn tcp_entry(t: &Topology, src: IpAddr, dst: IpAddr) -> Result<Option<Entry>> {
         .find(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == dst && e.original.src == src))
 }
 
+/// PolyWAN's flowtable listed (with `-a`, its handle), waiting up to 2 s
+/// while it is absent: between a retirement's two phases it is (FR-OFL-5).
+fn listed_flowtable(t: &Topology, handles: bool) -> Result<String> {
+    let command = format!(
+        "nft {}list flowtable inet polywan ofl_ft",
+        if handles { "-a " } else { "" }
+    );
+    let mut listed = String::new();
+    t.wait_for("PolyWAN's flowtable listed", Duration::from_secs(2), || {
+        let out = t.router().output("sh", ["-c", command.as_str()])?;
+        listed = String::from_utf8_lossy(&out.stdout).into_owned();
+        Ok(out.status.success())
+    })?;
+    Ok(listed)
+}
+
 /// The handle of PolyWAN's flowtable: a retirement destroys it (every
 /// accelerated connection with it, S11a) and creates a new one.
 fn flowtable_handle(t: &Topology) -> Result<u64> {
-    let listed = t.router().sh("nft -a list flowtable inet polywan ofl_ft")?;
+    let listed = listed_flowtable(t, true)?;
     listed
         .split("# handle ")
         .nth(1)
@@ -102,6 +118,30 @@ fn observe_without_retirement(t: &Topology, f: &Polywan, meter: &Meter) -> Resul
     anyhow::bail!("a retirement during each of 10 observations\n{}", log_tail(f))
 }
 
+/// SIGKILL with the objects installed: outside a retirement, since between
+/// its two phases there is no flowtable (a kill there leaves only inert
+/// chains and sets, nothing accelerated). A kill that lands in one, which
+/// the log shows begun and not ended, is repeated after a restart, at most
+/// three times.
+fn kill_with_objects(t: &Topology, mut f: Polywan) -> Result<Polywan> {
+    for _ in 0..3 {
+        wait_quiet(t, &f)?;
+        f.kill()?;
+        if flowtable_exists(t)? {
+            return Ok(f);
+        }
+        let (begun, ended) = retirement_counts(&f);
+        anyhow::ensure!(
+            begun > ended,
+            "SIGKILL outside a retirement left no flowtable\n{}",
+            log_tail(&f)
+        );
+        eprintln!("SIGKILL landed between a retirement's phases: again");
+        f = start_prepared(t, f)?;
+    }
+    anyhow::bail!("SIGKILL landed in a retirement three times")
+}
+
 /// The daemon log's last lines, for a failure's context.
 fn log_tail(f: &Polywan) -> String {
     let log = f.log();
@@ -159,7 +199,7 @@ fn wait_ppp_eligible(t: &Topology, f: &Polywan) -> Result<serde_json::Value> {
 fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
     let t = build();
     let f = start(&t, &polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
-    let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
+    let listed = listed_flowtable(&t, false)?;
     assert!(listed.contains("lan") && listed.contains("hook ingress"), "{listed}");
     let dsts = [plan::server(Family::V4, 1), plan::server(Family::V6, 1)];
     // Acceleration judged by the flows' packets ([`Path`]): after a route
@@ -455,12 +495,15 @@ fn as73_an_overflowing_bridge_is_named_and_unknown_addresses_retire() -> Result<
 
 /// The nftables lane's steps in the faults file from `from` on: the
 /// applications of elements and the retirements.
+/// The element changes and retirements among the nftables lane's steps
+/// since `from`, a retirement by its first phase (or its one transaction).
 fn lane_steps(faults: &Faults, from: usize) -> Vec<String> {
     faults
         .steps()
         .into_iter()
         .skip(from)
-        .filter(|s| s == ELEMENTS || s == RETIRE)
+        .filter(|s| s == ELEMENTS || s == RETIRE || *s == format!("{RETIRE}: removal"))
+        .map(|s| if s == ELEMENTS { s } else { RETIRE.to_owned() })
         .collect()
 }
 
@@ -583,13 +626,14 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     flows.wait(&t, dst, true, Duration::from_secs(5))?;
     faults.arm_matching("retire the offload objects")?;
     t.router().sh("ip route add 192.0.2.0/24 dev lo table 4242")?;
-    f.wait_log(&t, "offload retirement failed again", 1, Duration::from_secs(2))?;
+    f.wait_log(&t, "offload retirement failed again", 1, Duration::from_secs(2))
+        .with_context(|| format!("{:?}\n{}", faults.steps(), log_tail(&f)))?;
     f.wait_log(&t, "offload objects removed", 1, Duration::from_secs(2))?;
     let steps = faults.steps();
     assert_eq!(
         steps
             .iter()
-            .filter(|s| *s == "retire the offload objects failed")
+            .filter(|s| *s == "retire the offload objects: removal failed")
             .count(),
         2,
         "retried once: {steps:?}"
@@ -645,7 +689,7 @@ fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
     let t = build();
     let dst = plan::server(Family::V4, 1);
     let flows = lan_flows(&t, &[dst])?;
-    let mut f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
     flows.wait(&t, dst, true, Duration::from_secs(5))?;
     let script = f.lock.parent().context("runtime directory")?.join("offload-remove.nft");
@@ -659,9 +703,10 @@ fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
     };
     let out = remove(&f)?;
     assert!(out.contains("owns its offload objects"), "{out}");
+    // Outside a retirement: between its two phases there is no flowtable.
+    wait_quiet(&t, &f)?;
     assert!(flowtable_exists(&t)?, "a live daemon's objects stay");
-    f.kill()?;
-    assert!(flowtable_exists(&t)?, "SIGKILL leaves them");
+    let mut f = kill_with_objects(&t, f)?;
     // A trusted script of an earlier form, without the flowtable's
     // deletion: this release's statements follow (Codex PK11A-R39).
     let partial: String = text
@@ -716,9 +761,8 @@ fn as74_a_start_that_cannot_remove_leftovers_waits_for_their_removal() -> Result
     let t = build();
     let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let faults = Faults::new(&mut f);
-    let mut f = start_prepared(&t, f)?;
-    f.kill()?;
-    assert!(flowtable_exists(&t)?, "SIGKILL leaves them");
+    let f = start_prepared(&t, f)?;
+    let mut f = kill_with_objects(&t, f)?;
     faults.arm_matching("left by an earlier run")?;
     f.start(&t)?;
     f.wait_installed(&t)?;
@@ -794,110 +838,413 @@ fn as74_a_short_udp_timeout_suspends_before_6_14() -> Result<()> {
     Ok(())
 }
 
-/// FR-OFL-10 as amended (owner 2026-11-01): before 6.14, the repair
-/// retirements return connections accelerated without their conntrack flag
-/// (kernel F3b) to the slow path, where they are admitted again with it,
-/// so that conntrack keeps extending their entries (without the flag a UDP
-/// entry expired about 90 s later while its flow ran: measured on 6.1,
-/// design note 11b session 2). TCP flows reach the state within a few
-/// route retirements; UDP flows did not reliably (up to 200 rounds). From
-/// 6.14 no repair retirement runs after route-caused retirements.
+/// FR-OFL-5 as amended (owner 2026-11-01): retirements in two phases leave
+/// no connection accelerated without its conntrack offload flag (kernel
+/// defect F3b, FR-OFL-10): 64 TCP flows, 100 route retirements (another
+/// program's route added, then deleted), each followed by an observation.
+/// Retirements in one transaction reached that state within a few rounds
+/// under the gate's load and within 1–53 rounds idle (the two cases below,
+/// which still apply them that way, show it every run).
 #[test]
 #[ignore = "needs root and network namespaces"]
-fn as73_repair_retirements_restore_the_flag_before_6_14() -> Result<()> {
+fn as73_two_phase_retirements_leave_no_connection_without_its_flag() -> Result<()> {
+    let fam = Family::V4;
     let t = build();
-    let before_6_14 = ::polywan::offload::kernel::Release::running().is_some_and(|r| r.version < (6, 14, 0));
-    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
-    let repairs = || f.log().matches("offload retirement completed: cause repair").count();
-    if !before_6_14 {
-        let completed = || f.log().matches("offload retirement completed").count();
-        for change in ["add", "del"] {
-            let before = completed();
-            t.router()
-                .ip(&format!("route {change} 192.0.2.0/24 dev lo table 4242"))?;
-            t.wait_for("the retirement", Duration::from_secs(3), || Ok(completed() > before))?;
-        }
-        std::thread::sleep(Duration::from_secs(45));
-        assert_eq!(repairs(), 0, "repair retirements from 6.14\n{}", log_tail(&f));
-        return Ok(());
-    }
-    let dsts: Vec<IpAddr> = (1..=FLAGLESS_FLOWS).map(|n| plan::server(Family::V4, n)).collect();
+    let f = start(&t, &polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", ""))?;
+    let dsts: Vec<IpAddr> = (1..=FLAGLESS_FLOWS).map(|n| plan::server(fam, n)).collect();
     flow_counters(&t, &dsts)?;
     let _flows = t.start_flows(Node::Client, dsts.clone(), Duration::from_millis(50))?;
-    let seen = reach_flagless(&t, &f, &dsts)?;
-    eprintln!("before the repairs: {}", tally(&seen));
-    // The first repair 10 s after the last route-caused retirement; it can
-    // fail the same way (1 run in 4, session 2), the second 30 s later.
-    let before = repairs();
-    let mut after = Vec::new();
-    let mut seen = seen;
-    for n in 1..=2 {
-        // Whether each connection still flagless took the slow path across
-        // the repair (returned, then admitted again and its flag cleared
-        // again) or never did (the retirement did not reach it).
-        let counted = flow_counts(&t, dsts.len())?;
-        t.wait_for("a repair retirement", Duration::from_secs(35), || {
-            Ok(repairs() >= before + n)
-        })
-        .with_context(|| log_tail(&f))?;
-        std::thread::sleep(Duration::from_millis(1500));
-        let now = observe(&t, &dsts)?;
-        let moved = flow_counts(&t, dsts.len())?;
-        let stayed: Vec<String> = (0..dsts.len())
-            .filter(|i| seen[*i].0 == Seen::Flagless && now[*i].0 == Seen::Flagless)
-            .map(|i| {
-                format!(
-                    "{}: slow-path packets across the repair {}",
-                    dsts[i],
-                    moved[i] - counted[i]
-                )
-            })
+    let completed = || f.log().matches("offload retirement completed").count();
+    let phased = || f.log().matches("offload objects applied in two phases").count();
+    let phased_before = phased();
+    // Rounds in which some flow was seen accelerated: the others test
+    // nothing.
+    let mut tested = 0;
+    for round in 0..100 {
+        let before = completed();
+        let change = if round % 2 == 0 { "add" } else { "del" };
+        t.router()
+            .ip(&format!("route {change} 192.0.2.0/24 dev lo table 4242"))?;
+        t.wait_for("the retirement", Duration::from_secs(3), || Ok(completed() > before))?;
+        std::thread::sleep(Duration::from_millis(500));
+        let seen = observe(&t, &dsts)?;
+        let flagless: Vec<String> = seen
+            .iter()
+            .zip(&dsts)
+            .filter(|((s, _), _)| *s == Seen::Flagless)
+            .map(|((_, e), d)| format!("{d}: {e:?}"))
             .collect();
-        eprintln!("after repair {n}: {}; still flagless: {stayed:?}", tally(&now));
-        let flagless = now.iter().filter(|(s, _)| *s == Seen::Flagless).count();
-        after.push(format!("{} {stayed:?}", tally(&now)));
-        if flagless == 0 {
-            return Ok(());
-        }
-        seen = now;
+        assert!(
+            flagless.is_empty(),
+            "round {round}: accelerated without their flag: {flagless:?}\n{}",
+            log_tail(&f)
+        );
+        tested += usize::from(seen.iter().any(|(s, _)| *s == Seen::Flagged));
     }
-    anyhow::bail!(
-        "connections still accelerated without their flag after both repairs: {after:?}\n{}",
+    assert!(tested >= 90, "flows accelerated in only {tested} of 100 rounds");
+    assert!(
+        phased() >= phased_before + 100,
+        "every retirement in two phases\n{}",
         log_tail(&f)
-    )
+    );
+    Ok(())
 }
 
-/// AS-73 (part, FR-OFL-10, design note 11 D14): the periodic retirement
-/// comes its interval after the last successful one (6 hours, shortened
-/// by the test hook), and again after itself.
+/// FR-OFL-5 as amended (design note 11b session 4): the kernel behaviour
+/// the two-phase retirement relies on, without PolyWAN. 32 TCP flows are
+/// accelerated by a flowtable of their own table; after a route change the
+/// table is deleted by `nft -f`, then, on a kernel whose flush waits only
+/// for queued work, a barrier transaction is committed by a second `nft -f`
+/// (PolyWAN's own sequence): once `nft` has exited no connection keeps
+/// conntrack's offload flag, so the old flowtable is destroyed. A kernel
+/// that drops the flush at the release of a netfilter socket fails here,
+/// on every target and on the kernel canary's new kernels.
 #[test]
 #[ignore = "needs root and network namespaces"]
-fn as73_the_periodic_retirement_follows_the_last_success() -> Result<()> {
+fn kernel_destroys_a_deleted_flowtable_before_nft_exits() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let r = t.router();
+    let barrier = ::polywan::offload::kernel::Release::running().is_none_or(|k| k.conditional_flush());
+    for u in [Uplink::A, Uplink::B] {
+        t.wait_for("the line's default route", Duration::from_secs(20), || {
+            Ok(t.os_default_route(u, fam)?.is_some())
+        })?;
+    }
+    r.sysctl_set("net.ipv4.ip_forward", "1")?;
+    let (a, b) = (Uplink::A.l3_iface(), Uplink::B.l3_iface());
+    r.nft(&format!(
+        "table inet m7knat {{\n  chain post {{\n    type nat hook postrouting priority 100; policy accept;\n    oifname {{ \"{a}\", \"{b}\" }} masquerade\n  }}\n}}\n"
+    ))?;
+    let table = format!(
+        "table inet m7k {{\n  flowtable f {{\n    hook ingress priority 0; devices = {{ lan, {a}, {b} }};\n  }}\n  chain fw {{\n    type filter hook forward priority 0; policy accept;\n    ip protocol tcp ct state established flow add @f\n  }}\n}}\n"
+    );
+    r.nft(&table)?;
+    let dsts: Vec<IpAddr> = (1..=32).map(|n| plan::server(fam, n)).collect();
+    let _flows = t.start_flows(Node::Client, dsts.clone(), Duration::from_millis(50))?;
+    let flagged = || -> Result<usize> {
+        Ok(conntrack(&t)?
+            .iter()
+            .filter(|e| e.original.protocol == IPPROTO_TCP && dsts.contains(&e.original.dst) && e.offloaded())
+            .count())
+    };
+    let accelerated = |what: &str| t.wait_for(what, Duration::from_secs(10), || Ok(flagged()? >= dsts.len() / 2));
+    accelerated("the flows accelerated")?;
+    let mut rounds = Vec::new();
+    for round in 0..20 {
+        let change = if round % 2 == 0 { "replace" } else { "del" };
+        r.ip(&format!("route {change} 192.0.2.0/24 dev lo table 4242"))?;
+        std::thread::sleep(Duration::from_millis(20));
+        let before = flagged()?;
+        let started = std::time::Instant::now();
+        r.nft("delete table inet m7k\n")?;
+        if barrier {
+            r.nft(&format!(
+                "table inet m7k {{\n}}\ncreate chain inet m7k {b}\ndelete chain inet m7k {b}\ndelete table inet m7k\n",
+                b = ::polywan::nft::BARRIER_CHAIN
+            ))?;
+        }
+        let took = started.elapsed();
+        let left = flagged()?;
+        eprintln!(
+            "round {round}: flagged before {before}, after {left}; {} ms",
+            took.as_millis()
+        );
+        rounds.push((before, left));
+        r.nft(&table)?;
+        accelerated("the flows accelerated again")?;
+    }
+    let tested = rounds.iter().filter(|(before, _)| *before > 0).count();
+    assert!(
+        tested >= 15,
+        "flows accelerated before only {tested} of 20 removals: {rounds:?}"
+    );
+    assert!(
+        rounds.iter().all(|(_, left)| *left == 0),
+        "the flag outlived `nft` (barrier: {barrier}): {rounds:?}"
+    );
+    Ok(())
+}
+
+/// AS-74 (part, FR-OFL-9 as amended, Codex PK11B-T5): a retirement whose
+/// installation fails after its removal committed leaves no flowtable,
+/// which the read-back establishes; the next replacement carrying the
+/// objects, in one transaction since nothing old remains, is its retry,
+/// and the connections are accelerated again, offload never suspended.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_a_failed_installation_after_the_removal_is_retried_by_a_replacement() -> Result<()> {
     let t = build();
     let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
-    f.set_env("POLYWAN_TEST_OFFLOAD_PERIODIC_MS", "2000");
+    let faults = Faults::new(&mut f);
+    let dst = plan::server(Family::V4, 1);
+    let flows = lan_flows(&t, &[dst])?;
     let f = start_prepared(&t, f)?;
-    let periodic = "offload retirement completed: cause periodic";
-    // Another retirement (a neighbour new to the cache) postpones the next.
-    f.wait_log(&t, periodic, 2, Duration::from_secs(12))?;
-    let log = f.log();
-    // The time of day of a log line (`2026-10-31T10:03:11.800527Z …`).
-    let at = |l: &str| -> Option<f64> {
-        let time = l.split_whitespace().next()?.split('T').nth(1)?.trim_end_matches('Z');
-        let mut parts = time.split(':').map(str::parse::<f64>);
-        Some(parts.next()?.ok()? * 3600.0 + parts.next()?.ok()? * 60.0 + parts.next()?.ok()?)
+    let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
+    flows.wait(&t, dst, true, Duration::from_secs(5))?;
+    wait_quiet(&t, &f)?;
+    let installation = format!("{RETIRE}: installation");
+    faults.arm_matching(&installation)?;
+    t.router().sh("ip route add 192.0.2.0/24 dev lo table 4242")?;
+    f.wait_log(
+        &t,
+        "the offload objects could not be installed after the old ones' removal",
+        1,
+        Duration::from_secs(3),
+    )?;
+    let with_objects = "apply the nftables table with the offload objects";
+    t.wait_for("the replacement", Duration::from_secs(3), || {
+        Ok(faults.steps().iter().any(|s| s == with_objects))
+    })
+    .with_context(|| format!("{:?}\n{}", faults.steps(), log_tail(&f)))?;
+    faults.disarm()?;
+    let steps = faults.steps();
+    let at = |what: &str| steps.iter().position(|s| s == what);
+    let (removal, failed, replaced) = (
+        at(&format!("{RETIRE}: removal")),
+        at(&format!("{installation} failed")),
+        at(with_objects),
+    );
+    assert!(
+        removal < failed && failed < replaced && removal.is_some(),
+        "the removal, the failed installation, then one transaction: {steps:?}"
+    );
+    assert!(
+        t.wait_for("the flowtable again", Duration::from_secs(2), || flowtable_exists(&t))
+            .is_ok()
+    );
+    flows.wait(&t, dst, true, Duration::from_secs(10))?;
+    let s = f.status()?;
+    assert_eq!(s["offload"]["state"], "active", "{}", s["offload"]);
+    assert!(
+        !f.log().contains("offload_changed: offload suspended"),
+        "{}",
+        log_tail(&f)
+    );
+    t.router().sh("ip route del 192.0.2.0/24 dev lo table 4242")?;
+    Ok(())
+}
+
+/// AS-74 (part, FR-OFL-9 as amended, Codex PK11B-T17): when the
+/// replacement that retries a retirement whose second transaction failed
+/// fails too, it counts as the retirement's retry: offload is suspended
+/// with `offload_retirement_failed`, the table applied without the
+/// objects, and it resumes at the next full reconciliation.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_a_failed_retry_by_replacement_suspends_as_the_retirement() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "reconcile_interval = \"10s\"",
+        "",
+    ))?;
+    let faults = Faults::new(&mut f);
+    let hold = f.dir.join("hold");
+    f.set_env("POLYWAN_TEST_HOLD_NFT", &hold.display().to_string());
+    let dst = plan::server(Family::V4, 1);
+    let flows = lan_flows(&t, &[dst])?;
+    let f = start_prepared(&t, f)?;
+    let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
+    flows.wait(&t, dst, true, Duration::from_secs(5))?;
+    wait_quiet(&t, &f)?;
+    // The retry held before it runs, so that its failure is injected too.
+    let with_objects = "apply the nftables table with the offload objects";
+    std::fs::write(&hold, with_objects)?;
+    faults.arm_matching(&format!("{RETIRE}: installation"))?;
+    t.router().sh("ip route add 192.0.2.0/24 dev lo table 4242")?;
+    let held = hold.with_extension("held");
+    t.wait_for("the retry held", Duration::from_secs(3), || {
+        Ok(std::fs::read_to_string(&held).is_ok_and(|h| h.contains(with_objects)))
+    })
+    .with_context(|| format!("{:?}\n{}", faults.steps(), log_tail(&f)))?;
+    faults.arm_matching(with_objects)?;
+    std::fs::remove_file(&hold)?;
+    f.wait_log(
+        &t,
+        "offload_changed: offload suspended: offload_retirement_failed",
+        1,
+        Duration::from_secs(5),
+    )?;
+    assert!(!f.log().contains("offload_install_failed"), "{}", log_tail(&f));
+    faults.disarm()?;
+    t.wait_for("the table without the objects", Duration::from_secs(3), || {
+        Ok(!flowtable_exists(&t)? && t.router().sh("nft list table inet polywan").is_ok())
+    })?;
+    flows.wait(&t, dst, false, Duration::from_secs(2))?;
+    f.wait_log(&t, "offload_retirement_failed ends", 1, Duration::from_secs(25))?;
+    t.wait_for("the flowtable again", Duration::from_secs(5), || flowtable_exists(&t))?;
+    flows.wait(&t, dst, true, Duration::from_secs(10))?;
+    t.router().sh("ip route del 192.0.2.0/24 dev lo table 4242")?;
+    Ok(())
+}
+
+/// FR-OFL-5 as amended (Codex PK11B-T19): another program deletes
+/// PolyWAN's table between a replacement's two phases; the second fails
+/// instead of creating a table holding only the offload objects, and the
+/// table is repaired, with the objects.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_a_table_deleted_between_the_phases_is_not_recreated_with_only_the_objects() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let hold = f.dir.join("hold");
+    f.set_env("POLYWAN_TEST_HOLD_NFT", &hold.display().to_string());
+    let f = start_prepared(&t, f)?;
+    wait_quiet(&t, &f)?;
+    let installation = "apply the nftables table with the offload objects: installation";
+    std::fs::write(&hold, installation)?;
+    // Another program's chain in PolyWAN's table: its repair is a
+    // replacement carrying the objects, in two phases.
+    t.router().sh("nft add chain inet polywan m7foreign")?;
+    let held = hold.with_extension("held");
+    t.wait_for("the replacement's installation held", Duration::from_secs(3), || {
+        Ok(std::fs::read_to_string(&held).is_ok_and(|h| h.contains(installation)))
+    })
+    .with_context(|| log_tail(&f))?;
+    assert!(!flowtable_exists(&t)?, "between the phases");
+    t.router().sh("nft delete table inet polywan")?;
+    std::fs::remove_file(&hold)?;
+    // Never a table of offload objects alone, until the repair.
+    let chains = || -> Result<Option<Vec<String>>> {
+        let out = t.router().output("nft", ["-j", "list", "chains", "inet"])?;
+        let listed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        let names: Vec<String> = listed["nftables"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o.get("chain"))
+            .filter(|c| c["table"] == "polywan")
+            .filter_map(|c| c["name"].as_str().map(str::to_owned))
+            .collect();
+        Ok((!names.is_empty()).then_some(names))
     };
-    let completions: Vec<(f64, bool)> = log
-        .lines()
-        .filter(|l| l.contains("offload retirement completed"))
-        .map(|l| Ok((at(l).with_context(|| format!("no time in {l}"))?, l.contains(periodic))))
-        .collect::<Result<_>>()?;
-    // Each periodic retirement 2 s after the previous success of any cause
-    // (a run across midnight would wrap).
-    for w in completions.windows(2).filter(|w| w[1].1) {
-        let gap = (w[1].0 - w[0].0).rem_euclid(86_400.0);
-        assert!(gap >= 1.9, "{gap} s\n{log}");
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < until {
+        if let Some(names) = chains()? {
+            assert!(
+                names.iter().any(|n| !n.starts_with("ofl_")),
+                "a table of offload objects alone: {names:?}\n{}",
+                log_tail(&f)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
+    t.wait_for("the table repaired with the objects", Duration::from_secs(5), || {
+        Ok(flowtable_exists(&t)? && !t.router().sh("nft list table inet polywan")?.contains("m7foreign"))
+    })
+    .with_context(|| log_tail(&f))?;
+    Ok(())
+}
+
+/// AS-73 (part, FR-OFL-5 as amended, Codex PK11B-T6, T10): while a
+/// retirement waits between its phases (held by a test hook), another
+/// program changes the ruleset (PolyWAN lists its table) and a reload
+/// comes: no listing taken between the phases, which lack the objects, is
+/// read as a third party's change; the reload follows the retirement; the
+/// objects are installed and the connection accelerated again.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_a_reload_and_a_foreign_change_between_the_phases() -> Result<()> {
+    let t = build();
+    let config = |interval: &str| {
+        polywan::config(
+            &ab(),
+            &[Family::V4],
+            &HealthSpec::fast(),
+            &format!("reconcile_interval = \"{interval}\""),
+            "",
+        )
+    };
+    let mut f = t.prepare_polywan(&config("10s"))?;
+    let hold = f.dir.join("hold");
+    f.set_env("POLYWAN_TEST_HOLD_NFT", &hold.display().to_string());
+    let dst = plan::server(Family::V4, 1);
+    let flows = lan_flows(&t, &[dst])?;
+    let f = start_prepared(&t, f)?;
+    let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
+    flows.wait(&t, dst, true, Duration::from_secs(5))?;
+    wait_quiet(&t, &f)?;
+    std::fs::write(&hold, format!("{RETIRE}: installation"))?;
+    t.router().sh("ip route add 192.0.2.0/24 dev lo table 4242")?;
+    let held = hold.with_extension("held");
+    t.wait_for("the installation held", Duration::from_secs(3), || {
+        Ok(std::fs::read_to_string(&held).is_ok_and(|h| !h.is_empty()))
+    })?;
+    assert!(!flowtable_exists(&t)?, "between the phases");
+    t.router().sh("nft add table inet m7other")?;
+    // The reload commits at once; its replacement waits for the job.
+    let reloaded = f.log().matches("config_reloaded").count();
+    f.write_config(&config("11s"))?;
+    f.reload()?;
+    std::thread::sleep(Duration::from_millis(700));
+    std::fs::remove_file(&hold)?;
+    f.wait_log(&t, "config_reloaded", reloaded + 1, Duration::from_secs(5))?;
+    t.wait_for("the flowtable again", Duration::from_secs(3), || flowtable_exists(&t))?;
+    wait_quiet(&t, &f)?;
+    let log = f.log();
+    for repaired in [
+        "was changed by a third party; it will be replaced",
+        "changed by another process",
+    ] {
+        assert!(!log.contains(repaired), "{repaired}\n{}", log_tail(&f));
+    }
+    flows.wait(&t, dst, true, Duration::from_secs(10))?;
+    t.router()
+        .sh("nft delete table inet m7other; ip route del 192.0.2.0/24 dev lo table 4242")?;
+    Ok(())
+}
+
+/// FR-OFL-5 (night decision 12) with two phases (Codex PK11B-T3): a
+/// `firewall.nft_path` script that runs `nft` as its child is recognised,
+/// and the runs of a two-phase retirement stay PolyWAN's: the State judges
+/// each run's transaction before the next starts, so none is read as
+/// another process's.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_a_forking_nft_path_runs_both_phases_as_polywans() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let t = build();
+    let nft = t.router().sh("command -v nft")?.trim().to_owned();
+    let script = t.exec_dir()?.join("nft-child");
+    std::fs::write(&script, format!("#!/bin/sh\n{nft} \"$@\"\nexit $?\n"))?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    let config = polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "",
+        &format!("[firewall]\nnft_path = \"{}\"\n", script.display()),
+    );
+    let f = start(&t, &config)?;
+    let forks = || -> Result<bool> { Ok(common::finding(&f.status()?, Code::NftPathForks).is_some()) };
+    t.wait_for("nft_path_forks", Duration::from_secs(15), forks)
+        .with_context(|| log_tail(&f))?;
+    // Until the script was recognised its changes were another's (each
+    // repaired by a replacement): only what follows counts.
+    wait_quiet(&t, &f)?;
+    let mark = f.log().len();
+    let completed = || f.log().matches("offload retirement completed").count();
+    let phased = f.log().matches("offload objects applied in two phases").count();
+    for change in ["add", "del", "add", "del"] {
+        let before = completed();
+        t.router()
+            .ip(&format!("route {change} 192.0.2.0/24 dev lo table 4242"))?;
+        t.wait_for("the retirement", Duration::from_secs(3), || Ok(completed() > before))?;
+    }
+    wait_quiet(&t, &f)?;
+    let log = f.log()[mark..].to_owned();
+    assert!(
+        f.log().matches("offload objects applied in two phases").count() >= phased + 4,
+        "{}",
+        log_tail(&f)
+    );
+    assert!(
+        !log.contains("changed by another process") && !log.contains("cause ruleset"),
+        "a phase read as another process's change\n{log}"
+    );
     Ok(())
 }
 
@@ -1109,11 +1456,31 @@ fn flow_counters(t: &Topology, dsts: &[IpAddr]) -> Result<()> {
         text += "  }\n";
     }
     text += "}\n";
+    // Each flow's packets arriving on the LAN device, before the
+    // flowtable: a flow that sends nothing is never judged (Codex PK11B-T20).
+    text += "table netdev m7count {\n";
+    for i in 0..dsts.len() {
+        text += &format!("  counter s{i} {{}}\n");
+    }
+    text += "  chain in_lan {\n    type filter hook ingress device \"lan\" priority 0; policy accept;\n";
+    for (i, d) in dsts.iter().enumerate() {
+        text += &format!(
+            "    {} daddr {d} tcp dport {} counter name \"s{i}\"\n",
+            ip(Family::of(*d)),
+            plan::TCP_PORT
+        );
+    }
+    text += "  }\n}\n";
     t.router().nft(&text)
 }
 
 fn flow_counts(t: &Topology, n: usize) -> Result<Vec<u64>> {
     named_counts(t, 'c', n)
+}
+
+/// The flows' packets that arrived on the LAN device ([`flow_counters`]).
+fn arrival_counts(t: &Topology, n: usize) -> Result<Vec<u64>> {
+    named_counts_in(t, "netdev", 's', n)
 }
 
 /// The flows' forwarded packets that passed the final stage (postrouting,
@@ -1126,7 +1493,12 @@ fn leak_counts(t: &Topology, n: usize) -> Result<Vec<u64>> {
 }
 
 fn named_counts(t: &Topology, prefix: char, n: usize) -> Result<Vec<u64>> {
-    let listed: serde_json::Value = serde_json::from_str(&t.router().sh("nft -j list counters table inet m7count")?)?;
+    named_counts_in(t, "inet", prefix, n)
+}
+
+fn named_counts_in(t: &Topology, family: &str, prefix: char, n: usize) -> Result<Vec<u64>> {
+    let listed: serde_json::Value =
+        serde_json::from_str(&t.router().sh(&format!("nft -j list counters table {family} m7count"))?)?;
     let mut counts = vec![None; n];
     for c in listed["nftables"]
         .as_array()
@@ -1448,7 +1820,9 @@ fn tcp_rules(flows: &[(IpAddr, Option<u16>)]) -> Vec<(&'static str, String)> {
 }
 
 /// How a flow's connection was seen over 300 ms: by its entry's OFFLOAD
-/// flag (at both readings, at neither, or changing) and by its counter.
+/// flag (at both readings, at neither, or changing) and by its counters,
+/// the packets that arrived on the LAN device and those of them that took
+/// the slow path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Seen {
     /// Flag set, no slow-path packet: accelerated.
@@ -1462,6 +1836,8 @@ enum Seen {
     Slow,
     /// The flag changed between the readings.
     Changing,
+    /// Fewer than two packets arrived: nothing to judge (Codex PK11B-T20).
+    Silent,
 }
 
 /// Each flow's [`Seen`] and its entry at the second reading.
@@ -1471,15 +1847,16 @@ fn observe(t: &Topology, dsts: &[IpAddr]) -> Result<Vec<(Seen, Entry)>> {
             .map(|d| tcp_entry(t, lan_client(Family::of(*d)), *d)?.with_context(|| format!("the entry to {d}")))
             .collect()
     };
-    let (e1, c1) = (entries()?, flow_counts(t, dsts.len())?);
+    let n = dsts.len();
+    let (e1, c1, s1) = (entries()?, flow_counts(t, n)?, arrival_counts(t, n)?);
     std::thread::sleep(Duration::from_millis(300));
-    let (e2, c2) = (entries()?, flow_counts(t, dsts.len())?);
-    Ok(e1
-        .into_iter()
-        .zip(e2)
-        .zip(c1.into_iter().zip(c2))
-        .map(|((a, b), (x, y))| {
-            let seen = match (a.offloaded(), b.offloaded(), x == y) {
+    let (e2, c2, s2) = (entries()?, flow_counts(t, n)?, arrival_counts(t, n)?);
+    Ok((0..n)
+        .zip(e1.into_iter().zip(e2))
+        .map(|(i, (a, b))| {
+            let (slow, arrived) = (c2[i] - c1[i], s2[i] - s1[i]);
+            let seen = match (a.offloaded(), b.offloaded(), slow == 0) {
+                _ if arrived < 2 => Seen::Silent,
                 (true, true, true) => Seen::Flagged,
                 (false, false, true) => Seen::Flagless,
                 (true, true, false) => Seen::FlagOnSlow,
@@ -1504,6 +1881,8 @@ fn tally(seen: &[(Seen, Entry)]) -> String {
 /// until a flow is accelerated without its flag (kernel defect F3b,
 /// FR-OFL-10: the old flowtable's destruction clears the flag of a
 /// connection already re-admitted into the new one), at most 200 times,
+/// with the daemon applying each retirement in one transaction
+/// (`POLYWAN_TEST_SINGLE_PHASE`: two phases prevent the state),
 /// and returns that observation; fails when the state never came, since
 /// the cases would then prove nothing about it. Measured with 32 flows,
 /// idle: within 5–31 rounds on min (6.1), 1–53 on cur (7.1); under the
@@ -1606,7 +1985,10 @@ fn leak_context(
 /// table replacement retires: every flow takes the slow path again (its
 /// prerouting counter moves) and nothing of them leaves through an uplink
 /// after the retirement (FR-KS-1, FR-KS-4: direct connections without an
-/// authorisation are reset).
+/// authorisation are reset). The daemon retires in one transaction
+/// (`POLYWAN_TEST_SINGLE_PHASE`), since two phases prevent the state: the
+/// guarantee holds by construction (the old flowtable's hooks go at the
+/// retirement's commit) and stays tested should prevention ever fail.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as72_the_kill_switch_catches_connections_accelerated_without_their_flag() -> Result<()> {
@@ -1614,7 +1996,9 @@ fn as72_the_kill_switch_catches_connections_accelerated_without_their_flag() -> 
     let t = build();
     // Both families managed: enabling the kill switch with IPv6 on the
     // lines and unmanaged is refused (FR-KS-6).
-    let f = start(&t, &overlay_config(&Family::ALL, &["wg0"], "", ""))?;
+    let mut f = t.prepare_polywan(&overlay_config(&Family::ALL, &["wg0"], "", ""))?;
+    f.set_env("POLYWAN_TEST_SINGLE_PHASE", "1");
+    let f = start_prepared(&t, f)?;
     let dsts: Vec<IpAddr> = (1..=FLAGLESS_FLOWS).map(|n| plan::server(fam, n)).collect();
     flow_counters(&t, &dsts)?;
     let _flows = t.start_flows(Node::Client, dsts.clone(), Duration::from_millis(50))?;
@@ -1693,13 +2077,15 @@ fn as72_the_kill_switch_catches_connections_accelerated_without_their_flag() -> 
 /// the path, which retires, and the connections pinned to it take the slow
 /// path, where the path guard rejects them (INV-2; a health failure keeps
 /// them on their path): nothing of them leaves through any uplink after
-/// the retirement.
+/// the retirement. Retirements in one transaction, as above.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as72_a_path_withdrawal_catches_connections_accelerated_without_their_flag() -> Result<()> {
     let fam = Family::V4;
     let t = build();
-    let f = start(&t, &polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", ""))?;
+    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", ""))?;
+    f.set_env("POLYWAN_TEST_SINGLE_PHASE", "1");
+    let f = start_prepared(&t, f)?;
     let dsts: Vec<IpAddr> = (1..=FLAGLESS_FLOWS).map(|n| plan::server(fam, n)).collect();
     flow_counters(&t, &dsts)?;
     let _flows = t.start_flows(Node::Client, dsts.clone(), Duration::from_millis(50))?;
@@ -1846,11 +2232,26 @@ fn as72_ppp_devices_are_identified_by_their_pppd() -> Result<()> {
     };
     // The line comes up on its own schedule: identified at its link's
     // change.
-    let s = wait_ppp_eligible(&t, &f)?;
-    t.wait_for("the flowtable with the line's stack", Duration::from_secs(5), || {
-        let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
+    let mut s = wait_ppp_eligible(&t, &f)?;
+    // The line can leave eligibility again meanwhile when another of the
+    // suite's parallel topologies starts or ends its pppd (shared `/run`,
+    // `wait_ppp_eligible`): it is waited for again, at most twice.
+    let stacked = || -> Result<bool> {
+        let listed = listed_flowtable(&t, false)?;
         Ok(listed.contains("ppp0") && listed.contains("wanc"))
-    })?;
+    };
+    for attempt in 0..3 {
+        match t.wait_for("the flowtable with the line's stack", Duration::from_secs(5), stacked) {
+            Ok(_) => break,
+            Err(e)
+                if attempt < 2 && status_row(&f.status()?, "uplinks", "name", "c")["offload"]["eligible"] != true =>
+            {
+                eprintln!("line C not eligible meanwhile, waited for again: {e:#}");
+                s = wait_ppp_eligible(&t, &f)?;
+            }
+            Err(e) => return Err(e.context(log_tail(&f))),
+        }
+    }
     let serial_row = row(&s, "downlinks", "interface", &serial);
     assert_eq!(serial_row["offload"]["reason"], "ppp_not_pppoe", "{serial_row:#}");
     let unknown_row = row(&s, "downlinks", "interface", &unknown);
@@ -2058,7 +2459,10 @@ fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()>
     flows.wait(&t, dst, true, Duration::from_secs(5))?;
     let table = || t.router().sh("nft list table inet polywan");
     let with_objects = "apply the nftables table with the offload objects";
-    let (failed_with, failed_without) = (format!("{with_objects} failed"), "apply the nftables table failed");
+    let (failed_with, failed_without) = (
+        format!("{with_objects}: removal failed"),
+        "apply the nftables table failed",
+    );
     let count = |steps: &[String], what: &str| steps.iter().filter(|s| *s == what).count();
     let suspended = "offload_changed: offload suspended";
 
@@ -2237,10 +2641,8 @@ fn as78_offload_objects_through_a_crash_and_a_failed_cleanup() -> Result<()> {
     );
     assert!(!flowtable_exists(&t)?, "no objects before their transaction");
     faults.disarm()?;
-    let mut f = start_prepared(&t, f)?;
-    assert!(flowtable_exists(&t)?);
-    f.kill()?;
-    assert!(flowtable_exists(&t)?, "SIGKILL leaves them");
+    let f = start_prepared(&t, f)?;
+    let f = kill_with_objects(&t, f)?;
     faults.arm(0)?;
     let out = f.cli_config(&["cleanup"])?;
     assert!(!out.status.success(), "{}", polywan::output_text(&out));
@@ -2308,6 +2710,87 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
             (client, vec![tcp_point("lan-ctr", "lan-ctr", container, client)]),
         ],
     )?;
+    // Diagnostics for the PPPoE flows, for a failure's context (they were
+    // slow on cur, 2026-11-01, until the topology's provider C computed
+    // checksums before transmission): each flow's packets counted where
+    // it is sent, on the router's slow path in and out, at provider C and
+    // at the server, both directions, and each stack's error counters.
+    let count = |node: Node, hooks: &[(&str, Vec<String>)]| -> Result<()> {
+        let mut text = String::from("table inet m7diag {\n");
+        for (hook, rules) in hooks {
+            text += &format!("  chain {hook}_c {{\n    type filter hook {hook} priority 400; policy accept;\n");
+            for r in rules {
+                text += &format!("    {r} counter comment \"{}\"\n", r.replace('"', ""));
+            }
+            text += "  }\n";
+        }
+        t.ns(node).nft(&(text + "}\n"))
+    };
+    let port = plan::TCP_PORT;
+    for (node, src, dst) in [
+        (Node::Client, client, over_c),
+        (Node::Container, vlan_client, over_vlan),
+    ] {
+        count(
+            node,
+            &[
+                (
+                    "output",
+                    vec![format!("ip saddr {src} ip daddr {dst} tcp dport {port}")],
+                ),
+                ("input", vec![format!("ip saddr {dst} ip daddr {src} tcp sport {port}")]),
+            ],
+        )?;
+    }
+    let both = |hook: &str| -> Vec<String> {
+        [over_c, over_vlan]
+            .iter()
+            .flat_map(|d| {
+                [
+                    format!("ip daddr {d} tcp dport {port}"),
+                    format!("ip saddr {d} tcp sport {port}"),
+                ]
+            })
+            .map(|r| {
+                format!(
+                    "{} {r}",
+                    if hook == "postrouting" {
+                        "oifname != lo"
+                    } else {
+                        "iifname != lo"
+                    }
+                )
+            })
+            .collect()
+    };
+    count(
+        Node::Router,
+        &[("prerouting", both("prerouting")), ("postrouting", both("postrouting"))],
+    )?;
+    count(Node::IspC, &[("forward", both("forward"))])?;
+    count(
+        Node::Inet,
+        &[("prerouting", both("prerouting")), ("output", both("output"))],
+    )?;
+    let diag = || {
+        [Node::Client, Node::Container, Node::Router, Node::IspC, Node::Inet]
+            .iter()
+            .map(|n| {
+                let listed = t
+                    .ns(*n)
+                    .sh("nft list table inet m7diag")
+                    .unwrap_or_else(|e| e.to_string());
+                let kept: Vec<&str> = listed.lines().filter(|l| l.contains("counter packets")).collect();
+                // The receiving stacks' TCP and IP error counters.
+                let errors = t
+                    .ns(*n)
+                    .sh("nstat -az 2>/dev/null | grep -E 'Csum|InErrs|HdrErrors|AddrErrors|PAWS|AckSkipped|RetransSegs|OutOfWindow|TCPDrop|Backlog' | awk '$2 != 0'")
+                    .unwrap_or_else(|e| e.to_string());
+                format!("{n:?}:\n{}\n{errors}", kept.join("\n"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let f = start(
         &t,
         &polywan::config(&abc(), &[Family::V4], &HealthSpec::fast(), "", &extra),
@@ -2318,7 +2801,7 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
         assert_eq!(row["offload"]["eligible"], true, "{ifc}: {row:#}");
     }
     t.wait_for("the flowtable with every stack", Duration::from_secs(5), || {
-        let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
+        let listed = listed_flowtable(&t, false)?;
         Ok(
             ["lan", "lan-client", "lan-ctr", "ctr.72", "ppp0", "wanc", "wana", "wanb"]
                 .iter()
@@ -2329,11 +2812,7 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
                 }),
         )
     })
-    .with_context(|| {
-        t.router()
-            .sh("nft list flowtable inet polywan ofl_ft")
-            .unwrap_or_default()
-    })?;
+    .with_context(|| listed_flowtable(&t, false).unwrap_or_default())?;
     let _server = serve_in(&t, Node::Client)?;
     let _flows = [
         t.start_flow(Node::Client, server, Duration::from_millis(100))?,
@@ -2347,9 +2826,27 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
         ("over the VLAN", over_vlan),
         ("between two downlinks", client),
     ] {
-        flows
-            .wait(&t, dst, true, Duration::from_secs(5))
-            .with_context(|| format!("{what}\n{}\n{}", offload_objects(&t), log_tail(&f)))?;
+        // Line C can leave the flowtable while the flow waits: the suite's
+        // parallel topologies share `/run`, where another one's pppd for
+        // its own ppp0 leaves this ppp0 unidentified until the next read
+        // (`wait_ppp_eligible`; seen in the gate, 2026-11-01). The flow is
+        // then judged again once the line is eligible, at most twice.
+        let mut attempts = 0;
+        loop {
+            let waited = flows.wait(&t, dst, true, Duration::from_secs(5));
+            let line_left = waited.is_err()
+                && dst != server
+                && dst != client
+                && status_row(&f.status()?, "uplinks", "name", "c")["offload"]["eligible"] != true;
+            if line_left && attempts < 2 {
+                attempts += 1;
+                eprintln!("{what}: line C not eligible meanwhile, judged again");
+                wait_ppp_eligible(&t, &f)?;
+                continue;
+            }
+            waited.with_context(|| format!("{what}\n{}\n{}\n{}", diag(), offload_objects(&t), log_tail(&f)))?;
+            break;
+        }
     }
     // The status samples the flowtable's connections (FR-API-6, every
     // 30 s): a retirement meanwhile can catch a sample between two
@@ -2408,7 +2905,7 @@ fn as72_ineligible_interfaces_are_named_in_the_status() -> Result<()> {
             "{ifc}: {row:#}"
         );
     }
-    let listed = t.router().sh("nft list flowtable inet polywan ofl_ft")?;
+    let listed = listed_flowtable(&t, false)?;
     for ifc in ["bond72", "br72", "gre72", "tun72", "wg72", "lan.9"] {
         assert!(!listed.contains(ifc), "{ifc} listed: {listed}");
     }

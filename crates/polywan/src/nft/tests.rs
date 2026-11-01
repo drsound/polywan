@@ -830,6 +830,54 @@ fn retirement_recreates_only_the_offload_objects() {
     // Offload objects present or absent are a structure change.
     assert!(!plain.same_structure(&t));
     assert!(matches!(Change::between(Some(&plain), &t, false), Change::Replace(_)));
+    // Two phases (FR-OFL-5 as amended): a retirement's removal by fixed
+    // names, then its transaction without the flowtable's deletion.
+    let retire = Change::Retire(Arc::clone(&t));
+    assert!(retire.carries_offload());
+    assert_eq!(retire.render_phase(Phase::Removal, NOW).unwrap(), offload_removal());
+    assert_eq!(
+        retire.render_phase(Phase::Installation, NOW).unwrap(),
+        text.replace("delete flowtable inet polywan ofl_ft\n", "")
+    );
+    assert_eq!(
+        retire.render_phase(Phase::Barrier, NOW).unwrap(),
+        "create chain inet polywan ofl_barrier\ndelete chain inet polywan ofl_barrier\n"
+    );
+    // A replacement's: the whole table without the objects, then the
+    // objects with their failure counters; together the whole table.
+    let replace = Change::Replace(Arc::clone(&t));
+    assert!(replace.carries_offload());
+    assert_eq!(
+        replace.render_phase(Phase::Removal, NOW).unwrap(),
+        t.without_offload().transaction(NOW)
+    );
+    let added = replace.render_phase(Phase::Installation, NOW).unwrap();
+    // A table deleted meanwhile fails it: `create chain` needs the table.
+    let added = added
+        .strip_prefix(barrier().as_str())
+        .expect("the guard first")
+        .to_owned();
+    assert!(added.starts_with("table inet polywan {\n"));
+    assert!(added.contains("flowtable ofl_ft {") && added.contains("counter ofl_f_"));
+    assert!(!added.contains("chain prerouting") && !added.contains("delete "));
+    assert_eq!(added.matches("\tchain ").count(), chains.len());
+    let whole = t.render(NOW);
+    let blocks = |text: &str| -> std::collections::BTreeSet<String> {
+        let inner = text.strip_prefix("table inet polywan {\n").unwrap();
+        inner
+            .strip_suffix("}\n")
+            .unwrap()
+            .split("\n\n")
+            .map(|b| b.trim_end_matches('\n').to_owned())
+            .collect()
+    };
+    let mut both = blocks(&t.without_offload().render(NOW));
+    both.extend(blocks(&added));
+    assert_eq!(both, blocks(&whole), "the two phases make the whole table");
+    let plain_replace = Change::Replace(Arc::clone(&plain));
+    assert!(!plain_replace.carries_offload());
+    assert!(plain_replace.render_phase(Phase::Installation, NOW).is_err());
+    assert!(!Change::RemoveOffload.carries_offload());
 }
 
 /// The removal by fixed names (FR-OFL-9, design note 11 D10): the

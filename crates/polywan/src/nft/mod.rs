@@ -396,7 +396,30 @@ impl Table {
         })
     }
 
-    /// FR-OFL-5's retirement (design note 11 D4): one transaction that
+    /// The offload objects with their failure counters: what the second
+    /// phase of a replacement adds to the table applied without them
+    /// ([`Phase::Installation`]).
+    fn only_offload(&self) -> Table {
+        Table {
+            mask: self.mask,
+            counters: self
+                .counters
+                .iter()
+                .filter(|c| offload_chain(&c.name))
+                .cloned()
+                .collect(),
+            sets: self
+                .sets
+                .iter()
+                .filter(|s| matches!(s.kind, SetKind::Evidence(_)))
+                .cloned()
+                .collect(),
+            flowtable: self.flowtable.clone(),
+            chains: self.chains.iter().filter(|c| offload_chain(&c.name)).cloned().collect(),
+        }
+    }
+
+    /// FR-OFL-5's retirement in one transaction (design note 11 D4): it
     /// flushes and deletes every offload chain, deletes every evidence set
     /// and the flowtable, then creates them again, so that the evidence is
     /// emptied by replacing the sets, never by a flush (a flush walks a set
@@ -404,7 +427,16 @@ impl Table {
     /// counters included, is untouched; its structure stays the one listed
     /// (S11a: 400 transactions under load on Linux 6.1 and 7.1). Valid only
     /// on an installed table whose offload objects have this structure.
+    /// Applied alone only under the test hook
+    /// [`crate::test_hooks::single_phase`]: PolyWAN retires in two phases
+    /// ([`Phase`]).
     pub fn retirement(&self) -> Result<String, String> {
+        self.recreation(true)
+    }
+
+    /// The retirement's transaction, with the flowtable's deletion or
+    /// without it (the second phase, once the removal deleted it).
+    fn recreation(&self, delete_flowtable: bool) -> Result<String, String> {
         let objects = self
             .offload_objects()
             .ok_or_else(|| format!("no offload objects in table inet {TABLE}"))?;
@@ -418,11 +450,61 @@ impl Table {
         for s in &objects.sets {
             let _ = writeln!(out, "delete set inet {TABLE} {}", s.name);
         }
-        let _ = writeln!(out, "delete flowtable inet {TABLE} {FLOWTABLE}");
+        if delete_flowtable {
+            let _ = writeln!(out, "delete flowtable inet {TABLE} {FLOWTABLE}");
+        }
         // No window set is among the objects: the time does not matter.
         out.push_str(&objects.render(0));
         Ok(out)
     }
+}
+
+/// One `nft` run of a change that carries the offload objects while old
+/// ones may remain, applied in two phases (FR-OFL-5 as amended, design
+/// note 11b session 4). Linux tears a flowtable's connections down in its
+/// deferred destruction, which clears the offload flag of a connection
+/// already admitted into a new flowtable when both exist (F3b): the
+/// connection then stays accelerated without the flag, which conntrack no
+/// longer extends. The release of a netfilter netlink socket waits for that
+/// destruction (upstream 2c9f0293280e), so the old flowtable is destroyed
+/// before the removal's `nft` exits, and only then is the new one created.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// The old objects removed: for a retirement, the removal by fixed
+    /// names ([`offload_removal`]); for a replacement, the whole table
+    /// without the objects, so that the kill switch's and routing's rules
+    /// never wait for offload.
+    Removal,
+    /// On a kernel whose flush waits only for queued work
+    /// ([`crate::offload::kernel::Release::conditional_flush`]): a
+    /// transaction whose own deferred work is queued behind the removal's,
+    /// so that the release of its socket waits until the removal's has
+    /// ended (Codex PK11B-T11, T12; measured on Debian's 6.1.90).
+    Barrier,
+    /// The objects created: the retirement's transaction without the
+    /// flowtable's deletion, or the objects added to the table.
+    Installation,
+}
+
+impl Phase {
+    pub fn word(self) -> &'static str {
+        match self {
+            Phase::Removal => "removal",
+            Phase::Barrier => "barrier",
+            Phase::Installation => "installation",
+        }
+    }
+}
+
+/// The barrier's chain: created, then deleted, in one transaction. The
+/// deletion's transaction is released by the deferred work (unlike a
+/// creation's), and `create` fails on an unexpected existing chain instead
+/// of deleting it (Codex PK11B-T12).
+pub const BARRIER_CHAIN: &str = "ofl_barrier";
+
+/// The barrier's transaction ([`Phase::Barrier`]).
+pub fn barrier() -> String {
+    format!("create chain inet {TABLE} {BARRIER_CHAIN}\ndelete chain inet {TABLE} {BARRIER_CHAIN}\n")
 }
 
 /// A change the nftables lane applies, rendered right before `nft` runs so
@@ -500,6 +582,37 @@ impl Change {
             Change::Elements(t, sets) => t.elements_delta(sets, now_ms),
             Change::Retire(t) => t.retirement(),
             Change::RemoveOffload => Ok(offload_removal()),
+        }
+    }
+
+    /// Whether the change creates offload objects ([`Phase`]: applied in
+    /// two phases while old ones may remain).
+    pub fn carries_offload(&self) -> bool {
+        match self {
+            Change::Retire(_) => true,
+            Change::Replace(t) => t.flowtable.is_some(),
+            Change::Elements(..) | Change::RemoveOffload => false,
+        }
+    }
+
+    /// One phase of a change that carries the offload objects
+    /// ([`Change::carries_offload`]).
+    pub fn render_phase(&self, phase: Phase, now_ms: u64) -> Result<String, String> {
+        match (self, phase) {
+            (_, Phase::Barrier) => Ok(barrier()),
+            (Change::Retire(_), Phase::Removal) => Ok(offload_removal()),
+            (Change::Retire(t), Phase::Installation) => t.recreation(false),
+            (Change::Replace(t), Phase::Removal) if t.flowtable.is_some() => {
+                Ok(t.without_offload().transaction(now_ms))
+            }
+            // No window set is among the objects: the time does not matter.
+            // The table's declaration would create a table another program
+            // deleted meanwhile, holding only the objects: the barrier's
+            // chain first fails the transaction then (Codex PK11B-T19).
+            (Change::Replace(t), Phase::Installation) if t.flowtable.is_some() => {
+                Ok(format!("{}{}", barrier(), t.only_offload().render(0)))
+            }
+            _ => Err("this nftables change carries no offload objects".to_owned()),
         }
     }
 }

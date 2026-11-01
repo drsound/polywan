@@ -250,6 +250,15 @@ pub struct Runtime {
     /// that may end `offload_retirement_failed` completed, its first pass
     /// with nothing to repair ending it.
     pub may_hold: bool,
+    /// On a kernel whose flush is conditional, a flowtable PolyWAN deleted
+    /// may still be under destruction (no barrier committed since): the
+    /// next change carrying the objects runs with the barrier (Codex
+    /// PK11B-T16).
+    pub unfenced: bool,
+    /// The next replacement carrying the objects is the retry of a failed
+    /// retirement whose second transaction failed: it counts as that
+    /// retirement's retry (FR-OFL-9, Codex PK11B-T17).
+    pub retry_by_replacement: bool,
     /// Objects a previous run left that the start could not remove: until
     /// they are, a pass makes only the withdrawals FR-HEALTH-5 requires
     /// (IMPL-7: their removal comes before any other mutation; owner,
@@ -365,12 +374,15 @@ pub fn read(
 
 impl Runtime {
     pub fn new(kernel: Option<Release>) -> Runtime {
-        // FR-OFL-10's repair retirements before 6.14.
-        let repairs = kernel.as_ref().is_some_and(|k| k.version < (6, 14, 0));
+        // A previous run's objects, removed by the start or by
+        // `remove-offload`, may still be under destruction on a kernel
+        // whose flush is conditional: the first installation keeps the
+        // barrier (Codex PK11B-T23).
+        let unfenced = kernel.as_ref().is_none_or(Release::conditional_flush);
         Runtime {
             kernel,
             state: state::Offload::default(),
-            retire: retire::Retirements::new(repairs),
+            retire: retire::Retirements::default(),
             plan: None,
             started: false,
             neigh: neigh::Cache::default(),
@@ -380,6 +392,8 @@ impl Runtime {
             neigh_generation: 0,
             neigh_overflow: None,
             may_hold: false,
+            unfenced,
+            retry_by_replacement: false,
             left_at_start: false,
             retry: None,
             withheld: None,
@@ -525,17 +539,23 @@ impl Runtime {
             match ok {
                 // The kernel holds no objects: nothing to retry (Codex
                 // PK11A-R47).
-                true => self.retry = None,
+                true => {
+                    self.retry = None;
+                    self.retry_by_replacement = false;
+                }
                 false => self.withheld = Some(Withheld::TableFailed),
             }
         }
         if retirement {
+            // A replacement that retries a retirement counts as the
+            // retirement (Codex PK11B-T17).
+            let kind = replace && !(objects && std::mem::take(&mut self.retry_by_replacement));
             // Any successful retirement ends the retry (Fable PK11A-F34);
             // each kind has its own (PK11A-F37).
-            s.retry = !ok && self.retry != Some(replace);
-            self.retry = s.retry.then_some(replace);
-            s.withhold = !ok && !s.retry && replace;
-            s.suspend = !ok && !s.retry && !replace;
+            s.retry = !ok && self.retry != Some(kind);
+            self.retry = s.retry.then_some(kind);
+            s.withhold = !ok && !s.retry && kind;
+            s.suspend = !ok && !s.retry && !kind;
             // Set here, never cleared: only the fallback consumes it
             // (PK11A-F38).
             if s.withhold {
@@ -550,6 +570,7 @@ impl Runtime {
     pub fn restart_sequence(&mut self) {
         self.withheld = None;
         self.retry = None;
+        self.retry_by_replacement = false;
         self.epoch += 1;
     }
 }

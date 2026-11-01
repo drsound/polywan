@@ -588,6 +588,16 @@ impl Topology {
         self.veth(Node::Router, "wanb", Node::IspB, "wan")?;
         if self.opts.pppoe {
             self.veth(Node::Router, "wanc", Node::IspC, "wan")?;
+            // Checksums computed before the frame leaves, as a line's card
+            // does: provider C's PPPoE server runs in user space and reads
+            // frames from a packet socket, which over veth hands it a TCP
+            // segment still awaiting its checksum (CHECKSUM_PARTIAL from a
+            // client behind veth, forwarded by the flowtable's PPPoE
+            // transmission, which skips ppp0): the server's peer then
+            // drops it as corrupt (measured on cur, 7.1, 2026-11-01: the
+            // server's TcpInCsumErrors at 17 and the LAN clients
+            // retransmitting; with this, 4 runs of 4 clean).
+            self.ns(Node::Router).run("ethtool", ["-K", "wanc", "tx", "off"])?;
         }
         if self.opts.downlink == Downlink::Veth {
             self.veth(Node::Router, "lan", Node::Client, "lan")?;
