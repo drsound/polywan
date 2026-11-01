@@ -176,6 +176,8 @@ fn public_and_default_like_on_link_prefixes_are_never_local() {
             route(TABLE_MAIN, "2000::/3", UPLINK, None),
             route(TABLE_MAIN, "2001:db8:1::/64", UPLINK, None),
             route(TABLE_MAIN, "fd00:1::/64", UPLINK, None),
+            // The kernel's own link-local route on the line.
+            route(TABLE_MAIN, "fe80::/64", UPLINK, None),
         ],
         &[],
     );
@@ -195,6 +197,11 @@ fn public_and_default_like_on_link_prefixes_are_never_local() {
     assert_eq!(v6.allowed, vec![n("fd00:1::/64"), n("fe80::/10")]);
     assert!(v6.excluded.contains(&(n("2000::/3"), Excluded::DefaultLike)));
     assert!(v6.excluded.contains(&(n("2001:db8:1::/64"), Excluded::Public)));
+    assert!(
+        !v6.excluded.iter().any(|(p, _)| *p == n("fe80::/64")),
+        "the link-local route is never a prefix left out: {:?}",
+        v6.excluded
+    );
     assert!(!v6.allows("2001:db8:1::20".parse().unwrap()));
     assert!(v6.onlink("2001:db8:1::20".parse().unwrap()));
 }

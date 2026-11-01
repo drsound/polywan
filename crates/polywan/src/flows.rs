@@ -178,6 +178,9 @@ pub struct Direction {
     pub router: BTreeSet<IpAddr>,
     /// The downlinks' interface indexes.
     pub downlinks: BTreeSet<u32>,
+    /// The other configured interfaces' indexes: the uplinks' and the
+    /// overlays' (a flow from one is never "undeclared", FR-UDP-5).
+    pub configured: BTreeSet<u32>,
     /// The interfaces of the view's nexthop objects (a group's members'),
     /// for routes that carry only `RTA_NH_ID` (`nexthop_compat_mode` 0);
     /// empty for an object that routes through no known interface.
@@ -292,6 +295,16 @@ impl MainRoutes {
         matches!(self.longest(a, None), Some(Via::Interfaces(i)) if i.is_subset(downlinks))
     }
 
+    /// The interface the longest match of `a` goes through when it goes
+    /// through interfaces none of which is in `declared` (the lowest
+    /// index of several).
+    pub fn through_undeclared(&self, a: IpAddr, declared: &BTreeSet<u32>) -> Option<u32> {
+        match self.longest(a, None) {
+            Some(Via::Interfaces(i)) if i.is_disjoint(declared) => i.first().copied(),
+            _ => None,
+        }
+    }
+
     /// Whether the main bypass (INV-1: routes longer than `/1` or `/7`)
     /// routes `a` through `ifindex` alone.
     pub fn bypass_through(&self, a: IpAddr, ifindex: u32) -> bool {
@@ -340,6 +353,27 @@ fn candidate(e: &Entry, path: &ResetPath, direction: &Direction, main: &MainRout
             Some(false) => true,
             None => false,
         }
+}
+
+/// The interface an entry's flow comes from when it is not a declared one
+/// (FR-UDP-5 as amended, the owner's decision after the home-lab
+/// inventory): UDP, movable, no PolyWAN label bit, its original source
+/// not the router's and routed by the main table through interfaces that
+/// are neither downlinks, uplinks nor overlays (a container engine's or a
+/// hypervisor's bridge left undeclared, a router behind such an
+/// interface). Recovery cannot judge such a flow, and a reset never
+/// selects it.
+fn undeclared(e: &Entry, direction: &Direction, main: &MainRoutes) -> Option<u32> {
+    let src = e.original.src;
+    if e.original.protocol != IPPROTO_UDP
+        || !e.movable()
+        || e.labels.is_some_and(|l| l.any_polywan())
+        || direction.router.contains(&src)
+    {
+        return None;
+    }
+    let declared: BTreeSet<u32> = direction.downlinks.union(&direction.configured).copied().collect();
+    main.through_undeclared(src, &declared)
 }
 
 /// A deletion's result (FR-UDP-4).
@@ -484,6 +518,9 @@ pub struct FamilyRecovered {
     pub reselected: u64,
     /// The reset's candidates on the path (FR-UDP-5).
     pub unlabelled: u64,
+    /// UDP flows from interfaces that are not declared, by interface
+    /// index (FR-UDP-5 as amended).
+    pub undeclared: BTreeMap<u32, u64>,
 }
 
 /// What an evaluation did, per family in the plan's order, and why it
@@ -546,6 +583,8 @@ async fn recover_into(plan: &RecoveryPlan, cancel: &Cancel, out: &mut Recovered)
                 }
             } else if e.original.protocol == IPPROTO_UDP && candidate(e, &plan.path, &plan.direction, &main) {
                 done.unlabelled += 1;
+            } else if let Some(i) = undeclared(e, &plan.direction, &main) {
+                *done.undeclared.entry(i).or_default() += 1;
             }
         }
         for chunk in selected.chunks(m.batch()) {
@@ -766,6 +805,54 @@ mod tests {
         assert!(!through("10.10.0.1"), "an object the view lacks");
     }
 
+    /// FR-UDP-5 as amended: flows from an undeclared bridge are counted by
+    /// interface; downlinks', uplinks', overlays', the router's and
+    /// labelled flows are not.
+    #[test]
+    fn undeclared_flows_are_counted_by_interface() {
+        use crate::netlink::conntrack::{Labels, Ports};
+        let mut main = MainRoutes::default();
+        main.add(&route("192.168.1.0/24", 3, 0), &BTreeMap::new());
+        main.add(&route("0.0.0.0/0", 2, 0), &BTreeMap::new());
+        main.add(&route("172.17.0.0/16", 9, 0), &BTreeMap::new());
+        main.add(&route("10.8.0.0/24", 7, 0), &BTreeMap::new());
+        let d = Direction {
+            router: BTreeSet::from(["192.168.1.1".parse().unwrap(), "172.17.0.1".parse().unwrap()]),
+            downlinks: BTreeSet::from([3]),
+            configured: BTreeSet::from([2, 7]),
+            nexthops: BTreeMap::new(),
+        };
+        let entry = |src: &str, protocol: u8, labels: Option<Labels>| {
+            Entry::for_tests(
+                Tuple {
+                    src: src.parse().unwrap(),
+                    dst: "198.51.100.7".parse().unwrap(),
+                    protocol,
+                    ports: Ports::Ports { src: 5000, dst: 53 },
+                },
+                9,
+                0x0100_0000,
+                labels,
+            )
+        };
+        assert_eq!(undeclared(&entry("172.17.0.2", IPPROTO_UDP, None), &d, &main), Some(9));
+        assert_eq!(
+            undeclared(&entry("172.17.0.2", IPPROTO_UDP, Some(Labels::of([5]))), &d, &main),
+            Some(9),
+            "foreign labels only"
+        );
+        for (e, why) in [
+            (entry("172.17.0.2", 6, None), "TCP"),
+            (entry("172.17.0.2", IPPROTO_UDP, Some(Labels::of([64]))), "labelled"),
+            (entry("172.17.0.1", IPPROTO_UDP, None), "the router's address"),
+            (entry("192.168.1.20", IPPROTO_UDP, None), "a downlink"),
+            (entry("10.8.0.5", IPPROTO_UDP, None), "an overlay"),
+            (entry("203.0.113.9", IPPROTO_UDP, None), "through an uplink"),
+        ] {
+            assert_eq!(undeclared(&e, &d, &main), None, "{why}");
+        }
+    }
+
     #[test]
     fn candidates_pass_every_test() {
         use crate::netlink::conntrack::{Labels, Ports};
@@ -776,6 +863,7 @@ mod tests {
         let plan = Direction {
             router: BTreeSet::from(["192.168.1.1".parse().unwrap()]),
             downlinks,
+            configured: BTreeSet::from([2, 7]),
             nexthops: BTreeMap::new(),
         };
         let path = |v4: Option<bool>| ResetPath {

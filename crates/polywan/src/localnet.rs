@@ -359,6 +359,11 @@ pub fn derive(
                     excluded.push((p, Excluded::DefaultLike));
                     continue;
                 }
+                // The kernel's link-local route: the whole range is local
+                // below, never a prefix left out as public.
+                if link_scoped(&p) {
+                    continue;
+                }
                 onlink.push(p);
                 if PRIVATE_NETS.iter().any(|r| r.contains(&p)) {
                     local.push(p);

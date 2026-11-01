@@ -470,34 +470,52 @@ fn sources(expr: &[Value]) -> Option<Vec<Interval>> {
     (!found.is_empty()).then_some(found)
 }
 
-/// Source NAT in chains of other tables that can translate the traffic
-/// PolyWAN translates (FR-NAT-2, FR-NAT-4, best effort, the owner's scope):
-/// a `masquerade` or `snat` statement (iptables-nft's targets included)
-/// leaving through an uplink, from a downlink. Through an uplink: the
-/// uplinks an output match names, less those it excludes; with exclusions
-/// only, every uplink they leave (firewalld's `oifname != "lo"`); with no
-/// output match, every interface. From a downlink: a rule restricted to
+/// What a source NAT rule translates to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NatKind {
+    /// `masquerade` (any port range): the output interface's address.
+    Masquerade,
+    /// `snat`: a single address when the rule gives one, else `None`
+    /// (ranges, maps, iptables' `SNAT`).
+    Snat(Option<IpAddr>),
+}
+
+/// A source NAT rule of another table that can translate the traffic
+/// PolyWAN translates or routes on an uplink ([`source_nat`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceNat {
+    /// `FAMILY TABLE CHAIN`.
+    pub place: String,
+    pub on: NatOn,
+    pub kind: NatKind,
+    /// The families it can translate, IPv4 first.
+    pub families: Vec<Family>,
+    /// The source networks it matches, as written; `None` for every
+    /// source.
+    pub sources: Option<Vec<String>>,
+}
+
+/// Source NAT rules of other tables that can translate the traffic PolyWAN
+/// translates or routes (FR-NAT-2, FR-NAT-4, best effort, the owner's
+/// scope): rules with `masquerade`, `snat` or the iptables-nft targets
+/// `MASQUERADE`/`SNAT` that match traffic leaving through one of `uplinks`
+/// (by output interface, or none), in rule order. A rule restricted to
 /// source networks reports only when one overlaps `downlinks`, the networks
-/// of the downlinks (a container engine's or a hypervisor's bridge never
-/// does); without known downlink networks it reports. A rule for marked
-/// traffic with neither a source nor an output interface (Tailscale's) is
-/// left out.
-pub fn source_nat(ruleset: &Value, uplinks: &[&str], downlinks: &[IpNet]) -> Vec<(String, NatOn)> {
+/// of the downlinks (a container engine's or a hypervisor's bridge does
+/// only when it is declared); without known downlink networks it reports.
+/// A rule for marked traffic with neither a source nor an output interface
+/// (Tailscale's) is left out.
+pub fn source_nat(ruleset: &Value, uplinks: &[&str], downlinks: &[IpNet]) -> Vec<SourceNat> {
     let downlinks: Vec<Interval> = downlinks.iter().map(|n| interval_of(&n.trunc())).collect();
-    let mut v: Vec<(String, NatOn)> = Vec::new();
+    let mut v = Vec::new();
     for r in foreign(ruleset) {
-        let nat = r.expr.iter().any(|s| {
-            s.get("masquerade").is_some()
-                || s.get("snat").is_some()
-                || s.get("xt")
-                    .is_some_and(|x| x["type"] == "target" && matches!(x["name"].as_str(), Some("MASQUERADE" | "SNAT")))
-        });
-        if !nat {
+        let Some(kind) = r.expr.iter().find_map(nat_kind) else {
             continue;
-        }
+        };
         let matches = || r.expr.iter().filter_map(|s| s.get("match"));
+        let src = sources(r.expr);
         // From a downlink.
-        if let Some(src) = sources(r.expr)
+        if let Some(src) = &src
             && !downlinks.is_empty()
             && !src
                 .iter()
@@ -517,7 +535,7 @@ pub fn source_nat(ruleset: &Value, uplinks: &[&str], downlinks: &[IpNet]) -> Vec
         };
         let (named, excluded) = (listed(true), listed(false));
         let positive = oif.iter().any(|m| matches!(m["op"].as_str(), Some("==" | "in")));
-        if oif.is_empty() && sources(r.expr).is_none() {
+        if oif.is_empty() && src.is_none() {
             let marked = matches().any(|m| {
                 let l = &m["left"];
                 [
@@ -546,21 +564,90 @@ pub fn source_nat(ruleset: &Value, uplinks: &[&str], downlinks: &[IpNet]) -> Vec
         } else {
             NatOn::Uplinks(hit)
         };
-        // One entry per chain: every interface wins over named uplinks.
-        match (v.iter_mut().find(|(p, _)| *p == r.place), on) {
-            (None, on) => v.push((r.place, on)),
-            (Some((_, old)), NatOn::Every) => *old = NatOn::Every,
-            (Some((_, NatOn::Uplinks(old))), NatOn::Uplinks(new)) => {
-                for n in new {
-                    if !old.contains(&n) {
-                        old.push(n);
-                    }
-                }
-            }
-            (Some((_, NatOn::Every)), NatOn::Uplinks(_)) => {}
-        }
+        let families = nat_families(r.place.split(' ').next().unwrap_or(""), src.as_deref(), r.expr);
+        v.push(SourceNat {
+            place: r.place,
+            on,
+            kind,
+            families,
+            sources: src.map(|s| s.iter().map(interval_text).collect()),
+        });
     }
     v
+}
+
+/// The translation of a NAT statement.
+fn nat_kind(s: &Value) -> Option<NatKind> {
+    if s.get("masquerade").is_some() {
+        return Some(NatKind::Masquerade);
+    }
+    if let Some(n) = s.get("snat") {
+        let addr = n["addr"].as_str().and_then(|a| a.parse::<IpAddr>().ok());
+        return Some(NatKind::Snat(addr));
+    }
+    let x = s.get("xt").filter(|x| x["type"] == "target")?;
+    match x["name"].as_str()? {
+        "MASQUERADE" => Some(NatKind::Masquerade),
+        "SNAT" => Some(NatKind::Snat(None)),
+        _ => None,
+    }
+}
+
+/// The families a NAT rule of a table of `family` can translate: the
+/// table's for `ip` and `ip6`; else its source networks', its `snat`
+/// statement's, or both.
+fn nat_families(family: &str, src: Option<&[Interval]>, expr: &[Value]) -> Vec<Family> {
+    let both = vec![Family::V4, Family::V6];
+    match family {
+        "ip" => vec![Family::V4],
+        "ip6" => vec![Family::V6],
+        _ => {
+            if let Some(src) = src {
+                let mut f: Vec<Family> = Vec::new();
+                for (v4, ..) in src {
+                    let g = if *v4 { Family::V4 } else { Family::V6 };
+                    if !f.contains(&g) {
+                        f.push(g);
+                    }
+                }
+                f.sort_by_key(|g| *g != Family::V4);
+                return f;
+            }
+            match expr
+                .iter()
+                .find_map(|s| s.get("snat"))
+                .and_then(|n| n["family"].as_str())
+            {
+                Some("ip") => vec![Family::V4],
+                Some("ip6") => vec![Family::V6],
+                _ => both,
+            }
+        }
+    }
+}
+
+/// An interval as a user reads it: an address, a prefix, or a range.
+fn interval_text(&(v4, a, b): &Interval) -> String {
+    let addr = |x: u128| -> IpAddr {
+        if v4 {
+            IpAddr::V4(std::net::Ipv4Addr::from(u32::try_from(x).unwrap_or(u32::MAX)))
+        } else {
+            IpAddr::V6(std::net::Ipv6Addr::from(x))
+        }
+    };
+    if a == b {
+        return addr(a).to_string();
+    }
+    let bits: u32 = if v4 { 32 } else { 128 };
+    let span = b - a;
+    if span.checked_add(1).is_some_and(|n| n.is_power_of_two() && a % n == 0) {
+        let len = bits - (span + 1).trailing_zeros();
+        return format!("{}/{len}", addr(a));
+    }
+    if span == u128::MAX && a == 0 {
+        return format!("{}/0", addr(a));
+    }
+    format!("{}-{}", addr(a), addr(b))
 }
 
 /// A base chain of another table on the forward hook with policy `drop`
@@ -907,7 +994,10 @@ mod tests {
             ("inet polywan", r#"[{"masquerade":null}]"#),
         ]);
         let downlinks: Vec<IpNet> = vec!["192.168.1.0/24".parse().unwrap()];
-        let found = source_nat(&r, &["wana", "wanb"], &downlinks);
+        let found: Vec<(String, NatOn)> = source_nat(&r, &["wana", "wanb"], &downlinks)
+            .into_iter()
+            .map(|s| (s.place, s.on))
+            .collect();
         let place = |p: &str| format!("{p} c");
         assert_eq!(
             found,
@@ -928,7 +1018,7 @@ mod tests {
         assert!(
             source_nat(&r, &["wana", "wanb"], &[])
                 .iter()
-                .any(|(p, _)| *p == place("ip docker"))
+                .any(|s| s.place == place("ip docker"))
         );
         // An administrator's table named polywan in another family is
         // inspected (PK6-R8).

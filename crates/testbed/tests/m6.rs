@@ -798,6 +798,82 @@ fn kept(t: &Topology, e: &Entry) -> Result<bool> {
     all_kept(t, std::slice::from_ref(e))
 }
 
+/// FR-UDP-5 as amended (the owner's decision after the home-lab inventory):
+/// a Docker-like bridge left undeclared (its own masquerade, as Docker
+/// installs it), whose UDP flow PolyWAN routes and pins to a without
+/// labels: when a fails, the evaluation keeps it and reports it on a's
+/// path, naming the interface to declare (`udp_undeclared_flows`), until a
+/// recovers; the LAN's labelled flow is moved.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as75_flows_from_an_undeclared_bridge_are_reported() -> Result<()> {
+    let t = build();
+    let fam = Family::V4;
+    let config = polywan::config(&preferred_a(), &[fam], &HealthSpec::fast(), "", "");
+    // The engine's bridge: dock0 on the router, a container namespace
+    // behind it, and the engine's masquerade (Docker's `-s 10.77.0.0/24 !
+    // -o dock0 -j MASQUERADE`).
+    let ctr = testbed::netns::Ns::new(format!("{}dk", testbed::topology::prefix(t.run_id())));
+    testbed::netns::host("ip", ["netns", "add", ctr.name()])?;
+    let r = t.router();
+    r.ip(&format!("link add dock0 type veth peer name eth0 netns {}", ctr.name()))?;
+    r.ip("addr add 10.77.0.1/24 dev dock0")?;
+    r.ip("link set dock0 up")?;
+    ctr.ip("addr add 10.77.0.2/24 dev eth0")?;
+    ctr.ip("link set eth0 up")?;
+    ctr.ip("link set lo up")?;
+    ctr.ip("route add default via 10.77.0.1")?;
+    r.nft(
+        "table ip engine {\n chain post {\n  type nat hook postrouting priority srcnat;\n  ip saddr 10.77.0.0/24 oifname != \"dock0\" masquerade\n }\n}\n",
+    )?;
+    let mut f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    f.wait_settled(&t)?;
+    let _engine = t.udp_flows_in(&ctr, None, plan::server(fam, 5), 5911..5912, ROUNDS, EVERY)?;
+    let engine = wait_entry(&t, "10.77.0.2".parse()?, 5911, "the engine's flow on a", |e| {
+        e.labels.is_none_or(|l| !l.any_polywan())
+    })?;
+    let (flows, lan) = labelled_flows(&t, fam, &[(5912, 6)])?;
+    let cursor = f.latest_event()?;
+    t.upstream_down(Uplink::A)?;
+    f.wait_event(cursor, "udp_flows_recovered", "1 deleted", 1, Duration::from_secs(25))
+        .with_context(|| f.log())?;
+    assert!(!kept(&t, &lan[0])?, "the LAN's flow is moved");
+    assert!(kept(&t, &engine)?, "the engine's flow is never deleted");
+    let s = f.status()?;
+    let w = finding(&s, Code::UdpUndeclaredFlows).context("the undeclared flows reported")?;
+    assert_eq!(w["object"]["name"], "a/ipv4", "{w}");
+    assert!(
+        w["summary"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("1 UDP flows from dock0 stay on the failed line a")),
+        "{w}"
+    );
+    assert!(
+        w["detail"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("Declare dock0 as a [[downlink]]")),
+        "{w}"
+    );
+    ::polywan::doc::testing::expect_code(&s, Code::UdpUndeclaredFlows);
+    assert!(
+        finding(&s, Code::UdpUnlabelledFlows).is_none(),
+        "not a reset's candidate: {s}"
+    );
+    assert!(
+        f.log().contains("udp_undeclared_flows 1 UDP flows from dock0"),
+        "the trigger's log line: {}",
+        f.log()
+    );
+    t.upstream_up(Uplink::A)?;
+    f.wait_status(&t, "the finding ends with a's recovery", Duration::from_secs(15), |s| {
+        finding(s, Code::UdpUndeclaredFlows).is_none()
+    })?;
+    drop(flows);
+    f.stop()?;
+    Ok(())
+}
+
 /// AS-75 with the kill switch on (an absent overlay declared) and a total
 /// outage: D is false, so `[a]` with `"default"` is kept while `[a], [b]`
 /// waits for a healthy member; with every line down nothing is deleted;

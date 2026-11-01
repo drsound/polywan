@@ -789,35 +789,169 @@ pub fn ruleset(ruleset: &Value, config: &Resolved, downlinks: &[ipnet::IpNet]) -
             format!("chain {c} contains notrack statements: untracked data traffic is not pinned (FR-CT-1)"),
         );
     }
-    let uplinks: Vec<&str> = config.uplinks.iter().map(|u| u.interface.as_str()).collect();
-    // In host mode PolyWAN translates nothing (FR-CFG-11).
-    let translating = !config.downlinks.is_empty();
-    for (c, on) in nftscan::source_nat(ruleset, &uplinks, downlinks)
-        .into_iter()
-        .filter(|_| translating)
-    {
-        let (lines, through) = match &on {
-            nftscan::NatOn::Every => (
-                "the lines".to_owned(),
-                "every interface, the lines' included".to_owned(),
-            ),
-            nftscan::NatOn::Uplinks(i) => {
-                let names = config
-                    .uplinks
-                    .iter()
-                    .filter(|u| i.contains(&u.interface))
-                    .map(|u| u.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                (names, i.join(", "))
-            }
-        };
-        f.warning(Code::ForeignNat, Object::new(ObjectKind::Rule, &c), format!(
-            "set nat = \"none\" on {lines} in the PolyWAN configuration, or remove the source NAT of chain {c} for them. Why: chain {c} translates the source address of traffic leaving through {through}, and the first NAT chain that matches a connection decides its address (FR-NAT-4)"
-        ));
-    }
+    f.extend(foreign_nat(ruleset, config, downlinks));
     f.extend(writers(ruleset, config));
     f
+}
+
+/// FR-NAT-4: another table's source NAT that can give connections PolyWAN
+/// translates or routes another outcome than PolyWAN's own setting (the
+/// owner's decision after the home-lab inventory): a foreign `masquerade`
+/// where PolyWAN masquerades gives the same address and is not reported,
+/// nor a foreign `snat` to the address PolyWAN's `snat` gives. One finding
+/// per chain and PolyWAN setting, naming the lines, the families when not
+/// both, and the source networks of its rules. Host mode translates
+/// nothing and routes nothing (FR-CFG-11).
+fn foreign_nat(ruleset: &Value, config: &Resolved, downlinks: &[ipnet::IpNet]) -> Findings {
+    use crate::config::Nat;
+    use nftscan::NatKind;
+    let mut f = Findings::default();
+    if config.downlinks.is_empty() {
+        return f;
+    }
+    let interfaces: Vec<&str> = config.uplinks.iter().map(|u| u.interface.as_str()).collect();
+    /// One chain under one PolyWAN setting.
+    struct Group {
+        chain: String,
+        own: Nat,
+        /// Whether its translations masquerade, each kind once.
+        kinds: Vec<bool>,
+        /// The lines with the families concerned.
+        lines: Vec<(String, Vec<Family>)>,
+        /// The rules' source networks; `None` for every source.
+        nets: Option<Vec<String>>,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    for r in nftscan::source_nat(ruleset, &interfaces, downlinks) {
+        for u in &config.uplinks {
+            let on = match &r.on {
+                nftscan::NatOn::Every => true,
+                nftscan::NatOn::Uplinks(i) => i.contains(&u.interface),
+            };
+            if !on {
+                continue;
+            }
+            for &family in &r.families {
+                let Some(path) = u.path(family) else { continue };
+                let Some(own) = path.nat else { continue };
+                let same = match (&r.kind, own) {
+                    (NatKind::Masquerade, Nat::Masquerade) => true,
+                    (NatKind::Snat(Some(a)), Nat::Snat) => path.source == crate::config::AutoOr::Static(*a),
+                    _ => false,
+                };
+                if same {
+                    continue;
+                }
+                let i = match groups.iter().position(|g| g.chain == r.place && g.own == own) {
+                    Some(i) => i,
+                    None => {
+                        groups.push(Group {
+                            chain: r.place.clone(),
+                            own,
+                            kinds: Vec::new(),
+                            lines: Vec::new(),
+                            nets: Some(Vec::new()),
+                        });
+                        groups.len() - 1
+                    }
+                };
+                let g = &mut groups[i];
+                let masq = r.kind == NatKind::Masquerade;
+                if !g.kinds.contains(&masq) {
+                    g.kinds.push(masq);
+                }
+                match g.lines.iter_mut().find(|(n, _)| *n == u.name) {
+                    Some((_, fs)) if !fs.contains(&family) => fs.push(family),
+                    Some(_) => {}
+                    None => g.lines.push((u.name.clone(), vec![family])),
+                }
+                match (&mut g.nets, &r.sources) {
+                    (Some(all), Some(s)) => {
+                        for n in s {
+                            if !all.contains(n) {
+                                all.push(n.clone());
+                            }
+                        }
+                    }
+                    (all, None) => *all = None,
+                    (None, Some(_)) => {}
+                }
+            }
+        }
+    }
+    for Group {
+        chain,
+        own,
+        kinds,
+        lines,
+        nets,
+    } in groups
+    {
+        let lines = lines_text(&lines);
+        let nets = match nets {
+            Some(n) if !n.is_empty() => n.join(", "),
+            _ => "every source".to_owned(),
+        };
+        let theirs = match kinds.as_slice() {
+            [true] => "to the line's address (masquerade)",
+            [false] => "to a fixed address (snat)",
+            _ => "to the line's address or to a fixed address",
+        };
+        let (remedy, ours) = match own {
+            Nat::Masquerade => (
+                format!(
+                    "change the source NAT of chain {chain} to masquerade, or remove it for connections leaving through {lines}"
+                ),
+                "while PolyWAN gives them the line's address (nat = \"masquerade\"); the first NAT chain that matches a connection decides, so they can leave with either address",
+            ),
+            Nat::Snat => (
+                format!("remove the source NAT of chain {chain} for connections leaving through {lines}"),
+                "while PolyWAN translates them to its configured address (nat = \"snat\"); the first NAT chain that matches a connection decides, so they can leave with either address",
+            ),
+            Nat::None => (
+                format!(
+                    "remove the source NAT of chain {chain} for connections leaving through {lines}, unless {nets} must be translated there"
+                ),
+                "while PolyWAN routes them untranslated (nat = \"none\")",
+            ),
+        };
+        f.warning(Code::ForeignNat, Object::new(ObjectKind::Rule, &chain), format!(
+            "{remedy}. Why: chain {chain} translates connections from {nets} leaving through {lines} {theirs}, {ours} (FR-NAT-4)"
+        ));
+    }
+    f
+}
+
+/// Lines as a sentence names them: `a and b`, `a, b and c`, each family
+/// named when not both (`a (IPv6)`), or once for all when they share one.
+fn lines_text(lines: &[(String, Vec<Family>)]) -> String {
+    let one = |fs: &[Family]| -> Option<&'static str> {
+        match fs {
+            [Family::V4] => Some("IPv4"),
+            [Family::V6] => Some("IPv6"),
+            _ => None,
+        }
+    };
+    let shared = lines
+        .first()
+        .and_then(|(_, fs)| one(fs))
+        .filter(|f| lines.iter().all(|(_, g)| one(g) == Some(*f)));
+    let names: Vec<String> = lines
+        .iter()
+        .map(|(n, fs)| match (shared, one(fs)) {
+            (None, Some(f)) => format!("{n} ({f})"),
+            _ => n.clone(),
+        })
+        .collect();
+    let list = match names.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    match shared {
+        Some(f) => format!("{list} ({f})"),
+        None => list,
+    }
 }
 
 /// Rules of other software that write PolyWAN's conntrack label bits
@@ -1315,6 +1449,129 @@ mod tests {
         assert_eq!(e.len(), 1);
         assert!(e[0].contains("ManageForeignRoutes enabled"));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// FR-NAT-4 after the home-lab inventory (owner's decision): Docker's,
+    /// libvirt's and Incus's masquerades over PolyWAN's masquerade are
+    /// silent; a fixed-address SNAT, and PolyWAN's `snat` or `none`, warn,
+    /// naming the chain's networks, the lines and the family.
+    #[test]
+    fn foreign_nat_reports_only_differing_outcomes() {
+        let cfg = |v6: &str, extra: &str| {
+            crate::config::resolved(&format!(
+                "[[downlink]]\ninterface = \"docker0\"\n[[downlink]]\ninterface = \"incusbr0\"\n[[downlink]]\ninterface = \"virbr0\"\n\
+                 [[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n{extra}[uplink.ipv6]\nnat = \"{v6}\"\n\
+                 [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"{v6}\"\n"
+            ))
+        };
+        let saddr = |p: &str, net: &str, len: u8| {
+            format!(
+                r#"{{"match":{{"op":"==","left":{{"payload":{{"protocol":"{p}","field":"saddr"}}}},"right":{{"prefix":{{"addr":"{net}","len":{len}}}}}}}}}"#
+            )
+        };
+        let oif_not =
+            |n: &str| format!(r#"{{"match":{{"op":"!=","left":{{"meta":{{"key":"oifname"}}}},"right":"{n}"}}}}"#);
+        let xt = r#"{"xt":{"type":"target","name":"MASQUERADE"}}"#;
+        let rule = |fam: &str, table: &str, chain: &str, expr: String| {
+            format!(r#"{{"rule":{{"family":"{fam}","table":"{table}","chain":"{chain}","expr":[{expr}]}}}}"#)
+        };
+        let rules = [
+            rule(
+                "ip",
+                "nat",
+                "POSTROUTING",
+                format!("{},{},{xt}", saddr("ip", "172.17.0.0", 16), oif_not("docker0")),
+            ),
+            rule(
+                "ip",
+                "nat",
+                "LIBVIRT_PRT",
+                format!("{},{xt}", saddr("ip", "192.168.122.0", 24)),
+            ),
+            rule(
+                "inet",
+                "incus",
+                "pstrt.incusbr0",
+                format!(r#"{},{{"masquerade":null}}"#, saddr("ip", "10.30.106.0", 24)),
+            ),
+            rule(
+                "inet",
+                "incus",
+                "pstrt.incusbr0",
+                format!(r#"{},{{"masquerade":null}}"#, saddr("ip6", "fd42:544f:9b38:2120::", 64)),
+            ),
+        ];
+        let listing = |extra: &[String]| -> Value {
+            let all: Vec<String> = rules.iter().chain(extra).cloned().collect();
+            serde_json::from_str(&format!(r#"{{"nftables":[{}]}}"#, all.join(","))).unwrap()
+        };
+        let nets: Vec<ipnet::IpNet> = [
+            "172.17.0.0/16",
+            "192.168.122.0/24",
+            "10.30.106.0/24",
+            "fd42:544f:9b38:2120::/64",
+        ]
+        .iter()
+        .map(|n| n.parse().unwrap())
+        .collect();
+        let warnings = |r: &Value, c: &Resolved| -> Vec<String> {
+            ruleset(r, c, &nets)
+                .items
+                .iter()
+                .filter(|d| d.code == Code::ForeignNat)
+                .map(ToString::to_string)
+                .collect()
+        };
+        // Masquerade over masquerade, both families: silent.
+        assert_eq!(warnings(&listing(&[]), &cfg("masquerade", "")), Vec::<String>::new());
+        // IPv6 routed: only Incus's IPv6 rule, on both lines.
+        let w = warnings(&listing(&[]), &cfg("none", ""));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("chain inet incus pstrt.incusbr0 translates connections from fd42:544f:9b38:2120::/64 leaving through a and b (IPv6) to the line's address (masquerade), while PolyWAN routes them untranslated"),
+            "{w:?}"
+        );
+        assert!(
+            w[0].contains("unless fd42:544f:9b38:2120::/64 must be translated there"),
+            "{w:?}"
+        );
+        // A fixed-address SNAT over PolyWAN's masquerade.
+        let snat = rule(
+            "ip",
+            "nat",
+            "SNATTED",
+            format!(r#"{},{{"snat":{{"addr":"192.0.2.9"}}}}"#, saddr("ip", "172.17.0.0", 16)),
+        );
+        let w = warnings(&listing(std::slice::from_ref(&snat)), &cfg("masquerade", ""));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].starts_with("change the source NAT of chain ip nat SNATTED to masquerade"),
+            "{w:?}"
+        );
+        assert!(
+            w[0].contains("172.17.0.0/16 leaving through a and b (IPv4) to a fixed address (snat)"),
+            "{w:?}"
+        );
+        // PolyWAN's snat on a: every foreign rule on a's IPv4 path, unless
+        // it names the same address.
+        let w = warnings(
+            &listing(&[]),
+            &cfg("masquerade", "nat = \"snat\"\nsource = \"192.0.2.9\"\n"),
+        );
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(w.iter().all(|w| w.contains("leaving through a (IPv4)")), "{w:?}");
+        let w = warnings(
+            &listing(&[snat]),
+            &cfg("masquerade", "nat = \"snat\"\nsource = \"192.0.2.9\"\n"),
+        );
+        assert!(
+            w.iter().any(|w| w.contains("SNATTED") && w.contains("through b ")),
+            "{w:?}"
+        );
+        assert!(
+            !w.iter().any(|w| w.contains("SNATTED") && w.contains("through a")),
+            "{w:?}"
+        );
     }
 
     #[test]

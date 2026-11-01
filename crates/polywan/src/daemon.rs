@@ -744,6 +744,8 @@ struct Daemon {
     recovery: crate::recovery::Scheduler,
     recovering: Option<Recovering>,
     unlabelled: Vec<Finding>,
+    /// FR-UDP-5's `udp_undeclared_flows` findings (as amended).
+    undeclared: Vec<Finding>,
     /// The listing of iptables-nft's raw tables in flight (FR-UDP-5).
     sip_flight: Option<u64>,
     /// FR-KS-13's lines (design note 10 D13): per not-connecting overlay,
@@ -1033,6 +1035,28 @@ fn unlabelled_texts(uplink: &str, configured: bool, family: Family, n: u64) -> (
         ),
         format!(
             "Run {command} to end them once; their next packet then starts a new flow that PolyWAN classifies and can move. Why: these flows began before PolyWAN's label rules were in place (before PolyWAN started, or before UDP recovery was turned on), so PolyWAN cannot tell which lines they may use and leaves them on the failed line."
+        ),
+    )
+}
+
+/// `udp_undeclared_flows`'s texts (FR-UDP-5 as amended; to the owner):
+/// `from`, the interfaces with their counts, by name.
+fn undeclared_texts(uplink: &str, family: Family, from: &[(String, u64)]) -> (String, String) {
+    let n: u64 = from.iter().map(|(_, n)| n).sum();
+    let names: Vec<&str> = from.iter().map(|(i, _)| i.as_str()).collect();
+    let names = match names.as_slice() {
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [] => String::new(),
+    };
+    let it = if from.len() == 1 { "it is" } else { "they are" };
+    (
+        format!(
+            "{n} UDP flows from {names} stay on the failed line {uplink} ({}): {it} not a downlink",
+            family.key()
+        ),
+        format!(
+            "Declare {names} as a [[downlink]] so that UDP recovery moves their flows to a working line when a line fails; until then these flows stay on the failed line until they end. Why: PolyWAN routes the traffic of interfaces that are not downlinks (such as a container engine's or a hypervisor's bridge) but records which lines a flow may use only for downlinks, and moves only flows it has recorded."
         ),
     )
 }
@@ -1438,6 +1462,7 @@ pub async fn run(opts: Options) -> Result<()> {
         recovery: crate::recovery::Scheduler::default(),
         recovering: None,
         unlabelled: Vec::new(),
+        undeclared: Vec::new(),
         sip_flight: None,
         transport_lines: BTreeMap::new(),
         transport_flight: None,
@@ -4500,6 +4525,16 @@ impl Daemon {
                 .filter(|l| self.cfg.downlinks.contains(&l.name))
                 .map(|l| l.index)
                 .collect(),
+            configured: self
+                .system
+                .links
+                .values()
+                .filter(|l| {
+                    self.cfg.uplinks.iter().any(|u| u.interface == l.name)
+                        || self.cfg.overlays.iter().any(|o| o.interface == l.name)
+                })
+                .map(|l| l.index)
+                .collect(),
             nexthops: self
                 .system
                 .nexthops
@@ -4837,6 +4872,16 @@ impl Daemon {
                     unlabelled_texts(&r.uplink, configured, key.family, done.unlabelled).0
                 );
             }
+            let from = self.undeclared_names(&done.undeclared);
+            if complete && !from.is_empty() {
+                warn!(
+                    uplink = %r.uplink,
+                    family = %key.family,
+                    "{} {}",
+                    Code::UdpUndeclaredFlows.as_str(),
+                    undeclared_texts(&r.uplink, key.family, &from).0
+                );
+            }
             self.pending_events.push(
                 NewEvent::new(
                     EventBody::UdpFlowsRecovered {
@@ -4855,7 +4900,7 @@ impl Daemon {
                 f.judged = Some(judged.clone());
                 f.retry = None;
                 f.refused = c.refused;
-                counted.push((*key, done.unlabelled));
+                counted.push((*key, done.unlabelled, from));
             } else {
                 f.retry = Some(Instant::now() + crate::recovery::RETRY);
             }
@@ -4863,14 +4908,32 @@ impl Daemon {
         // FR-UDP-5: changed only by a complete dump (PK10-D12).
         if !counted.is_empty() {
             let since = events::rfc3339(std::time::SystemTime::now());
-            let objects: Vec<Object> = counted.iter().map(|(k, _)| self.unlabelled_object(k)).collect();
+            let objects: Vec<Object> = counted.iter().map(|(k, ..)| self.unlabelled_object(k)).collect();
+            let mut new: Vec<Finding> = self
+                .undeclared
+                .iter()
+                .filter(|f| !objects.contains(f.object()))
+                .cloned()
+                .collect();
+            for (k, _, from) in counted.iter().filter(|(.., from)| !from.is_empty()) {
+                let (summary, detail) = undeclared_texts(&r.uplink, k.family, from);
+                new.extend(logged(Finding::new(
+                    Code::UdpUndeclaredFlows,
+                    Severity::Warning,
+                    Object::path(&r.uplink, k.family),
+                    summary,
+                    detail,
+                    since.clone(),
+                )));
+            }
+            replace_detected(&mut self.undeclared, new, &mut self.pending_events);
             let mut new: Vec<Finding> = self
                 .unlabelled
                 .iter()
                 .filter(|f| !objects.contains(f.object()))
                 .cloned()
                 .collect();
-            for (k, n) in counted.into_iter().filter(|(_, n)| *n > 0) {
+            for (k, n) in counted.into_iter().map(|(k, n, _)| (k, n)).filter(|(_, n)| *n > 0) {
                 let (summary, detail) = unlabelled_texts(&r.uplink, configured, k.family, n);
                 new.extend(logged(Finding::new(
                     Code::UdpUnlabelledFlows,
@@ -4903,20 +4966,35 @@ impl Daemon {
         Object::path(&self.failed_uplink(k).unwrap_or_default(), k.family)
     }
 
-    /// Keeps the `udp_unlabelled_flows` findings of the failed paths only:
-    /// a path that went `up` ends its finding (design note 10 D11).
+    /// Keeps the `udp_unlabelled_flows` and `udp_undeclared_flows`
+    /// findings of the failed paths only: a path that went `up` ends its
+    /// findings (design note 10 D11).
     fn set_unlabelled(&mut self) {
-        if self.unlabelled.is_empty() {
+        if self.unlabelled.is_empty() && self.undeclared.is_empty() {
             return;
         }
         let kept: Vec<Object> = self.recovery.failed.keys().map(|k| self.unlabelled_object(k)).collect();
-        let new = self
-            .unlabelled
+        let keep =
+            |v: &[Finding]| -> Vec<Finding> { v.iter().filter(|f| kept.contains(f.object())).cloned().collect() };
+        let (unlabelled, undeclared) = (keep(&self.unlabelled), keep(&self.undeclared));
+        self.status_dirty |= replace_detected(&mut self.unlabelled, unlabelled, &mut self.pending_events);
+        self.status_dirty |= replace_detected(&mut self.undeclared, undeclared, &mut self.pending_events);
+    }
+
+    /// The interfaces of an evaluation's undeclared flows, by name (an
+    /// interface gone meanwhile by its index), with their counts.
+    fn undeclared_names(&self, counts: &BTreeMap<u32, u64>) -> Vec<(String, u64)> {
+        counts
             .iter()
-            .filter(|f| kept.contains(f.object()))
-            .cloned()
-            .collect();
-        self.status_dirty |= replace_detected(&mut self.unlabelled, new, &mut self.pending_events);
+            .map(|(i, n)| {
+                let name = self
+                    .system
+                    .links
+                    .get(i)
+                    .map_or_else(|| format!("interface {i}"), |l| l.name.clone());
+                (name, *n)
+            })
+            .collect()
     }
 
     /// FR-API-6's `udp_recovery`.
@@ -5185,6 +5263,7 @@ impl Daemon {
                 .chain(&self.endpoint_findings)
                 .chain(&self.tailscale_findings)
                 .chain(&self.unlabelled)
+                .chain(&self.undeclared)
                 .chain(&self.bindings.1)
                 .chain(&offload.findings)
                 .cloned()

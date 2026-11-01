@@ -2329,7 +2329,7 @@ fn as52_host_mode_shows_offload_inactive() -> Result<()> {
     assert_inactive(
         &s,
         "host_mode",
-        "flow offload is off: without downlinks nothing is forwarded",
+        "flow offload is off: it accelerates only the traffic of declared downlinks, and there are none",
     );
     assert!(!flowtable_exists(&t)?);
     let table = t.router().sh("nft list table inet polywan")?;

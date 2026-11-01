@@ -339,6 +339,7 @@
         "offload_inactive",
         "flow_offload_ignored",
         "udp_unlabelled_flows",
+        "udp_undeclared_flows",
         "sip_helper",
         "foreign_label_writer",
         "groups_unavailable",

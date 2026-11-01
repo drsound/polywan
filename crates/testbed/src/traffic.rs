@@ -362,7 +362,20 @@ impl Topology {
         count: u32,
         interval: Duration,
     ) -> Result<UdpFlows> {
-        let mut c = self.ns(node).command(self.agent_bin());
+        self.udp_flows_in(&self.ns(node), src, dst, ports, count, interval)
+    }
+
+    /// [`Topology::udp_flows`] from any namespace `ns` (one a case made).
+    pub fn udp_flows_in(
+        &self,
+        ns: &crate::netns::Ns,
+        src: Option<IpAddr>,
+        dst: IpAddr,
+        ports: std::ops::Range<u16>,
+        count: u32,
+        interval: Duration,
+    ) -> Result<UdpFlows> {
+        let mut c = ns.command(self.agent_bin());
         c.args(["agent", "udp-send", "--src-port", &ports.start.to_string()])
             .args(["--ports", &ports.len().to_string(), "--count", &count.to_string()])
             .args(["--interval-ms", &interval.as_millis().to_string()]);

@@ -36,7 +36,7 @@ pub enum Inactive {
     Off,
     /// External firewall mode (FR-FW-2).
     ExternalMode,
-    /// Host mode: nothing is forwarded (FR-CFG-11).
+    /// Host mode: no downlink to pair with a line (FR-CFG-11).
     HostMode,
     /// A kernel without the fixes offload relies on (PLAT-6): the release
     /// read, `None` when no source gave one.
