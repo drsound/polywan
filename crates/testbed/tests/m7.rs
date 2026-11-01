@@ -958,6 +958,423 @@ fn as72_one_element_sets_admit_one_connection_across_retirements() -> Result<()>
     Ok(())
 }
 
+/// Named counters in another program's table (its creation retires), one
+/// per destination, for the original direction from the downlink in
+/// prerouting: the flowtable forwards from the ingress hook, so a packet it
+/// forwards skips prerouting, and a counter that stays still while its
+/// flow sends every 50 ms shows an accelerated connection whatever its
+/// conntrack entry's OFFLOAD flag says. Under load the flag misses
+/// accelerated connections (design note 11b); prerouting rather than
+/// forward because the path guard rejects in the routing decision.
+fn flow_counters(t: &Topology, dsts: &[IpAddr]) -> Result<()> {
+    let mut text = String::from("table inet m7count {\n");
+    for i in 0..dsts.len() {
+        text += &format!("  counter c{i} {{}}\n  counter l{i} {{}}\n");
+    }
+    for (chain, hook, priority, prefix) in [("pre", "prerouting", -150, 'c'), ("post", "postrouting", 200, 'l')] {
+        text += &format!("  chain {chain} {{\n    type filter hook {hook} priority {priority}; policy accept;\n");
+        for (i, d) in dsts.iter().enumerate() {
+            text += &format!(
+                "    iifname \"lan\" {} daddr {d} tcp dport {} counter name \"{prefix}{i}\"\n",
+                ip(Family::of(*d)),
+                plan::TCP_PORT
+            );
+        }
+        text += "  }\n";
+    }
+    text += "}\n";
+    t.router().nft(&text)
+}
+
+fn flow_counts(t: &Topology, n: usize) -> Result<Vec<u64>> {
+    named_counts(t, 'c', n)
+}
+
+/// The flows' forwarded packets that passed the final stage (postrouting,
+/// after PolyWAN's chains and the NAT): what of the flows themselves left,
+/// apart from what the router's own stack sends with their ports (its
+/// reset to a server's late segment answers a new inbound connection, an
+/// FR-KS-3 exception: `ksrst.py`, 2026-11-01).
+fn leak_counts(t: &Topology, n: usize) -> Result<Vec<u64>> {
+    named_counts(t, 'l', n)
+}
+
+fn named_counts(t: &Topology, prefix: char, n: usize) -> Result<Vec<u64>> {
+    let listed: serde_json::Value = serde_json::from_str(&t.router().sh("nft -j list counters table inet m7count")?)?;
+    let mut counts = vec![None; n];
+    for c in listed["nftables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.get("counter"))
+    {
+        if let Some(i) = c["name"]
+            .as_str()
+            .and_then(|n| n.strip_prefix(prefix))
+            .and_then(|i| i.parse::<usize>().ok())
+        {
+            counts[i] = c["packets"].as_u64();
+        }
+    }
+    counts
+        .into_iter()
+        .collect::<Option<Vec<u64>>>()
+        .context("a flow counter missing")
+}
+
+/// How a flow's connection was seen over 300 ms: by its entry's OFFLOAD
+/// flag (at both readings, at neither, or changing) and by its counter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Seen {
+    /// Flag set, no slow-path packet: accelerated.
+    Flagged,
+    /// No flag, no slow-path packet while the flow sent: accelerated
+    /// without the flag.
+    Flagless,
+    /// Flag set while packets took the slow path.
+    FlagOnSlow,
+    /// No flag, slow path.
+    Slow,
+    /// The flag changed between the readings.
+    Changing,
+}
+
+/// Each flow's [`Seen`] and its entry at the second reading.
+fn observe(t: &Topology, dsts: &[IpAddr]) -> Result<Vec<(Seen, Entry)>> {
+    let entries = || -> Result<Vec<Entry>> {
+        dsts.iter()
+            .map(|d| tcp_entry(t, lan_client(Family::of(*d)), *d)?.with_context(|| format!("the entry to {d}")))
+            .collect()
+    };
+    let (e1, c1) = (entries()?, flow_counts(t, dsts.len())?);
+    std::thread::sleep(Duration::from_millis(300));
+    let (e2, c2) = (entries()?, flow_counts(t, dsts.len())?);
+    Ok(e1
+        .into_iter()
+        .zip(e2)
+        .zip(c1.into_iter().zip(c2))
+        .map(|((a, b), (x, y))| {
+            let seen = match (a.offloaded(), b.offloaded(), x == y) {
+                (true, true, true) => Seen::Flagged,
+                (false, false, true) => Seen::Flagless,
+                (true, true, false) => Seen::FlagOnSlow,
+                (false, false, false) => Seen::Slow,
+                _ => Seen::Changing,
+            };
+            (seen, b)
+        })
+        .collect())
+}
+
+/// How many flows were seen in each state.
+fn tally(seen: &[(Seen, Entry)]) -> String {
+    let mut counts = std::collections::BTreeMap::new();
+    for (s, _) in seen {
+        *counts.entry(*s).or_insert(0) += 1;
+    }
+    format!("{counts:?}")
+}
+
+/// Retires (another program's route in table 4242, added then deleted)
+/// until a flow is accelerated without its flag (kernel defect F3b,
+/// FR-OFL-10: the old flowtable's destruction clears the flag of a
+/// connection already re-admitted into the new one), at most 200 times,
+/// and returns that observation; fails when the state never came, since
+/// the cases would then prove nothing about it. Measured with 32 flows,
+/// idle: within 5–31 rounds on min (6.1), 1–53 on cur (7.1); under the
+/// gate's load faster; after nftables changes alone it never came (the
+/// defect needs a route change, 2026-11-01).
+fn reach_flagless(t: &Topology, f: &Polywan, dsts: &[IpAddr]) -> Result<Vec<(Seen, Entry)>> {
+    let completed = || f.log().matches("offload retirement completed").count();
+    let mut seen = observe(t, dsts)?;
+    for round in 0..200 {
+        let flagless = seen.iter().filter(|(s, _)| *s == Seen::Flagless).count();
+        if flagless > 0 {
+            eprintln!("flagless after {round} rounds: {flagless} of {}", dsts.len());
+            return Ok(seen);
+        }
+        let before = completed();
+        let change = if round % 2 == 0 { "add" } else { "del" };
+        t.router()
+            .ip(&format!("route {change} 192.0.2.0/24 dev lo table 4242"))?;
+        t.wait_for("the retirement", Duration::from_secs(3), || Ok(completed() > before))?;
+        std::thread::sleep(Duration::from_millis(500));
+        seen = observe(t, dsts)?;
+        eprintln!("round {round}: {}", tally(&seen));
+    }
+    anyhow::bail!("no flow accelerated without its flag in 200 rounds: the condition under test never came")
+}
+
+/// Flows of the two cases below: the more flows, the likelier one of
+/// them ends up accelerated without its flag in a round.
+const FLAGLESS_FLOWS: u8 = 64;
+
+/// The packets to `dsts` (the flows' port) among `captured`.
+fn flow_packets(
+    captured: &[(Uplink, testbed::capture::Packet)],
+    dsts: &[IpAddr],
+) -> Vec<(Uplink, testbed::capture::Packet)> {
+    captured
+        .iter()
+        .filter(|(_, p)| p.dst.is_some_and(|d| dsts.contains(&d)) && p.dport == Some(plan::TCP_PORT))
+        .cloned()
+        .collect()
+}
+
+/// Splits captured packets into resets and the rest: a reset with a
+/// flow's ports may be the router's own answer to a server's late segment
+/// ([`leak_counts`] tells the flows' forwarded packets apart).
+#[allow(clippy::type_complexity)]
+fn without_resets(
+    captured: Vec<(Uplink, testbed::capture::Packet)>,
+) -> (
+    Vec<(Uplink, testbed::capture::Packet)>,
+    Vec<(Uplink, testbed::capture::Packet)>,
+) {
+    captured
+        .into_iter()
+        .partition(|(_, p)| p.tcp_flags.is_some_and(|f| f & testbed::capture::TCP_RST != 0))
+}
+
+/// The leaked packets' context for a failure: each one's flow and how it
+/// was seen before, what the client sent to that server on the LAN since
+/// the mark, and the nftables trace lines naming its source port.
+fn leak_context(
+    leaked: &[(Uplink, testbed::capture::Packet)],
+    dsts: &[IpAddr],
+    seen: &[(Seen, Entry)],
+    lan: &[testbed::capture::Packet],
+    trace: &std::path::Path,
+) -> String {
+    let trace = std::fs::read_to_string(trace).unwrap_or_default();
+    let mut out = String::new();
+    for (u, p) in leaked {
+        let i = dsts.iter().position(|d| Some(*d) == p.dst);
+        let state = i.map(|i| seen[i].0);
+        out += &format!("{u}: {p:?}\n  seen before: {state:?}\n");
+        for q in lan.iter().filter(|q| q.dst == p.dst || q.src == p.dst) {
+            out += &format!("  lan: {q:?}\n");
+        }
+        if let Some(port) = p.sport {
+            // Every line of each traced packet that names the port.
+            let ids: std::collections::BTreeSet<&str> = trace
+                .lines()
+                .filter(|l| l.contains(&format!("port {port} ")))
+                .filter_map(|l| l.split_whitespace().nth(2))
+                .collect();
+            for l in trace
+                .lines()
+                .filter(|l| l.split_whitespace().nth(2).is_some_and(|id| ids.contains(id)))
+            {
+                out += &format!("  trace: {l}\n");
+            }
+        }
+    }
+    out
+}
+
+/// The kill switch's question (owner, 11b): connections accelerated while
+/// their entries lack the OFFLOAD flag are caught by the kill switch's
+/// enablement like the others. Flows run direct (the overlay absent, the
+/// kill switch off) and are accelerated; retirements under load leave some
+/// accelerated without their flag; a reload enables the kill switch, whose
+/// table replacement retires: every flow takes the slow path again (its
+/// prerouting counter moves) and nothing of them leaves through an uplink
+/// after the retirement (FR-KS-1, FR-KS-4: direct connections without an
+/// authorisation are reset).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_the_kill_switch_catches_connections_accelerated_without_their_flag() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    // Both families managed: enabling the kill switch with IPv6 on the
+    // lines and unmanaged is refused (FR-KS-6).
+    let f = start(&t, &overlay_config(&Family::ALL, &["wg0"], "", ""))?;
+    let dsts: Vec<IpAddr> = (1..=FLAGLESS_FLOWS).map(|n| plan::server(fam, n)).collect();
+    flow_counters(&t, &dsts)?;
+    let _flows = t.start_flows(Node::Client, dsts.clone(), Duration::from_millis(50))?;
+    let seen = reach_flagless(&t, &f, &dsts)?;
+    eprintln!("before the kill switch: {}", tally(&seen));
+    // Diagnostics (two runs under the gate's load showed one reset leaving
+    // after the retirement): the RSTs to the servers traced, and the LAN.
+    t.router().nft(&format!(
+        "table inet m7trace {{\n  chain pre {{\n    type filter hook prerouting priority -350; policy accept;\n    ip daddr {s}/24 tcp flags rst meta nftrace set 1\n  }}\n  chain out {{\n    type filter hook output priority -350; policy accept;\n    ip daddr {s}/24 tcp flags rst meta nftrace set 1\n  }}\n  chain inbound {{\n    type filter hook prerouting priority -150; policy accept;\n    ip saddr {s}/24 tcp sport {port} ct state new,invalid,untracked meta nftrace set 1\n  }}\n}}\n",
+        s = plan::server(fam, 0),
+        port = plan::TCP_PORT
+    ))?;
+    let trace = t.dir().join("m7trace.log");
+    let mut tracer = t.router().spawn("nft", ["monitor", "trace"], &trace)?;
+    let mut lan = t.capture(Node::Router, &["lan"], testbed::capture::Direction::Both)?;
+    let mut egress = t.capture_uplinks()?;
+    let start_mark = egress.mark()?;
+    let before = flow_counts(&t, dsts.len())?;
+    // The table's replacement is the retirement: no event line before it.
+    let completed = || f.log().matches("offload retirement completed: cause config").count();
+    let done = completed();
+    f.reload_with(&overlay_config(
+        &Family::ALL,
+        &["wg0"],
+        "overlay_kill_switch = true",
+        "",
+    ))?;
+    t.wait_for("the kill switch's retirement", Duration::from_secs(5), || {
+        Ok(completed() > done)
+    })
+    .with_context(|| log_tail(&f))?;
+    let mark = egress.mark()?;
+    let lan_mark = lan.mark()?;
+    let left = leak_counts(&t, dsts.len())?;
+    std::thread::sleep(Duration::from_secs(2));
+    let after = flow_counts(&t, dsts.len())?;
+    let left_after = leak_counts(&t, dsts.len())?;
+    let captured = flow_packets(&egress.since(&mark)?, &dsts);
+    let during = flow_packets(&egress.since(&start_mark)?, &dsts).len() - captured.len();
+    eprintln!("flow packets on the uplinks between the reload and the retirement's completion: {during}");
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = tracer.kill();
+    let _ = tracer.wait();
+    let (resets, leaked) = without_resets(captured);
+    eprintln!("resets with the flows' ports after the retirement: {}", resets.len());
+    let forwarded: Vec<IpAddr> = (0..dsts.len())
+        .filter(|i| left_after[*i] > left[*i])
+        .map(|i| dsts[i])
+        .collect();
+    assert!(
+        leaked.is_empty() && forwarded.is_empty(),
+        "left directly after the retirement; forwarded past the final stage to {forwarded:?}:\n{}\n{}",
+        leak_context(&[leaked, resets].concat(), &dsts, &seen, &lan.since(lan_mark)?, &trace),
+        log_tail(&f)
+    );
+    for (i, (s, e)) in seen.iter().enumerate() {
+        assert!(
+            after[i] > before[i],
+            "the flow to {} ({s:?}, {e:?}) never took the slow path: {before:?} {after:?}",
+            dsts[i]
+        );
+    }
+    Ok(())
+}
+
+/// The same question for a path withdrawal: flows over A and B, some
+/// accelerated without their flag; the default route of the line carrying
+/// one of those goes (its provider still forwarding), PolyWAN withdraws
+/// the path, which retires, and the connections pinned to it take the slow
+/// path, where the path guard rejects them (INV-2; a health failure keeps
+/// them on their path): nothing of them leaves through any uplink after
+/// the retirement.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_a_path_withdrawal_catches_connections_accelerated_without_their_flag() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let f = start(&t, &polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", ""))?;
+    let dsts: Vec<IpAddr> = (1..=FLAGLESS_FLOWS).map(|n| plan::server(fam, n)).collect();
+    flow_counters(&t, &dsts)?;
+    let _flows = t.start_flows(Node::Client, dsts.clone(), Duration::from_millis(50))?;
+    let seen = reach_flagless(&t, &f, &dsts)?;
+    let line = |e: &Entry| -> Result<Uplink> {
+        let to = e.reply.as_ref().context("reply tuple")?.dst;
+        for u in [Uplink::A, Uplink::B] {
+            if t.uplink_address(u, fam)? == Some(to) {
+                return Ok(u);
+            }
+        }
+        anyhow::bail!("{e:?} on no line")
+    };
+    let lines: Vec<Uplink> = seen.iter().map(|(_, e)| line(e)).collect::<Result<_>>()?;
+    let failing = seen
+        .iter()
+        .zip(&lines)
+        .find(|((s, _), _)| *s == Seen::Flagless)
+        .map_or(lines[0], |(_, u)| *u);
+    let pinned: Vec<IpAddr> = dsts
+        .iter()
+        .zip(&lines)
+        .filter(|(_, u)| **u == failing)
+        .map(|(d, _)| *d)
+        .collect();
+    eprintln!(
+        "before {failing}'s withdrawal: {}; on {failing}, flagless: {}",
+        tally(&seen),
+        seen.iter()
+            .zip(&lines)
+            .filter(|((s, _), u)| *s == Seen::Flagless && **u == failing)
+            .count()
+    );
+    let mut egress = t.capture_uplinks()?;
+    let start_mark = egress.mark()?;
+    let before = flow_counts(&t, dsts.len())?;
+    // The lines take their default route from DHCP: a renewal would put
+    // it back (seen once: the path ready again 0.5 s later, the pinned
+    // flows resuming as INV-2 allows), so the provider stops answering.
+    t.ns(failing.provider()).nft(
+        "table inet m7dhcp {\n  chain input {\n    type filter hook input priority 0; policy accept;\n    udp dport 67 drop\n  }\n}\n",
+    )?;
+    t.router()
+        .ip(&format!("route del default dev {}", failing.carrier_iface()))?;
+    let table = if failing == Uplink::A { 1001 } else { 1002 };
+    t.wait_for("the path route withdrawn", Duration::from_secs(5), || {
+        Ok(path_route(&t, fam, table)?.is_empty())
+    })?;
+    // A retirement begun after PolyWAN deleted the path route, completed
+    // (the daemon's log orders them; one in flight then began before).
+    let deleted = format!("delete ipv4 route of table {table}");
+    t.wait_for(
+        "a retirement begun after the withdrawal",
+        Duration::from_secs(10),
+        || {
+            let log = f.log();
+            let Some(at) = log.rfind(&deleted) else {
+                return Ok(false);
+            };
+            let after = &log[at..];
+            Ok(after.find("offload retirement begins").is_some_and(|b| {
+                after[b..].contains("offload retirement completed") || after[b..].contains("offload retirement failed:")
+            }))
+        },
+    )
+    .with_context(|| log_tail(&f))?;
+    let mark = egress.mark()?;
+    let left = leak_counts(&t, dsts.len())?;
+    std::thread::sleep(Duration::from_secs(2));
+    let after = flow_counts(&t, dsts.len())?;
+    let left_after = leak_counts(&t, dsts.len())?;
+    let captured = flow_packets(&egress.since(&mark)?, &pinned);
+    let during = flow_packets(&egress.since(&start_mark)?, &pinned).len() - captured.len();
+    eprintln!(
+        "pinned flows' packets on the uplinks between the route's deletion and the retirement's completion: {during}"
+    );
+    let (resets, leaked) = without_resets(captured);
+    eprintln!(
+        "resets with the pinned flows' ports after the retirement: {}",
+        resets.len()
+    );
+    let forwarded: Vec<IpAddr> = (0..dsts.len())
+        .filter(|i| lines[*i] == failing && left_after[*i] > left[*i])
+        .map(|i| dsts[i])
+        .collect();
+    assert!(
+        leaked.is_empty() && forwarded.is_empty(),
+        "left after the retirement; forwarded past the final stage to {forwarded:?}:\n{}\n{}",
+        leaked
+            .iter()
+            .map(|(u, p)| format!("{u}: {p:?}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        log_tail(&f)
+    );
+    for (i, ((s, e), u)) in seen.iter().zip(&lines).enumerate() {
+        if *u == failing {
+            assert!(
+                after[i] > before[i],
+                "the flow to {} ({s:?}, {e:?}) never took the slow path: {before:?} {after:?}",
+                dsts[i]
+            );
+        }
+    }
+    Ok(())
+}
+
 /// AS-72 (part, ns; FR-OFL-3, owner O6): PPP devices identified by their
 /// pppd. Provider C's PPPoE line, started with `call` and a peers file, is
 /// eligible with its Ethernet device listed; a PPP link over a
