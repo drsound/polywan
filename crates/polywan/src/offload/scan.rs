@@ -646,6 +646,7 @@ impl<'a> Scan<'a> {
                         // limit makes the map's verdicts partial (PK11B-T39).
                         self.vmap(
                             vm,
+                            &rule.text,
                             &m.any,
                             &exact,
                             &mut live,
@@ -761,6 +762,7 @@ impl<'a> Scan<'a> {
     fn vmap(
         &mut self,
         vm: &Vmap,
+        rule_text: &str,
         reached: &Bits,
         exact_in: &Bits,
         live: &mut Bits,
@@ -802,6 +804,17 @@ impl<'a> Scan<'a> {
             }
             if any.is_empty() {
                 continue;
+            }
+            // A drop entry the reached classes select, on a split or tainted
+            // path, drops some packets (PK11B-T39, T52).
+            if *v == Verdict::Drop && !syn && pass == Pass::Established && (splits || !tainted.and(&any).is_empty()) {
+                self.find(
+                    Code::OffloadEstablishedRule,
+                    None,
+                    chain,
+                    rule_text,
+                    "drops some packets of established connections",
+                );
             }
             let mut exact = sure;
             self.verdict(
@@ -940,18 +953,6 @@ impl<'a> Scan<'a> {
                 }
                 Stmt::Unknown(u) => {
                     unknown.get_or_insert_with(|| u.clone());
-                }
-                // A map's drop entries are drops too (PK11B-T39).
-                Stmt::Vmap(vm)
-                    if (per_packet || tainted)
-                        && !exempt
-                        && vm.entries.iter().flatten().any(|(_, v)| *v == Verdict::Drop) =>
-                {
-                    established.get_or_insert(if per_packet {
-                        "drops some packets of established connections"
-                    } else {
-                        "drops what earlier rules let through only for some packets"
-                    });
                 }
                 Stmt::Verdict(Verdict::Drop) if (per_packet || tainted) && !exempt => {
                     established.get_or_insert(if per_packet {

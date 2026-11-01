@@ -779,3 +779,28 @@ fn unread_and_partial_writers_end_the_exemption() {
     );
     assert!(f.iter().any(|f| f.code == Code::OffloadNfqueue), "partial MARK: {f:#?}");
 }
+
+/// Codex PK11B-T51, T52: index-keyed maps split nothing; a drop entry
+/// counts only when the reached classes select it.
+#[test]
+fn codex_round_three_cases() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    let limit = json!({"limit": {"rate": 1, "per": "second"}});
+    let r = forward(
+        "accept",
+        vec![
+            json!([limit, {"vmap": {"key": {"meta": {"key": "oifname"}}, "data": {"set": [["unconfigured", {"drop": null}], ["eth0", {"accept": null}]]}}}]),
+        ],
+        vec![],
+    );
+    assert_eq!(codes(&run(&r, &sc)), [], "T52");
+    let r = forward(
+        "accept",
+        vec![json!([{"vmap": {"key": {"meta": {"key": "oif"}}, "data": {"set": [[3, {"jump": {"target": "q"}}]]}}}])],
+        vec![
+            json!({"chain": {"family": "inet", "table": "t", "name": "q", "handle": 2}}),
+            json!({"rule": {"family": "inet", "table": "t", "chain": "q", "handle": 3, "expr": [{"queue": {"num": 0}}]}}),
+        ],
+    );
+    assert!(run(&r, &sc).iter().any(|f| f.code == Code::OffloadNfqueue), "T51");
+}

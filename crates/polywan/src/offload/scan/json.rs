@@ -489,6 +489,14 @@ impl Ctx<'_> {
                     .collect()
             }),
         };
+        // Keys that are interface indices are no names (PK11B-T51).
+        let numeric = entries.as_ref().is_some_and(|e: &Vec<(Vec<String>, Verdict)>| {
+            e.iter().flat_map(|(k, _)| k).any(|k| k.parse::<u32>().is_ok())
+        });
+        let key = match key {
+            VmapKey::Iif | VmapKey::Oif if numeric => VmapKey::Other,
+            k => k,
+        };
         Vmap { key, entries }
     }
 

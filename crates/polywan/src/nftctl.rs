@@ -650,10 +650,16 @@ pub async fn scan_sources(nft: &Path, ruleset: &Value) -> ScanSources {
     let mut out = ScanSources::default();
     for (family, table, name, map) in &wanted.sets {
         let kind = if *map { "map" } else { "set" };
-        let read = if std::time::Instant::now() < until {
-            json(nft, &["-j", "list", kind, family, table, name]).await.ok()
-        } else {
+        // Within the budget's remainder: a slow listing is dropped, its
+        // `nft` killed with it (`kill_on_drop`; PK11B-T50).
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        let read = if left.is_zero() {
             None
+        } else {
+            tokio::time::timeout(left, json(nft, &["-j", "list", kind, family, table, name]))
+                .await
+                .ok()
+                .and_then(Result::ok)
         };
         match read {
             Some(v) => out.sets.push(v),

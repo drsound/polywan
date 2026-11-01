@@ -8940,6 +8940,9 @@ impl Daemon {
                 scan,
             } => {
                 if let Some((_, changes, dispatched)) = self.inspection.take_if(|(s, ..)| *s == seq) {
+                    // This flight's count of foreign changes, before an
+                    // inspection dispatched below replaces it (PK11B-T49).
+                    let foreign_stale = self.inspection_foreign != self.foreign_changes;
                     let full = std::mem::take(&mut self.inspection_full);
                     let after = self.inspect_after.take();
                     // A listing that arrives while a transaction is in flight
@@ -8969,7 +8972,7 @@ impl Daemon {
                     self.record_flowtables(&ruleset, full);
                     self.record_writers(&ruleset);
                     if stale {
-                    } else if self.inspection_foreign != self.foreign_changes {
+                    } else if foreign_stale {
                         // Another program changed nftables since: the
                         // inspection that change asked for follows.
                         self.inspect_nft(false);
