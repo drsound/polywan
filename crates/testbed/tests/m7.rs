@@ -3330,3 +3330,266 @@ fn as72_path_mtu_signalling_reaches_the_sender() -> Result<()> {
     }
     Ok(())
 }
+
+/// One suspension cause of FR-OFL-7 for [`as74_each_cause_suspends_and_resumes`]:
+/// the commands that create and remove it in the router namespace, the
+/// code it gives, and whether it suspends with `"auto"` and with `"on"`.
+struct Cause {
+    name: &'static str,
+    add: &'static str,
+    remove: &'static str,
+    code: Code,
+    auto: bool,
+    on: bool,
+}
+
+/// The causes of the router namespace's topology (`lan` the downlink,
+/// `wana` and `wanb` the lines); the bridge's is a case of its own.
+fn causes() -> Vec<Cause> {
+    let nft = "nft delete table inet t";
+    let tc = "tc qdisc del dev wana root";
+    vec![
+        Cause {
+            name: "a DSCP rewrite of established traffic",
+            add: "nft add table inet t && nft add chain inet t f '{ type filter hook forward priority 0; }' && nft add rule inet t f oifname wana ip dscp set cs1",
+            remove: nft,
+            code: Code::OffloadEstablishedRule,
+            auto: true,
+            on: false,
+        },
+        Cause {
+            name: "NFQUEUE",
+            add: "nft add table inet t && nft add chain inet t f '{ type filter hook forward priority 0; }' && nft add rule inet t f iifname lan queue num 3 bypass",
+            remove: nft,
+            code: Code::OffloadNfqueue,
+            auto: true,
+            on: true,
+        },
+        Cause {
+            name: "a chain at the offload chains' priority",
+            add: "nft add table inet t && nft add chain inet t late '{ type filter hook forward priority 2147483647; }'",
+            remove: nft,
+            code: Code::OffloadChainPriority,
+            auto: true,
+            on: false,
+        },
+        Cause {
+            name: "a conntrack zone",
+            add: "nft add table inet t && nft add chain inet t p '{ type filter hook prerouting priority -300; }' && nft add rule inet t p iifname lan ct zone set 1",
+            remove: nft,
+            code: Code::OffloadConntrackZone,
+            auto: true,
+            on: true,
+        },
+        Cause {
+            name: "an iptables-legacy rule",
+            add: "iptables-legacy -A FORWARD -i lan -m length --length 1400:65535 -j DROP",
+            remove: "iptables-legacy -F FORWARD",
+            code: Code::OffloadIptablesLegacy,
+            auto: true,
+            on: false,
+        },
+        Cause {
+            name: "a fw filter",
+            add: "tc qdisc add dev wana root handle 1: htb default 1 && tc class add dev wana parent 1: classid 1:1 htb rate 1gbit && tc filter add dev wana parent 1: protocol ip prio 1 handle 0x10 fw classid 1:1",
+            remove: tc,
+            code: Code::OffloadTcMarkFilter,
+            auto: true,
+            on: false,
+        },
+        Cause {
+            name: "CAKE with fwmark",
+            add: "tc qdisc add dev wana root cake fwmark 0xff",
+            remove: tc,
+            code: Code::OffloadTcMarkFilter,
+            auto: true,
+            on: false,
+        },
+        Cause {
+            name: "CAKE with nat and a per-host isolation",
+            add: "tc qdisc add dev wana root cake dual-srchost nat",
+            remove: tc,
+            code: Code::OffloadTcMarkFilter,
+            auto: true,
+            on: false,
+        },
+        Cause {
+            name: "flower's conntrack keys",
+            add: "tc qdisc add dev wana clsact && tc filter add dev wana egress protocol ip flower ct_state +trk+est action pass",
+            remove: "tc qdisc del dev wana clsact",
+            code: Code::OffloadTcMarkFilter,
+            auto: true,
+            on: false,
+        },
+        Cause {
+            name: "a rule by input interface",
+            add: "ip rule add pref 32700 iif lan lookup main",
+            remove: "ip rule del pref 32700",
+            code: Code::OffloadForeignRouting,
+            auto: true,
+            on: false,
+        },
+        Cause {
+            name: "a route with a TOS",
+            add: "ip route add 192.0.2.0/24 tos 0x10 dev wana table 4243",
+            remove: "ip route flush table 4243",
+            code: Code::OffloadForeignRouting,
+            auto: true,
+            on: false,
+        },
+        Cause {
+            name: "a fwmark rule",
+            add: "ip rule add pref 32700 fwmark 0x10/0xff lookup main",
+            remove: "ip rule del pref 32700",
+            code: Code::OffloadFwmarkRule,
+            auto: false,
+            on: false,
+        },
+        Cause {
+            name: "a mark write on established traffic",
+            add: "nft add table inet t && nft add chain inet t f '{ type filter hook forward priority 0; }' && nft add rule inet t f iifname lan meta mark set meta mark or 0x10",
+            remove: nft,
+            code: Code::OffloadMarkWrite,
+            auto: false,
+            on: false,
+        },
+        Cause {
+            name: "a rule the scanner cannot classify",
+            add: "nft add table inet t && nft add chain inet t f '{ type filter hook forward priority 0; }' && nft add rule inet t f iifname lan ct label set 5",
+            remove: nft,
+            code: Code::OffloadInspectionIncomplete,
+            auto: false,
+            on: false,
+        },
+    ]
+}
+
+/// Creates `c`, waits for its reason with the state it calls for in
+/// `mode`, and with `check` its finding in online `check-config`; then
+/// removes it and waits until offload is active again with its flowtable.
+/// iptables-legacy's rules are read at the full reconciliations.
+fn suspends_and_resumes(t: &Topology, f: &Polywan, c: &Cause, on: bool, check: bool) -> Result<()> {
+    let suspends = if on { c.on } else { c.auto };
+    let state = if suspends { "suspended" } else { "active" };
+    let timeout = Duration::from_secs(if c.code == Code::OffloadIptablesLegacy { 25 } else { 5 });
+    t.router().sh(c.add).with_context(|| c.name)?;
+    let mut last = serde_json::Value::Null;
+    let reached = f.wait_status(t, c.name, timeout, |s| {
+        last = s["offload"].clone();
+        s["offload"]["state"] == state
+            && s["offload"]["reasons"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|x| x["code"] == c.code.as_str()))
+    });
+    if let Err(e) = reached {
+        let _ = t.router().sh(c.remove);
+        return Err(e.context(format!("{} (on: {on}): {last:#}\n{}", c.name, log_tail(f))));
+    }
+    let s = f.status()?;
+    let finding = common::finding(&s, c.code).with_context(|| format!("{}: {:#}", c.name, s["findings"]))?;
+    let summary = finding["summary"].as_str().unwrap_or("");
+    assert_eq!(
+        summary.starts_with("flow offload is suspended"),
+        suspends,
+        "{}: {finding:#}",
+        c.name
+    );
+    if c.code == Code::OffloadConntrackZone {
+        assert!(
+            common::finding(&s, Code::ConntrackZoneUnsupported).is_some(),
+            "{:#}",
+            s["findings"]
+        );
+    }
+    if check {
+        let out = f.cli_config(&["check-config"])?;
+        let text = polywan::output_text(&out);
+        assert!(
+            out.status.success() && text.contains(c.code.as_str()) && text.contains(summary),
+            "{}: check-config\n{text}",
+            c.name
+        );
+    }
+    t.router().sh(c.remove).with_context(|| c.name)?;
+    f.wait_status(t, &format!("{} gone", c.name), timeout, |s| {
+        last = s["offload"].clone();
+        s["offload"]["state"] == "active" && s["offload"]["reasons"] == serde_json::json!([])
+    })
+    .with_context(|| format!("{} (on: {on}): {last:#}", c.name))?;
+    t.wait_for("the flowtable", Duration::from_secs(5), || flowtable_exists(t))?;
+    Ok(())
+}
+
+/// AS-74 (part, FR-OFL-7, FR-OFL-8, FR-CT-4, FR-CFG-8): each suspension
+/// cause of another program's ruleset, traffic control and routing, with
+/// `"auto"` and with `"on"`: the reason in the status, offload suspended
+/// (or active with the warning) as the mode calls for, the finding also in
+/// online `check-config` (`"auto"`), and offload active again once the
+/// cause is gone.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_each_cause_suspends_and_resumes() -> Result<()> {
+    let t = build();
+    let config = |mode: &str| {
+        polywan::config(
+            &ab(),
+            &[Family::V4],
+            &HealthSpec::fast(),
+            &format!("reconcile_interval = \"10s\"\nflow_offload = \"{mode}\""),
+            "",
+        )
+    };
+    let f = start(&t, &config("auto"))?;
+    let causes = causes();
+    for c in &causes {
+        suspends_and_resumes(&t, &f, c, false, true)?;
+    }
+    let out = f.reload_with(&config("on"))?;
+    anyhow::ensure!(out.status.success(), "{}", polywan::output_text(&out));
+    for c in &causes {
+        suspends_and_resumes(&t, &f, c, true, false)?;
+    }
+    Ok(())
+}
+
+/// AS-74 (part, FR-OFL-7): bridge filtering on a bridge declared as a
+/// downlink suspends offload for that bridge only, also with `"on"`.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_bridge_filtering_suspends_its_bridge() -> Result<()> {
+    let t = bridge_downlink(None)?;
+    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let c = Cause {
+        name: "bridge filtering",
+        add: "nft add table bridge t && nft add chain bridge t f '{ type filter hook forward priority 0; }' && nft add rule bridge t f ether type ip udp dport 9 drop",
+        remove: "nft delete table bridge t",
+        code: Code::OffloadBridgeFilter,
+        auto: true,
+        on: true,
+    };
+    t.router().sh(c.add)?;
+    let mut last = serde_json::Value::Null;
+    f.wait_status(&t, c.name, Duration::from_secs(5), |s| {
+        last = s.clone();
+        status_row(s, "downlinks", "interface", "lan")["offload"]["suspended"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|x| x["code"] == c.code.as_str()))
+    })
+    .with_context(|| format!("{:#}", last["offload"]))?;
+    let s = f.status()?;
+    let finding = common::finding(&s, c.code).with_context(|| format!("{:#}", s["findings"]))?;
+    assert!(
+        finding["summary"]
+            .as_str()
+            .is_some_and(|x| x.starts_with("flow offload is suspended for lan")),
+        "{finding:#}"
+    );
+    let out = f.cli_config(&["check-config"])?;
+    let text = polywan::output_text(&out);
+    assert!(out.status.success() && text.contains(c.code.as_str()), "{text}");
+    t.router().sh(c.remove)?;
+    f.wait_status(&t, "the bridge filtering gone", Duration::from_secs(5), |s| {
+        s["offload"]["reasons"] == serde_json::json!([])
+    })?;
+    Ok(())
+}

@@ -202,7 +202,7 @@ async fn check_candidate(path: &Path, offline: bool, lock: &Path) -> Result<(Opt
             conflict.to_string(),
         ));
     }
-    match crate::daemon::check_system(&resolved, manifest.is_none()).await {
+    match crate::daemon::check_system(&resolved, manifest.is_none(), crate::state::runtime_dir(lock)).await {
         Ok(system) => {
             out.extend(system.items);
             for n in system.notes {

@@ -113,8 +113,9 @@ impl Scope {
     /// networks, connected destinations), those through a nexthop object
     /// (whose gateway can change without a route notification), and those
     /// with a gateway towards global destinations not through an uplink
-    /// (FR-KS-1's interfaces outside the kill switch), and those through a
-    /// declared overlay (FR-KS-12's cut).
+    /// (FR-KS-1's interfaces outside the kill switch), those through a
+    /// declared overlay (FR-KS-12's cut), and those with a TOS (FR-OFL-7's
+    /// routing causes).
     pub fn keeps(&self, r: &ObservedRoute) -> bool {
         match r.table {
             TABLE_LOCAL => false,
@@ -126,6 +127,7 @@ impl Scope {
                     || (crate::detect::global_prefix(r)
                         && r.nexthops.iter().all(|h| !self.uplink_indexes.contains(&h.ifindex)))
                     || r.nexthops.iter().any(|h| self.overlay_indexes.contains(&h.ifindex))
+                    || r.tos != 0
             }
             _ => true,
         }
@@ -606,6 +608,9 @@ mod tests {
             keeps(&declared, route4(main, Some("10.20.0.0/16"), 7, Some("10.8.0.1"))),
             "a private destination through a declared overlay"
         );
+        let mut tos = route4(main, Some("198.51.100.0/24"), 5, Some("192.0.2.1"));
+        tos.header.tos = 0x10;
+        assert!(keeps(&scope, tos), "a route with a TOS (FR-OFL-7)");
         let mut object = route4(main, Some("198.51.100.0/24"), 5, Some("192.0.2.1"));
         object.attributes.push(RouteAttribute::NhId(4));
         assert!(keeps(&scope, object), "a route through a nexthop object");

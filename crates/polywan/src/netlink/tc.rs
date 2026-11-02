@@ -429,9 +429,12 @@ async fn read_all(watched: &BTreeSet<u32>, until: Instant) -> Reading {
     out
 }
 
-/// Whether a notification queued up to the fence's marker concerns a
-/// watched device, a shared block, or was lost: a reading that ends then
-/// may have missed it.
+/// One reading of `watched` within [`READ_BUDGET`], outside a
+/// subscription (online `check-config`).
+pub async fn read_once(watched: &BTreeSet<u32>) -> Reading {
+    read_all(watched, Instant::now() + READ_BUDGET).await
+}
+
 /// The watched devices a notification queued up to the fence's marker
 /// concerns (all of them for a shared block's or a loss).
 fn changed_meanwhile(sub: &mut Subscription, watched: &BTreeSet<u32>) -> std::io::Result<BTreeSet<u32>> {

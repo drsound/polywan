@@ -539,6 +539,13 @@ impl Clock {
         }
     }
 
+    /// The same offsets, never recorded (online `check-config`, which
+    /// writes no state).
+    pub fn unrecorded(mut self) -> Clock {
+        self.record = None;
+        self
+    }
+
     /// Notes `offset`: whether the range widened.
     fn note(&mut self, offset: i64) -> bool {
         let (min, max) = (self.min.min(offset), self.max.max(offset));

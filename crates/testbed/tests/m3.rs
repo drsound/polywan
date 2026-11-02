@@ -3168,3 +3168,70 @@ fn ks_core_artifacts_are_repaired_during_a_conflict() -> Result<()> {
     drop(f);
     Ok(())
 }
+
+/// AS-98 and FR-CT-4: a rule giving the downlink's traffic conntrack zone 1
+/// with offload off gives `conntrack_zone_unsupported` for `lan` at the
+/// next full reconciliation, in the status and in online `check-config`,
+/// with FR-CT-4's remedy; it clears at the full reconciliation after the
+/// rule is gone.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as98_a_conntrack_zone_on_a_downlink_with_offload_off() -> Result<()> {
+    use ::polywan::doc::Code;
+    let t = build();
+    let f = t.start_polywan(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "reconcile_interval = \"10s\"\nflow_offload = \"off\"",
+        "",
+    ))?;
+    f.wait_installed(&t)?;
+    t.router().sh(
+        "nft add table inet t && nft add chain inet t p '{ type filter hook prerouting priority -300; }' && nft add rule inet t p iifname lan ct zone set 1",
+    )?;
+    let finding = |s: &serde_json::Value| {
+        s["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|x| x["code"] == Code::ConntrackZoneUnsupported.as_str() && x["object"]["name"] == "lan")
+            .cloned()
+    };
+    f.wait_status(&t, "conntrack_zone_unsupported", Duration::from_secs(25), |s| {
+        finding(s).is_some()
+    })?;
+    let s = f.status()?;
+    let x = finding(&s).unwrap();
+    assert!(
+        x["summary"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("lan's traffic gets conntrack zone 1"))
+            && x["detail"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("Remove the rule that gives lan's traffic conntrack zone 1")),
+        "{x:#}"
+    );
+    assert!(
+        !s["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|x| x["code"] == Code::OffloadConntrackZone.as_str()),
+        "{:#}",
+        s["findings"]
+    );
+    let out = f.cli_config(&["check-config"])?;
+    let text = polywan::output_text(&out);
+    assert!(
+        out.status.success()
+            && text.contains("conntrack_zone_unsupported")
+            && text.contains("lan's traffic gets conntrack zone 1"),
+        "{text}"
+    );
+    t.router().sh("nft delete table inet t")?;
+    f.wait_status(&t, "conntrack_zone_unsupported cleared", Duration::from_secs(25), |s| {
+        finding(s).is_none()
+    })?;
+    Ok(())
+}

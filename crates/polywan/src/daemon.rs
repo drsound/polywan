@@ -1370,7 +1370,7 @@ pub async fn run(opts: Options) -> Result<()> {
     // The State's scope follows the uplinks' indexes from the start (the
     // dump resolved only its own copy, PK9-R4).
     scope.resolve(&system.links);
-    let mut findings = system_findings(&system, &cfg).await;
+    let (mut findings, _) = system_findings(&system, &cfg).await;
     // FR-CFG-16, FR-ROUTE-7: the overlays as the system shows them.
     findings.extend(crate::overlay::checks(&cfg, &system, &derived, true, false));
     // FR-KS-9's servers given by name: the runtime reader's first read
@@ -2054,7 +2054,7 @@ pub async fn observe_snapshot(cfg: &Resolved) -> Result<nft::Snapshot> {
 /// configuration whose trust and accounts passed: those of startup (the
 /// orphan check too, `without_manifest`) and the flowtable inspection
 /// that a reload requires.
-pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<checks::Findings> {
+pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &Path) -> Result<checks::Findings> {
     let mut f = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
     let release = crate::offload::kernel::Release::running();
     f.extend(checks::offload_inactive(cfg, release.as_ref()));
@@ -2081,10 +2081,12 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
         .await
         .map_err(|e| anyhow::anyhow!("dump: {e}"))?
         .system;
-    f.extend(system_findings(&system, cfg).await);
+    let (found, ruleset) = system_findings(&system, cfg).await;
+    f.extend(found);
     let devices = crate::overlay::read_devices(cfg, &system).await;
     let derived = crate::overlay::derive(cfg, &system, &devices);
     f.extend(crate::overlay::checks(cfg, &system, &derived, true, true));
+    f.extend(offload_checks(cfg, &system, &devices, ruleset.as_ref().ok(), runtime_dir).await);
     f.extend(crate::endpoints::checks(cfg));
     // FR-KS-12: the local networks as the kill switch derives them, the
     // remembered cuts included (PK9-F53).
@@ -2197,8 +2199,11 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool) -> Result<chec
 
 /// The checks of the observed system that startup and `check-config`
 /// share: routing, downlinks, probe targets, sysctls, networkd and the
-/// nftables ruleset.
-async fn system_findings(system: &System, cfg: &Resolved) -> checks::Findings {
+/// nftables ruleset; with the ruleset's listing.
+async fn system_findings(
+    system: &System,
+    cfg: &Resolved,
+) -> (checks::Findings, std::result::Result<serde_json::Value, String>) {
     let mut f = checks::routing_of(system, cfg);
     f.extend(checks::downlinks(system, cfg));
     f.extend(checks::targets(&checks::local_addresses(system), cfg));
@@ -2206,7 +2211,8 @@ async fn system_findings(system: &System, cfg: &Resolved) -> checks::Findings {
     if checks::networkd_running() {
         f.extend(checks::networkd(Path::new("/")));
     }
-    match nftctl::ruleset(&cfg.firewall.nft_path).await {
+    let listing = nftctl::ruleset(&cfg.firewall.nft_path).await;
+    match &listing {
         Ok(r) => {
             // The networks of the downlinks' global addresses (FR-NAT-4).
             let downlinks: Vec<ipnet::IpNet> = system
@@ -2221,11 +2227,11 @@ async fn system_findings(system: &System, cfg: &Resolved) -> checks::Findings {
                 })
                 .filter_map(|a| ipnet::IpNet::new(a.address, a.prefix_len).ok().map(|n| n.trunc()))
                 .collect();
-            f.extend(checks::ruleset(&r, cfg, &downlinks));
+            f.extend(checks::ruleset(r, cfg, &downlinks));
             // FR-UDP-5: iptables-nft's CT targets are read from its own
             // listing; without it, nothing is reported (best effort).
             if cfg.udp_recovery_on() {
-                let sip = nftscan::sip_helpers(&r, &cfg.downlinks);
+                let sip = nftscan::sip_helpers(r, &cfg.downlinks);
                 let iptables = if sip.xt_ct.is_empty() {
                     Vec::new()
                 } else {
@@ -2243,7 +2249,165 @@ async fn system_findings(system: &System, cfg: &Resolved) -> checks::Findings {
         }
         Err(e) => f.notes.push(format!("cannot inspect the nftables ruleset: {e}")),
     }
+    (f, listing)
+}
+
+/// Online `check-config`'s offload causes (FR-OFL-7, FR-OFL-8, FR-CT-4,
+/// FR-CFG-8), as the daemon finds them at its first pass: the candidate's
+/// plan on the observed system, its PPP devices identified as the daemon
+/// does (NetworkManager, pppd's files, this boot's clock record read, never
+/// written), the scanner over `ruleset` and its other sources, the traffic
+/// control of the plan's devices and the routing causes. Without offload
+/// (or in a build whose engine is gated off) only the conntrack zones.
+async fn offload_checks(
+    cfg: &Resolved,
+    system: &System,
+    devices: &crate::overlay::Devices,
+    ruleset: Option<&serde_json::Value>,
+    runtime_dir: &Path,
+) -> checks::Findings {
+    use crate::offload::{self, scan};
+    let mut f = checks::Findings::default();
+    let names = nft::Snapshot::from_config(cfg);
+    let kernel = offload::kernel::Release::running();
+    let plan = if crate::test_hooks::offload_install() {
+        let configured = offload::Runtime::ppp_configured(&names, &system.links);
+        let mut rt = offload::Runtime::new(kernel.clone());
+        let mut nm = None;
+        if !configured.is_empty() {
+            nm = crate::managers::read_once().await.and_then(|n| n.ppp);
+            let ether = system
+                .links
+                .values()
+                .filter(|l| l.stack.ether)
+                .map(|l| l.name.clone())
+                .collect();
+            let clock = state::boot_id().map_or_else(
+                |_| offload::pppd::Clock::default(),
+                |b| offload::pppd::Clock::load(runtime_dir, &b).unrecorded(),
+            );
+            let (asked, k) = (configured.clone(), kernel.clone());
+            let read = tokio::time::timeout(
+                offload::READ_DEADLINE,
+                tokio::task::spawn_blocking(move || offload::read(asked, ether, clock, k)),
+            )
+            .await;
+            match read {
+                Ok(Ok(r)) => rt.take_read(r),
+                _ => rt.read_failed(configured.clone()),
+            }
+        }
+        let ppp = rt.ppp_identities(&configured, nm.as_ref());
+        let sessions = rt.pppoe_sessions.clone();
+        let inputs = offload::eligible::Inputs {
+            links: &system.links,
+            ppp: &ppp,
+            pppoe_devices: &sessions,
+        };
+        Some(offload::plan(cfg, &names, kernel.as_ref(), &inputs, &BTreeSet::new()))
+    } else {
+        None
+    };
+    let active = plan.as_ref().is_some_and(|p| p.inactive.is_none());
+    let field = cfg.routing.fwmark_mask.mask();
+    let mut tracker = crate::overlay::track::Tracker::new(devices.clone());
+    tracker.derive(cfg, system);
+    let marks = tracker.own_marks(field);
+    if let Some(r) = ruleset {
+        let sources = nftctl::scan_sources(&cfg.firewall.nft_path, r).await;
+        let scope = offload::scan_scope(
+            &names,
+            plan.as_ref(),
+            &system.links,
+            marks.iter().map(|(_, v, _)| *v).collect(),
+            field,
+        );
+        let found = scan::scan(
+            &scan::Inputs {
+                ruleset: Some(r),
+                sets: &sources.sets,
+                nft_saved: &sources.nft_saved,
+                legacy: &sources.legacy,
+                ebtables: &sources.ebtables,
+            },
+            &scope,
+        );
+        f.extend(checks::offload_scan(&found, cfg.routing.flow_offload, active));
+    }
+    if !active {
+        return f;
+    }
+    // The traffic control of every eligible stack's devices.
+    let mut stacks: BTreeSet<&str> = BTreeSet::new();
+    for i in plan.iter().flat_map(|p| &p.interfaces) {
+        if let offload::eligible::Eligibility::Eligible(stack) = &i.eligibility {
+            stacks.extend(stack.iter().map(String::as_str));
+        }
+    }
+    let watched: BTreeSet<u32> = system
+        .links
+        .values()
+        .filter(|l| stacks.contains(l.name.as_str()))
+        .map(|l| l.index)
+        .collect();
+    let reading = crate::netlink::tc::read_once(&watched).await;
+    let mut found = Vec::new();
+    for (index, r) in &reading {
+        let name = system
+            .links
+            .get(index)
+            .map_or_else(|| format!("#{index}"), |l| l.name.clone());
+        let (read, failed) = match r {
+            Ok(c) => (Some(c), None),
+            Err(e) => (None, Some(e)),
+        };
+        found.extend(tc_found(&name, read, failed));
+    }
+    f.extend(checks::offload_tc(&found, cfg.routing.flow_offload));
+    let marks: Vec<(u32, u32)> = marks.into_iter().map(|(_, v, m)| (v, m)).collect();
+    f.extend(checks::offload_routing(
+        system,
+        cfg.routing.route_protocol,
+        &marks,
+        cfg.routing.flow_offload,
+        true,
+    ));
     f
+}
+
+/// One device's traffic-control findings (`name`): its classifiers'
+/// verdicts, and a failed reading as "inspection incomplete".
+fn tc_found(
+    name: &str,
+    read: Option<&Vec<crate::netlink::tc::Classifier>>,
+    failed: Option<&String>,
+) -> Vec<crate::offload::scan::Found> {
+    use crate::netlink::tc::Verdict;
+    use crate::offload::scan::Found;
+    let mut found: Vec<Found> = read
+        .into_iter()
+        .flatten()
+        .map(|c| Found {
+            code: match c.verdict {
+                Verdict::Mark => Code::OffloadTcMarkFilter,
+                Verdict::Unknown => Code::OffloadInspectionIncomplete,
+            },
+            interface: Some(name.to_owned()),
+            place: format!("tc {name}"),
+            rule: c.object.clone(),
+            what: c.what.clone(),
+        })
+        .collect();
+    if let Some(e) = failed {
+        found.push(Found {
+            code: Code::OffloadInspectionIncomplete,
+            interface: Some(name.to_owned()),
+            place: format!("tc {name}"),
+            rule: String::new(),
+            what: e.clone(),
+        });
+    }
+    found
 }
 
 /// The findings of a configuration's validation that the status shows
@@ -3893,8 +4057,6 @@ impl Daemon {
     /// offload install its objects. Readings of a subscription ended
     /// before are dropped.
     fn tc_reading(&mut self, generation: u64, reading: crate::netlink::tc::Reading) {
-        use crate::netlink::tc::Verdict;
-        use crate::offload::scan::Found;
         let Some(rt) = self.offload.as_mut() else {
             return;
         };
@@ -3932,25 +4094,7 @@ impl Daemon {
             let Some(rt) = self.offload.as_ref() else {
                 return;
             };
-            found.extend(rt.tc_read.get(index).into_iter().flatten().map(|c| Found {
-                code: match c.verdict {
-                    Verdict::Mark => Code::OffloadTcMarkFilter,
-                    Verdict::Unknown => Code::OffloadInspectionIncomplete,
-                },
-                interface: Some(name.clone()),
-                place: format!("tc {name}"),
-                rule: c.object.clone(),
-                what: c.what.clone(),
-            }));
-            if let Some(e) = rt.tc_failed.get(index) {
-                found.push(Found {
-                    code: Code::OffloadInspectionIncomplete,
-                    interface: Some(name.clone()),
-                    place: format!("tc {name}"),
-                    rule: String::new(),
-                    what: e.clone(),
-                });
-            }
+            found.extend(tc_found(&name, rt.tc_read.get(index), rt.tc_failed.get(index)));
         }
         self.record_tc(found);
     }

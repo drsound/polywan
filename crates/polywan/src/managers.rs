@@ -164,6 +164,18 @@ async fn read_within(c: &zbus::Connection) -> Option<NetworkManager> {
     }
 }
 
+/// NetworkManager read once (online `check-config`), `None` when unknown.
+pub async fn read_once() -> Option<NetworkManager> {
+    if !std::path::Path::new(SYSTEM_BUS).exists() {
+        return None;
+    }
+    let c = tokio::time::timeout(DEADLINE, zbus::Connection::system())
+        .await
+        .ok()?
+        .ok()?;
+    read_within(&c).await
+}
+
 /// The streams that call for a new read: the properties of NetworkManager's
 /// main interface, and its name's owner.
 async fn streams(c: &zbus::Connection) -> zbus::Result<(zbus::MessageStream, zbus::MessageStream)> {
