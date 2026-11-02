@@ -309,6 +309,8 @@ pub fn offload_tc(found: &[crate::offload::scan::Found], mode: FlowOffload) -> F
         };
         let object = Object::new(ObjectKind::Interface, i);
         let cake = x.rule.starts_with("qdisc cake");
+        // Flower's conntrack keys (owner 2026-11-02).
+        let ct = x.what == "matches conntrack fields";
         match code {
             Code::OffloadTcMarkFilter => {
                 let core = if cake {
@@ -316,18 +318,24 @@ pub fn offload_tc(found: &[crate::offload::scan::Found], mode: FlowOffload) -> F
                 } else {
                     format!("traffic control on {i} {} ({}){more}", x.what, x.rule)
                 };
-                let summary = if auto {
-                    format!("flow offload is suspended: {core}")
-                } else {
-                    format!("{core}, which accelerated packets do not carry")
+                let summary = match (auto, ct) {
+                    (true, _) => format!("flow offload is suspended: {core}"),
+                    (false, false) => format!("{core}, which accelerated packets do not carry"),
+                    (false, true) => format!("{core}, which accelerated packets leave without"),
                 };
                 let mut remedy = if cake {
                     format!("Delete {i}'s CAKE qdisc and add it again without fwmark (tc qdisc change keeps the option), or classify by DSCP (diffserv). Why: accelerated packets skip the firewall rules that set the mark, so CAKE would put them in the tin of unmarked packets.")
+                } else if ct {
+                    "Classify by DSCP or by addresses instead of conntrack fields, or remove the filter. Why: accelerated packets leave without their conntrack entry, so the filter would put them in another class.".to_owned()
                 } else {
                     "Classify by DSCP or by addresses instead of the packet mark, or remove the filter. Why: accelerated packets skip the firewall rules that set the mark, so the filter would put them in the class of unmarked packets.".to_owned()
                 };
                 if auto {
-                    remedy.push_str(" Set flow_offload = \"on\" to keep offload active anyway: accelerated packets then go to the class of unmarked packets.");
+                    remedy.push_str(if ct {
+                        " Set flow_offload = \"on\" to keep offload active anyway: accelerated packets then go to another class."
+                    } else {
+                        " Set flow_offload = \"on\" to keep offload active anyway: accelerated packets then go to the class of unmarked packets."
+                    });
                 }
                 f.summarised(code, CheckSeverity::Warning, object, summary, remedy);
             }

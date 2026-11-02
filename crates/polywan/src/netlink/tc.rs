@@ -140,7 +140,8 @@ fn handle(h: u32) -> String {
 /// What a classifier does that offload cares about.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verdict {
-    /// It chooses a class from the packet mark (`offload_tc_mark_filter`).
+    /// It chooses a class from the packet mark or conntrack fields
+    /// (`offload_tc_mark_filter`).
     Mark,
     /// PolyWAN cannot tell (`offload_inspection_incomplete`).
     Unknown,
@@ -184,9 +185,10 @@ pub fn qdisc(m: &TcRaw) -> Result<Option<Classifier>, String> {
 /// A filter's verdict. `fw` classifies by mark also without entries (its
 /// old method uses the mark as the class); `flow` by its keys, `u32` by
 /// its mark match, `basic` and `cgroup` by a `meta` ematch on `nf_mark`;
-/// `bpf`, an `ipt` ematch and flower's conntrack keys (accelerated packets
-/// leave without their conntrack entry) cannot be judged; flower without
-/// them, `matchall` and `route` classify by what accelerated packets keep.
+/// flower by its conntrack keys, which accelerated packets leave without
+/// (measured on 7.1 and 6.1, owner 2026-11-02); `bpf` and an `ipt` ematch
+/// cannot be judged; flower without them, `matchall` and `route` classify
+/// by what accelerated packets keep.
 pub fn filter(m: &TcRaw) -> Result<Option<Classifier>, String> {
     let kind = m.kind_name()?;
     let object = format!(
@@ -244,11 +246,7 @@ pub fn filter(m: &TcRaw) -> Result<Option<Classifier>, String> {
             for a in attributes(options.unwrap_or_default(), 0) {
                 ct |= FLOWER_CT.contains(&a?.0);
             }
-            if ct {
-                unknown("matches conntrack fields, which PolyWAN cannot classify".to_owned())
-            } else {
-                None
-            }
+            if ct { mark("matches conntrack fields") } else { None }
         }
         "matchall" | "route" => None,
         "" => return Err("a filter without its kind".to_owned()),
@@ -627,8 +625,8 @@ mod tests {
                 msg(RTM_NEWTFILTER, 1, 0x1_0000, prio, "flower", Some(attr(95, &[0; 4]))),
                 Some((
                     "filter flower, parent 1:, priority 49152",
-                    "matches conntrack fields, which PolyWAN cannot classify",
-                    Verdict::Unknown,
+                    "matches conntrack fields",
+                    Verdict::Mark,
                 )),
             ),
             (
