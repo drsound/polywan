@@ -160,6 +160,22 @@ mod tests {
         assert_eq!(s.next_wake(), None);
     }
 
+    /// Codex PK11B-T71: a storm forgotten (offload made inactive) leaves
+    /// no wake behind.
+    #[test]
+    fn a_forgotten_storm_has_no_wake() {
+        let t = Instant::now();
+        let mut s = Storm::default();
+        for i in 0..61 {
+            s.began(t + ms(10 * i));
+        }
+        assert!(s.evaluate(t + ms(1_000)));
+        assert!(s.next_wake().is_some());
+        s = Storm::default();
+        assert_eq!(s.next_wake(), None);
+        assert!(!s.evaluate(t + ms(1_000)));
+    }
+
     #[test]
     fn seven_in_the_quiet_interval_keep_it() {
         let t = Instant::now();

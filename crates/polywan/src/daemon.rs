@@ -7550,9 +7550,14 @@ impl Daemon {
         }
         // D11 (owner, 2026-11-02): more than 60 retirements begun within
         // 30 s, until 60 s pass with at most 6; only while offload can run.
+        // Inactive offload forgets its counts, and with them the wake at
+        // a storm's end (Codex PK11B-T71).
         let storm = self.offload.as_mut().is_some_and(|rt| {
-            crate::offload::inactive(&self.cfg, rt.kernel.as_ref()).is_none()
-                && rt.storm.evaluate(std::time::Instant::now())
+            if crate::offload::inactive(&self.cfg, rt.kernel.as_ref()).is_some() {
+                rt.storm = crate::offload::storm::Storm::default();
+                return false;
+            }
+            rt.storm.evaluate(std::time::Instant::now())
         });
         self.offload_reason(Code::OffloadRetirementStorm, storm);
         // The generator's names (`TableInputs::snapshot`).
