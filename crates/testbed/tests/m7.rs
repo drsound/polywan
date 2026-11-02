@@ -3501,11 +3501,19 @@ fn suspends_and_resumes(t: &Topology, f: &Polywan, c: &Cause, on: bool, check: b
             s["findings"]
         );
     }
+    // The objects leave with a suspension and stay with a warning (Codex
+    // PK11B-T67).
+    t.wait_for("the flowtable as the state says", Duration::from_secs(3), || {
+        Ok(flowtable_exists(t)? != suspends)
+    })
+    .with_context(|| c.name)?;
     if check {
+        // A candidate's texts say what would happen (owner, 2026-11-02).
         let out = f.cli_config(&["check-config"])?;
         let text = polywan::output_text(&out);
+        let expected = summary.replacen("flow offload is suspended", "flow offload would be suspended", 1);
         assert!(
-            out.status.success() && text.contains(c.code.as_str()) && text.contains(summary),
+            out.status.success() && text.contains(c.code.as_str()) && text.contains(&expected),
             "{}: check-config\n{text}",
             c.name
         );
@@ -3553,43 +3561,66 @@ fn as74_each_cause_suspends_and_resumes() -> Result<()> {
 }
 
 /// AS-74 (part, FR-OFL-7): bridge filtering on a bridge declared as a
-/// downlink suspends offload for that bridge only, also with `"on"`.
+/// downlink suspends offload for that bridge, with `"auto"` and with
+/// `"on"`: the bridge's row names the reason, the finding is in the status
+/// and in online `check-config`, the flowtable leaves (the bridge is the
+/// only downlink, so no pair remains), and all of it clears once the
+/// filtering is gone.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as74_bridge_filtering_suspends_its_bridge() -> Result<()> {
     let t = bridge_downlink(None)?;
-    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
-    let c = Cause {
-        name: "bridge filtering",
-        add: "nft add table bridge t && nft add chain bridge t f '{ type filter hook forward priority 0; }' && nft add rule bridge t f ether type ip udp dport 9 drop",
-        remove: "nft delete table bridge t",
-        code: Code::OffloadBridgeFilter,
-        auto: true,
-        on: true,
+    let config = |mode: &str| {
+        polywan::config(
+            &ab(),
+            &[Family::V4],
+            &HealthSpec::fast(),
+            &format!("flow_offload = \"{mode}\""),
+            "",
+        )
     };
-    t.router().sh(c.add)?;
-    let mut last = serde_json::Value::Null;
-    f.wait_status(&t, c.name, Duration::from_secs(5), |s| {
-        last = s.clone();
-        status_row(s, "downlinks", "interface", "lan")["offload"]["suspended"]
-            .as_array()
-            .is_some_and(|r| r.iter().any(|x| x["code"] == c.code.as_str()))
-    })
-    .with_context(|| format!("{:#}", last["offload"]))?;
-    let s = f.status()?;
-    let finding = common::finding(&s, c.code).with_context(|| format!("{:#}", s["findings"]))?;
-    assert!(
-        finding["summary"]
-            .as_str()
-            .is_some_and(|x| x.starts_with("flow offload is suspended for lan")),
-        "{finding:#}"
-    );
-    let out = f.cli_config(&["check-config"])?;
-    let text = polywan::output_text(&out);
-    assert!(out.status.success() && text.contains(c.code.as_str()), "{text}");
-    t.router().sh(c.remove)?;
-    f.wait_status(&t, "the bridge filtering gone", Duration::from_secs(5), |s| {
-        s["offload"]["reasons"] == serde_json::json!([])
-    })?;
+    let f = start(&t, &config("auto"))?;
+    let code = Code::OffloadBridgeFilter.as_str();
+    let row = |s: &serde_json::Value| status_row(s, "downlinks", "interface", "lan")["offload"].clone();
+    for mode in ["auto", "on"] {
+        if mode == "on" {
+            let out = f.reload_with(&config("on"))?;
+            anyhow::ensure!(out.status.success(), "{}", polywan::output_text(&out));
+        }
+        t.router().sh("nft add table bridge t && nft add chain bridge t f '{ type filter hook forward priority 0; }' && nft add rule bridge t f ether type ip udp dport 9 drop")?;
+        let mut last = serde_json::Value::Null;
+        f.wait_status(&t, "the bridge's reason", Duration::from_secs(5), |s| {
+            last = row(s);
+            last["eligible"] == true
+                && last["suspended"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|x| x["code"] == code))
+        })
+        .with_context(|| format!("{mode}: {last:#}"))?;
+        let s = f.status()?;
+        let finding = common::finding(&s, Code::OffloadBridgeFilter).with_context(|| format!("{:#}", s["findings"]))?;
+        assert!(
+            finding["summary"]
+                .as_str()
+                .is_some_and(|x| x.starts_with("flow offload is suspended for lan")),
+            "{finding:#}"
+        );
+        t.wait_for("no flowtable", Duration::from_secs(3), || Ok(!flowtable_exists(&t)?))?;
+        if mode == "auto" {
+            let out = f.cli_config(&["check-config"])?;
+            let text = polywan::output_text(&out);
+            assert!(
+                out.status.success() && text.contains(code) && text.contains("flow offload would be suspended for lan"),
+                "{text}"
+            );
+        }
+        t.router().sh("nft delete table bridge t")?;
+        f.wait_status(&t, "the bridge's reason cleared", Duration::from_secs(5), |s| {
+            last = row(s);
+            last["suspended"].as_array().is_none_or(Vec::is_empty) && s["offload"]["reasons"] == serde_json::json!([])
+        })
+        .with_context(|| format!("{mode}: {last:#}"))?;
+        t.wait_for("the flowtable again", Duration::from_secs(5), || flowtable_exists(&t))?;
+    }
     Ok(())
 }

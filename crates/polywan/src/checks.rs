@@ -162,6 +162,21 @@ pub fn offload_inactive(cfg: &Resolved, release: Option<&crate::offload::kernel:
     f
 }
 
+/// The offload causes' texts as online `check-config` shows them, for a
+/// candidate that may not run yet (owner, 2026-11-02): "would be
+/// suspended" and "would stay active" instead of the status's present.
+pub fn hypothetical(mut f: Findings) -> Findings {
+    for d in &mut f.items {
+        if let Some(s) = &mut d.summary
+            && let Some(rest) = s.strip_prefix("flow offload is suspended")
+        {
+            *s = format!("flow offload would be suspended{rest}");
+        }
+        d.message = d.message.replace("offload stays active", "offload would stay active");
+    }
+    f
+}
+
 /// `offload_udp_timeout` for online `check-config` (night decision 22),
 /// while offload could be active.
 pub fn offload_udp_timeout(cfg: &Resolved, release: Option<&crate::offload::kernel::Release>) -> Findings {
@@ -1488,6 +1503,24 @@ mod tests {
     /// interfaces or TOS suspend with "auto"; a fwmark rule warns unless it
     /// selects a declared overlay's mark; PolyWAN's rules and VRF rules are
     /// never causes; nothing without offload.
+    #[test]
+    fn check_config_says_what_would_happen() {
+        let mut f = Findings::default();
+        f.summarised(
+            Code::OffloadTcMarkFilter,
+            CheckSeverity::Warning,
+            Object::new(ObjectKind::Interface, "eth0"),
+            "flow offload is suspended for lan: x".to_owned(),
+            "Why: offload stays active.".to_owned(),
+        );
+        let f = hypothetical(f);
+        assert_eq!(
+            f.items[0].summary.as_deref(),
+            Some("flow offload would be suspended for lan: x")
+        );
+        assert_eq!(f.items[0].message, "Why: offload would stay active.");
+    }
+
     #[test]
     fn offload_routing_causes() {
         use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleMessage};

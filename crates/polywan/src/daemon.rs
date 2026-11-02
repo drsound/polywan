@@ -2058,7 +2058,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     let mut f = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
     let release = crate::offload::kernel::Release::running();
     f.extend(checks::offload_inactive(cfg, release.as_ref()));
-    f.extend(checks::offload_udp_timeout(cfg, release.as_ref()));
+    f.extend(checks::hypothetical(checks::offload_udp_timeout(cfg, release.as_ref())));
     f.extend(checks::offload_kernel(
         cfg.routing.flow_offload,
         cfg.firewall.mode == FirewallMode::Managed && !cfg.downlinks.is_empty(),
@@ -2086,7 +2086,9 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     let devices = crate::overlay::read_devices(cfg, &system).await;
     let derived = crate::overlay::derive(cfg, &system, &devices);
     f.extend(crate::overlay::checks(cfg, &system, &derived, true, true));
-    f.extend(offload_checks(cfg, &system, &devices, ruleset.as_ref().ok(), runtime_dir).await);
+    f.extend(checks::hypothetical(
+        offload_checks(cfg, &system, &devices, ruleset.as_ref().ok(), runtime_dir).await,
+    ));
     f.extend(crate::endpoints::checks(cfg));
     // FR-KS-12: the local networks as the kill switch derives them, the
     // remembered cuts included (PK9-F53).
@@ -2313,8 +2315,12 @@ async fn offload_checks(
     let mut tracker = crate::overlay::track::Tracker::new(devices.clone());
     tracker.derive(cfg, system);
     let marks = tracker.own_marks(field);
-    if let Some(r) = ruleset {
-        let sources = nftctl::scan_sources(&cfg.firewall.nft_path, r).await;
+    // A failed nftables listing (reported by the ruleset checks) still
+    // leaves iptables-legacy's and ebtables' tables to read (Codex
+    // PK11B-T66).
+    {
+        let none = serde_json::Value::Null;
+        let sources = nftctl::scan_sources(&cfg.firewall.nft_path, ruleset.unwrap_or(&none)).await;
         let scope = offload::scan_scope(
             &names,
             plan.as_ref(),
@@ -2324,7 +2330,7 @@ async fn offload_checks(
         );
         let found = scan::scan(
             &scan::Inputs {
-                ruleset: Some(r),
+                ruleset,
                 sets: &sources.sets,
                 nft_saved: &sources.nft_saved,
                 legacy: &sources.legacy,
