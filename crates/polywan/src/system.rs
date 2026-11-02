@@ -195,7 +195,7 @@ impl System {
                 self.nexthops.remove(&n.id);
                 Change::Nexthop { removed: true }
             }
-            Message::GetNexthops => Change::None,
+            Message::GetNexthops | Message::Tc(_) => Change::None,
         }
     }
 

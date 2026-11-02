@@ -536,6 +536,8 @@ struct NftFindings {
     sip_iptables: Vec<Finding>,
     /// The offload scanner's findings (FR-OFL-7, FR-CT-4).
     scan: Vec<Finding>,
+    /// The traffic-control reading's (FR-OFL-7, owner O7).
+    tc: Vec<Finding>,
 }
 
 impl NftFindings {
@@ -550,6 +552,7 @@ impl NftFindings {
             .chain(&self.sip)
             .chain(&self.sip_iptables)
             .chain(&self.scan)
+            .chain(&self.tc)
     }
 }
 
@@ -588,6 +591,12 @@ const SCANNED: [Code; 8] = [
     Code::OffloadBridgeFilter,
     Code::OffloadInspectionIncomplete,
 ];
+
+/// Whether an offload reason is the traffic-control reading's: its codes
+/// carry the interface, the scanner's `offload_inspection_incomplete` none.
+fn tc_reason(r: &crate::offload::state::Reason) -> bool {
+    r.code == Code::OffloadTcMarkFilter || (r.code == Code::OffloadInspectionIncomplete && r.interface.is_some())
+}
 
 /// The status findings of the writers of PolyWAN's labels and marks
 /// (FR-CT-6, FR-ROUTE-10) among a ruleset inspection's.
@@ -2749,7 +2758,7 @@ impl Daemon {
             .state
             .reasons()
             .keys()
-            .filter(|r| SCANNED.contains(&r.code) && !reasons.contains(r))
+            .filter(|r| SCANNED.contains(&r.code) && !tc_reason(r) && !reasons.contains(r))
             .cloned()
             .collect();
         let mut changed = false;
@@ -3775,6 +3784,7 @@ impl Daemon {
             .filter(|l| names.contains(l.name.as_str()))
             .map(|l| l.index)
             .collect();
+        self.tc_follow(can_run, watched.clone());
         let tx = self.probe_tx.clone();
         let runtime = self.io.as_ref().map(|io| io.handle().clone());
         let Some(rt) = self.offload.as_mut() else {
@@ -3817,6 +3827,134 @@ impl Daemon {
             }
             _ => {}
         }
+    }
+
+    /// Runs the traffic-control subscription with the neighbours' on the
+    /// same devices (FR-OFL-7, owner O7). A device added to the watched
+    /// ones is read before offload admits on it, as a new scope is
+    /// inspected (Codex PK11B-T46); one removed drops its findings.
+    fn tc_follow(&mut self, can_run: bool, watched: BTreeSet<u32>) {
+        let tx = self.probe_tx.clone();
+        let runtime = self.io.as_ref().map(|io| io.handle().clone());
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        match (&rt.tc_task, can_run) {
+            (None, true) => {
+                let Some(runtime) = runtime else {
+                    return;
+                };
+                rt.tc_generation += 1;
+                let generation = rt.tc_generation;
+                rt.tc_synced = false;
+                rt.tc_watched = watched.clone();
+                rt.tc_task = Some(crate::netlink::tc::Handle::spawn(
+                    &runtime,
+                    RECEIVE_BUFFER,
+                    generation,
+                    watched,
+                    move |r| {
+                        let tx = tx.clone();
+                        async move { tx.send(Item::Tc(generation, r)).await.is_ok() }
+                    },
+                ));
+            }
+            (Some(_), false) => {
+                rt.tc_task = None;
+                rt.tc_synced = false;
+                rt.tc_watched.clear();
+                self.record_tc(Vec::new());
+            }
+            (Some(t), true) if rt.tc_watched != watched => {
+                t.watch(watched.clone());
+                if !watched.is_subset(&rt.tc_watched) {
+                    rt.tc_synced = false;
+                }
+                rt.tc_watched = watched;
+            }
+            _ => {}
+        }
+    }
+
+    /// A reading of the traffic-control subscription: the findings of the
+    /// devices still watched; one that covers every watched device lets
+    /// offload install its objects. Readings of a subscription ended
+    /// before are dropped.
+    fn tc_reading(&mut self, generation: u64, reading: crate::netlink::tc::Reading) {
+        use crate::netlink::tc::Verdict;
+        use crate::offload::scan::Found;
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        if rt.tc_task.as_ref().is_none_or(|t| t.generation != generation) {
+            return;
+        }
+        if rt.tc_watched.iter().all(|i| reading.contains_key(i)) && !rt.tc_synced {
+            rt.tc_synced = true;
+            self.dirty = true;
+        }
+        let watched = rt.tc_watched.clone();
+        let mut found = Vec::new();
+        for (index, r) in reading.into_iter().filter(|(i, _)| watched.contains(i)) {
+            let name = self
+                .system
+                .links
+                .get(&index)
+                .map_or_else(|| format!("#{index}"), |l| l.name.clone());
+            match r {
+                Ok(classifiers) => found.extend(classifiers.into_iter().map(|c| Found {
+                    code: match c.verdict {
+                        Verdict::Mark => Code::OffloadTcMarkFilter,
+                        Verdict::Unknown => Code::OffloadInspectionIncomplete,
+                    },
+                    interface: Some(name.clone()),
+                    place: format!("tc {name}"),
+                    rule: c.object,
+                    what: c.what,
+                })),
+                Err(e) => found.push(Found {
+                    code: Code::OffloadInspectionIncomplete,
+                    interface: Some(name.clone()),
+                    place: format!("tc {name}"),
+                    rule: String::new(),
+                    what: e,
+                }),
+            }
+        }
+        self.record_tc(found);
+    }
+
+    /// The traffic-control findings and offload reasons.
+    fn record_tc(&mut self, found: Vec<crate::offload::scan::Found>) {
+        use crate::offload::state::Reason;
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let findings = sip_findings(&checks::offload_tc(&found, self.cfg.routing.flow_offload), &since);
+        self.status_dirty |= replace_detected(&mut self.nft_findings.tc, findings, &mut self.pending_events);
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        let reasons: BTreeSet<Reason> = found
+            .iter()
+            .map(|f| Reason {
+                code: f.code,
+                interface: f.interface.clone(),
+            })
+            .collect();
+        let held: Vec<Reason> = rt
+            .state
+            .reasons()
+            .keys()
+            .filter(|r| tc_reason(r) && !reasons.contains(r))
+            .cloned()
+            .collect();
+        let mut changed = false;
+        for r in held {
+            changed |= rt.state.set(r, false, &since);
+        }
+        for r in reasons {
+            changed |= rt.state.set(r, true, &since);
+        }
+        self.dirty |= changed;
     }
 
     /// Lost notifications (FR-OFL-9, FR-OFL-5): offload is suspended until
@@ -3889,7 +4027,7 @@ impl Daemon {
         let (id, deleted) = match m {
             Message::NewNexthop(n) => (n.id, false),
             Message::DelNexthop(n) => (n.id, true),
-            Message::Route(_) | Message::GetNexthops => return,
+            Message::Route(_) | Message::GetNexthops | Message::Tc(_) => return,
         };
         // Before applying: a deletion drops the object, and with it the
         // group membership by which its users are found.
@@ -7209,7 +7347,7 @@ impl Daemon {
         // that moved before the first dump would never retire (Codex
         // PK11A-R19); the plan is computed meanwhile (Fable PK11A-F30), the
         // state reported once the dump completed or failed (R28).
-        let pending = (!rt.neigh_synced && !self.neigh_resync) || rt.scanned.is_none();
+        let pending = (!rt.neigh_synced && !self.neigh_resync) || rt.scanned.is_none() || !rt.tc_synced;
         let (mut objects, transition) = rt.objects(&self.cfg, &names, &inputs, pending);
         // The scanner's verdict holds for the scope it was given: a new
         // interface, eligibility or overlay mark is inspected before
@@ -9188,6 +9326,7 @@ impl Daemon {
                     Some(Item::Token(t)) => t.ack(),
                     Some(Item::Managers(v)) => self.managers_read(v),
                     Some(Item::Neighbours(generation, n)) => self.neighbours(generation, n),
+                    Some(Item::Tc(generation, r)) => self.tc_reading(generation, r),
                     None => bail!("the State's inbox closed"),
                 },
                 Some(o) = orders_rx.recv(), if self.command.is_none() && self.reload.is_none() => self.start_order(o),

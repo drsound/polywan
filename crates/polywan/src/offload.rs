@@ -302,6 +302,15 @@ pub struct Runtime {
     pub neigh_generation: u64,
     /// The device `offload_neighbour_overflow` names, while reported.
     pub neigh_overflow: Option<String>,
+    /// The traffic-control subscription (FR-OFL-7, owner O7), running with
+    /// the neighbours' on the same devices, the count of those started,
+    /// the devices it watches, and whether a reading covered them all:
+    /// until then no object is installed, as for the scanner's scope
+    /// (Codex PK11B-T46).
+    pub tc_task: Option<crate::netlink::tc::Handle>,
+    pub tc_generation: u64,
+    pub tc_watched: BTreeSet<u32>,
+    pub tc_synced: bool,
     /// PolyWAN's own failures (FR-OFL-9, design note 11 D9): whether the
     /// kernel may hold the offload objects (a change carrying them was
     /// dispatched since the last removal verified by reading back); whether
@@ -453,6 +462,10 @@ impl Runtime {
             neigh_watched: BTreeSet::new(),
             neigh_task: None,
             neigh_generation: 0,
+            tc_task: None,
+            tc_generation: 0,
+            tc_watched: BTreeSet::new(),
+            tc_synced: false,
             neigh_overflow: None,
             may_hold: false,
             unfenced,

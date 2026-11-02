@@ -977,3 +977,60 @@ async fn marked_sockets_are_read_through_the_kernels_filter() {
     assert!(by_inode(inside.as_raw_fd()).is_none(), "inside the field only");
     assert!(by_inode(unmarked.as_raw_fd()).is_none(), "unmarked");
 }
+
+/// FR-OFL-7, owner O7: the traffic-control reading of a device, from the
+/// kernel's dumps, finds every classifier by mark on the way out and none
+/// on the ingress side; CAKE's `fwmark` once the qdisc carries it.
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn traffic_control_classifiers_by_mark_are_read() {
+    use polywan::netlink::tc::{self, Verdict};
+    private_netns();
+    ip("link add tcd0 type dummy");
+    let t = |args: &str| sh(&format!("tc {args}"));
+    t("qdisc add dev tcd0 root handle 1: htb default 10");
+    t("class add dev tcd0 parent 1: classid 1:10 htb rate 10mbit");
+    t("qdisc add dev tcd0 parent 1:10 handle 10: fq_codel");
+    t("filter add dev tcd0 parent 1: protocol ip prio 1 handle 5 fw classid 1:10");
+    t("filter add dev tcd0 parent 1:10 protocol ip prio 2 u32 match mark 0x1 0xff flowid 1:10");
+    t("filter add dev tcd0 parent 10: protocol all prio 3 handle 1 flow hash keys mark divisor 1024");
+    t("filter add dev tcd0 parent 1: protocol ip prio 7 u32 match ip dst 192.0.2.0/24 flowid 1:10");
+    t("qdisc add dev tcd0 clsact");
+    t("filter add dev tcd0 ingress protocol ip prio 4 handle 6 fw action pass");
+    t("filter add dev tcd0 egress protocol ip prio 5 basic match 'meta(nf_mark eq 3)' action pass");
+    t("filter add dev tcd0 egress protocol ip prio 6 matchall action pass");
+    // Not /sys/class/net: sysfs shows the namespace it was mounted in.
+    let index = nix::net::if_::if_nametoindex("tcd0").unwrap();
+    let client = Client::new().unwrap();
+    let got = tc::read(&client, index).await.unwrap();
+    let objects: Vec<&str> = got.iter().map(|c| c.object.as_str()).collect();
+    assert_eq!(
+        objects,
+        [
+            "filter basic, parent egress, priority 5",
+            "filter flow, parent 10:, priority 3",
+            "filter fw, parent 1:, priority 1",
+            "filter u32, parent 1:10, priority 2",
+        ],
+        "{got:?}"
+    );
+    assert!(got.iter().all(|c| c.verdict == Verdict::Mark));
+    t("qdisc del dev tcd0 root");
+    t("qdisc add dev tcd0 root handle 2: cake bandwidth 10mbit");
+    assert!(
+        tc::read(&client, index)
+            .await
+            .unwrap()
+            .iter()
+            .all(|c| !c.object.starts_with("qdisc"))
+    );
+    t("qdisc del dev tcd0 root");
+    t("qdisc add dev tcd0 root handle 2: cake bandwidth 10mbit fwmark 0xf0");
+    let got = tc::read(&client, index).await.unwrap();
+    assert!(
+        got.iter()
+            .any(|c| c.object == "qdisc cake 2:" && c.what == "fwmark 0xf0"),
+        "{got:?}"
+    );
+    ip("link del tcd0");
+}

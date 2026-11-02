@@ -13,6 +13,7 @@ pub mod neigh;
 pub mod nexthop;
 pub mod nftables;
 pub mod sockdiag;
+pub mod tc;
 pub mod wireguard;
 
 use std::fmt;
@@ -250,6 +251,8 @@ pub mod groups {
     /// `RTNLGRP_NEIGH`: offload's own subscription (design note 11 D6),
     /// not the Observer's.
     pub const NEIGH: u32 = 3;
+    /// `RTNLGRP_TC`: offload's traffic-control subscription (FR-OFL-8).
+    pub const TC: u32 = 4;
     pub const ALL: [u32; 8] = [
         LINK,
         IPV4_IFADDR,

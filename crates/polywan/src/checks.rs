@@ -286,6 +286,71 @@ pub fn offload_scan(found: &[crate::offload::scan::Found], mode: FlowOffload, of
     f
 }
 
+/// The traffic-control reading's findings (FR-OFL-7, owner O7), one per
+/// code and interface: its first classifier and how many others. `rule`
+/// is the qdisc or filter (empty for a device that could not be read),
+/// `what` what it does, or why the device could not be read.
+pub fn offload_tc(found: &[crate::offload::scan::Found], mode: FlowOffload) -> Findings {
+    let mut f = Findings::default();
+    let auto = mode == FlowOffload::Auto;
+    let mut groups: BTreeMap<(Code, &str), Vec<&crate::offload::scan::Found>> = BTreeMap::new();
+    for x in found {
+        groups
+            .entry((x.code, x.interface.as_deref().unwrap_or("?")))
+            .or_default()
+            .push(x);
+    }
+    for ((code, i), xs) in groups {
+        let x = xs[0];
+        let more = match xs.len() - 1 {
+            0 => String::new(),
+            1 => " (and 1 more)".to_owned(),
+            n => format!(" (and {n} more)"),
+        };
+        let object = Object::new(ObjectKind::Interface, i);
+        let cake = x.rule.starts_with("qdisc cake");
+        match code {
+            Code::OffloadTcMarkFilter => {
+                let core = if cake {
+                    format!("traffic control on {i} classifies by the packet mark ({}, {}){more}", x.rule, x.what)
+                } else {
+                    format!("traffic control on {i} {} ({}){more}", x.what, x.rule)
+                };
+                let summary = if auto {
+                    format!("flow offload is suspended: {core}")
+                } else {
+                    format!("{core}, which accelerated packets do not carry")
+                };
+                let mut remedy = if cake {
+                    format!("Delete {i}'s CAKE qdisc and add it again without fwmark (tc qdisc change keeps the option), or classify by DSCP (diffserv). Why: accelerated packets skip the firewall rules that set the mark, so CAKE would put them in the tin of unmarked packets.")
+                } else {
+                    "Classify by DSCP or by addresses instead of the packet mark, or remove the filter. Why: accelerated packets skip the firewall rules that set the mark, so the filter would put them in the class of unmarked packets.".to_owned()
+                };
+                if auto {
+                    remedy.push_str(" Set flow_offload = \"on\" to keep offload active anyway: accelerated packets then go to the class of unmarked packets.");
+                }
+                f.summarised(code, CheckSeverity::Warning, object, summary, remedy);
+            }
+            Code::OffloadInspectionIncomplete if x.rule.is_empty() => f.summarised(
+                code,
+                CheckSeverity::Warning,
+                object,
+                format!("PolyWAN cannot read the traffic control of {i}: {}", x.what),
+                format!("Check the system log for the cause; PolyWAN reads it again at the next change. Why: offload stays active without knowing whether traffic control on {i} classifies by the packet mark, which accelerated packets do not carry."),
+            ),
+            Code::OffloadInspectionIncomplete => f.summarised(
+                code,
+                CheckSeverity::Warning,
+                object,
+                format!("PolyWAN cannot tell whether traffic control on {i} classifies by the packet mark: {} {}{more}", x.rule, x.what),
+                "Check that the filter does not classify by the packet mark; if it does, set flow_offload = \"off\". Why: offload stays active, and accelerated packets leave without the mark that firewall rules set.".to_owned(),
+            ),
+            _ => {}
+        }
+    }
+    f
+}
+
 /// PLAT-2: nftables 1.0.6 or later (`nft --version` output).
 pub fn nftables(version_output: &str) -> Findings {
     let mut f = Findings::default();

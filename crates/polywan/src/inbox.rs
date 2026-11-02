@@ -19,6 +19,9 @@ pub enum Item {
     /// trigger (design note 11 D6), on its own socket, with the generation
     /// of the subscription that sent it.
     Neighbours(u64, crate::netlink::neigh::Neighbours),
+    /// A reading of the traffic-control subscription (FR-OFL-7, owner O7),
+    /// with its generation.
+    Tc(u64, crate::netlink::tc::Reading),
 }
 
 impl From<Observed> for Item {

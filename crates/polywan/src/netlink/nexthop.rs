@@ -98,6 +98,8 @@ pub enum Message {
     DelNexthop(NexthopMessage),
     /// Dump request for every nexthop object.
     GetNexthops,
+    /// A traffic-control message, kept raw (FR-OFL-7, [`super::tc`]).
+    Tc(super::tc::TcRaw),
 }
 
 impl From<RouteNetlinkMessage> for Message {
@@ -119,12 +121,14 @@ impl NetlinkSerializable for Message {
             Message::NewNexthop(_) => RTM_NEWNEXTHOP,
             Message::DelNexthop(_) => RTM_DELNEXTHOP,
             Message::GetNexthops => RTM_GETNEXTHOP,
+            Message::Tc(t) => t.kind,
         }
     }
 
     fn buffer_len(&self) -> usize {
         match self {
             Message::Route(m) => NetlinkSerializable::buffer_len(m),
+            Message::Tc(t) => t.payload.len(),
             // PolyWAN sends only the dump request: an `nhmsg` of family
             // `AF_UNSPEC`, which strict checking accepts.
             _ => 8,
@@ -134,6 +138,7 @@ impl NetlinkSerializable for Message {
     fn serialize(&self, buffer: &mut [u8]) {
         match self {
             Message::Route(m) => NetlinkSerializable::serialize(m, buffer),
+            Message::Tc(t) => buffer[..t.payload.len()].copy_from_slice(&t.payload),
             _ => buffer[..8].fill(0),
         }
     }
@@ -146,6 +151,10 @@ impl NetlinkDeserializable for Message {
         match header.message_type {
             RTM_NEWNEXTHOP => NexthopMessage::parse(payload).map(Message::NewNexthop),
             RTM_DELNEXTHOP => NexthopMessage::parse(payload).map(Message::DelNexthop),
+            t if super::tc::is_tc(t) => Ok(Message::Tc(super::tc::TcRaw {
+                kind: t,
+                payload: payload.to_vec(),
+            })),
             _ => RouteNetlinkMessage::deserialize(header, payload).map(Message::Route),
         }
     }
