@@ -3763,27 +3763,9 @@ impl Daemon {
     /// subscription that starts begins with an empty cache, and offload's
     /// objects wait for its first dump (Codex PK11A-R19).
     fn neigh_follow(&mut self) {
-        let Some(rt) = self.offload.as_ref() else {
+        let Some((can_run, watched)) = self.offload_watched() else {
             return;
         };
-        let can_run = rt.plan.as_ref().is_some_and(|p| p.inactive.is_none());
-        let mut names: BTreeSet<&str> = self
-            .nft_tables()
-            .filter_map(|t| t.flowtable.as_ref())
-            .flat_map(|f| f.devices.iter().map(String::as_str))
-            .collect();
-        for i in rt.plan.iter().flat_map(|p| &p.interfaces) {
-            if let crate::offload::eligible::Eligibility::Eligible(stack) = &i.eligibility {
-                names.extend(stack.iter().map(String::as_str));
-            }
-        }
-        let watched: BTreeSet<u32> = self
-            .system
-            .links
-            .values()
-            .filter(|l| names.contains(l.name.as_str()))
-            .map(|l| l.index)
-            .collect();
         self.tc_follow(can_run, watched.clone());
         let tx = self.probe_tx.clone();
         let runtime = self.io.as_ref().map(|io| io.handle().clone());
@@ -3829,6 +3811,32 @@ impl Daemon {
         }
     }
 
+    /// Whether offload can be active and the devices its subscriptions
+    /// watch: every device of an eligible stack, suspended ones included
+    /// (Fable PK11A-F29), and of a flowtable installed or being installed.
+    fn offload_watched(&self) -> Option<(bool, BTreeSet<u32>)> {
+        let rt = self.offload.as_ref()?;
+        let can_run = rt.plan.as_ref().is_some_and(|p| p.inactive.is_none());
+        let mut names: BTreeSet<&str> = self
+            .nft_tables()
+            .filter_map(|t| t.flowtable.as_ref())
+            .flat_map(|f| f.devices.iter().map(String::as_str))
+            .collect();
+        for i in rt.plan.iter().flat_map(|p| &p.interfaces) {
+            if let crate::offload::eligible::Eligibility::Eligible(stack) = &i.eligibility {
+                names.extend(stack.iter().map(String::as_str));
+            }
+        }
+        let watched: BTreeSet<u32> = self
+            .system
+            .links
+            .values()
+            .filter(|l| names.contains(l.name.as_str()))
+            .map(|l| l.index)
+            .collect();
+        Some((can_run, watched))
+    }
+
     /// Runs the traffic-control subscription with the neighbours' on the
     /// same devices (FR-OFL-7, owner O7). A device added to the watched
     /// ones is read before offload admits on it, as a new scope is
@@ -3847,6 +3855,8 @@ impl Daemon {
                 rt.tc_generation += 1;
                 let generation = rt.tc_generation;
                 rt.tc_synced = false;
+                rt.tc_read.clear();
+                rt.tc_failed.clear();
                 rt.tc_watched = watched.clone();
                 rt.tc_task = Some(crate::netlink::tc::Handle::spawn(
                     &runtime,
@@ -3863,6 +3873,8 @@ impl Daemon {
                 rt.tc_task = None;
                 rt.tc_synced = false;
                 rt.tc_watched.clear();
+                rt.tc_read.clear();
+                rt.tc_failed.clear();
                 self.record_tc(Vec::new());
             }
             (Some(t), true) if rt.tc_watched != watched => {
@@ -3893,32 +3905,51 @@ impl Daemon {
             rt.tc_synced = true;
             self.dirty = true;
         }
+        for (index, r) in reading {
+            if !rt.tc_watched.contains(&index) {
+                continue;
+            }
+            match r {
+                Ok(c) => {
+                    rt.tc_read.insert(index, c);
+                    rt.tc_failed.remove(&index);
+                }
+                Err(e) => {
+                    rt.tc_failed.insert(index, e);
+                }
+            }
+        }
         let watched = rt.tc_watched.clone();
+        rt.tc_read.retain(|i, _| watched.contains(i));
+        rt.tc_failed.retain(|i, _| watched.contains(i));
         let mut found = Vec::new();
-        for (index, r) in reading.into_iter().filter(|(i, _)| watched.contains(i)) {
+        for index in &watched {
             let name = self
                 .system
                 .links
-                .get(&index)
+                .get(index)
                 .map_or_else(|| format!("#{index}"), |l| l.name.clone());
-            match r {
-                Ok(classifiers) => found.extend(classifiers.into_iter().map(|c| Found {
-                    code: match c.verdict {
-                        Verdict::Mark => Code::OffloadTcMarkFilter,
-                        Verdict::Unknown => Code::OffloadInspectionIncomplete,
-                    },
-                    interface: Some(name.clone()),
-                    place: format!("tc {name}"),
-                    rule: c.object,
-                    what: c.what,
-                })),
-                Err(e) => found.push(Found {
+            let Some(rt) = self.offload.as_ref() else {
+                return;
+            };
+            found.extend(rt.tc_read.get(index).into_iter().flatten().map(|c| Found {
+                code: match c.verdict {
+                    Verdict::Mark => Code::OffloadTcMarkFilter,
+                    Verdict::Unknown => Code::OffloadInspectionIncomplete,
+                },
+                interface: Some(name.clone()),
+                place: format!("tc {name}"),
+                rule: c.object.clone(),
+                what: c.what.clone(),
+            }));
+            if let Some(e) = rt.tc_failed.get(index) {
+                found.push(Found {
                     code: Code::OffloadInspectionIncomplete,
                     interface: Some(name.clone()),
                     place: format!("tc {name}"),
                     rule: String::new(),
-                    what: e,
-                }),
+                    what: e.clone(),
+                });
             }
         }
         self.record_tc(found);
@@ -6162,6 +6193,7 @@ impl Daemon {
             std::time::Instant::now(),
         ));
         found.extend(self.vpn.detections().cloned());
+        found.extend(self.offload_routing());
         let Some(old) = refresh(&mut self.route_findings, &found) else {
             return;
         };
@@ -6180,6 +6212,43 @@ impl Daemon {
             self.recover(c.as_str());
         }
         self.status_dirty = true;
+    }
+
+    /// FR-OFL-7's routing causes over the view, at every pass: the
+    /// findings, and the reasons `offload_foreign_routing` (suspends with
+    /// `"auto"`) and `offload_fwmark_rule` (warns).
+    fn offload_routing(&mut self) -> Vec<detect::Detection> {
+        let offload = self
+            .offload
+            .as_ref()
+            .is_some_and(|rt| rt.plan.as_ref().is_some_and(|p| p.inactive.is_none()));
+        let field = self.cfg.routing.fwmark_mask.mask();
+        let marks: Vec<(u32, u32)> = self
+            .overlays
+            .own_marks(field)
+            .into_iter()
+            .map(|(_, v, m)| (v, m))
+            .collect();
+        let found: Vec<detect::Detection> = checks::offload_routing(
+            &self.system,
+            self.cfg.routing.route_protocol,
+            &marks,
+            self.cfg.routing.flow_offload,
+            offload,
+        )
+        .items
+        .into_iter()
+        .map(|d| detect::Detection {
+            code: d.code,
+            object: d.object,
+            summary: d.summary.unwrap_or_else(|| d.message.clone()),
+            detail: d.message,
+        })
+        .collect();
+        for code in [Code::OffloadForeignRouting, Code::OffloadFwmarkRule] {
+            self.offload_reason(code, found.iter().any(|d| d.code == code));
+        }
+        found
     }
 
     /// Reads the sockets carrying mark bits outside the field when owed
@@ -7359,6 +7428,15 @@ impl Daemon {
         if rescan {
             objects = None;
             self.inspect_nft(false);
+        }
+        // The traffic-control reading covers the devices this pass may
+        // admit on before its objects are taken (Codex PK11B-T60): a new
+        // or recreated device is read first.
+        if let Some((can_run, watched)) = self.offload_watched() {
+            self.tc_follow(can_run, watched);
+        }
+        if self.offload.as_ref().is_some_and(|rt| !rt.tc_synced) {
+            objects = None;
         }
         if let Some(t) = transition {
             info!("offload_changed: {}", t.summary);

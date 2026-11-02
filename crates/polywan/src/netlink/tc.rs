@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::{Client, Message, Notification, Subscription, attributes, groups};
+use super::{Message, Notification, Subscription, attributes, dump_each, groups};
 
 pub const RTM_NEWQDISC: u16 = 36;
 pub const RTM_GETQDISC: u16 = 38;
@@ -59,8 +59,21 @@ const TCF_META_ID_NFMARK: u16 = 12;
 /// `TCA_FLOWER_KEY_CT_STATE` to `TCA_FLOWER_KEY_CT_LABELS_MASK`.
 const FLOWER_CT: std::ops::RangeInclusive<u16> = 91..=98;
 
-/// How long reading one device may take.
-const READ_DEADLINE: Duration = Duration::from_secs(2);
+/// How long a reading of every watched device may take (FR-OFL-8's 1 s
+/// verdict, with the coalescing): a device not read within it is
+/// "inspection incomplete" (Codex PK11B-T59).
+const READ_BUDGET: Duration = Duration::from_millis(800);
+/// How long a dump may stay silent.
+const IDLE: Duration = Duration::from_secs(1);
+/// Readings made again, at most, when a change arrived meanwhile.
+const REREADS: usize = 3;
+/// `TCM_IFINDEX_MAGIC_BLOCK`: a shared block's filters, dumped or
+/// notified without their devices (Codex PK11B-T56).
+const MAGIC_BLOCK: u32 = 0xffff_ffff;
+/// The `flow` keys of the packet mark and of conntrack (`nfct`, its
+/// tuple's addresses and ports), which accelerated packets leave without
+/// (Codex PK11B-T57, owner O10).
+const FLOW_KEYS_NFCT: std::ops::RangeInclusive<u32> = 8..=12;
 /// At most this many qdiscs, classes and filters per device are judged; a
 /// device with more is "inspection incomplete".
 const OBJECTS_MAX: usize = 4096;
@@ -191,11 +204,12 @@ pub fn qdisc(m: &TcRaw) -> Result<Option<Classifier>, String> {
 /// by what accelerated packets keep.
 pub fn filter(m: &TcRaw) -> Result<Option<Classifier>, String> {
     let kind = m.kind_name()?;
-    let object = format!(
-        "filter {kind}, parent {}, priority {}",
-        handle(m.parent()),
-        m.info() >> 16
-    );
+    let at = if m.ifindex() == Some(MAGIC_BLOCK) {
+        format!("block {}", m.parent())
+    } else {
+        format!("parent {}", handle(m.parent()))
+    };
+    let object = format!("filter {kind}, {at}, priority {}", m.info() >> 16);
     let mark = |what: &str| {
         Some(Classifier {
             object: object.clone(),
@@ -223,8 +237,15 @@ pub fn filter(m: &TcRaw) -> Result<Option<Classifier>, String> {
     Ok(match kind.as_str() {
         "fw" => mark("classifies by the packet mark"),
         "flow" => match option(TCA_FLOW_KEYS)? {
-            Some(v) if v.len() >= 4 && u32::from_ne_bytes([v[0], v[1], v[2], v[3]]) & (1 << FLOW_KEY_MARK) != 0 => {
-                mark("hashes or maps the packet mark")
+            Some(v) if v.len() >= 4 => {
+                let keys = u32::from_ne_bytes([v[0], v[1], v[2], v[3]]);
+                if keys & (1 << FLOW_KEY_MARK) != 0 {
+                    mark("hashes or maps the packet mark")
+                } else if FLOW_KEYS_NFCT.clone().any(|k| keys & (1 << k) != 0) {
+                    mark("hashes or maps conntrack fields")
+                } else {
+                    None
+                }
             }
             _ => None,
         },
@@ -325,60 +346,93 @@ fn egress_parents(qdiscs: &[TcRaw], classes: &[TcRaw]) -> Result<Vec<u32>, Strin
     Ok(parents.into_iter().collect())
 }
 
-/// Reads `ifindex`'s traffic control on the way out.
-pub async fn read(client: &Client, ifindex: u32) -> Result<Vec<Classifier>, String> {
-    let work = async {
-        let dump = |kind: u16, parent: u32| async move {
-            let d = client
-                .dump(Message::Tc(TcRaw::request(kind, ifindex, parent)))
-                .await
-                .map_err(|e| e.to_string())?;
-            if d.interrupted {
-                return Err("the kernel interrupted the dump".to_owned());
-            }
-            Ok::<_, String>(
-                d.messages
-                    .into_iter()
-                    .filter_map(|m| match m {
-                        Message::Tc(t) if t.ifindex() == Some(ifindex) => Some(t),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let qdiscs = dump(RTM_GETQDISC, 0).await?;
-        let classes = dump(RTM_GETTCLASS, 0).await?;
-        let mut all: Vec<TcRaw> = qdiscs.clone();
-        for p in egress_parents(&qdiscs, &classes)? {
-            all.extend(dump(RTM_GETTFILTER, p).await?);
-            if all.len() + classes.len() > OBJECTS_MAX {
-                return Err(format!("more than {OBJECTS_MAX} qdiscs, classes and filters"));
-            }
-        }
-        classify(&all)
-    };
-    tokio::time::timeout(READ_DEADLINE, work)
+/// Reads `ifindex`'s traffic control on the way out, by then: its qdiscs
+/// and classes, then the filters of every egress parent, those of a
+/// shared block included (they come with the block's index instead of the
+/// device's, Codex PK11B-T56); at most [`OBJECTS_MAX`] objects, counted as
+/// they arrive (T62).
+pub async fn read(ifindex: u32, until: Instant) -> Result<Vec<Classifier>, String> {
+    let mut count = 0usize;
+    let mut dump = async |kind: u16, parent: u32| -> Result<Vec<TcRaw>, String> {
+        let mut out = Vec::new();
+        let mut over = false;
+        let left = until.saturating_duration_since(Instant::now());
+        let interrupted = tokio::time::timeout(
+            left,
+            dump_each(Message::Tc(TcRaw::request(kind, ifindex, parent)), IDLE, |m| {
+                if let Message::Tc(t) = m
+                    && (t.ifindex() == Some(ifindex) || (kind == RTM_GETTFILTER && t.ifindex() == Some(MAGIC_BLOCK)))
+                {
+                    count += 1;
+                    if count > OBJECTS_MAX {
+                        over = true;
+                        return std::ops::ControlFlow::Break(());
+                    }
+                    out.push(t);
+                }
+                std::ops::ControlFlow::Continue(())
+            }),
+        )
         .await
-        .unwrap_or_else(|_| Err(format!("not read within {} s", READ_DEADLINE.as_secs())))
+        .map_err(|_| "not read within the reading's time".to_owned())?
+        .map_err(|e| e.to_string())?;
+        if over {
+            return Err(format!("more than {OBJECTS_MAX} qdiscs, classes and filters"));
+        }
+        if interrupted {
+            return Err("the kernel interrupted the dump".to_owned());
+        }
+        Ok(out)
+    };
+    let qdiscs = dump(RTM_GETQDISC, 0).await?;
+    let classes = dump(RTM_GETTCLASS, 0).await?;
+    let mut all: Vec<TcRaw> = qdiscs.clone();
+    for p in egress_parents(&qdiscs, &classes)? {
+        all.extend(dump(RTM_GETTFILTER, p).await?);
+    }
+    classify(&all)
 }
 
 /// One reading of the watched devices, by index.
 pub type Reading = BTreeMap<u32, Result<Vec<Classifier>, String>>;
 
-/// Reads every device of `watched`.
+/// Reads every device of `watched` within [`READ_BUDGET`].
 async fn read_all(watched: &BTreeSet<u32>) -> Reading {
-    let client = match Client::new() {
-        Ok(c) => c,
-        Err(e) => {
-            let e = format!("netlink socket: {e}");
-            return watched.iter().map(|i| (*i, Err(e.clone()))).collect();
-        }
-    };
+    let until = Instant::now() + READ_BUDGET;
     let mut out = Reading::new();
     for i in watched {
-        out.insert(*i, read(&client, *i).await);
+        out.insert(*i, read(*i, until).await);
     }
     out
+}
+
+/// Whether a notification queued up to the fence's marker concerns a
+/// watched device, a shared block, or was lost: a reading that ends then
+/// may have missed it.
+fn changed_meanwhile(sub: &mut Subscription, watched: &BTreeSet<u32>) -> std::io::Result<bool> {
+    sub.mark()?;
+    let mut changed = false;
+    loop {
+        let (notifications, complete) = sub.drain(256)?;
+        for n in notifications {
+            changed |= relevant(&n, watched);
+        }
+        if complete {
+            return Ok(changed);
+        }
+    }
+}
+
+/// Whether a notification may change a watched device's reading.
+fn relevant(n: &Notification, watched: &BTreeSet<u32>) -> bool {
+    match n {
+        Notification::Message {
+            message: Message::Tc(t),
+            ..
+        } => t.ifindex().is_some_and(|i| i == MAGIC_BLOCK || watched.contains(&i)),
+        Notification::Overrun | Notification::Undecodable(_) => true,
+        Notification::Message { .. } => false,
+    }
 }
 
 /// Follows the subscription: a reading at the start, when the watched
@@ -405,19 +459,15 @@ where
             }
         };
         let mut due = Some(Instant::now());
-        loop {
+        'follow: loop {
             let wake = due;
             tokio::select! {
                 n = sub.next() => match n {
-                    Ok(Notification::Message { message: Message::Tc(t), .. }) => {
-                        if t.ifindex().is_some_and(|i| watched.borrow().contains(&i)) {
+                    Ok(n) => {
+                        if relevant(&n, &watched.borrow()) {
                             due.get_or_insert(Instant::now() + COALESCE);
                         }
                     }
-                    Ok(Notification::Overrun | Notification::Undecodable(_)) => {
-                        due.get_or_insert(Instant::now() + COALESCE);
-                    }
-                    Ok(_) => {}
                     Err(_) => break,
                 },
                 changed = watched.changed() => {
@@ -429,7 +479,24 @@ where
                 () = tokio::time::sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {
                     due = None;
                     let devices = watched.borrow_and_update().clone();
-                    if !send(read_all(&devices).await).await {
+                    // Read again while a change arrived during the reading
+                    // (Codex PK11B-T59), up to REREADS times; past that it
+                    // is published and the next reading follows.
+                    let mut reading = read_all(&devices).await;
+                    for attempt in 1..=REREADS {
+                        match changed_meanwhile(&mut sub, &devices) {
+                            Ok(false) => break,
+                            Ok(true) if attempt < REREADS => reading = read_all(&devices).await,
+                            Ok(true) => due = Some(Instant::now() + COALESCE),
+                            Err(_) => {
+                                if !send(reading).await {
+                                    return;
+                                }
+                                break 'follow;
+                            }
+                        }
+                    }
+                    if !send(reading).await {
                         return;
                     }
                 }
@@ -577,6 +644,26 @@ mod tests {
                 )),
             ),
             (flow(0b11), None),
+            (
+                flow(1 << 9),
+                Some((
+                    "filter flow, parent 1:, priority 49152",
+                    "hashes or maps conntrack fields",
+                    Verdict::Mark,
+                )),
+            ),
+            (
+                {
+                    let mut m = msg(RTM_NEWTFILTER, 0, 7, prio, "fw", None);
+                    m.payload[4..8].copy_from_slice(&MAGIC_BLOCK.to_ne_bytes());
+                    m
+                },
+                Some((
+                    "filter fw, block 7, priority 49152",
+                    "classifies by the packet mark",
+                    Verdict::Mark,
+                )),
+            ),
             (
                 msg(
                     RTM_NEWTFILTER,

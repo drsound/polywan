@@ -978,14 +978,16 @@ async fn marked_sockets_are_read_through_the_kernels_filter() {
     assert!(by_inode(unmarked.as_raw_fd()).is_none(), "unmarked");
 }
 
-/// FR-OFL-7, owner O7: the traffic-control reading of a device, from the
-/// kernel's dumps, finds every classifier by mark on the way out and none
-/// on the ingress side; CAKE's `fwmark` once the qdisc carries it.
+/// FR-OFL-7, owners O7 and O10: the traffic-control reading of a device,
+/// from the kernel's dumps, finds every classifier by mark or conntrack
+/// fields on the way out, a shared egress block's included, and none on
+/// the ingress side; CAKE's `fwmark` once the qdisc carries it.
 #[tokio::test]
 #[ignore = "needs root in a private network namespace"]
 async fn traffic_control_classifiers_by_mark_are_read() {
     use polywan::netlink::tc::{self, Verdict};
     private_netns();
+    let read = |index: u32| tc::read(index, tokio::time::Instant::now() + std::time::Duration::from_secs(2));
     ip("link add tcd0 type dummy");
     let t = |args: &str| sh(&format!("tc {args}"));
     t("qdisc add dev tcd0 root handle 1: htb default 10");
@@ -994,6 +996,7 @@ async fn traffic_control_classifiers_by_mark_are_read() {
     t("filter add dev tcd0 parent 1: protocol ip prio 1 handle 5 fw classid 1:10");
     t("filter add dev tcd0 parent 1:10 protocol ip prio 2 u32 match mark 0x1 0xff flowid 1:10");
     t("filter add dev tcd0 parent 10: protocol all prio 3 handle 1 flow hash keys mark divisor 1024");
+    t("filter add dev tcd0 parent 10: protocol all prio 8 handle 2 flow hash keys nfct-src divisor 1024");
     t("filter add dev tcd0 parent 1: protocol ip prio 7 u32 match ip dst 192.0.2.0/24 flowid 1:10");
     t("qdisc add dev tcd0 clsact");
     t("filter add dev tcd0 ingress protocol ip prio 4 handle 6 fw action pass");
@@ -1001,24 +1004,34 @@ async fn traffic_control_classifiers_by_mark_are_read() {
     t("filter add dev tcd0 egress protocol ip prio 6 matchall action pass");
     // Not /sys/class/net: sysfs shows the namespace it was mounted in.
     let index = nix::net::if_::if_nametoindex("tcd0").unwrap();
-    let client = Client::new().unwrap();
-    let got = tc::read(&client, index).await.unwrap();
+    let got = read(index).await.unwrap();
     let objects: Vec<&str> = got.iter().map(|c| c.object.as_str()).collect();
     assert_eq!(
         objects,
         [
             "filter basic, parent egress, priority 5",
             "filter flow, parent 10:, priority 3",
+            "filter flow, parent 10:, priority 8",
             "filter fw, parent 1:, priority 1",
             "filter u32, parent 1:10, priority 2",
         ],
         "{got:?}"
     );
     assert!(got.iter().all(|c| c.verdict == Verdict::Mark));
+    // A shared egress block: its filters come with the block's index
+    // (Codex PK11B-T56).
+    ip("link add tcd1 type dummy");
+    t("qdisc add dev tcd1 egress_block 7 clsact");
+    t("filter add block 7 protocol ip prio 9 handle 3 fw action pass");
+    let shared = nix::net::if_::if_nametoindex("tcd1").unwrap();
+    let got = read(shared).await.unwrap();
+    let objects: Vec<&str> = got.iter().map(|c| c.object.as_str()).collect();
+    assert_eq!(objects, ["filter fw, block 7, priority 9"], "{got:?}");
+    ip("link del tcd1");
     t("qdisc del dev tcd0 root");
     t("qdisc add dev tcd0 root handle 2: cake bandwidth 10mbit");
     assert!(
-        tc::read(&client, index)
+        read(index)
             .await
             .unwrap()
             .iter()
@@ -1026,7 +1039,7 @@ async fn traffic_control_classifiers_by_mark_are_read() {
     );
     t("qdisc del dev tcd0 root");
     t("qdisc add dev tcd0 root handle 2: cake bandwidth 10mbit fwmark 0xf0");
-    let got = tc::read(&client, index).await.unwrap();
+    let got = read(index).await.unwrap();
     assert!(
         got.iter()
             .any(|c| c.object == "qdisc cake 2:" && c.what == "fwmark 0xf0"),

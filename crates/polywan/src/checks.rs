@@ -310,7 +310,7 @@ pub fn offload_tc(found: &[crate::offload::scan::Found], mode: FlowOffload) -> F
         let object = Object::new(ObjectKind::Interface, i);
         let cake = x.rule.starts_with("qdisc cake");
         // Flower's conntrack keys (owner 2026-11-02).
-        let ct = x.what == "matches conntrack fields";
+        let ct = x.what.ends_with("conntrack fields");
         match code {
             Code::OffloadTcMarkFilter => {
                 let core = if cake {
@@ -355,6 +355,117 @@ pub fn offload_tc(found: &[crate::offload::scan::Found], mode: FlowOffload) -> F
             ),
             _ => {}
         }
+    }
+    f
+}
+
+/// FR-OFL-7's routing causes, over the view: rules of other software
+/// (another protocol than `protocol`, the kernel's VRF rules aside) that
+/// route by protocol, ports, input or output interface (`lo` included) or
+/// TOS, and routes with a TOS, which the flowtable's reverse lookup does
+/// not reproduce (`offload_foreign_routing`); such rules that route by
+/// `fwmark` without selecting a declared overlay's mark (`marks`: value and
+/// mask) give `offload_fwmark_rule`, which never suspends. With `offload`
+/// false, nothing.
+pub fn offload_routing(
+    system: &System,
+    protocol: u8,
+    marks: &[(u32, u32)],
+    mode: FlowOffload,
+    offload: bool,
+) -> Findings {
+    use netlink_packet_route::rule::RuleAttribute;
+    let mut f = Findings::default();
+    if !offload {
+        return f;
+    }
+    let auto = mode == FlowOffload::Auto;
+    let why = "Why: the flowtable chooses an accelerated connection's return route once, with a lookup that does not reproduce this selector, so its packets can take another route than the rule gives them.";
+    let on_note = " Set flow_offload = \"on\" to keep offload active anyway: accelerated connections then may not follow the rule.";
+    for r in system.rules.iter().filter(|r| r.protocol != protocol && !r.l3mdev) {
+        let m = &r.message;
+        let mut by = Vec::new();
+        let (mut mark, mut mask) = (None, None);
+        for a in &m.attributes {
+            match a {
+                RuleAttribute::IpProtocol(p) => by.push(format!("protocol {}", u8::from(*p))),
+                RuleAttribute::SourcePortRange(_) | RuleAttribute::DestinationPortRange(_) => {
+                    by.push("ports".to_owned())
+                }
+                RuleAttribute::Iifname(n) => by.push(format!("input interface {n}")),
+                RuleAttribute::Oifname(n) => by.push(format!("output interface {n}")),
+                RuleAttribute::FwMark(v) => mark = Some(*v),
+                RuleAttribute::FwMask(v) => mask = Some(*v),
+                _ => {}
+            }
+        }
+        if m.header.tos != 0 {
+            by.push(format!("TOS {:#04x}", m.header.tos));
+        }
+        by.dedup();
+        let object = Object::new(ObjectKind::Rule, &format!("{} priority {}", r.family, r.priority));
+        if !by.is_empty() {
+            let core = format!(
+                "the {} rule at priority {} routes by {}",
+                r.family.title(),
+                r.priority,
+                by.join(", ")
+            );
+            let summary = if auto {
+                format!("flow offload is suspended: {core}")
+            } else {
+                format!("{core}, which accelerated connections may not follow")
+            };
+            f.summarised(
+                Code::OffloadForeignRouting,
+                CheckSeverity::Warning,
+                object.clone(),
+                summary,
+                format!(
+                    "Route by source or destination address instead, or remove the rule. {why}{}",
+                    if auto { on_note } else { "" }
+                ),
+            );
+        }
+        if let Some(v) = mark.filter(|v| *v != 0 || mask.is_some()) {
+            let k = mask.unwrap_or(u32::MAX);
+            let overlay = marks.iter().any(|&(value, m)| k & m == m && v & m == value);
+            if !overlay {
+                f.summarised(
+                    Code::OffloadFwmarkRule,
+                    CheckSeverity::Warning,
+                    object,
+                    format!("the {} rule at priority {} routes by fwmark {v:#x}/{k:#x}, which accelerated packets may not carry", r.family.title(), r.priority),
+                    "If the mark is set once per connection and restored from the connection mark, nothing needs changing; otherwise route by address, or set flow_offload = \"off\". Why: accelerated packets skip the firewall rules that set the mark, and the flowtable keeps the routes it chose when it admitted the connection.".to_owned(),
+                );
+            }
+        }
+    }
+    for route in system.routes.values().filter(|r| r.tos != 0 && r.protocol != protocol) {
+        let to = route
+            .destination
+            .map_or_else(|| "default".to_owned(), |(a, l)| format!("{a}/{l}"));
+        let core = format!(
+            "the {} route to {to} in table {} has TOS {:#04x}",
+            route.family.title(),
+            route.table,
+            route.tos
+        );
+        let summary = if auto {
+            format!("flow offload is suspended: {core}")
+        } else {
+            format!("{core}, which accelerated connections may not follow")
+        };
+        f.summarised(
+            Code::OffloadForeignRouting,
+            CheckSeverity::Warning,
+            Object::new(ObjectKind::Route, &format!("{} table {} {to} tos {:#04x}", route.family, route.table, route.tos)),
+            summary,
+            format!(
+                "Remove the TOS from the route, or the route. Why: the flowtable chooses an accelerated connection's routes once, with a lookup that does not reproduce the TOS, so its packets can take another route.{}",
+                if auto { on_note } else { "" }
+            ),
+        );
     }
     f
 }
@@ -1353,6 +1464,91 @@ pub fn forwarding(read: impl Fn(&str) -> std::io::Result<String>) -> Vec<Family>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FR-OFL-7's routing causes: other software's rules by protocol, ports,
+    /// interfaces or TOS suspend with "auto"; a fwmark rule warns unless it
+    /// selects a declared overlay's mark; PolyWAN's rules and VRF rules are
+    /// never causes; nothing without offload.
+    #[test]
+    fn offload_routing_causes() {
+        use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleMessage};
+        let rule = |priority: u32, protocol: u8, tos: u8, attributes: Vec<RuleAttribute>| {
+            let mut m = RuleMessage::default();
+            m.header.family = netlink_packet_route::AddressFamily::Inet;
+            m.header.action = RuleAction::ToTable;
+            m.header.tos = tos;
+            m.attributes = attributes;
+            m.attributes.push(RuleAttribute::Priority(priority));
+            m.attributes.push(RuleAttribute::Protocol(protocol.into()));
+            m.attributes.push(RuleAttribute::Table(100));
+            crate::netlink::msg::ObservedRule::parse(&m).unwrap()
+        };
+        let s = System {
+            rules: vec![
+                rule(100, 4, 0, vec![RuleAttribute::Iifname("eth1".into())]),
+                rule(101, 4, 0x10, vec![]),
+                rule(102, 249, 0, vec![RuleAttribute::Oifname("eth2".into())]),
+                rule(
+                    103,
+                    4,
+                    0,
+                    vec![RuleAttribute::FwMark(0x10), RuleAttribute::FwMask(0xff)],
+                ),
+                rule(
+                    104,
+                    4,
+                    0,
+                    vec![RuleAttribute::FwMark(0x80000), RuleAttribute::FwMask(0xff0000)],
+                ),
+                rule(
+                    105,
+                    4,
+                    0,
+                    vec![RuleAttribute::IpProtocol(netlink_packet_route::IpProtocol::Tcp)],
+                ),
+            ],
+            ..System::default()
+        };
+        let tailscale = [(0x80000, 0xff0000)];
+        let f = offload_routing(&s, 249, &tailscale, FlowOffload::Auto, true);
+        let got: Vec<(Code, String)> = f
+            .items
+            .iter()
+            .map(|d| (d.code, d.object.name.as_str().to_owned()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Code::OffloadForeignRouting, "ipv4 priority 100".to_owned()),
+                (Code::OffloadForeignRouting, "ipv4 priority 101".to_owned()),
+                (Code::OffloadFwmarkRule, "ipv4 priority 103".to_owned()),
+                (Code::OffloadForeignRouting, "ipv4 priority 105".to_owned()),
+            ],
+            "{f:?}"
+        );
+        assert!(
+            f.items[0]
+                .summary
+                .as_deref()
+                .unwrap()
+                .starts_with("flow offload is suspended: the IPv4 rule at priority 100 routes by input interface eth1")
+        );
+        assert!(f.items[1].summary.as_deref().unwrap().contains("routes by TOS 0x10"));
+        assert!(f.items[2].summary.as_deref().unwrap().contains("fwmark 0x10/0xff"));
+        let on = offload_routing(&s, 249, &tailscale, FlowOffload::On, true);
+        assert!(
+            on.items[0]
+                .summary
+                .as_deref()
+                .unwrap()
+                .ends_with("which accelerated connections may not follow")
+        );
+        assert!(
+            offload_routing(&s, 249, &tailscale, FlowOffload::Auto, false)
+                .items
+                .is_empty()
+        );
+    }
 
     /// Night decision 20: "on" below offload's kernel floor warns; "auto",
     /// a supported kernel, or no forwarding does not.

@@ -311,6 +311,11 @@ pub struct Runtime {
     pub tc_generation: u64,
     pub tc_watched: BTreeSet<u32>,
     pub tc_synced: bool,
+    /// Each watched device's last complete reading, and the error of a
+    /// later one that failed: a failure adds "inspection incomplete"
+    /// without clearing what the device showed (Codex PK11B-T58).
+    pub tc_read: BTreeMap<u32, Vec<crate::netlink::tc::Classifier>>,
+    pub tc_failed: BTreeMap<u32, String>,
     /// PolyWAN's own failures (FR-OFL-9, design note 11 D9): whether the
     /// kernel may hold the offload objects (a change carrying them was
     /// dispatched since the last removal verified by reading back); whether
@@ -466,6 +471,8 @@ impl Runtime {
             tc_generation: 0,
             tc_watched: BTreeSet::new(),
             tc_synced: false,
+            tc_read: BTreeMap::new(),
+            tc_failed: BTreeMap::new(),
             neigh_overflow: None,
             may_hold: false,
             unfenced,
