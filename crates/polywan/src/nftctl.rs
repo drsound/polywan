@@ -379,46 +379,53 @@ pub async fn run_within(nft: &Path, args: &[&str], input: Option<&str>, deadline
     let started = std::time::Instant::now();
     let outcome = tokio::time::timeout(deadline, work).await;
     tracing::debug!(args = ?args, elapsed = ?started.elapsed(), "nft ran");
-    // A child that did not finish is ended and reaped before it is
-    // retired: its transaction, committed or not, is then queued before the
-    // retirement (PK7-D22). One that cannot be reaped stays recognised
-    // until [`OWN_FOR`] passes.
-    let ended = match outcome {
-        Ok(Ok(_)) => true,
-        _ => {
-            if let Some(pid) = child_pid {
-                kill_group(pid);
-            }
-            let _ = child.start_kill();
-            tokio::time::timeout(REAP, child.wait()).await.is_ok_and(|r| r.is_ok())
-        }
-    };
-    // Nothing of its process group may still commit once it is retired: a
-    // script's `nft` left running is ended too (CG-R13).
-    let ended = ended
-        && match child_pid {
+    let succeeded = matches!(&outcome, Ok(Ok((status, _, _))) if status.success());
+    let retire = child_pid.and_then(|pid| RETIRE.get().map(|tx| (pid, tx.clone())));
+    if matches!(outcome, Ok(Ok(_))) {
+        // Nothing of its process group may still commit once it is retired:
+        // a script's `nft` left running is ended too (CG-R13).
+        let ended = match child_pid {
             Some(pid) => group_gone(pid).await,
             None => false,
         };
-    let succeeded = matches!(&outcome, Ok(Ok((status, _, _))) if status.success());
-    if let (Some(pid), Some(tx)) = (child_pid, RETIRE.get()) {
-        if ended {
+        if let Some((pid, tx)) = retire {
             IN_TRANSIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if tx.send((pid, succeeded)).is_err() {
-                IN_TRANSIT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                settled().notify_waiters();
+            if ended {
+                send_retirement(&tx, pid, succeeded);
+            } else {
+                hold_retirement(tx, pid, succeeded, held(child, pid));
             }
-        } else {
-            // CG-R14: a child or group that outlives the reap bound keeps
-            // its retirement in transit, so that no application starts,
-            // until nothing of it can commit any more.
-            let gone = move || {
-                let _ = child.start_kill();
-                kill_group(pid);
-                matches!(child.try_wait(), Ok(Some(_))) && !group_alive(pid)
-            };
-            hold_retirement(tx.clone(), pid, succeeded, gone);
         }
+    } else {
+        // A child that did not finish is ended and reaped before it is
+        // retired: its transaction, committed or not, is then queued before
+        // the retirement (PK7-D22). The ending runs apart, its retirement
+        // counted in transit at once so that no application starts
+        // meanwhile, and the caller has its error at the deadline (Codex
+        // PK11B-T55: the scanner's budget). One that cannot be reaped
+        // within [`REAP`] stays recognised until [`OWN_FOR`] passes.
+        if let Some(pid) = child_pid {
+            kill_group(pid);
+        }
+        let _ = child.start_kill();
+        if retire.is_some() {
+            IN_TRANSIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        tokio::spawn(async move {
+            let reaped = tokio::time::timeout(REAP, child.wait()).await.is_ok_and(|r| r.is_ok());
+            let ended = reaped
+                && match child_pid {
+                    Some(pid) => group_gone(pid).await,
+                    None => false,
+                };
+            if let Some((pid, tx)) = retire {
+                if ended {
+                    send_retirement(&tx, pid, succeeded);
+                } else {
+                    hold_retirement(tx, pid, succeeded, held(child, pid));
+                }
+            }
+        });
     }
     match outcome {
         Err(_) => Err(format!("nft did not finish within {} ms", deadline.as_millis())),
@@ -463,16 +470,35 @@ async fn group_gone(pgid: u32) -> bool {
     false
 }
 
+/// Queues a retirement the caller counted in transit (the retirer takes
+/// the count over).
+fn send_retirement(tx: &tokio::sync::mpsc::UnboundedSender<(u32, bool)>, pid: u32, succeeded: bool) {
+    if tx.send((pid, succeeded)).is_err() {
+        IN_TRANSIT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        settled().notify_waiters();
+    }
+}
+
+/// [`hold_retirement`]'s test for a child or group that outlived the reap
+/// bound (CG-R14): it keeps killing both until nothing of them is left.
+fn held(mut child: tokio::process::Child, pid: u32) -> impl FnMut() -> bool + Send + 'static {
+    move || {
+        let _ = child.start_kill();
+        kill_group(pid);
+        matches!(child.try_wait(), Ok(Some(_))) && !group_alive(pid)
+    }
+}
+
 /// Keeps a retirement in transit while `gone` (which keeps killing) says
 /// that something of the child can still commit, checked every second,
-/// then sends it (CG-R14). Applications wait meanwhile ([`retiring`]).
+/// then sends it (CG-R14). Applications wait meanwhile ([`retiring`]): the
+/// caller has counted it in transit.
 fn hold_retirement(
     tx: tokio::sync::mpsc::UnboundedSender<(u32, bool)>,
     pid: u32,
     succeeded: bool,
     mut gone: impl FnMut() -> bool + Send + 'static,
 ) {
-    IN_TRANSIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     tracing::warn!(
         pid,
         "an nft process PolyWAN started outlived its deadline: nftables changes wait until it has ended"
@@ -1171,6 +1197,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Codex PK11B-T55: a run that outlives its deadline gives its error at
+    /// the deadline; the ending of its process group runs apart.
+    #[tokio::test]
+    async fn a_run_past_its_deadline_answers_at_the_deadline() {
+        // A root-owned directory (the test binary's), as `nft_path` needs.
+        let dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("polywan-nftctl-deadline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("nft");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30 &\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        let r = run_within(&script, &["list", "ruleset"], None, Duration::from_millis(200)).await;
+        let elapsed = started.elapsed();
+        assert!(r.as_ref().is_err_and(|e| e.contains("did not finish")), "{r:?}");
+        assert!(elapsed < Duration::from_millis(400), "{elapsed:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// CG-R14: while something of a child can still commit, its retirement
     /// stays in transit (no application starts); it is sent once nothing
     /// is left.
@@ -1186,6 +1234,7 @@ mod tests {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let left = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(3));
             let l = std::sync::Arc::clone(&left);
+            IN_TRANSIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             hold_retirement(tx, 4_000_031, false, move || {
                 l.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) <= 1
             });
