@@ -275,6 +275,15 @@ fn reason_texts(r: &OffloadReason, cfg: &Resolved, udp: Option<(u64, u64)>) -> O
                 "Look in the log for the nftables error; offload tries again by itself at the next full check, within {reconcile}; everything else works as it is. Why: PolyWAN's table with the offload objects was refused twice, and without them it applied, so PolyWAN keeps it without them rather than hold back the kill switch and routing."
             ),
         ),
+        // D11 (owner, 2026-11-02; texts awaiting the owner's approval).
+        Code::OffloadRetirementStorm => (
+            if cfg.routing.flow_offload == crate::config::FlowOffload::On {
+                "accelerated connections were returned to the normal path more than 60 times in 30 s, which costs more than offload saves".to_owned()
+            } else {
+                "flow offload is suspended: accelerated connections were returned to the normal path more than 60 times in 30 s".to_owned()
+            },
+            "Look in the status (offload.retirements) for the cause that keeps recurring, usually routes or rules that another program changes again and again, nftables changes, or devices whose addresses move, and stop it from repeating. Why: each return sends every accelerated connection through the normal path again before it is accelerated anew; more than about two per second costs more processor time than offload saves. Offload resumes by itself after a minute with at most 6 returns.".to_owned(),
+        ),
         Code::OffloadResync => (
             "flow offload is suspended while PolyWAN reads the system again after lost notifications".to_owned(),
             "Nothing to do: offload resumes once the reading completes. Why: the kernel dropped notifications that tell PolyWAN when to return accelerated connections to the normal path.".to_owned(),

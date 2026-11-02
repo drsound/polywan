@@ -3624,3 +3624,87 @@ fn as74_bridge_filtering_suspends_its_bridge() -> Result<()> {
     }
     Ok(())
 }
+
+/// AS-74 (part, FR-OFL-7, D11; owner 2026-11-02): another program changing
+/// nftables ten times a second suspends offload with
+/// `offload_retirement_storm` once more than 60 retirements began within
+/// 30 s; the changes go on while suspended (counted as the retirements
+/// they would have begun), and offload resumes a minute after they stop.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_a_retirement_storm_suspends_until_a_quiet_minute() -> Result<()> {
+    let t = build();
+    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    wait_quiet(&t, &f)?;
+    t.router()
+        .sh("nft add table inet storm && nft add chain inet storm c")?;
+    let churn = |seconds: u32| {
+        t.router().sh(&format!(
+            "for i in $(seq 1 {}); do nft add rule inet storm c counter; sleep 0.1; done",
+            seconds * 10
+        ))
+    };
+    let started = std::time::Instant::now();
+    churn(9)?;
+    let mut last = serde_json::Value::Null;
+    f.wait_status(&t, "a storm", Duration::from_secs(5), |s| {
+        last = s["offload"].clone();
+        s["offload"]["state"] == "suspended"
+            && s["offload"]["reasons"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|x| x["code"] == "offload_retirement_storm"))
+    })
+    .with_context(|| format!("{last:#}\n{}", log_tail(&f)))?;
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(!flowtable_exists(&t)?);
+    // Changes while suspended keep it: 10 s more.
+    churn(10)?;
+    let stopped = std::time::Instant::now();
+    assert_eq!(f.status()?["offload"]["state"], "suspended");
+    f.wait_status(&t, "the storm's end", Duration::from_secs(75), |s| {
+        last = s["offload"].clone();
+        s["offload"]["state"] == "active"
+    })
+    .with_context(|| format!("{last:#}"))?;
+    assert!(
+        stopped.elapsed() >= Duration::from_secs(55),
+        "resumed {:?} after the changes stopped",
+        stopped.elapsed()
+    );
+    t.wait_for("the flowtable again", Duration::from_secs(5), || flowtable_exists(&t))?;
+    t.router().sh("nft delete table inet storm")?;
+    Ok(())
+}
+
+/// FR-CFG-8 and FR-OFL-8 (owner, Codex PK11B-T70): online `check-config`
+/// whose `nft list ruleset` fails while the other listings work says that
+/// it cannot tell whether the ruleset suits offload, and still accepts.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn check_config_says_when_the_ruleset_cannot_be_listed() -> Result<()> {
+    let t = build();
+    let f = t.prepare_polywan("")?;
+    let (wrapper, flag) = nft_wrapper(&t, &f, &["list ruleset"], NFT_FAILS)?;
+    let firewall = format!("[firewall]\nnft_path = \"{}\"\n", wrapper.display());
+    f.write_config(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "",
+        &firewall,
+    ))?;
+    let f = start_prepared(&t, f)?;
+    std::fs::write(&flag, "")?;
+    let out = f.cli_config(&["check-config"]);
+    std::fs::remove_file(&flag)?;
+    let out = out?;
+    let text = polywan::output_text(&out);
+    assert!(
+        out.status.success()
+            && text.contains("offload_inspection_incomplete")
+            && text.contains("PolyWAN cannot tell whether the nftables ruleset suits flow offload: cannot list it (")
+            && text.contains("injected nft failure"),
+        "{text}"
+    );
+    Ok(())
+}

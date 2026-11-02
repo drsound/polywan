@@ -17,6 +17,7 @@ pub mod retire;
 pub mod scan;
 pub mod state;
 pub mod status;
+pub mod storm;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -277,6 +278,8 @@ pub struct Runtime {
     pub kernel: Option<Release>,
     pub state: state::Offload,
     pub retire: retire::Retirements,
+    /// The retirement storm's counts (D11).
+    pub storm: storm::Storm,
     /// The last plan: each configured interface's eligibility (FR-OFL-3).
     pub plan: Option<Plan>,
     /// A replacement carrying the objects completed since the start: the
@@ -459,6 +462,7 @@ impl Runtime {
             kernel,
             state: state::Offload::default(),
             retire: retire::Retirements::default(),
+            storm: storm::Storm::default(),
             plan: None,
             started: false,
             neigh: neigh::Cache::default(),

@@ -2087,7 +2087,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     let derived = crate::overlay::derive(cfg, &system, &devices);
     f.extend(crate::overlay::checks(cfg, &system, &derived, true, true));
     f.extend(checks::hypothetical(
-        offload_checks(cfg, &system, &devices, ruleset.as_ref().ok(), runtime_dir).await,
+        offload_checks(cfg, &system, &devices, &ruleset, runtime_dir).await,
     ));
     f.extend(crate::endpoints::checks(cfg));
     // FR-KS-12: the local networks as the kill switch derives them, the
@@ -2265,10 +2265,11 @@ async fn offload_checks(
     cfg: &Resolved,
     system: &System,
     devices: &crate::overlay::Devices,
-    ruleset: Option<&serde_json::Value>,
+    listing: &std::result::Result<serde_json::Value, String>,
     runtime_dir: &Path,
 ) -> checks::Findings {
     use crate::offload::{self, scan};
+    let ruleset = listing.as_ref().ok();
     let mut f = checks::Findings::default();
     let names = nft::Snapshot::from_config(cfg);
     let kernel = offload::kernel::Release::running();
@@ -2328,7 +2329,7 @@ async fn offload_checks(
             marks.iter().map(|(_, v, _)| *v).collect(),
             field,
         );
-        let found = scan::scan(
+        let mut found = scan::scan(
             &scan::Inputs {
                 ruleset,
                 sets: &sources.sets,
@@ -2338,6 +2339,17 @@ async fn offload_checks(
             },
             &scope,
         );
+        // A failed listing is said, not only logged (owner, Codex
+        // PK11B-T70): the approved "cannot tell" text.
+        if let Err(e) = listing {
+            found.push(scan::Found {
+                code: Code::OffloadInspectionIncomplete,
+                interface: None,
+                place: "the nftables ruleset".to_owned(),
+                rule: String::new(),
+                what: format!("cannot list it ({e})"),
+            });
+        }
         f.extend(checks::offload_scan(&found, cfg.routing.flow_offload, active));
     }
     if !active {
@@ -7491,6 +7503,9 @@ impl Daemon {
                         });
                         retirement = true;
                     }
+                    if retirement {
+                        rt.storm.began(std::time::Instant::now());
+                    }
                     // A replacement without the objects discharges the
                     // pending events at its verified success, not at its
                     // dispatch (security review 11a 3b1, M2).
@@ -7533,6 +7548,13 @@ impl Daemon {
         if self.offload.is_none() {
             return;
         }
+        // D11 (owner, 2026-11-02): more than 60 retirements begun within
+        // 30 s, until 60 s pass with at most 6; only while offload can run.
+        let storm = self.offload.as_mut().is_some_and(|rt| {
+            crate::offload::inactive(&self.cfg, rt.kernel.as_ref()).is_none()
+                && rt.storm.evaluate(std::time::Instant::now())
+        });
+        self.offload_reason(Code::OffloadRetirementStorm, storm);
         // The generator's names (`TableInputs::snapshot`).
         let names = nft::Snapshot::from_config(&self.cfg);
         let configured = crate::offload::Runtime::ppp_configured(&names, &self.system.links);
@@ -7717,7 +7739,13 @@ impl Daemon {
             if installed {
                 debug!("offload retirement event: cause {}", cause.as_str());
             }
-            rt.retire.event(cause, std::time::Instant::now(), installed);
+            let now = std::time::Instant::now();
+            rt.retire.event(cause, now, installed);
+            // While the objects are out, the retirements this event would
+            // have begun keep the storm's count (D11).
+            if !installed {
+                rt.storm.uninstalled_event(now);
+            }
         }
     }
 
@@ -9524,6 +9552,13 @@ impl Daemon {
                         .as_ref()
                         .filter(|r| r.reply.is_some())
                         .map(|r| r.since + crate::api::RESET_WAIT),
+                )
+                // D11: a storm's end once its retirements age out.
+                .chain(
+                    self.offload
+                        .as_ref()
+                        .and_then(|rt| rt.storm.next_wake())
+                        .map(Instant::from_std),
                 )
                 // FR-OFL-5: a batch's beginning; one already due waits for
                 // the completion that holds it.
