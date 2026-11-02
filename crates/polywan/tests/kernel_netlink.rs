@@ -1045,5 +1045,20 @@ async fn traffic_control_classifiers_by_mark_are_read() {
             .any(|c| c.object == "qdisc cake 2:" && c.what == "fwmark 0xf0"),
         "{got:?}"
     );
+    // CAKE's nat with per-host isolation (owner 2026-11-02), cleared by
+    // `nonat`; with per-flow isolation nothing.
+    t("qdisc del dev tcd0 root");
+    t("qdisc add dev tcd0 root handle 3: cake bandwidth 10mbit dual-srchost nat");
+    let got = read(index).await.unwrap();
+    assert!(
+        got.iter().any(|c| c.object == "qdisc cake 3:" && c.what == "nat"),
+        "{got:?}"
+    );
+    // The clsact filters above stay: only the qdisc's verdicts change.
+    let qdiscs = |got: Vec<tc::Classifier>| got.into_iter().filter(|c| c.object.starts_with("qdisc")).count();
+    t("qdisc change dev tcd0 root cake nonat");
+    assert_eq!(qdiscs(read(index).await.unwrap()), 0);
+    t("qdisc change dev tcd0 root cake nat flows");
+    assert_eq!(qdiscs(read(index).await.unwrap()), 0);
     ip("link del tcd0");
 }

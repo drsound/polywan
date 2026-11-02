@@ -45,7 +45,13 @@ const ROOT: u32 = 0xffff_ffff;
 const INGRESS: u32 = 0xffff_fff1;
 const CLSACT_EGRESS: u32 = 0xffff_fff3;
 
+const TCA_CAKE_FLOW_MODE: u16 = 5;
+const TCA_CAKE_NAT: u16 = 11;
 const TCA_CAKE_FWMARK: u16 = 18;
+/// CAKE's flow modes that isolate hosts (srchost, dsthost, hosts,
+/// dual-srchost, dual-dsthost, triple-isolate, its default).
+const CAKE_FLOW_HOSTS: [u32; 6] = [1, 2, 3, 5, 6, 7];
+const CAKE_FLOW_TRIPLE: u32 = 7;
 const TCA_FLOW_KEYS: u16 = 1;
 const FLOW_KEY_MARK: u32 = 7;
 const TCA_U32_MARK: u16 = 10;
@@ -170,29 +176,47 @@ pub struct Classifier {
     pub verdict: Verdict,
 }
 
-/// A qdisc's verdict: CAKE with a non-zero `fwmark` mask (owner O7; a
-/// qdisc added again without the option shows `fwmark 0`).
-pub fn qdisc(m: &TcRaw) -> Result<Option<Classifier>, String> {
+/// A qdisc's verdicts: CAKE with a non-zero `fwmark` mask (owner O7; a
+/// qdisc added again without the option shows `fwmark 0`), and CAKE with
+/// `nat` and a per-host isolation (owner 2026-11-02: measured on 7.1 and
+/// 6.1, per-host fairness behind masquerade went from 50/50 to 80/20 with
+/// the flowtable, accelerated packets leaving without their conntrack
+/// entry).
+pub fn qdisc(m: &TcRaw) -> Result<Vec<Classifier>, String> {
     if m.kind_name()? != "cake" {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let Some(options) = m.attribute(TCA_OPTIONS)? else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
+    let object = format!("qdisc cake {}", handle(m.handle()));
+    let (mut fwmark, mut nat, mut mode) = (0u32, false, CAKE_FLOW_TRIPLE);
     for a in attributes(options, 0) {
         let (k, v) = a?;
-        if k == TCA_CAKE_FWMARK && v.len() >= 4 {
-            let mask = u32::from_ne_bytes([v[0], v[1], v[2], v[3]]);
-            if mask != 0 {
-                return Ok(Some(Classifier {
-                    object: format!("qdisc cake {}", handle(m.handle())),
-                    what: format!("fwmark {mask:#x}"),
-                    verdict: Verdict::Mark,
-                }));
-            }
+        let word = (v.len() >= 4).then(|| u32::from_ne_bytes([v[0], v[1], v[2], v[3]]));
+        match (k, word) {
+            (TCA_CAKE_FWMARK, Some(w)) => fwmark = w,
+            (TCA_CAKE_NAT, Some(w)) => nat = w != 0,
+            (TCA_CAKE_FLOW_MODE, Some(w)) => mode = w,
+            _ => {}
         }
     }
-    Ok(None)
+    let mut out = Vec::new();
+    if fwmark != 0 {
+        out.push(Classifier {
+            object: object.clone(),
+            what: format!("fwmark {fwmark:#x}"),
+            verdict: Verdict::Mark,
+        });
+    }
+    if nat && CAKE_FLOW_HOSTS.contains(&mode) {
+        out.push(Classifier {
+            object,
+            what: "nat".to_owned(),
+            verdict: Verdict::Mark,
+        });
+    }
+    Ok(out)
 }
 
 /// A filter's verdict. `fw` classifies by mark also without entries (its
@@ -317,8 +341,8 @@ pub fn classify(messages: &[TcRaw]) -> Result<Vec<Classifier>, String> {
     for m in messages {
         let c = match m.kind {
             RTM_NEWQDISC => qdisc(m)?,
-            RTM_NEWTFILTER => filter(m)?,
-            _ => None,
+            RTM_NEWTFILTER => filter(m)?.into_iter().collect(),
+            _ => Vec::new(),
         };
         out.extend(c);
     }
@@ -397,8 +421,7 @@ pub async fn read(ifindex: u32, until: Instant) -> Result<Vec<Classifier>, Strin
 pub type Reading = BTreeMap<u32, Result<Vec<Classifier>, String>>;
 
 /// Reads every device of `watched` within [`READ_BUDGET`].
-async fn read_all(watched: &BTreeSet<u32>) -> Reading {
-    let until = Instant::now() + READ_BUDGET;
+async fn read_all(watched: &BTreeSet<u32>, until: Instant) -> Reading {
     let mut out = Reading::new();
     for i in watched {
         out.insert(*i, read(*i, until).await);
@@ -409,13 +432,28 @@ async fn read_all(watched: &BTreeSet<u32>) -> Reading {
 /// Whether a notification queued up to the fence's marker concerns a
 /// watched device, a shared block, or was lost: a reading that ends then
 /// may have missed it.
-fn changed_meanwhile(sub: &mut Subscription, watched: &BTreeSet<u32>) -> std::io::Result<bool> {
+/// The watched devices a notification queued up to the fence's marker
+/// concerns (all of them for a shared block's or a loss).
+fn changed_meanwhile(sub: &mut Subscription, watched: &BTreeSet<u32>) -> std::io::Result<BTreeSet<u32>> {
     sub.mark()?;
-    let mut changed = false;
+    let mut changed = BTreeSet::new();
     loop {
         let (notifications, complete) = sub.drain(256)?;
         for n in notifications {
-            changed |= relevant(&n, watched);
+            match &n {
+                Notification::Message {
+                    message: Message::Tc(t),
+                    ..
+                } => match t.ifindex() {
+                    Some(MAGIC_BLOCK) => changed.extend(watched),
+                    Some(i) if watched.contains(&i) => {
+                        changed.insert(i);
+                    }
+                    _ => {}
+                },
+                Notification::Overrun | Notification::Undecodable(_) => changed.extend(watched),
+                Notification::Message { .. } => {}
+            }
         }
         if complete {
             return Ok(changed);
@@ -479,25 +517,39 @@ where
                 () = tokio::time::sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {
                     due = None;
                     let devices = watched.borrow_and_update().clone();
-                    // Read again while a change arrived during the reading
-                    // (Codex PK11B-T59), up to REREADS times; past that it
-                    // is published and the next reading follows.
-                    let mut reading = read_all(&devices).await;
+                    // Read again the devices a change reached during the
+                    // reading (Codex PK11B-T59), within one budget and up to
+                    // REREADS times; those still changing are published as
+                    // unread, so that their known causes stay, and read
+                    // again next (T63).
+                    let until = Instant::now() + READ_BUDGET;
+                    let mut reading = read_all(&devices, until).await;
+                    let mut lost = false;
                     for attempt in 1..=REREADS {
-                        match changed_meanwhile(&mut sub, &devices) {
-                            Ok(false) => break,
-                            Ok(true) if attempt < REREADS => reading = read_all(&devices).await,
-                            Ok(true) => due = Some(Instant::now() + COALESCE),
+                        let changed = match changed_meanwhile(&mut sub, &devices) {
+                            Ok(c) => c,
                             Err(_) => {
-                                if !send(reading).await {
-                                    return;
-                                }
-                                break 'follow;
+                                lost = true;
+                                devices.clone()
                             }
+                        };
+                        if changed.is_empty() {
+                            break;
                         }
+                        if attempt == REREADS || lost || Instant::now() >= until {
+                            for i in changed {
+                                reading.insert(i, Err("its traffic control kept changing while it was read".to_owned()));
+                            }
+                            due = Some(Instant::now() + COALESCE);
+                            break;
+                        }
+                        reading.extend(read_all(&changed, until).await);
                     }
                     if !send(reading).await {
                         return;
+                    }
+                    if lost {
+                        break 'follow;
                     }
                 }
             }
@@ -626,6 +678,40 @@ mod tests {
         let cases = [
             (cake(0xff), Some(("qdisc cake 1:", "fwmark 0xff", Verdict::Mark))),
             (cake(0), None),
+            (
+                msg(
+                    RTM_NEWQDISC,
+                    0x1_0000,
+                    ROOT,
+                    0,
+                    "cake",
+                    Some(
+                        [
+                            attr(TCA_CAKE_FLOW_MODE, &5u32.to_ne_bytes()),
+                            attr(TCA_CAKE_NAT, &1u32.to_ne_bytes()),
+                        ]
+                        .concat(),
+                    ),
+                ),
+                Some(("qdisc cake 1:", "nat", Verdict::Mark)),
+            ),
+            (
+                msg(
+                    RTM_NEWQDISC,
+                    0x1_0000,
+                    ROOT,
+                    0,
+                    "cake",
+                    Some(
+                        [
+                            attr(TCA_CAKE_FLOW_MODE, &4u32.to_ne_bytes()),
+                            attr(TCA_CAKE_NAT, &1u32.to_ne_bytes()),
+                        ]
+                        .concat(),
+                    ),
+                ),
+                None,
+            ),
             (msg(RTM_NEWQDISC, 0x1_0000, ROOT, 0, "htb", None), None),
             (
                 msg(RTM_NEWTFILTER, 0, 0x1_0000, prio, "fw", None),

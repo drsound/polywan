@@ -313,17 +313,23 @@ pub fn offload_tc(found: &[crate::offload::scan::Found], mode: FlowOffload) -> F
         let ct = x.what.ends_with("conntrack fields");
         match code {
             Code::OffloadTcMarkFilter => {
-                let core = if cake {
+                // CAKE's nat with a per-host isolation (owner 2026-11-02).
+                let nat = cake && x.what == "nat";
+                let core = if nat {
+                    format!("traffic control on {i} isolates hosts through conntrack ({}, nat){more}", x.rule)
+                } else if cake {
                     format!("traffic control on {i} classifies by the packet mark ({}, {}){more}", x.rule, x.what)
                 } else {
                     format!("traffic control on {i} {} ({}){more}", x.what, x.rule)
                 };
-                let summary = match (auto, ct) {
+                let summary = match (auto, ct || nat) {
                     (true, _) => format!("flow offload is suspended: {core}"),
                     (false, false) => format!("{core}, which accelerated packets do not carry"),
                     (false, true) => format!("{core}, which accelerated packets leave without"),
                 };
-                let mut remedy = if cake {
+                let mut remedy = if nat {
+                    format!("If per-host fairness is not needed, remove nat from {i}'s CAKE qdisc (tc qdisc change with nonat). Why: accelerated packets leave without their conntrack entry, so CAKE would see every host behind the NAT as one.")
+                } else if cake {
                     format!("Delete {i}'s CAKE qdisc and add it again without fwmark (tc qdisc change keeps the option), or classify by DSCP (diffserv). Why: accelerated packets skip the firewall rules that set the mark, so CAKE would put them in the tin of unmarked packets.")
                 } else if ct {
                     "Classify by DSCP or by addresses instead of conntrack fields, or remove the filter. Why: accelerated packets leave without their conntrack entry, so the filter would put them in another class.".to_owned()
@@ -331,7 +337,9 @@ pub fn offload_tc(found: &[crate::offload::scan::Found], mode: FlowOffload) -> F
                     "Classify by DSCP or by addresses instead of the packet mark, or remove the filter. Why: accelerated packets skip the firewall rules that set the mark, so the filter would put them in the class of unmarked packets.".to_owned()
                 };
                 if auto {
-                    remedy.push_str(if ct {
+                    remedy.push_str(if nat {
+                        " Set flow_offload = \"on\" to keep offload active anyway: accelerated connections then lose per-host fairness."
+                    } else if ct {
                         " Set flow_offload = \"on\" to keep offload active anyway: accelerated packets then go to another class."
                     } else {
                         " Set flow_offload = \"on\" to keep offload active anyway: accelerated packets then go to the class of unmarked packets."
@@ -396,6 +404,14 @@ pub fn offload_routing(
                 RuleAttribute::Oifname(n) => by.push(format!("output interface {n}")),
                 RuleAttribute::FwMark(v) => mark = Some(*v),
                 RuleAttribute::FwMask(v) => mask = Some(*v),
+                // FRA_DSCP and FRA_DSCP_MASK, which the crate keeps raw:
+                // the kernel dumps a DSCP rule with a TOS of 0 (Codex
+                // PK11B-T65).
+                RuleAttribute::Other(nla)
+                    if matches!(netlink_packet_core::Nla::kind(nla), 25 | 30) && !by.iter().any(|b| b == "DSCP") =>
+                {
+                    by.push("DSCP".to_owned());
+                }
                 _ => {}
             }
         }
@@ -427,8 +443,11 @@ pub fn offload_routing(
                 ),
             );
         }
-        if let Some(v) = mark.filter(|v| *v != 0 || mask.is_some()) {
-            let k = mask.unwrap_or(u32::MAX);
+        // The kernel's defaults: a mark without a mask matches it whole, a
+        // mask without a mark (`fwmark 0/MASK`) selects a zero value (Codex
+        // PK11B-T64); a mask of 0 selects nothing.
+        let k = mask.unwrap_or(if mark.unwrap_or(0) != 0 { u32::MAX } else { 0 });
+        if let Some(v) = (k != 0).then(|| mark.unwrap_or(0)) {
             let overlay = marks.iter().any(|&(value, m)| k & m == m && v & m == value);
             if !overlay {
                 f.summarised(
@@ -1506,6 +1525,14 @@ mod tests {
                     0,
                     vec![RuleAttribute::IpProtocol(netlink_packet_route::IpProtocol::Tcp)],
                 ),
+                rule(106, 4, 0, vec![RuleAttribute::FwMask(0xff)]),
+                rule(
+                    107,
+                    4,
+                    0,
+                    vec![RuleAttribute::Other(netlink_packet_core::DefaultNla::new(25, vec![10]))],
+                ),
+                rule(108, 4, 0, vec![RuleAttribute::FwMark(0)]),
             ],
             ..System::default()
         };
@@ -1523,6 +1550,8 @@ mod tests {
                 (Code::OffloadForeignRouting, "ipv4 priority 101".to_owned()),
                 (Code::OffloadFwmarkRule, "ipv4 priority 103".to_owned()),
                 (Code::OffloadForeignRouting, "ipv4 priority 105".to_owned()),
+                (Code::OffloadFwmarkRule, "ipv4 priority 106".to_owned()),
+                (Code::OffloadForeignRouting, "ipv4 priority 107".to_owned()),
             ],
             "{f:?}"
         );
