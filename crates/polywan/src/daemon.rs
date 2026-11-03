@@ -3165,7 +3165,10 @@ impl Daemon {
         let Some(ft) = self.nft_applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref()) else {
             return;
         };
-        let sets = nft::evidence_sets(&ft.inputs).into_iter().map(|e| e.name).collect();
+        let sets = nft::evidence_sets(&ft.inputs, &ft.families)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
         let seq = self.next_seq();
         if let Some(rt) = self.offload.as_mut() {
             rt.sample_flight = Some((seq, rt.sets_changes));

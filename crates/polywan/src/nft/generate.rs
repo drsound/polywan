@@ -1261,13 +1261,18 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
             "offload plan not installable (too many devices or an unlistable name): no offload object installed"
         ),
         Some(plan) => {
-            let o = Offload { plan, mask: g.mask };
+            let o = Offload {
+                plan,
+                mask: g.mask,
+                families: &g.managed,
+            };
             let (c, s) = o.evidence();
             counters.extend(c);
             sets.extend(s);
             flowtable = Some(Flowtable {
                 devices: plan.devices.iter().cloned().collect(),
                 inputs: plan.ends.keys().cloned().collect(),
+                families: g.managed.clone(),
             });
             chains.extend(o.chains());
         }
@@ -1285,10 +1290,11 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
 /// The two protocols offload accelerates (FR-OFL-4).
 const OFFLOAD_L4: [L4; 2] = [L4::Tcp, L4::Udp];
 
-/// Every evidence set's family, protocol and direction (FR-OFL-4), in the
-/// order of the sets, counters and leaf chains of a slot.
-fn evidence_kinds() -> impl Iterator<Item = (Family, L4, Direction)> {
-    Family::ALL.into_iter().flat_map(|f| {
+/// Every evidence set's family (of the managed `families`), protocol and
+/// direction (FR-OFL-4), in the order of the sets, counters and leaf
+/// chains of a slot.
+fn evidence_kinds(families: &[Family]) -> impl Iterator<Item = (Family, L4, Direction)> + '_ {
+    families.iter().copied().flat_map(|f| {
         OFFLOAD_L4
             .into_iter()
             .flat_map(move |p| [Direction::Original, Direction::Reply].map(|d| (f, p, d)))
@@ -1328,12 +1334,13 @@ pub struct EvidenceSet {
     pub direction: Direction,
 }
 
-/// The evidence sets of the eligible interfaces `inputs`, in slot order
-/// (a flowtable's [`Flowtable::inputs`]).
-pub fn evidence_sets<'a>(inputs: impl IntoIterator<Item = &'a String>) -> Vec<EvidenceSet> {
+/// The evidence sets of the eligible interfaces `inputs`, in slot order,
+/// for the managed `families` (a flowtable's [`Flowtable::inputs`] and
+/// [`Flowtable::families`]).
+pub fn evidence_sets<'a>(inputs: impl IntoIterator<Item = &'a String>, families: &[Family]) -> Vec<EvidenceSet> {
     let mut out = Vec::new();
     for (n, input) in inputs.into_iter().enumerate() {
-        for (f, p, d) in evidence_kinds() {
+        for (f, p, d) in evidence_kinds(families) {
             out.push(EvidenceSet {
                 name: evidence_set_name(n, f, p, d),
                 counter: evidence_counter(n, f, p, d),
@@ -1360,6 +1367,8 @@ pub fn evidence_counter(n: usize, f: Family, p: L4, d: Direction) -> String {
 struct Offload<'a> {
     plan: &'a OffloadPlan,
     mask: FwMask,
+    /// The managed families: only theirs are admitted (AS-45).
+    families: &'a [Family],
 }
 
 impl Offload<'_> {
@@ -1371,7 +1380,7 @@ impl Offload<'_> {
     fn evidence(&self) -> (Vec<Counter>, Vec<Set>) {
         let mut counters = Vec::new();
         let mut sets = Vec::new();
-        for e in evidence_sets(self.plan.ends.keys()) {
+        for e in evidence_sets(self.plan.ends.keys(), self.families) {
             let (f, p_, d_, input) = (e.family, e.protocol.word(), e.direction.word(), &e.input);
             counters.push(Counter {
                 name: e.counter,
@@ -1468,7 +1477,7 @@ impl Offload<'_> {
                 }
                 let field = self.field(&values);
                 let mut lines = Vec::new();
-                for f in Family::ALL {
+                for &f in self.families {
                     for p in OFFLOAD_L4 {
                         lines.push(Line::Rule(
                             Rule::new(vec![
@@ -1546,7 +1555,7 @@ impl Offload<'_> {
             };
             let mut dispatch = Vec::new();
             let mut leaves = Vec::new();
-            for (f, p, d) in evidence_kinds() {
+            for (f, p, d) in evidence_kinds(self.families) {
                 dispatch.push(Line::Rule(
                     Rule::new(vec![Match::NfProto(f), Match::L4(vec![p]), Match::Direction(d)])
                         .then(Verdict::Jump(leaf(f, p, d))),

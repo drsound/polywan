@@ -65,6 +65,8 @@ pub struct Flowtable {
     /// The eligible interfaces in slot order: the inputs of the evidence
     /// sets ([`super::evidence_sets`]); not rendered.
     pub inputs: Vec<String>,
+    /// The managed families, whose connections are admitted; not rendered.
+    pub families: Vec<Family>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
