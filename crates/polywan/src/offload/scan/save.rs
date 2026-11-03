@@ -338,6 +338,18 @@ fn meaning(target: bool, name: &str, opts: &[Opt]) -> Vec<Item> {
             }
             None => vec![C(Cond::Selector)],
         },
+        // `-m rt --rt-type 0` alone: RH0 only (owner, 2026-11-03).
+        (false, "rt") => {
+            let rh0 = matches!(opts, [o] if o.name == "--rt-type" && !o.neg && o.values == ["0"]);
+            vec![
+                C(Cond::Family { v4: false, v6: true }),
+                C(if rh0 {
+                    Cond::Rh0
+                } else {
+                    Cond::PerPacket("IPv6 extension headers")
+                }),
+            ]
+        }
         (false, "tcp") => {
             let mut v = vec![C(Cond::Proto(Protos { tcp: true, udp: false }))];
             for o in opts {

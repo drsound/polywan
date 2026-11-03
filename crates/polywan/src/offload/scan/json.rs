@@ -308,7 +308,7 @@ fn xt_needs_options(target: bool, name: &str) -> bool {
     if target {
         matches!(name, "CONNMARK" | "CT" | "MARK")
     } else {
-        matches!(name, "conntrack" | "state" | "mark" | "tcp")
+        matches!(name, "conntrack" | "state" | "mark" | "tcp" | "rt")
     }
 }
 
@@ -356,7 +356,7 @@ pub(super) fn xt_by_name(target: bool, name: &str) -> Option<Item> {
             "tcpmss" => C(Cond::PerPacket("the TCP MSS option")),
             "dscp" | "tos" | "ecn" => C(Cond::PerPacket("DSCP or ECN")),
             "ttl" | "hl" => C(Cond::PerPacket("the TTL")),
-            "frag" | "hbh" | "dst" | "rt" | "mh" | "ipv6header" => C(Cond::PerPacket("IPv6 extension headers")),
+            "frag" | "hbh" | "dst" | "mh" | "ipv6header" => C(Cond::PerPacket("IPv6 extension headers")),
             other => C(Cond::Unknown(format!("the iptables match {other}"))),
         }
     })
@@ -574,6 +574,14 @@ impl Ctx<'_> {
             }
         } else if let Some(p) = left.get("payload") {
             return payload(p, right, if named { "lookup" } else { op });
+        } else if left["exthdr"]["name"] == "rt" && left["exthdr"]["field"] == "type" {
+            // `rt type 0`: RH0 only, IPv6 only (owner, 2026-11-03).
+            out.push(Item::C(Cond::Family { v4: false, v6: true }));
+            if op == "==" && right.as_u64() == Some(0) {
+                Cond::Rh0
+            } else {
+                Cond::PerPacket("IPv6 extension headers")
+            }
         } else if let Some(k) = left["ct"]["key"].as_str() {
             match k {
                 "state" if typed => {

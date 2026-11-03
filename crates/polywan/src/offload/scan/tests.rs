@@ -824,3 +824,255 @@ fn syn_map_drops_follow_the_exception() {
         );
     }
 }
+
+/// FR-OFL-8's validation corpus (design note 11 D15): what each common
+/// product's rules give, as the daemon reads them (`nft -j -t list ruleset`,
+/// the named sets and maps `json::wanted` asks for, the iptables-nft tables
+/// one by one), on both nftables versions. Fixtures from
+/// `tests/scan/d15/`, each with its source.
+mod d15 {
+    use super::*;
+
+    pub(super) struct Fixture {
+        pub source: String,
+        pub ruleset: Value,
+        sets: Vec<Value>,
+        saves: Vec<(String, String, Result<String, String>)>,
+    }
+
+    pub(super) fn load(text: &str) -> Fixture {
+        let mut v = parse(text);
+        let sets = v["sets"].as_array().cloned().unwrap_or_default();
+        let saves = v["saves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let text = s[3].as_str().unwrap().to_owned();
+                (
+                    s[0].as_str().unwrap().to_owned(),
+                    s[1].as_str().unwrap().to_owned(),
+                    if s[2].as_bool().unwrap() { Ok(text) } else { Err(text) },
+                )
+            })
+            .collect();
+        Fixture {
+            source: v["source"].as_str().unwrap().to_owned(),
+            ruleset: v["ruleset"].take(),
+            sets,
+            saves,
+        }
+    }
+
+    /// The scan as the daemon runs it: only what `json::wanted` asks for.
+    pub(super) fn run(f: &Fixture, sc: &Scope) -> Vec<Found> {
+        let w = json::wanted(&f.ruleset);
+        let sets: Vec<Value> = f
+            .sets
+            .iter()
+            .filter(|l| {
+                l["nftables"].as_array().unwrap().iter().any(|o| {
+                    ["set", "map"].iter().any(|k| {
+                        let s = &o[*k];
+                        w.sets
+                            .iter()
+                            .any(|(fam, t, n, _)| s["family"] == *fam && s["table"] == *t && s["name"] == *n)
+                    })
+                })
+            })
+            .cloned()
+            .collect();
+        let saves: Vec<_> = f
+            .saves
+            .iter()
+            .filter(|(fam, t, _)| w.saves.contains(&(fam.clone(), t.clone())))
+            .cloned()
+            .collect();
+        scan(
+            &Inputs {
+                ruleset: Some(&f.ruleset),
+                sets: &sets,
+                nft_saved: &saves,
+                ..Inputs::default()
+            },
+            sc,
+        )
+    }
+
+    /// `scope` with declared overlays: configured interfaces that are no
+    /// end, and their transport marks.
+    pub(super) fn with_overlays(mut sc: Scope, overlays: &[&str], marks: &[u32]) -> Scope {
+        sc.configured.extend(overlays.iter().map(|s| (*s).to_owned()));
+        sc.overlay_marks = marks.to_vec();
+        sc
+    }
+
+    macro_rules! fixture {
+        ($name:literal) => {
+            [
+                include_str!(concat!("../../../tests/scan/d15/", $name, "-1.0.6.json")),
+                include_str!(concat!("../../../tests/scan/d15/", $name, "-1.1.7.json")),
+            ]
+        };
+    }
+    pub(super) use fixture;
+}
+
+/// FR-OFL-8's validation: the default rulesets of firewalld (its default
+/// zone, and a router's external and internal zones with a forwarding
+/// policy), ufw (enabled, and with routed traffic allowed), the default of
+/// nftables.service, OpenWrt's fw4, Tailscale (both firewall modes, its
+/// overlay declared) and a declared wg-quick full tunnel leave offload
+/// active without warnings, on both nftables versions; Docker's is
+/// `docker_and_libvirt_are_clean`.
+#[test]
+fn common_rulesets_are_clean() {
+    use d15::*;
+    let routerish = |up: &[&str], down: &[&str]| scope(up, down);
+    let tailscale = || {
+        with_overlays(
+            routerish(&["wana", "wanb", "ppp0"], &["lan"]),
+            &["tailscale0"],
+            &[0x8_0000],
+        )
+    };
+    let mut owrt = routerish(&["eth1"], &["br-lan"]);
+    owrt.bridges.insert("br-lan".into(), ["eth0".to_owned()].into());
+    owrt.devices.insert("eth0".into());
+    let cases: Vec<([&str; 2], Scope)> = vec![
+        (fixture!("nftables-service"), routerish(&["eth0"], &["lan0"])),
+        (
+            fixture!("wg-quick"),
+            with_overlays(routerish(&["eth0"], &["lan0"]), &["wg0"], &[0xca6c]),
+        ),
+        (fixture!("tailscale-nftables"), tailscale()),
+        (fixture!("tailscale-iptables"), tailscale()),
+        (fixture!("fwd-default"), routerish(&["eth0"], &["eth1"])),
+        (fixture!("fwd-router"), routerish(&["eth0"], &["eth1"])),
+        (fixture!("ufw-default"), routerish(&["eth0"], &["eth1"])),
+        (fixture!("ufw-router"), routerish(&["eth0"], &["eth1"])),
+        (fixture!("owrt"), owrt),
+    ];
+    for (texts, mut sc) in cases {
+        // The default field (FR-MARK-1).
+        sc.field = 0xff00_0000;
+        for text in texts {
+            let f = load(text);
+            let found = run(&f, &sc);
+            assert_eq!(codes(&found), [], "{}: {found:#?}", f.source);
+        }
+    }
+}
+
+/// Owner (2026-11-03): a drop or reject of RH0 packets alone is no cause,
+/// natively (`rt type 0`) and through iptables (`-m rt --rt-type 0`); any
+/// other routing-header match, or another effect, still is.
+#[test]
+fn rh0_drops_are_no_cause() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    let rt = |op: &str, v: u64| json!({"match": {"op": op, "left": {"exthdr": {"name": "rt", "field": "type"}}, "right": v}});
+    let est = json!({"match": {"op": "in", "left": {"ct": {"key": "state"}}, "right": ["established", "related"]}});
+    let rules = |first: Vec<Value>| {
+        forward(
+            "accept",
+            vec![
+                Value::Array(first),
+                Value::Array(vec![est.clone(), json!({"accept": null})]),
+            ],
+            vec![],
+        )
+    };
+    let established = |found: &[Found]| found.iter().filter(|f| f.code == Code::OffloadEstablishedRule).count();
+    for exempt in [
+        vec![rt("==", 0), json!({"drop": null})],
+        vec![
+            rt("==", 0),
+            json!({"counter": {"packets": 0, "bytes": 0}}),
+            json!({"reject": null}),
+        ],
+    ] {
+        let found = run(&rules(exempt.clone()), &sc);
+        assert_eq!(codes(&found), [], "{exempt:?}: {found:#?}");
+    }
+    for cause in [
+        vec![rt("==", 2), json!({"drop": null})],
+        vec![rt("!=", 0), json!({"drop": null})],
+        vec![
+            rt("==", 0),
+            json!({"match": {"op": "==", "left": {"meta": {"key": "length"}}, "right": 100}}),
+            json!({"drop": null}),
+        ],
+    ] {
+        let found = run(&rules(cause.clone()), &sc);
+        assert_eq!(established(&found), 1, "{cause:?}: {found:#?}");
+    }
+    // iptables, as ufw writes it, then variants.
+    let legacy = |rule: &str| {
+        let text = format!(
+            "*filter\n:FORWARD ACCEPT [0:0]\n{rule}\n-A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\nCOMMIT\n"
+        );
+        let legacy = vec![("ip6".to_owned(), "filter".to_owned(), Ok(text))];
+        scan(
+            &Inputs {
+                legacy: &legacy,
+                ..Inputs::default()
+            },
+            &sc,
+        )
+    };
+    for rule in [
+        "-A FORWARD -m rt --rt-type 0 -j DROP",
+        "-A FORWARD -i lan0 -m rt --rt-type 0 -j REJECT",
+    ] {
+        assert_eq!(codes(&legacy(rule)), [], "{rule}");
+    }
+    for rule in [
+        "-A FORWARD -m rt ! --rt-type 0 -j DROP",
+        "-A FORWARD -m rt --rt-type 0 --rt-segsleft 0 -j DROP",
+        "-A FORWARD -m rt --rt-type 2 -j DROP",
+        "-A FORWARD -m rt --rt-type 0 -j MARK --set-xmark 0x1/0xff",
+    ] {
+        assert!(!legacy(rule).is_empty(), "{rule}");
+    }
+}
+
+/// Docker beside Tailscale (Tailscale 1.104.1, Docker 29): in its `auto`
+/// mode, the default, tailscaled chooses nftables although Docker's
+/// iptables-nft rules are there, and writes native rules into their `ip
+/// filter` table, which `iptables-nft-save` then cannot list; the options
+/// of Docker's conntrack match stay unread (`offload_inspection_incomplete`).
+/// In its iptables mode the host is clean. Owner (2026-11-03): PolyWAN is to
+/// read the options it needs from the kernel when the listing fails; until
+/// then this case records the warning.
+#[test]
+fn docker_beside_tailscale() {
+    use d15::*;
+    let mut sc = with_overlays(
+        scope(&["wana", "wanb", "ppp0"], &["lan", "docker0"]),
+        &["tailscale0"],
+        &[0x8_0000],
+    );
+    sc.field = 0xff00_0000;
+    for (texts, clean) in [
+        (fixture!("tailscale-nftables-docker-after"), false),
+        (fixture!("tailscale-auto-docker-before"), false),
+        (fixture!("tailscale-iptables-docker-before"), true),
+    ] {
+        for text in texts {
+            let f = load(text);
+            let found = run(&f, &sc);
+            if clean {
+                assert_eq!(codes(&found), [], "{}: {found:#?}", f.source);
+            } else {
+                assert!(
+                    !found.is_empty()
+                        && found
+                            .iter()
+                            .all(|x| x.code == Code::OffloadInspectionIncomplete && x.place == "ip filter DOCKER-CT"),
+                    "{}: {found:#?}",
+                    f.source
+                );
+            }
+        }
+    }
+}

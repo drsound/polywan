@@ -702,6 +702,50 @@ fn tailscale_router(
     Ok(ts)
 }
 
+/// FR-OFL-8's validation corpus (design note 11 D15), run by hand:
+/// tailscaled's own rules on the router in each firewall mode, logged in to
+/// headscale, dumped by the script `POLYWAN_D15_DUMP` (run in the router's
+/// namespace with the prefix `POLYWAN_D15_OUT/NAME`); with
+/// `POLYWAN_D15_DOCKER`, an `iptables-nft-save` of Docker's rules, also
+/// beside them: loaded after tailscaled in nftables mode, and before it in
+/// its `auto` mode (which chooses its backend from what it finds). The case
+/// does nothing without the first two.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn d15_tailscale_rulesets() -> Result<()> {
+    let (Ok(dump), Ok(out)) = (std::env::var("POLYWAN_D15_DUMP"), std::env::var("POLYWAN_D15_OUT")) else {
+        return Ok(());
+    };
+    let docker = std::env::var("POLYWAN_D15_DOCKER").ok();
+    let mut runs = vec![
+        ("tailscale-nftables", "nftables", None),
+        ("tailscale-iptables", "iptables", None),
+    ];
+    if let Some(d) = &docker {
+        runs.push(("tailscale-nftables-docker-after", "nftables", Some((d.as_str(), false))));
+        runs.push(("tailscale-auto-docker-before", "auto", Some((d.as_str(), true))));
+        runs.push(("tailscale-iptables-docker-before", "iptables", Some((d.as_str(), true))));
+    }
+    for (name, mode, docker) in runs {
+        let t = build();
+        let load = |d: &str| t.router().sh(&format!("iptables-nft-restore --noflush < {d}"));
+        if let Some((d, true)) = docker {
+            load(d)?;
+        }
+        let hs = t.start_headscale(8080, None)?;
+        let ts = t.start_tailscaled_mode(Node::Router, "tailscale0", 41641, mode)?;
+        t.tailscale_up(&ts, &hs, "router", &[])?;
+        // Its rules are written once the engine is configured.
+        std::thread::sleep(Duration::from_secs(3));
+        if let Some((d, false)) = docker {
+            load(d)?;
+        }
+        t.router().sh(&format!("sh {dump} {out}/{name}"))?;
+        drop(ts);
+    }
+    Ok(())
+}
+
 /// AS-64 and AS-69 with tailscaled itself (namespace part): headscale and
 /// an exit node on the internet node, the control server by address on a
 /// port other than 443 (on 443: the next test); with the kill switch on, tailscaled started after

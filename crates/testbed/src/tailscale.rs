@@ -169,6 +169,12 @@ impl Topology {
     /// tailscaled on `node` with its device `tun` and UDP port `port`, its
     /// own state and socket, away from the host's message bus.
     pub fn start_tailscaled(&self, node: plan::Node, tun: &str, port: u16) -> Result<Tailscaled> {
+        self.start_tailscaled_mode(node, tun, port, "nftables")
+    }
+
+    /// [`Topology::start_tailscaled`] with its firewall mode
+    /// (`TS_DEBUG_FIREWALL_MODE`: `nftables`, `iptables` or `auto`).
+    pub fn start_tailscaled_mode(&self, node: plan::Node, tun: &str, port: u16, mode: &str) -> Result<Tailscaled> {
         let dir = self.dir().join(format!("tailscaled-{tun}"));
         fs::create_dir_all(&dir)?;
         let socket = dir.join("sock");
@@ -179,7 +185,7 @@ impl Topology {
                 "DBUS_SYSTEM_BUS_ADDRESS".to_owned(),
                 format!("unix:path={}", dir.join("no-dbus").display()),
             ),
-            ("TS_DEBUG_FIREWALL_MODE".to_owned(), "nftables".to_owned()),
+            ("TS_DEBUG_FIREWALL_MODE".to_owned(), mode.to_owned()),
         ];
         let child = self.ns(node).spawn_env(
             "tailscaled",

@@ -185,6 +185,12 @@ pub enum Cond {
     /// UDP destination port 68, DHCP's client port: a selector that also
     /// tells libvirt's CHECKSUM rule (DHCP replies the router sends).
     DhcpClient,
+    /// Only IPv6 packets with a routing header of type 0 (RH0, deprecated
+    /// by RFC 5095): per packet, except in a rule whose only per-packet
+    /// condition it is and whose only effects drop or reject (owner,
+    /// 2026-11-03: ufw's shipped rule; the RH0 packets of an accelerated
+    /// connection pass, a documented residual).
+    Rh0,
     /// Can differ between a connection's packets (FR-OFL-7's list).
     PerPacket(&'static str),
     /// Not classified.
@@ -508,7 +514,7 @@ impl<'a> Scan<'a> {
                     Tri::Maybe
                 }
             }
-            Cond::Selector | Cond::DhcpClient | Cond::PerPacket(_) | Cond::Unknown(_) => Tri::Maybe,
+            Cond::Selector | Cond::DhcpClient | Cond::Rh0 | Cond::PerPacket(_) | Cond::Unknown(_) => Tri::Maybe,
         }
     }
 
@@ -591,9 +597,15 @@ impl<'a> Scan<'a> {
                 continue;
             }
             let rule_syn = syn || rule.conds.contains(&Cond::Syn);
-            let per_packet = rule.conds.iter().any(|c| matches!(c, Cond::PerPacket(_)))
+            // An RH0 drop never splits a connection's packets (owner,
+            // 2026-11-03): it is no cause, and taints nothing.
+            let rh0_exempt = pass == Pass::Established && rh0_drop(rule);
+            let per_packet = rule
+                .conds
+                .iter()
+                .any(|c| matches!(c, Cond::PerPacket(_)) || (*c == Cond::Rh0 && !rh0_exempt))
                 || rule.stmts.iter().any(|s| matches!(s, Stmt::Limit { .. } | Stmt::Quota));
-            let reached_tainted = !tainted.and(&m.any).is_empty();
+            let reached_tainted = !rh0_exempt && !tainted.and(&m.any).is_empty();
             self.judge(
                 chain,
                 rule,
@@ -1152,6 +1164,21 @@ impl<'a> Scan<'a> {
 
 /// O5: under SYN, a rule whose effects are only verdicts, MSS clamping and
 /// an anonymous limit is no cause.
+/// A rule that matches only RH0 packets and whose only effects drop or
+/// reject them (counters and logs aside), its other conditions selectors.
+fn rh0_drop(rule: &Rule) -> bool {
+    rule.conds.contains(&Cond::Rh0)
+        && rule
+            .conds
+            .iter()
+            .all(|c| !matches!(c, Cond::PerPacket(_) | Cond::Unknown(_) | Cond::Syn))
+        && rule.stmts.contains(&Stmt::Verdict(Verdict::Drop))
+        && rule
+            .stmts
+            .iter()
+            .all(|s| matches!(s, Stmt::Harmless | Stmt::Verdict(Verdict::Drop)))
+}
+
 fn only_verdicts(rule: &Rule) -> bool {
     rule.stmts.iter().all(|s| {
         matches!(
