@@ -1063,6 +1063,27 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
             || blocked(s)
                 .iter()
                 .any(|b| b["address"] == "10.71.0.200" && b["report"] == "local_network_not_covered")
+    })
+    .with_context(|| {
+        let s = f.status().unwrap_or_default();
+        format!(
+            "blocked: {}\nfindings: {}\nkernel:\n{}\nlog tail:\n{}",
+            s["kill_switch"]["blocked"],
+            s["findings"],
+            t.router()
+                .sh("nft list chain inet polywan ks_output; nft list sets inet | grep -v '^ *ofl_' | grep -A12 'set rejected_'; ip route get 10.71.0.200 oif wana")
+                .unwrap_or_default(),
+            f.log()
+                .lines()
+                .filter(|l| !l.contains("probe round") && !l.contains("NetworkManager"))
+                .rev()
+                .take(80)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
     })?;
     // A failed elements transaction is reported and retried.
     std::fs::write(&faults, "match:apply the nftables elements")?;

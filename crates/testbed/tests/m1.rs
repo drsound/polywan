@@ -961,11 +961,27 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
         let out = r.output("nft", ["list", "table", "inet", "polywan"])?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    let installed = table()?;
+    // The repairs above retire offload in two transactions: the table is
+    // taken with its objects, between retirements.
+    let mut installed = String::new();
+    t.wait_for("the table with offload's objects", Duration::from_secs(5), || {
+        installed = table()?;
+        Ok(installed.contains("flowtable ofl_ft"))
+    })?;
     assert!(installed.contains("chain"), "{installed}");
     r.run("nft", ["delete", "table", "inet", "polywan"])?;
     t.wait_for("the same nftables table back", Duration::from_secs(13), || {
         Ok(table()? == installed)
+    })
+    .with_context(|| {
+        let now = table().unwrap_or_default();
+        let lines = |s: &str| s.lines().map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+        let (was, is) = (lines(&installed), lines(&now));
+        format!(
+            "only before:\n{}\nonly now:\n{}",
+            was.difference(&is).cloned().collect::<Vec<_>>().join("\n"),
+            is.difference(&was).cloned().collect::<Vec<_>>().join("\n")
+        )
     })?;
     // A `nop` landing (B + 578, the default stage's): back within 1 s; while
     // it is missing its `goto` rules continue to the next rule, and new
@@ -2925,13 +2941,26 @@ fn as27_failure_after_each_step(fam: Family) -> Result<()> {
                 )?;
                 assert_eq!(leaks()?, 0, "INV-3, {change:?} after {k} steps");
                 assert_eq!(counter_value(&t, "wrong")?, 0, "INV-2, {change:?} after {k} steps");
+                // A failure injected only into an application of the
+                // offload objects (a retirement, or a table carrying them)
+                // is recovered by offload's own sequence (FR-OFL-9: its
+                // retry, or the table without them and a suspension), without
+                // a failed generation: nothing for the core to recover.
+                let offload_only = faults
+                    .steps()
+                    .iter()
+                    .filter(|l| l.ends_with(" failed"))
+                    .all(|l| l.contains("the offload objects"));
                 faults.disarm()?;
-                f.wait_log(
-                    &t,
-                    "desired state fully applied",
-                    recovered + 1,
-                    Duration::from_secs(70),
-                )?;
+                if !offload_only {
+                    f.wait_log(
+                        &t,
+                        "desired state fully applied",
+                        recovered + 1,
+                        Duration::from_secs(70),
+                    )
+                    .with_context(|| diagnose(&t, &f, &faults, k))?;
+                }
                 t.wait_for(
                     &format!("{change:?} applied after the retry"),
                     Duration::from_secs(30),

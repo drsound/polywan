@@ -620,8 +620,32 @@ impl Polywan {
     /// Waits for the first application of the desired state (its
     /// `applied` log line), also while an interface setting keeps failing
     /// (AS-27); [`Polywan::wait_settled`] waits for the settings too.
+    /// Waits for the first application, then for offload's objects, which
+    /// a later pass adds once offload's inputs are read: its first report
+    /// (`offload_changed`, at every start) and, when it is active, their
+    /// first installation (the flowtable listed); then the desired state
+    /// applied, or failing (`apply_failed`, a case's injected failure).
     pub fn wait_installed(&self, t: &Topology) -> Result<()> {
-        self.wait_log(t, "applied", 1, Duration::from_secs(20)).map(|_| ())
+        self.wait_log(t, "applied", 1, Duration::from_secs(20))?;
+        self.wait_log(t, "offload_changed:", 1, Duration::from_secs(20))?;
+        if self.log().contains("offload_changed: offload active") {
+            t.wait_for("offload's flowtable", Duration::from_secs(20), || {
+                Ok(t.router()
+                    .output("nft", ["list", "flowtable", "inet", "polywan", "ofl_ft"])?
+                    .status
+                    .success())
+            })?;
+        }
+        self.wait_status(
+            t,
+            "the desired state applied, or failing",
+            Duration::from_secs(20),
+            |s| {
+                let g = &s["generation"];
+                g["applied"] == g["desired"] || s["reasons"].to_string().contains("apply_failed")
+            },
+        )
+        .map(|_| ())
     }
 
     pub fn signal(&self, sig: &str) -> Result<()> {
