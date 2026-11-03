@@ -512,7 +512,9 @@ async fn offload_eligibility_reads_the_kernels_links() {
         && ip tuntap add oftun mode tun && ip link add ofdm type dummy \
         && ip link add link ofa0 name ofv7 type vlan id 7 \
         && ip link add link ofa1 name ofq8 type vlan proto 802.1ad id 8 \
-        && ip link add ofvf type bridge vlan_filtering 1 \
+        && ip link add ofvf type bridge vlan_filtering 1 vlan_protocol 802.1ad vlan_default_pvid 10 \
+        && ip link add ofp0 type veth peer name ofp1 && ip link set ofp0 master ofvf \
+        && bridge vlan add vid 20 dev ofp0 \
         && for d in ofa0 ofa1 ofb0 ofb1 ofbr oftap ofv7; do ip link set $d up; done",
     );
     // A VLAN whose lower device stays in another namespace (PK11A-R1, F15).
@@ -529,14 +531,39 @@ async fn offload_eligibility_reads_the_kernels_links() {
     assert_eq!(by("ofa0").stack.link, Some(by("ofa1").index), "a veth's peer");
     assert_eq!(by("ofb0").stack.master, Some(by("ofbr").index));
     assert_eq!(by("ofbr").stack.vlan_filtering, Some(false));
+    let vf = &by("ofvf").stack;
+    assert_eq!(
+        (vf.vlan_filtering, vf.vlan_protocol, vf.vlan_default_pvid),
+        (Some(true), Some(0x88a8), Some(10)),
+        "what the link trigger compares"
+    );
     assert_eq!(by("ofa0").stack.address.len(), 6);
     assert!(by("ofa0").stack.operstate.is_some());
     assert!(by("oftap").stack.ether && !by("oftun").stack.ether);
+    // The bridge family's dump: ofp0 sends VLAN 20 tagged; ofb0, a port of
+    // a bridge without VLAN filtering, only its default VLAN untagged.
+    let mut system = polywan::system::System::default();
+    for m in Client::new()
+        .unwrap()
+        .dump(msg::bridge_vlan_dump().into())
+        .await
+        .unwrap()
+        .routing()
+    {
+        system.apply(&Default::default(), m);
+    }
+    assert!(
+        system.tagged_vlans.contains(&by("ofp0").index),
+        "{:?}",
+        system.tagged_vlans
+    );
+    assert!(!system.tagged_vlans.contains(&by("ofb0").index));
     let (ppp, sessions) = (Default::default(), Default::default());
     let inputs = Inputs {
         links: &links,
         ppp: &ppp,
         pppoe_devices: &sessions,
+        tagged_vlans: &system.tagged_vlans,
     };
     let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
     let no = |u| Eligibility::NotEligible(Reason::Unsupported(u));
@@ -556,7 +583,32 @@ async fn offload_eligibility_reads_the_kernels_links() {
         inputs.eligibility("ofq8", true, None),
         no(Unsupported::VlanProtocol(0x88a8))
     );
-    assert_eq!(inputs.eligibility("ofvf", true, None), no(Unsupported::VlanFiltering));
+    assert_eq!(
+        inputs.eligibility("ofvf", true, None),
+        Eligibility::Eligible(set(&["ofvf", "ofp0"])),
+        "a VLAN-filtering bridge too (11c)"
+    );
+    // Its tagged port holds it back before 6.19, not from 6.19 (PLAT-6).
+    let release = |v| polywan::offload::kernel::Release {
+        version: v,
+        name: String::new(),
+    };
+    assert_eq!(
+        inputs.eligibility("ofvf", true, Some(&release((6, 12, 113)))),
+        Eligibility::NotEligible(Reason::KernelTaggedVlan {
+            kernel: release((6, 12, 113)),
+            port: "ofp0".into()
+        })
+    );
+    assert_eq!(
+        inputs.eligibility("ofvf", true, Some(&release((6, 19, 0)))),
+        Eligibility::Eligible(set(&["ofvf", "ofp0"]))
+    );
+    assert_eq!(
+        inputs.eligibility("ofbr", true, Some(&release((6, 12, 113)))),
+        Eligibility::Eligible(set(&["ofbr", "ofb0", "oftap"])),
+        "no VLAN filtering: its ports' VLANs do not matter"
+    );
     assert_eq!(
         inputs.eligibility("oftap", true, None),
         no(Unsupported::Port("ofbr".into()))

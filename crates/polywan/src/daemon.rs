@@ -2314,6 +2314,7 @@ async fn offload_checks(
             links: &system.links,
             ppp: &ppp,
             pppoe_devices: &sessions,
+            tagged_vlans: &system.tagged_vlans,
         };
         Some(offload::plan(cfg, &names, kernel.as_ref(), &inputs, &BTreeSet::new()))
     } else {
@@ -7598,6 +7599,7 @@ impl Daemon {
             links: &self.system.links,
             ppp: &ppp,
             pppoe_devices: &sessions,
+            tagged_vlans: &self.system.tagged_vlans,
         };
         // No acceleration before the neighbour cache is seeded: a client
         // that moved before the first dump would never retire (Codex

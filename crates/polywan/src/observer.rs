@@ -86,14 +86,19 @@ pub struct View {
     pub interrupted: bool,
 }
 
-/// The complete view: links, nexthop objects (before the routes that use
-/// them), addresses, rules and routes of both families.
+/// The complete view: links, the bridge ports' VLANs, nexthop objects
+/// (before the routes that use them), addresses, rules and routes of both
+/// families.
 pub async fn full<D: Dumper>(c: &D, scope: &Scope) -> Result<View, KernelError> {
     let mut v = View {
         system: System::default(),
         interrupted: false,
     };
-    let mut filters = vec![msg::link_dump().into(), Message::GetNexthops];
+    let mut filters = vec![
+        msg::link_dump().into(),
+        msg::bridge_vlan_dump().into(),
+        Message::GetNexthops,
+    ];
     for f in Family::ALL {
         filters.push(msg::address_dump(f).into());
         filters.push(msg::rule_dump(f).into());

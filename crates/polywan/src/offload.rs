@@ -692,13 +692,19 @@ pub fn netfilter_sysctl(name: &str) -> Option<u64> {
 
 /// Whether a link notification of a device in a listed stack retires
 /// (FR-OFL-5): its operational state, master, MTU, link-layer address or
-/// name changed; not its promiscuity (S8b Q5) nor anything else.
+/// name changed, or a bridge's VLAN filtering, VLAN protocol or default
+/// VLAN (they change the VLAN its frames carry, which an accelerated
+/// connection's path keeps); not its promiscuity (S8b Q5) nor anything
+/// else.
 pub fn link_retires(old: &crate::netlink::msg::ObservedLink, new: &crate::netlink::msg::ObservedLink) -> bool {
+    let (o, n) = (&old.stack, &new.stack);
     old.name != new.name
         || old.mtu != new.mtu
-        || old.stack.operstate != new.stack.operstate
-        || old.stack.master != new.stack.master
-        || old.stack.address != new.stack.address
+        || o.operstate != n.operstate
+        || o.master != n.master
+        || o.address != n.address
+        || (o.vlan_filtering, o.vlan_protocol, o.vlan_default_pvid)
+            != (n.vlan_filtering, n.vlan_protocol, n.vlan_default_pvid)
 }
 
 /// Whether a resynchronisation's dump shows other routes, rules or

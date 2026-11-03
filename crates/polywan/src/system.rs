@@ -143,6 +143,9 @@ pub struct System {
     pub rules: Vec<ObservedRule>,
     /// Nexthop objects by id (FR-DISC-3).
     pub nexthops: BTreeMap<u32, NexthopMessage>,
+    /// The devices whose bridge-family messages list a VLAN they send
+    /// tagged (bridge ports, and bridges themselves): FR-OFL-3.
+    pub tagged_vlans: BTreeSet<u32>,
 }
 
 /// What a notification changed, for the consumers that react to events.
@@ -208,11 +211,20 @@ impl System {
             // "master br0 state …" of `ip monitor`, sent on a port's
             // addition, removal and state changes) carry no link kind and
             // are no link's whole state: the device's own message
-            // (`AF_UNSPEC`) follows every change PolyWAN observes.
+            // (`AF_UNSPEC`) follows every change PolyWAN observes. They do
+            // carry the port's VLANs: whether it sends any tagged changes
+            // its bridge's eligibility (FR-OFL-3).
             RouteNetlinkMessage::NewLink(l) | RouteNetlinkMessage::DelLink(l)
                 if l.header.interface_family == AddressFamily::Bridge =>
             {
-                Change::None
+                let i = l.header.index;
+                let tagged = matches!(m, RouteNetlinkMessage::NewLink(_)) && crate::netlink::msg::sends_tagged_vlans(l);
+                let changed = if tagged {
+                    self.tagged_vlans.insert(i)
+                } else {
+                    self.tagged_vlans.remove(&i)
+                };
+                if changed { Change::Link(i) } else { Change::None }
             }
             RouteNetlinkMessage::NewLink(l) => match ObservedLink::parse(l) {
                 Some(l) => {
@@ -225,6 +237,7 @@ impl System {
             RouteNetlinkMessage::DelLink(l) => {
                 let i = l.header.index;
                 self.links.remove(&i);
+                self.tagged_vlans.remove(&i);
                 self.addresses.retain(|(idx, _), _| *idx != i);
                 Change::Link(i)
             }

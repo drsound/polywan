@@ -92,6 +92,17 @@ impl Release {
         (6, 19) <= (major, minor) && (major, minor) < (7, 1)
     }
 
+    /// Whether the flowtable sends a bridge port's accelerated packets
+    /// without the VLAN tag the bridge adds there (FR-OFL-3, PLAT-6):
+    /// before 6.19, which added `nf_flow_encap_push` (the tags pushed at
+    /// transmission); measured on 6.1.190 and 6.12.113, untagged frames on
+    /// the tagged port after admission, tagged on 7.0 and 7.1 (design note
+    /// 11c session 13).
+    pub fn bridge_vlan_tag_dropped(&self) -> bool {
+        let (major, minor, _) = self.version;
+        (major, minor) < (6, 19)
+    }
+
     /// The release to reach within this series' stable releases: `None`
     /// when no release of the series qualifies (6.2 to 6.4) or the series
     /// is 6.6 or later.

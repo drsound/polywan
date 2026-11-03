@@ -1,8 +1,9 @@
 //! FR-OFL-3's eligibility of a configured interface (design note 11 D3),
 //! pure over the observed links and the PPP devices' identification: plain
-//! Ethernet devices (veth and Wi-Fi included), bridges without VLAN
-//! filtering whose ports are plain Ethernet or TAP devices (owner O1),
-//! VLANs (802.1Q) over plain Ethernet, and identified PPPoE devices whose
+//! Ethernet devices (veth and Wi-Fi included), bridges whose ports are
+//! plain Ethernet or TAP devices (owner O1; VLAN-filtering ones too, owner
+//! 2026-11-01, measured in 11c; before 6.19 only without tagged ports,
+//! owner 2026-11-03), VLANs (802.1Q) over plain Ethernet, and identified PPPoE devices whose
 //! sessions' devices are plain Ethernet or VLANs over plain Ethernet. Each
 //! eligible interface comes with its whole stack, which the flowtable lists
 //! (S8a: Linux 7.1 misdelivers when only the upper device is listed, 7.2
@@ -46,6 +47,10 @@ pub enum Reason {
     /// flowtable sends its packets without the peer's hardware address
     /// (PLAT-6, [`Release::pppoe_transmission_broken`]): the release read.
     KernelPppoe(Release),
+    /// A VLAN-filtering bridge that would be eligible, with a port that
+    /// sends tagged VLANs, on a kernel whose flowtable sends them untagged
+    /// ([`Release::bridge_vlan_tag_dropped`]): the release and the port.
+    KernelTaggedVlan { kernel: Release, port: String },
 }
 
 /// The device kinds offload does not support (FR-OFL-3).
@@ -61,11 +66,6 @@ pub enum Unsupported {
     /// The configured interface is a port of another device (a bridge, a
     /// bond, a VRF).
     Port(String),
-    /// A bridge that filters VLANs.
-    VlanFiltering,
-    /// A bridge whose VLAN filtering the kernel does not report (Fable
-    /// PK11A-F20: told apart from one that filters).
-    VlanFilteringUnknown,
     /// A VLAN of another protocol than 802.1Q (802.1ad).
     VlanProtocol(u16),
     /// A device below the configured interface (a bridge's port, a VLAN's
@@ -93,6 +93,7 @@ impl Reason {
             Reason::PppUnidentified => "ppp_unidentified",
             Reason::PppNotPppoe => "ppp_not_pppoe",
             Reason::KernelPppoe(_) => "kernel_pppoe",
+            Reason::KernelTaggedVlan { .. } => "kernel_tagged_vlan",
         }
     }
 }
@@ -113,6 +114,9 @@ impl Reason {
             Reason::KernelPppoe(kernel) => format!(
                 "not accelerated: Linux {kernel} sends accelerated PPPoE packets without the provider's hardware address"
             ),
+            Reason::KernelTaggedVlan { kernel, port } => format!(
+                "not accelerated: {port} sends tagged VLANs, and Linux {kernel} would send accelerated packets there without their tag"
+            ),
         }
     }
 
@@ -121,13 +125,16 @@ impl Reason {
         match self {
             Reason::Disabled => Some("Remove `offload = false` from its [[uplink]] or [[downlink]] to accelerate it."),
             Reason::Unsupported(_) => Some(
-                "Offload accelerates plain Ethernet and Wi-Fi devices, bridges without VLAN filtering whose ports are such devices or TAP devices, 802.1Q VLANs over plain Ethernet, and kernel-mode PPPoE over those; everything else works as it is, on the normal path.",
+                "Offload accelerates plain Ethernet and Wi-Fi devices, bridges whose ports are such devices or TAP devices, 802.1Q VLANs over plain Ethernet, and kernel-mode PPPoE over those; everything else works as it is, on the normal path.",
             ),
             Reason::PppUnidentified => Some(
                 "To accelerate this line, start its PPPoE connection with NetworkManager, or with pppd and its kernel-mode PPPoE plugin, with the options on pppd's command line or in a file of /etc/ppp/peers, and restart the connection after editing them. Why: the kernel does not say which Ethernet device a PPP device runs over, so PolyWAN reads it from the program that started the connection, and offload must list that device.",
             ),
             Reason::KernelPppoe(_) => Some(
                 "Update the kernel to 7.1 or later to accelerate this line; everything else works as it is, and this line's connections take the normal path. Why: from Linux 6.19 to 7.0 flow offload sends PPPoE packets with an empty destination address, which the provider's equipment discards (fixed in Linux 7.1).",
+            ),
+            Reason::KernelTaggedVlan { .. } => Some(
+                "Update the kernel to 6.19 or later to accelerate this bridge, or send every VLAN of its ports untagged; everything else works as it is, and this bridge's connections take the normal path. Why: before Linux 6.19 flow offload leaves out the VLAN tag the bridge adds on a port, so the packets would reach another network.",
             ),
             Reason::Absent | Reason::PppNotPppoe => None,
         }
@@ -151,10 +158,6 @@ impl fmt::Display for Unsupported {
             Unsupported::NotEthernet => f.write_str("a device that is not Ethernet"),
             Unsupported::DsaPort => f.write_str("a port of a DSA switch"),
             Unsupported::Port(m) => write!(f, "a port of {m}"),
-            Unsupported::VlanFiltering => f.write_str("a bridge that filters VLANs"),
-            Unsupported::VlanFilteringUnknown => {
-                f.write_str("a bridge whose VLAN filtering the kernel does not report")
-            }
             Unsupported::VlanProtocol(p) => write!(f, "a VLAN of protocol {p:#06x}, not 802.1Q"),
             Unsupported::Below { device, why } => write!(f, "{device} below it is {why}"),
             Unsupported::Missing => f.write_str("missing"),
@@ -176,6 +179,9 @@ pub struct Inputs<'a> {
     pub links: &'a BTreeMap<u32, ObservedLink>,
     pub ppp: &'a BTreeMap<String, PppIdentity>,
     pub pppoe_devices: &'a BTreeSet<String>,
+    /// The devices that send tagged VLANs on their bridge
+    /// ([`crate::system::System::tagged_vlans`]).
+    pub tagged_vlans: &'a BTreeSet<u32>,
 }
 
 impl Inputs<'_> {
@@ -238,15 +244,12 @@ impl Inputs<'_> {
         }
     }
 
-    /// A bridge without VLAN filtering whose ports are all plain Ethernet
-    /// or TAP devices: the bridge and its ports.
+    /// A bridge whose ports are all plain Ethernet or TAP devices: the
+    /// bridge and its ports, VLAN filtering or not: the flowtable follows
+    /// the bridge's VLANs, untagged on every kernel, tagged from 6.19
+    /// ([`Inputs::eligibility`] holds the rest back; m7
+    /// `kernel_vlan_filtering_bridge_*`).
     fn bridge(&self, l: &ObservedLink) -> Result<BTreeSet<String>, Unsupported> {
-        // Fail closed: the kernel always reports the setting.
-        match l.stack.vlan_filtering {
-            Some(false) => {}
-            Some(true) => return Err(Unsupported::VlanFiltering),
-            None => return Err(Unsupported::VlanFilteringUnknown),
-        }
         let mut stack = BTreeSet::from([l.name.clone()]);
         for port in self.links.values().filter(|p| p.stack.master == Some(l.index)) {
             self.plain(port, true)
@@ -311,17 +314,43 @@ impl Inputs<'_> {
         }
     }
 
+    /// A port of the VLAN-filtering bridge `l` that sends tagged VLANs,
+    /// the first by name.
+    fn tagged_port(&self, l: &ObservedLink) -> Option<&str> {
+        if l.kind.as_deref() != Some("bridge") || l.stack.vlan_filtering == Some(false) {
+            return None;
+        }
+        self.links
+            .values()
+            .filter(|p| p.stack.master == Some(l.index) && self.tagged_vlans.contains(&p.index))
+            .map(|p| p.name.as_str())
+            .min()
+    }
+
     /// The eligibility of the configured interface `name`, `offload` its
     /// configuration key, on the running `kernel`: an eligible PPPoE line
-    /// is not on a kernel that breaks its transmission (PLAT-6), the other
+    /// is not on a kernel that breaks its transmission, nor a bridge with a
+    /// tagged port on a kernel that drops the tag (PLAT-6); the other
     /// reasons first, since their remedies apply on any kernel.
     pub fn eligibility(&self, name: &str, offload: bool, kernel: Option<&Release>) -> Eligibility {
-        match (self.stack(name, offload), kernel) {
-            (Ok(_), Some(k)) if k.pppoe_transmission_broken() && self.by_name(name).is_some_and(|l| l.ppp) => {
-                Eligibility::NotEligible(Reason::KernelPppoe(k.clone()))
-            }
-            (Ok(s), _) => Eligibility::Eligible(s),
-            (Err(r), _) => Eligibility::NotEligible(r),
+        let stack = match self.stack(name, offload) {
+            Ok(s) => s,
+            Err(r) => return Eligibility::NotEligible(r),
+        };
+        let (Some(k), Some(l)) = (kernel, self.by_name(name)) else {
+            return Eligibility::Eligible(stack);
+        };
+        if l.ppp && k.pppoe_transmission_broken() {
+            return Eligibility::NotEligible(Reason::KernelPppoe(k.clone()));
         }
+        if k.bridge_vlan_tag_dropped()
+            && let Some(port) = self.tagged_port(l)
+        {
+            return Eligibility::NotEligible(Reason::KernelTaggedVlan {
+                kernel: k.clone(),
+                port: port.to_owned(),
+            });
+        }
+        Eligibility::Eligible(stack)
     }
 }

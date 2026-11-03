@@ -174,7 +174,7 @@ pub struct LastRetirement {
 pub struct InterfaceOffload {
     pub eligible: bool,
     /// `disabled`, `absent`, `unsupported_device`, `ppp_unidentified`,
-    /// `ppp_not_pppoe` or `kernel_pppoe`.
+    /// `ppp_not_pppoe`, `kernel_pppoe` or `kernel_tagged_vlan`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]

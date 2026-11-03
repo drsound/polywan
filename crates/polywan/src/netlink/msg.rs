@@ -594,8 +594,12 @@ pub struct LinkStack {
     pub operstate: Option<u8>,
     /// A VLAN device's id and protocol.
     pub vlan: Option<Vlan>,
-    /// A bridge's `IFLA_BR_VLAN_FILTERING`.
+    /// A bridge's `IFLA_BR_VLAN_FILTERING`, `IFLA_BR_VLAN_PROTOCOL` and
+    /// `IFLA_BR_VLAN_DEFAULT_PVID`: the link trigger compares them, since
+    /// they change the VLAN a bridge's frames carry (FR-OFL-5).
     pub vlan_filtering: Option<bool>,
+    pub vlan_protocol: Option<u16>,
+    pub vlan_default_pvid: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -642,10 +646,14 @@ impl LinkStack {
                         match i {
                             LinkInfo::Data(InfoData::Vlan(v)) => s.vlan = Some(Vlan::parse(v)),
                             LinkInfo::Data(InfoData::Bridge(b)) => {
-                                s.vlan_filtering = b.iter().find_map(|x| match x {
-                                    InfoBridge::VlanFiltering(on) => Some(*on),
-                                    _ => None,
-                                });
+                                for x in b {
+                                    match x {
+                                        InfoBridge::VlanFiltering(on) => s.vlan_filtering = Some(*on),
+                                        InfoBridge::VlanProtocol(p) => s.vlan_protocol = Some(u16::from(*p)),
+                                        InfoBridge::VlanDefaultPvid(v) => s.vlan_default_pvid = Some(*v),
+                                        _ => {}
+                                    }
+                                }
                             }
                             _ => {}
                         }
@@ -708,6 +716,32 @@ impl ObservedLink {
 
 pub fn link_dump() -> RouteNetlinkMessage {
     RouteNetlinkMessage::GetLink(LinkMessage::default())
+}
+
+/// The bridge family's dump: one message per bridge port (and bridge),
+/// with its VLANs (`RTEXT_FILTER_BRVLAN_COMPRESSED`, as the bridge's own
+/// notifications carry them).
+pub fn bridge_vlan_dump() -> RouteNetlinkMessage {
+    let mut m = LinkMessage::default();
+    m.header.interface_family = AddressFamily::Bridge;
+    m.attributes.push(LinkAttribute::ExtMask(vec![
+        netlink_packet_route::link::LinkExtentMask::BrvlanCompressed,
+    ]));
+    RouteNetlinkMessage::GetLink(m)
+}
+
+/// Whether a bridge-family link message lists a VLAN its device sends
+/// tagged (an entry without `BRIDGE_VLAN_INFO_UNTAGGED`): FR-OFL-3's
+/// tagged port. A message that lists no VLANs lists none tagged.
+pub fn sends_tagged_vlans(m: &LinkMessage) -> bool {
+    use netlink_packet_route::link::{AfSpecBridge, BridgeVlanInfoFlags};
+    m.attributes.iter().any(|a| match a {
+        LinkAttribute::AfSpecBridge(spec) => spec.iter().any(|x| match x {
+            AfSpecBridge::VlanInfo(v) => !v.flags.contains(BridgeVlanInfoFlags::Untagged),
+            _ => false,
+        }),
+        _ => false,
+    })
 }
 
 // -------------------------------------------------------------- addresses
@@ -875,6 +909,8 @@ mod tests {
                     protocol: ETH_P_8021AD
                 }),
                 vlan_filtering: None,
+                vlan_protocol: None,
+                vlan_default_pvid: None,
             }
         );
         let bridge = parse(
@@ -882,13 +918,20 @@ mod tests {
                 LinkAttribute::Link(7),
                 LinkAttribute::LinkInfo(vec![
                     LinkInfo::Kind(InfoKind::Bridge),
-                    LinkInfo::Data(InfoData::Bridge(vec![InfoBridge::VlanFiltering(true)])),
+                    LinkInfo::Data(InfoData::Bridge(vec![
+                        InfoBridge::VlanFiltering(true),
+                        InfoBridge::VlanProtocol(VlanProtocol::Ieee8021Ad),
+                        InfoBridge::VlanDefaultPvid(10),
+                    ])),
                 ]),
             ],
             true,
         );
         assert_eq!(bridge.link, None, "a link to itself is no lower device");
-        assert_eq!(bridge.vlan_filtering, Some(true));
+        assert_eq!(
+            (bridge.vlan_filtering, bridge.vlan_protocol, bridge.vlan_default_pvid),
+            (Some(true), Some(ETH_P_8021AD), Some(10))
+        );
         assert!(!parse(Vec::new(), false).ether);
     }
 

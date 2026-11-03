@@ -1062,6 +1062,293 @@ fn kernel_pppoe_flowtable_frames_reach_the_session_peer() -> Result<()> {
     Ok(())
 }
 
+/// The bridge downlink `lan` made to filter VLANs of `protocol`: with
+/// `tagged` false as Incus ships it (every port and the bridge itself
+/// untagged on PVID 1); with `tagged` true on VLAN 10, the bridge itself
+/// and the client's port untagged, the container's port tagged and the
+/// container's IPv4 address on its VLAN device `eth0.10`. Returns `bridge
+/// vlan show`.
+fn filter_vlans(t: &Topology, tagged: bool, protocol: &str) -> Result<String> {
+    let r = t.router();
+    r.sh(&format!(
+        "ip link set lan type bridge vlan_filtering 1 vlan_protocol {protocol}"
+    ))?;
+    if tagged {
+        r.sh(
+            "bridge vlan add vid 10 dev lan self pvid untagged && bridge vlan del vid 1 dev lan self \
+         && bridge vlan add vid 10 dev lan-client pvid untagged && bridge vlan del vid 1 dev lan-client \
+         && bridge vlan add vid 10 dev lan-ctr && bridge vlan del vid 1 dev lan-ctr",
+        )?;
+        t.container().sh(&format!(
+            "ip addr flush dev eth0 && ip link add link eth0 name eth0.10 type vlan proto {protocol} id 10 \
+         && ip link set eth0.10 up && ip addr add {}/24 dev eth0.10 && ip route replace default via {}",
+            plan::LAN_CONTAINER_V4,
+            plan::LAN_ROUTER_V4
+        ))?;
+    }
+    let vlans = r.sh("bridge vlan show")?;
+    eprintln!("{vlans}");
+    for n in [Node::Client, Node::Container] {
+        t.ns(n).sh("ip neigh flush all")?;
+    }
+    Ok(vlans)
+}
+
+/// FR-OFL-3 (owner 2026-11-01, Incus's bridge): a bridge that filters
+/// VLANs, by the kernel's flowtable without PolyWAN. The router's bridge
+/// downlink filters VLANs ([`filter_vlans`]). A TCP flow from each LAN host
+/// to a server through line A, under a flowtable listing the bridge, its
+/// ports and line A, is accelerated, stays continuous, and its packets
+/// bypass the router's forward chain in both directions: the bridge's VLAN handling is right
+/// in both directions, or the flow stalls; a tagged port's packets reach
+/// the container tagged, except before 6.19, whose flowtable sends them
+/// untagged (PLAT-6: then only seen, the release's expectation checked
+/// both ways). Then a full-speed transfer
+/// from each (the bulk agent, 256 MiB echoed, TCP segmentation offload's
+/// large packets through the flowtable's VLAN handling) completes with
+/// nearly all its packets past the forward chain.
+fn kernel_vlan_filtering_bridge(tagged: bool, protocol: &str) -> Result<()> {
+    let fam = Family::V4;
+    let t = bridge_downlink(None)?;
+    let r = t.router();
+    t.wait_for("line A's default route", Duration::from_secs(30), || {
+        Ok(t.os_default_route(Uplink::A, fam)?.is_some())
+    })?;
+    let vlans = filter_vlans(&t, tagged, protocol)?;
+    let (d1, d2, d3, d4) = (
+        plan::server(fam, 1),
+        plan::server(fam, 2),
+        plan::server(fam, 3),
+        plan::server(fam, 4),
+    );
+    r.sysctl_set("net.ipv4.ip_forward", "1")?;
+    r.sysctl_set("net.netfilter.nf_conntrack_acct", "1")?;
+    r.nft(&format!(
+        "table inet m7kb {{\n  flowtable f {{\n    hook ingress priority 0; devices = {{ lan, lan-client, lan-ctr, wana }};\n  }}\n  chain fw {{\n    type filter hook forward priority 0; policy accept;\n    ip daddr {d1} counter\n    ip daddr {d2} counter\n    ip daddr {d3} counter\n    ip daddr {d4} counter\n    ip saddr {d1} counter\n    ip saddr {d2} counter\n    ip saddr {d3} counter\n    ip saddr {d4} counter\n    ip protocol tcp ct state established ct original packets > 4 flow add @f\n  }}\n  chain post {{\n    type nat hook postrouting priority 100; policy accept;\n    oifname wana masquerade\n  }}\n}}\n"
+    ))?;
+    let forwarded = || -> Result<Vec<u64>> {
+        let listed = r.sh("nft list table inet m7kb")?;
+        Ok(listed
+            .split("counter packets ")
+            .skip(1)
+            .filter_map(|c| c.split_whitespace().next()?.parse().ok())
+            .collect())
+    };
+    // The frame on the wire (Fable's lesson of 11c: delivery is no proof,
+    // a Linux host takes an untagged frame on the VLAN's lower device):
+    // IPv4 from the container's servers arriving untagged at its eth0 (nft
+    // reads a stripped tag back into the link-layer header).
+    t.container().nft(&format!(
+        "table netdev m7kv {{\n  chain in {{\n    type filter hook ingress device \"eth0\" priority 0; policy accept;\n    ether type ip ip saddr {{ {d2}, {d4} }} counter\n  }}\n}}\n"
+    ))?;
+    let untagged = || -> Result<u64> {
+        let listed = t.container().sh("nft list table netdev m7kv")?;
+        Ok(listed
+            .split("counter packets ")
+            .nth(1)
+            .and_then(|c| c.split_whitespace().next()?.parse().ok())
+            .unwrap_or(0))
+    };
+    // Before 6.19 the flowtable sends a tagged port's packets untagged
+    // (PLAT-6, FR-OFL-3): the container's flow is judged by its frames
+    // alone, and no transfer is made from it.
+    let dropped = tagged && ::polywan::offload::kernel::Release::running().is_some_and(|k| k.bridge_vlan_tag_dropped());
+    let flows = [
+        t.start_flow(Node::Client, d1, Duration::from_millis(100))?,
+        t.start_flow(Node::Container, d2, Duration::from_millis(100))?,
+    ];
+    t.wait_for("both flows accelerated", Duration::from_secs(10), || {
+        let ct = conntrack(&t)?;
+        Ok([d1, d2].iter().all(|d| {
+            ct.iter()
+                .any(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == *d && e.offloaded())
+        }))
+    })
+    .with_context(|| format!("{vlans}\n{:?}", forwarded().unwrap_or_default()))?;
+    let (before, untagged_before) = (forwarded()?, untagged()?);
+    std::thread::sleep(Duration::from_secs(4));
+    let (after, untagged_after) = (forwarded()?, untagged()?);
+    let reports = flows.map(|f| f.stop());
+    let seen = format!(
+        "forwarded {before:?} -> {after:?}, untagged at the container {untagged_before} -> {untagged_after} (dropped by the release: {dropped}), reports {reports:?}"
+    );
+    eprintln!("{seen}");
+    if tagged {
+        assert_eq!(
+            untagged_after > untagged_before,
+            dropped,
+            "the tagged port's frames against the release: {seen}"
+        );
+    }
+    for (i, report) in reports.iter().enumerate().take(if dropped { 1 } else { 2 }) {
+        let report = report.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        assert!(report.continuous(Duration::from_secs(1)), "flow {i} stalled: {seen}");
+        assert!(report.received >= 40, "flow {i} echoed too little: {seen}");
+        // Both directions: to the server, and back (counted apart).
+        for c in [i, 4 + i] {
+            assert!(
+                after[c] - before[c] <= 4,
+                "flow {i} kept taking the forward chain: {seen}"
+            );
+        }
+    }
+    let bytes = 256 << 20;
+    let before = forwarded()?;
+    let started = std::time::Instant::now();
+    let bulks = std::thread::scope(|s| {
+        let a = s.spawn(|| t.bulk(Node::Client, d3, bytes, Duration::from_secs(90)));
+        let b = (!dropped).then(|| s.spawn(|| t.bulk(Node::Container, d4, bytes, Duration::from_secs(90))));
+        [Some(a.join()), b.map(|b| b.join())]
+    });
+    let took = started.elapsed();
+    let after = forwarded()?;
+    let seen = format!("forwarded {before:?} -> {after:?} in {took:?}, transfers {bulks:?}");
+    eprintln!("{seen}");
+    for (i, bulk) in bulks.into_iter().enumerate() {
+        let Some(bulk) = bulk else { continue };
+        let report = bulk
+            .map_err(|_| anyhow::anyhow!("transfer {i} panicked"))?
+            .with_context(|| seen.clone())?;
+        assert!(
+            report.error.is_none() && report.received >= bytes as u64,
+            "transfer {i} incomplete: {seen}"
+        );
+        // 256 MiB is over 180 000 full-size segments each way.
+        for c in [2 + i, 6 + i] {
+            assert!(
+                after[c] - before[c] < 1000,
+                "transfer {i} took the forward chain: {seen}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn kernel_vlan_filtering_bridge_untagged_as_incus_ships() -> Result<()> {
+    kernel_vlan_filtering_bridge(false, "802.1Q")
+}
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn kernel_vlan_filtering_bridge_with_a_tagged_port() -> Result<()> {
+    kernel_vlan_filtering_bridge(true, "802.1Q")
+}
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn kernel_vlan_filtering_bridge_8021ad_with_a_tagged_port() -> Result<()> {
+    kernel_vlan_filtering_bridge(true, "802.1ad")
+}
+
+/// AS-72 (part, ns; FR-OFL-3, FR-OFL-5, PLAT-6): a bridge downlink that
+/// filters VLANs, with an untagged and a tagged port ([`filter_vlans`]).
+/// From 6.19 it is eligible and its flows are accelerated; before, its
+/// tagged port holds it back (`kernel_tagged_vlan`, naming the port) and
+/// its flows take the normal path. The container's port then sends its
+/// VLAN untagged (the container's address moved to eth0): from 6.19 the
+/// bridge's own message about the port retires, and the container's flow
+/// is accelerated again untagged, where a kept path would still tag its
+/// packets; before 6.19 that message makes the bridge eligible and both
+/// flows are accelerated. A change of the bridge's default VLAN (its own
+/// link message) retires. Both flows stay continuous throughout.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_a_vlan_filtering_bridge_is_accelerated_and_its_vlan_changes_retire() -> Result<()> {
+    let fam = Family::V4;
+    let t = bridge_downlink(None)?;
+    filter_vlans(&t, true, "802.1Q")?;
+    let held = ::polywan::offload::kernel::Release::running().is_some_and(|k| k.bridge_vlan_tag_dropped());
+    let (d1, d2) = (plan::server(fam, 1), plan::server(fam, 2));
+    let container: IpAddr = plan::LAN_CONTAINER_V4.into();
+    let flows = Flows::new(
+        &t,
+        vec![
+            (d1, vec![tcp_point("lan-client", "lan", lan_client(fam), d1)]),
+            (d2, vec![tcp_point("lan-ctr", "lan", container, d2)]),
+        ],
+    )?;
+    let config = polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", "");
+    // Held back, the bridge leaves no pair of ends: no objects, so no
+    // start's retirement to wait for.
+    let f = if held {
+        let mut f = t.prepare_polywan(&config)?;
+        f.set_env("POLYWAN_TEST_OFFLOAD", "1");
+        f.set_env("POLYWAN_LOG", "debug");
+        f.start(&t)?;
+        f.wait_installed(&t)?;
+        f.wait_settled(&t)?;
+        f
+    } else {
+        start(&t, &config)?
+    };
+    let lan = || -> Result<serde_json::Value> { Ok(status_row(&f.status()?, "downlinks", "interface", "lan")) };
+    let row = lan()?;
+    if held {
+        assert_eq!(row["offload"]["reason"], "kernel_tagged_vlan", "{row:#}");
+        assert!(
+            row["offload"]["summary"]
+                .as_str()
+                .is_some_and(|x| x.starts_with("not accelerated: lan-ctr sends tagged VLANs")),
+            "{row:#}"
+        );
+    } else {
+        assert_eq!(row["offload"]["eligible"], true, "{row:#}");
+    }
+    let running = [
+        t.start_flow(Node::Client, d1, Duration::from_millis(100))?,
+        t.start_flow(Node::Container, d2, Duration::from_millis(100))?,
+    ];
+    for d in [d1, d2] {
+        flows.wait(&t, d, !held, Duration::from_secs(10))?;
+    }
+    let link = || f.log().matches("offload retirement completed: cause link").count();
+    // The container's port untagged on VLAN 10, the container's address
+    // moved from its VLAN device to eth0.
+    let before = link();
+    t.router().sh("bridge vlan add vid 10 dev lan-ctr pvid untagged")?;
+    t.container().sh(&format!(
+        "ip link del eth0.10 && ip addr add {container}/24 dev eth0 && ip route replace default via {}",
+        plan::LAN_ROUTER_V4
+    ))?;
+    if held {
+        t.wait_for("the bridge eligible", Duration::from_secs(3), || {
+            Ok(lan()?["offload"]["eligible"] == true)
+        })
+        .with_context(|| format!("{:#}", lan().unwrap_or_default()))?;
+    } else {
+        t.wait_for("a retirement for the port's VLANs", Duration::from_secs(3), || {
+            Ok(link() > before)
+        })
+        .with_context(|| log_tail(&f))?;
+    }
+    for d in [d1, d2] {
+        flows.wait(&t, d, true, Duration::from_secs(10)).with_context(|| {
+            format!(
+                "{}\n{}",
+                t.router().sh("bridge vlan show").unwrap_or_default(),
+                log_tail(&f)
+            )
+        })?;
+    }
+    // The bridge's default VLAN (no port uses it: nothing else changes).
+    let before = link();
+    t.router().sh("ip link set lan type bridge vlan_default_pvid 30")?;
+    t.wait_for("a retirement for the default VLAN", Duration::from_secs(3), || {
+        Ok(link() > before)
+    })
+    .with_context(|| log_tail(&f))?;
+    for d in [d1, d2] {
+        flows.wait(&t, d, true, Duration::from_secs(10))?;
+    }
+    for (i, report) in running.map(|r| r.stop()).into_iter().enumerate() {
+        let report = report?;
+        assert!(report.continuous(Duration::from_secs(3)), "flow {i}: {report:?}");
+    }
+    Ok(())
+}
+
 /// AS-74 (part, FR-OFL-9 as amended, Codex PK11B-T5): a retirement whose
 /// installation fails after its removal committed leaves no flowtable,
 /// which the read-back establishes; the next replacement carrying the
