@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use testbed::{Downlink, Node, Options, Topology, agent, topology};
+use testbed::{Downlink, LineB, Node, Options, Topology, agent, topology};
 
 #[derive(Parser)]
 #[command(
@@ -50,6 +50,9 @@ enum Command {
         /// Do not install the IPv6 leak sink (device leak6 and its default route).
         #[arg(long)]
         no_leak_sink: bool,
+        /// The kind of line B's device `wanb`.
+        #[arg(long, value_enum, default_value = "veth")]
+        line_b: LineB,
     },
     /// Destroy one run, or every run with --all.
     Down {
@@ -270,6 +273,7 @@ fn run(cli: Cli) -> Result<()> {
             host_mode,
             bridge,
             no_leak_sink,
+            line_b,
         } => {
             let base = if host_mode { Options::host() } else { Options::default() };
             let opts = Options {
@@ -279,6 +283,7 @@ fn run(cli: Cli) -> Result<()> {
                 work_root: work_root(root),
                 downlink: if bridge { Downlink::Bridge } else { base.downlink },
                 ipv6_leak_sink: !no_leak_sink,
+                line_b,
                 ..base
             };
             let topo = Topology::build(opts)?;

@@ -2171,6 +2171,11 @@ type Point = (&'static str, &'static str, String);
 
 impl Flows {
     fn new(t: &Topology, flows: Vec<(IpAddr, Vec<Point>)>) -> Result<Flows> {
+        Flows::in_table(t, "m7flows", flows)
+    }
+
+    /// [`Flows::new`] in tables of another name, beside a first [`Flows`].
+    fn in_table(t: &Topology, table: &str, flows: Vec<(IpAddr, Vec<Point>)>) -> Result<Flows> {
         let mut rules = Vec::new();
         let mut named = Vec::new();
         for (key, points) in flows {
@@ -2180,7 +2185,7 @@ impl Flows {
         }
         let refs: Vec<(&str, &str, String)> = rules.iter().map(|(d, i, r)| (*d, *i, r.clone())).collect();
         Ok(Flows {
-            meter: Meter::on(t, "m7flows", &refs)?,
+            meter: Meter::on(t, table, &refs)?,
             flows: named,
         })
     }
@@ -3336,6 +3341,136 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
                 .is_some_and(|n| n >= 1)
         },
     )?;
+    Ok(())
+}
+
+/// AS-72 (part, ns; FR-OFL-2, FR-OFL-3): line B as an 802.1Q VLAN over
+/// Ethernet, as a bridge with its port, and as a VLAN-aware bridge as
+/// Proxmox VE makes one (a trunk port, the line on the bridge's own VLAN
+/// untagged), each in a topology of its own ([`testbed::LineB`]). The
+/// uplink is eligible on every kernel, the flowtable lists `wanb` and the
+/// device under it, and a client's flow to a server through line B is
+/// accelerated in each family and both directions: towards the server
+/// counted at the LAN, the replies at the device under `wanb`. Frames on
+/// the wire, counted where provider B receives them, carry the line's
+/// framing (Fable's lesson of 11c: delivery is no proof, since provider B
+/// forwards a frame that arrives untagged on its VLAN's lower device):
+/// tagged with the line's VLAN over the VLAN, untagged over the bridges,
+/// the counter of the expected framing growing.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_bridge_and_vlan_uplinks_are_accelerated() -> Result<()> {
+    use testbed::LineB;
+    for kind in [LineB::Vlan, LineB::Bridge, LineB::VlanAwareBridge] {
+        line_b_accelerated(kind).with_context(|| format!("line B as {kind:?}"))?;
+    }
+    Ok(())
+}
+
+fn line_b_accelerated(kind: testbed::LineB) -> Result<()> {
+    use testbed::LineB;
+    use testbed::topology::{LINE_B_PORT, LINE_B_VLAN};
+    let t = build_with(testbed::Options {
+        line_b: kind,
+        pppoe: false,
+        ..testbed::Options::default()
+    });
+    let port = plan::TCP_PORT;
+    let servers = Family::ALL.map(|fam| plan::server(fam, 1));
+    let pins: String = servers
+        .iter()
+        .map(|d| {
+            let (family, len) = if Family::of(*d) == Family::V4 {
+                ("ipv4", 32)
+            } else {
+                ("ipv6", 128)
+            };
+            format!(
+                "[[policy]]\nname = \"to-b-{family}\"\nfamily = \"{family}\"\ndestination = \"{d}/{len}\"\nuplink = \"b\"\nfallback = \"balance\"\n"
+            )
+        })
+        .collect();
+    let towards = lan_flows(&t, &servers)?;
+    let replies = Flows::in_table(
+        &t,
+        "m7replies",
+        servers
+            .iter()
+            .map(|d| {
+                let ip = ip(Family::of(*d));
+                (
+                    *d,
+                    vec![(LINE_B_PORT, "wanb", format!("{ip} saddr {d} tcp sport {port}"))],
+                )
+            })
+            .collect(),
+    )?;
+    // Provider B's side of the line: the VLAN's lower device, or the
+    // bridge port's peer.
+    let wire = if kind == LineB::Vlan { "trunk" } else { "wan" };
+    let [s4, s6] = servers;
+    t.ns(Node::IspB).nft(&format!(
+        "table netdev m7wire {{\n  chain in {{\n    type filter hook ingress device \"{wire}\" priority 0; policy accept;\n\
+         ether type ip ip daddr {s4} tcp dport {port} counter\n\
+         ether type ip6 ip6 daddr {s6} tcp dport {port} counter\n\
+         vlan id {LINE_B_VLAN} ip daddr {s4} tcp dport {port} counter\n\
+         vlan id {LINE_B_VLAN} ip6 daddr {s6} tcp dport {port} counter\n\
+         ether type vlan counter\n  }}\n}}\n"
+    ))?;
+    let framed = || -> Result<Vec<u64>> {
+        let listed = t.ns(Node::IspB).sh("nft list table netdev m7wire")?;
+        Ok(listed
+            .split("counter packets ")
+            .skip(1)
+            .filter_map(|c| c.split_whitespace().next()?.parse().ok())
+            .collect())
+    };
+    let f = start(
+        &t,
+        &polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", &pins),
+    )?;
+    let row = status_row(&f.status()?, "uplinks", "name", "b");
+    assert_eq!(row["offload"]["eligible"], true, "{row:#}");
+    let listed = listed_flowtable(&t, false)?;
+    for d in ["wanb", LINE_B_PORT, "lan"] {
+        assert!(
+            listed.contains(&format!("\"{d}\""))
+                || listed.contains(&format!(" {d},"))
+                || listed.contains(&format!(" {d} ")),
+            "{d}: {listed}"
+        );
+    }
+    let running = t.start_flows(Node::Client, servers, Duration::from_millis(100))?;
+    for d in servers {
+        towards
+            .wait(&t, d, true, Duration::from_secs(10))
+            .with_context(|| format!("towards {d}\n{}", log_tail(&f)))?;
+        replies
+            .wait(&t, d, true, Duration::from_secs(10))
+            .with_context(|| format!("replies of {d}\n{}", log_tail(&f)))?;
+    }
+    // A window the meter sees accelerated in both families, between two
+    // readings of the wire.
+    let before = framed()?;
+    for d in servers {
+        towards.wait(&t, d, true, Duration::from_secs(10))?;
+    }
+    let after = framed()?;
+    let grew: Vec<u64> = after.iter().zip(&before).map(|(a, b)| a - b).collect();
+    let seen = format!("provider B's {wire}: untagged v4 v6, tagged v4 v6, any tagged: {before:?} -> {after:?}");
+    eprintln!("{kind:?}: {seen}");
+    let (untagged, tagged) = (grew[0] + grew[1], grew[2] + grew[3]);
+    if kind == LineB::Vlan {
+        assert!(grew[2] >= 10 && grew[3] >= 10, "the VLAN's frames: {seen}");
+        assert_eq!(untagged, 0, "untagged frames over the VLAN: {seen}");
+    } else {
+        assert!(grew[0] >= 10 && grew[1] >= 10, "the bridge's frames: {seen}");
+        assert_eq!(tagged + grew[4], 0, "tagged frames over the bridge: {seen}");
+    }
+    for (i, flow) in running.into_iter().enumerate() {
+        let report = flow.stop()?;
+        assert!(report.continuous(Duration::from_secs(1)), "flow {i}: {report:?}");
+    }
     Ok(())
 }
 

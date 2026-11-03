@@ -12,6 +12,9 @@
 //!                              client
 //! ```
 //!
+//! Line B's `wanb` can be another kind of device than a veth end
+//! ([`LineB`]): a VLAN over one, or a bridge with one as its port.
+//!
 //! With [`Downlink::Bridge`] the router's `lan` is a bridge with two ports,
 //! one to `client` and one to a `container` namespace; with
 //! [`Downlink::None`] (host mode, [`Options::host`]) the router is the host
@@ -95,7 +98,36 @@ pub struct Options {
     pub uplink_devices: Option<Devices>,
     /// Who configures the router's lines.
     pub lines: LineManager,
+    /// What kind of device the router's line B is (its own router
+    /// namespace only).
+    pub line_b: LineB,
 }
+
+/// The kind of the router's line B. In every kind the router's interface
+/// that carries its addresses is `wanb` and provider B's is `wan`, so
+/// leases, Router Advertisements and the configuration are the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum LineB {
+    /// A veth pair `wanb` to provider B (the 2.0 topology).
+    Veth,
+    /// An 802.1Q VLAN `wanb` (VLAN [`LINE_B_VLAN`]) over the veth end
+    /// [`LINE_B_PORT`]; provider B's `wan` is the same VLAN over its end
+    /// `trunk`.
+    Vlan,
+    /// A bridge `wanb` whose port is the veth end [`LINE_B_PORT`].
+    Bridge,
+    /// A bridge `wanb` that filters VLANs, as Proxmox VE makes a VLAN-aware
+    /// one: its port [`LINE_B_PORT`] a trunk (VLANs 2 to 4094 tagged) with
+    /// the bridge's own VLAN 1 untagged, which carries the line.
+    VlanAwareBridge,
+}
+
+/// Line B's VLAN in [`LineB::Vlan`].
+pub const LINE_B_VLAN: u16 = 20;
+
+/// The router's veth end under `wanb` in every [`LineB`] but
+/// [`LineB::Veth`]: the VLAN's lower device or the bridge's port.
+pub const LINE_B_PORT: &str = "wanb-eth";
 
 /// The router's downlink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +173,7 @@ impl Default for Options {
             router: RouterNs::Own,
             uplink_devices: None,
             lines: LineManager::Harness,
+            line_b: LineB::Veth,
         }
     }
 }
@@ -585,7 +618,7 @@ impl Topology {
             return self.adopt_nics();
         }
         self.veth(Node::Router, "wana", Node::IspA, "wan")?;
-        self.veth(Node::Router, "wanb", Node::IspB, "wan")?;
+        self.line_b()?;
         if self.opts.pppoe {
             self.veth(Node::Router, "wanc", Node::IspC, "wan")?;
             // Checksums computed before the frame leaves, as a line's card
@@ -602,6 +635,45 @@ impl Topology {
         if self.opts.downlink == Downlink::Veth {
             self.veth(Node::Router, "lan", Node::Client, "lan")?;
         }
+        Ok(())
+    }
+
+    /// Line B between the router and provider B, of its [`LineB`] kind.
+    /// The device under `wanb` has no IPv6, so that only `wanb` takes
+    /// addresses and routes.
+    fn line_b(&self) -> Result<()> {
+        let (r, p) = (self.router(), self.ns(Node::IspB));
+        match self.opts.line_b {
+            LineB::Veth => return self.veth(Node::Router, "wanb", Node::IspB, "wan"),
+            LineB::Vlan => {
+                self.veth(Node::Router, LINE_B_PORT, Node::IspB, "trunk")?;
+                r.ip(&format!(
+                    "link add link {LINE_B_PORT} name wanb type vlan id {LINE_B_VLAN}"
+                ))?;
+                p.ip(&format!("link add link trunk name wan type vlan id {LINE_B_VLAN}"))?;
+                p.ip("link set wan up")?;
+            }
+            LineB::Bridge | LineB::VlanAwareBridge => {
+                // STP off, so that the port forwards at once.
+                let filtering = if self.opts.line_b == LineB::VlanAwareBridge {
+                    " vlan_filtering 1"
+                } else {
+                    ""
+                };
+                r.ip(&format!(
+                    "link add wanb type bridge stp_state 0 mcast_snooping 0{filtering}"
+                ))?;
+                self.veth(Node::Router, LINE_B_PORT, Node::IspB, "wan")?;
+                r.ip(&format!("link set {LINE_B_PORT} master wanb"))?;
+                if !filtering.is_empty() {
+                    // Proxmox VE's `bridge-vids 2-4094`; VLAN 1 stays the
+                    // port's and the bridge's own, untagged.
+                    r.run("bridge", ["vlan", "add", "vid", "2-4094", "dev", LINE_B_PORT])?;
+                }
+            }
+        }
+        r.sysctl(&[&format!("net.ipv6.conf.{LINE_B_PORT}.disable_ipv6=1")])?;
+        r.ip("link set wanb up")?;
         Ok(())
     }
 

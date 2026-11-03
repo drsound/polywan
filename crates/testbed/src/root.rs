@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::netns::{self, Ns, NsId};
 use crate::plan::{Node, Uplink};
-use crate::topology::{Downlink, Options, Topology, iface_exists, prefix, remove_file, trusted_record};
+use crate::topology::{Downlink, LineB, Options, Topology, iface_exists, prefix, remove_file, trusted_record};
 
 /// Which network namespace the router is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +130,10 @@ pub(crate) fn check_options(o: &Options) -> Result<()> {
     ensure!(
         !(borrowed && o.downlink == Downlink::Bridge),
         "the bridge downlink is not available with a borrowed router namespace"
+    );
+    ensure!(
+        !borrowed || o.line_b == LineB::Veth,
+        "line B's kinds other than a veth are not available with a borrowed router namespace"
     );
     let Some(d) = &o.uplink_devices else {
         return Ok(());

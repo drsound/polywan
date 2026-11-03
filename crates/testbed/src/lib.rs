@@ -35,7 +35,7 @@ pub use local::Local;
 pub use netns::Ns;
 pub use plan::{Family, Node, Uplink};
 pub use root::{Devices, LineManager, Pair, RouterNs};
-pub use topology::{Downlink, Options, Topology};
+pub use topology::{Downlink, LineB, Options, Topology};
 pub use traffic::{ConnResult, FlowReport, Outcome, PingOutcome};
 
 /// Whether the current process runs with effective user id 0.
