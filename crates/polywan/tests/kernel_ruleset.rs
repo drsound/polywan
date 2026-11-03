@@ -952,10 +952,16 @@ impl Drop for XtTables {
     }
 }
 
-/// The scanner's conditions and statements of each rule of `chains`.
+/// The scanner's conditions and statements of each rule of `chains` in
+/// [`XT_TABLES`] (the namespace may hold other tests' tables).
 fn meanings(chains: &[polywan::offload::scan::Chain]) -> Vec<(String, String, String)> {
     chains
         .iter()
+        .filter(|c| {
+            XT_TABLES
+                .iter()
+                .any(|(f, t)| c.table == ((*f).to_owned(), (*t).to_owned()))
+        })
         .flat_map(|c| {
             c.rules
                 .iter()
@@ -1091,4 +1097,6 @@ async fn xt_options_from_the_kernel_mean_what_the_saved_lines_say() {
         "{:?}",
         sources.nft_kernel
     );
+    // Unseen: its earlier findings stand (Codex PK11B-T75).
+    assert!(sources.failed.iter().any(|p| p == "ip filter"), "{:?}", sources.failed);
 }

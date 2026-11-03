@@ -676,9 +676,11 @@ async fn listing(program: &str, args: &[&str], until: std::time::Instant) -> Res
 
 /// The ruleset's generation ([`crate::netlink::nftables::generation`]),
 /// read just before its listing so that a later read of its rules can tell
-/// it shows the same ruleset; `None` when it cannot be read.
+/// it shows the same ruleset; `None` when it cannot be read. The kernel
+/// queues its answer while handling the request, so a short wait is enough
+/// and keeps FR-OFL-8's 1 s verdict (Codex PK11B-T76).
 pub async fn generation() -> Option<u32> {
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
     crate::netlink::nftables::generation(deadline).await.ok()
 }
 
@@ -726,11 +728,11 @@ pub async fn scan_sources(nft: &Path, ruleset: &Value, generation: Option<u32>) 
             .is_ok_and(|text| crate::offload::scan::save::parse(text).contains_key(table));
         if !listed {
             let kernel = kernel_xt(family, table, generation, until).await;
-            if saved.is_err() && kernel.is_err() {
-                out.failed.push(format!("{family} {table}"));
-            }
+            // Unseen, whether the save failed or left the table out (Codex
+            // PK11B-T75): its earlier findings stand.
             if let Err(e) = &kernel {
                 tracing::debug!(family, table, error = e, "xt options not read from the kernel");
+                out.failed.push(format!("{family} {table}"));
             }
             out.nft_kernel.push((family.clone(), table.clone(), kernel));
         }
