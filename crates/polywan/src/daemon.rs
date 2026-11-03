@@ -1370,7 +1370,7 @@ pub async fn run(opts: Options) -> Result<()> {
     // The State's scope follows the uplinks' indexes from the start (the
     // dump resolved only its own copy, PK9-R4).
     scope.resolve(&system.links);
-    let (mut findings, _) = system_findings(&system, &cfg).await;
+    let (mut findings, ..) = system_findings(&system, &cfg).await;
     // FR-CFG-16, FR-ROUTE-7: the overlays as the system shows them.
     findings.extend(crate::overlay::checks(&cfg, &system, &derived, true, false));
     // FR-KS-9's servers given by name: the runtime reader's first read
@@ -2081,13 +2081,13 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
         .await
         .map_err(|e| anyhow::anyhow!("dump: {e}"))?
         .system;
-    let (found, ruleset) = system_findings(&system, cfg).await;
+    let (found, ruleset, generation) = system_findings(&system, cfg).await;
     f.extend(found);
     let devices = crate::overlay::read_devices(cfg, &system).await;
     let derived = crate::overlay::derive(cfg, &system, &devices);
     f.extend(crate::overlay::checks(cfg, &system, &derived, true, true));
     f.extend(checks::hypothetical(
-        offload_checks(cfg, &system, &devices, &ruleset, runtime_dir).await,
+        offload_checks(cfg, &system, &devices, &ruleset, generation, runtime_dir).await,
     ));
     f.extend(crate::endpoints::checks(cfg));
     // FR-KS-12: the local networks as the kill switch derives them, the
@@ -2202,10 +2202,16 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
 /// The checks of the observed system that startup and `check-config`
 /// share: routing, downlinks, probe targets, sysctls, networkd and the
 /// nftables ruleset; with the ruleset's listing.
+/// The system's findings, with the ruleset's listing and the generation
+/// read just before it ([`nftctl::generation`]).
 async fn system_findings(
     system: &System,
     cfg: &Resolved,
-) -> (checks::Findings, std::result::Result<serde_json::Value, String>) {
+) -> (
+    checks::Findings,
+    std::result::Result<serde_json::Value, String>,
+    Option<u32>,
+) {
     let mut f = checks::routing_of(system, cfg);
     f.extend(checks::downlinks(system, cfg));
     f.extend(checks::targets(&checks::local_addresses(system), cfg));
@@ -2213,6 +2219,7 @@ async fn system_findings(
     if checks::networkd_running() {
         f.extend(checks::networkd(Path::new("/")));
     }
+    let generation = nftctl::generation().await;
     let listing = nftctl::ruleset(&cfg.firewall.nft_path).await;
     match &listing {
         Ok(r) => {
@@ -2251,7 +2258,7 @@ async fn system_findings(
         }
         Err(e) => f.notes.push(format!("cannot inspect the nftables ruleset: {e}")),
     }
-    (f, listing)
+    (f, listing, generation)
 }
 
 /// Online `check-config`'s offload causes (FR-OFL-7, FR-OFL-8, FR-CT-4,
@@ -2266,6 +2273,7 @@ async fn offload_checks(
     system: &System,
     devices: &crate::overlay::Devices,
     listing: &std::result::Result<serde_json::Value, String>,
+    generation: Option<u32>,
     runtime_dir: &Path,
 ) -> checks::Findings {
     use crate::offload::{self, scan};
@@ -2321,7 +2329,7 @@ async fn offload_checks(
     // PK11B-T66).
     {
         let none = serde_json::Value::Null;
-        let sources = nftctl::scan_sources(&cfg.firewall.nft_path, ruleset.unwrap_or(&none)).await;
+        let sources = nftctl::scan_sources(&cfg.firewall.nft_path, ruleset.unwrap_or(&none), generation).await;
         let scope = offload::scan_scope(
             &names,
             plan.as_ref(),
@@ -2334,6 +2342,7 @@ async fn offload_checks(
                 ruleset,
                 sets: &sources.sets,
                 nft_saved: &sources.nft_saved,
+                nft_kernel: &sources.nft_kernel,
                 legacy: &sources.legacy,
                 ebtables: &sources.ebtables,
             },
@@ -2897,6 +2906,7 @@ impl Daemon {
                 ruleset: Some(r),
                 sets: &s.sets,
                 nft_saved: &s.nft_saved,
+                nft_kernel: &s.nft_kernel,
                 legacy: &s.legacy,
                 ebtables: &s.ebtables,
             },

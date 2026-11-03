@@ -843,7 +843,13 @@ mod d15 {
         pub ruleset: Value,
         sets: Vec<Value>,
         saves: Vec<(String, String, Result<String, String>)>,
+        /// The kernel's dumps of iptables-nft's tables and the generation
+        /// read before the listings, where captured.
+        pub dumps: Option<(u32, Vec<Dump>)>,
     }
+
+    /// One table's dump: (family, table, datagrams).
+    pub(super) type Dump = (String, String, Vec<Vec<u8>>);
 
     pub(super) fn load(text: &str) -> Fixture {
         let mut v = parse(text);
@@ -861,12 +867,45 @@ mod d15 {
                 )
             })
             .collect();
+        let dumps = v["dumps"].as_array().map(|d| {
+            let hex = |h: &str| {
+                (0..h.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+                    .collect()
+            };
+            let generation = u32::try_from(v["generation"].as_u64().unwrap()).unwrap();
+            let tables = d
+                .iter()
+                .map(|x| {
+                    let datagrams = x[2]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|h| hex(h.as_str().unwrap()))
+                        .collect();
+                    (
+                        x[0].as_str().unwrap().to_owned(),
+                        x[1].as_str().unwrap().to_owned(),
+                        datagrams,
+                    )
+                })
+                .collect();
+            (generation, tables)
+        });
         Fixture {
             source: v["source"].as_str().unwrap().to_owned(),
             ruleset: v["ruleset"].take(),
             sets,
             saves,
+            dumps,
         }
+    }
+
+    /// Without the kernel's dumps: the scan before PolyWAN read them.
+    pub(super) fn without_dumps(mut f: Fixture) -> Fixture {
+        f.dumps = None;
+        f
     }
 
     /// The scan as the daemon runs it: only what `json::wanted` asks for.
@@ -893,11 +932,24 @@ mod d15 {
             .filter(|(fam, t, _)| w.saves.contains(&(fam.clone(), t.clone())))
             .cloned()
             .collect();
+        // The kernel's reading of each table the save did not list, as
+        // `nftctl::scan_sources` does it.
+        let kernel: Vec<_> = saves
+            .iter()
+            .filter(|(_, t, r)| !r.as_ref().is_ok_and(|text| save::parse(text).contains_key(t)))
+            .filter_map(|(fam, t, _)| {
+                let (generation, dumps) = f.dumps.as_ref()?;
+                let (_, _, d) = dumps.iter().find(|(f2, t2, _)| f2 == fam && t2 == t)?;
+                let read = crate::netlink::nftables::table_xt(d, *generation).map_err(|e| e.to_string());
+                Some((fam.clone(), t.clone(), read))
+            })
+            .collect();
         scan(
             &Inputs {
                 ruleset: Some(&f.ruleset),
                 sets: &sets,
                 nft_saved: &saves,
+                nft_kernel: &kernel,
                 ..Inputs::default()
             },
             sc,
@@ -1056,24 +1108,28 @@ fn rh0_drops_are_no_cause() {
 /// mode, the default, tailscaled chooses nftables although Docker's
 /// iptables-nft rules are there, and writes native rules into their `ip
 /// filter` table, which `iptables-nft-save` then cannot list; the options
-/// of Docker's conntrack match stay unread (`offload_inspection_incomplete`).
-/// In its iptables mode the host is clean. Owner (2026-11-03): PolyWAN is to
-/// read the options it needs from the kernel when the listing fails; until
-/// then this case records the warning.
+/// of Docker's conntrack match are not in its output. In its iptables mode
+/// the host is clean. Owner (2026-11-03): PolyWAN reads the options it needs
+/// from the kernel when the listing fails: clean in every mode; without the
+/// kernel's dumps, the warning it gave before (`offload_inspection_incomplete`).
 #[test]
 fn docker_beside_tailscale() {
     use d15::*;
     let mut sc = with_overlays(scope(&["wana", "wanb", "ppp0"], &["lan", "docker0"]), &[0x8_0000]);
     sc.field = 0xff00_0000;
-    for (texts, clean) in [
+    for (texts, listed) in [
         (fixture!("tailscale-nftables-docker-after"), false),
         (fixture!("tailscale-auto-docker-before"), false),
         (fixture!("tailscale-iptables-docker-before"), true),
     ] {
         for text in texts {
             let f = load(text);
+            assert!(f.dumps.is_some(), "{}", f.source);
             let found = run(&f, &sc);
-            if clean {
+            assert_eq!(codes(&found), [], "{}: {found:#?}", f.source);
+            let f = without_dumps(f);
+            let found = run(&f, &sc);
+            if listed {
                 assert_eq!(codes(&found), [], "{}: {found:#?}", f.source);
             } else {
                 assert!(
@@ -1085,6 +1141,431 @@ fn docker_beside_tailscale() {
                     f.source
                 );
             }
+        }
+    }
+}
+
+/// The kernel's structures of iptables-nft's `xt` expressions (owner,
+/// 2026-11-03), built field by field at the offsets measured with clang for
+/// x86_64, aarch64 and armv7: each means what `iptables-save`'s options for
+/// it mean (iptables 1.8.11's `*_save` functions).
+mod xt_options {
+    use super::*;
+    use crate::netlink::nftables::Xt;
+
+    fn xt(target: bool, name: &str, revision: u32, len: usize, fields: &[(usize, Vec<u8>)]) -> Xt {
+        let mut info = vec![0u8; len];
+        for (at, bytes) in fields {
+            info[*at..*at + bytes.len()].copy_from_slice(bytes);
+        }
+        Xt {
+            target,
+            name: name.to_owned(),
+            revision,
+            info,
+        }
+    }
+
+    fn b16(v: u16) -> Vec<u8> {
+        v.to_ne_bytes().to_vec()
+    }
+
+    fn b32(v: u32) -> Vec<u8> {
+        v.to_ne_bytes().to_vec()
+    }
+
+    /// The meaning of the first module or target `name` of a saved line.
+    fn saved(target: bool, name: &str, line: &str) -> Vec<json::Item> {
+        let text = format!("*filter\n:FORWARD ACCEPT [0:0]\n-A FORWARD {line}\nCOMMIT\n");
+        let tables = save::parse(&text);
+        tables["filter"].chains["FORWARD"][0]
+            .module(target, name, 0)
+            .unwrap_or_else(|| panic!("{line}: no {name}"))
+    }
+
+    const ESTABLISHED: u16 = 1 << 1;
+    const RELATED: u16 = 1 << 2;
+    const INVALID: u16 = 1;
+    const NEW: u16 = 1 << 3;
+
+    /// (kernel expression, saved line, module name in the line).
+    fn cases() -> Vec<(Xt, &'static str, &'static str)> {
+        let ct3 = |flags: u16, inv: u16, state: u16| {
+            xt(
+                false,
+                "conntrack",
+                3,
+                168,
+                &[(146, b16(flags)), (148, b16(inv)), (150, b16(state))],
+            )
+        };
+        vec![
+            (
+                ct3(1, 0, RELATED | ESTABLISHED),
+                "-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+                "conntrack",
+            ),
+            (
+                ct3(1 | 1 << 7, 1, INVALID),
+                "-m conntrack ! --ctstate INVALID --ctexpire 10:20 -j ACCEPT",
+                "conntrack",
+            ),
+            (
+                ct3(1 | 1 << 9, 0, NEW),
+                "-m conntrack --ctstate NEW --ctorigdstport 1000:2000 -j ACCEPT",
+                "conntrack",
+            ),
+            (
+                ct3(1 | 1 << 13, 0, ESTABLISHED),
+                "-m state --state ESTABLISHED -j ACCEPT",
+                "state",
+            ),
+            (
+                ct3(1 << 12, 1 << 12, 0),
+                "-m conntrack --ctdir REPLY -j ACCEPT",
+                "conntrack",
+            ),
+            (
+                xt(false, "conntrack", 2, 160, &[(146, b16(1)), (150, b16(ESTABLISHED))]),
+                "-m conntrack --ctstate ESTABLISHED -j ACCEPT",
+                "conntrack",
+            ),
+            (
+                xt(
+                    false,
+                    "conntrack",
+                    1,
+                    152,
+                    &[(146, b16(1)), (148, b16(1)), (150, vec![INVALID as u8])],
+                ),
+                "-m conntrack ! --ctstate INVALID -j ACCEPT",
+                "conntrack",
+            ),
+            (
+                xt(false, "state", 0, 8, &[(0, b32(u32::from(INVALID | ESTABLISHED)))]),
+                "-m state --state INVALID,ESTABLISHED -j ACCEPT",
+                "state",
+            ),
+            (
+                xt(false, "mark", 1, 16, &[(0, b32(0x10)), (4, b32(0xff))]),
+                "-m mark --mark 0x10/0xff -j ACCEPT",
+                "mark",
+            ),
+            (
+                xt(
+                    false,
+                    "mark",
+                    1,
+                    16,
+                    &[(0, b32(0x10)), (4, b32(u32::MAX)), (8, vec![1])],
+                ),
+                "-m mark ! --mark 0x10 -j ACCEPT",
+                "mark",
+            ),
+            (
+                xt(false, "tcp", 0, 16, &[(2, b16(u16::MAX)), (4, b16(22)), (6, b16(22))]),
+                "-p tcp -m tcp --dport 22 -j ACCEPT",
+                "tcp",
+            ),
+            (
+                xt(
+                    false,
+                    "tcp",
+                    0,
+                    16,
+                    &[(2, b16(u16::MAX)), (6, b16(u16::MAX)), (9, vec![0x17, 0x02])],
+                ),
+                "-p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -j ACCEPT",
+                "tcp",
+            ),
+            (
+                xt(
+                    false,
+                    "tcp",
+                    0,
+                    16,
+                    &[(2, b16(u16::MAX)), (6, b16(u16::MAX)), (9, vec![0x06, 0x02, 0x04])],
+                ),
+                "-p tcp -m tcp ! --tcp-flags SYN,RST SYN -j ACCEPT",
+                "tcp",
+            ),
+            (
+                xt(
+                    false,
+                    "tcp",
+                    0,
+                    16,
+                    &[(2, b16(u16::MAX)), (4, b16(22)), (6, b16(22)), (8, vec![2])],
+                ),
+                "-p tcp -m tcp --dport 22 --tcp-option 2 -j ACCEPT",
+                "tcp",
+            ),
+            (
+                xt(false, "rt", 0, 280, &[(8, b32(u32::MAX)), (16, vec![1])]),
+                "-m rt --rt-type 0 -j DROP",
+                "rt",
+            ),
+            (
+                xt(false, "rt", 0, 280, &[(4, b32(1)), (8, b32(1)), (16, vec![1])]),
+                "-m rt --rt-type 0 --rt-segsleft 1 -j DROP",
+                "rt",
+            ),
+            (
+                xt(false, "rt", 0, 280, &[(8, b32(u32::MAX)), (16, vec![1, 1])]),
+                "-m rt ! --rt-type 0 -j DROP",
+                "rt",
+            ),
+            (
+                xt(
+                    false,
+                    "rt",
+                    0,
+                    280,
+                    &[(8, b32(u32::MAX)), (16, vec![1]), (276, vec![1])],
+                ),
+                "-m rt --rt-type 0 --rt-0-addrs ::1 -j DROP",
+                "rt",
+            ),
+            (
+                xt(true, "MARK", 2, 8, &[(0, b32(1)), (4, b32(u32::MAX))]),
+                "-j MARK --set-xmark 0x1/0xffffffff",
+                "MARK",
+            ),
+            (
+                xt(true, "MARK", 2, 8, &[(0, b32(1)), (4, b32(0xf))]),
+                "-j MARK --set-xmark 0x1/0xf",
+                "MARK",
+            ),
+            (
+                xt(
+                    true,
+                    "CONNMARK",
+                    2,
+                    16,
+                    &[(4, b32(u32::MAX)), (8, b32(u32::MAX)), (14, vec![1])],
+                ),
+                "-j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff",
+                "CONNMARK",
+            ),
+            (
+                xt(
+                    true,
+                    "CONNMARK",
+                    2,
+                    16,
+                    &[(4, b32(0xff)), (8, b32(0xff)), (14, vec![2])],
+                ),
+                "-j CONNMARK --restore-mark --nfmask 0xff --ctmask 0xff",
+                "CONNMARK",
+            ),
+            (
+                xt(true, "CONNMARK", 2, 16, &[(0, b32(5)), (4, b32(u32::MAX))]),
+                "-j CONNMARK --set-xmark 0x5/0xffffffff",
+                "CONNMARK",
+            ),
+            (
+                xt(
+                    true,
+                    "CONNMARK",
+                    2,
+                    16,
+                    &[(0, b32(5)), (4, b32(u32::MAX)), (13, vec![4])],
+                ),
+                "-j CONNMARK --set-xmark 0x5/0xffffffff --left-shift-mark 4",
+                "CONNMARK",
+            ),
+            (
+                xt(true, "CONNMARK", 1, 16, &[(0, b32(5)), (4, b32(u32::MAX))]),
+                "-j CONNMARK --set-xmark 0x5/0xffffffff",
+                "CONNMARK",
+            ),
+            (xt(true, "CT", 2, 72, &[(2, b16(5))]), "-j CT --zone 5", "CT"),
+            (
+                xt(true, "CT", 2, 72, &[(0, b16(1 << 2 | 1 << 4))]),
+                "-j CT --zone-orig mark",
+                "CT",
+            ),
+            (xt(true, "CT", 2, 72, &[(0, b16(1))]), "-j CT --notrack", "CT"),
+            (xt(true, "CT", 2, 72, &[(0, b16(1 | 1 << 1))]), "-j NOTRACK", "NOTRACK"),
+            (
+                xt(true, "CT", 2, 72, &[(12, b"tftp".to_vec())]),
+                "-p udp -j CT --helper tftp",
+                "CT",
+            ),
+            (
+                xt(true, "CT", 2, 72, &[(4, b32(1 | 1 << 3))]),
+                "-j CT --ctevents new,destroy",
+                "CT",
+            ),
+            (xt(true, "CT", 1, 72, &[(28, b"x".to_vec())]), "-j CT --timeout x", "CT"),
+            (xt(true, "CT", 0, 40, &[(2, b16(5))]), "-j CT --zone 5", "CT"),
+        ]
+    }
+
+    #[test]
+    fn kernel_structures_mean_what_their_saved_options_mean() {
+        for (x, line, name) in cases() {
+            let kernel = save::kernel_module(&x).unwrap_or_else(|| panic!("{line}: unread"));
+            assert_eq!(kernel, saved(x.target, name, line), "{line}");
+        }
+    }
+
+    /// A length other than the expected one, an unknown revision or name:
+    /// unread, never guessed.
+    #[test]
+    fn unknown_structures_stay_unread() {
+        for (mut x, line, _) in cases() {
+            x.info.push(0);
+            assert_eq!(save::kernel_module(&x), None, "{line}: longer");
+            x.info.truncate(x.info.len() - 9);
+            assert_eq!(save::kernel_module(&x), None, "{line}: shorter");
+        }
+        let mut x = cases().remove(0).0;
+        x.revision = 4;
+        assert_eq!(save::kernel_module(&x), None);
+        x.revision = 3;
+        x.name = "connlabel".into();
+        assert_eq!(save::kernel_module(&x), None);
+        // i686's layout of conntrack revision 3 (alignment 4).
+        let mut x = cases().remove(0).0;
+        x.info.truncate(164);
+        assert_eq!(save::kernel_module(&x), None);
+    }
+
+    /// iptables-nft writes `-m state` as the `conntrack` match and `-j
+    /// NOTRACK` as the `CT` target, which `iptables-nft-save` prints under
+    /// their alias: the saved line's options are found under either name.
+    #[test]
+    fn saved_aliases_are_read() {
+        let sc = scope(&["eth0"], &["lan0"]);
+        let mut failed = Vec::new();
+        for (table, chain, prio, xt, line) in [
+            (
+                "filter",
+                "FORWARD",
+                0,
+                json!({"xt": {"type": "match", "name": "conntrack"}}),
+                "-A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT",
+            ),
+            (
+                "raw",
+                "PREROUTING",
+                -300,
+                json!({"xt": {"type": "target", "name": "CT"}}),
+                "-A PREROUTING -j NOTRACK",
+            ),
+        ] {
+            // As iptables-nft writes them (nft 1.0.6 and 1.1.7 alike).
+            let counter = json!({"counter": {"packets": 0, "bytes": 0}});
+            let expr = if table == "filter" {
+                vec![xt, counter, json!({"accept": null})]
+            } else {
+                vec![counter, xt]
+            };
+            let hook = if table == "filter" { "forward" } else { "prerouting" };
+            let r = json!({"nftables": [
+                {"table": {"family": "ip", "name": table, "handle": 1}},
+                {"chain": {"family": "ip", "table": table, "name": chain, "handle": 1, "type": "filter", "hook": hook, "prio": prio, "policy": "accept"}},
+                {"rule": {"family": "ip", "table": table, "chain": chain, "handle": 2, "expr": expr}},
+            ]});
+            let text = format!("*{table}\n:{chain} ACCEPT [0:0]\n{line}\nCOMMIT\n");
+            let saved = vec![("ip".to_owned(), table.to_owned(), Ok(text))];
+            let found = scan(
+                &Inputs {
+                    ruleset: Some(&r),
+                    nft_saved: &saved,
+                    ..Inputs::default()
+                },
+                &sc,
+            );
+            failed.push((line, codes(&found)));
+        }
+        assert!(failed.iter().all(|(_, c)| c.is_empty()), "{failed:#?}");
+    }
+}
+
+/// The kernel's dumps of the kernel test's rules (`XT_RULES` in
+/// `tests/kernel_ruleset.rs`), captured on each architecture PolyWAN is
+/// built for (x86_64 on 6.1, 7.0 and 7.1; armv7's 32-bit kernel; aarch64,
+/// whose dump is the same for an armv7 process): decoded here, every rule
+/// means what its saved line says.
+mod xt_fixtures {
+    use super::*;
+    use crate::netlink::nftables::table_xt;
+
+    const FIXTURES: [&str; 5] = [
+        include_str!("../../../tests/scan/xt/x86_64-6.1.json"),
+        include_str!("../../../tests/scan/xt/x86_64-7.0.json"),
+        include_str!("../../../tests/scan/xt/x86_64-7.1.json"),
+        include_str!("../../../tests/scan/xt/armv7-6.12.json"),
+        include_str!("../../../tests/scan/xt/aarch64-6.18.json"),
+    ];
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn meanings(chains: &[Chain]) -> Vec<(String, Vec<Cond>, Vec<Stmt>)> {
+        chains
+            .iter()
+            .flat_map(|c| {
+                c.rules
+                    .iter()
+                    .map(|r| (c.place.clone(), r.conds.clone(), r.stmts.clone()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dumps_of_every_architecture_mean_what_the_saved_lines_say() {
+        for text in FIXTURES {
+            let f = parse(text);
+            let source = f["source"].as_str().unwrap();
+            let generation = u32::try_from(f["generation"].as_u64().unwrap()).unwrap();
+            let s = |v: &Value| v.as_str().unwrap().to_owned();
+            let saved: Vec<_> = f["saves"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| (s(&x[0]), s(&x[1]), Ok(s(&x[2]))))
+                .collect();
+            let kernel: Vec<_> = f["dumps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| {
+                    let datagrams: Vec<Vec<u8>> = x[2]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|d| unhex(d.as_str().unwrap()))
+                        .collect();
+                    (
+                        s(&x[0]),
+                        s(&x[1]),
+                        table_xt(&datagrams, generation).map_err(|e| e.to_string()),
+                    )
+                })
+                .collect();
+            assert!(kernel.iter().all(|k| k.2.is_ok()), "{source}: {kernel:?}");
+            let (lines, _) = json::chains(&f["ruleset"], &[], &saved, &[]);
+            let (dumped, _) = json::chains(&f["ruleset"], &[], &[], &kernel);
+            let (lines, dumped) = (meanings(&lines), meanings(&dumped));
+            assert_eq!(lines.len(), 23, "{source}");
+            let unread = |m: &(String, Vec<Cond>, Vec<Stmt>)| format!("{m:?}").contains("could not read");
+            assert!(!lines.iter().any(unread), "{source}: {lines:#?}");
+            assert_eq!(lines, dumped, "{source}");
+            // Another generation: not read.
+            let datagrams: Vec<Vec<u8>> = f["dumps"][0][2]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| unhex(d.as_str().unwrap()))
+                .collect();
+            assert!(table_xt(&datagrams, generation.wrapping_add(1)).is_err(), "{source}");
         }
     }
 }

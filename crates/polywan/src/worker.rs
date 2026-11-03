@@ -1058,9 +1058,10 @@ async fn inspect_lane(mut jobs: mpsc::Receiver<InspectJob>, done: mpsc::Sender<I
         let report = match job {
             InspectJob::Inspect { seq, nft } => {
                 let table = nftctl::table(&nft).await;
+                let generation = nftctl::generation().await;
                 let ruleset = nftctl::ruleset(&nft).await;
                 let scan = match &ruleset {
-                    Ok(r) => Some(nftctl::scan_sources(&nft, r).await),
+                    Ok(r) => Some(nftctl::scan_sources(&nft, r, generation).await),
                     Err(_) => None,
                 };
                 Done::NftInspected {

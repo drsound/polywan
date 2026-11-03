@@ -740,7 +740,12 @@ fn d15_tailscale_rulesets() -> Result<()> {
         if let Some((d, false)) = docker {
             load(d)?;
         }
+        // The generation before the listings, the kernel's dumps of
+        // iptables-nft's tables after them (owner, 2026-11-03).
+        let generation = nft_generation(&t)?;
         t.router().sh(&format!("sh {dump} {out}/{name}"))?;
+        let xt = serde_json::json!({"generation": generation, "dumps": xt_dumps(&t)?});
+        std::fs::write(format!("{out}/{name}.xt.json"), xt.to_string())?;
         drop(ts);
     }
     Ok(())

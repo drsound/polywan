@@ -61,10 +61,10 @@ pub fn parse(text: &str) -> BTreeMap<String, Table> {
 
 /// One option with its values and whether `!` preceded it.
 #[derive(Clone, Debug)]
-struct Opt {
-    neg: bool,
-    name: String,
-    values: Vec<String>,
+pub(super) struct Opt {
+    pub(super) neg: bool,
+    pub(super) name: String,
+    pub(super) values: Vec<String>,
 }
 
 /// The parts of a line: the core options, then each `-m` module and the
@@ -191,13 +191,14 @@ impl Line {
             .unwrap_or_default()
     }
 
-    /// The meaning of the `n`-th module (or target) named `name`.
+    /// The meaning of the `n`-th module (or target) named `name`, which
+    /// the line may show under its alias (owner, 2026-11-03).
     pub(super) fn module(&self, target: bool, name: &str, n: usize) -> Option<Vec<Item>> {
         parts(&self.args)
             .into_iter()
             .filter_map(|p| match p {
-                Part::Module(m, opts) if !target && m == name => Some(opts),
-                Part::Target(t, opts) if target && t == name => Some(opts),
+                Part::Module(m, opts) if !target && (m == name || real_name(false, &m) == name) => Some(opts),
+                Part::Target(t, opts) if target && (t == name || real_name(true, &t) == name) => Some(opts),
                 _ => None,
             })
             .nth(n)
@@ -234,6 +235,18 @@ impl Line {
             }
         }
         rule
+    }
+}
+
+/// The kernel's name of an iptables module or target that iptables-nft
+/// writes under another (libxt_conntrack's `state`, libxt_CT's `NOTRACK`,
+/// the only `real_name`s of iptables 1.8.11), as the listing's `xt`
+/// expressions show it (`state` is also the kernel's own older match).
+pub(super) fn real_name(target: bool, name: &str) -> &str {
+    match (target, name) {
+        (false, "state") => "conntrack",
+        (true, "NOTRACK") => "CT",
+        _ => name,
     }
 }
 
@@ -286,6 +299,12 @@ fn full_write(opts: &[Opt]) -> Option<u32> {
         None => (number(v.first()?)?, u32::MAX),
     };
     (mask == u32::MAX).then_some(value)
+}
+
+/// The meaning of an `xt` expression read from the kernel, `None` when its
+/// structure is not known ([`super::xt`]).
+pub(super) fn kernel_module(x: &crate::netlink::nftables::Xt) -> Option<Vec<Item>> {
+    super::xt::options(x).map(|opts| meaning(x.target, &x.name, &opts))
 }
 
 /// The meaning of a module or target with its options.

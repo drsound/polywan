@@ -20,6 +20,7 @@
 
 pub mod json;
 pub mod save;
+mod xt;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -1240,6 +1241,9 @@ pub struct Inputs<'a> {
     /// `ip{,6}tables-nft-save -t TABLE` for the tables [`json::wanted`]
     /// asks for: (family `ip` or `ip6`, table, output or error).
     pub nft_saved: &'a [(String, String, Result<String, String>)],
+    /// The kernel's `xt` expressions of each table in `nft_saved` that
+    /// could not be listed: (family, table, expressions or error).
+    pub nft_kernel: &'a [(String, String, Result<crate::netlink::nftables::TableXt, String>)],
     /// `ip{,6}tables-legacy-save -t TABLE` for each legacy table:
     /// (family `ip` or `ip6`, table, output or error).
     pub legacy: &'a [(String, String, Result<String, String>)],
@@ -1252,7 +1256,7 @@ pub fn scan(inputs: &Inputs, scope: &Scope) -> Vec<Found> {
     let mut chains = Vec::new();
     let mut found = BTreeSet::new();
     if let Some(r) = inputs.ruleset {
-        let (c, f) = json::chains(r, inputs.sets, inputs.nft_saved);
+        let (c, f) = json::chains(r, inputs.sets, inputs.nft_saved, inputs.nft_kernel);
         chains.extend(c);
         found.extend(f);
     }

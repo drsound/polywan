@@ -624,6 +624,9 @@ pub async fn iptables_raw(
 pub struct ScanSources {
     pub sets: Vec<Value>,
     pub nft_saved: Vec<(String, String, Result<String, String>)>,
+    /// For each of `nft_saved`'s tables that could not be listed, the
+    /// kernel's `xt` expressions of its rules (owner, 2026-11-03).
+    pub nft_kernel: Vec<(String, String, Result<crate::netlink::nftables::TableXt, String>)>,
     pub legacy: Vec<(String, String, Result<String, String>)>,
     pub ebtables: Vec<(String, Result<String, String>)>,
     /// The places (`FAMILY TABLE`, `iptables-legacy TABLE`, …) whose rules
@@ -671,12 +674,25 @@ async fn listing(program: &str, args: &[&str], until: std::time::Instant) -> Res
     Ok(String::from_utf8_lossy(&o.stdout.data).into_owned())
 }
 
-/// The scanner's other sources for `ruleset` (FR-OFL-8). The legacy tables
+/// The ruleset's generation ([`crate::netlink::nftables::generation`]),
+/// read just before its listing so that a later read of its rules can tell
+/// it shows the same ruleset; `None` when it cannot be read.
+pub async fn generation() -> Option<u32> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    crate::netlink::nftables::generation(deadline).await.ok()
+}
+
+/// The scanner's other sources for `ruleset`, listed at `generation`
+/// ([`generation`]) (FR-OFL-8). The legacy tables
 /// are those the kernel lists for PolyWAN's namespace, so that no read
 /// loads a module; ebtables-legacy has no such list, and reading a table
 /// whose module is loaded creates it, empty, in PolyWAN's namespace when
-/// only another namespace used it (owner O8).
-pub async fn scan_sources(nft: &Path, ruleset: &Value) -> ScanSources {
+/// only another namespace used it (owner O8). A table that
+/// `ip{,6}tables-nft-save` cannot list (an error, or a table it calls
+/// incompatible, which it reports with success) has the options of its
+/// `xt` expressions read from the kernel instead, when its rules there are
+/// still those of `generation` (owner, 2026-11-03).
+pub async fn scan_sources(nft: &Path, ruleset: &Value, generation: Option<u32>) -> ScanSources {
     let until = std::time::Instant::now() + SCAN_BUDGET;
     let wanted = crate::offload::scan::json::wanted(ruleset);
     let mut out = ScanSources::default();
@@ -705,8 +721,18 @@ pub async fn scan_sources(nft: &Path, ruleset: &Value) -> ScanSources {
             "iptables-nft-save"
         };
         let saved = listing(program, &["-t", table], until).await;
-        if saved.is_err() {
-            out.failed.push(format!("{family} {table}"));
+        let listed = saved
+            .as_ref()
+            .is_ok_and(|text| crate::offload::scan::save::parse(text).contains_key(table));
+        if !listed {
+            let kernel = kernel_xt(family, table, generation, until).await;
+            if saved.is_err() && kernel.is_err() {
+                out.failed.push(format!("{family} {table}"));
+            }
+            if let Err(e) = &kernel {
+                tracing::debug!(family, table, error = e, "xt options not read from the kernel");
+            }
+            out.nft_kernel.push((family.clone(), table.clone(), kernel));
         }
         out.nft_saved.push((family.clone(), table.clone(), saved));
     }
@@ -739,6 +765,22 @@ pub async fn scan_sources(nft: &Path, ruleset: &Value) -> ScanSources {
         }
     }
     out
+}
+
+/// The `xt` expressions of the rules of iptables-nft's `table` in
+/// `family` (`ip`, `ip6`) at `generation`, within the scan's budget.
+async fn kernel_xt(
+    family: &str,
+    table: &str,
+    generation: Option<u32>,
+    until: std::time::Instant,
+) -> Result<crate::netlink::nftables::TableXt, String> {
+    use crate::netlink::nftables::{IPV4, IPV6, read_table_xt};
+    let generation = generation.ok_or("the ruleset's generation is unknown")?;
+    let family = if family == "ip6" { IPV6 } else { IPV4 };
+    read_table_xt(family, table, generation, tokio::time::Instant::from_std(until))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The JSON listing of PolyWAN's named counters (FR-FW-7, FR-KS-6); with

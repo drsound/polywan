@@ -611,15 +611,53 @@ pub fn finding(status: &serde_json::Value, code: ::polywan::doc::Code) -> Option
 /// PolyWAN's own ctnetlink dump from a thread that enters the namespace:
 /// `conntrack -L` shows labels only by the names of a `connlabel.conf`.
 pub fn conntrack(t: &Topology) -> Result<Vec<::polywan::netlink::conntrack::Entry>> {
-    let path = std::path::Path::new(testbed::netns::RUN_DIR).join(t.router().name());
-    std::thread::spawn(move || -> Result<_> {
-        let ns = std::fs::File::open(&path)?;
-        nix::sched::setns(&ns, nix::sched::CloneFlags::CLONE_NEWNET)?;
+    in_router(t, || {
         ::polywan::netlink::conntrack::dump_blocking(::polywan::netlink::conntrack::Filter::All)
             .map_err(|e| anyhow::anyhow!("conntrack dump: {e}"))
     })
+}
+
+/// Runs `f` in a thread inside the router namespace.
+fn in_router<T: Send + 'static>(t: &Topology, f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    let path = std::path::Path::new(testbed::netns::RUN_DIR).join(t.router().name());
+    std::thread::spawn(move || -> Result<T> {
+        let ns = std::fs::File::open(&path)?;
+        nix::sched::setns(&ns, nix::sched::CloneFlags::CLONE_NEWNET)?;
+        f()
+    })
     .join()
-    .map_err(|_| anyhow::anyhow!("the conntrack reader panicked"))?
+    .map_err(|_| anyhow::anyhow!("the reader in the router namespace panicked"))?
+}
+
+/// The router namespace's nftables generation (the D15 fixtures' capture:
+/// read before the listings, so that the kernel's dumps can be checked
+/// against them).
+pub fn nft_generation(t: &Topology) -> Result<u32> {
+    in_router(t, || {
+        ::polywan::netlink::nftables::generation_blocking().map_err(|e| anyhow::anyhow!("generation: {e}"))
+    })
+}
+
+/// The kernel's dumps of the rules of iptables-nft's tables in the router
+/// namespace, as the D15 fixtures keep them: `[family, table, [datagram
+/// in hex…]]` for `filter`, `nat`, `mangle`, `raw` and `security` of `ip`
+/// and `ip6` (an absent table dumps no rule).
+pub fn xt_dumps(t: &Topology) -> Result<serde_json::Value> {
+    use ::polywan::netlink::nftables::{IPV4, IPV6, rule_datagrams_blocking};
+    in_router(t, || {
+        let mut out = Vec::new();
+        for (name, family) in [("ip", IPV4), ("ip6", IPV6)] {
+            for table in ["filter", "nat", "mangle", "raw", "security"] {
+                let d = rule_datagrams_blocking(family, table).map_err(|e| anyhow::anyhow!("{name} {table}: {e}"))?;
+                let hex: Vec<String> = d
+                    .iter()
+                    .map(|x| x.iter().map(|b| format!("{b:02x}")).collect())
+                    .collect();
+                out.push(serde_json::json!([name, table, hex]));
+            }
+        }
+        Ok(serde_json::Value::Array(out))
+    })
 }
 
 /// The UDP entry whose original direction leaves `src` from `port`.

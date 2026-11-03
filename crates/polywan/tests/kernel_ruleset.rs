@@ -905,3 +905,190 @@ async fn retirement_replaces_the_offload_objects_only() {
     nft(&nft::offload_removal()).unwrap();
     assert!(!handles(&listed()).contains_key("flowtable ofl_ft"));
 }
+
+/// iptables-nft's rules whose `xt` options the offload scanner reads
+/// (iptables 1.8.9 and 1.8.11 write conntrack 3, tcp 0, rt 0, MARK 2,
+/// CONNMARK 2 and CT 2; `-m state` as conntrack, `-j NOTRACK` as CT).
+const XT_RULES: [&str; 23] = [
+    "iptables-nft -A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+    "iptables-nft -A FORWARD -m conntrack ! --ctstate INVALID --ctexpire 10:20 -j ACCEPT",
+    "iptables-nft -A FORWARD -m conntrack --ctstate NEW --ctorigdstport 1000:2000 -j ACCEPT",
+    "iptables-nft -A FORWARD -m conntrack --ctdir REPLY -j ACCEPT",
+    "iptables-nft -A FORWARD -m state --state ESTABLISHED -j ACCEPT",
+    "iptables-nft -A FORWARD -m mark --mark 0x10/0xff -j ACCEPT",
+    "iptables-nft -A FORWARD -p tcp -m tcp --dport 22 --tcp-option 2 -j ACCEPT",
+    "iptables-nft -A FORWARD -p tcp -m tcp --tcp-option 2 ! --tcp-flags SYN,RST SYN -j ACCEPT",
+    "iptables-nft -A FORWARD -j MARK --set-xmark 0x1/0xffffffff",
+    "iptables-nft -A FORWARD -j MARK --set-mark 0x1/0xf",
+    "iptables-nft -A FORWARD -j CONNMARK --save-mark",
+    "iptables-nft -A FORWARD -j CONNMARK --restore-mark --nfmask 0xff --ctmask 0xff",
+    "iptables-nft -A FORWARD -j CONNMARK --set-xmark 0x5/0xffffffff",
+    "iptables-nft -A FORWARD -j CONNMARK --set-xmark 0x5 --left-shift-mark 4",
+    "iptables-nft -t raw -A PREROUTING -j CT --zone 5",
+    "iptables-nft -t raw -A PREROUTING -j CT --zone-orig mark",
+    "iptables-nft -t raw -A PREROUTING -j CT --notrack",
+    "iptables-nft -t raw -A PREROUTING -j NOTRACK",
+    "iptables-nft -t raw -A PREROUTING -p udp -j CT --helper tftp",
+    "iptables-nft -t raw -A PREROUTING -j CT --ctevents new,destroy",
+    "ip6tables-nft -A FORWARD -m rt --rt-type 0 -j DROP",
+    "ip6tables-nft -A FORWARD -m rt --rt-type 0 --rt-segsleft 1 -j DROP",
+    "ip6tables-nft -A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+];
+
+/// The tables [`XT_RULES`] write: (family, table).
+const XT_TABLES: [(&str, &str); 3] = [("ip", "filter"), ("ip", "raw"), ("ip6", "filter")];
+
+/// Deletes iptables-nft's tables of [`XT_RULES`] when dropped.
+struct XtTables;
+
+impl Drop for XtTables {
+    fn drop(&mut self) {
+        for (f, t) in XT_TABLES {
+            let _ = Command::new(nft_path())
+                .args(["delete", "table", f, t])
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// The scanner's conditions and statements of each rule of `chains`.
+fn meanings(chains: &[polywan::offload::scan::Chain]) -> Vec<(String, String, String)> {
+    chains
+        .iter()
+        .flat_map(|c| {
+            c.rules
+                .iter()
+                .map(|r| (c.place.clone(), format!("{:?}", r.conds), format!("{:?}", r.stmts)))
+        })
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Owner (2026-11-03): the options of iptables-nft's `xt` expressions read
+/// from the kernel mean what `iptables-nft-save`'s lines say, rule by rule,
+/// on this machine's kernel and architecture; with a native rule that
+/// `iptables-nft-save` cannot list in the same table (as Tailscale writes
+/// beside Docker), the scanner's sources read them from the kernel; a
+/// ruleset changed since its listing is not read. With
+/// `POLYWAN_XT_FIXTURE=FILE`, the listing, the saved tables and the raw
+/// dumps are written to FILE (the unit tests' fixtures per architecture).
+#[tokio::test]
+#[ignore = "needs root and a network namespace"]
+async fn xt_options_from_the_kernel_mean_what_the_saved_lines_say() {
+    use polywan::netlink::nftables::{self as nl, IPV4, IPV6};
+    use polywan::offload::scan::json;
+    private_netns();
+    assert!(
+        Command::new("iptables-nft").arg("--version").output().is_ok(),
+        "iptables-nft is not installed"
+    );
+    // A previous run's tables, then this run's at its end.
+    drop(XtTables);
+    let _cleanup = XtTables;
+    for r in XT_RULES {
+        sh(r);
+    }
+    let deadline = || tokio::time::Instant::now() + Duration::from_secs(5);
+    let generation = nl::generation(deadline()).await.expect("generation");
+    let ruleset: serde_json::Value = serde_json::from_str(&nft_out(&["-j", "-t", "list", "ruleset"])).unwrap();
+    let mut saved = Vec::new();
+    let mut dumps = Vec::new();
+    for (f, t) in XT_TABLES {
+        let program = if f == "ip6" {
+            "ip6tables-nft-save"
+        } else {
+            "iptables-nft-save"
+        };
+        let out = Command::new(program).args(["-t", t]).output().expect(program);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(&format!("*{t}")), "{program} -t {t}: {text}");
+        saved.push((f.to_owned(), t.to_owned(), Ok(text)));
+        let family = if f == "ip6" { IPV6 } else { IPV4 };
+        dumps.push((f, t, nl::rule_datagrams(family, t, deadline()).await.expect("dump")));
+    }
+    let kernel: Vec<_> = dumps
+        .iter()
+        .map(|(f, t, d)| {
+            (
+                (*f).to_owned(),
+                (*t).to_owned(),
+                nl::table_xt(d, generation).map_err(|e| e.to_string()),
+            )
+        })
+        .collect();
+    let (from_lines, _) = json::chains(&ruleset, &[], &saved, &[]);
+    let (from_kernel, _) = json::chains(&ruleset, &[], &[], &kernel);
+    let (lines, dumped) = (meanings(&from_lines), meanings(&from_kernel));
+    assert_eq!(lines.len(), XT_RULES.len(), "{lines:#?}");
+    for m in &lines {
+        assert!(
+            !m.1.contains("could not read") && !m.2.contains("could not read"),
+            "{m:?}"
+        );
+    }
+    assert_eq!(lines, dumped);
+    if let Ok(path) = std::env::var("POLYWAN_XT_FIXTURE") {
+        let version = |p: &str, a: &str| {
+            Command::new(p)
+                .arg(a)
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .unwrap_or_default()
+        };
+        let fixture = serde_json::json!({
+            "source": format!(
+                "{} {}, {}, {}",
+                version("uname", "-m"),
+                version("uname", "-r"),
+                version("iptables-nft", "--version"),
+                version(nft_path().to_str().unwrap(), "--version"),
+            ),
+            "generation": generation,
+            "ruleset": ruleset,
+            "saves": saved.iter().map(|(f, t, s)| serde_json::json!([f, t, s.as_ref().unwrap()])).collect::<Vec<_>>(),
+            "dumps": dumps.iter().map(|(f, t, d)| serde_json::json!([f, t, d.iter().map(|x| hex(x)).collect::<Vec<_>>()])).collect::<Vec<_>>(),
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&fixture).unwrap()).unwrap();
+    }
+    // A native rule iptables-nft-save cannot list, in the same table: the
+    // scanner's sources read the table's options from the kernel.
+    nft("add rule ip filter FORWARD meta mark set ct mark\n").unwrap();
+    let generation = nl::generation(deadline()).await.expect("generation");
+    let ruleset: serde_json::Value = serde_json::from_str(&nft_out(&["-j", "-t", "list", "ruleset"])).unwrap();
+    let sources = nftctl::scan_sources(&nft_path(), &ruleset, Some(generation)).await;
+    assert!(!sources.failed.iter().any(|p| p == "ip filter"), "{:?}", sources.failed);
+    let read: Vec<_> = sources
+        .nft_kernel
+        .iter()
+        .map(|(f, t, r)| (f.as_str(), t.as_str(), r.is_ok()))
+        .collect();
+    assert_eq!(
+        read,
+        [("ip", "filter", true)],
+        "{:?} {:?}",
+        sources.nft_kernel,
+        sources
+            .nft_saved
+            .iter()
+            .map(|(f, t, r)| (f, t, r.as_ref().err()))
+            .collect::<Vec<_>>()
+    );
+    let (chains, _) = json::chains(&ruleset, &[], &sources.nft_saved, &sources.nft_kernel);
+    let mut now = meanings(&chains);
+    // The native rule last in ip filter FORWARD.
+    let native = now.iter().rposition(|m| m.0 == "ip filter FORWARD").unwrap();
+    now.remove(native);
+    assert_eq!(lines, now);
+    // A ruleset changed since its listing: not read.
+    sh("iptables-nft -A FORWARD -j ACCEPT");
+    let sources = nftctl::scan_sources(&nft_path(), &ruleset, Some(generation)).await;
+    assert!(
+        sources.nft_kernel.iter().all(|(_, _, r)| r.is_err()),
+        "{:?}",
+        sources.nft_kernel
+    );
+}

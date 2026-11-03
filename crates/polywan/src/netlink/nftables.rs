@@ -387,6 +387,276 @@ pub async fn count_elements(table: &str, set: &str, deadline: tokio::time::Insta
     }
 }
 
+/// `NFTA_GEN_ID`.
+const GEN_ID: u16 = 1;
+
+/// The ruleset's generation (`NFTA_GEN_ID`), on a socket of its own,
+/// before `deadline`.
+pub async fn generation(deadline: tokio::time::Instant) -> Result<u32, Error> {
+    let mut socket = super::conntrack::socket()?;
+    let seq = 1;
+    let request = super::conntrack::nfnetlink_message(SUBSYSTEM, GET_GENERATION, REQUEST, seq, 0, &[]);
+    socket.socket_ref().send(&request, 0)?;
+    loop {
+        let datagram = super::conntrack::recv(&mut socket, deadline).await?;
+        if let Some(g) = generation_of(&datagram, seq)? {
+            return Ok(g);
+        }
+    }
+}
+
+fn generation_of(datagram: &[u8], seq: u32) -> Result<Option<u32>, Error> {
+    let mut found = None;
+    super::conntrack::each_part(datagram, |p| {
+        if p.seq != seq {
+            return Ok(());
+        }
+        if p.kind == netlink_packet_core::NLMSG_ERROR {
+            return Err(match super::conntrack::ack_error(p.payload)? {
+                Some(e) => Error::Kernel(e),
+                None => Error::Malformed("an acknowledgement for the generation"),
+            });
+        }
+        if p.kind == (SUBSYSTEM << 8) | NEW_GENERATION {
+            for a in attributes(p.payload, NFGENMSG) {
+                let (kind, v) = a.map_err(|_| Error::Malformed("generation"))?;
+                if kind == GEN_ID {
+                    let b = <[u8; 4]>::try_from(v).map_err(|_| Error::Malformed("generation"))?;
+                    found = Some(u32::from_be_bytes(b));
+                }
+            }
+            if found.is_none() {
+                return Err(Error::Malformed("generation"));
+            }
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+/// `NFT_MSG_NEWRULE`, `NFT_MSG_GETRULE`.
+const NEW_RULE: u16 = 6;
+const GET_RULE: u16 = 7;
+/// `NFTA_RULE_TABLE`, `_CHAIN`, `_HANDLE`, `_EXPRESSIONS`.
+const RULE_TABLE: u16 = 1;
+const RULE_CHAIN: u16 = 2;
+const RULE_HANDLE: u16 = 3;
+const RULE_EXPRESSIONS: u16 = 4;
+/// `NFTA_EXPR_NAME`, `NFTA_EXPR_DATA`.
+const EXPR_NAME: u16 = 1;
+const EXPR_DATA: u16 = 2;
+/// `NFTA_MATCH_NAME`, `_REV`, `_INFO`, the numbers of `NFTA_TARGET_*` too.
+const XT_NAME: u16 = 1;
+const XT_REVISION: u16 = 2;
+const XT_INFO: u16 = 3;
+/// `NFPROTO_IPV4`, `NFPROTO_IPV6`.
+pub const IPV4: u8 = 2;
+pub const IPV6: u8 = 10;
+/// The sequence number of a rule dump's request.
+const RULES_SEQ: u32 = 1;
+/// The most a table's rule dump may take, in bytes.
+const RULES_LIMIT: usize = 32 << 20;
+
+/// An `xt` expression of iptables-nft (`nft_compat`): an x_tables match or
+/// target with its revision and its options' structure (`NFTA_MATCH_INFO`,
+/// `NFTA_TARGET_INFO`), as the kernel dumps it: in the kernel's own
+/// layout, padded to `XT_ALIGN`, zeroed past the part userspace owns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Xt {
+    pub target: bool,
+    pub name: String,
+    pub revision: u32,
+    pub info: Vec<u8>,
+}
+
+/// The `xt` expressions of a table's rules by (chain, rule handle), each
+/// rule's in their order; rules without one are absent.
+pub type TableXt = BTreeMap<(String, u64), Vec<Xt>>;
+
+/// The datagrams of a dump of the rules of the table `table` of `family`
+/// (`IPV4`, `IPV6`), up to its end, on a socket of its own, before
+/// `deadline`; [`table_xt`] reads them.
+pub async fn rule_datagrams(family: u8, table: &str, deadline: tokio::time::Instant) -> Result<Vec<Vec<u8>>, Error> {
+    use netlink_packet_core::{NLM_F_DUMP, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR};
+    let mut socket = super::conntrack::socket()?;
+    let mut attrs = Vec::new();
+    super::conntrack::attribute(&mut attrs, RULE_TABLE, &[table.as_bytes(), &[0]].concat());
+    let request = super::conntrack::nfnetlink_message(
+        SUBSYSTEM,
+        GET_RULE,
+        NLM_F_REQUEST | NLM_F_DUMP,
+        RULES_SEQ,
+        family,
+        &attrs,
+    );
+    socket.socket_ref().send(&request, 0)?;
+    let (mut out, mut size) = (Vec::new(), 0);
+    loop {
+        let datagram = super::conntrack::recv(&mut socket, deadline).await?;
+        size += datagram.len();
+        if size > RULES_LIMIT {
+            return Err(Error::Refused("the table's rules exceed what is read"));
+        }
+        let mut end = false;
+        super::conntrack::each_part(&datagram, |p| {
+            end |= p.seq == RULES_SEQ && (p.kind == NLMSG_DONE || p.kind == NLMSG_ERROR);
+            Ok(())
+        })?;
+        out.push(datagram);
+        if end {
+            return Ok(out);
+        }
+    }
+}
+
+/// The `xt` expressions of a rule dump ([`rule_datagrams`]) that must
+/// show the ruleset at `generation`: every rule's message carries the
+/// generation it was read at (its low 16 bits), so a ruleset changed since
+/// then, or while it was dumped, fails, like an interrupted, failed,
+/// unfinished or malformed dump.
+pub fn table_xt(datagrams: &[Vec<u8>], generation: u32) -> Result<TableXt, Error> {
+    use netlink_packet_core::{NLM_F_DUMP_INTR, NLMSG_DONE, NLMSG_ERROR, NLMSG_OVERRUN};
+    let mut out = TableXt::new();
+    let mut done = false;
+    for d in datagrams {
+        super::conntrack::each_part(d, |p| {
+            if p.seq != RULES_SEQ || done {
+                return Ok(());
+            }
+            if p.flags & NLM_F_DUMP_INTR != 0 {
+                return Err(Error::Interrupted);
+            }
+            match p.kind {
+                NLMSG_DONE => match super::conntrack::done_error(p.payload)? {
+                    None => done = true,
+                    Some(e) => return Err(Error::Kernel(e)),
+                },
+                NLMSG_ERROR => {
+                    return Err(match super::conntrack::ack_error(p.payload)? {
+                        Some(e) => Error::Kernel(e),
+                        None => Error::Malformed("an acknowledgement in a dump"),
+                    });
+                }
+                NLMSG_OVERRUN => return Err(Error::Io("receive buffer overrun".into())),
+                k if k == (SUBSYSTEM << 8) | NEW_RULE => {
+                    // `struct nfgenmsg`: family, version, the generation's
+                    // low 16 bits (big-endian).
+                    let id = p.payload.get(2..4).ok_or(Error::Malformed("rule"))?;
+                    if u16::from_be_bytes([id[0], id[1]]) != generation as u16 {
+                        return Err(Error::Interrupted);
+                    }
+                    let (key, xts) = rule_xt(p.payload)?;
+                    if !xts.is_empty() {
+                        out.insert(key, xts);
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+    }
+    if done {
+        Ok(out)
+    } else {
+        Err(Error::Malformed("an unfinished dump"))
+    }
+}
+
+fn string(v: &[u8]) -> String {
+    String::from_utf8_lossy(v.split(|b| *b == 0).next().unwrap_or(&[])).into_owned()
+}
+
+/// One rule message's (chain, handle) and `xt` expressions.
+fn rule_xt(payload: &[u8]) -> Result<((String, u64), Vec<Xt>), Error> {
+    let (mut chain, mut handle, mut xts) = (None, None, Vec::new());
+    for a in attributes(payload, NFGENMSG) {
+        let (kind, v) = a.map_err(|_| Error::Malformed("rule"))?;
+        match kind {
+            RULE_CHAIN => chain = Some(string(v)),
+            RULE_HANDLE => {
+                handle = Some(u64::from_be_bytes(
+                    <[u8; 8]>::try_from(v).map_err(|_| Error::Malformed("rule"))?,
+                ))
+            }
+            RULE_EXPRESSIONS => {
+                for e in attributes(v, 0) {
+                    let (_, e) = e.map_err(|_| Error::Malformed("rule"))?;
+                    let (mut name, mut data) = (None, None);
+                    for x in attributes(e, 0) {
+                        let (kind, v) = x.map_err(|_| Error::Malformed("rule"))?;
+                        match kind {
+                            EXPR_NAME => name = Some(string(v)),
+                            EXPR_DATA => data = Some(v),
+                            _ => {}
+                        }
+                    }
+                    let target = match name.as_deref() {
+                        Some("match") => false,
+                        Some("target") => true,
+                        _ => continue,
+                    };
+                    let (mut name, mut revision, mut info) = (None, None, None);
+                    for x in attributes(data.ok_or(Error::Malformed("xt expression"))?, 0) {
+                        let (kind, v) = x.map_err(|_| Error::Malformed("xt expression"))?;
+                        match kind {
+                            XT_NAME => name = Some(string(v)),
+                            XT_REVISION => {
+                                let b = <[u8; 4]>::try_from(v).map_err(|_| Error::Malformed("xt revision"))?;
+                                revision = Some(u32::from_be_bytes(b));
+                            }
+                            XT_INFO => info = Some(v.to_vec()),
+                            _ => {}
+                        }
+                    }
+                    match (name, revision, info) {
+                        (Some(name), Some(revision), Some(info)) => xts.push(Xt {
+                            target,
+                            name,
+                            revision,
+                            info,
+                        }),
+                        _ => return Err(Error::Malformed("xt expression")),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    match (chain, handle) {
+        (Some(c), Some(h)) => Ok(((c, h), xts)),
+        _ => Err(Error::Malformed("rule")),
+    }
+}
+
+/// [`generation`] and [`rule_datagrams`] from a runtime of their own, within
+/// 5 s (the harness's capture of fixtures, like `conntrack::dump_blocking`).
+pub fn generation_blocking() -> Result<u32, Error> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(generation(
+        tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+    ))
+}
+
+pub fn rule_datagrams_blocking(family: u8, table: &str) -> Result<Vec<Vec<u8>>, Error> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(rule_datagrams(
+        family,
+        table,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+    ))
+}
+
+/// The `xt` expressions of the rules of `family`'s table `table`, as of
+/// `generation`, before `deadline` ([`rule_datagrams`], [`table_xt`]).
+pub async fn read_table_xt(
+    family: u8,
+    table: &str,
+    generation: u32,
+    deadline: tokio::time::Instant,
+) -> Result<TableXt, Error> {
+    table_xt(&rule_datagrams(family, table, deadline).await?, generation)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,5 +797,117 @@ mod tests {
         );
         // The answer to the socket's own marker.
         assert_eq!(messages(&generation(1, 9), 1), [Message::Answer { seq: 0 }]);
+    }
+
+    /// A rule dump's message (sequence [`RULES_SEQ`], `flags`), read at a
+    /// generation whose low 16 bits are `id`.
+    fn dumped(kind: u16, flags: u16, id: u16, attrs: &[u8]) -> Vec<u8> {
+        let mut m = message(kind, IPV4, 0, attrs);
+        m[6..8].copy_from_slice(&flags.to_ne_bytes());
+        m[8..12].copy_from_slice(&RULES_SEQ.to_ne_bytes());
+        m[HEADER + 2..HEADER + 4].copy_from_slice(&id.to_be_bytes());
+        m
+    }
+
+    fn rule(id: u16, flags: u16, chain: &str, handle: u64, exprs: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let list: Vec<u8> = exprs
+            .iter()
+            .flat_map(|(name, data)| {
+                let inner = [
+                    attribute(EXPR_NAME, &[name.as_bytes(), &[0]].concat()),
+                    attribute(EXPR_DATA | 0x8000, data),
+                ]
+                .concat();
+                attribute(1 | 0x8000, &inner)
+            })
+            .collect();
+        let attrs = [
+            attribute(RULE_TABLE, b"filter\0"),
+            attribute(RULE_CHAIN, &[chain.as_bytes(), &[0]].concat()),
+            attribute(RULE_HANDLE, &handle.to_be_bytes()),
+            attribute(RULE_EXPRESSIONS | 0x8000, &list),
+        ]
+        .concat();
+        dumped(NEW_RULE, flags, id, &attrs)
+    }
+
+    fn xt_data(name: &str, revision: u32, info: &[u8]) -> Vec<u8> {
+        [
+            attribute(XT_NAME, &[name.as_bytes(), &[0]].concat()),
+            attribute(XT_REVISION, &revision.to_be_bytes()),
+            attribute(XT_INFO, info),
+        ]
+        .concat()
+    }
+
+    fn rules_done() -> Vec<u8> {
+        let mut d = done();
+        d[8..12].copy_from_slice(&RULES_SEQ.to_ne_bytes());
+        d
+    }
+
+    #[test]
+    fn rule_dumps_give_their_xt_expressions_at_the_listed_generation() {
+        let generation = 0x0001_0203;
+        let id = 0x0203;
+        let exprs = [
+            ("match", xt_data("conntrack", 3, &[7; 168])),
+            ("counter", attribute(1, &[0; 8])),
+            ("target", xt_data("MARK", 2, &[1; 8])),
+        ];
+        let dump = vec![
+            [
+                rule(id, 2, "FORWARD", 4, &exprs),
+                rule(id, 2, "FORWARD", 5, &exprs[1..2]),
+            ]
+            .concat(),
+            rules_done(),
+        ];
+        let xt = table_xt(&dump, generation).unwrap();
+        assert_eq!(xt.len(), 1, "a rule without xt is absent");
+        assert_eq!(
+            xt[&("FORWARD".to_owned(), 4)],
+            [
+                Xt {
+                    target: false,
+                    name: "conntrack".into(),
+                    revision: 3,
+                    info: vec![7; 168]
+                },
+                Xt {
+                    target: true,
+                    name: "MARK".into(),
+                    revision: 2,
+                    info: vec![1; 8]
+                },
+            ]
+        );
+        // The ruleset changed since it was listed.
+        assert_eq!(table_xt(&dump, generation + 1), Err(Error::Interrupted));
+        // Interrupted, unfinished, failed, malformed.
+        let intr = vec![
+            rule(id, 2 | netlink_packet_core::NLM_F_DUMP_INTR, "FORWARD", 4, &exprs),
+            rules_done(),
+        ];
+        assert_eq!(table_xt(&intr, generation), Err(Error::Interrupted));
+        assert!(matches!(table_xt(&dump[..1], generation), Err(Error::Malformed(_))));
+        let mut failed = rules_done();
+        failed[16..20].copy_from_slice(&(-1i32).to_ne_bytes());
+        assert!(matches!(table_xt(&[failed], generation), Err(Error::Kernel(_))));
+        let truncated = [("match", xt_data("conntrack", 3, &[7; 168])[..12].to_vec())];
+        let bad = vec![rule(id, 2, "FORWARD", 4, &truncated), rules_done()];
+        assert!(matches!(table_xt(&bad, generation), Err(Error::Malformed(_))));
+        // Another request's messages are not this dump's.
+        let mut other = rule(id + 1, 2, "FORWARD", 9, &exprs);
+        other[8..12].copy_from_slice(&7u32.to_ne_bytes());
+        assert_eq!(table_xt(&[other, rules_done()], generation), Ok(TableXt::new()));
+    }
+
+    #[test]
+    fn the_generation_is_read_from_its_answer() {
+        let mut m = message(NEW_GENERATION, 0, 0, &attribute(GEN_ID, &0x0102_0304u32.to_be_bytes()));
+        m[8..12].copy_from_slice(&1u32.to_ne_bytes());
+        assert_eq!(generation_of(&m, 1), Ok(Some(0x0102_0304)));
+        assert_eq!(generation_of(&m, 2), Ok(None));
     }
 }

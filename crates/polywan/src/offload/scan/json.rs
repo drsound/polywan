@@ -2,7 +2,8 @@
 //! table but PolyWAN's own; the named sets and verdict maps the rules
 //! reference, from their own listings; iptables-nft's opaque `xt`
 //! expressions from the aligned lines of `iptables-nft-save` where their
-//! options matter (design note 11, "11b session 7").
+//! options matter (design note 11, "11b session 7"), or from the kernel's
+//! dump of the rules of a table it could not list ([`super::xt`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,8 +13,10 @@ use super::save;
 use super::{
     Base, Chain, Cond, Families, Found, Hook, Kind, Names, Protos, Rule, Source, Stmt, Verdict, Vmap, VmapKey,
 };
+use crate::netlink::nftables::{TableXt, Xt};
 
 /// A condition or a statement.
+#[derive(Debug, PartialEq)]
 pub(super) enum Item {
     C(Cond),
     S(Stmt),
@@ -152,11 +155,14 @@ fn verdict(v: &Value) -> Option<Verdict> {
     })
 }
 
-/// The scanner's chains of a ruleset listing.
+/// The scanner's chains of a ruleset listing; the options of iptables-nft's
+/// `xt` expressions from `saved`, else, for a table it could not list,
+/// from the kernel's dump of its rules (`kernel`, owner 2026-11-03).
 pub fn chains(
     ruleset: &Value,
     listings: &[Value],
     saved: &[(String, String, Result<String, String>)],
+    kernel: &[(String, String, Result<TableXt, String>)],
 ) -> (Vec<Chain>, Vec<Found>) {
     let mut sets: BTreeMap<SetKey, Set> = BTreeMap::new();
     for o in objects(ruleset) {
@@ -197,6 +203,10 @@ pub fn chains(
         .iter()
         .filter_map(|(f, t, r)| r.as_ref().ok().map(|text| ((f.clone(), t.clone()), save::parse(text))))
         .filter_map(|(k, mut tables)| tables.remove(&k.1).map(|t| (k, t.chains)))
+        .collect();
+    let kernel: BTreeMap<(String, String), &TableXt> = kernel
+        .iter()
+        .filter_map(|(f, t, r)| r.as_ref().ok().map(|x| ((f.clone(), t.clone()), x)))
         .collect();
     let mut out: Vec<Chain> = Vec::new();
     let mut at: BTreeMap<(String, String, String), usize> = BTreeMap::new();
@@ -243,22 +253,66 @@ pub fn chains(
     }
     for (i, rules) in raw.into_iter().enumerate() {
         let (family, table) = out[i].table.clone();
-        let lines = saved
-            .get(&(family.clone(), table.clone()))
+        let saved_table = saved.get(&(family.clone(), table.clone()));
+        let lines = saved_table
             .and_then(|t| t.get(&out[i].name))
             .filter(|lines| aligned(&rules, lines));
+        // The kernel's dump only for a table not saved at all.
+        let dumped = kernel
+            .get(&(family.clone(), table.clone()))
+            .filter(|_| saved_table.is_none());
         let ctx = Ctx {
             family: &family,
             table: &table,
             sets: &sets,
         };
+        let name = out[i].name.clone();
         out[i].rules = rules
             .iter()
             .enumerate()
-            .map(|(n, r)| ctx.rule(r, lines.map(|l| &l[n])))
+            .map(|(n, r)| {
+                let options = match (lines, dumped) {
+                    (Some(l), _) => Options::Line(&l[n]),
+                    (None, Some(d)) => r["handle"]
+                        .as_u64()
+                        .and_then(|h| d.get(&(name.clone(), h)))
+                        .filter(|x| same_xt(r, x))
+                        .map_or(Options::None, |x| Options::Kernel(x)),
+                    (None, None) => Options::None,
+                };
+                ctx.rule(r, options)
+            })
             .collect();
     }
     (out, Vec::new())
+}
+
+/// Where the options of a rule's `xt` expressions come from.
+#[derive(Clone, Copy)]
+enum Options<'a> {
+    /// Its saved line.
+    Line(&'a save::Line),
+    /// The kernel's `xt` expressions of the rule, in order.
+    Kernel(&'a [Xt]),
+    None,
+}
+
+/// Whether the kernel's `xt` expressions of a rule are those of its
+/// listing, in order: (match or target, name) of each (a rule replaced in
+/// place keeps its handle).
+fn same_xt(r: &Value, kernel: &[Xt]) -> bool {
+    let listed: Vec<(bool, &str)> = r["expr"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.get("xt"))
+        .map(|x| (s(x, "type") == "target", s(x, "name")))
+        .collect();
+    listed.len() == kernel.len()
+        && listed
+            .iter()
+            .zip(kernel)
+            .all(|(l, k)| *l == (k.target, k.name.as_str()))
 }
 
 /// Whether a chain's rules and its saved lines correspond one to one: the
@@ -299,7 +353,8 @@ fn aligned(rules: &[&Value], lines: &[save::Line]) -> bool {
                     _ => None,
                 }
             });
-            ifs == theirs && v.is_none_or(|v| v == l.verdict())
+            let (jump, target) = l.verdict();
+            ifs == theirs && v.is_none_or(|(j, t)| j == jump && (t == target || t == save::real_name(true, &target)))
         })
 }
 
@@ -374,23 +429,30 @@ impl Ctx<'_> {
             .get(&(self.family.to_owned(), self.table.to_owned(), name.to_owned()))
     }
 
-    fn rule(&self, r: &Value, line: Option<&save::Line>) -> Rule {
+    fn rule(&self, r: &Value, options: Options) -> Rule {
         let mut rule = Rule {
             text: format!("handle {}", r["handle"]),
             ..Rule::default()
         };
         let mut used: BTreeMap<(bool, String), usize> = BTreeMap::new();
+        // The position among the rule's `xt` expressions.
+        let mut position = 0;
         for e in r["expr"].as_array().into_iter().flatten() {
             let items = match e.get("xt") {
                 Some(x) => {
                     let target = s(x, "type") == "target";
                     let name = s(x, "name");
+                    position += 1;
                     match xt_by_name(target, name) {
                         Some(i) => vec![i],
                         None => {
                             // The n-th module of that name in the line.
                             let n = used.entry((target, name.to_owned())).or_insert(0);
-                            let found = line.and_then(|l| l.module(target, name, *n));
+                            let found = match options {
+                                Options::Line(l) => l.module(target, name, *n),
+                                Options::Kernel(k) => save::kernel_module(&k[position - 1]),
+                                Options::None => None,
+                            };
                             *n += 1;
                             found.unwrap_or_else(|| {
                                 let what = format!(
