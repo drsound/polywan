@@ -515,6 +515,11 @@ async fn offload_eligibility_reads_the_kernels_links() {
         && ip link add ofvf type bridge vlan_filtering 1 vlan_protocol 802.1ad vlan_default_pvid 10 \
         && ip link add ofp0 type veth peer name ofp1 && ip link set ofp0 master ofvf \
         && bridge vlan add vid 20 dev ofp0 \
+        && ip link add ofr0 type veth peer name ofr1 && ip link set ofr0 master ofvf \
+        && bridge vlan add vid 10 dev ofr0 \
+        && ip link add ofvt type bridge vlan_filtering 1 \
+        && ip link add ofs0 type veth peer name ofs1 && ip link set ofs0 master ofvt \
+        && bridge vlan add vid 2-4094 dev ofs0 \
         && for d in ofa0 ofa1 ofb0 ofb1 ofbr oftap ofv7; do ip link set $d up; done",
     );
     // A VLAN whose lower device stays in another namespace (PK11A-R1, F15).
@@ -540,8 +545,11 @@ async fn offload_eligibility_reads_the_kernels_links() {
     assert_eq!(by("ofa0").stack.address.len(), 6);
     assert!(by("ofa0").stack.operstate.is_some());
     assert!(by("oftap").stack.ether && !by("oftun").stack.ether);
-    // The bridge family's dump: ofp0 sends VLAN 20 tagged; ofb0, a port of
-    // a bridge without VLAN filtering, only its default VLAN untagged.
+    // The bridge family's dump: ofvf's own VLAN (PVID) is 10, which ofp0
+    // sends untagged beside VLAN 20 tagged, and ofr0 tagged; ofs0 trunks 2
+    // to 4094 tagged beside ofvt's VLAN 1 untagged (Proxmox VE); ofb0, a
+    // port of a bridge without VLAN filtering, only its default VLAN
+    // untagged.
     let mut system = polywan::system::System::default();
     for m in Client::new()
         .unwrap()
@@ -552,18 +560,30 @@ async fn offload_eligibility_reads_the_kernels_links() {
     {
         system.apply(&Default::default(), m);
     }
+    let v = |n: &str| system.bridge_vlans.get(&by(n).index).cloned().unwrap_or_default();
+    assert_eq!(v("ofvf").pvid, Some(10), "{:?}", system.bridge_vlans);
     assert!(
-        system.tagged_vlans.contains(&by("ofp0").index),
+        v("ofp0").sends_tagged(20) && !v("ofp0").sends_tagged(10),
         "{:?}",
-        system.tagged_vlans
+        v("ofp0")
     );
-    assert!(!system.tagged_vlans.contains(&by("ofb0").index));
+    assert!(v("ofr0").sends_tagged(10), "{:?}", v("ofr0"));
+    assert!(
+        v("ofs0").sends_tagged(4094) && !v("ofs0").sends_tagged(1),
+        "{:?}",
+        v("ofs0")
+    );
+    assert!(
+        v("ofb0").tagged.is_empty() && v("ofb0").pvid == Some(1),
+        "{:?}",
+        v("ofb0")
+    );
     let (ppp, sessions) = (Default::default(), Default::default());
     let inputs = Inputs {
         links: &links,
         ppp: &ppp,
         pppoe_devices: &sessions,
-        tagged_vlans: &system.tagged_vlans,
+        bridge_vlans: &system.bridge_vlans,
     };
     let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
     let no = |u| Eligibility::NotEligible(Reason::Unsupported(u));
@@ -585,10 +605,11 @@ async fn offload_eligibility_reads_the_kernels_links() {
     );
     assert_eq!(
         inputs.eligibility("ofvf", true, None),
-        Eligibility::Eligible(set(&["ofvf", "ofp0"])),
+        Eligibility::Eligible(set(&["ofvf", "ofp0", "ofr0"])),
         "a VLAN-filtering bridge too (11c)"
     );
-    // Its tagged port holds it back before 6.19, not from 6.19 (PLAT-6).
+    // The port that sends its own VLAN tagged holds it back before 6.19,
+    // not from 6.19; a trunk port does not (PLAT-6).
     let release = |v| polywan::offload::kernel::Release {
         version: v,
         name: String::new(),
@@ -597,12 +618,18 @@ async fn offload_eligibility_reads_the_kernels_links() {
         inputs.eligibility("ofvf", true, Some(&release((6, 12, 113)))),
         Eligibility::NotEligible(Reason::KernelTaggedVlan {
             kernel: release((6, 12, 113)),
-            port: "ofp0".into()
+            port: "ofr0".into(),
+            vlan: Some(10)
         })
     );
     assert_eq!(
         inputs.eligibility("ofvf", true, Some(&release((6, 19, 0)))),
-        Eligibility::Eligible(set(&["ofvf", "ofp0"]))
+        Eligibility::Eligible(set(&["ofvf", "ofp0", "ofr0"]))
+    );
+    assert_eq!(
+        inputs.eligibility("ofvt", true, Some(&release((6, 12, 113)))),
+        Eligibility::Eligible(set(&["ofvt", "ofs0"])),
+        "Proxmox VE's trunk"
     );
     assert_eq!(
         inputs.eligibility("ofbr", true, Some(&release((6, 12, 113)))),

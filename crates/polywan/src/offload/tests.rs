@@ -4,10 +4,10 @@ use super::eligible::{Eligibility, Inputs, Reason, Unsupported};
 use super::kernel::Release;
 use super::ppp::{self, Finding, PppIdentity};
 use super::*;
-use crate::netlink::msg::{ETH_P_8021AD, ETH_P_8021Q, LinkStack, ObservedLink, Vlan};
+use crate::netlink::msg::{BridgeVlans, ETH_P_8021AD, ETH_P_8021Q, LinkStack, ObservedLink, Vlan};
 
-/// No device sends tagged VLANs.
-static NO_TAGGED: BTreeSet<u32> = BTreeSet::new();
+/// No bridge VLANs known.
+static NO_TAGGED: BTreeMap<u32, BridgeVlans> = BTreeMap::new();
 
 /// A link of `kind`, Ethernet unless `kind` says otherwise.
 fn link(index: u32, name: &str, kind: Option<&str>) -> ObservedLink {
@@ -117,7 +117,7 @@ fn check(name: &str, ppp: &BTreeMap<String, PppIdentity>, sessions: &[&str]) -> 
         links: &links,
         ppp,
         pppoe_devices: &sessions,
-        tagged_vlans: &NO_TAGGED,
+        bridge_vlans: &NO_TAGGED,
     }
     .eligibility(name, true, None)
 }
@@ -191,7 +191,7 @@ fn eligibility_follows_the_device_kind() {
         links: &links,
         ppp: &none,
         pppoe_devices: &empty,
-        tagged_vlans: &NO_TAGGED,
+        bridge_vlans: &NO_TAGGED,
     };
     assert_eq!(
         inputs.eligibility("eth0", false, None),
@@ -471,7 +471,7 @@ fn plan_lists_the_eligible_stacks() {
         links: &links,
         ppp: &ppp,
         pppoe_devices: &sessions,
-        tagged_vlans: &NO_TAGGED,
+        bridge_vlans: &NO_TAGGED,
     };
     let c = cfg("");
     let k = supported();
@@ -600,7 +600,7 @@ fn plan_follows_the_snapshot_names_and_suspended_bridges() {
         links: &links,
         ppp: &ppp,
         pppoe_devices: &sessions,
-        tagged_vlans: &NO_TAGGED,
+        bridge_vlans: &NO_TAGGED,
     };
     let c = cfg("");
     let k = supported();
@@ -675,7 +675,7 @@ fn unlistable_stacks_are_not_eligible() {
         links: &links,
         ppp: &ppp,
         pppoe_devices: &sessions,
-        tagged_vlans: &NO_TAGGED,
+        bridge_vlans: &NO_TAGGED,
     };
     assert_eq!(
         inputs.eligibility("br-odd", true, None),
@@ -869,63 +869,91 @@ fn own_failures_follow_fr_ofl_9s_sequence() {
 }
 
 /// FR-OFL-3, PLAT-6 (owner 2026-11-03): a VLAN-filtering bridge with a
-/// port that sends tagged VLANs is not eligible before 6.19, whose
-/// flowtable would send that port's packets untagged; from 6.19 it is. A
-/// bridge without VLAN filtering ignores its ports' VLANs.
+/// port that sends the bridge's own VLAN (its PVID) tagged is not eligible
+/// before 6.19, whose flowtable leaves that tag out; from 6.19 it is. A
+/// port that sends the bridge's VLAN untagged and trunks others tagged
+/// (Proxmox VE) holds nothing back; with the bridge's PVID unknown any
+/// tagged VLAN does. A bridge without VLAN filtering ignores its ports'
+/// VLANs.
 #[test]
 fn a_tagged_port_holds_a_vlan_filtering_bridge_back_before_6_19() {
     let mut links = links();
     links.insert(70, port(link(70, "eth9", None), 17));
-    let tagged: BTreeSet<u32> = [70, 3].into();
-    let (ppp, sessions) = (BTreeMap::new(), BTreeSet::new());
-    let inputs = Inputs {
-        links: &links,
-        ppp: &ppp,
-        pppoe_devices: &sessions,
-        tagged_vlans: &tagged,
+    let vlans = |pvid: Option<u16>, tagged: &[(u16, u16)]| BridgeVlans {
+        pvid,
+        tagged: tagged.to_vec(),
     };
+    let trunk = vlans(Some(1), &[(2, 4094)]);
+    let mut bridge_vlans = BTreeMap::from([
+        (17, vlans(Some(1), &[])),
+        (70, trunk.clone()),
+        (3, vlans(None, &[(1, 1)])),
+    ]);
+    let (ppp, sessions) = (BTreeMap::new(), BTreeSet::new());
     let release = |v| Release {
         version: v,
         name: String::new(),
     };
     let old = release((6, 12, 113));
+    let check =
+        |bridge_vlans: &BTreeMap<u32, BridgeVlans>, links: &BTreeMap<u32, ObservedLink>, name: &str, k: &Release| {
+            Inputs {
+                links,
+                ppp: &ppp,
+                pppoe_devices: &sessions,
+                bridge_vlans,
+            }
+            .eligibility(name, true, Some(k))
+        };
+    // Proxmox's trunk: the bridge's VLAN 1 untagged.
+    assert_eq!(
+        check(&bridge_vlans, &links, "br-vf", &old),
+        eligible(&["br-vf", "eth9"])
+    );
+    // The bridge's own VLAN tagged on the port.
+    bridge_vlans.insert(70, vlans(Some(10), &[(1, 1), (20, 30)]));
     let reason = Reason::KernelTaggedVlan {
         kernel: old.clone(),
         port: "eth9".into(),
+        vlan: Some(1),
     };
     assert_eq!(
-        inputs.eligibility("br-vf", true, Some(&old)),
+        check(&bridge_vlans, &links, "br-vf", &old),
         Eligibility::NotEligible(reason.clone())
     );
     assert_eq!(
-        inputs.eligibility("br-vf", true, Some(&release((6, 19, 0)))),
+        check(&bridge_vlans, &links, "br-vf", &release((6, 19, 0))),
         eligible(&["br-vf", "eth9"])
-    );
-    assert_eq!(inputs.eligibility("br-vf", true, None), eligible(&["br-vf", "eth9"]));
-    assert_eq!(
-        inputs.eligibility("br-lan", true, Some(&old)),
-        eligible(&["br-lan", "eth2", "wlan0", "tap0"]),
-        "no VLAN filtering"
     );
     assert_eq!(reason.code(), "kernel_tagged_vlan");
     assert_eq!(
         reason.summary("br-vf"),
-        "not accelerated: eth9 sends tagged VLANs, and Linux 6.12.113 would send accelerated packets there without their tag"
+        "not accelerated: eth9 sends VLAN 1, this bridge's own, tagged, and Linux 6.12.113 sends accelerated packets there without the tag"
     );
     assert!(
         reason
             .detail()
             .is_some_and(|d| d.starts_with("Update the kernel to 6.19 or later"))
     );
-    // Not when the bridge stops filtering VLANs.
-    let mut links = links.clone();
-    links.get_mut(&17).unwrap().stack.vlan_filtering = Some(false);
-    let inputs = Inputs {
-        links: &links,
-        ..inputs
-    };
+    // The bridge's PVID unknown: any tagged VLAN holds it back.
+    bridge_vlans.remove(&17);
+    bridge_vlans.insert(70, trunk);
     assert_eq!(
-        inputs.eligibility("br-vf", true, Some(&old)),
+        check(&bridge_vlans, &links, "br-vf", &old),
+        Eligibility::NotEligible(Reason::KernelTaggedVlan {
+            kernel: old.clone(),
+            port: "eth9".into(),
+            vlan: None
+        })
+    );
+    // No VLAN filtering: index 3, a port of br-lan, sends VLAN 1 tagged.
+    assert_eq!(
+        check(&bridge_vlans, &links, "br-lan", &old),
+        eligible(&["br-lan", "eth2", "wlan0", "tap0"])
+    );
+    links.get_mut(&17).unwrap().stack.vlan_filtering = Some(false);
+    assert_eq!(
+        check(&bridge_vlans, &links, "br-vf", &old),
         eligible(&["br-vf", "eth9"])
     );
 }

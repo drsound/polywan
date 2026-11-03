@@ -730,25 +730,56 @@ pub fn bridge_vlan_dump() -> RouteNetlinkMessage {
     RouteNetlinkMessage::GetLink(m)
 }
 
-/// Whether a bridge-family link message lists a VLAN its device sends
-/// tagged (an entry without `BRIDGE_VLAN_INFO_UNTAGGED`): FR-OFL-3's
-/// tagged port. `None` when it lists no VLANs: the bridge's own messages
-/// and dumps list them whenever there are some, but a driver's own
-/// message about the device (`rtnl_bridge_notify`, its embedded switch's
-/// mode) lists none whatever the bridge holds.
-pub fn sends_tagged_vlans(m: &LinkMessage) -> Option<bool> {
-    use netlink_packet_route::link::{AfSpecBridge, BridgeVlanInfoFlags};
-    let mut listed = None;
-    for a in &m.attributes {
-        let LinkAttribute::AfSpecBridge(spec) = a else { continue };
-        for x in spec {
-            if let AfSpecBridge::VlanInfo(v) = x {
-                let tagged = !v.flags.contains(BridgeVlanInfoFlags::Untagged);
-                listed = Some(listed.unwrap_or(false) || tagged);
+/// A device's VLANs on its bridge, from a bridge-family link message
+/// (FR-OFL-3): its PVID, and the VLAN ranges it sends tagged (entries
+/// without `BRIDGE_VLAN_INFO_UNTAGGED`). For the bridge itself, its PVID is
+/// the VLAN of the traffic it routes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BridgeVlans {
+    pub pvid: Option<u16>,
+    pub tagged: Vec<(u16, u16)>,
+}
+
+impl BridgeVlans {
+    /// Whether it sends `vid` tagged.
+    pub fn sends_tagged(&self, vid: u16) -> bool {
+        self.tagged.iter().any(|(a, b)| (*a..=*b).contains(&vid))
+    }
+
+    /// The VLANs of a bridge-family link message (ranges as
+    /// `RTEXT_FILTER_BRVLAN_COMPRESSED` gives them). `None` when it lists
+    /// none: the bridge's own messages and dumps list them whenever there
+    /// are some, but a driver's own message about the device
+    /// (`rtnl_bridge_notify`, its embedded switch's mode) lists none
+    /// whatever the bridge holds.
+    pub fn parse(m: &LinkMessage) -> Option<BridgeVlans> {
+        use netlink_packet_route::link::{AfSpecBridge, BridgeVlanInfoFlags as F};
+        let mut v: Option<BridgeVlans> = None;
+        let mut begin = None;
+        for a in &m.attributes {
+            let LinkAttribute::AfSpecBridge(spec) = a else { continue };
+            for x in spec {
+                let AfSpecBridge::VlanInfo(info) = x else { continue };
+                let v = v.get_or_insert_with(BridgeVlans::default);
+                if info.flags.contains(F::RangeBegin) {
+                    begin = Some(info.vid);
+                    continue;
+                }
+                let first = if info.flags.contains(F::RangeEnd) {
+                    begin.take().unwrap_or(info.vid)
+                } else {
+                    info.vid
+                };
+                if info.flags.contains(F::Pvid) {
+                    v.pvid = Some(info.vid);
+                }
+                if !info.flags.contains(F::Untagged) {
+                    v.tagged.push((first, info.vid));
+                }
             }
         }
+        v
     }
-    listed
 }
 
 // -------------------------------------------------------------- addresses

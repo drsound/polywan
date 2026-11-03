@@ -2314,7 +2314,7 @@ async fn offload_checks(
             links: &system.links,
             ppp: &ppp,
             pppoe_devices: &sessions,
-            tagged_vlans: &system.tagged_vlans,
+            bridge_vlans: &system.bridge_vlans,
         };
         Some(offload::plan(cfg, &names, kernel.as_ref(), &inputs, &BTreeSet::new()))
     } else {
@@ -3582,7 +3582,7 @@ impl Daemon {
         // link's change nor a new incarnation.
         let bridge_family = matches!(
             &message,
-            RouteNetlinkMessage::NewLink(l) | RouteNetlinkMessage::DelLink(l)
+            RouteNetlinkMessage::NewLink(l) | RouteNetlinkMessage::SetLink(l) | RouteNetlinkMessage::DelLink(l)
                 if l.header.interface_family == netlink_packet_route::AddressFamily::Bridge
         );
         if self.offload.is_some() {
@@ -3775,6 +3775,14 @@ impl Daemon {
             {
                 Some(Cause::ForeignRouting)
             }
+            // The bridge's VLAN API notifies a port's VLANs as RTM_SETLINK
+            // (Fable PK11C-F1).
+            RouteNetlinkMessage::SetLink(l) if bridge_family => self
+                .system
+                .links
+                .get(&l.header.index)
+                .is_some_and(|o| self.offload_listed(&o.name))
+                .then_some(Cause::Link),
             RouteNetlinkMessage::NewLink(l) | RouteNetlinkMessage::DelLink(l) => {
                 let old = self.system.links.get(&l.header.index);
                 let new = (matches!(m, RouteNetlinkMessage::NewLink(_)) && !bridge_family)
@@ -7599,7 +7607,7 @@ impl Daemon {
             links: &self.system.links,
             ppp: &ppp,
             pppoe_devices: &sessions,
-            tagged_vlans: &self.system.tagged_vlans,
+            bridge_vlans: &self.system.bridge_vlans,
         };
         // No acceleration before the neighbour cache is seeded: a client
         // that moved before the first dump would never retire (Codex

@@ -1062,18 +1062,32 @@ fn kernel_pppoe_flowtable_frames_reach_the_session_peer() -> Result<()> {
     Ok(())
 }
 
-/// The bridge downlink `lan` made to filter VLANs of `protocol`: with
-/// `tagged` false as Incus ships it (every port and the bridge itself
-/// untagged on PVID 1); with `tagged` true on VLAN 10, the bridge itself
-/// and the client's port untagged, the container's port tagged and the
-/// container's IPv4 address on its VLAN device `eth0.10`. Returns `bridge
-/// vlan show`.
-fn filter_vlans(t: &Topology, tagged: bool, protocol: &str) -> Result<String> {
+/// The VLANs of a VLAN-filtering bridge downlink ([`filter_vlans`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    /// As Incus ships it: every port and the bridge itself untagged on
+    /// PVID 1.
+    Untagged,
+    /// On VLAN 10: the bridge itself and the client's port untagged, the
+    /// container's port sending the bridge's own VLAN tagged, the
+    /// container's IPv4 address on its VLAN device `eth0.10`.
+    Tagged,
+    /// As Proxmox VE makes a VLAN-aware bridge: every port untagged on
+    /// PVID 1, the bridge's own, and trunking VLANs 2 to 4094 tagged.
+    Trunk,
+}
+
+/// The bridge downlink `lan` made to filter VLANs of `protocol` in
+/// `shape`. Returns `bridge vlan show`.
+fn filter_vlans(t: &Topology, shape: Shape, protocol: &str) -> Result<String> {
     let r = t.router();
     r.sh(&format!(
         "ip link set lan type bridge vlan_filtering 1 vlan_protocol {protocol}"
     ))?;
-    if tagged {
+    if shape == Shape::Trunk {
+        r.sh("bridge vlan add vid 2-4094 dev lan-client && bridge vlan add vid 2-4094 dev lan-ctr")?;
+    }
+    if shape == Shape::Tagged {
         r.sh(
             "bridge vlan add vid 10 dev lan self pvid untagged && bridge vlan del vid 1 dev lan self \
          && bridge vlan add vid 10 dev lan-client pvid untagged && bridge vlan del vid 1 dev lan-client \
@@ -1100,21 +1114,22 @@ fn filter_vlans(t: &Topology, tagged: bool, protocol: &str) -> Result<String> {
 /// to a server through line A, under a flowtable listing the bridge, its
 /// ports and line A, is accelerated, stays continuous, and its packets
 /// bypass the router's forward chain in both directions: the bridge's VLAN handling is right
-/// in both directions, or the flow stalls; a tagged port's packets reach
-/// the container tagged, except before 6.19, whose flowtable sends them
-/// untagged (PLAT-6: then only seen, the release's expectation checked
-/// both ways). Then a full-speed transfer
+/// in both directions, or the flow stalls; the bridge's own VLAN reaches
+/// the container untagged where its port sends it untagged (trunk ports
+/// too), tagged where it sends it tagged, except before 6.19, whose
+/// flowtable leaves the tag out (PLAT-6: then only seen, the release's
+/// expectation checked both ways). Then a full-speed transfer
 /// from each (the bulk agent, 256 MiB echoed, TCP segmentation offload's
 /// large packets through the flowtable's VLAN handling) completes with
 /// nearly all its packets past the forward chain.
-fn kernel_vlan_filtering_bridge(tagged: bool, protocol: &str) -> Result<()> {
+fn kernel_vlan_filtering_bridge(shape: Shape, protocol: &str) -> Result<()> {
     let fam = Family::V4;
     let t = bridge_downlink(None)?;
     let r = t.router();
     t.wait_for("line A's default route", Duration::from_secs(30), || {
         Ok(t.os_default_route(Uplink::A, fam)?.is_some())
     })?;
-    let vlans = filter_vlans(&t, tagged, protocol)?;
+    let vlans = filter_vlans(&t, shape, protocol)?;
     let (d1, d2, d3, d4) = (
         plan::server(fam, 1),
         plan::server(fam, 2),
@@ -1152,6 +1167,7 @@ fn kernel_vlan_filtering_bridge(tagged: bool, protocol: &str) -> Result<()> {
     // Before 6.19 the flowtable sends a tagged port's packets untagged
     // (PLAT-6, FR-OFL-3): the container's flow is judged by its frames
     // alone, and no transfer is made from it.
+    let tagged = shape == Shape::Tagged;
     let dropped = tagged && ::polywan::offload::kernel::Release::running().is_some_and(|k| k.bridge_vlan_tag_dropped());
     let flows = [
         t.start_flow(Node::Client, d1, Duration::from_millis(100))?,
@@ -1173,13 +1189,15 @@ fn kernel_vlan_filtering_bridge(tagged: bool, protocol: &str) -> Result<()> {
         "forwarded {before:?} -> {after:?}, untagged at the container {untagged_before} -> {untagged_after} (dropped by the release: {dropped}), reports {reports:?}"
     );
     eprintln!("{seen}");
-    if tagged {
-        assert_eq!(
-            untagged_after > untagged_before,
-            dropped,
-            "the tagged port's frames against the release: {seen}"
-        );
-    }
+    // Untagged on the container's port for the bridge's own VLAN, tagged
+    // on a port that sends it tagged except where the release drops the
+    // tag: the counter proves itself in the untagged shapes (Fable
+    // PK11C-F4).
+    assert_eq!(
+        untagged_after > untagged_before,
+        !tagged || dropped,
+        "the container's frames against the shape and the release: {seen}"
+    );
     for (i, report) in reports.iter().enumerate().take(if dropped { 1 } else { 2 }) {
         let report = report.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
         assert!(report.continuous(Duration::from_secs(1)), "flow {i} stalled: {seen}");
@@ -1227,19 +1245,61 @@ fn kernel_vlan_filtering_bridge(tagged: bool, protocol: &str) -> Result<()> {
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn kernel_vlan_filtering_bridge_untagged_as_incus_ships() -> Result<()> {
-    kernel_vlan_filtering_bridge(false, "802.1Q")
+    kernel_vlan_filtering_bridge(Shape::Untagged, "802.1Q")
 }
 
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn kernel_vlan_filtering_bridge_with_a_tagged_port() -> Result<()> {
-    kernel_vlan_filtering_bridge(true, "802.1Q")
+    kernel_vlan_filtering_bridge(Shape::Tagged, "802.1Q")
+}
+
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn kernel_vlan_filtering_bridge_with_trunk_ports_as_proxmox_makes_them() -> Result<()> {
+    kernel_vlan_filtering_bridge(Shape::Trunk, "802.1Q")
 }
 
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn kernel_vlan_filtering_bridge_8021ad_with_a_tagged_port() -> Result<()> {
-    kernel_vlan_filtering_bridge(true, "802.1ad")
+    kernel_vlan_filtering_bridge(Shape::Tagged, "802.1ad")
+}
+
+/// AS-72 (part, ns; FR-OFL-3, PLAT-6): a bridge downlink that filters
+/// VLANs as Proxmox VE makes a VLAN-aware bridge (trunk ports, the
+/// bridge's own VLAN untagged) is eligible on every kernel and its flows
+/// are accelerated.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_a_proxmox_vlan_aware_bridge_is_accelerated() -> Result<()> {
+    let fam = Family::V4;
+    let t = bridge_downlink(None)?;
+    filter_vlans(&t, Shape::Trunk, "802.1Q")?;
+    let (d1, d2) = (plan::server(fam, 1), plan::server(fam, 2));
+    let container: IpAddr = plan::LAN_CONTAINER_V4.into();
+    let flows = Flows::new(
+        &t,
+        vec![
+            (d1, vec![tcp_point("lan-client", "lan", lan_client(fam), d1)]),
+            (d2, vec![tcp_point("lan-ctr", "lan", container, d2)]),
+        ],
+    )?;
+    let f = start(&t, &polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", ""))?;
+    let row = status_row(&f.status()?, "downlinks", "interface", "lan");
+    assert_eq!(row["offload"]["eligible"], true, "{row:#}");
+    let running = [
+        t.start_flow(Node::Client, d1, Duration::from_millis(100))?,
+        t.start_flow(Node::Container, d2, Duration::from_millis(100))?,
+    ];
+    for d in [d1, d2] {
+        flows.wait(&t, d, true, Duration::from_secs(10))?;
+    }
+    for (i, report) in running.map(|r| r.stop()).into_iter().enumerate() {
+        let report = report?;
+        assert!(report.continuous(Duration::from_secs(1)), "flow {i}: {report:?}");
+    }
+    Ok(())
 }
 
 /// AS-72 (part, ns; FR-OFL-3, FR-OFL-5, PLAT-6): a bridge downlink that
@@ -1258,7 +1318,7 @@ fn kernel_vlan_filtering_bridge_8021ad_with_a_tagged_port() -> Result<()> {
 fn as72_a_vlan_filtering_bridge_is_accelerated_and_its_vlan_changes_retire() -> Result<()> {
     let fam = Family::V4;
     let t = bridge_downlink(None)?;
-    filter_vlans(&t, true, "802.1Q")?;
+    filter_vlans(&t, Shape::Tagged, "802.1Q")?;
     let held = ::polywan::offload::kernel::Release::running().is_some_and(|k| k.bridge_vlan_tag_dropped());
     let (d1, d2) = (plan::server(fam, 1), plan::server(fam, 2));
     let container: IpAddr = plan::LAN_CONTAINER_V4.into();
@@ -1290,7 +1350,7 @@ fn as72_a_vlan_filtering_bridge_is_accelerated_and_its_vlan_changes_retire() -> 
         assert!(
             row["offload"]["summary"]
                 .as_str()
-                .is_some_and(|x| x.starts_with("not accelerated: lan-ctr sends tagged VLANs")),
+                .is_some_and(|x| x.starts_with("not accelerated: lan-ctr sends VLAN 10, this bridge's own, tagged")),
             "{row:#}"
         );
     } else {

@@ -2,8 +2,8 @@
 //! pure over the observed links and the PPP devices' identification: plain
 //! Ethernet devices (veth and Wi-Fi included), bridges whose ports are
 //! plain Ethernet or TAP devices (owner O1; VLAN-filtering ones too, owner
-//! 2026-11-01, measured in 11c; before 6.19 only without tagged ports,
-//! owner 2026-11-03), VLANs (802.1Q) over plain Ethernet, and identified PPPoE devices whose
+//! 2026-11-01, measured in 11c; before 6.19 only while no port sends the
+//! bridge's own VLAN tagged, owner 2026-11-03), VLANs (802.1Q) over plain Ethernet, and identified PPPoE devices whose
 //! sessions' devices are plain Ethernet or VLANs over plain Ethernet. Each
 //! eligible interface comes with its whole stack, which the flowtable lists
 //! (S8a: Linux 7.1 misdelivers when only the upper device is listed, 7.2
@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::netlink::msg::{ETH_P_8021Q, ObservedLink};
+use crate::netlink::msg::{BridgeVlans, ETH_P_8021Q, ObservedLink};
 use crate::nft;
 
 use super::kernel::Release;
@@ -48,9 +48,16 @@ pub enum Reason {
     /// (PLAT-6, [`Release::pppoe_transmission_broken`]): the release read.
     KernelPppoe(Release),
     /// A VLAN-filtering bridge that would be eligible, with a port that
-    /// sends tagged VLANs, on a kernel whose flowtable sends them untagged
-    /// ([`Release::bridge_vlan_tag_dropped`]): the release and the port.
-    KernelTaggedVlan { kernel: Release, port: String },
+    /// sends the bridge's own VLAN (its PVID, the routed traffic's) tagged,
+    /// on a kernel whose flowtable leaves that tag out
+    /// ([`Release::bridge_vlan_tag_dropped`]): the release, the port and
+    /// the VLAN (`None` when the bridge's PVID is unknown: then any tagged
+    /// VLAN counts).
+    KernelTaggedVlan {
+        kernel: Release,
+        port: String,
+        vlan: Option<u16>,
+    },
 }
 
 /// The device kinds offload does not support (FR-OFL-3).
@@ -114,8 +121,19 @@ impl Reason {
             Reason::KernelPppoe(kernel) => format!(
                 "not accelerated: Linux {kernel} sends accelerated PPPoE packets without the provider's hardware address"
             ),
-            Reason::KernelTaggedVlan { kernel, port } => format!(
-                "not accelerated: {port} sends tagged VLANs, and Linux {kernel} would send accelerated packets there without their tag"
+            Reason::KernelTaggedVlan {
+                kernel,
+                port,
+                vlan: Some(vlan),
+            } => format!(
+                "not accelerated: {port} sends VLAN {vlan}, this bridge's own, tagged, and Linux {kernel} sends accelerated packets there without the tag"
+            ),
+            Reason::KernelTaggedVlan {
+                kernel,
+                port,
+                vlan: None,
+            } => format!(
+                "not accelerated: {port} sends tagged VLANs, and Linux {kernel} can send accelerated packets there without their tag"
             ),
         }
     }
@@ -134,7 +152,7 @@ impl Reason {
                 "Update the kernel to 7.1 or later to accelerate this line; everything else works as it is, and this line's connections take the normal path. Why: from Linux 6.19 to 7.0 flow offload sends PPPoE packets with an empty destination address, which the provider's equipment discards (fixed in Linux 7.1).",
             ),
             Reason::KernelTaggedVlan { .. } => Some(
-                "Update the kernel to 6.19 or later to accelerate this bridge, or send every VLAN of its ports untagged; everything else works as it is, and this bridge's connections take the normal path. Why: before Linux 6.19 flow offload leaves out the VLAN tag the bridge adds on a port, so the packets would reach another network.",
+                "Update the kernel to 6.19 or later to accelerate this bridge, or send the bridge's own VLAN (its PVID) untagged on that port; everything else works as it is, and this bridge's connections take the normal path. Why: before Linux 6.19 flow offload leaves out the VLAN tag the bridge adds on a port, so the packets would reach another network.",
             ),
             Reason::Absent | Reason::PppNotPppoe => None,
         }
@@ -179,9 +197,9 @@ pub struct Inputs<'a> {
     pub links: &'a BTreeMap<u32, ObservedLink>,
     pub ppp: &'a BTreeMap<String, PppIdentity>,
     pub pppoe_devices: &'a BTreeSet<String>,
-    /// The devices that send tagged VLANs on their bridge
-    /// ([`crate::system::System::tagged_vlans`]).
-    pub tagged_vlans: &'a BTreeSet<u32>,
+    /// The VLANs of bridge ports and bridges
+    /// ([`crate::system::System::bridge_vlans`]).
+    pub bridge_vlans: &'a BTreeMap<u32, BridgeVlans>,
 }
 
 impl Inputs<'_> {
@@ -314,16 +332,29 @@ impl Inputs<'_> {
         }
     }
 
-    /// A port of the VLAN-filtering bridge `l` that sends tagged VLANs,
-    /// the first by name.
-    fn tagged_port(&self, l: &ObservedLink) -> Option<&str> {
+    /// A port of the VLAN-filtering bridge `l` that sends the bridge's own
+    /// VLAN tagged, the first by name, with that VLAN: the kernel tags the
+    /// routed traffic with the bridge's PVID and keeps the tag on a port
+    /// that sends it tagged (`br_vlan_fill_forward_path_mode`), which the
+    /// flowtable does not push before 6.19; a port that sends it untagged,
+    /// whatever else it trunks tagged (Proxmox VE's VLAN-aware bridges),
+    /// is right on every kernel (measured on 6.1, 6.12, 7.0 and 7.1). With
+    /// the bridge's PVID unknown, any tagged VLAN counts.
+    fn tagged_port(&self, l: &ObservedLink) -> Option<(&str, Option<u16>)> {
         if l.kind.as_deref() != Some("bridge") || l.stack.vlan_filtering == Some(false) {
             return None;
         }
+        let pvid = self.bridge_vlans.get(&l.index).and_then(|v| v.pvid);
         self.links
             .values()
-            .filter(|p| p.stack.master == Some(l.index) && self.tagged_vlans.contains(&p.index))
-            .map(|p| p.name.as_str())
+            .filter(|p| p.stack.master == Some(l.index))
+            .filter(|p| {
+                self.bridge_vlans.get(&p.index).is_some_and(|v| match pvid {
+                    Some(id) => v.sends_tagged(id),
+                    None => !v.tagged.is_empty(),
+                })
+            })
+            .map(|p| (p.name.as_str(), pvid))
             .min()
     }
 
@@ -344,11 +375,12 @@ impl Inputs<'_> {
             return Eligibility::NotEligible(Reason::KernelPppoe(k.clone()));
         }
         if k.bridge_vlan_tag_dropped()
-            && let Some(port) = self.tagged_port(l)
+            && let Some((port, vlan)) = self.tagged_port(l)
         {
             return Eligibility::NotEligible(Reason::KernelTaggedVlan {
                 kernel: k.clone(),
                 port: port.to_owned(),
+                vlan,
             });
         }
         Eligibility::Eligible(stack)
