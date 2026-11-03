@@ -540,23 +540,38 @@ async fn offload_eligibility_reads_the_kernels_links() {
     };
     let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
     let no = |u| Eligibility::NotEligible(Reason::Unsupported(u));
-    assert_eq!(inputs.eligibility("ofa0", true), Eligibility::Eligible(set(&["ofa0"])));
     assert_eq!(
-        inputs.eligibility("ofbr", true),
+        inputs.eligibility("ofa0", true, None),
+        Eligibility::Eligible(set(&["ofa0"]))
+    );
+    assert_eq!(
+        inputs.eligibility("ofbr", true, None),
         Eligibility::Eligible(set(&["ofbr", "ofb0", "oftap"]))
     );
     assert_eq!(
-        inputs.eligibility("ofv7", true),
+        inputs.eligibility("ofv7", true, None),
         Eligibility::Eligible(set(&["ofv7", "ofa0"]))
     );
-    assert_eq!(inputs.eligibility("ofq8", true), no(Unsupported::VlanProtocol(0x88a8)));
-    assert_eq!(inputs.eligibility("ofvf", true), no(Unsupported::VlanFiltering));
-    assert_eq!(inputs.eligibility("oftap", true), no(Unsupported::Port("ofbr".into())));
-    assert_eq!(inputs.eligibility("oftun", true), no(Unsupported::Kind("tun".into())));
-    assert_eq!(inputs.eligibility("ofdm", true), no(Unsupported::Kind("dummy".into())));
+    assert_eq!(
+        inputs.eligibility("ofq8", true, None),
+        no(Unsupported::VlanProtocol(0x88a8))
+    );
+    assert_eq!(inputs.eligibility("ofvf", true, None), no(Unsupported::VlanFiltering));
+    assert_eq!(
+        inputs.eligibility("oftap", true, None),
+        no(Unsupported::Port("ofbr".into()))
+    );
+    assert_eq!(
+        inputs.eligibility("oftun", true, None),
+        no(Unsupported::Kind("tun".into()))
+    );
+    assert_eq!(
+        inputs.eligibility("ofdm", true, None),
+        no(Unsupported::Kind("dummy".into()))
+    );
     assert!(by("ofvfar").stack.link_elsewhere && !by("ofv7").stack.link_elsewhere);
     assert_eq!(
-        inputs.eligibility("ofvfar", true),
+        inputs.eligibility("ofvfar", true, None),
         no(Unsupported::below("its lower device", Unsupported::OtherNamespace))
     );
     let _ = far.kill();

@@ -178,10 +178,29 @@ fn wait_ppp_eligible(t: &Topology, f: &Polywan) -> Result<serde_json::Value> {
                 .sh("ip addr add 10.255.72.1/32 dev ppp0 && ip addr del 10.255.72.1/32 dev ppp0")?;
             poked = std::time::Instant::now();
         }
-        Ok(status_row(&s, "uplinks", "name", "c")["offload"]["eligible"] == true)
+        Ok(line_c_identified(&s))
     })
     .with_context(|| format!("{:#}", s["uplinks"]))?;
     Ok(s)
+}
+
+/// Whether the running kernel's flowtable breaks PPPoE transmission
+/// (PLAT-6: 6.19 to 7.0), where provider C's line, once identified, is not
+/// eligible with the reason `kernel_pppoe`.
+fn pppoe_broken() -> bool {
+    ::polywan::offload::kernel::Release::running().is_some_and(|k| k.pppoe_transmission_broken())
+}
+
+/// Whether the status `s` shows provider C's line identified as PPPoE:
+/// eligible, or on a kernel that breaks PPPoE transmission not eligible
+/// for that reason alone (given only to identified lines).
+fn line_c_identified(s: &serde_json::Value) -> bool {
+    let row = status_row(s, "uplinks", "name", "c");
+    if pppoe_broken() {
+        row["offload"]["reason"] == "kernel_pppoe"
+    } else {
+        row["offload"]["eligible"] == true
+    }
 }
 
 /// AS-73 (part, both families): connections accelerated between a
@@ -963,6 +982,80 @@ fn kernel_destroys_a_deleted_flowtable_before_nft_exits() -> Result<()> {
         rounds.iter().all(|(_, left)| *left == 0),
         "the flag outlived `nft` (barrier: {barrier}): {rounds:?}"
     );
+    Ok(())
+}
+
+/// PLAT-6, FR-OFL-3 (design note 11b session 12): the kernel's PPPoE
+/// transmission by a flowtable, without PolyWAN. A TCP flow from the LAN
+/// leaves through provider C's PPPoE line under a flowtable listing the
+/// line's whole stack; provider C counts the PPPoE frames that reach its
+/// Ethernet device. From 6.19 to 7.0 the accelerated frames carry an empty
+/// destination address (upstream 18d27bed0880, fixed in 7.1 by
+/// 69c54f80f4a7); on every other kernel none does and the flow's frames
+/// reach provider C past the router's forward chain. A kernel whose
+/// behaviour disagrees with `pppoe_transmission_broken` (a distribution's
+/// backport of the fix, a new regression) fails here.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn kernel_pppoe_flowtable_frames_reach_the_session_peer() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let r = t.router();
+    let broken = pppoe_broken();
+    t.wait_for("provider C's default route", Duration::from_secs(30), || {
+        Ok(t.os_default_route(Uplink::C, fam)?.is_some())
+    })?;
+    let dst = plan::server(fam, 1);
+    r.sysctl_set("net.ipv4.ip_forward", "1")?;
+    // Admitted after its first exchanges, which then complete on the
+    // normal path on every kernel (on a broken one the flow's first
+    // message, accelerated at once, never came back: u2604, 2026-11-03).
+    r.sysctl_set("net.netfilter.nf_conntrack_acct", "1")?;
+    r.ip(&format!("route add {dst}/32 dev ppp0"))?;
+    r.nft(&format!(
+        "table inet m7kp {{\n  flowtable f {{\n    hook ingress priority 0; devices = {{ lan, ppp0, wanc }};\n  }}\n  chain fw {{\n    type filter hook forward priority 0; policy accept;\n    ip daddr {dst} counter\n    ip protocol tcp ct state established ct original packets > 4 flow add @f\n  }}\n  chain post {{\n    type nat hook postrouting priority 100; policy accept;\n    oifname ppp0 masquerade\n  }}\n}}\n"
+    ))?;
+    // Provider C's Ethernet device: PPPoE session frames longer than LCP's
+    // echoes, with an empty destination address and with any other.
+    t.ns(Node::IspC).nft(
+        "table netdev m7kc {\n  chain in {\n    type filter hook ingress device \"wan\" priority 0; policy accept;\n    ether type 0x8864 meta length > 60 ether daddr 00:00:00:00:00:00 counter\n    ether type 0x8864 meta length > 60 ether daddr != 00:00:00:00:00:00 counter\n  }\n}\n",
+    )?;
+    let counters = |node: Node, table: &str| -> Result<Vec<u64>> {
+        let listed = t.ns(node).sh(&format!("nft list table {table}"))?;
+        Ok(listed
+            .split("counter packets ")
+            .skip(1)
+            .filter_map(|c| c.split_whitespace().next()?.parse().ok())
+            .collect())
+    };
+    // [empty destination, other destination], the router's forwarded.
+    let read = || -> Result<(u64, u64, u64)> {
+        let c = counters(Node::IspC, "netdev m7kc")?;
+        let fwd = counters(Node::Router, "inet m7kp")?;
+        Ok((c[0], c[1], fwd[0]))
+    };
+    let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
+    t.wait_for("the flow accelerated", Duration::from_secs(10), || {
+        Ok(conntrack(&t)?
+            .iter()
+            .any(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == dst && e.offloaded()))
+    })?;
+    let (empty1, other1, fwd1) = read()?;
+    std::thread::sleep(Duration::from_secs(3));
+    let (empty2, other2, fwd2) = read()?;
+    let seen = format!(
+        "empty destination {empty1} -> {empty2}, other {other1} -> {other2}, forwarded {fwd1} -> {fwd2} (broken by the release: {broken})"
+    );
+    eprintln!("{seen}");
+    if broken {
+        assert!(empty2 > 0, "no frame with an empty destination: {seen}");
+    } else {
+        assert_eq!(empty2, 0, "{seen}");
+        assert!(
+            other2 - other1 > (fwd2 - fwd1) + 4,
+            "the flow's frames did not bypass the forward chain: {seen}"
+        );
+    }
     Ok(())
 }
 
@@ -2236,16 +2329,27 @@ fn as72_ppp_devices_are_identified_by_their_pppd() -> Result<()> {
     // The line can leave eligibility again meanwhile when another of the
     // suite's parallel topologies starts or ends its pppd (shared `/run`,
     // `wait_ppp_eligible`): it is waited for again, at most twice.
+    // On a kernel that breaks PPPoE transmission the line, identified,
+    // stays out of the flowtable (PLAT-6).
+    let broken = pppoe_broken();
     let stacked = || -> Result<bool> {
         let listed = listed_flowtable(&t, false)?;
         Ok(listed.contains("ppp0") && listed.contains("wanc"))
     };
+    if broken {
+        let listed = listed_flowtable(&t, false)?;
+        assert!(
+            !listed.contains("ppp0") && !listed.contains("wanc"),
+            "the line's stack listed on a kernel that breaks it:\n{listed}"
+        );
+    }
     for attempt in 0..3 {
+        if broken {
+            break;
+        }
         match t.wait_for("the flowtable with the line's stack", Duration::from_secs(5), stacked) {
             Ok(_) => break,
-            Err(e)
-                if attempt < 2 && status_row(&f.status()?, "uplinks", "name", "c")["offload"]["eligible"] != true =>
-            {
+            Err(e) if attempt < 2 && !line_c_identified(&f.status()?) => {
                 eprintln!("line C not eligible meanwhile, waited for again: {e:#}");
                 s = wait_ppp_eligible(&t, &f)?;
             }
@@ -2671,7 +2775,10 @@ fn status_row(s: &serde_json::Value, list: &str, key: &str, name: &str) -> serde
 /// kind are accelerated: a bridge with its ports as a downlink, a plain
 /// Ethernet downlink, an 802.1Q VLAN over it, PPPoE over Ethernet as an
 /// uplink, and traffic between two downlinks; the flowtable lists every
-/// device of their stacks and the status shows them eligible.
+/// device of their stacks and the status shows them eligible. On 6.19 to
+/// 7.0 (PLAT-6) the PPPoE line is not eligible, with the reason
+/// `kernel_pppoe` and its texts, its stack is not listed and its flow is
+/// carried on the normal path.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as72_eligible_devices_are_accelerated() -> Result<()> {
@@ -2691,14 +2798,20 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
          && ip link add link eth0 name eth0.72 type vlan id 72 && ip addr add 10.72.72.2/24 dev eth0.72 \
          && ip link set eth0.72 up && ip route add {over_vlan}/32 via 10.72.72.1 dev eth0.72"
     ))?;
-    let pin = format!(
-        "[[policy]]\nname = \"to-c\"\nfamily = \"ipv4\"\ndestination = \"{over_c}/32\"\nuplink = \"c\"\nfallback = \"balance\"\n"
-    );
-    let extra = format!("[[downlink]]\ninterface = \"lan-ctr\"\n[[downlink]]\ninterface = \"ctr.72\"\n{pin}");
+    let server = plan::server(Family::V4, 1);
+    // Each flow to the internet pinned to its line: PPPoE's to C, the
+    // others to A, so that only the PPPoE flow depends on the kernel's
+    // PPPoE transmission (PLAT-6).
+    let pin = |name: &str, dst: IpAddr, uplink: &str| {
+        format!(
+            "[[policy]]\nname = \"{name}\"\nfamily = \"ipv4\"\ndestination = \"{dst}/32\"\nuplink = \"{uplink}\"\nfallback = \"balance\"\n"
+        )
+    };
+    let pins = pin("to-c", over_c, "c") + &pin("server-a", server, "a") + &pin("vlan-a", over_vlan, "a");
+    let extra = format!("[[downlink]]\ninterface = \"lan-ctr\"\n[[downlink]]\ninterface = \"ctr.72\"\n{pins}");
     let container: IpAddr = "10.72.20.2".parse()?;
     let vlan_client: IpAddr = "10.72.72.2".parse()?;
     let client = lan_client(Family::V4);
-    let server = plan::server(Family::V4, 1);
     // Counted where each arrives: the client's bridge port, the VLAN's
     // lower device, the container's own downlink.
     let flows = Flows::new(
@@ -2800,16 +2913,29 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
         let row = status_row(&s, "downlinks", "interface", ifc);
         assert_eq!(row["offload"]["eligible"], true, "{ifc}: {row:#}");
     }
+    // On 6.19 to 7.0 the PPPoE line is not eligible, with its reason and
+    // texts, and its stack stays out of the flowtable (PLAT-6).
+    let broken = pppoe_broken();
+    if broken {
+        let row = status_row(&s, "uplinks", "name", "c");
+        assert_eq!(row["offload"]["eligible"], false, "{row:#}");
+        assert_eq!(row["offload"]["reason"], "kernel_pppoe", "{row:#}");
+        let text = row["offload"].to_string();
+        assert!(
+            text.contains("sends accelerated PPPoE packets without the provider's hardware address")
+                && text.contains("Update the kernel to 7.1 or later"),
+            "{row:#}"
+        );
+    }
+    let listed_device = |listed: &str, d: &str| {
+        listed.contains(&format!("\"{d}\"")) || listed.contains(&format!(" {d},")) || listed.contains(&format!(" {d} "))
+    };
     t.wait_for("the flowtable with every stack", Duration::from_secs(5), || {
         let listed = listed_flowtable(&t, false)?;
         Ok(
             ["lan", "lan-client", "lan-ctr", "ctr.72", "ppp0", "wanc", "wana", "wanb"]
                 .iter()
-                .all(|d| {
-                    listed.contains(&format!("\"{d}\""))
-                        || listed.contains(&format!(" {d},"))
-                        || listed.contains(&format!(" {d} "))
-                }),
+                .all(|d| listed_device(&listed, d) != (broken && ["ppp0", "wanc"].contains(d))),
         )
     })
     .with_context(|| listed_flowtable(&t, false).unwrap_or_default())?;
@@ -2833,11 +2959,10 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
         // then judged again once the line is eligible, at most twice.
         let mut attempts = 0;
         loop {
-            let waited = flows.wait(&t, dst, true, Duration::from_secs(5));
-            let line_left = waited.is_err()
-                && dst != server
-                && dst != client
-                && status_row(&f.status()?, "uplinks", "name", "c")["offload"]["eligible"] != true;
+            // Over PPPoE on 6.19 to 7.0: carried on the normal path.
+            let accelerated = !(broken && dst == over_c);
+            let waited = flows.wait(&t, dst, accelerated, Duration::from_secs(5));
+            let line_left = waited.is_err() && dst == over_c && !line_c_identified(&f.status()?);
             if line_left && attempts < 2 {
                 attempts += 1;
                 eprintln!("{what}: line C not eligible meanwhile, judged again");

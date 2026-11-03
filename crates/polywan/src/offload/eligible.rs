@@ -14,6 +14,7 @@ use std::fmt;
 use crate::netlink::msg::{ETH_P_8021Q, ObservedLink};
 use crate::nft;
 
+use super::kernel::Release;
 use super::ppp::PppIdentity;
 
 /// Whether a configured interface's connections can be accelerated.
@@ -41,6 +42,10 @@ pub enum Reason {
     /// A PPP device identified as another PPP link: a serial line, L2TP,
     /// PPTP, or PPPoE run by a user-mode client.
     PppNotPppoe,
+    /// An identified PPPoE device that would be eligible, on a kernel whose
+    /// flowtable sends its packets without the peer's hardware address
+    /// (PLAT-6, [`Release::pppoe_transmission_broken`]): the release read.
+    KernelPppoe(Release),
 }
 
 /// The device kinds offload does not support (FR-OFL-3).
@@ -87,6 +92,7 @@ impl Reason {
             Reason::Unsupported(_) => "unsupported_device",
             Reason::PppUnidentified => "ppp_unidentified",
             Reason::PppNotPppoe => "ppp_not_pppoe",
+            Reason::KernelPppoe(_) => "kernel_pppoe",
         }
     }
 }
@@ -104,6 +110,9 @@ impl Reason {
             Reason::PppNotPppoe => format!(
                 "not accelerated: {interface} is not a kernel-mode PPPoE line (it is a serial, L2TP or PPTP link, or PPPoE run by a user-mode client), and flow offload supports kernel-mode PPPoE only"
             ),
+            Reason::KernelPppoe(kernel) => format!(
+                "not accelerated: Linux {kernel} sends accelerated PPPoE packets without the provider's hardware address"
+            ),
         }
     }
 
@@ -116,6 +125,9 @@ impl Reason {
             ),
             Reason::PppUnidentified => Some(
                 "To accelerate this line, start its PPPoE connection with NetworkManager, or with pppd and its kernel-mode PPPoE plugin, with the options on pppd's command line or in a file of /etc/ppp/peers, and restart the connection after editing them. Why: the kernel does not say which Ethernet device a PPP device runs over, so PolyWAN reads it from the program that started the connection, and offload must list that device.",
+            ),
+            Reason::KernelPppoe(_) => Some(
+                "Update the kernel to 7.1 or later to accelerate this line; everything else works as it is, and this line's connections take the normal path. Why: from Linux 6.19 to 7.0 flow offload sends PPPoE packets with an empty destination address, which the provider's equipment discards (fixed in Linux 7.1).",
             ),
             Reason::Absent | Reason::PppNotPppoe => None,
         }
@@ -300,11 +312,16 @@ impl Inputs<'_> {
     }
 
     /// The eligibility of the configured interface `name`, `offload` its
-    /// configuration key.
-    pub fn eligibility(&self, name: &str, offload: bool) -> Eligibility {
-        match self.stack(name, offload) {
-            Ok(s) => Eligibility::Eligible(s),
-            Err(r) => Eligibility::NotEligible(r),
+    /// configuration key, on the running `kernel`: an eligible PPPoE line
+    /// is not on a kernel that breaks its transmission (PLAT-6), the other
+    /// reasons first, since their remedies apply on any kernel.
+    pub fn eligibility(&self, name: &str, offload: bool, kernel: Option<&Release>) -> Eligibility {
+        match (self.stack(name, offload), kernel) {
+            (Ok(_), Some(k)) if k.pppoe_transmission_broken() && self.by_name(name).is_some_and(|l| l.ppp) => {
+                Eligibility::NotEligible(Reason::KernelPppoe(k.clone()))
+            }
+            (Ok(s), _) => Eligibility::Eligible(s),
+            (Err(r), _) => Eligibility::NotEligible(r),
         }
     }
 }

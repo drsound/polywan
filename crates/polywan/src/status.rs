@@ -173,8 +173,8 @@ pub struct LastRetirement {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct InterfaceOffload {
     pub eligible: bool,
-    /// `disabled`, `absent`, `unsupported_device`, `ppp_unidentified` or
-    /// `ppp_not_pppoe`.
+    /// `disabled`, `absent`, `unsupported_device`, `ppp_unidentified`,
+    /// `ppp_not_pppoe` or `kernel_pppoe`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]

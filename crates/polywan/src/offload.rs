@@ -119,7 +119,7 @@ pub fn plan(
             name: name.map_or_else(|| configured.to_owned(), Clone::clone),
             uplink,
             eligibility: match name {
-                Some(n) => inputs.eligibility(n, offload),
+                Some(n) => inputs.eligibility(n, offload, kernel),
                 None if offload => Eligibility::NotEligible(Reason::Absent),
                 None => Eligibility::NotEligible(Reason::Disabled),
             },

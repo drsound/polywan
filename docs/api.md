@@ -337,7 +337,7 @@ Status and event requests are served from snapshots and never wait for the routi
 | `generation.desired`, `generation.applied` | the generation of the desired state and the last one fully applied; they differ while changes are being applied or retried |
 | `status` | `ok` or `degraded` |
 | `reasons` | why the status is `degraded`, see below; empty when `ok` |
-| `uplinks[]` | every configured uplink: `name`, `id`, `interface`, `drained`, and whether [flow offload](configuration.md#flow-offload) may use it (`offload`: `eligible`; if not, the `reason`, `disabled`, `absent`, `unsupported_device`, `ppp_unidentified` or `ppp_not_pppoe`, with a `summary` and a `detail`; if so, the reasons it is `suspended` for this interface alone, with `code` and `since`) |
+| `uplinks[]` | every configured uplink: `name`, `id`, `interface`, `drained`, and whether [flow offload](configuration.md#flow-offload) may use it (`offload`: `eligible`; if not, the `reason`, `disabled`, `absent`, `unsupported_device`, `ppp_unidentified`, `ppp_not_pppoe` or `kernel_pppoe`, with a `summary` and a `detail`; if so, the reasons it is `suspended` for this interface alone, with `code` and `since`) |
 | `downlinks[]` | every configured downlink: its `interface` and `offload`, as for uplinks |
 | `paths[]` | every configured path, see below |
 | `active` | for each managed family (`ipv4`, `ipv6`), the names of the uplinks in its active set |

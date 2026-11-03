@@ -115,7 +115,7 @@ fn check(name: &str, ppp: &BTreeMap<String, PppIdentity>, sessions: &[&str]) -> 
         ppp,
         pppoe_devices: &sessions,
     }
-    .eligibility(name, true)
+    .eligibility(name, true, None)
 }
 
 fn eligible(names: &[&str]) -> Eligibility {
@@ -188,7 +188,7 @@ fn eligibility_follows_the_device_kind() {
         pppoe_devices: &empty,
     };
     assert_eq!(
-        inputs.eligibility("eth0", false),
+        inputs.eligibility("eth0", false, None),
         Eligibility::NotEligible(Reason::Disabled)
     );
     assert_eq!(
@@ -396,6 +396,35 @@ fn kernel_floor_reads_the_upstream_release() {
     );
     assert!(noble.conditional_flush());
     assert!(!min.conditional_flush());
+    // PPPoE transmission by the flowtable (PLAT-6): broken on every 6.19
+    // and 7.0 release, Ubuntu 26.04's read from its signature (u2604).
+    let pppoe = |v: (u32, u32, u32)| {
+        Release {
+            version: v,
+            name: String::new(),
+        }
+        .pppoe_transmission_broken()
+    };
+    for (v, broken) in [
+        ((6, 1, 190), false),
+        ((6, 12, 60), false),
+        ((6, 18, 99), false),
+        ((6, 19, 0), true),
+        ((6, 19, 14), true),
+        ((7, 0, 0), true),
+        ((7, 0, 14), true),
+        ((7, 1, 0), false),
+        ((7, 2, 6), false),
+    ] {
+        assert_eq!(pppoe(v), broken, "{v:?}");
+    }
+    let resolute = r(
+        Some("Ubuntu 7.0.0-38.38-generic 7.0.14\n"),
+        "#38-Ubuntu SMP PREEMPT_DYNAMIC Fri Sep  4 09:10:14 UTC 2026",
+        "7.0.0-38-generic",
+    );
+    assert_eq!(resolute.version, (7, 0, 14));
+    assert!(resolute.pppoe_transmission_broken());
     let sles = r(None, "", "6.4.0-150600.23.25-default");
     assert_eq!(
         (sles.offload_supported(), sles.floor()),
@@ -512,6 +541,44 @@ fn plan_lists_the_eligible_stacks() {
     let p = plan_of(&off, Some(&k), &inputs);
     assert_eq!(p.interfaces[1].eligibility, Eligibility::NotEligible(Reason::Disabled));
     assert!(!p.objects.unwrap().ends.contains_key("br-lan"));
+    // PLAT-6: on 7.0 the PPPoE line alone is not eligible, its stack's
+    // other devices listed only for the interfaces that need them.
+    let resolute = Release {
+        version: (7, 0, 14),
+        name: "7.0.0-38-generic".into(),
+    };
+    let p = plan_of(&c, Some(&resolute), &inputs);
+    assert_eq!(p.inactive, None);
+    assert_eq!(
+        p.interfaces[1].eligibility,
+        Eligibility::NotEligible(Reason::KernelPppoe(resolute.clone()))
+    );
+    let objects = p.objects.unwrap();
+    assert!(!objects.ends.contains_key("ppp0") && objects.ends.contains_key("eth0"));
+    assert!(!objects.devices.contains("ppp0"));
+    let reason = Reason::KernelPppoe(resolute);
+    assert_eq!(reason.code(), "kernel_pppoe");
+    assert_eq!(
+        reason.summary("ppp0"),
+        "not accelerated: Linux 7.0.14 (7.0.0-38-generic) sends accelerated PPPoE packets without the provider's hardware address"
+    );
+    // The other reasons first: their remedies apply on any kernel.
+    let unidentified = BTreeMap::from([("ppp0".to_owned(), PppIdentity::Unidentified)]);
+    let p = plan_of(
+        &c,
+        Some(&Release {
+            version: (7, 0, 14),
+            name: String::new(),
+        }),
+        &Inputs {
+            ppp: &unidentified,
+            ..inputs
+        },
+    );
+    assert_eq!(
+        p.interfaces[1].eligibility,
+        Eligibility::NotEligible(Reason::PppUnidentified)
+    );
 }
 
 /// Fable PK11A-F17: the plan names interfaces as the generator's snapshot
@@ -597,11 +664,11 @@ fn unlistable_stacks_are_not_eligible() {
         pppoe_devices: &sessions,
     };
     assert_eq!(
-        inputs.eligibility("br-odd", true),
+        inputs.eligibility("br-odd", true, None),
         unsupported(below("odd\"0", Unsupported::Name))
     );
     assert_eq!(
-        inputs.eligibility("br-none", true),
+        inputs.eligibility("br-none", true, None),
         unsupported(Unsupported::VlanFilteringUnknown),
         "fail closed, with its own phrase (PK11A-F20)"
     );

@@ -77,6 +77,21 @@ impl Release {
         }
     }
 
+    /// Whether the flowtable sends a PPPoE line's accelerated packets with
+    /// an empty destination hardware address (PLAT-6, FR-OFL-3): from
+    /// upstream 18d27bed0880 (6.19) the flowtable pushes the PPPoE header
+    /// itself but keeps neighbour transmission for a PPPoE path, whose
+    /// destination is the PPP device's neighbour entry, which has no
+    /// hardware address; 69c54f80f4a7 (7.1) transmits directly to the
+    /// session's peer. Never backported: every 6.19.y and 7.0.y release
+    /// has it (stable ended at 6.19.14 and 7.0.14; Ubuntu 26.04's 7.0
+    /// kernels checked up to 7.0.0-43). Measured on Ubuntu's 7.0.0-38
+    /// (design note 11b session 12).
+    pub fn pppoe_transmission_broken(&self) -> bool {
+        let (major, minor, _) = self.version;
+        (6, 19) <= (major, minor) && (major, minor) < (7, 1)
+    }
+
     /// The release to reach within this series' stable releases: `None`
     /// when no release of the series qualifies (6.2 to 6.4) or the series
     /// is 6.6 or later.

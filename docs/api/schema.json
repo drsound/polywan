@@ -1752,7 +1752,7 @@
           "type": "boolean"
         },
         "reason": {
-          "description": "`disabled`, `absent`, `unsupported_device`, `ppp_unidentified` or\n`ppp_not_pppoe`.",
+          "description": "`disabled`, `absent`, `unsupported_device`, `ppp_unidentified`,\n`ppp_not_pppoe` or `kernel_pppoe`.",
           "type": [
             "string",
             "null"
