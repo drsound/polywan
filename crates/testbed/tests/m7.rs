@@ -1016,10 +1016,13 @@ fn kernel_pppoe_flowtable_frames_reach_the_session_peer() -> Result<()> {
         "table inet m7kp {{\n  flowtable f {{\n    hook ingress priority 0; devices = {{ lan, ppp0, wanc }};\n  }}\n  chain fw {{\n    type filter hook forward priority 0; policy accept;\n    ip daddr {dst} counter\n    ip protocol tcp ct state established ct original packets > 4 flow add @f\n  }}\n  chain post {{\n    type nat hook postrouting priority 100; policy accept;\n    oifname ppp0 masquerade\n  }}\n}}\n"
     ))?;
     // Provider C's Ethernet device: PPPoE session frames longer than LCP's
-    // echoes, with an empty destination address and with any other.
-    t.ns(Node::IspC).nft(
-        "table netdev m7kc {\n  chain in {\n    type filter hook ingress device \"wan\" priority 0; policy accept;\n    ether type 0x8864 meta length > 60 ether daddr 00:00:00:00:00:00 counter\n    ether type 0x8864 meta length > 60 ether daddr != 00:00:00:00:00:00 counter\n  }\n}\n",
-    )?;
+    // echoes, with an empty destination address, with the device's own
+    // (the session's peer, Codex PK11B-T77) and with any other.
+    let peer = t.ns(Node::IspC).sh("cat /sys/class/net/wan/address")?;
+    let peer = peer.trim();
+    t.ns(Node::IspC).nft(&format!(
+        "table netdev m7kc {{\n  chain in {{\n    type filter hook ingress device \"wan\" priority 0; policy accept;\n    ether type 0x8864 meta length > 60 ether daddr 00:00:00:00:00:00 counter\n    ether type 0x8864 meta length > 60 ether daddr {peer} counter\n    ether type 0x8864 meta length > 60 ether daddr != {{ 00:00:00:00:00:00, {peer} }} counter\n  }}\n}}\n"
+    ))?;
     let counters = |node: Node, table: &str| -> Result<Vec<u64>> {
         let listed = t.ns(node).sh(&format!("nft list table {table}"))?;
         Ok(listed
@@ -1028,11 +1031,11 @@ fn kernel_pppoe_flowtable_frames_reach_the_session_peer() -> Result<()> {
             .filter_map(|c| c.split_whitespace().next()?.parse().ok())
             .collect())
     };
-    // [empty destination, other destination], the router's forwarded.
-    let read = || -> Result<(u64, u64, u64)> {
+    // [empty destination, the peer's, any other], the router's forwarded.
+    let read = || -> Result<(u64, u64, u64, u64)> {
         let c = counters(Node::IspC, "netdev m7kc")?;
         let fwd = counters(Node::Router, "inet m7kp")?;
-        Ok((c[0], c[1], fwd[0]))
+        Ok((c[0], c[1], c[2], fwd[0]))
     };
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
     t.wait_for("the flow accelerated", Duration::from_secs(10), || {
@@ -1040,19 +1043,19 @@ fn kernel_pppoe_flowtable_frames_reach_the_session_peer() -> Result<()> {
             .iter()
             .any(|e| e.original.protocol == IPPROTO_TCP && e.original.dst == dst && e.offloaded()))
     })?;
-    let (empty1, other1, fwd1) = read()?;
+    let (empty1, peer1, other1, fwd1) = read()?;
     std::thread::sleep(Duration::from_secs(3));
-    let (empty2, other2, fwd2) = read()?;
+    let (empty2, peer2, other2, fwd2) = read()?;
     let seen = format!(
-        "empty destination {empty1} -> {empty2}, other {other1} -> {other2}, forwarded {fwd1} -> {fwd2} (broken by the release: {broken})"
+        "empty destination {empty1} -> {empty2}, the peer's {peer1} -> {peer2}, other {other1} -> {other2}, forwarded {fwd1} -> {fwd2} (broken by the release: {broken})"
     );
     eprintln!("{seen}");
     if broken {
         assert!(empty2 > 0, "no frame with an empty destination: {seen}");
     } else {
-        assert_eq!(empty2, 0, "{seen}");
+        assert_eq!((empty2, other2), (0, 0), "frames not sent to the peer: {seen}");
         assert!(
-            other2 - other1 > (fwd2 - fwd1) + 4,
+            peer2 - peer1 > (fwd2 - fwd1) + 4,
             "the flow's frames did not bypass the forward chain: {seen}"
         );
     }
