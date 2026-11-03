@@ -281,13 +281,16 @@ impl Scheduler {
         })
     }
 
-    /// When a delay or a retry ends next.
-    pub fn next_wake(&self, now: Instant) -> Option<Instant> {
+    /// When a delay or a retry ends next after `last_pass`, the last pass's
+    /// start: one that ended since then, even before now, is still owed a
+    /// pass (an inbox item handled at its end, such as the failed path's
+    /// own probe round aligned with it, starts none).
+    pub fn next_wake(&self, last_pass: Instant) -> Option<Instant> {
         self.failed
             .values()
             .flat_map(|f| [Some(f.delay_end()), f.retry])
             .flatten()
-            .filter(|t| *t > now)
+            .filter(|t| *t > last_pass)
             .min()
     }
 }
@@ -456,6 +459,12 @@ mod tests {
         s.failed.get_mut(&key).unwrap().retry = Some(t0 + DELAY + RETRY);
         assert_eq!(due(&s, t0 + DELAY, 6), 0, "waiting for the retry");
         assert_eq!(s.next_wake(t0 + DELAY), Some(t0 + DELAY + RETRY));
+        // A delay that ended after the last pass but before now (the loop
+        // handled an item at its end) still wakes the loop, at once; once a
+        // pass has seen it, it no longer does.
+        s.failed.get_mut(&key).unwrap().retry = None;
+        assert_eq!(s.next_wake(t0 + DELAY - Duration::from_millis(1)), Some(t0 + DELAY));
+        assert_eq!(s.next_wake(t0 + DELAY), None);
         assert!(s.observe(key, None), "recovered: cancelled");
         assert!(s.failed.is_empty());
         let now = t0 + Duration::from_secs(60);

@@ -9547,8 +9547,9 @@ impl Daemon {
                     }
                     _ => None,
                 })
-                // FR-UDP-1: a delay's end, a failed evaluation's retry.
-                .chain(self.recovery.next_wake(Instant::now()))
+                // FR-UDP-1: a delay's end, a failed evaluation's retry, owed
+                // a pass even when it ended while an item was handled.
+                .chain(self.recovery.next_wake(self.last_pass))
                 // PK10-R29: a lapse of external mode's evidence at its bound.
                 .chain(self.external_lapsed.map(|t| t + EXTERNAL_GRACE))
                 // FR-API-4: a reset's answer at its bound (PK10-R5).

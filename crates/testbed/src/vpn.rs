@@ -583,6 +583,12 @@ pub enum OvpnRoutes {
     /// `--redirect-gateway def1 ipv6`: two half-default routes per family
     /// through the tunnel, as a stock full-tunnel client does.
     Def1,
+    /// [`OvpnRoutes::Def1`] with `local`: without the host route to the
+    /// server, whose route the harness sets. A stock client adds that route
+    /// through the main table's preferred default when it connects, ahead of
+    /// an existing route of the same prefix, so a failure of that line takes
+    /// the tunnel down until it reconnects.
+    Def1Local,
 }
 
 /// The router's OpenVPN client.
@@ -649,6 +655,7 @@ impl Topology {
             match c.routes {
                 OvpnRoutes::None => "--route-noexec",
                 OvpnRoutes::Def1 => "--redirect-gateway def1 ipv6",
+                OvpnRoutes::Def1Local => "--redirect-gateway local def1 ipv6",
             },
         );
         let log = self.dir().join(format!("openvpn{n}-client.log"));

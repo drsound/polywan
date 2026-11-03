@@ -753,6 +753,44 @@ fn assert_deleted(f: &polywan::Polywan, after: u64, n: u64, what: &str) -> Resul
     Ok(())
 }
 
+/// FR-UDP-1's delay kept: the evaluation after `after` of `uplink`'s
+/// failure ends 15 s after the failure's `path_state_changed` to down, by
+/// the daemon's own event times (the dump takes milliseconds). A delay that
+/// ended while the loop handled another item once waited for the next
+/// unrelated pass: the failed path's probe rounds come every second from the
+/// failure, so one of them meets the delay's end.
+fn evaluated_on_time(f: &Polywan, after: u64, uplink: &str) -> Result<()> {
+    // Seconds of the day of an event line (`TIMESTAMP #SEQ TYPE MESSAGE`).
+    let secs = |line: &str| -> Option<f64> {
+        let t = line.split_whitespace().next()?.split('T').nth(1)?.strip_suffix('Z')?;
+        let mut p = t.split(':').map(|x| x.parse::<f64>());
+        Some(p.next()?.ok()? * 3600.0 + p.next()?.ok()? * 60.0 + p.next()?.ok()?)
+    };
+    let events = f.events()?;
+    let down = events
+        .iter()
+        .find(|(seq, kind, line)| {
+            *seq > after
+                && kind == "path_state_changed"
+                && line.contains(&format!("uplink {uplink} "))
+                && line.contains("-> down")
+        })
+        .context("the failure's event")?;
+    let done = events
+        .iter()
+        .find(|(seq, kind, line)| {
+            *seq > down.0 && kind == "udp_flows_recovered" && line.contains(&format!("on {uplink}/"))
+        })
+        .context("the evaluation's event")?;
+    let d = (secs(&done.2).context("a time")? - secs(&down.2).context("a time")?).rem_euclid(86_400.0);
+    anyhow::ensure!(
+        (14.9..16.0).contains(&d),
+        "the evaluation ended {d:.3} s after {uplink}'s failure\n{}",
+        f.log()
+    );
+    Ok(())
+}
+
 /// Whether every flow of `entries` still has its entry (`true`), none
 /// replaced, from one dump.
 fn all_kept(t: &Topology, entries: &[Entry]) -> Result<bool> {
@@ -838,6 +876,7 @@ fn as75_flows_from_an_undeclared_bridge_are_reported() -> Result<()> {
     t.upstream_down(Uplink::A)?;
     f.wait_event(cursor, "udp_flows_recovered", "1 deleted", 1, Duration::from_secs(25))
         .with_context(|| f.log())?;
+    evaluated_on_time(&f, cursor, "a")?;
     assert!(!kept(&t, &lan[0])?, "the LAN's flow is moved");
     assert!(kept(&t, &engine)?, "the engine's flow is never deleted");
     let s = f.status()?;
@@ -1090,6 +1129,7 @@ fn as75_main_routes_unlabelled_flows_and_a_vpn_default() -> Result<()> {
         Duration::from_secs(25),
     )
     .with_context(|| f.log())?;
+    evaluated_on_time(&f, cursor, "a")?;
     assert!(!kept(&t, &main[0])?);
     let s = f.status()?;
     let w = finding(&s, Code::UdpUnlabelledFlows).context("the unlabelled flows reported")?;
@@ -1110,8 +1150,11 @@ fn as75_main_routes_unlabelled_flows_and_a_vpn_default() -> Result<()> {
     // A VPN default appears while unmatched UDP is pinned to a.
     t.router().sh(&format!("ip route del {}/32", plan::server(fam, 6)))?;
     let (more, unmatched) = labelled_flows(&t, fam, &[(5903, 7)])?;
-    // A stock OpenVPN full tunnel (`--redirect-gateway def1`), carried
-    // through b so that a's failure leaves it up.
+    // An OpenVPN full tunnel (`--redirect-gateway def1`) carried through b,
+    // so that a's failure leaves it up: `local`, else the client's own host
+    // route to the server through the main table's preferred default (a)
+    // would carry it, and a's failure would restart it, its default routes
+    // gone meanwhile.
     let gw_b = gateway(&t, fam, Uplink::B)?;
     t.router().sh(&format!(
         "ip route add {}/32 via {gw_b} dev wanb",
@@ -1123,7 +1166,7 @@ fn as75_main_routes_unlabelled_flows_and_a_vpn_default() -> Result<()> {
         &server,
         &pki,
         &testbed::vpn::OvpnClient {
-            routes: testbed::vpn::OvpnRoutes::Def1,
+            routes: testbed::vpn::OvpnRoutes::Def1Local,
             ..testbed::vpn::OvpnClient::default()
         },
     )?;
@@ -1134,6 +1177,20 @@ fn as75_main_routes_unlabelled_flows_and_a_vpn_default() -> Result<()> {
     t.upstream_down(Uplink::A)?;
     f.wait_event(cursor, "udp_flows_recovered", "0 deleted", 1, Duration::from_secs(25))
         .with_context(|| f.log())?;
+    evaluated_on_time(&f, cursor, "a")?;
+    // The case's premise: the tunnel stayed up through the evaluation.
+    let changed: Vec<u64> = f
+        .events()?
+        .into_iter()
+        .filter(|(_, kind, _)| kind == "vpn_default_changed")
+        .map(|(seq, ..)| seq)
+        .collect();
+    anyhow::ensure!(!changed.is_empty(), "the VPN default's arrival was reported");
+    anyhow::ensure!(
+        changed.iter().all(|s| *s <= cursor),
+        "the VPN default changed after a failed\n{}",
+        f.log()
+    );
     assert!(kept(&t, &unmatched[0])?, "D is false with the VPN default: {}", f.log());
     assert_deleted(&f, cursor, 0, "a failed under the VPN default")?;
     drop(vpn);
