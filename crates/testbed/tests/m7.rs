@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use testbed::plan::{self, Family, Node, Uplink};
-use testbed::polywan::{self, HealthSpec, Polywan};
+use testbed::polywan::{self, HealthSpec, Polywan, UplinkSpec};
 use testbed::{Outcome, Topology};
 
 use ::polywan::doc::Code;
@@ -3560,6 +3560,215 @@ fn as72_local_traffic_and_a_helper_are_never_accelerated() -> Result<()> {
     for (what, flow) in [("the router's own", local_flow), ("the helped", helped_flow)] {
         let report = flow.stop()?;
         assert!(report.continuous(Duration::from_secs(1)), "{what} flow: {report:?}");
+    }
+    Ok(())
+}
+
+/// AS-72 (part, ns; FR-OFL-4, FR-OFL-5): connections an IPsec tunnel on
+/// uplink A protects are never accelerated, beside a client's connection
+/// that is. Static ESP tunnel-mode associations between the router's
+/// uplink address and provider A's, policies out, in and fwd on both ends
+/// as IKE daemons install them; provider A decrypts and forwards to the
+/// internet node. IPv4 is NAT before IPsec (the policies select the
+/// uplink's address, which the masquerade gives the client's packets, so
+/// that they match only after the translation); IPv6 is routed (`nat =
+/// "none"`), the policies selecting the LAN's prefix. A tunnel that comes up
+/// while connections are accelerated retires with the cause `ipsec`, after
+/// which they are not admitted again and leave protected; a rekey retires
+/// too. The wire is read at provider A's ingress, its own decryptions
+/// (which re-enter it with a secpath) apart.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_ipsec_connections_are_never_accelerated() -> Result<()> {
+    let t = build();
+    let isp = t.ns(Node::IspA);
+    // The LAN's IPv6 prefix routed by provider A and the internet node.
+    let wana6 = address(&t, Family::V6, Uplink::A)?;
+    let wana4 = address(&t, Family::V4, Uplink::A)?;
+    anyhow::ensure!(
+        !wana4.is_empty() && !wana6.is_empty(),
+        "uplink A's addresses: {wana4:?} {wana6:?}"
+    );
+    t.ns(Node::Inet)
+        .ip("-6 route add 2001:db8:1::/64 via 2001:db8:fff0:a::2")?;
+    isp.ip(&format!("-6 route add 2001:db8:1::/64 via {wana6}"))?;
+    let control = Family::ALL.map(|f| plan::server(f, 1));
+    let early = Family::ALL.map(|f| plan::server(f, 2));
+    let late = Family::ALL.map(|f| plan::server(f, 3));
+    let all: Vec<IpAddr> = control.iter().chain(&early).chain(&late).copied().collect();
+    let pins: String = all
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let (family, len) = if Family::of(*d) == Family::V4 {
+                ("ipv4", 32)
+            } else {
+                ("ipv6", 128)
+            };
+            format!(
+                "[[policy]]\nname = \"to-a-{i}\"\nfamily = \"{family}\"\ndestination = \"{d}/{len}\"\nuplink = \"a\"\nfallback = \"balance\"\n"
+            )
+        })
+        .collect();
+    // The associations of both families, the same on both ends.
+    let key = |n: u8| format!("0x{}", format!("{n:02x}").repeat(32));
+    let (gw4, gw6) = ("192.0.2.1", "2001:db8:a:ffff::1");
+    let states = |spi_out: u32, spi_in: u32| -> String {
+        let mut c = String::from("set -e\n");
+        for (local, remote) in [(wana4.as_str(), gw4), (wana6.as_str(), gw6)] {
+            c += &format!(
+                "ip xfrm state add src {local} dst {remote} proto esp spi {spi_out:#x} mode tunnel enc 'cbc(aes)' {} auth 'hmac(sha256)' {}\n\
+                 ip xfrm state add src {remote} dst {local} proto esp spi {spi_in:#x} mode tunnel enc 'cbc(aes)' {} auth 'hmac(sha256)' {}\n",
+                key(1),
+                key(3),
+                key(2),
+                key(4)
+            );
+        }
+        c
+    };
+    // The policies protecting `server`: the router's (`router`) or
+    // provider A's side.
+    let policies = |server: IpAddr, router: bool| -> String {
+        let (inner, local, remote, len) = if Family::of(server) == Family::V4 {
+            (wana4.clone() + "/32", wana4.as_str(), gw4, 32)
+        } else {
+            ("2001:db8:1::/64".to_owned(), wana6.as_str(), gw6, 128)
+        };
+        let (mine, peer, out_src, out_dst) = if router {
+            (inner.clone(), format!("{server}/{len}"), local, remote)
+        } else {
+            (format!("{server}/{len}"), inner.clone(), remote, local)
+        };
+        format!(
+            "set -e\nip xfrm policy add src {mine} dst {peer} dir out tmpl src {out_src} dst {out_dst} proto esp mode tunnel\n\
+             ip xfrm policy add src {peer} dst {mine} dir in tmpl src {out_dst} dst {out_src} proto esp mode tunnel\n\
+             ip xfrm policy add src {peer} dst {mine} dir fwd tmpl src {out_dst} dst {out_src} proto esp mode tunnel\n"
+        )
+    };
+    let tunnel = |servers: &[IpAddr]| -> Result<()> {
+        for d in servers {
+            isp.sh(&policies(*d, false))?;
+            t.router().sh(&policies(*d, true))?;
+        }
+        Ok(())
+    };
+    isp.sh(&states(0x100, 0x200))?;
+    t.router().sh(&states(0x100, 0x200))?;
+    tunnel(&early)?;
+    // Provider A's ingress: ESP from the router, and cleartext towards each
+    // protected server that provider A did not decrypt.
+    let mut wire = String::from(
+        "table netdev m7ipsec {\n  chain in {\n    type filter hook ingress device \"wan\" priority 0; policy accept;\n    meta l4proto esp counter\n",
+    );
+    for d in early.iter().chain(&late) {
+        wire += &format!(
+            "    {} daddr {d} tcp dport {} meta ipsec missing counter\n",
+            ip(Family::of(*d)),
+            plan::TCP_PORT
+        );
+    }
+    wire += "  }\n}\n";
+    isp.nft(&wire)?;
+    let counts = || -> Result<Vec<u64>> {
+        Ok(isp
+            .sh("nft list table netdev m7ipsec")?
+            .split("counter packets ")
+            .skip(1)
+            .filter_map(|c| c.split_whitespace().next()?.parse().ok())
+            .collect())
+    };
+    let flows = lan_flows(&t, &all)?;
+    let mut a = UplinkSpec::new(Uplink::A);
+    a.ipv6_nat = Some("none");
+    let f = start(
+        &t,
+        &polywan::config(
+            &[a, UplinkSpec::new(Uplink::B)],
+            &Family::ALL,
+            &HealthSpec::fast(),
+            "",
+            &pins,
+        ),
+    )?;
+    let running = t.start_flows(Node::Client, all.clone(), Duration::from_millis(100))?;
+    for d in control.iter().chain(&late) {
+        flows
+            .wait(&t, *d, true, Duration::from_secs(10))
+            .with_context(|| format!("{d} not accelerated\n{}", log_tail(&f)))?;
+    }
+    let period = Duration::from_secs(3);
+    for d in early {
+        flows.never(&t, &format!("the protected connection to {d}"), d, period)?;
+    }
+    let seen = counts()?;
+    eprintln!("provider A's ingress (esp, cleartext early v4 v6, late v4 v6): {seen:?}");
+    assert!(seen[0] >= 20, "ESP: {seen:?}");
+    assert_eq!(seen[1..3], [0, 0], "cleartext towards the protected servers: {seen:?}");
+    assert!(
+        seen[3] >= 10 && seen[4] >= 10,
+        "the late servers before their tunnel: {seen:?}"
+    );
+
+    // The late tunnel: the policies retire, the connections come back to
+    // the slow path, leave protected and are not admitted again.
+    let cause = "offload retirement completed: cause ipsec";
+    let before = f.log().matches(cause).count();
+    tunnel(&late)?;
+    f.wait_log(&t, cause, before + 1, Duration::from_secs(5))?;
+    for d in late {
+        flows.wait(&t, d, false, Duration::from_secs(5))?;
+    }
+    let after = counts()?;
+    for d in late {
+        flows.never(&t, &format!("the late tunnel's connection to {d}"), d, period)?;
+    }
+    let last = counts()?;
+    eprintln!("after the late tunnel's retirement: {after:?} -> {last:?}");
+    assert_eq!(
+        last[1..],
+        after[1..],
+        "cleartext after the late tunnel's retirement: {after:?} -> {last:?}"
+    );
+    assert!(
+        last[0] >= after[0] + 20,
+        "ESP after the late tunnel: {after:?} -> {last:?}"
+    );
+    for d in control {
+        flows.wait(&t, d, true, Duration::from_secs(10))?;
+    }
+
+    // A rekey: new associations, then the old ones deleted.
+    let before = f.log().matches(cause).count();
+    for ns in [t.router(), isp.clone()] {
+        ns.sh(&states(0x101, 0x201))?;
+    }
+    for ns in [t.router(), isp.clone()] {
+        for (local, remote) in [(wana4.as_str(), gw4), (wana6.as_str(), gw6)] {
+            ns.sh(&format!(
+                "set -e\nip xfrm state delete src {local} dst {remote} proto esp spi 0x100\n\
+                 ip xfrm state delete src {remote} dst {local} proto esp spi 0x200\n"
+            ))?;
+        }
+    }
+    f.wait_log(&t, cause, before + 1, Duration::from_secs(5))?;
+    for d in early.iter().chain(&late) {
+        flows.never(
+            &t,
+            &format!("the protected connection to {d} after the rekey"),
+            *d,
+            Duration::from_secs(2),
+        )?;
+    }
+    let rekeyed = counts()?;
+    assert_eq!(
+        rekeyed[1..],
+        last[1..],
+        "cleartext after the rekey: {last:?} -> {rekeyed:?}"
+    );
+    for (i, flow) in running.into_iter().enumerate() {
+        let report = flow.stop()?;
+        assert!(report.continuous(Duration::from_secs(1)), "flow {i}: {report:?}");
     }
     Ok(())
 }

@@ -22,6 +22,8 @@ pub enum Item {
     /// A reading of the traffic-control subscription (FR-OFL-7, owner O7),
     /// with its generation.
     Tc(u64, crate::netlink::tc::Reading),
+    /// The IPsec subscription (FR-OFL-5), with its generation.
+    Xfrm(u64, crate::netlink::xfrm::Xfrm),
 }
 
 impl From<Observed> for Item {

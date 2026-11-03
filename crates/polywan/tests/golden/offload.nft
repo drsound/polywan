@@ -624,7 +624,7 @@ table inet polywan {
 	chain ofl_admit {
 		comment "§4.7 step 5, FR-OFL-4: established connections both evidences show, after every other forward chain"
 		type filter hook forward priority 2147483647; policy accept;
-		ct state established ct direction original meta l4proto { tcp, udp } ct zone 0 iifname vmap { "br-lan" : jump ofl_a_0, "guest" : jump ofl_a_1, "ppp0" : jump ofl_a_2, "wana" : jump ofl_a_3 }
+		ct state established ct direction original meta l4proto { tcp, udp } ct zone 0 rt ipsec missing iifname vmap { "br-lan" : jump ofl_a_0, "guest" : jump ofl_a_1, "ppp0" : jump ofl_a_2, "wana" : jump ofl_a_3 }
 	}
 
 	chain ofl_a_0 {
@@ -735,7 +735,7 @@ table inet polywan {
 	chain ofl_evidence {
 		comment "§4.7 step 9, FR-OFL-4: established packets that reached the end of postrouting, after every NAT chain"
 		type filter hook postrouting priority 2147483647; policy accept;
-		ct state established meta l4proto { tcp, udp } ct zone 0 oifname { "br-lan", "guest", "ppp0", "wana" } ct mark & 0xff000000 { 0x00000000, 0x01000000, 0x02000000 } iifname vmap { "br-lan" : jump ofl_e_0, "guest" : jump ofl_e_1, "ppp0" : jump ofl_e_2, "wana" : jump ofl_e_3 }
+		ct state established meta l4proto { tcp, udp } ct zone 0 oifname { "br-lan", "guest", "ppp0", "wana" } ct mark & 0xff000000 { 0x00000000, 0x01000000, 0x02000000 } rt ipsec missing iifname vmap { "br-lan" : jump ofl_e_0, "guest" : jump ofl_e_1, "ppp0" : jump ofl_e_2, "wana" : jump ofl_e_3 }
 	}
 
 	chain ofl_e_0 {

@@ -319,6 +319,13 @@ pub struct Runtime {
     /// without clearing what the device showed (Codex PK11B-T58).
     pub tc_read: BTreeMap<u32, Vec<crate::netlink::tc::Classifier>>,
     pub tc_failed: BTreeMap<u32, String>,
+    /// The IPsec subscription (FR-OFL-5), running with the neighbours',
+    /// the count of those started, and whether it answered (subscribed, or
+    /// nothing to follow): until then no object is installed, so that a
+    /// policy installed meanwhile cannot leave stale evidence.
+    pub xfrm_task: Option<crate::netlink::xfrm::Handle>,
+    pub xfrm_generation: u64,
+    pub xfrm_ready: bool,
     /// PolyWAN's own failures (FR-OFL-9, design note 11 D9): whether the
     /// kernel may hold the offload objects (a change carrying them was
     /// dispatched since the last removal verified by reading back); whether
@@ -477,6 +484,9 @@ impl Runtime {
             tc_synced: false,
             tc_read: BTreeMap::new(),
             tc_failed: BTreeMap::new(),
+            xfrm_task: None,
+            xfrm_generation: 0,
+            xfrm_ready: false,
             neigh_overflow: None,
             may_hold: false,
             unfenced,

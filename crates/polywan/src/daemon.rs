@@ -3968,6 +3968,7 @@ impl Daemon {
             return;
         };
         self.tc_follow(can_run, watched.clone());
+        self.xfrm_follow(can_run);
         let tx = self.probe_tx.clone();
         let runtime = self.io.as_ref().map(|io| io.handle().clone());
         let Some(rt) = self.offload.as_mut() else {
@@ -4086,6 +4087,64 @@ impl Daemon {
                 rt.tc_watched = watched;
             }
             _ => {}
+        }
+    }
+
+    /// Runs the IPsec subscription with the neighbours' (FR-OFL-5).
+    fn xfrm_follow(&mut self, can_run: bool) {
+        let tx = self.probe_tx.clone();
+        let runtime = self.io.as_ref().map(|io| io.handle().clone());
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        match (&rt.xfrm_task, can_run) {
+            (None, true) => {
+                let Some(runtime) = runtime else {
+                    return;
+                };
+                rt.xfrm_generation += 1;
+                let generation = rt.xfrm_generation;
+                rt.xfrm_ready = false;
+                rt.xfrm_task = Some(crate::netlink::xfrm::Handle::spawn(
+                    &runtime,
+                    RECEIVE_BUFFER,
+                    generation,
+                    move |x| {
+                        let tx = tx.clone();
+                        async move { tx.send(Item::Xfrm(generation, x)).await.is_ok() }
+                    },
+                ));
+            }
+            (Some(_), false) => {
+                rt.xfrm_task = None;
+                rt.xfrm_ready = false;
+            }
+            _ => {}
+        }
+    }
+
+    /// What the IPsec subscription forwards: its first answer lets offload
+    /// install its objects; a change of an IPsec policy or association, or
+    /// a loss, retires (FR-OFL-5), with the cause `ipsec`. The messages of a subscription ended before are dropped.
+    fn xfrm(&mut self, generation: u64, x: crate::netlink::xfrm::Xfrm) {
+        use crate::netlink::xfrm::Xfrm;
+        let Some(rt) = self.offload.as_mut() else {
+            return;
+        };
+        if rt.xfrm_task.as_ref().is_none_or(|t| t.generation != generation) {
+            return;
+        }
+        match x {
+            Xfrm::Bound | Xfrm::Unavailable => {
+                if !rt.xfrm_ready {
+                    rt.xfrm_ready = true;
+                    self.dirty = true;
+                }
+            }
+            Xfrm::Changed => {
+                debug!("an IPsec policy or association changed: offload retires");
+                self.offload_event(Cause::Ipsec);
+            }
         }
     }
 
@@ -7613,7 +7672,8 @@ impl Daemon {
         // that moved before the first dump would never retire (Codex
         // PK11A-R19); the plan is computed meanwhile (Fable PK11A-F30), the
         // state reported once the dump completed or failed (R28).
-        let pending = (!rt.neigh_synced && !self.neigh_resync) || rt.scanned.is_none() || !rt.tc_synced;
+        let pending =
+            (!rt.neigh_synced && !self.neigh_resync) || rt.scanned.is_none() || !rt.tc_synced || !rt.xfrm_ready;
         let (mut objects, transition) = rt.objects(&self.cfg, &names, &inputs, pending);
         // The scanner's verdict holds for the scope it was given: a new
         // interface, eligibility or overlay mark is inspected before
@@ -9616,6 +9676,7 @@ impl Daemon {
                     Some(Item::Managers(v)) => self.managers_read(v),
                     Some(Item::Neighbours(generation, n)) => self.neighbours(generation, n),
                     Some(Item::Tc(generation, r)) => self.tc_reading(generation, r),
+                    Some(Item::Xfrm(generation, x)) => self.xfrm(generation, x),
                     None => bail!("the State's inbox closed"),
                 },
                 Some(o) = orders_rx.recv(), if self.command.is_none() && self.reload.is_none() => self.start_order(o),

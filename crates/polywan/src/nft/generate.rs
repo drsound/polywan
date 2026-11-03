@@ -1438,6 +1438,11 @@ impl Offload<'_> {
                     Match::Direction(Direction::Original),
                     Match::L4(OFFLOAD_L4.to_vec()),
                     Match::CtZone(0),
+                    // A tunnel that came up since the evidence was recorded,
+                    // with a policy that matches before NAT, stops the
+                    // admission at once (Fable PK11C-F-IPSEC-1); one that
+                    // matches after NAT the retirement of FR-OFL-5 stops.
+                    Match::NoIpsecRoute,
                 ])
                 .then(Verdict::Vmap {
                     on: Side::Input,
@@ -1538,6 +1543,13 @@ impl Offload<'_> {
                     Match::CtZone(0),
                     Match::Oif(Ifaces::Any(names.iter().map(|n| (*n).to_owned()).collect())),
                     self.field(&values),
+                    // A packet routed into an IPsec policy, before or after
+                    // NAT, leaves no evidence, so that connections IPsec
+                    // protects are never admitted (FR-OFL-4): the flowtable
+                    // would skip the inbound policy's check, and keep the
+                    // forward hook's route, which NAT-before-IPsec replaces
+                    // only here. Decrypted packets the kernel never admits.
+                    Match::NoIpsecRoute,
                 ])
                 .then(Verdict::Vmap {
                     on: Side::Input,

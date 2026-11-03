@@ -15,6 +15,7 @@ pub mod nftables;
 pub mod sockdiag;
 pub mod tc;
 pub mod wireguard;
+pub mod xfrm;
 
 use std::fmt;
 use std::io;

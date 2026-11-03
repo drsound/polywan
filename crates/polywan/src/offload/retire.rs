@@ -32,6 +32,8 @@ pub enum Cause {
     Routing,
     /// Routes, rules or nexthops of other software, re-reads included.
     ForeignRouting,
+    /// IPsec policies and security associations (their rekeys included).
+    Ipsec,
     /// nftables changes of other software.
     Ruleset,
     /// Neighbour and forwarding-database changes.
@@ -44,10 +46,11 @@ pub enum Cause {
 }
 
 impl Cause {
-    pub const ALL: [Cause; 8] = [
+    pub const ALL: [Cause; 9] = [
         Cause::Config,
         Cause::Routing,
         Cause::ForeignRouting,
+        Cause::Ipsec,
         Cause::Ruleset,
         Cause::Neighbour,
         Cause::Link,
@@ -60,6 +63,7 @@ impl Cause {
             Cause::Config => "config",
             Cause::Routing => "routing",
             Cause::ForeignRouting => "foreign_routing",
+            Cause::Ipsec => "ipsec",
             Cause::Ruleset => "ruleset",
             Cause::Neighbour => "neighbour",
             Cause::Link => "link",

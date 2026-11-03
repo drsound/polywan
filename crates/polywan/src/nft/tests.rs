@@ -673,6 +673,7 @@ fn offload_properties(t: &Table, plan: &OffloadPlan) {
                             Match::Direction(Direction::Original),
                             Match::L4(vec![L4::Tcp, L4::Udp]),
                             Match::CtZone(0),
+                            Match::NoIpsecRoute,
                         ]
                     );
                 }
@@ -683,6 +684,17 @@ fn offload_properties(t: &Table, plan: &OffloadPlan) {
         let b = t.chain(base).unwrap().base.unwrap();
         assert_eq!(b.priority, i32::MAX, "{base}");
     }
+    // Packets routed into IPsec leave no evidence (FR-OFL-4): the evidence
+    // chain's only rule tests it.
+    let evidence: Vec<&Rule> = t
+        .rules()
+        .filter(|(c, _)| c.name == "ofl_evidence")
+        .map(|(_, r)| r)
+        .collect();
+    assert!(
+        matches!(evidence[..], [r] if r.matches.contains(&Match::NoIpsecRoute)),
+        "{evidence:?}"
+    );
     // The evidence: an update in a leaf of its own that returns, then the
     // set's failure counter.
     for c in t.chains.iter().filter(|c| c.name.starts_with("ofl_e_")) {
@@ -743,6 +755,33 @@ fn offload_golden() -> (Resolved, Snapshot) {
         .into(),
     });
     (cfg, snap)
+}
+
+/// AS-45a: an IPv4-only configuration's offload objects cover IPv4 alone,
+/// so that IPv6 forwarding meets no offload rule, set or counter of
+/// PolyWAN's.
+#[test]
+fn an_ipv4_only_plan_has_no_ipv6_offload_object() {
+    let (_, dual) = offload_golden();
+    let text = config_text("offload").replace("[uplink.ipv6]\nnat = \"none\"\n", "");
+    let cfg = config::resolved(&text);
+    let mut snap = Snapshot::from_config(&cfg);
+    snap.offload = dual.offload;
+    let t = generate(&cfg, &snap);
+    assert_eq!(t.flowtable.as_ref().unwrap().families, [Family::V4]);
+    let evidence: Vec<&Set> = t.sets.iter().filter(|s| evidence_set(&s.name)).collect();
+    assert_eq!(evidence.len(), 4 * 4, "four slots, two protocols, two directions");
+    assert!(evidence.iter().all(|s| s.kind == SetKind::Evidence(Family::V4)));
+    assert!(
+        !t.counters
+            .iter()
+            .any(|c| c.name.starts_with("ofl_f_") && c.name.contains("_6"))
+    );
+    for (_, r) in t.rules().filter(|(c, _)| offload_chain(&c.name)) {
+        let rendered = r.render(t.mask);
+        assert!(!rendered.contains("ip6") && !rendered.contains("ipv6"), "{rendered}");
+        assert!(!rendered.contains("_6tcp") && !rendered.contains("_6udp"), "{rendered}");
+    }
 }
 
 /// FR-OFL-5 (design note 11 D4): the retirement flushes and deletes every
