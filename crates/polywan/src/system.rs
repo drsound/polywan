@@ -217,12 +217,18 @@ impl System {
             RouteNetlinkMessage::NewLink(l) | RouteNetlinkMessage::DelLink(l)
                 if l.header.interface_family == AddressFamily::Bridge =>
             {
+                // A message that lists no VLANs changes nothing (fail
+                // closed: a port left without VLANs forwards nothing); the
+                // port's removal from its bridge clears it.
                 let i = l.header.index;
-                let tagged = matches!(m, RouteNetlinkMessage::NewLink(_)) && crate::netlink::msg::sends_tagged_vlans(l);
-                let changed = if tagged {
-                    self.tagged_vlans.insert(i)
-                } else {
-                    self.tagged_vlans.remove(&i)
+                let tagged = match m {
+                    RouteNetlinkMessage::NewLink(_) => crate::netlink::msg::sends_tagged_vlans(l),
+                    _ => Some(false),
+                };
+                let changed = match tagged {
+                    Some(true) => self.tagged_vlans.insert(i),
+                    Some(false) => self.tagged_vlans.remove(&i),
+                    None => false,
                 };
                 if changed { Change::Link(i) } else { Change::None }
             }
@@ -484,6 +490,60 @@ mod tests {
         assert_eq!(sys.links[&5].kind.as_deref(), Some("bond"));
         assert_eq!(sys.apply(&scope, &RouteNetlinkMessage::DelLink(bridge)), Change::None);
         assert!(sys.links.contains_key(&5));
+    }
+
+    /// FR-OFL-3: the bridge family's VLANs of a port. A tagged VLAN marks
+    /// it, a list of untagged ones clears it, a message listing none (a
+    /// driver's own, `rtnl_bridge_notify`) changes nothing, the port's
+    /// removal from its bridge clears it; only a change re-plans.
+    #[test]
+    fn a_ports_tagged_vlans_follow_the_bridges_messages() {
+        use netlink_packet_route::link::{
+            AfSpecBridge, BridgeVlanInfo, BridgeVlanInfoFlags, LinkAttribute, LinkMessage,
+        };
+        let scope = Scope::default();
+        let mut sys = System::default();
+        let message = |vlans: &[BridgeVlanInfoFlags]| {
+            let mut m = LinkMessage::default();
+            m.header.index = 5;
+            m.header.interface_family = AddressFamily::Bridge;
+            if !vlans.is_empty() {
+                m.attributes.push(LinkAttribute::AfSpecBridge(
+                    vlans
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| {
+                            AfSpecBridge::VlanInfo(BridgeVlanInfo {
+                                flags: *f,
+                                vid: 10 + i as u16,
+                            })
+                        })
+                        .collect(),
+                ));
+            }
+            m
+        };
+        let untagged = BridgeVlanInfoFlags::Pvid | BridgeVlanInfoFlags::Untagged;
+        let mut apply = |m: RouteNetlinkMessage| sys.apply(&scope, &m);
+        let new = RouteNetlinkMessage::NewLink;
+        assert_eq!(apply(new(message(&[untagged]))), Change::None);
+        assert_eq!(
+            apply(new(message(&[untagged, BridgeVlanInfoFlags::empty()]))),
+            Change::Link(5)
+        );
+        assert_eq!(apply(new(message(&[]))), Change::None, "no VLANs listed");
+        assert_eq!(
+            apply(new(message(&[untagged, BridgeVlanInfoFlags::empty()]))),
+            Change::None
+        );
+        assert_eq!(apply(new(message(&[untagged]))), Change::Link(5));
+        assert_eq!(apply(new(message(&[BridgeVlanInfoFlags::empty()]))), Change::Link(5));
+        assert_eq!(
+            apply(RouteNetlinkMessage::DelLink(message(&[]))),
+            Change::Link(5),
+            "left its bridge"
+        );
+        assert!(sys.tagged_vlans.is_empty());
     }
 
     #[test]

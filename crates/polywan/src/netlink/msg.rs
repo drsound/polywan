@@ -732,16 +732,23 @@ pub fn bridge_vlan_dump() -> RouteNetlinkMessage {
 
 /// Whether a bridge-family link message lists a VLAN its device sends
 /// tagged (an entry without `BRIDGE_VLAN_INFO_UNTAGGED`): FR-OFL-3's
-/// tagged port. A message that lists no VLANs lists none tagged.
-pub fn sends_tagged_vlans(m: &LinkMessage) -> bool {
+/// tagged port. `None` when it lists no VLANs: the bridge's own messages
+/// and dumps list them whenever there are some, but a driver's own
+/// message about the device (`rtnl_bridge_notify`, its embedded switch's
+/// mode) lists none whatever the bridge holds.
+pub fn sends_tagged_vlans(m: &LinkMessage) -> Option<bool> {
     use netlink_packet_route::link::{AfSpecBridge, BridgeVlanInfoFlags};
-    m.attributes.iter().any(|a| match a {
-        LinkAttribute::AfSpecBridge(spec) => spec.iter().any(|x| match x {
-            AfSpecBridge::VlanInfo(v) => !v.flags.contains(BridgeVlanInfoFlags::Untagged),
-            _ => false,
-        }),
-        _ => false,
-    })
+    let mut listed = None;
+    for a in &m.attributes {
+        let LinkAttribute::AfSpecBridge(spec) = a else { continue };
+        for x in spec {
+            if let AfSpecBridge::VlanInfo(v) = x {
+                let tagged = !v.flags.contains(BridgeVlanInfoFlags::Untagged);
+                listed = Some(listed.unwrap_or(false) || tagged);
+            }
+        }
+    }
+    listed
 }
 
 // -------------------------------------------------------------- addresses
