@@ -1,8 +1,5 @@
 //! Flow offload (package 11, SPEC.md §4.8.1), with the daemon under test
-//! (`POLYWAN_DAEMON_BIN`) in the router namespace. The offload objects are
-//! installed only with the internal gate `POLYWAN_TEST_OFFLOAD=1` until
-//! PolyWAN's own-failure path and the scanner exist (design note 11,
-//! night block 3b).
+//! (`POLYWAN_DAEMON_BIN`) in the router namespace.
 
 mod common;
 
@@ -61,7 +58,6 @@ fn start(t: &Topology, config: &str) -> Result<Polywan> {
 
 /// [`start`] with the daemon prepared (a failure-injection file set).
 fn start_prepared(t: &Topology, mut f: Polywan) -> Result<Polywan> {
-    f.set_env("POLYWAN_TEST_OFFLOAD", "1");
     f.set_env("POLYWAN_LOG", "debug");
     f.start(t)?;
     f.wait_installed(t)?;
@@ -822,7 +818,6 @@ fn as74_a_short_udp_timeout_suspends_before_6_14() -> Result<()> {
         "reconcile_interval = \"10s\"",
         "",
     ))?;
-    f.set_env("POLYWAN_TEST_OFFLOAD", "1");
     let stream = |s: u32| {
         t.router()
             .sh(&format!("sysctl -qw net.netfilter.nf_conntrack_udp_timeout_stream={s}"))
@@ -1334,7 +1329,6 @@ fn as72_a_vlan_filtering_bridge_is_accelerated_and_its_vlan_changes_retire() -> 
     // start's retirement to wait for.
     let f = if held {
         let mut f = t.prepare_polywan(&config)?;
-        f.set_env("POLYWAN_TEST_OFFLOAD", "1");
         f.set_env("POLYWAN_LOG", "debug");
         f.start(&t)?;
         f.wait_installed(&t)?;
@@ -2747,7 +2741,6 @@ fn as74_external_mode_leaves_offload_off_with_a_note() -> Result<()> {
         "",
         "[firewall]\nmode = \"external\"\n",
     ))?;
-    f.set_env("POLYWAN_TEST_OFFLOAD", "1");
     f.start(&t)?;
     f.wait_installed(&t)?;
     let export = f.cli_config(&["export-nft"])?;
@@ -2780,7 +2773,6 @@ fn as52_host_mode_shows_offload_inactive() -> Result<()> {
         .replace("[[downlink]]\ninterface = \"lan\"\n", "");
     assert!(!config.contains("[[downlink]]"), "{config}");
     let mut f = t.prepare_polywan(&config)?;
-    f.set_env("POLYWAN_TEST_OFFLOAD", "1");
     f.start(&t)?;
     f.wait_installed(&t)?;
     f.wait_settled(&t)?;
@@ -3087,7 +3079,6 @@ fn as78_offload_objects_through_a_crash_and_a_failed_cleanup() -> Result<()> {
     let t = build();
     let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let faults = Faults::new(&mut f);
-    f.set_env("POLYWAN_TEST_OFFLOAD", "1");
     f.set_env("POLYWAN_LOG", "debug");
     let with_objects = "apply the nftables table with the offload objects";
     faults.arm_crash(with_objects)?;

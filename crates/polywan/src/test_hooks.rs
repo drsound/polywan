@@ -256,23 +256,6 @@ pub fn lift() -> crate::config::Lift {
     crate::config::Lift::default()
 }
 
-/// `POLYWAN_TEST_OFFLOAD`: `1` lets the State install the offload objects
-/// (design note 11, night block 3b). Until PolyWAN's own-failure path
-/// (FR-OFL-9, D9: a failed replacement carrying the objects retried at once
-/// without them, so that the kill switch never waits for offload) and the
-/// scanner's `offload_chain_priority` (11b, security I1 of 11a-3a) exist,
-/// production builds never install them: this is the one internal gate,
-/// never a setting. To be removed with those parts.
-#[cfg(feature = "test-hooks")]
-pub fn offload_install() -> bool {
-    std::env::var("POLYWAN_TEST_OFFLOAD").is_ok_and(|v| v == "1")
-}
-
-#[cfg(not(feature = "test-hooks"))]
-pub fn offload_install() -> bool {
-    false
-}
-
 /// `POLYWAN_TEST_SINGLE_PHASE`: `1` applies every retirement
 /// (`Change::Retire`) in one transaction, as before FR-OFL-5's amendment
 /// (design note 11b session 4), so that the kill-switch and path-withdrawal

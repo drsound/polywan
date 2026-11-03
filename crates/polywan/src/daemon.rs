@@ -813,8 +813,8 @@ struct Daemon {
     selected: BTreeMap<(Number, Family), select::Selected>,
     drained: BTreeSet<UplinkId>,
     route_failed: BTreeMap<PathKey, String>,
-    /// Offload's runtime (design note 11 D5 to D7); `None` while the
-    /// internal gate keeps the objects out (`test_hooks::offload_install`).
+    /// Offload's runtime (design note 11 D5 to D7), present from the
+    /// start.
     offload: Option<crate::offload::Runtime>,
     /// A reload committed whose generation is not applied yet: its
     /// retirement follows (FR-OFL-5).
@@ -1539,8 +1539,7 @@ pub async fn run(opts: Options) -> Result<()> {
         undecodable: 0,
         routing_resync_owed: false,
         neigh_resync: false,
-        offload: crate::test_hooks::offload_install()
-            .then(|| crate::offload::Runtime::new(crate::offload::kernel::Release::running())),
+        offload: Some(crate::offload::Runtime::new(crate::offload::kernel::Release::running())),
         nft_table: nft_table(&cfg, &TableInputs::default()),
         nft_inputs: TableInputs::default(),
         local: BTreeMap::new(),
@@ -2281,7 +2280,7 @@ async fn offload_checks(
     let mut f = checks::Findings::default();
     let names = nft::Snapshot::from_config(cfg);
     let kernel = offload::kernel::Release::running();
-    let plan = if crate::test_hooks::offload_install() {
+    let plan = {
         let configured = offload::Runtime::ppp_configured(&names, &system.links);
         let mut rt = offload::Runtime::new(kernel.clone());
         let mut nm = None;
@@ -2317,8 +2316,6 @@ async fn offload_checks(
             bridge_vlans: &system.bridge_vlans,
         };
         Some(offload::plan(cfg, &names, kernel.as_ref(), &inputs, &BTreeSet::new()))
-    } else {
-        None
     };
     let active = plan.as_ref().is_some_and(|p| p.inactive.is_none());
     let field = cfg.routing.fwmark_mask.mask();

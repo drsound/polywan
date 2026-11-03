@@ -475,7 +475,6 @@ fn as74_the_unit_removes_offload_after_sigkill() -> Result<()> {
     require_unit()?;
     let t = build();
     let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
-    f.set_env("POLYWAN_TEST_OFFLOAD", "1");
     f.set_unit_options(testbed::unit::UnitOptions {
         restart: true,
         extra: "RestartSec=3s\n".into(),
