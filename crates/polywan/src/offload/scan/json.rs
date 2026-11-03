@@ -323,8 +323,8 @@ pub(super) fn xt_by_name(target: bool, name: &str) -> Option<Item> {
         match name {
             "REJECT" => S(Stmt::Verdict(Verdict::Drop)),
             "CHECKSUM" => S(Stmt::Checksum),
-            "LOG" | "NFLOG" | "ULOG" | "TRACE" | "AUDIT" | "MASQUERADE" | "SNAT" | "DNAT" | "REDIRECT" | "NETMAP"
-            | "NOTRACK" => S(Stmt::Harmless),
+            "LOG" | "NFLOG" | "ULOG" | "TRACE" | "AUDIT" => S(Stmt::Observe),
+            "MASQUERADE" | "SNAT" | "DNAT" | "REDIRECT" | "NETMAP" | "NOTRACK" => S(Stmt::Harmless),
             "NFQUEUE" | "QUEUE" => S(Stmt::Queue),
             "TCPMSS" => S(Stmt::Mss),
             "DSCP" | "TOS" => S(Stmt::Rewrite("rewrites DSCP")),
@@ -439,8 +439,8 @@ impl Ctx<'_> {
         }
         vec![S(match k.as_str() {
             "match" => return self.condition(v),
-            "counter" | "log" | "notrack" | "ct helper" | "flow" | "last" | "snat" | "dnat" | "masquerade"
-            | "redirect" | "comment" => Stmt::Harmless,
+            "counter" | "log" | "last" | "comment" => Stmt::Observe,
+            "notrack" | "ct helper" | "flow" | "snat" | "dnat" | "masquerade" | "redirect" => Stmt::Harmless,
             "limit" => Stmt::Limit { named: v.is_string() },
             "quota" | "ct count" => Stmt::Quota,
             "mangle" => mangle(&v["key"], &v["value"]),
@@ -778,7 +778,7 @@ fn mangle(key: &Value, value: &Value) -> Stmt {
                 value: literal,
             },
             "priority" => Stmt::Rewrite("sets the packet priority"),
-            "nftrace" => Stmt::Harmless,
+            "nftrace" => Stmt::Observe,
             "pkttype" => Stmt::Rewrite("rewrites the packet type"),
             other => Stmt::Unknown(format!("meta {other} set")),
         };

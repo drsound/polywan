@@ -59,8 +59,13 @@ fn saves() -> Vec<(String, String, Result<String, String>)> {
 /// `xt` options are read (FR-OFL-8).
 #[test]
 fn docker_and_libvirt_are_clean() {
-    let sc = scope(&["eth0"], &["lan0", "docker0", "virbr0", "br-0a1b2c3d4e5f"]);
-    for text in [DL_117, DL_106] {
+    let mut sc = scope(&["eth0"], &["lan0", "docker0", "virbr0", "br-0a1b2c3d4e5f"]);
+    // The test field and the default one (FR-MARK-1, Codex PK11B-T74).
+    for (text, field) in [DL_117, DL_106]
+        .into_iter()
+        .flat_map(|t| [(t, 0x0000_ff00), (t, 0xff00_0000)])
+    {
+        sc.field = field;
         let r = parse(text);
         let w = json::wanted(&r);
         assert!(w.saves.contains(&("ip".to_owned(), "filter".to_owned())), "{w:?}");
@@ -899,10 +904,10 @@ mod d15 {
         )
     }
 
-    /// `scope` with declared overlays: configured interfaces that are no
-    /// end, and their transport marks.
-    pub(super) fn with_overlays(mut sc: Scope, overlays: &[&str], marks: &[u32]) -> Scope {
-        sc.configured.extend(overlays.iter().map(|s| (*s).to_owned()));
+    /// `scope` with declared overlays, as `offload::scan_scope` builds it:
+    /// their transport marks only (an overlay is no configured interface of
+    /// the scan, Codex PK11B-T74).
+    pub(super) fn with_overlays(mut sc: Scope, marks: &[u32]) -> Scope {
         sc.overlay_marks = marks.to_vec();
         sc
     }
@@ -929,13 +934,7 @@ mod d15 {
 fn common_rulesets_are_clean() {
     use d15::*;
     let routerish = |up: &[&str], down: &[&str]| scope(up, down);
-    let tailscale = || {
-        with_overlays(
-            routerish(&["wana", "wanb", "ppp0"], &["lan"]),
-            &["tailscale0"],
-            &[0x8_0000],
-        )
-    };
+    let tailscale = || with_overlays(routerish(&["wana", "wanb", "ppp0"], &["lan"]), &[0x8_0000]);
     let mut owrt = routerish(&["eth1"], &["br-lan"]);
     owrt.bridges.insert("br-lan".into(), ["eth0".to_owned()].into());
     owrt.devices.insert("eth0".into());
@@ -943,7 +942,7 @@ fn common_rulesets_are_clean() {
         (fixture!("nftables-service"), routerish(&["eth0"], &["lan0"])),
         (
             fixture!("wg-quick"),
-            with_overlays(routerish(&["eth0"], &["lan0"]), &["wg0"], &[0xca6c]),
+            with_overlays(routerish(&["eth0"], &["lan0"]), &[0xca6c]),
         ),
         (fixture!("tailscale-nftables"), tailscale()),
         (fixture!("tailscale-iptables"), tailscale()),
@@ -1006,6 +1005,23 @@ fn rh0_drops_are_no_cause() {
         let found = run(&rules(cause.clone()), &sc);
         assert_eq!(established(&found), 1, "{cause:?}: {found:#?}");
     }
+    // Codex PK11B-T72: a path only some packets take stays a cause.
+    let length = json!({"match": {"op": "==", "left": {"meta": {"key": "length"}}, "right": 100}});
+    let tainted = forward(
+        "accept",
+        vec![
+            Value::Array(vec![length, json!({"jump": {"target": "rh"}})]),
+            Value::Array(vec![est.clone(), json!({"accept": null})]),
+        ],
+        vec![
+            json!({"chain": {"family": "inet", "table": "t", "name": "rh", "handle": 2}}),
+            json!({"rule": {"family": "inet", "table": "t", "chain": "rh", "handle": 30, "expr": [rt("==", 0), {"drop": null}]}}),
+        ],
+    );
+    assert!(established(&run(&tainted, &sc)) >= 1, "{:#?}", run(&tainted, &sc));
+    // Codex PK11B-T73: effects other than observation are no exemption.
+    let notrack = rules(vec![rt("==", 0), json!({"notrack": null}), json!({"drop": null})]);
+    assert_eq!(established(&run(&notrack, &sc)), 1, "{:#?}", run(&notrack, &sc));
     // iptables, as ufw writes it, then variants.
     let legacy = |rule: &str| {
         let text = format!(
@@ -1047,11 +1063,7 @@ fn rh0_drops_are_no_cause() {
 #[test]
 fn docker_beside_tailscale() {
     use d15::*;
-    let mut sc = with_overlays(
-        scope(&["wana", "wanb", "ppp0"], &["lan", "docker0"]),
-        &["tailscale0"],
-        &[0x8_0000],
-    );
+    let mut sc = with_overlays(scope(&["wana", "wanb", "ppp0"], &["lan", "docker0"]), &[0x8_0000]);
     sc.field = 0xff00_0000;
     for (texts, clean) in [
         (fixture!("tailscale-nftables-docker-after"), false),

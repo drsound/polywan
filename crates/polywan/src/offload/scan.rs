@@ -230,9 +230,12 @@ pub struct Vmap {
 /// A rule's statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stmt {
-    /// Counters, logging, comments, `notrack`, `ct helper set`, CHECKSUM,
-    /// `flow add` (FR-CT-2's), NAT statements.
+    /// `notrack`, `ct helper set`, CHECKSUM, `flow add` (FR-CT-2's), NAT
+    /// statements.
     Harmless,
+    /// Counters, logging, comments, tracing: observation only (Codex
+    /// PK11B-T73: what an RH0 drop may carry).
+    Observe,
     /// A rate limit: a condition on some packets; `named` for a named one.
     Limit {
         named: bool,
@@ -605,7 +608,9 @@ impl<'a> Scan<'a> {
                 .iter()
                 .any(|c| matches!(c, Cond::PerPacket(_)) || (*c == Cond::Rh0 && !rh0_exempt))
                 || rule.stmts.iter().any(|s| matches!(s, Stmt::Limit { .. } | Stmt::Quota));
-            let reached_tainted = !rh0_exempt && !tainted.and(&m.any).is_empty();
+            // A path that only some packets take stays tainted (Codex
+            // PK11B-T72): the exemption is the rule's own RH0 condition.
+            let reached_tainted = !tainted.and(&m.any).is_empty();
             self.judge(
                 chain,
                 rule,
@@ -890,6 +895,7 @@ impl<'a> Scan<'a> {
             Pass::Bridge => {
                 let filters = rule.stmts.iter().find_map(|s| match s {
                     Stmt::Harmless
+                    | Stmt::Observe
                     | Stmt::Limit { .. }
                     | Stmt::Quota
                     | Stmt::Verdict(Verdict::Accept | Verdict::Continue | Verdict::Return)
@@ -971,6 +977,7 @@ impl<'a> Scan<'a> {
                 Stmt::MarkWrite { .. }
                 | Stmt::Zone(_)
                 | Stmt::Harmless
+                | Stmt::Observe
                 | Stmt::Limit { .. }
                 | Stmt::Quota
                 | Stmt::Verdict(_)
@@ -1165,7 +1172,8 @@ impl<'a> Scan<'a> {
 /// O5: under SYN, a rule whose effects are only verdicts, MSS clamping and
 /// an anonymous limit is no cause.
 /// A rule that matches only RH0 packets and whose only effects drop or
-/// reject them (counters and logs aside), its other conditions selectors.
+/// reject them (counters, logs and comments aside), its other conditions
+/// selectors.
 fn rh0_drop(rule: &Rule) -> bool {
     rule.conds.contains(&Cond::Rh0)
         && rule
@@ -1176,14 +1184,19 @@ fn rh0_drop(rule: &Rule) -> bool {
         && rule
             .stmts
             .iter()
-            .all(|s| matches!(s, Stmt::Harmless | Stmt::Verdict(Verdict::Drop)))
+            .all(|s| matches!(s, Stmt::Observe | Stmt::Verdict(Verdict::Drop)))
 }
 
 fn only_verdicts(rule: &Rule) -> bool {
     rule.stmts.iter().all(|s| {
         matches!(
             s,
-            Stmt::Harmless | Stmt::Mss | Stmt::Limit { named: false } | Stmt::Verdict(_) | Stmt::Vmap(_)
+            Stmt::Harmless
+                | Stmt::Observe
+                | Stmt::Mss
+                | Stmt::Limit { named: false }
+                | Stmt::Verdict(_)
+                | Stmt::Vmap(_)
         ) || matches!(s, Stmt::MarkWrite { copy: true, .. })
     })
 }

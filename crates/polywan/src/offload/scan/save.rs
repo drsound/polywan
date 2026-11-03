@@ -585,7 +585,7 @@ fn ebtables_rule(l: &str) -> Rule {
                 });
             }
             a if a.starts_with("--log") || a.starts_with("--nflog") || a.starts_with("--ulog") => {
-                rule.stmts.push(Stmt::Harmless);
+                rule.stmts.push(Stmt::Observe);
                 if args.get(i).is_some_and(|v| !v.starts_with('-')) {
                     i += 1;
                 }
