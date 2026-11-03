@@ -799,6 +799,240 @@ fn ended_cleanly(m: &Machine, boot: &str) -> Result<bool> {
         .is_empty())
 }
 
+/// Whether the kernel refuses to delete an accelerated conntrack entry
+/// (PLAT-6): 6.1.0 to 6.1.31, every 6.2.y, 6.3.0 to 6.3.5.
+fn refuses_accelerated_deletion(k: &::polywan::offload::kernel::Release) -> bool {
+    let (major, minor, patch) = k.version;
+    match (major, minor) {
+        (6, 1) => patch < 32,
+        (6, 2) => true,
+        (6, 3) => patch < 6,
+        _ => false,
+    }
+}
+
+/// PolyWAN's status in the guest (`polywan status --json`).
+fn guest_status(m: &Machine) -> Result<serde_json::Value> {
+    let s: ServiceStatus = m.op("installed.status", &())?;
+    s.status.with_context(|| format!("no status: {:?}", s.error))
+}
+
+/// The guest's router UDP entries from the LAN client's source `port`,
+/// as `conntrack -L` prints them.
+fn udp_entries(m: &Machine, port: u16) -> Result<String> {
+    m.sh(&format!(
+        "conntrack -L -p udp --orig-port-src {port} 2>/dev/null || true"
+    ))
+}
+
+/// The guest's events of `kind` after `after` (their sequence numbers),
+/// with the last sequence number seen.
+fn guest_events(m: &Machine, kind: &str, after: u64) -> Result<(Vec<serde_json::Value>, u64)> {
+    let out = m.sh("polywan events --json")?;
+    let mut last = after;
+    let mut found = Vec::new();
+    for line in out.lines().filter(|l| !l.trim().is_empty()) {
+        let e: serde_json::Value = serde_json::from_str(line).with_context(|| format!("event line {line:?}"))?;
+        let seq = e["seq"].as_u64().unwrap_or(0);
+        last = last.max(seq);
+        if seq > after && e["type"] == kind {
+            found.push(e);
+        }
+    }
+    Ok((found, last))
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_accelerated_udp_entries_are_refused_before_6_1_32() {
+    // AS-75 and AS-77's accelerated entries below 6.1.32 (PLAT-6,
+    // FR-UDP-4, FR-UDP-6), on a kernel that refuses to delete an
+    // accelerated conntrack entry (debian12-k6127, Linux 6.1.27): there
+    // PolyWAN's own offload is inactive (`kernel`), so a test flowtable
+    // of another table accelerates the entries (the conntrack harness;
+    // a foreign flowtable is what FR-CT-2 forbids, hence only a test's).
+    // The LAN client's UDP flow (answered by the server, so that the
+    // flowtable admits it) is pinned to A. Created while UDP recovery is
+    // off, its entry has no labels: after a reload turning recovery on,
+    // `reset-udp-flows` selects it and, accelerated, it is refused,
+    // counted, with the CLI's advice to run the reset again; without the
+    // flowtable a second reset deletes it. The flow's next datagram makes
+    // a labelled entry, accelerated again; A loses its upstream, and the
+    // evaluation after the delay refuses it, counted in the event and
+    // shown in the status; without the flowtable, the next evaluation (a
+    // reload's) deletes it and the status shows no refused entry.
+    let case = "vm_accelerated_udp_entries_are_refused_before_6_1_32";
+    each_where(
+        case,
+        |c| c.kernel_series == "6.1" && c.mode != Mode::Host,
+        |m, c| {
+            let k = ::polywan::offload::kernel::Release::from_sources(None, &m.sh("uname -v")?, &m.sh("uname -r")?)
+                .context("the guest's kernel release")?;
+            ensure!(
+                refuses_accelerated_deletion(&k),
+                "{k}: this case needs a kernel that refuses to delete accelerated entries (PLAT-6)"
+            );
+            let spec = fixture_spec(c);
+            install_fixture(m, &spec)?;
+            install_package(m, c)?;
+            m.op::<_, Configured>(
+                "lines.configure",
+                &Lines {
+                    manager: c.lines,
+                    uplinks: vec![Uplink::A, Uplink::B],
+                    pppoe: c.pppoe,
+                    lan: true,
+                    wifi: false,
+                },
+            )?;
+            m.op::<_, ()>("installed.require_fixture", &())?;
+            let server = testbed::plan::server(Family::V4, 1);
+            let config = |recovery: bool| {
+                testbed::polywan::config(
+                    &[UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B)],
+                    &Family::ALL,
+                    &HealthSpec::fast(),
+                    &format!("udp_recovery = {recovery}"),
+                    &format!(
+                        "[[policy]]\nname = \"to-a\"\nfamily = \"ipv4\"\ndestination = \"{server}/32\"\nuplink = \"a\"\nfallback = \"balance\"\n"
+                    ),
+                )
+            };
+            let configure = |recovery: bool, enable: bool| {
+                m.op::<_, ()>(
+                    "installed.configure",
+                    &Configure {
+                        config: config(recovery),
+                        enable,
+                    },
+                )
+            };
+            configure(false, true)?;
+            balancing(m, &["wana", "wanb"], "after the installation")?;
+            let s = guest_status(m)?;
+            ensure!(
+                s["offload"]["state"] == "inactive" && s["offload"]["reason"] == "kernel",
+                "offload on {k}: {:#}",
+                s["offload"]
+            );
+            // The flow: a datagram every 200 ms from port 5900, each
+            // answered by the server (its port 7001).
+            let port = 5900;
+            let client = format!("{}client", testbed::topology::prefix(fixture::RUN_ID));
+            m.sh(&format!(
+                "setsid -f ip netns exec {client} {GUEST_BIN} agent udp-send --src-port {port} --ports 1 \
+                 --count 3000 --interval-ms 200 {server}:{} </dev/null >/dev/null 2>&1",
+                testbed::plan::UDP_PORT
+            ))?;
+            m.wait_for(
+                "the flow's entry",
+                Duration::from_secs(10),
+                Duration::from_millis(500),
+                || Ok(udp_entries(m, port)?.contains("ASSURED").then_some(())),
+            )
+            .with_context(|| udp_entries(m, port).unwrap_or_default())?;
+            // Recovery on: the entry made before has no labels.
+            configure(true, false)?;
+            m.sh("polywan reload")?;
+            let flowtable = "table inet tb_ebusy {\n  flowtable f {\n    hook ingress priority 0; devices = { lan, wana };\n  }\n  chain fw {\n    type filter hook forward priority 0; policy accept;\n    meta l4proto udp ct state established flow add @f\n  }\n}\n";
+            let accelerate = || -> Result<()> {
+                m.sh(&format!("printf '%s' '{flowtable}' | nft -f -"))?;
+                m.wait_for(
+                    "the flow accelerated",
+                    Duration::from_secs(10),
+                    Duration::from_millis(500),
+                    || Ok(udp_entries(m, port)?.contains("[OFFLOAD]").then_some(())),
+                )
+                .with_context(|| udp_entries(m, port).unwrap_or_default())
+            };
+            let decelerate = || -> Result<()> {
+                m.sh("nft delete table inet tb_ebusy")?;
+                m.wait_for(
+                    "the flow back on the slow path",
+                    Duration::from_secs(10),
+                    Duration::from_millis(500),
+                    || Ok((!udp_entries(m, port)?.contains("[OFFLOAD]")).then_some(())),
+                )
+            };
+            accelerate()?;
+            let reset = |what: &str| -> Result<serde_json::Value> {
+                let out = m.sh("polywan reset-udp-flows --json")?;
+                let answer: serde_json::Value = serde_json::from_str(&out).with_context(|| format!("{what}: {out}"))?;
+                eprintln!("{}: reset {what}: {}", m.name(), answer["counts"]);
+                Ok(answer)
+            };
+            // The CLI's counts and its advice for a refused entry.
+            let told = m.sh("polywan reset-udp-flows")?;
+            eprintln!("{}: reset of the accelerated entry: {told}", m.name());
+            ensure!(
+                told.contains("uplink a: 1 selected, 0 deleted, 0 ended meanwhile, 1 refused")
+                    && told.contains(
+                        "1 accelerated flows were refused by the kernel (before Linux 6.1.32); run the reset again later"
+                    ),
+                "the accelerated entry refused: {told}"
+            );
+            ensure!(udp_entries(m, port)?.contains("[OFFLOAD]"), "the refused entry kept");
+            decelerate()?;
+            let deleted = reset("on the slow path")?;
+            ensure!(
+                deleted["counts"]["deleted"] == 1 && deleted["counts"]["refused"] == 0,
+                "the entry deleted once on the slow path: {deleted}"
+            );
+            m.wait_for(
+                "the flow's new entry",
+                Duration::from_secs(10),
+                Duration::from_millis(500),
+                || Ok(udp_entries(m, port)?.contains("ASSURED").then_some(())),
+            )?;
+            // UDP recovery: the new entry is labelled; accelerated, A fails.
+            accelerate()?;
+            let (_, cursor) = guest_events(m, "udp_flows_recovered", 0)?;
+            let provider_a = format!("{}ispa", testbed::topology::prefix(fixture::RUN_ID));
+            m.sh(&format!("ip netns exec {provider_a} ip link set core down"))?;
+            let evaluated = |what: &str, after: u64| -> Result<(serde_json::Value, u64)> {
+                m.wait_for(what, Duration::from_secs(60), Duration::from_secs(1), || {
+                    let (found, last) = guest_events(m, "udp_flows_recovered", after)?;
+                    Ok(found
+                        .into_iter()
+                        .find(|e| e["message"].as_str().is_some_and(|x| x.contains("a/ipv4")))
+                        .map(|e| (e, last)))
+                })
+            };
+            let (first, cursor) = evaluated("A's evaluation", cursor)?;
+            eprintln!("{}: {first}", m.name());
+            ensure!(
+                first["counts"]["refused"].as_u64() >= Some(1) && first["counts"]["deleted"] == 0,
+                "the evaluation refuses the accelerated entry: {first}"
+            );
+            let shown = guest_status(m)?;
+            let rows = &shown["udp_recovery"]["refused"];
+            ensure!(
+                rows.as_array().is_some_and(|r| r
+                    .iter()
+                    .any(|x| x["uplink"] == "a" && x["family"] == "ipv4" && x["entries"].as_u64() >= Some(1))),
+                "the status shows the refused entry: {rows}"
+            );
+            decelerate()?;
+            m.sh("polywan reload")?;
+            let (second, _) = evaluated("A's evaluation after the reload", cursor)?;
+            eprintln!("{}: {second}", m.name());
+            ensure!(
+                second["counts"]["deleted"].as_u64() >= Some(1) && second["counts"]["refused"] == 0,
+                "the next evaluation deletes it: {second}"
+            );
+            let rows = guest_status(m)?["udp_recovery"]["refused"].clone();
+            ensure!(
+                rows.as_array().is_some_and(Vec::is_empty),
+                "no refused entry left: {rows}"
+            );
+            // The bracket keeps pkill from matching its own shell.
+            m.sh("pkill -f '[a]gent udp-send' || true")?;
+            teardown_clean(m)?;
+            Ok(())
+        },
+    );
+}
+
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_power_loss_and_reboot() {
