@@ -41,7 +41,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use testbed::machine::capabilities::{Arch, Capabilities, Finding, Manifest, Mode, PackageFormat, Pppoe, PppoeSession};
+use testbed::machine::capabilities::{
+    Arch, Capabilities, Finding, Firewall, Manifest, Mode, PackageFormat, Pppoe, PppoeSession,
+};
 use testbed::machine::case::{
     Configure, EgressInput, EgressReport, FixtureStatus, Installed, Package, ServiceStatus, Teardown, Traffic, Wait,
 };
@@ -1079,11 +1081,10 @@ fn tcp_entries(m: &Machine, family: Family, port: u16) -> Result<String> {
 }
 
 /// A long-lived flow of `family` from the LAN client to server 1 (the
-/// guest's agent, 15 s, an exchange every 50 ms): accelerated within a few
-/// exchanges when `accelerated`, never otherwise (checked until the flow
-/// ends, a last time after its report, Codex PK11B-T97); the conntrack
-/// entries seen and the flow's report. The agent's standard input stays
-/// open: its end would stop the flow.
+/// guest's agent, 15 s, an exchange every 50 ms), accelerated exactly when
+/// `accelerated` ([`watch_flow`]); the conntrack entries seen and the
+/// flow's report. The agent's standard input stays open: its end would
+/// stop the flow.
 fn long_flow(m: &Machine, case: &str, family: Family, accelerated: bool) -> Result<(String, FlowReport)> {
     let client = format!("{}client", testbed::topology::prefix(fixture::RUN_ID));
     let port = testbed::plan::TCP_PORT;
@@ -1093,42 +1094,55 @@ fn long_flow(m: &Machine, case: &str, family: Family, accelerated: bool) -> Resu
         "rm -f {report}; setsid -f sh -c 'sleep 30 | ip netns exec {client} {GUEST_BIN} agent flow --interval-ms 50 \
          --duration-ms 15000 {dst} > {report} 2>&1' </dev/null >/dev/null 2>&1"
     ))?;
+    watch_flow(
+        m,
+        &family.to_string(),
+        accelerated,
+        || tcp_entries(m, family, port),
+        || m.sh(&format!("cat {report} 2>&1 || true")),
+    )
+}
+
+/// Watches a long-lived flow (the agent's, 15 s) its caller started:
+/// accelerated within a few exchanges when `accelerated`, never otherwise
+/// (checked until the flow ends, a last time after its report, Codex
+/// PK11B-T97). `entries` lists the flow's conntrack entries, `output` the
+/// agent's output, whose last line is its report once it ended (a ready
+/// line comes first). The entries seen and the flow's report.
+fn watch_flow(
+    m: &Machine,
+    what: &str,
+    accelerated: bool,
+    entries: impl Fn() -> Result<String>,
+    output: impl Fn() -> Result<String>,
+) -> Result<(String, FlowReport)> {
+    let report =
+        || -> Result<Option<FlowReport>> { Ok(output()?.lines().last().and_then(|l| serde_json::from_str(l).ok())) };
     let mut seen = String::new();
     let mut offloaded = false;
-    // Its report, the last line, once it ended (a ready line comes first).
-    let ended = |m: &Machine| -> Result<bool> {
-        let out = m.sh(&format!("cat {report} 2>/dev/null || true"))?;
-        Ok(out
-            .lines()
-            .last()
-            .is_some_and(|l| serde_json::from_str::<FlowReport>(l).is_ok()))
-    };
     let until = Instant::now() + Duration::from_secs(if accelerated { 8 } else { 25 });
     while Instant::now() < until && !offloaded {
         std::thread::sleep(Duration::from_millis(500));
-        let done = !accelerated && ended(m)?;
-        seen = tcp_entries(m, family, port)?;
+        let done = !accelerated && report()?.is_some();
+        seen = entries()?;
         offloaded = seen.contains("[OFFLOAD]");
         if done {
             break;
         }
     }
-    eprintln!("{}: {family}: {}", m.name(), seen.trim());
+    eprintln!("{}: {what}: {}", m.name(), seen.trim());
     ensure!(
         offloaded == accelerated,
-        "{family}: accelerated {offloaded}, expected {accelerated}: {seen}\nthe flow: {}",
-        m.sh(&format!("cat {report} 2>&1 || true"))?
+        "{what}: accelerated {offloaded}, expected {accelerated}: {seen}\nthe flow: {}",
+        output()?
     );
     let r: FlowReport = m.wait_for(
-        &format!("the {family} flow's report"),
+        &format!("the {what} flow's report"),
         Duration::from_secs(30),
         Duration::from_secs(1),
-        || {
-            let out = m.sh(&format!("cat {report} 2>/dev/null || true"))?;
-            Ok(out.lines().last().and_then(|l| serde_json::from_str(l).ok()))
-        },
+        report,
     )?;
-    eprintln!("{}: {family} flow: {r:?}", m.name());
+    eprintln!("{}: {what} flow: {r:?}", m.name());
     Ok((seen, r))
 }
 
@@ -1221,12 +1235,13 @@ fn vm_static_snat_is_translated_as_without_offload() {
             );
             for family in Family::ALL {
                 let (seen, r) = long_flow(m, case, family, accelerated)?;
-                // The flow's own entry (not a short connection's).
-                let to = format!("dst={}", source(family));
+                // The flow's own entry (by its source port, in whatever
+                // state: a flow never accelerated is read once it ended).
+                let port = r.local.map(|l| l.port()).context("the flow's local address")?;
+                let (from, to) = (format!("sport={port} "), format!("dst={} ", source(family)));
                 ensure!(
-                    seen.lines()
-                        .any(|l| (l.contains("[OFFLOAD]") || l.contains("ESTABLISHED")) && l.contains(&to)),
-                    "{family}: the flow's entry translated to {}: {seen}",
+                    seen.lines().any(|l| l.contains(&from) && l.contains(&to)),
+                    "{family}: the flow's entry (port {port}) translated to {}: {seen}",
                     source(family)
                 );
                 ensure!(
@@ -1927,6 +1942,394 @@ fn vm_strongswan_tunnels_are_never_accelerated() {
                  swanctl --terminate --ike s2s >/dev/null 2>&1 || true; systemctl stop strongswan.service; \
                  for p in $(pgrep charon-systemd); do kill $p; done; nft delete table inet tb_vip",
             )?;
+            teardown_clean(m)?;
+            Ok(())
+        },
+    );
+}
+
+/// A common ruleset of AS-74's vm case, as a target has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ruleset {
+    /// firewalld as shipped and enabled.
+    Firewalld,
+    /// ufw enabled as an administrator of a router enables it.
+    Ufw,
+    /// Docker's engine as installed, its containers running.
+    Docker,
+}
+
+/// The common rulesets of `c`'s target.
+fn rulesets(c: &Capabilities) -> Vec<Ruleset> {
+    let mut r = Vec::new();
+    if c.firewalls.contains_key(&Firewall::Firewalld) {
+        r.push(Ruleset::Firewalld);
+    }
+    if c.firewalls.contains_key(&Firewall::Ufw) {
+        r.push(Ruleset::Ufw);
+    }
+    if c.docker {
+        r.push(Ruleset::Docker);
+    }
+    r
+}
+
+/// The administrator's commands that turn `r` on, as a router's
+/// administrator does before installing PolyWAN: firewalld running (as
+/// shipped where the manifest says active); ufw allowing SSH and the
+/// LAN's routed traffic, then enabled; Docker as it runs.
+fn ruleset_on(m: &Machine, r: Ruleset) -> Result<String> {
+    Ok(match r {
+        Ruleset::Firewalld => m.sh(
+            "systemctl enable --now firewalld.service >/dev/null 2>&1; firewall-cmd --state; \
+             firewall-cmd --version; firewall-cmd --get-active-zones | tr '\\n' ' '",
+        )?,
+        Ruleset::Ufw => m.sh(
+            "ufw allow 22/tcp >/dev/null && ufw route allow in on lan >/dev/null && ufw --force enable && \
+             ufw version | head -1; ufw status verbose | head -4 | tr '\\n' ' '",
+        )?,
+        Ruleset::Docker => m.sh(
+            "systemctl start docker.service; systemctl is-active docker.service; docker version --format '{{.Server.Version}}'; \
+             docker ps --format '{{.Names}}' | tr '\\n' ' '",
+        )?,
+    }
+    .trim()
+    .replace('\n', ", "))
+}
+
+/// The status's offload state with each reason's code, and the warnings
+/// and errors of the status and of the online check-config (each as
+/// JSON), after the scanner's bound passed (1 s from a notification,
+/// FR-OFL-8). The info-level findings are logged.
+fn offload_verdict(m: &Machine) -> Result<(String, Vec<String>, Vec<String>)> {
+    std::thread::sleep(Duration::from_secs(3));
+    let s = guest_status(m)?;
+    let out = m.sh("polywan check-config --json 2>/dev/null || true")?;
+    let cc: serde_json::Value = serde_json::from_str(&out).with_context(|| format!("check-config: {out}"))?;
+    let mut warned = Vec::new();
+    for (from, list) in [("status", &s["findings"]), ("check-config", &cc["findings"])] {
+        for f in list.as_array().into_iter().flatten() {
+            // The fixture's own IPv6 leak sink (a metric-1 default route
+            // of its `tbxleak6` device, on every router), not the ruleset's.
+            let sink = f["code"] == "unused_default_route"
+                && f["object"]["name"]
+                    .as_str()
+                    .is_some_and(|n| n.contains("dev tbxleak6 "));
+            if sink {
+                continue;
+            }
+            if f["severity"] == "info" {
+                eprintln!("{}: {from} info: {f}", m.name());
+            } else {
+                warned.push(format!("{from}: {f}"));
+            }
+        }
+    }
+    let reasons = s["offload"]["reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| r["code"].as_str().unwrap_or("?").to_owned())
+        .collect();
+    Ok((
+        s["offload"]["state"].as_str().unwrap_or("?").to_owned(),
+        reasons,
+        warned,
+    ))
+}
+
+/// AS-74 with a common ruleset: offload active with `downlinks` and wana
+/// eligible, no suspension and no warning or error at all.
+fn offload_clean(m: &Machine, downlinks: &[&str], when: &str) -> Result<()> {
+    let mut last = serde_json::Value::Null;
+    m.wait_for(
+        &format!("offload active with wana, {} eligible {when}", downlinks.join(", ")),
+        Duration::from_secs(60),
+        Duration::from_secs(1),
+        || {
+            let s = guest_status(m)?;
+            let eligible = |list: &str, iface: &str| {
+                s[list].as_array().is_some_and(|l| {
+                    l.iter()
+                        .any(|x| x["interface"] == iface && x["offload"]["eligible"] == true)
+                })
+            };
+            let done = s["offload"]["state"] == "active"
+                && eligible("uplinks", "wana")
+                && downlinks.iter().all(|d| eligible("downlinks", d));
+            last = serde_json::json!({ "offload": s["offload"]["state"], "reasons": s["offload"]["reasons"],
+                "uplinks": s["uplinks"], "downlinks": s["downlinks"] });
+            Ok(done.then_some(()))
+        },
+    )
+    .with_context(|| format!("{last:#}"))?;
+    let (state, reasons, warned) = offload_verdict(m)?;
+    ensure!(
+        state == "active" && reasons.is_empty() && warned.is_empty(),
+        "{when}: offload {state}, reasons {reasons:?}, warnings and errors:\n{}",
+        warned.join("\n")
+    );
+    eprintln!("{}: {when}: offload active, no reason, no warning", m.name());
+    Ok(())
+}
+
+/// An administrator's rule a ruleset's case adds (`add`, taken away by
+/// `del`) to prove that the scanner reads the ruleset's chains: in a chain
+/// reachable by established forwarded traffic it gives the reason
+/// `expect` (with the offload state it implies) through a finding naming
+/// `chain`; after the ruleset's own acceptance of established traffic
+/// (`expect` none) it changes nothing, so that the clean verdict is seen
+/// to follow that acceptance.
+struct Control {
+    add: String,
+    del: String,
+    chain: String,
+    expect: Option<(&'static str, &'static str)>,
+}
+
+impl Control {
+    /// Adds the rule, reads the verdict after the scanner's bound, takes
+    /// the rule away and checks the verdict; offload is then clean again.
+    fn check(&self, m: &Machine) -> Result<()> {
+        m.sh(&self.add)?;
+        let (state, reasons, warned) = offload_verdict(m)?;
+        m.sh(&self.del)?;
+        let chain = &self.chain;
+        match self.expect {
+            Some((want, code)) => ensure!(
+                state == want
+                    && reasons.iter().any(|r| r == code)
+                    && warned.iter().any(|w| w.contains(code) && w.contains(chain.as_str())),
+                "a rule reachable in {chain}: offload {state} (expected {want}), reasons {reasons:?} (expected \
+                 {code}), warnings:\n{}",
+                warned.join("\n")
+            ),
+            None => ensure!(
+                state == "active" && reasons.is_empty() && warned.is_empty(),
+                "a rule in {chain} after its acceptance of established traffic: offload {state}, reasons \
+                 {reasons:?}, warnings:\n{}",
+                warned.join("\n")
+            ),
+        }
+        eprintln!(
+            "{}: a rule {} in {chain}: offload {state}, reasons {reasons:?}",
+            m.name(),
+            if self.expect.is_some() {
+                "reachable"
+            } else {
+                "after the acceptance"
+            }
+        );
+        offload_clean(m, &["lan"], &format!("without the rule in {chain}"))
+    }
+}
+
+/// `r`'s controls. firewalld owns its table (`flags owner`): its rules
+/// come from firewalld itself, a zone's rich rule writing a mark bit in
+/// the zone's prerouting chain (reached by every packet: a mark write, a
+/// warning without suspension) and a policy's rate-limited acceptance
+/// (forward, after firewalld's acceptance of established traffic). ufw
+/// and Docker take iptables rules in their chains: a length rule dropping
+/// large packets (a suspension), at the head of ufw's forward chain and
+/// Docker's DOCKER-USER, and in ufw's after its acceptance.
+fn controls(m: &Machine, r: Ruleset) -> Result<Vec<Control>> {
+    Ok(match r {
+        Ruleset::Firewalld => {
+            let zone = m.sh("firewall-cmd --get-default-zone")?.trim().to_owned();
+            let client = plan::LAN_CLIENT_V4;
+            let mark =
+                format!("--zone={zone} --rich-rule='rule family=ipv4 source address={client} mark set=0x100/0x100'");
+            let policy = "firewall-cmd --permanent --policy tb-control";
+            vec![
+                Control {
+                    add: format!("firewall-cmd {}", mark.replacen("--rich-rule", "--add-rich-rule", 1)),
+                    del: format!("firewall-cmd {}", mark.replacen("--rich-rule", "--remove-rich-rule", 1)),
+                    chain: format!("inet firewalld mangle_PRE_{zone}_allow"),
+                    expect: Some(("active", "offload_mark_write")),
+                },
+                Control {
+                    add: format!(
+                        "firewall-cmd --permanent --new-policy tb-control >/dev/null && {policy} --add-ingress-zone {zone} \
+                         >/dev/null && {policy} --add-egress-zone ANY >/dev/null && {policy} --add-rich-rule='rule \
+                         family=ipv4 source address={client} accept limit value=100/s' >/dev/null && firewall-cmd --reload"
+                    ),
+                    del: "firewall-cmd --permanent --delete-policy tb-control >/dev/null && firewall-cmd --reload"
+                        .into(),
+                    chain: "inet firewalld filter_FWD_policy_tb-control_allow".into(),
+                    expect: None,
+                },
+            ]
+        }
+        Ruleset::Ufw => {
+            let chain = "ufw-before-forward";
+            let listing = m.sh(&format!("iptables -S {chain}"))?;
+            ensure!(
+                listing
+                    .lines()
+                    .nth(1)
+                    .is_some_and(|l| l.contains("RELATED,ESTABLISHED -j ACCEPT")),
+                "{chain}'s first rule accepts established traffic: {listing}"
+            );
+            let rule = "-m length --length 1401:65535 -j DROP";
+            [(1, Some(("suspended", "offload_established_rule"))), (2, None)]
+                .into_iter()
+                .map(|(at, expect)| Control {
+                    add: format!("iptables -I {chain} {at} {rule}"),
+                    del: format!("iptables -D {chain} {rule}"),
+                    chain: format!("ip filter {chain}"),
+                    expect,
+                })
+                .collect()
+        }
+        Ruleset::Docker => {
+            let rule = "-m length --length 1401:65535 -j DROP";
+            vec![Control {
+                add: format!("iptables -I DOCKER-USER 1 {rule}"),
+                del: format!("iptables -D DOCKER-USER {rule}"),
+                chain: "ip filter DOCKER-USER".into(),
+                expect: Some(("suspended", "offload_established_rule")),
+            }]
+        }
+    })
+}
+
+/// A long-lived flow from a container on Docker's default bridge to server
+/// 1 (the testbed's static agent, mounted into Docker's Alpine image),
+/// accelerated exactly when `accelerated`, continuous, its entry translated
+/// to wana's or wanb's address.
+fn container_flow(m: &Machine, name: &str, accelerated: bool) -> Result<()> {
+    let dst = std::net::SocketAddr::new(plan::server(Family::V4, 1), plan::TCP_PORT);
+    m.sh(&format!(
+        "docker rm -f {name} >/dev/null 2>&1; docker run -d -q --name {name} -v {GUEST_BIN}:/tb:ro alpine:3.22 \
+         sh -c 'sleep 30 | /tb agent flow --interval-ms 50 --duration-ms 15000 {dst}' >/dev/null"
+    ))?;
+    let ip = m
+        .sh(&format!(
+            "docker inspect -f '{{{{range .NetworkSettings.Networks}}}}{{{{.IPAddress}}}}{{{{end}}}}' {name}"
+        ))?
+        .trim()
+        .to_owned();
+    let watched = watch_flow(
+        m,
+        &format!("{name} ({ip})"),
+        accelerated,
+        || {
+            m.sh(&format!(
+                "conntrack -L -p tcp -s {ip} --dport {} 2>/dev/null || true",
+                plan::TCP_PORT
+            ))
+        },
+        || m.sh(&format!("docker logs {name} 2>&1")),
+    );
+    m.sh(&format!("docker rm -f {name} >/dev/null"))?;
+    let (seen, r) = watched?;
+    // Its own entry translated to a line's address (provider B's CGNAT
+    // translates again: the server's view does not tell).
+    let mut lines = Vec::new();
+    for d in ["wana", "wanb"] {
+        lines.extend(global_address(m, d, Family::V4)?.map(|(a, _)| a));
+    }
+    let port = r
+        .local
+        .map(|l| l.port())
+        .context("the container flow's local address")?;
+    let own = seen.lines().find(|l| l.contains(&format!("sport={port} ")));
+    ensure!(
+        own.and_then(reply_destination).is_some_and(|d| lines.contains(&d.ip()))
+            && r.continuous(Duration::from_secs(2)),
+        "{name}: the flow's entry translated to a line's address ({lines:?}) and the flow continuous: {own:?} {r:?}"
+    );
+    Ok(())
+}
+
+/// A long-lived flow from the internet node to a container's port that
+/// Docker publishes (7700 on the host, Docker's DNAT to the container's
+/// agent server), through A: accelerated exactly when `accelerated`,
+/// continuous.
+fn published_flow(m: &Machine, case: &str, accelerated: bool) -> Result<()> {
+    let w4 = global_address(m, "wana", Family::V4)?.context("wana's IPv4 address")?.0;
+    let inet = format!("{}inet", testbed::topology::prefix(fixture::RUN_ID));
+    let report = format!("/tmp/{case}-published.json");
+    m.sh(&format!(
+        "rm -f {report}; setsid -f sh -c 'sleep 30 | ip netns exec {inet} {GUEST_BIN} agent flow --interval-ms 50 \
+         --duration-ms 15000 {w4}:7700 > {report} 2>&1' </dev/null >/dev/null 2>&1"
+    ))?;
+    let (_, r) = watch_flow(
+        m,
+        "the published port's",
+        accelerated,
+        || m.sh("conntrack -L -p tcp --dport 7700 2>/dev/null || true"),
+        || m.sh(&format!("cat {report} 2>&1 || true")),
+    )?;
+    ensure!(
+        r.continuous(Duration::from_secs(2)),
+        "the published port's flow continuous: {r:?}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_common_rulesets_leave_offload_active() {
+    // AS-74's common rulesets (vm; FR-OFL-7, FR-OFL-8) on the routers that
+    // have them: firewalld as AlmaLinux ships and enables it, ufw enabled
+    // on the Ubuntu servers as an administrator of a router enables it
+    // (SSH allowed, the LAN's routed traffic allowed), Docker's engine as
+    // the home-lab machine runs it (its iptables-nft rules, read with
+    // their xt options). Each calls for no suspension and no warning:
+    // offload active, nothing in the status or the online check-config,
+    // the LAN's flows accelerated in both families. The controls
+    // ([`controls`]): an administrator's rule in the ruleset's chains that
+    // established forwarded traffic reaches gives its reason, naming the
+    // chain (a length rule suspends offload, firewalld's mark write warns),
+    // and offload is clean again without it; a rule after the ruleset's
+    // acceptance of established traffic changes nothing. With Docker, a container's flow is not accelerated while
+    // only the LAN is declared and is once docker0 is, as is a flow to a
+    // port Docker publishes; the verdict is the same either way.
+    // fedora44-workstation's firewalld is not here: a host's offload is
+    // inactive by design, and its scanner's warnings with it.
+    let case = "vm_common_rulesets_leave_offload_active";
+    each_where(
+        case,
+        |c| c.mode == Mode::Router && !rulesets(c).is_empty(),
+        |m, c| {
+            let rs = rulesets(c);
+            for r in &rs {
+                eprintln!("{}: {r:?}: {}", m.name(), ruleset_on(m, *r)?);
+            }
+            install_polywan(m, c)?;
+            offload_clean(m, &["lan"], "after the installation")?;
+            for family in Family::ALL {
+                let (_, f) = long_flow(m, case, family, true)?;
+                ensure!(
+                    f.continuous(Duration::from_secs(2)),
+                    "{family}: the LAN's flow continuous: {f:?}"
+                );
+            }
+            for r in &rs {
+                for control in controls(m, *r)? {
+                    control.check(m)?;
+                }
+            }
+            if rs.contains(&Ruleset::Docker) {
+                m.sh(&format!(
+                    "docker rm -f tb-serve >/dev/null 2>&1; docker run -d -q --name tb-serve -p 7700:7000 \
+                     -v {GUEST_BIN}:/tb:ro alpine:3.22 /tb agent serve >/dev/null"
+                ))?;
+                container_flow(m, "tb-flow", false)?;
+                published_flow(m, case, false)?;
+                let config = polywan_config(&[Uplink::A, Uplink::B], false).replace(
+                    "[[downlink]]\ninterface = \"lan\"\n",
+                    "[[downlink]]\ninterface = \"lan\"\n\n[[downlink]]\ninterface = \"docker0\"\n",
+                );
+                ensure!(config.contains("docker0"), "docker0 declared: {config}");
+                m.op::<_, ()>("installed.configure", &Configure { config, enable: false })?;
+                m.sh("polywan reload")?;
+                offload_clean(m, &["lan", "docker0"], "with docker0 declared")?;
+                container_flow(m, "tb-flow", true)?;
+                published_flow(m, case, true)?;
+                m.sh("docker rm -f tb-serve >/dev/null")?;
+            }
             teardown_clean(m)?;
             Ok(())
         },
