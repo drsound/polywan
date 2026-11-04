@@ -1257,16 +1257,34 @@ fn as68_the_kill_switch_protects_the_usable_dead_and_withdrawn_states() -> Resul
     assert!(rejected_fast(&r), "a main-table route through an uplink: {r:?}");
     let r = t.connect_to(Node::Router, &[endpoint(&gw, 53)], 1, false, timeout)?;
     assert!(rejected_fast(&r), "the provider's resolver: {r:?}");
-    // The peer dead: into the tunnel, nowhere.
+    // The peer dead: into the tunnel, nowhere. The server's own packets
+    // are dropped too: an authenticated one would make the router's
+    // WireGuard roam back to the server's real endpoint (measured on
+    // 7.0: the connections then went through the tunnel).
+    t.inet().nft(&format!(
+        "table inet m5dead {{\n  chain out {{\n    type filter hook output priority 0; policy accept;\n    udp sport {} drop\n  }}\n}}\n",
+        testbed::plan::wg_port(1)
+    ))?;
     t.router_wg(&format!(
         "set wg0 peer {} endpoint 192.0.2.99:{}",
         peer.server.public,
         testbed::plan::wg_port(1)
     ))?;
     let r = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
+    // No packet to a server through a provider so far, checked here too:
+    // a failure of the next assertion must say whether anything left
+    // outside the tunnel.
+    no_server_traffic(&egress.since(&mark)?, "up to the dead peer");
     assert!(
         r.iter().all(|c| c.outcome != Outcome::Ok),
-        "nothing passes with the peer dead: {r:?}"
+        "nothing passes with the peer dead: {r:?}\nthrough the tunnel: {:?}\nwg0's endpoint now: {}",
+        r.iter()
+            .filter(|c| c.outcome == Outcome::Ok)
+            .map(|c| c.observed.map(|o| tunnel_of(o.ip())))
+            .collect::<Vec<_>>(),
+        t.router()
+            .sh("wg show wg0 endpoints; wg show wg0 latest-handshakes")
+            .unwrap_or_default()
     );
     // Withdrawn.
     t.router().ip(&format!("route del default dev wg0 table {TABLE}"))?;
@@ -1282,6 +1300,7 @@ fn as68_the_kill_switch_protects_the_usable_dead_and_withdrawn_states() -> Resul
         "downlink, withdrawn"
     );
     // Restored with a live peer.
+    t.inet().sh("nft delete table inet m5dead")?;
     t.router_wg(&format!(
         "set wg0 peer {} endpoint {}:{}",
         peer.server.public,
