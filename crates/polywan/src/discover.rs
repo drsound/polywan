@@ -121,7 +121,7 @@ fn discover_path(
                 .any(|a| a.address == s && usable(a) && !a.deprecated());
             present.then_some(s)
         }
-        AutoOr::Auto => auto_source(&on_link),
+        AutoOr::Auto => auto_source(&on_link, |a| on_network(system, family, ifindex, a)),
     };
     let Some(source) = source else {
         return discovered(Err(Reason::AddressLost));
@@ -156,14 +156,28 @@ fn static_source_elsewhere(system: &System, p: &PathSettings, ifindex: Option<u3
 }
 
 /// FR-DISC-2: among the source candidates (local addresses of the interface
-/// that are neither temporary nor deprecated), prefer permanent addresses,
-/// then IPv4 primary addresses, then the numerically lowest.
-fn auto_source(on_link: &[&ObservedAddress]) -> Option<IpAddr> {
+/// that are neither temporary nor deprecated), prefer those inside a
+/// network the interface is connected to (`on_network`), then permanent
+/// addresses, then IPv4 primary addresses, then the numerically lowest.
+fn auto_source(on_link: &[&ObservedAddress], on_network: impl Fn(IpAddr) -> bool) -> Option<IpAddr> {
     on_link
         .iter()
         .filter(|a| !a.temporary() && !a.deprecated())
-        .min_by_key(|a| (!a.permanent(), a.secondary(), a.address))
+        .min_by_key(|a| (!on_network(a.address), !a.permanent(), a.secondary(), a.address))
         .map(|a| a.address)
+}
+
+/// FR-DISC-2: a connected route of interface `ifindex` in the main table
+/// (no gateway), shorter than a host route, covers `a`: not the virtual
+/// address an IKE client installs on the line, whose only route is its
+/// own. Looked up by prefix, whatever the main table's size.
+fn on_network(system: &System, family: Family, ifindex: u32, a: IpAddr) -> bool {
+    let host = if a.is_ipv4() { 32 } else { 128 };
+    (0..host).any(|len| {
+        system
+            .routes_to(family, TABLE_MAIN, (network(a, len), len))
+            .any(|r| r.nexthops.iter().any(|h| h.ifindex == ifindex && h.gateway.is_none()))
+    })
 }
 
 /// FR-DISC-4: the gateway is covered by a connected route of the interface
@@ -176,24 +190,28 @@ fn connected(system: &System, family: Family, ifindex: u32, gw: IpAddr) -> bool 
 }
 
 pub(crate) fn contains(net: IpAddr, len: u8, a: IpAddr) -> bool {
-    match (net, a) {
-        (IpAddr::V4(n), IpAddr::V4(a)) => {
+    net.is_ipv4() == a.is_ipv4() && network(net, len) == network(a, len)
+}
+
+/// `a`'s network of length `len`.
+fn network(a: IpAddr, len: u8) -> IpAddr {
+    match a {
+        IpAddr::V4(a) => {
             let mask = if len == 0 {
                 0
             } else {
                 u32::MAX << (32 - u32::from(len.min(32)))
             };
-            u32::from(n) & mask == u32::from(a) & mask
+            std::net::Ipv4Addr::from(u32::from(a) & mask).into()
         }
-        (IpAddr::V6(n), IpAddr::V6(a)) => {
+        IpAddr::V6(a) => {
             let mask = if len == 0 {
                 0
             } else {
                 u128::MAX << (128 - u32::from(len.min(128)))
             };
-            u128::from(n) & mask == u128::from(a) & mask
+            std::net::Ipv6Addr::from(u128::from(a) & mask).into()
         }
-        _ => false,
     }
 }
 

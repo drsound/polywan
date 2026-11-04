@@ -1020,11 +1020,15 @@ impl<'a> Gen<'a> {
                         // Rejected by validation (snat needs a static source).
                         (Nat::Snat, AutoOr::Auto) => continue,
                     };
+                    // FR-NAT-2: not what the kernel routes into IPsec
+                    // before the translation, which would then leave
+                    // unprotected.
                     l.push(Line::Rule(
                         Rule::new(vec![
                             Match::NfProto(f),
                             Match::Iif(Ifaces::In("downlinks")),
                             Match::Oif(Ifaces::One((*name).into())),
+                            Match::NoIpsecRoute,
                         ])
                         .set(action)
                         .comment(format!("uplink {} (id {}), {f}", u.name, u.id)),

@@ -178,7 +178,7 @@ nat = "masquerade"
 
 An empty `[uplink.ipv4]` table enables IPv4 with every default; IPv6 always needs `nat`.
 
-`source = "auto"` uses one of the interface's global addresses, preferring permanent over dynamic and primary over secondary addresses. A static `source` must be present on the router; the path is ready only while it is. It may belong to another interface: an IPv6 provider that gives only a delegated prefix, and no address on the uplink, works with a static `source` taken from that prefix on the LAN interface and `nat = "snat"`. Two uplinks cannot share a static source.
+`source = "auto"` uses one of the interface's global addresses, preferring those inside a network the interface is connected to, then permanent over dynamic and primary over secondary addresses. The virtual address an IPsec client such as strongSwan installs on the line is therefore never chosen while the line has an address of its own network. A static `source` must be present on the router; the path is ready only while it is. It may belong to another interface: an IPv6 provider that gives only a delegated prefix, and no address on the uplink, works with a static `source` taken from that prefix on the LAN interface and `nat = "snat"`. Two uplinks cannot share a static source.
 
 `gateway = "auto"` takes the next hop from the uplink's default route in `routing.discovery_tables`; IPv4 point-to-point interfaces (PPP) need none. An IPv6 gateway is normally the link-local address of the provider's router, learnt from Router Advertisements. A static `gateway` must be inside a network connected to the interface, unless `gateway_onlink = true` declares it reachable on the link anyway.
 
@@ -186,6 +186,8 @@ An empty `[uplink.ipv4]` table enables IPv4 with every default; IPv6 always need
 
 - `"none"` keeps end-to-end addressing, but with several providers it works only if every provider routes your LAN prefix, which is rare: a connection that leaves through one provider with a source address of another provider's prefix is usually dropped by the provider's filtering.
 - `"masquerade"` with a unique local (ULA) prefix on the LAN gives transparent failover, like IPv4, at the cost of end-to-end addressing.
+
+Traffic that the kernel sends into an IPsec tunnel before the translation is never translated: a site-to-site tunnel whose policies name your LAN's addresses keeps working with `"masquerade"` or `"snat"`, without an exception of your own. Tunnels whose policies name the uplink's own address are translated first, as usual. Connections opened before the tunnel came up were translated at their first packet and keep leaving unprotected, translated, until they end: once the tunnel is up, delete them so that they reconnect through it, for example with `conntrack -D -d 10.20.0.0/16` for the remote network (strongSwan can run that in its `updown` script).
 
 If you also translate traffic on the uplink interfaces in your own nftables tables, the first NAT chain that matches decides: set `nat = "none"` on those paths. `check-config` warns when it finds source NAT in other tables that can translate traffic from the downlinks leaving through an uplink.
 

@@ -445,6 +445,20 @@ impl System {
             .take_while(move |(k, _)| k.0 == family && k.1 == table)
     }
 
+    /// The routes of a family's table `table` to exactly `destination` (a
+    /// network address and its length), found by key.
+    pub fn routes_to(
+        &self,
+        family: Family,
+        table: u32,
+        destination: (IpAddr, u8),
+    ) -> impl Iterator<Item = &ObservedRoute> {
+        self.routes
+            .range(first_key(family, table, Some(destination), 0)..)
+            .take_while(move |(k, _)| k.0 == family && k.1 == table && k.2 == Some(destination))
+            .map(|(_, r)| r)
+    }
+
     /// The routes of a family's tables `tables`, in key order: a range of
     /// the map, whose keys start with the family and the table, so that the
     /// other tables' routes cost nothing.

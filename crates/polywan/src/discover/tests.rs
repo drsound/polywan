@@ -571,3 +571,41 @@ fn expired_router_advertisement_routes_are_not_used() {
     }
     assert!(run(&cfg, &s)[&key6(1)].ready.is_ok());
 }
+
+/// FR-DISC-2: the virtual addresses an IKE client installs on the line
+/// (permanent, outside the line's networks, at most with their own host
+/// route) are not chosen as the source over the line's dynamic addresses.
+#[test]
+fn an_ike_client_s_virtual_address_is_not_the_source() {
+    let cfg = config::resolved(CONFIG);
+    let mut s = system();
+    let vip = addr(5, [10, 99, 0, 1], AddressFlags::Permanent);
+    s.addresses
+        .insert((vip.index, vip.address), ObservedAddress { prefix_len: 32, ..vip });
+    assert_eq!(run(&cfg, &s)[&key(1)].ready.unwrap().source, v4([192, 0, 2, 2]));
+    // Without the line's permanent addresses, its dynamic one.
+    s.addresses
+        .retain(|_, a| ![v4([192, 0, 2, 2]), v4([192, 0, 2, 99])].contains(&a.address));
+    s.insert_route(&scope(), connected_route(5, [10, 99, 0, 1], 32));
+    assert_eq!(run(&cfg, &s)[&key(1)].ready.unwrap().source, v4([192, 0, 2, 20]));
+    // With no connected network at all, the order of permanence decides.
+    s.routes.retain(|_, r| r.destination != Some((v4([192, 0, 2, 0]), 24)));
+    assert_eq!(run(&cfg, &s)[&key(1)].ready.unwrap().source, v4([10, 99, 0, 1]));
+
+    let cfg = config::resolved(CONFIG_V6);
+    let mut s = system6();
+    let vip = addr6(5, "fd99::1", 0, AddressFlags::Permanent);
+    s.addresses
+        .insert((vip.index, vip.address), ObservedAddress { prefix_len: 128, ..vip });
+    for (net, len) in [("2001:db8:a:ffff::", 64), ("fd99::1", 128)] {
+        let mut r = ra_route(5, "fe80::1", 256, 0);
+        r.destination = Some((v6(net), len));
+        r.protocol = 2;
+        r.nexthops[0].gateway = None;
+        s.insert_route(&scope(), r);
+    }
+    assert_eq!(
+        run(&cfg, &s)[&key6(1)].ready.unwrap().source,
+        v6("2001:db8:a:ffff::1234")
+    );
+}

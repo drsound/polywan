@@ -211,8 +211,8 @@ table inet polywan {
 	chain nat {
 		comment "§6: source NAT of traffic from the downlinks"
 		type nat hook postrouting priority 100; policy accept;
-		meta nfproto ipv4 iifname @downlinks oifname "wana" masquerade comment "uplink a (id 1), ipv4"
-		meta nfproto ipv6 iifname @downlinks oifname "wana" masquerade comment "uplink a (id 1), ipv6"
-		meta nfproto ipv6 iifname @downlinks oifname "wanb" snat ip6 to 2001:db8:1::1 comment "uplink b (id 2), ipv6"
+		meta nfproto ipv4 iifname @downlinks oifname "wana" rt ipsec missing masquerade comment "uplink a (id 1), ipv4"
+		meta nfproto ipv6 iifname @downlinks oifname "wana" rt ipsec missing masquerade comment "uplink a (id 1), ipv6"
+		meta nfproto ipv6 iifname @downlinks oifname "wanb" rt ipsec missing snat ip6 to 2001:db8:1::1 comment "uplink b (id 2), ipv6"
 	}
 }

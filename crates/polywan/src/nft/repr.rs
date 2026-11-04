@@ -294,9 +294,10 @@ pub enum Match {
     CtLabel(Label),
     /// `ct zone 0`.
     CtZone(u16),
-    /// A packet not routed into an IPsec policy (FR-OFL-4): `rt ipsec
-    /// missing`, at the end of postrouting also a policy that matches only
-    /// after the source translation (`nf_xfrm_me_harder`).
+    /// A packet not routed into an IPsec policy (FR-OFL-4, FR-NAT-2): `rt
+    /// ipsec missing`, at the end of postrouting also a policy that matches
+    /// only after the source translation (`nf_xfrm_me_harder`); in the NAT
+    /// chain, before it.
     NoIpsecRoute,
     /// The connection's evidence (FR-OFL-4): its conntrack original tuple
     /// and the packet's interface `on`, in evidence set `set` of `family`.
