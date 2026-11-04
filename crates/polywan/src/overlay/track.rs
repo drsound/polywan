@@ -83,6 +83,10 @@ struct Read {
     incarnation: u64,
     /// When the last read completed.
     last: Option<Instant>,
+    /// The link was deleted and no derivation has seen the view since:
+    /// the overlay still carries the old index, whose read would fail and
+    /// hold the new device's first read for a retry's delay.
+    unseen: bool,
 }
 
 /// A derived overlay's transport under the kill switch.
@@ -218,6 +222,9 @@ impl Tracker {
     /// not read on its current incarnation.
     pub fn derive(&mut self, cfg: &Resolved, system: &System) {
         self.current = super::derive(cfg, system, &self.devices);
+        for r in self.reads.values_mut() {
+            r.unseen = false;
+        }
         let configured: BTreeSet<&str> = cfg.overlays.iter().map(|o| o.interface.as_str()).collect();
         self.undeclared = undeclared(cfg, system);
         let kept = |i: &String| configured.contains(i.as_str()) || self.undeclared.iter().any(|(n, _)| n == i);
@@ -295,9 +302,10 @@ impl Tracker {
 
     /// The link of `ifindex` was deleted: the overlays on it start a new
     /// incarnation, whose device is read again before it is derived
-    /// (PK9-R3). Lost notifications only read every device again: a reset
-    /// would withdraw every working overlay for a recreation with a reused
-    /// index (PK9-F34).
+    /// (PK9-R3), once a derivation has found its new index. Lost
+    /// notifications only read every device again: a reset would withdraw
+    /// every working overlay for a recreation with a reused index
+    /// (PK9-F34).
     pub fn new_incarnation(&mut self, ifindex: u32) {
         let names = self
             .current
@@ -321,6 +329,7 @@ impl Tracker {
             r.retry = None;
             r.poll = None;
             r.wanted = true;
+            r.unseen = true;
         }
     }
 
@@ -376,7 +385,7 @@ impl Tracker {
             let Some(r) = self.reads.get_mut(&interface) else {
                 continue;
             };
-            if r.flight.is_some() {
+            if r.flight.is_some() || r.unseen {
                 continue;
             }
             // An owed read and a poll wait for a failure's retry (PK9-F35,

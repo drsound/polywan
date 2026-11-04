@@ -288,6 +288,32 @@ fn a_new_incarnation_drops_the_old_read_and_its_completion() {
 }
 
 #[test]
+fn a_recreated_device_is_read_at_once_not_after_the_old_ones_retry() {
+    // as64: the link deleted, then created again with another index; a
+    // read dispatched before the next derivation went to the old index,
+    // failed, and held the new device's first read for a second.
+    let c = cfg(false);
+    let s = system(true);
+    let header = Device::Read(Header {
+        fwmark: 0xca6c,
+        listen_port: 1,
+    });
+    let mut t = Tracker::new([("wg0".to_owned(), (WG, header))].into());
+    t.derive(&c, &s);
+    t.new_incarnation(WG);
+    let now = Instant::now();
+    assert!(t.jobs(now, false, || 1).is_empty(), "no read of the deleted index");
+    let mut s2 = system(true);
+    let mut link = s2.links.remove(&WG).unwrap();
+    link.index = WG + 1;
+    s2.links.insert(WG + 1, link);
+    t.derive(&c, &s2);
+    let j = t.jobs(now, false, || 2);
+    assert_eq!(j.len(), 1, "the new device is read at once");
+    assert_eq!((j[0].ifindex, j[0].incarnation), (WG + 1, 1));
+}
+
+#[test]
 fn traffic_is_a_growth_on_one_peer_and_authorisation_follows_the_element() {
     let c = cfg(true);
     let s = system(true);
