@@ -769,7 +769,7 @@ fn routes<'a>(
 /// The routes of one table as [`routing_differs`] compares them: a
 /// re-read's difference retires (FR-OFL-5).
 pub fn table_routes(system: &crate::system::System, family: crate::model::Family, table: u32) -> Vec<RouteFacts> {
-    routes(system.routes.iter().filter(|(k, _)| k.0 == family && k.1 == table))
+    routes(system.table_routes(family, table))
 }
 
 #[cfg(test)]

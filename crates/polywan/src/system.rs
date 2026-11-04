@@ -140,6 +140,10 @@ pub struct System {
     /// Keyed by (ifindex, address).
     pub addresses: BTreeMap<(u32, IpAddr), ObservedAddress>,
     pub routes: BTreeMap<RouteKey, ObservedRoute>,
+    /// The keys of the routes with a TOS, kept with `routes` by the
+    /// methods that change it: FR-OFL-7's check at every pass reads these
+    /// instead of every route (a full table in another table holds 100 000).
+    pub tos_routes: BTreeSet<RouteKey>,
     pub rules: Vec<ObservedRule>,
     /// Nexthop objects by id (FR-DISC-3).
     pub nexthops: BTreeMap<u32, NexthopMessage>,
@@ -308,8 +312,12 @@ impl System {
         let key = route_key(scope, &r);
         if deleted {
             self.routes.remove(&key);
+            self.tos_routes.remove(&key);
         } else {
             keep_expiry(self.routes.get(&key).and_then(|o| o.expires_at), &mut r);
+            if key.5.tos != 0 {
+                self.tos_routes.insert(key);
+            }
             self.routes.insert(key, r);
         }
         Change::Route {
@@ -330,6 +338,7 @@ impl System {
             }
             keep
         });
+        self.tos_routes.retain(|k| !(k.0 == family && k.1 == table));
         for m in dump {
             if let RouteNetlinkMessage::NewRoute(r) = m
                 && let Some(mut r) = ObservedRoute::parse(r)
@@ -339,6 +348,9 @@ impl System {
             {
                 let key = route_key(scope, &r);
                 keep_expiry(expiries.get(&key).copied(), &mut r);
+                if key.5.tos != 0 {
+                    self.tos_routes.insert(key);
+                }
                 self.routes.insert(key, r);
             }
         }
@@ -355,7 +367,11 @@ impl System {
     /// Adds a route as a dump would.
     #[cfg(test)]
     pub fn insert_route(&mut self, scope: &Scope, r: ObservedRoute) {
-        self.routes.insert(route_key(scope, &r), r);
+        let key = route_key(scope, &r);
+        if key.5.tos != 0 {
+            self.tos_routes.insert(key);
+        }
+        self.routes.insert(key, r);
     }
 
     /// The table to re-read after a route notification that can leave a
@@ -410,6 +426,13 @@ impl System {
     /// The routes of one table, in key order.
     pub fn routes_in(&self, family: Family, table: u32) -> impl Iterator<Item = &ObservedRoute> {
         self.routes_in_tables(family, table..=table)
+    }
+
+    /// The routes of one table of a family with their keys, in key order.
+    pub fn table_routes(&self, family: Family, table: u32) -> impl Iterator<Item = (&RouteKey, &ObservedRoute)> {
+        self.routes
+            .range(first_key(family, table, None, 0)..)
+            .take_while(move |(k, _)| k.0 == family && k.1 == table)
     }
 
     /// The routes of a family's tables `tables`, in key order: a range of
@@ -774,12 +797,24 @@ mod tests {
             None,
             "no route of that shape to replace"
         );
-        s.apply(&scope, &RouteNetlinkMessage::DelRoute(tos));
+        // The TOS index follows the routes (FR-OFL-7's check reads it).
+        let tos_keys = |s: &System| s.tos_routes.iter().map(|k| k.5.tos).collect::<Vec<_>>();
+        assert_eq!(tos_keys(&s), [8]);
+        assert_eq!(s.table_routes(Family::V4, 51820).count(), 3);
+        assert_eq!(s.table_routes(Family::V4, 51821).count(), 0);
+        s.apply(&scope, &RouteNetlinkMessage::DelRoute(tos.clone()));
         assert_eq!(
             s.routes_in(Family::V4, 51820).count(),
             2,
             "the deletion matches its shape only"
         );
+        assert!(s.tos_routes.is_empty());
+        // A re-read replaces the table's entries in the index too.
+        s.replace_table(&scope, Family::V4, 51820, &[RouteNetlinkMessage::NewRoute(other_tos)]);
+        assert_eq!(tos_keys(&s), [16]);
+        s.replace_table(&scope, Family::V4, 51820, &[RouteNetlinkMessage::NewRoute(plain)]);
+        assert!(s.tos_routes.is_empty());
+        assert_eq!(s.routes.len(), 1);
     }
 
     #[test]

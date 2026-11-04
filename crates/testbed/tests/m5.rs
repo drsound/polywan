@@ -1953,7 +1953,14 @@ fn a_large_foreign_table_under_churn() -> Result<()> {
         provider.ip("link set wan up")?;
         Ok(took)
     };
-    let mut f = t.start_polywan(&overlay_config(&[fam], &["wg0"], "", ""))?;
+    // Offload off: it retires at every route notification of another
+    // program, and each retirement's completions are passes of their own,
+    // each paying the derivation over every route (measured with 100 000
+    // routes, debug build, 4 s of churn: 14 passes and 4.4 s of CPU with
+    // offload, 7 and 2.5 s without, counted by uprobes, 2026-11-04). The
+    // bound below is the core's cost per pass; offload's share is in the
+    // limits catalogue.
+    let mut f = t.start_polywan(&overlay_config(&[fam], &["wg0"], "flow_offload = \"off\"", ""))?;
     f.wait_installed(&t)?;
     wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
     let before = rss(&f);

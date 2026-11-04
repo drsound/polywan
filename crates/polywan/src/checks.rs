@@ -475,7 +475,12 @@ pub fn offload_routing(
             }
         }
     }
-    for route in system.routes.values().filter(|r| r.tos != 0 && r.protocol != protocol) {
+    for route in system
+        .tos_routes
+        .iter()
+        .filter_map(|k| system.routes.get(k))
+        .filter(|r| r.tos != 0 && r.protocol != protocol)
+    {
         let to = route
             .destination
             .map_or_else(|| "default".to_owned(), |(a, l)| format!("{a}/{l}"));
