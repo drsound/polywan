@@ -7593,15 +7593,20 @@ impl Daemon {
     }
 
     /// A change of the offload objects alone failed with no verified
-    /// outcome (Codex PK11B-T91): the inventory is unknown, so the next
-    /// application carrying the objects replaces the table, counted as the
-    /// failed retirement's retry.
+    /// outcome (Codex PK11B-T91, T92): the inventory is unknown, and so is
+    /// what the kernel holds (objects committed while the record lacks
+    /// them, which a suspension meanwhile would never remove): the table is
+    /// replaced whatever the planner wants then, counted as the failed
+    /// retirement's retry when it carries the objects.
     fn offload_inventory_lost(&mut self, flight: &NftFlight) {
         if flight.offload_only
             && let Some(rt) = self.offload.as_mut()
         {
             rt.installed = None;
             rt.retry_by_replacement = rt.retry.is_some();
+            if !self.held_table {
+                self.nft_missing = true;
+            }
         }
     }
 
