@@ -3574,8 +3574,8 @@ fn as72_local_traffic_and_a_helper_are_never_accelerated() -> Result<()> {
 /// that they match only after the translation); IPv6 is routed (`nat =
 /// "none"`), the policies selecting the LAN's prefix. A tunnel that comes up
 /// while connections are accelerated retires with the cause `ipsec`, after
-/// which they are not admitted again and leave protected; a rekey retires
-/// too. The wire is read at provider A's ingress, its own decryptions
+/// which they are not admitted again and leave protected; a rekey and a
+/// policy's expiry retire too. The wire is read at provider A's ingress, its own decryptions
 /// (which re-enter it with a secpath) apart.
 #[test]
 #[ignore = "needs root and network namespaces"]
@@ -3765,6 +3765,23 @@ fn as72_ipsec_connections_are_never_accelerated() -> Result<()> {
         rekeyed[1..],
         last[1..],
         "cleartext after the rekey: {last:?} -> {rekeyed:?}"
+    );
+
+    // A policy that expires: the kernel deletes it with a message to the
+    // expiry group only, which retires as well (Codex PK11B-T80).
+    let before = f.log().matches(cause).count();
+    t.router().sh(&format!(
+        "ip xfrm policy add src {wana4}/32 dst 203.0.113.250/32 dir out limit time-hard 2 tmpl src {wana4} dst {gw4} proto esp mode tunnel"
+    ))?;
+    f.wait_log(&t, cause, before + 1, Duration::from_secs(5))?;
+    f.wait_log(&t, cause, before + 2, Duration::from_secs(6))
+        .context("no retirement at the policy's expiry")?;
+    assert!(
+        t.router()
+            .sh("ip xfrm policy list dst 203.0.113.250/32")?
+            .trim()
+            .is_empty(),
+        "the policy expired"
     );
     for (i, flow) in running.into_iter().enumerate() {
         let report = flow.stop()?;

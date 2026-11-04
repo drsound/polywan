@@ -4125,7 +4125,10 @@ impl Daemon {
 
     /// What the IPsec subscription forwards: its first answer lets offload
     /// install its objects; a change of an IPsec policy or association, or
-    /// a loss, retires (FR-OFL-5), with the cause `ipsec`. The messages of a subscription ended before are dropped.
+    /// a loss of notifications, retires (FR-OFL-5), with the cause `ipsec`;
+    /// a failed subscription removes the objects until it is opened again,
+    /// whose answer retires as well (Codex PK11B-T78). The messages of a
+    /// subscription ended before are dropped.
     fn xfrm(&mut self, generation: u64, x: crate::netlink::xfrm::Xfrm) {
         use crate::netlink::xfrm::Xfrm;
         let Some(rt) = self.offload.as_mut() else {
@@ -4143,7 +4146,17 @@ impl Daemon {
             }
             Xfrm::Changed => {
                 debug!("an IPsec policy or association changed: offload retires");
+                if !rt.xfrm_ready {
+                    rt.xfrm_ready = true;
+                    self.dirty = true;
+                }
                 self.offload_event(Cause::Ipsec);
+            }
+            Xfrm::Lost => {
+                if rt.xfrm_ready {
+                    rt.xfrm_ready = false;
+                    self.dirty = true;
+                }
             }
         }
     }

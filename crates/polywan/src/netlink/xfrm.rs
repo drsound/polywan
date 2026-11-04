@@ -1,5 +1,5 @@
 //! The IPsec subscription of FR-OFL-5's trigger: a `NETLINK_XFRM` socket on
-//! the policy and security-association groups. Packets routed into an
+//! the policy, security-association, expiry and migration groups. Packets routed into an
 //! IPsec policy leave no offload evidence (FR-OFL-4), but evidence recorded
 //! before a policy appeared would re-admit a connection the kernel tore
 //! down at the policy's routing change, and with NAT before IPsec the
@@ -18,8 +18,17 @@ use std::time::Duration;
 use netlink_sys::protocols::NETLINK_XFRM;
 use netlink_sys::{AsyncSocket, AsyncSocketExt};
 
-/// `XFRMNLGRP_SA` and `XFRMNLGRP_POLICY` (`linux/xfrm.h`).
-const GROUPS: [u32; 2] = [3, 4];
+/// `XFRMNLGRP_EXPIRE`, `XFRMNLGRP_SA`, `XFRMNLGRP_POLICY` and
+/// `XFRMNLGRP_MIGRATE` (`linux/xfrm.h`): a policy or an association that
+/// expires is deleted with a message to the expiry group only
+/// (`xfrm_exp_policy_notify`, `xfrm_exp_state_notify`), a migration goes to
+/// its own (Codex PK11B-T80).
+const GROUPS: [u32; 4] = [2, 3, 4, 7];
+
+/// The datagrams read at most before a change is forwarded: any message
+/// counts, and a sustained flow of them must neither delay the retirement
+/// nor hold an executor thread (Codex PK11B-T79).
+const DRAIN: usize = 64;
 
 /// `ENOBUFS`: the receive buffer overflowed.
 const ENOBUFS: i32 = 105;
@@ -41,9 +50,13 @@ pub enum Xfrm {
     /// This kernel has no IPsec netlink interface: nothing to follow.
     Unavailable,
     /// A policy or an association changed, notifications were lost, or the
-    /// subscription failed and is opened again (a change meanwhile is
-    /// covered by this one).
+    /// subscription was opened again after [`Xfrm::Lost`] (a change
+    /// meanwhile is covered by this one).
     Changed,
+    /// The subscription failed: changes are not followed until it is
+    /// opened again, so offload installs nothing meanwhile (Codex
+    /// PK11B-T78).
+    Lost,
 }
 
 fn open(receive_buffer: usize) -> io::Result<netlink_sys::TokioSocket> {
@@ -57,11 +70,12 @@ fn open(receive_buffer: usize) -> io::Result<netlink_sys::TokioSocket> {
     Ok(socket)
 }
 
-/// Empties the socket without waiting; an error other than `ENOBUFS` (a
+/// Reads what is queued without waiting, at most [`DRAIN`] datagrams (the
+/// rest wakes the next receive at once); an error other than `ENOBUFS` (a
 /// loss, which the caller's [`Xfrm::Changed`] covers) ends the
 /// subscription.
 fn drain(socket: &netlink_sys::TokioSocket, buf: &mut [u8]) -> io::Result<()> {
-    loop {
+    for _ in 0..DRAIN {
         match socket.socket_ref().recv(&mut &mut buf[..], MSG_DONTWAIT) {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
@@ -69,6 +83,7 @@ fn drain(socket: &netlink_sys::TokioSocket, buf: &mut [u8]) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
+    Ok(())
 }
 
 /// Runs the subscription, forwarding through `send`; returns when `send`
@@ -110,12 +125,15 @@ where
                 Err(e) if e.raw_os_error() == Some(ENOBUFS) => drain(&socket, &mut buf).err(),
                 Err(e) => Some(e),
             };
+            if let Some(e) = ended {
+                tracing::warn!("IPsec subscription: {e}: offload waits for it, opened again in {RETRY:?}");
+                if !send(Xfrm::Lost).await {
+                    return;
+                }
+                break;
+            }
             if !send(Xfrm::Changed).await {
                 return;
-            }
-            if let Some(e) = ended {
-                tracing::warn!("IPsec subscription: {e}: opened again in {RETRY:?}");
-                break;
             }
         }
         tokio::time::sleep(RETRY).await;
