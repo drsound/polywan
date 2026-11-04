@@ -704,6 +704,9 @@ pub struct ReloadContext {
     /// The digest the requester read; the reload is refused when the bytes
     /// captured differ (FR-CFG-9).
     pub if_digest: Option<String>,
+    /// The devices below each device when the reload was requested, which
+    /// the flowtable check compares for the proposed interfaces (FR-CT-2).
+    pub below: std::collections::BTreeMap<String, Vec<crate::offload::eligible::Below>>,
 }
 
 /// A configuration resolved with its warnings, or the findings that refuse
@@ -808,6 +811,7 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
         local_addresses,
         bindings,
         if_digest,
+        below,
     } = running;
     let loaded = tokio::task::spawn_blocking(move || {
         let (digest, result) = validate_file(
@@ -867,7 +871,7 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
     };
     match proposed {
         Ok(r) => {
-            let found = checks::flowtables(&r, &new);
+            let found = checks::flowtables(&r, &new, &below);
             if found.has_errors() {
                 return reject(found.items, Some(listing));
             }

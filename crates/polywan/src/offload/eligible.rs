@@ -188,6 +188,43 @@ impl fmt::Display for Unsupported {
     }
 }
 
+/// How a device below a configured interface relates to it (FR-CT-2,
+/// night decision 26): the first step down from the interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relation {
+    /// The interface is a bridge: a port, or a device below one.
+    Port,
+    /// The interface is a VLAN: its lower device, or a device below it.
+    VlanLower,
+    /// The interface is a PPPoE line: its session's device, or the device
+    /// below that VLAN.
+    Pppoe,
+}
+
+/// A device below a configured interface ([`Inputs::below`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Below {
+    pub device: String,
+    pub relation: Relation,
+    /// One step below the interface (its port, its lower device, its
+    /// session's device), not further down.
+    pub direct: bool,
+}
+
+impl Below {
+    /// How the device relates to the `role` (uplink, downlink) `name`, in
+    /// the words of night decision 26's texts.
+    pub fn relation_text(&self) -> &'static str {
+        match (self.relation, self.direct) {
+            (Relation::Port, true) => "a port of the bridge",
+            (Relation::Port, false) => "a device below the bridge",
+            (Relation::VlanLower, true) => "the device below the VLAN",
+            (Relation::VlanLower, false) => "a device below the VLAN",
+            (Relation::Pppoe, _) => "a device of the PPPoE line",
+        }
+    }
+}
+
 /// What the eligibility reads: the observed links, the PPP devices'
 /// identification by name (an absent name is unidentified), and the
 /// devices `/proc/net/pppoe` lists for the namespace's sessions (the
@@ -356,6 +393,72 @@ impl Inputs<'_> {
             })
             .map(|p| (p.name.as_str(), pvid))
             .min()
+    }
+
+    /// The devices one step below `l`, and how they relate to it: a
+    /// bridge's ports, a VLAN's lower device, an identified PPPoE line's
+    /// session device (the devices a flowtable lists to accelerate `l`'s
+    /// connections, FR-OFL-3).
+    fn under(&self, l: &ObservedLink) -> Option<(Relation, Vec<String>)> {
+        if l.ppp {
+            return match self.ppp.get(&l.name) {
+                Some(PppIdentity::Pppoe { parent, .. }) => Some((Relation::Pppoe, vec![parent.clone()])),
+                _ => None,
+            };
+        }
+        match l.kind.as_deref() {
+            Some("bridge") => {
+                let ports = self.links.values().filter(|p| p.stack.master == Some(l.index));
+                Some((Relation::Port, ports.map(|p| p.name.clone()).collect()))
+            }
+            // A lower device of another namespace: its index is not one of
+            // this namespace's.
+            Some("vlan") if !l.stack.link_elsewhere => {
+                let lower = l.stack.link.and_then(|i| self.links.get(&i))?;
+                Some((Relation::VlanLower, vec![lower.name.clone()]))
+            }
+            _ => None,
+        }
+    }
+
+    /// The devices known below the configured interface `name` (FR-CT-2,
+    /// night decision 26), whatever its eligibility: its bridge's ports,
+    /// its VLAN's lower device, its PPPoE line's session device when
+    /// identified, and theirs in turn, each once, with the relation of
+    /// the first step. Nothing below a missing interface or an
+    /// unidentified PPP device.
+    pub fn below(&self, name: &str) -> Vec<Below> {
+        let Some((relation, first)) = self.by_name(name).and_then(|l| self.under(l)) else {
+            return Vec::new();
+        };
+        let mut seen = BTreeSet::from([name.to_owned()]);
+        let mut queue: std::collections::VecDeque<(String, bool)> = first.into_iter().map(|d| (d, true)).collect();
+        let mut found = Vec::new();
+        while let Some((device, direct)) = queue.pop_front() {
+            if !seen.insert(device.clone()) {
+                continue;
+            }
+            if let Some((_, more)) = self.by_name(&device).and_then(|d| self.under(d)) {
+                queue.extend(more.into_iter().map(|d| (d, false)));
+            }
+            found.push(Below {
+                device,
+                relation,
+                direct,
+            });
+        }
+        found
+    }
+
+    /// [`Inputs::below`] of each of `names` that has devices below.
+    pub fn below_each<'n>(&self, names: impl IntoIterator<Item = &'n str>) -> BTreeMap<String, Vec<Below>> {
+        names
+            .into_iter()
+            .filter_map(|n| {
+                let below = self.below(n);
+                (!below.is_empty()).then(|| (n.to_owned(), below))
+            })
+            .collect()
     }
 
     /// The eligibility of the configured interface `name`, `offload` its

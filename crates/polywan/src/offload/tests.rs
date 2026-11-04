@@ -203,6 +203,82 @@ fn eligibility_follows_the_device_kind() {
     );
 }
 
+/// FR-CT-2, night decision 26: the devices below a configured interface,
+/// whatever its eligibility: a bridge's ports (a bond among them), a
+/// VLAN's lower device, an identified PPPoE line's session device, and
+/// theirs in turn; nothing below a plain device, an unidentified PPP
+/// device, a VLAN over another namespace's device or a missing one.
+#[test]
+fn devices_below_a_configured_interface() {
+    use super::eligible::{Below, Relation};
+    let links = links();
+    let ppp = BTreeMap::from([
+        (
+            "ppp0".to_owned(),
+            PppIdentity::Pppoe {
+                parent: "eth1.7".into(),
+                source: ppp::Source::NetworkManager,
+            },
+        ),
+        ("ppp1".to_owned(), PppIdentity::Unidentified),
+    ]);
+    let sessions = BTreeSet::new();
+    let inputs = Inputs {
+        links: &links,
+        ppp: &ppp,
+        pppoe_devices: &sessions,
+        bridge_vlans: &NO_TAGGED,
+    };
+    let below = |name: &str| -> Vec<(String, Relation, bool)> {
+        inputs
+            .below(name)
+            .into_iter()
+            .map(|b| (b.device, b.relation, b.direct))
+            .collect()
+    };
+    let at = |d: &str, r, direct| (d.to_owned(), r, direct);
+    use Relation::{Port, Pppoe, VlanLower};
+    assert_eq!(
+        below("br-lan"),
+        [at("eth2", Port, true), at("wlan0", Port, true), at("tap0", Port, true)]
+    );
+    assert_eq!(below("br-bad"), [at("bond1", Port, true)], "not eligible");
+    assert_eq!(below("eth1.7"), [at("eth1", VlanLower, true)]);
+    assert_eq!(
+        below("eth1.7.9"),
+        [at("eth1.7", VlanLower, true), at("eth1", VlanLower, false)]
+    );
+    assert_eq!(
+        below("br-lan.7"),
+        [
+            at("br-lan", VlanLower, true),
+            at("eth2", VlanLower, false),
+            at("wlan0", VlanLower, false),
+            at("tap0", VlanLower, false)
+        ]
+    );
+    assert_eq!(below("ppp0"), [at("eth1.7", Pppoe, true), at("eth1", Pppoe, false)]);
+    for name in ["ppp1", "ppp2", "eth0", "bond0", "vlan.far", "missing0"] {
+        assert!(below(name).is_empty(), "{name}");
+    }
+    assert_eq!(
+        inputs.below_each(["br-bad", "eth0"]).keys().collect::<Vec<_>>(),
+        ["br-bad"]
+    );
+    let text = |relation, direct| {
+        Below {
+            device: String::new(),
+            relation,
+            direct,
+        }
+        .relation_text()
+    };
+    assert_eq!(text(Port, true), "a port of the bridge");
+    assert_eq!(text(Port, false), "a device below the bridge");
+    assert_eq!(text(VlanLower, true), "the device below the VLAN");
+    assert_eq!(text(Pppoe, false), "a device of the PPPoE line");
+}
+
 /// FR-OFL-3, owner O6: an identified PPPoE device lists every session's
 /// device that offload can list, its own session's required; otherwise
 /// the PPP device is not eligible, with the reason. Another session on a

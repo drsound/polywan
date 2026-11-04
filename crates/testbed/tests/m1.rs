@@ -507,7 +507,8 @@ fn as29_probes_leave_through_their_path(fam: Family) -> Result<()> {
 }
 
 /// AS-33: startup refused with a colliding foreign rule and with flowtables
-/// on an uplink or a downlink; a flowtable created at runtime degrades the
+/// on an uplink or a downlink, or only on a configured bridge's port or the
+/// device below a configured VLAN; a flowtable created at runtime degrades the
 /// status until removed; a reload whose proposed configuration matches a
 /// flowtable is refused without degrading the running one (FR-CT-2).
 #[test]
@@ -521,14 +522,15 @@ fn as33_collisions_and_flowtables() -> Result<()> {
         "reconcile_interval = \"10s\"",
         "",
     );
-    let refused = |setup: &str, undo: &str, needle: &str| -> Result<()> {
+    let refused_with = |config: &str, setup: &str, undo: &str, needle: &str| -> Result<()> {
         t.router().run("sh", ["-c", setup])?;
         let before = foreign_objects(&t)?;
-        assert_refused(&t, &polywan::ipv4(&ab()), needle)?;
+        assert_refused(&t, config, needle)?;
         assert_eq!(foreign_objects(&t)?, before, "foreign objects unchanged");
         t.router().run("sh", ["-c", undo])?;
         Ok(())
     };
+    let refused = |setup: &str, undo: &str, needle: &str| refused_with(&polywan::ipv4(&ab()), setup, undo, needle);
     refused(
         "ip rule add pref 1650 lookup 5",
         "ip rule del pref 1650",
@@ -537,6 +539,37 @@ fn as33_collisions_and_flowtables() -> Result<()> {
     let ft = |devs: &str| flowtable("ft", devs);
     refused(&ft("wana"), "nft delete table inet ft", "matches the uplink wana")?;
     refused(&ft("lan"), "nft delete table inet ft", "matches the downlink lan")?;
+    // Night decision 26: a flowtable that lists only a configured bridge's
+    // port, or only the device below a configured VLAN.
+    t.router().run(
+        "sh",
+        [
+            "-c",
+            "ip link add brx type bridge && ip link add brxp type dummy && ip link set brxp master brx \
+             && ip link add dmy0 type dummy && ip link add link dmy0 name dmy0.7 type vlan id 7",
+        ],
+    )?;
+    let stacked = polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "",
+        "[[downlink]]\ninterface = \"brx\"\n[[downlink]]\ninterface = \"dmy0.7\"\n",
+    );
+    refused_with(
+        &stacked,
+        &ft("brxp"),
+        "nft delete table inet ft",
+        "remove brxp from flowtable inet ft f",
+    )?;
+    refused_with(
+        &stacked,
+        &ft("dmy0"),
+        "nft delete table inet ft",
+        "remove dmy0 from flowtable inet ft f",
+    )?;
+    t.router()
+        .run("sh", ["-c", "ip link del brx && ip link del brxp && ip link del dmy0"])?;
 
     // Runtime detection and recovery.
     let mut f = t.start_polywan(&only_a)?;

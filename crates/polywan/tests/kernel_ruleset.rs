@@ -869,7 +869,11 @@ async fn retirement_replaces_the_offload_objects_only() {
     assert_eq!(again.structure, recorded.structure, "the recorded listing stays valid");
     // FR-CT-2: the flowtable is PolyWAN's own.
     let flowtables = nftctl::flowtables(&nft_path()).await.unwrap();
-    assert!(polywan::checks::flowtables(&flowtables, &cfg).errors().is_empty());
+    assert!(
+        polywan::checks::flowtables(&flowtables, &cfg, &Default::default())
+            .errors()
+            .is_empty()
+    );
     // The removal by fixed names (FR-OFL-9, design note 11 D10): the
     // flowtable goes, the base chains are empty, the per-slot chains and
     // the evidence sets stay; the read-back tells it.

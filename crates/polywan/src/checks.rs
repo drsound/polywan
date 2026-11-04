@@ -18,6 +18,7 @@ use crate::netlink::msg::TABLE_MAIN;
 use crate::nft;
 use crate::nftctl;
 use crate::nftscan;
+use crate::offload::eligible::Below;
 use crate::plan::Layout;
 use crate::system::System;
 
@@ -1052,14 +1053,26 @@ fn network(a: IpAddr, len: u8) -> IpAddr {
     }
 }
 
+/// The devices below `config`'s uplinks and downlinks on the system
+/// `inputs` describe, for [`flowtables`].
+pub fn below_configured(config: &Resolved, inputs: &crate::offload::eligible::Inputs) -> BTreeMap<String, Vec<Below>> {
+    let names = config.uplinks.iter().map(|u| u.interface.as_str());
+    inputs.below_each(names.chain(config.downlinks.iter().map(String::as_str)))
+}
+
 /// Flowtables whose device selectors match a configured uplink or downlink
 /// (FR-CT-2): by name, also for interfaces that do not exist, a trailing `*`
 /// treated as a possible prefix selector. Software and hardware offload
 /// alike. PolyWAN's own flowtable is not one of them in managed mode, where
 /// only PolyWAN writes its table (another program's flowtable there is
 /// tampering the table's comparison repairs); in external mode PolyWAN
-/// installs none, so any flowtable counts (design note 11 F2).
-pub fn flowtables(ruleset: &Value, config: &Resolved) -> Findings {
+/// installs none, so any flowtable counts (design note 11 F2). Also the
+/// devices `below` each configured interface (by name, [`Below`]): a
+/// flowtable that lists a bridge's port, a VLAN's lower device or a PPPoE
+/// line's device accelerates the interface's connections just the same
+/// (night decision 26); `below` holds what the system shows when the check
+/// runs, empty where no system is read.
+pub fn flowtables(ruleset: &Value, config: &Resolved, below: &BTreeMap<String, Vec<Below>>) -> Findings {
     let own = format!("inet {} {}", nft::TABLE, nft::FLOWTABLE);
     let managed = config.firewall.mode == FirewallMode::Managed;
     let interfaces = config
@@ -1094,7 +1107,30 @@ pub fn flowtables(ruleset: &Value, config: &Resolved) -> Findings {
                 v.error(Code::ForeignFlowtable, Object::new(ObjectKind::Flowtable, &ft), format!(
                     "flowtable {ft}: device selector {selector:?} matches the {role} {name}; flow offload between downlinks and uplinks bypasses PolyWAN's marking and is not supported (FR-CT-2)"
                 ));
+                continue;
             }
+            // The first device below that the selector matches.
+            let Some(b) = below
+                .get(*name)
+                .and_then(|b| b.iter().find(|b| crate::nftscan::matches_name(&selector, &b.device)))
+            else {
+                continue;
+            };
+            let device = &b.device;
+            let remove = if selector == *device {
+                format!("remove {device} from flowtable {ft}")
+            } else {
+                format!("change the selector {selector:?} of flowtable {ft}, which covers {device}")
+            };
+            v.summarised(
+                Code::ForeignFlowtable,
+                CheckSeverity::Error,
+                Object::new(ObjectKind::Flowtable, &ft),
+                format!("flowtable {ft} of another program accelerates {device}, {} {role} {name}", b.relation_text()),
+                format!(
+                    "Turn off that program's flow offload (on OpenWrt: Network → Firewall → Software flow offloading), or {remove}. Why: connections that flowtable accelerates skip PolyWAN's line choice and kill switch, whichever device of {name}'s stack it lists."
+                ),
+            );
         }
     }
     v
@@ -1102,10 +1138,16 @@ pub fn flowtables(ruleset: &Value, config: &Resolved) -> Findings {
 
 /// FR-CT-1, FR-CT-2, FR-NAT-4 and the writers of [`writers`] from the
 /// JSON ruleset (startup and `check-config`); `downlinks`, the networks
-/// of the downlinks' addresses (FR-NAT-4's sources).
-pub fn ruleset(ruleset: &Value, config: &Resolved, downlinks: &[ipnet::IpNet]) -> Findings {
+/// of the downlinks' addresses (FR-NAT-4's sources); `below`, the devices
+/// below the configured interfaces ([`flowtables`]).
+pub fn ruleset(
+    ruleset: &Value,
+    config: &Resolved,
+    downlinks: &[ipnet::IpNet],
+    below: &BTreeMap<String, Vec<Below>>,
+) -> Findings {
     let mut f = Findings::default();
-    f.extend(flowtables(ruleset, config));
+    f.extend(flowtables(ruleset, config, below));
     for c in nftscan::notrack_chains(ruleset) {
         f.warning(
             Code::NotrackRules,
@@ -1952,7 +1994,7 @@ mod tests {
         .map(|n| n.parse().unwrap())
         .collect();
         let warnings = |r: &Value, c: &Resolved| -> Vec<String> {
-            ruleset(r, c, &nets)
+            ruleset(r, c, &nets, &BTreeMap::new())
                 .items
                 .iter()
                 .filter(|d| d.code == Code::ForeignNat)
@@ -2020,12 +2062,16 @@ mod tests {
             r#"{"nftables":[{"flowtable":{"family":"inet","table":"f","name":"ft","dev":["lan","wana"]}}]}"#,
         )
         .unwrap();
-        assert_eq!(ruleset(&r, &cfg, &[]).errors().len(), 2, "uplink and downlink");
+        assert_eq!(
+            ruleset(&r, &cfg, &[], &BTreeMap::new()).errors().len(),
+            2,
+            "uplink and downlink"
+        );
         let r: Value = serde_json::from_str(
             r#"{"nftables":[{"flowtable":{"family":"inet","table":"f","name":"ft","dev":"wan*"}},{"flowtable":{"family":"ip","table":"g","name":"other","dev":"eth9"}}]}"#,
         )
         .unwrap();
-        let e = flowtables(&r, &cfg).errors();
+        let e = flowtables(&r, &cfg, &BTreeMap::new()).errors();
         assert_eq!(
             e.len(),
             1,
@@ -2038,7 +2084,7 @@ mod tests {
             r#"{"nftables":[{"flowtable":{"family":"inet","table":"polywan","name":"ofl_ft","dev":["lan","wana"]}},{"flowtable":{"family":"inet","table":"polywan","name":"other","dev":"lan"}}]}"#,
         )
         .unwrap();
-        let e = flowtables(&r, &cfg).errors();
+        let e = flowtables(&r, &cfg, &BTreeMap::new()).errors();
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].contains("inet polywan other"), "{e:?}");
         let external = crate::config::resolved(
@@ -2046,7 +2092,7 @@ mod tests {
         );
         // External mode installs none: PolyWAN's own is a leftover, once,
         // with its remedy (night decision 24).
-        let f = flowtables(&r, &external);
+        let f = flowtables(&r, &external, &BTreeMap::new());
         assert_eq!(f.errors().len(), 2, "{f:?}");
         let own = &f.items[0];
         assert_eq!(
@@ -2063,6 +2109,82 @@ mod tests {
         let finding = serde_json::to_value(&finding).unwrap();
         assert_eq!(finding["summary"], own.summary.as_deref().unwrap());
         assert_eq!(finding["detail"], own.message);
+    }
+
+    /// Night decision 26: another program's flowtable that lists a device
+    /// below a configured interface (OpenWrt's fw4 lists the bridge's
+    /// ports) is refused like a direct match, with its own texts; a direct
+    /// match keeps its own, and nothing below is known without a system.
+    #[test]
+    fn flowtables_below_configured_interfaces_are_refused() {
+        use crate::offload::eligible::Relation;
+        let cfg = crate::config::resolved(
+            "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
+        );
+        let at = |device: &str, relation, direct| Below {
+            device: device.into(),
+            relation,
+            direct,
+        };
+        let below = BTreeMap::from([
+            (
+                "lan".to_owned(),
+                vec![at("eth5", Relation::Port, true), at("eth6", Relation::Port, true)],
+            ),
+            (
+                "wana".to_owned(),
+                vec![at("eth9.7", Relation::Pppoe, true), at("eth9", Relation::Pppoe, false)],
+            ),
+            ("other".to_owned(), vec![at("eth7", Relation::Port, true)]),
+        ]);
+        let r: Value = serde_json::from_str(
+            r#"{"nftables":[{"flowtable":{"family":"inet","table":"fw4","name":"ft","dev":["eth5","eth9","eth7","lan"]}},{"flowtable":{"family":"ip","table":"g","name":"other","dev":"eth*"}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            flowtables(&r, &cfg, &BTreeMap::new()).errors().len() == 1,
+            "the name alone"
+        );
+        let f = flowtables(&r, &cfg, &below);
+        assert_eq!(f.errors().len(), 5, "{f:?}");
+        assert!(f.items.iter().all(|d| d.code == Code::ForeignFlowtable && d.is_error()));
+        let summaries: Vec<&str> = f.items.iter().filter_map(|d| d.summary.as_deref()).collect();
+        assert_eq!(
+            summaries,
+            [
+                "flowtable inet fw4 ft of another program accelerates eth5, a port of the bridge downlink lan",
+                "flowtable inet fw4 ft of another program accelerates eth9, a device of the PPPoE line uplink wana",
+                "flowtable ip g other of another program accelerates eth9.7, a device of the PPPoE line uplink wana",
+                "flowtable ip g other of another program accelerates eth5, a port of the bridge downlink lan",
+            ]
+        );
+        let detail = |device: &str| {
+            f.items
+                .iter()
+                .find(|d| {
+                    d.summary
+                        .as_deref()
+                        .is_some_and(|s| s.contains(&format!("accelerates {device},")))
+                })
+                .map(|d| d.message.clone())
+                .unwrap()
+        };
+        assert_eq!(
+            detail("eth5"),
+            "Turn off that program's flow offload (on OpenWrt: Network → Firewall → Software flow offloading), or remove eth5 from flowtable inet fw4 ft. Why: connections that flowtable accelerates skip PolyWAN's line choice and kill switch, whichever device of lan's stack it lists."
+        );
+        assert!(
+            detail("eth9.7")
+                .contains("or change the selector \"eth*\" of flowtable ip g other, which covers eth9.7. Why:"),
+            "{}",
+            detail("eth9.7")
+        );
+        // The direct match: the existing text, once.
+        assert!(
+            f.items
+                .iter()
+                .any(|d| d.summary.is_none() && d.message.contains("matches the downlink lan"))
+        );
     }
 
     #[test]
