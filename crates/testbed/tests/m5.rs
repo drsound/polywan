@@ -192,7 +192,17 @@ fn as64_a_wireguard_overlay_takes_the_default_stage(fam: Family) -> Result<()> {
     eprintln!("{fam}: derived and installed in {took:?}");
     assert!(
         took < Duration::from_secs(1),
-        "{fam}: derived and installed in {took:?}"
+        "{fam}: derived and installed in {took:?}\n{}",
+        f.log()
+            .lines()
+            .filter(|l| !l.contains("probe round") && !l.contains("pass waits") && !l.contains("NetworkManager"))
+            .rev()
+            .take(60)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
     );
     Ok(())
 }

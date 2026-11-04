@@ -7540,32 +7540,21 @@ impl Daemon {
         let repair = self.nft_missing || overrun_ready || withheld;
         // The core's elements and the offload objects both differ (as97:
         // an overlay's device appearing changes the transport selectors
-        // while its rescan withholds the objects): the objects' removal
-        // first, or the core's elements first with the objects as
-        // installed, and the objects alone next, so that neither replaces
-        // the table (Codex PK11B-T81).
+        // while its rescan withholds the objects): the core's elements
+        // first, the objects as installed, and the objects alone next, so
+        // that neither replaces the table (Codex PK11B-T81) and the kill
+        // switch and routing never wait for offload (an overlay's rules
+        // wait for its selector's element).
         if !repair
             && let Some(applied) = applied.clone()
             && !applied.same_structure(&table)
             && applied.without_offload().same_structure(&table.without_offload())
             && !applied.same_except_offload(&table)
         {
-            // A removal that failed waits for its backoff, the elements
-            // going first meanwhile (Codex PK11B-T89).
-            let removal_waits = self.backing_off(OFFLOAD_REMOVAL_ATTEMPT);
-            let first = match self.offload_change(&applied, &table) {
-                Some(nft::Change::RemoveOffload) if !removal_waits => Some((nft::Change::RemoveOffload, applied)),
-                _ => {
-                    let core = Arc::new(applied.with_elements_of(&table));
-                    match nft::Change::between(Some(&applied), &core, false) {
-                        c @ nft::Change::Elements(..) => Some((c, core)),
-                        _ => None,
-                    }
-                }
-            };
-            if let Some((change, table)) = first {
-                debug!("the core's elements and the offload objects changed: applied apart");
-                self.send_nft(change, table, configured, None);
+            let core = Arc::new(applied.with_elements_of(&table));
+            if let c @ nft::Change::Elements(..) = nft::Change::between(Some(&applied), &core, false) {
+                debug!("the core's elements and the offload objects changed: the elements first");
+                self.send_nft(c, core, configured, None);
                 return;
             }
         }

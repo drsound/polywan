@@ -627,9 +627,10 @@ impl Polywan {
     /// they are due: offload `active` with a pair of ends (an eligible
     /// downlink, not suspended, and another eligible interface), and the
     /// application not failing; a later report that suspends (a failed
-    /// installation, Codex PK11B-T88) ends the wait as well. Then the
-    /// desired state applied, or failing (`apply_failed`, a case's
-    /// injected failure).
+    /// installation, Codex PK11B-T88) ends the wait as well. Interfaces
+    /// whose rows have no eligibility yet (offload's plan not computed)
+    /// keep it waiting. Then the desired state applied, or failing
+    /// (`apply_failed`, a case's injected failure).
     pub fn wait_installed(&self, t: &Topology) -> Result<()> {
         self.wait_log(t, "applied", 1, Duration::from_secs(20))?;
         self.wait_log(t, "offload_changed:", 1, Duration::from_secs(20))?;
@@ -648,6 +649,14 @@ impl Polywan {
                             .count()
                     })
                 };
+                let planned = ["uplinks", "downlinks"].iter().all(|list| {
+                    s[*list]
+                        .as_array()
+                        .is_none_or(|a| a.iter().all(|x| x["offload"]["eligible"].is_boolean()))
+                });
+                if s["offload"]["state"] == "active" && !planned {
+                    return Ok(false);
+                }
                 let due = s["offload"]["state"] == "active"
                     && ends("downlinks") > 0
                     && ends("downlinks") + ends("uplinks") > 1

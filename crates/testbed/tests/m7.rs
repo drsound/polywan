@@ -1694,13 +1694,20 @@ fn as74_a_failing_removal_for_a_suspension_waits_for_its_backoff() -> Result<()>
 /// whole table, counted as the retirement's retry, so that offload is never
 /// suspended although the injection stays armed for every change of the
 /// objects alone; with it disarmed, the next suspension and resumption
-/// work from what that replacement installed.
+/// work from what that replacement installed. Then (T92) a resumption's
+/// change held before it runs, offload suspended meanwhile by a traffic-
+/// control filter (read apart from nftables, so even while the change is
+/// in flight), the change committing and failing: the table is repaired
+/// although the planner and the record then agree, so that the committed
+/// objects do not stay.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as74_a_change_of_the_objects_that_commits_and_fails_is_retried_by_a_replacement() -> Result<()> {
     let t = build();
     let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let faults = Faults::new(&mut f);
+    let hold = f.dir.join("hold");
+    f.set_env("POLYWAN_TEST_HOLD_NFT", &hold.display().to_string());
     let f = start_prepared(&t, f)?;
     wait_quiet(&t, &f)?;
     let state = |want: &'static str| move |s: &serde_json::Value| s["offload"]["state"] == want;
@@ -1762,6 +1769,36 @@ fn as74_a_change_of_the_objects_that_commits_and_fails_is_retried_by_a_replaceme
         log_tail(&f)
     );
     assert_eq!(f.status()?["offload"]["state"], "active");
+    // T92: the resumption's change held, offload suspended meanwhile.
+    suspend("held")?;
+    std::fs::write(&hold, change)?;
+    faults.arm_matching_after(change)?;
+    t.router().sh("nft delete table inet m7q")?;
+    let held = hold.with_extension("held");
+    t.wait_for("the change held", Duration::from_secs(15), || {
+        Ok(std::fs::read_to_string(&held).is_ok_and(|h| h.contains(change)))
+    })
+    .with_context(|| log_tail(&f))?;
+    t.router().sh(
+        "tc qdisc add dev wana clsact && tc filter add dev wana egress protocol ip flower ct_state +trk+est action pass",
+    )?;
+    f.wait_status(&t, "held: suspended by the filter", Duration::from_secs(10), |s| {
+        s["offload"]["state"] == "suspended" && s["offload"].to_string().contains("offload_tc_mark_filter")
+    })?;
+    std::fs::remove_file(&hold)?;
+    t.wait_for("the change committed and failed", Duration::from_secs(5), || {
+        Ok(faults.steps().iter().any(|s| *s == format!("{change} failed after")))
+    })?;
+    faults.disarm()?;
+    t.wait_for("the committed objects removed", Duration::from_secs(10), || {
+        Ok(!flowtable_exists(&t)?)
+    })
+    .with_context(|| format!("{:?}\n{}", faults.steps(), log_tail(&f)))?;
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!flowtable_exists(&t)?, "the objects stayed away while suspended");
+    t.router().sh("tc qdisc del dev wana clsact")?;
+    f.wait_status(&t, "active again", Duration::from_secs(15), state("active"))?;
+    t.wait_for("the objects back", Duration::from_secs(15), || flowtable_exists(&t))?;
     Ok(())
 }
 
