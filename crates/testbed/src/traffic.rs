@@ -549,10 +549,24 @@ impl Topology {
             .counter("inet", "tb_egress", &counter_name(uplink, family))
     }
 
-    /// Resets the harness counters of the router.
+    /// Resets the harness counters of the router. nftables 1.0.6 can fail
+    /// a reset with `EINTR` while the ruleset changes (the daemon applying
+    /// a transaction): it is tried again, a few times.
     pub fn reset_counters(&self) -> Result<()> {
-        self.router().cmd("nft", "reset counters table ip tb_observe")?;
-        self.router().cmd("nft", "reset counters table inet tb_egress")?;
+        for table in ["ip tb_observe", "inet tb_egress"] {
+            let command = format!("reset counters table {table}");
+            let mut attempt = 0;
+            loop {
+                match self.router().cmd("nft", &command) {
+                    Ok(_) => break,
+                    Err(e) if attempt < 5 && format!("{e:#}").contains("Interrupted system call") => {
+                        attempt += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
         Ok(())
     }
 }

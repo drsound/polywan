@@ -3675,14 +3675,28 @@ fn as36_ipv6_update_failing_after_the_first_insertion() -> Result<()> {
         assert_eq!(used, expected, "{what}: {:?}", tally(&r));
         Ok(())
     };
-    // A leaves, the update first rejected before any mutation.
-    faults.arm(0)?;
+    // A leaves, the update first rejected before any mutation: the
+    // balancing table's steps only, since other steps may fail first (an
+    // offload retirement after the reset of the counters above recovers
+    // on its own and would log "desired state fully applied" before A's
+    // update).
+    faults.arm_matching("ipv6 route of table 1000")?;
     t.drop_probe_echoes(Uplink::A, 1)?;
     t.wait_for("the update rejected", Duration::from_secs(15), || Ok(faults.injected()))?;
     phase(&[Uplink::A, Uplink::B], "before the boundary")?;
     faults.disarm()?;
     f.wait_log(&t, "desired state fully applied", 1, Duration::from_secs(70))?;
-    phase(&[Uplink::B], "after the boundary")?;
+    let log = || -> String {
+        f.log()
+            .lines()
+            .filter(|l| !l.contains("probe round") && !l.contains("pass waits"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        phase(&[Uplink::B], "after the boundary")
+    }))
+    .map_err(|_| anyhow::anyhow!("after the boundary failed; the daemon's log:\n{}", log()))??;
     // A comes back; the replacement fails after its first insertion. The
     // test hook hides the deletion's notification from the daemon, as a
     // kernel failure need not send one.
