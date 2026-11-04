@@ -667,18 +667,53 @@ fn proc_file(dir: &File, name: &str, bound: u64) -> Option<Vec<u8>> {
 /// of `/proc/PID/stat`'s start time.
 const USER_HZ: i64 = 100;
 
-/// The process `pid` if it is a pppd: its start (milliseconds of the boot
-/// clock), command line and real user.
-fn pppd_process(paths: &Paths, pid: u32) -> Option<(i64, Vec<String>, u32)> {
-    let dir = File::open(paths.proc.join(pid.to_string())).ok()?;
-    let stat = proc_file(&dir, "stat", 4096)?;
+/// What a candidate process is.
+#[derive(Debug, PartialEq, Eq)]
+enum Process {
+    /// A pppd of PolyWAN's network namespace: its start (milliseconds of
+    /// the boot clock), command line and real user.
+    Pppd(i64, Vec<String>, u32),
+    /// A process of another network namespace, whose PPP device of the
+    /// same name is another device: no candidate (Codex PK11B-T96).
+    Foreign,
+    /// Another program, a process that ended, or one that cannot be read.
+    Other,
+}
+
+/// What the process `pid` is ([`Process`]).
+fn pppd_process(paths: &Paths, pid: u32) -> Process {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(dir) = File::open(paths.proc.join(pid.to_string())) else {
+        return Process::Other;
+    };
+    // Each network namespace has its own `/proc/…/net` entries, so the
+    // inode of `net/dev` tells the namespace apart; `ns/net` would need
+    // ptrace access, which the service's capabilities do not give for a
+    // root pppd (measured on 7.1).
+    let own = std::fs::metadata(paths.proc.join("self/net/dev")).map(|m| m.ino());
+    let theirs = {
+        use std::os::fd::AsFd as _;
+        nix::sys::stat::fstatat(dir.as_fd(), "net/dev", nix::fcntl::AtFlags::empty()).map(|s| s.st_ino)
+    };
+    match (own, theirs) {
+        (Ok(a), Ok(b)) if a == b => {}
+        (Ok(_), Ok(_)) => return Process::Foreign,
+        _ => return Process::Other,
+    }
+    pppd_of(&dir).map_or(Process::Other, |(start, argv, uid)| Process::Pppd(start, argv, uid))
+}
+
+/// [`pppd_process`]'s checks of the process whose `/proc` directory is
+/// `dir`: a pppd's start, command line and real user.
+fn pppd_of(dir: &File) -> Option<(i64, Vec<String>, u32)> {
+    let stat = proc_file(dir, "stat", 4096)?;
     // `PID (COMM) STATE …`: the name may hold spaces and parentheses.
     let head = &stat[..stat.iter().rposition(|b| *b == b')')?];
     if head.get(head.iter().position(|b| *b == b'(')? + 1..)? != b"pppd" {
         return None;
     }
     let start = i64::try_from(crate::sockets::stat_start_time(&stat)?).ok()?;
-    let cmdline = proc_file(&dir, "cmdline", FILE_BYTES_MAX)?;
+    let cmdline = proc_file(dir, "cmdline", FILE_BYTES_MAX)?;
     let argv: Vec<String> = cmdline
         .split(|b| *b == 0)
         .filter(|w| !w.is_empty())
@@ -687,7 +722,7 @@ fn pppd_process(paths: &Paths, pid: u32) -> Option<(i64, Vec<String>, u32)> {
     if argv.first()?.rsplit('/').next() != Some("pppd") {
         return None;
     }
-    let status = String::from_utf8(proc_file(&dir, "status", 16 * 1024)?).ok()?;
+    let status = String::from_utf8(proc_file(dir, "status", 16 * 1024)?).ok()?;
     let uid = crate::checks::real_uid(&status)?;
     // pppd runs as root (set-uid or started by root): another account's
     // process named so is not one (security review 11a 3c, L1).
@@ -752,7 +787,8 @@ fn user_options(uid: u32) -> Option<Source> {
 /// and link files name, alive, a pppd, started no later than the file was
 /// written; its options as pppd read them, no file changed since it
 /// started, naming this device (its `ifname`, `unit` or `linkname` when
-/// set). Every candidate process must agree.
+/// set). Every candidate process of PolyWAN's network namespace must
+/// agree; one of another namespace is not a candidate.
 pub fn read(paths: &Paths, name: &str, ether: &dyn Fn(&str) -> bool, clock: &Clock) -> Finding {
     let tty = |w: &str| {
         use std::os::unix::fs::FileTypeExt as _;
@@ -771,11 +807,13 @@ pub fn read(paths: &Paths, name: &str, ether: &dyn Fn(&str) -> bool, clock: &Clo
     };
     let mut verdict = None;
     for (pid, written, link) in candidates(paths, name) {
-        let f = pppd_process(paths, pid)
-            .map(|(start, argv, uid)| {
+        let f = match pppd_process(paths, pid) {
+            Process::Pppd(start, argv, uid) => {
                 identified(&env, name, (start, &argv, &|| user_options(uid)), written, link, clock)
-            })
-            .unwrap_or(Finding::Unknown);
+            }
+            Process::Foreign => continue,
+            Process::Other => Finding::Unknown,
+        };
         match &verdict {
             None => verdict = Some(f),
             Some(v) if *v == f => {}

@@ -1080,9 +1080,10 @@ fn tcp_entries(m: &Machine, family: Family, port: u16) -> Result<String> {
 
 /// A long-lived flow of `family` from the LAN client to server 1 (the
 /// guest's agent, 15 s, an exchange every 50 ms): accelerated within a few
-/// exchanges when `accelerated`, never otherwise (checked for as long);
-/// the conntrack entries seen and the flow's report. The agent's standard
-/// input stays open: its end would stop the flow.
+/// exchanges when `accelerated`, never otherwise (checked until the flow
+/// ends, a last time after its report, Codex PK11B-T97); the conntrack
+/// entries seen and the flow's report. The agent's standard input stays
+/// open: its end would stop the flow.
 fn long_flow(m: &Machine, case: &str, family: Family, accelerated: bool) -> Result<(String, FlowReport)> {
     let client = format!("{}client", testbed::topology::prefix(fixture::RUN_ID));
     let port = testbed::plan::TCP_PORT;
@@ -1094,11 +1095,23 @@ fn long_flow(m: &Machine, case: &str, family: Family, accelerated: bool) -> Resu
     ))?;
     let mut seen = String::new();
     let mut offloaded = false;
-    let until = Instant::now() + Duration::from_secs(8);
+    // Its report, the last line, once it ended (a ready line comes first).
+    let ended = |m: &Machine| -> Result<bool> {
+        let out = m.sh(&format!("cat {report} 2>/dev/null || true"))?;
+        Ok(out
+            .lines()
+            .last()
+            .is_some_and(|l| serde_json::from_str::<FlowReport>(l).is_ok()))
+    };
+    let until = Instant::now() + Duration::from_secs(if accelerated { 8 } else { 25 });
     while Instant::now() < until && !offloaded {
         std::thread::sleep(Duration::from_millis(500));
+        let done = !accelerated && ended(m)?;
         seen = tcp_entries(m, family, port)?;
         offloaded = seen.contains("[OFFLOAD]");
+        if done {
+            break;
+        }
     }
     eprintln!("{}: {family}: {}", m.name(), seen.trim());
     ensure!(

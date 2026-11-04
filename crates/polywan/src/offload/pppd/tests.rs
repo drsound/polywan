@@ -308,23 +308,38 @@ fn processes_are_found_through_pid_and_link_files() {
     assert_eq!(pids, [(41, None), (43, Some("old"))]);
     let pids: Vec<u32> = candidates(&paths, "ppp1").iter().map(|c| c.0).collect();
     assert_eq!(pids, [42], "the link file of a renamed interface");
-    // A pppd process, and another program at a reused pid.
-    let process = |pid: u32, comm: &str, argv: &str| {
+    // A pppd process, and another program at a reused pid. A process's
+    // `net/dev` is PolyWAN's (the same inode) unless `foreign`.
+    std::fs::create_dir_all(proc.join("self/net")).unwrap();
+    std::fs::write(proc.join("self/net/dev"), "").unwrap();
+    let process_in = |pid: u32, comm: &str, argv: &str, foreign: bool| {
         let dir = proc.join(pid.to_string());
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("net")).unwrap();
+        if foreign {
+            std::fs::write(dir.join("net/dev"), "").unwrap();
+        } else {
+            std::fs::hard_link(proc.join("self/net/dev"), dir.join("net/dev")).unwrap();
+        }
         let fields = "S 1 1 1 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 1234 9000 200";
         std::fs::write(dir.join("stat"), format!("{pid} ({comm}) {fields}")).unwrap();
         std::fs::write(dir.join("cmdline"), argv.replace(' ', "\0") + "\0").unwrap();
         std::fs::write(dir.join("status"), "Name:\tpppd\nUid:\t0\t0\t0\t0\n").unwrap();
     };
+    let process = |pid, comm, argv| process_in(pid, comm, argv, false);
     process(41, "pppd", "/usr/sbin/pppd call dsl-provider");
     process(42, "sshd", "sshd: root");
     process(43, "pppd) (x", "pppd call x");
-    let (start, argv, uid) = pppd_process(&paths, 41).unwrap();
+    // A pppd of another network namespace, its device named alike (a PPPoE
+    // server's, or a session started with `ip netns exec`).
+    process_in(46, "pppd", "/usr/sbin/pppd call dsl-provider", true);
+    let Process::Pppd(start, argv, uid) = pppd_process(&paths, 41) else {
+        panic!("41 is a pppd");
+    };
     assert_eq!((start, argv.len(), uid), (12_340, 3, 0));
-    assert_eq!(pppd_process(&paths, 42), None);
-    assert_eq!(pppd_process(&paths, 43), None, "a name with parentheses");
-    assert_eq!(pppd_process(&paths, 45), None, "no process");
+    assert_eq!(pppd_process(&paths, 42), Process::Other);
+    assert_eq!(pppd_process(&paths, 43), Process::Other, "a name with parentheses");
+    assert_eq!(pppd_process(&paths, 45), Process::Other, "no process");
+    assert_eq!(pppd_process(&paths, 46), Process::Foreign);
     std::fs::remove_dir_all(&root).unwrap();
 }
 
