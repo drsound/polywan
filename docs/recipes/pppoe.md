@@ -105,6 +105,16 @@ table inet mss {
 }
 ```
 
+## Flow offload
+
+With [flow offload](../how-it-works.md#flow-offload) on (the default), PolyWAN accelerates the line's established connections once it knows the Ethernet device under the session, which the kernel does not tell. Here it reads it from the options of the line's pppd (`plugin pppoe.so` and `nic-wan2` in `/etc/ppp/peers/dsl`); a line of NetworkManager is identified through NetworkManager instead. The daemon's log confirms it:
+
+```text
+ppp0: a PPPoE line over wan2, as its pppd's options say
+```
+
+and `polywan status` shows the uplink as eligible. After editing the line's options, restart the connection (`poff dsl`, then `pon dsl`): PolyWAN does not trust options files changed after pppd started. On Linux 6.19 to 7.0 (Ubuntu 26.04's kernel among them) the line is not accelerated, with the reason `kernel_pppoe`, because these kernels send accelerated PPPoE packets without the provider's hardware address; its connections take the normal path, and from Linux 7.1 the line is accelerated. [PPPoE lines](../how-it-works.md#pppoe-lines) lists the cases PolyWAN cannot identify.
+
 ## What was tested
 
 The acceptance suite runs a PPPoE uplink with pppd (`plugin pppoe.so`, `unit 0`, `noipdefault`, `+ipv6`, `persist`, MTU 1492) against an rp-pppoe server, on Debian 12, Debian 13 and Ubuntu 26.04, with kernel SLAAC through `net.ipv6.conf.default.accept_ra = 2`: IPv4 and IPv6 over the session, a path joining and leaving a multi-member active set, reconnections that recreate `ppp0`, ICMP errors and path MTU discovery through the 1492-byte link. In the suite, pppd's `ip-up` script also installs a default route through `ppp0`, as `defaultroute` would.

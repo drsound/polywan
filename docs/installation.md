@@ -104,7 +104,7 @@ With a Rust toolchain (1.89 or later), `cargo install polywan` builds the latest
 
 ## Without systemd
 
-`polywan run` runs the daemon in the foreground, logging to standard error; it creates `/var/lib/polywan` and `/run/polywan` if they are missing. Under another service manager, run it as root, restart it when it exits with a status other than 0 and 78, and send SIGTERM to stop it and SIGHUP to reload its configuration (`polywan reload` reloads and waits for the result). It behaves the same as under systemd except for the sandbox, which only the unit provides. `polywan run --dry-run` is not a service mode: it computes one plan, logs it and exits.
+`polywan run` runs the daemon in the foreground, logging to standard error; it creates `/var/lib/polywan` and `/run/polywan` if they are missing. Under another service manager, run it as root, restart it when it exits with a status other than 0 and 78, and send SIGTERM to stop it and SIGHUP to reload its configuration (`polywan reload` reloads and waits for the result). After every exit of the daemon, whatever its status, run `polywan remove-offload` as root before starting it again, as the unit's `ExecStopPost=` does: it removes the flowtable of [flow offload](how-it-works.md#stopping-crashes-and-other-service-managers), which would otherwise keep accelerating connections after a crash along routes and filtering that nothing updates any more. It behaves the same as under systemd except for the sandbox, which only the unit provides. `polywan run --dry-run` is not a service mode: it computes one plan, logs it and exits.
 
 ## Changing the unit
 

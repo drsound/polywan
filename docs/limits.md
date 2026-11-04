@@ -1,0 +1,50 @@
+# Limits and compatibility
+
+What PolyWAN does not do, or does only under conditions, with the remedy where one exists. The codes that `polywan status` and `check-config` report are explained in [troubleshooting](troubleshooting.md).
+
+## Flow offload
+
+How offload works is in [how it works](how-it-works.md#flow-offload), its setting in [configuration](configuration.md#flow-offload).
+
+### Kernels
+
+| Kernel | What happens | Remedy |
+|---|---|---|
+| Before 6.1.56 within 6.1, every 6.2.y to 6.4.y, before 6.5.6 within 6.5 | Offload is `inactive` with the reason `kernel`, in every mode: these kernels lack nf_tables fixes that offload relies on. | Update the kernel to 6.1.56 or later within 6.1, 6.5.6 or later within 6.5, or any release from 6.6. |
+| Distribution kernels whose name hides the upstream release | PolyWAN reads the upstream release from `/proc/version_signature` (Ubuntu), then from the `Debian x.y.z` part of the kernel's version string (Debian's `6.1.0-54-amd64` is 6.1.190), then from the release name. Kernels that keep an earlier release number while carrying later fixes, such as openSUSE Leap 15.6's `6.4.0-150600.*`, stay below the floor. | A kernel whose release is 6.6 or later. |
+| Before 6.14 | Each retirement, and every removal of the flowtable, leaves an accelerated UDP connection 90 s of silence with the default timeouts instead of 120 s; with `"auto"`, offload is suspended when the two UDP timeouts leave less than 60 s (`offload_udp_timeout`). See [returning connections to the normal path](how-it-works.md#returning-connections-to-the-normal-path). | Keep `net.netfilter.nf_conntrack_udp_timeout_stream` at least 60 s above `net.netfilter.nf_flowtable_udp_timeout` (the defaults, 120 s and 30 s, do). |
+| Before 6.19 | A VLAN-aware bridge with a port that sends the bridge's own VLAN tagged is not eligible (`kernel_tagged_vlan`): the kernel would send the accelerated packets out of that port without the tag. Bridges whose ports send their own VLAN untagged, as Proxmox VE's VLAN-aware bridges and Incus's bridges do, are eligible on every kernel. | A kernel from 6.19, or the bridge's own VLAN untagged on that port. |
+| 6.19 to 7.0, Ubuntu 26.04's kernel among them | A PPPoE line is not eligible (`kernel_pppoe`): the kernel sends its accelerated packets with an empty destination hardware address, which the provider discards. | Linux 7.1 or later. |
+| 6.1.0 to 6.1.31, every 6.2.y, 6.3.0 to 6.3.5 | The kernel refuses to delete an accelerated conntrack entry. PolyWAN's own offload is inactive on these kernels, so such entries can only come from another program's flowtable; UDP recovery and `reset-udp-flows` count them as refused and try again. | A kernel at or above offload's floor. |
+| Every supported kernel, up to at least 7.3-rc7 | A defect can make a connection accelerated again after a route change lose its conntrack entry about a day later; PolyWAN avoids it by retiring in two steps, and two rare paths remain. See [a kernel defect and its workaround](how-it-works.md#a-kernel-defect-and-its-workaround). | None needed; the status's count of accelerated connections is approximate. |
+
+### Interfaces
+
+- Bonds, VLANs over a bridge, stacked VLANs, 802.1ad VLANs, VRF devices, macvlan, ports of DSA switches, tunnels and VPN interfaces are never accelerated (`unsupported_device`); their traffic takes the normal path. See [interfaces that can be accelerated](how-it-works.md#interfaces-that-can-be-accelerated).
+- PPPoE run by a user-mode client, and PPP links that are not PPPoE, are never accelerated (`ppp_not_pppoe`).
+- A kernel-mode PPPoE line is accelerated only when PolyWAN can tell which Ethernet device it runs over, from NetworkManager or from the line's pppd (`ppp_unidentified` otherwise). It cannot for options it does not know or cannot read (`~/.ppprc` under the packaged unit included), for options files changed after pppd started, for a PPP device renamed after pppd started, and after a clock step that happened before PolyWAN first started in that boot. See [PPPoE lines](how-it-works.md#pppoe-lines). Remedy: start the line with NetworkManager, or with pppd and its options on the command line or in `/etc/ppp/peers`, and restart it after editing them.
+- To identify a line, PolyWAN reads, as root, the options files of its pppd, the `~/.ppprc` of the account that started it included, also when that file is a link to another file; what it reads shows only in whether the line is identified.
+- On a bridge whose clients change their hardware address or port very often, each change returns accelerated connections to the normal path; set `offload = false` on that interface. Beyond 16 384 addresses of each kind on the eligible interfaces, every new address does the same (`offload_neighbour_overflow`).
+
+### Connections
+
+- Accelerated packets skip the firewall's rules after a connection's first packets: rules that act on some packets of established connections suspend offload with `"auto"` (see [flow offload is suspended](troubleshooting.md#flow-offload-is-suspended)). Two kinds are deliberately not reported: rules that match only TCP SYN packets, which a SYN arriving on an already accelerated connection skips, and drops of IPv6 packets with a type 0 routing header (RH0), which an already accelerated connection's RH0 packets skip.
+- Counters and logging in other tables miss accelerated packets; accelerated TCP connections are tracked with relaxed window checking for the rest of their life.
+- After a change that moves connections, those already accelerated may keep their previous route for a short interval (median 69 ms, maximum 413 ms measured on a Raspberry Pi 4 with 1 000 connections); see [the routing interval](how-it-works.md#returning-connections-to-the-normal-path).
+- A new connection that reuses the exact addresses and ports of one that ended less than 30 s earlier inherits its evidence until the next retirement.
+- Connections with a conntrack helper, UDP flows whose data travel only in the reply direction, fragments, path MTU signalling and IPv6 extension headers take the normal path. After a retirement, connections that only receive never return to the shortcut.
+- A full evidence set (16 384 entries per interface, family, protocol and direction) leaves new connections on the normal path (`offload_evidence_pressure`).
+
+### IPsec
+
+- Connections that IPsec protects are never accelerated; other connections on the same line are.
+- A tunnel that comes up while a connection to its networks is accelerated lets that connection's packets through in cleartext until the retirement that its policies cause.
+- Policies written by hand that protect only the packets arriving from the peer (IKE daemons never install them) do not keep their connections off the shortcut, whose accelerated packets from the peer then skip the policy check.
+- strongSwan's routing rule at priority 220 is reported as a rule before PolyWAN's (`foreign_rule_before_range`); `charon.routing_table = 0` removes it. See [IPsec and flow offload](how-it-works.md#ipsec-and-flow-offload).
+
+### Starting and stopping
+
+- After any exit of the daemon, `polywan remove-offload` must run, which the packaged unit does; under another service manager, run it yourself after every exit (see [stopping, crashes and other service managers](how-it-works.md#stopping-crashes-and-other-service-managers)). It does nothing while another PolyWAN process holds the instance lock; the next start then removes what is left. A kernel panic or a power loss leaves nothing behind.
+- Empty offload chains and sets may remain after `remove-offload` until the next start; they accelerate nothing.
+- Right after a start, the status can show offload `active` a moment before the flowtable is installed.
+- Offload needs the managed firewall mode and at least one downlink: in external mode and in host mode it is `inactive`.

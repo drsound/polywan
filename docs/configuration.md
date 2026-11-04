@@ -396,4 +396,30 @@ No cleanup is needed: the daemon finds its installation and adopts it, and estab
 
 ## Flow offload
 
-nftables flowtables must not offload traffic between downlinks and uplinks: offloaded packets skip PolyWAN's marking, and PolyWAN's guarantees do not hold for them. Startup, reload and `check-config` refuse a flowtable whose devices name a configured uplink or downlink, whatever its flags, and a running daemon that finds one reports the status `degraded` (`foreign_flowtable`). A flowtable listing a device below a configured interface (a bridge's port, the device below a VLAN, a PPPoE line's Ethernet device) is refused and reported the same way; below a bond, or a PPP line PolyWAN cannot identify, it is just as forbidden but not detected. See [living with your own ruleset](how-it-works.md#living-with-your-own-ruleset).
+```toml
+[routing]
+# "auto" (the default): accelerate established forwarded connections where
+# possible, and suspend by itself while something incompatible is present.
+# "on": accelerate also where "auto" suspends on a finding it cannot confirm.
+# "off": never accelerate.
+flow_offload = "auto"
+
+[[downlink]]
+interface = "br-lan"
+
+[[downlink]]
+# A guest network whose clients move between access points all the time:
+# its traffic stays on the normal path.
+interface = "br-guest"
+offload = false
+```
+
+`flow_offload` chooses PolyWAN's own software flow offload, which forwards the packets of established connections between the downlinks and the uplinks through a shortcut that saves processor time; [how it works](how-it-works.md#flow-offload) explains what it accelerates and what it changes.
+
+- `"auto"` (the default) accelerates where it can, and suspends the acceleration by itself, with a warning, while it detects something incompatible (the causes are in [troubleshooting](troubleshooting.md#flow-offload-is-suspended)) and during storms of route or ruleset changes; it resumes by itself once the cause is gone.
+- `"on"` accelerates also where `"auto"` would suspend on a finding that PolyWAN cannot confirm, or on a storm: use it only after checking that the rules it warns about do not need every packet of established connections. What PolyWAN can confirm keeps offload off in every mode: NFQUEUE rules reached by established forwarded traffic, filtering of the bridge family on a listed bridge, conntrack zones other than the default, and another program's flowtable over a configured interface.
+- `"off"` never accelerates.
+
+Offload needs `firewall.mode = "managed"` (in external mode `"auto"` stays off with a note in the status, and `"on"` is refused), at least one `[[downlink]]` (in host mode there is nothing to accelerate, and `"on"` gives the warning `flow_offload_ignored`), and a kernel that has the fixes it relies on: 6.1.56 or later within 6.1, 6.5.6 or later within 6.5, or any release from 6.6 (see [limits and compatibility](limits.md#flow-offload)). `offload = false` on an `[[uplink]]` or a `[[downlink]]` keeps that interface's traffic on the normal path; which interfaces can be accelerated is in [how it works](how-it-works.md#interfaces-that-can-be-accelerated).
+
+**Flowtables of other programs** must not offload traffic between downlinks and uplinks: packets they offload skip PolyWAN's marking and the retirements that keep accelerated connections on the current routing, and PolyWAN's guarantees do not hold for them. Startup, reload and `check-config` refuse a flowtable of another program whose devices name a configured uplink or downlink, whatever its flags, and a running daemon that finds one reports the status `degraded` (`foreign_flowtable`); while one is there, PolyWAN's own offload stays off. A flowtable listing a device below a configured interface (a bridge's port, the device below a VLAN, a PPPoE line's Ethernet device) is refused and reported the same way; below a bond, or a PPP line PolyWAN cannot identify, it is just as forbidden but not detected. See [living with your own ruleset](how-it-works.md#living-with-your-own-ruleset).

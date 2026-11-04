@@ -7,5 +7,6 @@
 - [API, command line and access](api.md): the control and status sockets, the commands, every endpoint and field, metrics, accounts.
 - [Email notifications](email.md): the supported msmtp configuration and how sending works.
 - [Troubleshooting](troubleshooting.md): by symptom.
+- [Limits and compatibility](limits.md): what PolyWAN does not do, or does only under conditions, with the remedies.
 
 The specification the code is built and tested against is [SPEC.md](../SPEC.md); the changes of each release are in [CHANGELOG.md](../CHANGELOG.md).
