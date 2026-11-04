@@ -110,7 +110,7 @@ pub fn published(
             Severity::Degraded,
             Object::new(ObjectKind::Offload, "offload"),
             "offload removal failed: guarantees unavailable",
-            "Look in the log for the nftables error, and once it is fixed run `polywan remove-offload`; PolyWAN also retries by itself. Why: PolyWAN could not remove its flowtable, or could not verify by reading it back that it is gone, so connections accelerated before may still skip PolyWAN's line choice and kill switch.",
+            "PolyWAN retries by itself; if this lasts, look in the log for the nftables error and fix it. If it cannot be fixed while PolyWAN runs, stop PolyWAN: its stop removes the flowtable, and the `polywan remove-offload` its service runs afterwards tries again (while PolyWAN runs, `remove-offload` does nothing). Why: PolyWAN could not remove its flowtable, or could not verify by reading it back that it is gone, so connections accelerated before may still skip PolyWAN's line choice and kill switch.",
             since.to_owned(),
         )));
     }
@@ -390,6 +390,17 @@ mod tests {
                 Code::OffloadResync,
                 Code::OffloadNeighbourOverflow
             ]
+        );
+        // `remove-offload` skips while the daemon holds the instance lock:
+        // the remedy is the daemon's own retry, then stopping it.
+        let detail = serde_json::to_value(&p.findings[0]).unwrap()["detail"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(detail.starts_with("PolyWAN retries by itself;"), "{detail}");
+        assert!(
+            detail.contains("stop PolyWAN") && detail.contains("while PolyWAN runs, `remove-offload` does nothing"),
+            "{detail}"
         );
     }
 }
