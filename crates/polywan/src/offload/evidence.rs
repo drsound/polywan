@@ -52,6 +52,15 @@ pub struct Failures {
 }
 
 impl Failures {
+    /// Counters `names` created anew by a change of the offload objects
+    /// alone (Codex PK11B-T90): the next reading counts them from zero; the
+    /// others keep their baselines.
+    pub fn renew<'a>(&mut self, names: impl IntoIterator<Item = &'a String>) {
+        for n in names.into_iter().filter(|n| set_of(n).is_some()) {
+            self.last.insert(n.clone(), 0);
+        }
+    }
+
     /// A table replacement with the counters `names` resets them: the next
     /// reading counts from zero, also for counters the table adds.
     pub fn restart<'a>(&mut self, names: impl IntoIterator<Item = &'a String>) {
@@ -181,6 +190,19 @@ mod tests {
         f.restart(&["ofl_f_o_0_4tcp".to_owned(), "fw_seen_0_ipv4".to_owned()]);
         f.read(30_000, &reading(4));
         assert_eq!(f.total(), 7, "counted from zero after a replacement");
+    }
+
+    /// Codex PK11B-T90: a counter re-created by a change of the objects
+    /// alone counts from zero, above its old value too; the others keep
+    /// their baselines.
+    #[test]
+    fn a_renewed_counter_counts_from_zero_the_others_keep_their_baseline() {
+        let mut f = Failures::default();
+        let two = |a: u64, b: u64| BTreeMap::from([("ofl_f_o_0_4tcp".to_owned(), a), ("ofl_f_o_1_4tcp".to_owned(), b)]);
+        f.read(0, &two(100, 50));
+        f.renew(&["ofl_f_o_1_4tcp".to_owned()]);
+        f.read(10_000, &two(103, 120));
+        assert_eq!((f.of("ofl_o_0_4tcp"), f.of("ofl_o_1_4tcp")), (3, 120));
     }
 
     #[test]

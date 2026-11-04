@@ -1633,6 +1633,138 @@ fn as74_a_failed_retry_with_the_objects_suspends_as_the_retirement() -> Result<(
     Ok(())
 }
 
+/// A foreign forward rule queueing established traffic, which suspends
+/// offload (FR-OFL-7, `offload_nfqueue`) until it is deleted.
+const QUEUE_RULE: &str = "nft add table inet m7q && nft add chain inet m7q f '{ type filter hook forward priority 0; }' \
+     && nft add rule inet m7q f ct state established queue num 7 bypass";
+
+/// FR-OFL-9 (Codex PK11B-T89): a suspension removes the objects by name;
+/// when that removal keeps failing, it is retried under its backoff (1 s,
+/// then doubling), not at every pass, and `offload_removal_failed` is
+/// reported; once it succeeds, the objects are gone and the rest of the
+/// table stayed.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_a_failing_removal_for_a_suspension_waits_for_its_backoff() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let faults = Faults::new(&mut f);
+    let f = start_prepared(&t, f)?;
+    wait_quiet(&t, &f)?;
+    let removal = "remove the offload objects";
+    faults.arm_matching(removal)?;
+    t.router().sh(QUEUE_RULE)?;
+    let failed = || {
+        faults
+            .steps()
+            .iter()
+            .filter(|s| *s == &format!("{removal} failed"))
+            .count()
+    };
+    t.wait_for("the removal failing", Duration::from_secs(5), || Ok(failed() >= 1))
+        .with_context(|| format!("{:?}\n{}", faults.steps(), log_tail(&f)))?;
+    let first = std::time::Instant::now();
+    std::thread::sleep(Duration::from_secs(4));
+    let attempts = failed();
+    let elapsed = first.elapsed();
+    // At 0, 1 and 3 s (and 7): at most one more for scheduling.
+    assert!(
+        (2..=4).contains(&attempts),
+        "{attempts} attempts in {elapsed:?}: {:?}",
+        faults.steps()
+    );
+    f.wait_status(&t, "offload_removal_failed", Duration::from_secs(3), |s| {
+        common::finding(s, Code::OffloadRemovalFailed).is_some()
+    })?;
+    faults.disarm()?;
+    t.wait_for("the objects removed", Duration::from_secs(10), || {
+        Ok(!flowtable_exists(&t)?)
+    })
+    .with_context(|| log_tail(&f))?;
+    t.router().sh("nft delete table inet m7q")?;
+    t.wait_for("the objects back", Duration::from_secs(15), || flowtable_exists(&t))
+        .with_context(|| log_tail(&f))?;
+    Ok(())
+}
+
+/// FR-OFL-9 (Codex PK11B-T91): a change of the offload objects alone that
+/// commits and then reports a failure (as an `nft_path` that exits
+/// non-zero after its transaction; injected by the `after:` test hook)
+/// leaves the objects the kernel holds unknown: the retry replaces the
+/// whole table, counted as the retirement's retry, so that offload is never
+/// suspended although the injection stays armed for every change of the
+/// objects alone; with it disarmed, the next suspension and resumption
+/// work from what that replacement installed.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as74_a_change_of_the_objects_that_commits_and_fails_is_retried_by_a_replacement() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let faults = Faults::new(&mut f);
+    let f = start_prepared(&t, f)?;
+    wait_quiet(&t, &f)?;
+    let state = |want: &'static str| move |s: &serde_json::Value| s["offload"]["state"] == want;
+    let suspend = |label: &str| -> Result<()> {
+        t.router().sh(QUEUE_RULE)?;
+        f.wait_status(
+            &t,
+            &format!("{label}: suspended"),
+            Duration::from_secs(10),
+            state("suspended"),
+        )?;
+        t.wait_for(&format!("{label}: removed"), Duration::from_secs(10), || {
+            Ok(!flowtable_exists(&t)?)
+        })
+        .with_context(|| log_tail(&f))?;
+        Ok(())
+    };
+    let resume = |label: &str| -> Result<()> {
+        t.router().sh("nft delete table inet m7q")?;
+        f.wait_status(
+            &t,
+            &format!("{label}: active"),
+            Duration::from_secs(15),
+            state("active"),
+        )?;
+        t.wait_for(&format!("{label}: resumed"), Duration::from_secs(15), || {
+            flowtable_exists(&t)
+        })
+        .with_context(|| format!("{:?}\n{}", faults.steps(), log_tail(&f)))?;
+        wait_quiet(&t, &f)
+    };
+    let change = "change the offload objects";
+    suspend("first")?;
+    faults.arm_matching_after(change)?;
+    resume("first")?;
+    faults.disarm()?;
+    let steps = faults.steps();
+    let (failed, replaced) = (
+        steps.iter().position(|s| *s == format!("{change} failed after")),
+        steps
+            .iter()
+            .position(|s| s.starts_with("apply the nftables table with the offload objects")),
+    );
+    assert!(
+        failed.is_some() && failed < replaced,
+        "the change committed and failed, then a replacement: {steps:?}"
+    );
+    assert_eq!(
+        steps.iter().filter(|s| *s == change).count(),
+        1,
+        "never a second change of the objects alone: {steps:?}"
+    );
+    suspend("again")?;
+    resume("again")?;
+    let log = f.log();
+    assert!(
+        !log.contains("offload_retirement_failed") && !log.contains("offload_install_failed"),
+        "{}",
+        log_tail(&f)
+    );
+    assert_eq!(f.status()?["offload"]["state"], "active");
+    Ok(())
+}
+
 /// FR-OFL-5 as amended (Codex PK11B-T19): another program deletes
 /// PolyWAN's table between a replacement's two phases; the second fails
 /// instead of creating a table holding only the offload objects, and the

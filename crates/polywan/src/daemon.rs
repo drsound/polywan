@@ -647,7 +647,13 @@ struct Daemon {
     /// replacements dispatched when it was (a replacement resets the
     /// counters: a reading that may span one is discarded); when the next
     /// one is due.
-    counters_flight: Option<(u64, u64)>,
+    /// The counters' reading in flight: its sequence number, the count of
+    /// replacements and of changes of the offload objects alone dispatched
+    /// when it began (Codex PK11B-T90).
+    counters_flight: Option<(u64, u64, u64)>,
+    /// Changes of the offload objects alone dispatched: they may re-create
+    /// failure counters, so that a reading across one skips them.
+    offload_changes_dispatched: u64,
     /// A reading of the counters waits for the replacement in flight
     /// (Fable PK11A-F22).
     counters_after: bool,
@@ -1480,6 +1486,7 @@ pub async fn run(opts: Options) -> Result<()> {
         marked: Vec::new(),
         windows: crate::bootstrap::Windows::default(),
         counters_flight: None,
+        offload_changes_dispatched: 0,
         counters_after: false,
         next_counters: Instant::now() + forwarding::READ_EVERY,
         file_check: false,
@@ -3040,7 +3047,7 @@ impl Daemon {
         }
         // A reading during a replacement could list the counters before it
         // and arrive after it (Codex PK11A-R12): it follows the completion.
-        if self.nft_flight.as_ref().is_some_and(|f| f.replace) {
+        if self.nft_flight.as_ref().is_some_and(|f| f.replace || f.offload_only) {
             self.counters_after = true;
             return;
         }
@@ -3052,7 +3059,9 @@ impl Daemon {
             record: self.cfg.routing.overlay_kill_switch,
         };
         match self.lanes.inspect(job) {
-            Ok(()) => self.counters_flight = Some((seq, self.replacements_dispatched)),
+            Ok(()) => {
+                self.counters_flight = Some((seq, self.replacements_dispatched, self.offload_changes_dispatched));
+            }
             Err(Lost::Full) => {}
             Err(Lost::Closed) => self.lost(),
         }
@@ -3064,7 +3073,7 @@ impl Daemon {
         counters: std::result::Result<serde_json::Value, String>,
         chains: Option<std::result::Result<serde_json::Value, String>>,
     ) {
-        let Some((_, replacements)) = self.counters_flight.take_if(|(s, _)| *s == seq) else {
+        let Some((_, replacements, offload_changes)) = self.counters_flight.take_if(|(s, ..)| *s == seq) else {
             return;
         };
         // A replacement dispatched since may have reset the counters while
@@ -3092,7 +3101,10 @@ impl Daemon {
         };
         self.forward_watch.read(now, &forwarding::counts(&packets), up);
         self.rejections.read(now, &packets);
-        self.evidence_failures(now, &packets);
+        // Failure counters re-created meanwhile: the next reading.
+        if offload_changes == self.offload_changes_dispatched {
+            self.evidence_failures(now, &packets);
+        }
         if self.cfg.routing.overlay_kill_switch {
             self.ks.read(std::time::SystemTime::now(), &listing, packets);
         }
@@ -7538,8 +7550,11 @@ impl Daemon {
             && applied.without_offload().same_structure(&table.without_offload())
             && !applied.same_except_offload(&table)
         {
+            // A removal that failed waits for its backoff, the elements
+            // going first meanwhile (Codex PK11B-T89).
+            let removal_waits = self.backing_off(OFFLOAD_REMOVAL_ATTEMPT);
             let first = match self.offload_change(&applied, &table) {
-                Some(nft::Change::RemoveOffload) => Some((nft::Change::RemoveOffload, applied)),
+                Some(nft::Change::RemoveOffload) if !removal_waits => Some((nft::Change::RemoveOffload, applied)),
                 _ => {
                     let core = Arc::new(applied.with_elements_of(&table));
                     match nft::Change::between(Some(&applied), &core, false) {
@@ -7560,6 +7575,11 @@ impl Daemon {
             && applied.same_except_offload(&table)
             && let Some(change) = self.offload_change(&applied, &table)
         {
+            // A removal that failed waits for its backoff (Codex
+            // PK11B-T89); nothing else differs meanwhile.
+            if matches!(change, nft::Change::RemoveOffload) && self.backing_off(OFFLOAD_REMOVAL_ATTEMPT) {
+                return;
+            }
             let to = if matches!(change, nft::Change::RemoveOffload) {
                 applied
             } else {
@@ -7570,6 +7590,19 @@ impl Daemon {
         }
         let change = nft::Change::between(applied.as_deref(), &table, repair);
         self.send_nft(change, table, configured, None);
+    }
+
+    /// A change of the offload objects alone failed with no verified
+    /// outcome (Codex PK11B-T91): the inventory is unknown, so the next
+    /// application carrying the objects replaces the table, counted as the
+    /// failed retirement's retry.
+    fn offload_inventory_lost(&mut self, flight: &NftFlight) {
+        if flight.offload_only
+            && let Some(rt) = self.offload.as_mut()
+        {
+            rt.installed = None;
+            rt.retry_by_replacement = rt.retry.is_some();
+        }
     }
 
     /// The change for a difference of the offload objects alone from the
@@ -7668,6 +7701,9 @@ impl Daemon {
                 }
                 if replace {
                     self.replacements_dispatched += 1;
+                }
+                if offload_only {
+                    self.offload_changes_dispatched += 1;
                 }
                 if replace && self.overrun_due {
                     self.overrun_attempt = Some(Instant::now());
@@ -7851,6 +7887,9 @@ impl Daemon {
             // suspension's end (Fable PK11A-F24). Only the objects change,
             // unless the table must be replaced (Codex PK11B-T81).
             let (change, table) = match self.offload_change(&applied, &table) {
+                // A removal that failed waits for its backoff (Codex
+                // PK11B-T89).
+                Some(nft::Change::RemoveOffload) if self.backing_off(OFFLOAD_REMOVAL_ATTEMPT) => return,
                 Some(nft::Change::RemoveOffload) => (nft::Change::RemoveOffload, applied),
                 Some(c) => (c, table),
                 None => (nft::Change::Replace(Arc::clone(&table)), table),
@@ -8515,6 +8554,11 @@ impl Daemon {
                 // What the kernel holds after a failed replacement is
                 // unknown, as below.
                 self.nft_missing |= flight.replace;
+                // After a failed change of the objects alone, which objects
+                // the kernel holds is unknown (a wrapper may have committed
+                // them and failed): the retry replaces the table, counted
+                // as the retirement's retry (Codex PK11B-T91).
+                self.offload_inventory_lost(&flight);
             }
             Err(error) => {
                 if suspend {
@@ -8528,6 +8572,7 @@ impl Daemon {
                 // committed before the failure): no longer the table
                 // applied, until a replacement succeeds (CG-R15).
                 self.nft_missing = true;
+                self.offload_inventory_lost(&flight);
                 let op = match flight.retire_only() {
                     true => "retire the offload objects".to_owned(),
                     false => Op::ApplyNft.to_string(),
@@ -8568,6 +8613,23 @@ impl Daemon {
         // a replacement starts it again, a retirement or a change of the
         // objects adds to it.
         if let Some(rt) = self.offload.as_mut() {
+            // The failure counters it declared start from zero (Codex
+            // PK11B-T90): the inventory before it is the one it was
+            // rendered over.
+            if flight.offload_only {
+                let before = rt
+                    .installed
+                    .as_deref()
+                    .map(|t| t.counters.as_slice())
+                    .unwrap_or_default();
+                let declared: Vec<String> = table
+                    .counters
+                    .iter()
+                    .filter(|c| nft::offload_chain(&c.name) && !before.contains(c))
+                    .map(|c| c.name.clone())
+                    .collect();
+                rt.failures.renew(&declared);
+            }
             if flight.replace {
                 rt.installed = table
                     .flowtable

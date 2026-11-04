@@ -541,6 +541,14 @@ impl Faults {
         Ok(())
     }
 
+    /// Every step whose name contains `text` runs, then reports a failure
+    /// (`after:`), until disarmed.
+    pub fn arm_matching_after(&self, text: &str) -> Result<()> {
+        let _ = std::fs::remove_file(self.steps_path());
+        std::fs::write(&self.path, format!("after:{text}"))?;
+        Ok(())
+    }
+
     /// Like [`Faults::arm_matching`], and a failing route replacement also
     /// removes the route: the empty-table outcome of an IPv6 multipath
     /// replacement that fails after the first insertion (FR-ROUTE-2).

@@ -218,6 +218,36 @@ pub fn step(name: impl std::fmt::Display) -> Result<(), Injected> {
     result
 }
 
+/// `after:TEXT` in the failure-injection file: a step whose name holds
+/// TEXT runs, and then reports a failure, as an `nft_path` that commits and
+/// exits non-zero would (Codex PK11B-T91); recorded as `NAME failed after`.
+/// [`step`] lets such a step proceed.
+#[cfg(feature = "test-hooks")]
+pub fn after(name: impl std::fmt::Display) -> Result<(), Injected> {
+    use std::io::Write;
+
+    let Some(path) = std::env::var_os("POLYWAN_TEST_FAULTS").map(std::path::PathBuf::from) else {
+        return Ok(());
+    };
+    let name = name.to_string();
+    let control = std::fs::read_to_string(&path).unwrap_or_default();
+    let Some(text) = control.trim().strip_prefix("after:") else {
+        return Ok(());
+    };
+    if !name.contains(text) {
+        return Ok(());
+    }
+    let mut steps = path.into_os_string();
+    steps.push(".steps");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(steps) {
+        let _ = writeln!(f, "{name} failed after");
+    }
+    Err(Injected {
+        message: format!("failure injected after {name}"),
+        removes_route: false,
+    })
+}
+
 /// The table whose route an `empty:` failure removed: the daemon ignores
 /// the deletion's notification, as a kernel failure need not send one, so
 /// that only the re-read of the table corrects its view (AS-36).
@@ -309,6 +339,11 @@ pub fn receive_buffer(default: usize) -> usize {
 
 #[cfg(not(feature = "test-hooks"))]
 pub fn step(_name: impl std::fmt::Display) -> Result<(), Injected> {
+    Ok(())
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn after(_name: impl std::fmt::Display) -> Result<(), Injected> {
     Ok(())
 }
 

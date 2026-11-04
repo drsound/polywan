@@ -972,7 +972,9 @@ async fn run_step(nft: &Path, step: &str, render: impl FnOnce(u64) -> Result<Str
         .and_then(|()| crate::state::boottime_ms().map_err(|e| format!("reading CLOCK_BOOTTIME: {e}")))
         .and_then(render);
     match text {
-        Ok(t) => nftctl::apply(nft, &t).await,
+        Ok(t) => nftctl::apply(nft, &t)
+            .await
+            .and_then(|()| crate::test_hooks::after(step).map_err(|e| e.to_string())),
         Err(e) => Err(e),
     }
 }
