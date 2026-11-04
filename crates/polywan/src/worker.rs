@@ -704,9 +704,14 @@ pub struct ReloadContext {
     /// The digest the requester read; the reload is refused when the bytes
     /// captured differ (FR-CFG-9).
     pub if_digest: Option<String>,
-    /// The devices below each device when the reload was requested, which
-    /// the flowtable check compares for the proposed interfaces (FR-CT-2).
-    pub below: std::collections::BTreeMap<String, Vec<crate::offload::eligible::Below>>,
+    /// The links, the bridges' VLANs, the clock offsets the daemon saw and
+    /// NetworkManager's PPP findings when the reload was requested: the
+    /// flowtable check compares the devices below the proposed interfaces,
+    /// its PPP devices identified for it (FR-CT-2, night decision 26).
+    pub links: std::collections::BTreeMap<u32, crate::netlink::msg::ObservedLink>,
+    pub bridge_vlans: std::collections::BTreeMap<u32, crate::netlink::msg::BridgeVlans>,
+    pub ppp_clock: crate::offload::pppd::Clock,
+    pub network_manager: Option<std::collections::BTreeMap<String, crate::offload::ppp::Finding>>,
 }
 
 /// A configuration resolved with its warnings, or the findings that refuse
@@ -811,7 +816,10 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
         local_addresses,
         bindings,
         if_digest,
-        below,
+        links,
+        bridge_vlans,
+        ppp_clock,
+        network_manager,
     } = running;
     let loaded = tokio::task::spawn_blocking(move || {
         let (digest, result) = validate_file(
@@ -871,6 +879,9 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
     };
     match proposed {
         Ok(r) => {
+            // The proposed configuration's PPP devices, identified for it.
+            let ppp = crate::offload::PppOnce::read(&new, &links, ppp_clock, async { network_manager }).await;
+            let below = checks::below_configured(&new, &ppp.inputs(&links, &bridge_vlans));
             let found = checks::flowtables(&r, &new, &below);
             if found.has_errors() {
                 return reject(found.items, Some(listing));

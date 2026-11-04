@@ -39,6 +39,7 @@ use crate::nft;
 use crate::nftctl;
 use crate::nftscan;
 use crate::observer;
+use crate::offload::PppOnce;
 use crate::offload::retire::Cause;
 use crate::plan::{self, Input, Layout, PathInput, RuleKind};
 use crate::probe;
@@ -1383,8 +1384,8 @@ pub async fn run(opts: Options) -> Result<()> {
     // FR-CT-2 compares the devices below the configured interfaces too,
     // a PPPoE line's as identified now (night decision 26).
     let below = {
-        let ppp = PppOnce::read(&cfg, &system, state::runtime_dir(&opts.lock)).await;
-        checks::below_configured(&cfg, &ppp.inputs(&system))
+        let ppp = ppp_once(&cfg, &system, state::runtime_dir(&opts.lock)).await;
+        checks::below_configured(&cfg, &ppp.inputs(&system.links, &system.bridge_vlans))
     };
     let (mut findings, ..) = system_findings(&system, &cfg, &below).await;
     // FR-CFG-16, FR-ROUTE-7: the overlays as the system shows them.
@@ -2097,8 +2098,8 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
         .await
         .map_err(|e| anyhow::anyhow!("dump: {e}"))?
         .system;
-    let ppp = PppOnce::read(cfg, &system, runtime_dir).await;
-    let below = checks::below_configured(cfg, &ppp.inputs(&system));
+    let ppp = ppp_once(cfg, &system, runtime_dir).await;
+    let below = checks::below_configured(cfg, &ppp.inputs(&system.links, &system.bridge_vlans));
     let (found, ruleset, generation) = system_findings(&system, cfg, &below).await;
     f.extend(found);
     let devices = crate::overlay::read_devices(cfg, &system).await;
@@ -2282,62 +2283,17 @@ async fn system_findings(
     (f, listing, generation)
 }
 
-/// The configured PPP devices' identification (FR-OFL-3) and the PPPoE
-/// sessions' devices, read once as the daemon reads them at its first
-/// pass: NetworkManager, pppd's files, this boot's clock record read,
-/// never written. Nothing is read without a configured PPP device.
-#[derive(Default)]
-struct PppOnce {
-    ppp: BTreeMap<String, crate::offload::ppp::PppIdentity>,
-    sessions: BTreeSet<String>,
-}
-
-impl PppOnce {
-    async fn read(cfg: &Resolved, system: &System, runtime_dir: &Path) -> PppOnce {
-        use crate::offload;
-        let names = nft::Snapshot::from_config(cfg);
-        let configured = offload::Runtime::ppp_configured(&names, &system.links);
-        if configured.is_empty() {
-            return PppOnce::default();
-        }
-        let kernel = offload::kernel::Release::running();
-        let mut rt = offload::Runtime::new(kernel.clone());
-        let nm = crate::managers::read_once().await.and_then(|n| n.ppp);
-        let ether = system
-            .links
-            .values()
-            .filter(|l| l.stack.ether)
-            .map(|l| l.name.clone())
-            .collect();
-        let clock = state::boot_id().map_or_else(
-            |_| offload::pppd::Clock::default(),
-            |b| offload::pppd::Clock::load(runtime_dir, &b).unrecorded(),
-        );
-        let asked = configured.clone();
-        let read = tokio::time::timeout(
-            offload::READ_DEADLINE,
-            tokio::task::spawn_blocking(move || offload::read(asked, ether, clock, kernel)),
-        )
-        .await;
-        match read {
-            Ok(Ok(r)) => rt.take_read(r),
-            _ => rt.read_failed(configured.clone()),
-        }
-        PppOnce {
-            ppp: rt.ppp_identities(&configured, nm.as_ref()),
-            sessions: rt.pppoe_sessions,
-        }
-    }
-
-    /// The eligibility's inputs on `system`.
-    fn inputs<'a>(&'a self, system: &'a System) -> crate::offload::eligible::Inputs<'a> {
-        crate::offload::eligible::Inputs {
-            links: &system.links,
-            ppp: &self.ppp,
-            pppoe_devices: &self.sessions,
-            bridge_vlans: &system.bridge_vlans,
-        }
-    }
+/// `cfg`'s PPP devices on `system` identified once, as the daemon does at
+/// its first pass (NetworkManager, pppd's files, this boot's clock record
+/// in `runtime_dir` read, never written): startup's and online
+/// `check-config`'s.
+async fn ppp_once(cfg: &Resolved, system: &System, runtime_dir: &Path) -> PppOnce {
+    let clock = state::boot_id().map_or_else(
+        |_| crate::offload::pppd::Clock::default(),
+        |b| crate::offload::pppd::Clock::load(runtime_dir, &b),
+    );
+    let nm = async { crate::managers::read_once().await.and_then(|n| n.ppp) };
+    PppOnce::read(cfg, &system.links, clock, nm).await
 }
 
 /// Online `check-config`'s offload causes (FR-OFL-7, FR-OFL-8, FR-CT-4,
@@ -2364,7 +2320,7 @@ async fn offload_checks(
         cfg,
         &names,
         kernel.as_ref(),
-        &ppp.inputs(system),
+        &ppp.inputs(&system.links, &system.bridge_vlans),
         &BTreeSet::new(),
     ));
     let active = plan.as_ref().is_some_and(|p| p.inactive.is_none());
@@ -2857,12 +2813,12 @@ impl Daemon {
         self.status_dirty = true;
     }
 
-    /// The devices below the configured interfaces (`every`: below every
-    /// device, for a proposed configuration's names) on the observed
-    /// system, the PPP devices as the last read identified them (FR-CT-2,
-    /// night decision 26): a configured PPP device not read yet, or one a
-    /// reload adds, has nothing below it until it is.
-    fn devices_below(&self, every: bool) -> BTreeMap<String, Vec<crate::offload::eligible::Below>> {
+    /// The devices below the configured interfaces on the observed system,
+    /// the PPP devices as the last read identified them (FR-CT-2, night
+    /// decision 26): a configured PPP device not read yet has nothing below
+    /// it until it is. A reload identifies its proposed configuration's
+    /// own (`worker::ReloadContext`).
+    fn devices_below(&self) -> BTreeMap<String, Vec<crate::offload::eligible::Below>> {
         let names = nft::Snapshot::from_config(&self.cfg);
         let configured = crate::offload::Runtime::ppp_configured(&names, &self.system.links);
         let nm = self.managers.network_manager.as_ref().and_then(|n| n.ppp.as_ref());
@@ -2875,11 +2831,7 @@ impl Daemon {
             pppoe_devices: &sessions,
             bridge_vlans: &self.system.bridge_vlans,
         };
-        if every {
-            inputs.below_each(self.system.links.values().map(|l| l.name.as_str()))
-        } else {
-            checks::below_configured(&self.cfg, &inputs)
-        }
+        checks::below_configured(&self.cfg, &inputs)
     }
 
     /// The `foreign_flowtable` reason from a flowtable listing, against the
@@ -2888,7 +2840,7 @@ impl Daemon {
     fn record_flowtables(&mut self, listing: &std::result::Result<serde_json::Value, String>, full: bool) {
         match listing {
             Ok(r) => {
-                let below = self.devices_below(false);
+                let below = self.devices_below();
                 let found = checks::flowtables(r, &self.cfg, &below);
                 if !found.has_errors() {
                     if full {
@@ -9369,7 +9321,10 @@ impl Daemon {
             local_addresses: checks::local_addresses(&self.system),
             bindings: self.manifest.bindings.clone(),
             if_digest,
-            below: self.devices_below(true),
+            links: self.system.links.clone(),
+            bridge_vlans: self.system.bridge_vlans.clone(),
+            ppp_clock: self.offload.as_ref().map(|rt| rt.ppp_clock.clone()).unwrap_or_default(),
+            network_manager: self.managers.network_manager.as_ref().and_then(|n| n.ppp.clone()),
         };
         self.lanes.validate_reload(seq, self.config_path.clone(), context);
         self.reload = Some(ReloadPhase::Validating(seq));

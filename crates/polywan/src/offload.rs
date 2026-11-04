@@ -468,6 +468,74 @@ pub fn read(
     }
 }
 
+/// A configuration's PPP devices identified once (FR-OFL-3), as the daemon
+/// identifies them, with the PPPoE sessions' devices: for the checks that
+/// run outside the daemon's own reading (startup, online `check-config`,
+/// a reload's proposed configuration).
+#[derive(Clone, Debug, Default)]
+pub struct PppOnce {
+    pub ppp: BTreeMap<String, PppIdentity>,
+    pub sessions: BTreeSet<String>,
+}
+
+impl PppOnce {
+    /// The PPP devices of `cfg` among `links`, read once with `clock`'s
+    /// offsets (never recorded) and NetworkManager's findings
+    /// (`network_manager`, asked only when there is a PPP device to
+    /// identify); nothing is read without one.
+    pub async fn read<F>(
+        cfg: &Resolved,
+        links: &BTreeMap<u32, ObservedLink>,
+        clock: pppd::Clock,
+        network_manager: F,
+    ) -> PppOnce
+    where
+        F: std::future::Future<Output = Option<BTreeMap<String, ppp::Finding>>>,
+    {
+        let names = nft::Snapshot::from_config(cfg);
+        let configured = Runtime::ppp_configured(&names, links);
+        if configured.is_empty() {
+            return PppOnce::default();
+        }
+        let kernel = Release::running();
+        let mut rt = Runtime::new(kernel.clone());
+        let nm = network_manager.await;
+        let ether = links
+            .values()
+            .filter(|l| l.stack.ether)
+            .map(|l| l.name.clone())
+            .collect();
+        let (asked, clock) = (configured.clone(), clock.unrecorded());
+        let found = tokio::time::timeout(
+            READ_DEADLINE,
+            tokio::task::spawn_blocking(move || read(asked, ether, clock, kernel)),
+        )
+        .await;
+        match found {
+            Ok(Ok(r)) => rt.take_read(r),
+            _ => rt.read_failed(configured.clone()),
+        }
+        PppOnce {
+            ppp: rt.ppp_identities(&configured, nm.as_ref()),
+            sessions: rt.pppoe_sessions,
+        }
+    }
+
+    /// The eligibility's inputs on `links` and `bridge_vlans`.
+    pub fn inputs<'a>(
+        &'a self,
+        links: &'a BTreeMap<u32, ObservedLink>,
+        bridge_vlans: &'a BTreeMap<u32, crate::netlink::msg::BridgeVlans>,
+    ) -> Inputs<'a> {
+        Inputs {
+            links,
+            ppp: &self.ppp,
+            pppoe_devices: &self.sessions,
+            bridge_vlans,
+        }
+    }
+}
+
 impl Runtime {
     pub fn new(kernel: Option<Release>) -> Runtime {
         // A previous run's objects, removed by the start or by
