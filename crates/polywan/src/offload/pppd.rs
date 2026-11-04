@@ -612,18 +612,21 @@ fn small(path: &Path, bound: u64) -> Option<(String, i64)> {
 }
 
 /// The processes `name`'s pid and link files name: `(pid, the file's
-/// modification time, the link name)`. A pid file `PREFIXIF.pid` holds the
-/// pid; a link file `PREFIXppp-LINKNAME.pid` the pid then the interface
-/// (pppd's `create_pidfile`, `create_linkpidfile`), PREFIX one of its
-/// directory's ([`Paths`]).
-fn candidates(paths: &Paths, name: &str) -> Vec<(u32, i64, Option<String>)> {
+/// modification time, the link name, weak)`. A pid file `PREFIXIF.pid`
+/// holds the pid; a link file `PREFIXppp-LINKNAME.pid` the pid then the
+/// interface (pppd's `create_pidfile`, `create_linkpidfile`), PREFIX one of
+/// its directory's ([`Paths`]). A pid file with a prefix is weak: it may be
+/// an earlier pppd's file of the interface named PREFIXIF (`/run/pppdppp0.pid`
+/// is pppd 2.4.9's for `pppdppp0`), so it counts only when its process is
+/// identified ([`read`]); a link file names its interface.
+fn candidates(paths: &Paths, name: &str) -> Vec<(u32, i64, Option<String>, bool)> {
     let mut found = Vec::new();
     for (dir, prefixes) in &paths.run {
         for prefix in *prefixes {
             if let Some((text, time)) = small(&dir.join(format!("{prefix}{name}.pid")), 64)
                 && let Some(pid) = text.lines().next().and_then(|l| l.trim().parse().ok())
             {
-                found.push((pid, time, None));
+                found.push((pid, time, None, !prefix.is_empty()));
             }
         }
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -647,7 +650,7 @@ fn candidates(paths: &Paths, name: &str) -> Vec<(u32, i64, Option<String>)> {
             if let (Some(pid), Some(ifname)) = (lines.next().and_then(|l| l.trim().parse().ok()), lines.next())
                 && ifname.trim() == name
             {
-                found.push((pid, time, Some(link)));
+                found.push((pid, time, Some(link), false));
             }
         }
     }
@@ -814,15 +817,30 @@ pub fn read(paths: &Paths, name: &str, ether: &dyn Fn(&str) -> bool, clock: &Clo
         ether,
         tty: &tty,
     };
+    let found = candidates(paths, name)
+        .into_iter()
+        .filter_map(|(pid, written, link, weak)| {
+            let f = match pppd_process(paths, pid) {
+                Process::Pppd(start, argv, uid) => {
+                    identified(&env, name, (start, &argv, &|| user_options(uid)), written, link, clock)
+                }
+                Process::Foreign => return None,
+                Process::Other => Finding::Unknown,
+            };
+            Some((f, weak))
+        });
+    verdict(found)
+}
+
+/// The candidates' findings, each with whether its file is weak
+/// ([`candidates`]), combined: they must agree; a weak one that is not
+/// identified is left out (it may be another interface's).
+fn verdict(found: impl IntoIterator<Item = (Finding, bool)>) -> Finding {
     let mut verdict = None;
-    for (pid, written, link) in candidates(paths, name) {
-        let f = match pppd_process(paths, pid) {
-            Process::Pppd(start, argv, uid) => {
-                identified(&env, name, (start, &argv, &|| user_options(uid)), written, link, clock)
-            }
-            Process::Foreign => continue,
-            Process::Other => Finding::Unknown,
-        };
+    for (f, weak) in found {
+        if weak && f == Finding::Unknown {
+            continue;
+        }
         match &verdict {
             None => verdict = Some(f),
             Some(v) if *v == f => {}

@@ -309,8 +309,8 @@ fn processes_are_found_through_pid_and_link_files() {
     std::fs::write(rund.join("ppp-two.pid"), "44\n").unwrap();
     let mut found = candidates(&paths, "ppp0");
     found.sort();
-    let pids: Vec<(u32, Option<&str>)> = found.iter().map(|(p, _, l)| (*p, l.as_deref())).collect();
-    assert_eq!(pids, [(41, None), (43, Some("old"))]);
+    let pids: Vec<(u32, Option<&str>, bool)> = found.iter().map(|(p, _, l, w)| (*p, l.as_deref(), *w)).collect();
+    assert_eq!(pids, [(41, None, false), (43, Some("old"), false)]);
     let pids: Vec<u32> = candidates(&paths, "ppp1").iter().map(|c| c.0).collect();
     assert_eq!(pids, [42], "the link file of a renamed interface");
     // pppd 2.5.0's names, its directory and the file joined without a
@@ -321,9 +321,24 @@ fn processes_are_found_through_pid_and_link_files() {
     std::fs::write(rund.join("pppdppp-x.pid"), "50\nppp3\n").unwrap();
     let mut found = candidates(&paths, "ppp2");
     found.sort();
-    let pids: Vec<(u32, Option<&str>)> = found.iter().map(|(p, _, l)| (*p, l.as_deref())).collect();
-    assert_eq!(pids, [(47, None), (48, Some("fibre"))]);
+    let pids: Vec<(u32, Option<&str>, bool)> = found.iter().map(|(p, _, l, w)| (*p, l.as_deref(), *w)).collect();
+    assert_eq!(pids, [(47, None, true), (48, Some("fibre"), false)]);
     assert!(candidates(&paths, "ppp3").is_empty(), "no prefix in /run/pppd");
+    // A weak candidate that is not identified (`/run/pppdppp2.pid` may be
+    // an earlier pppd's for an interface named pppdppp2) is left out; any
+    // other disagreement leaves the device unidentified (Codex C2).
+    let pppoe = Finding::Pppoe { device: "eth0".into() };
+    assert_eq!(verdict([(Finding::Unknown, true), (pppoe.clone(), false)]), pppoe);
+    assert_eq!(verdict([(pppoe.clone(), true), (pppoe.clone(), false)]), pppoe);
+    assert_eq!(
+        verdict([(Finding::Unknown, false), (pppoe.clone(), false)]),
+        Finding::Unknown
+    );
+    assert_eq!(
+        verdict([(Finding::NotPppoe, true), (pppoe.clone(), false)]),
+        Finding::Unknown
+    );
+    assert_eq!(verdict([(Finding::Unknown, true)]), Finding::Unknown);
     // A pppd process, and another program at a reused pid. A process's
     // `net/dev` is PolyWAN's (the same inode) unless `foreign`.
     std::fs::create_dir_all(proc.join("self/net")).unwrap();
