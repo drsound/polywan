@@ -100,6 +100,9 @@ pub enum Message {
     GetNexthops,
     /// A traffic-control message, kept raw (FR-OFL-7, [`super::tc`]).
     Tc(super::tc::TcRaw),
+    /// A bridge's VLAN notification (`RTNLGRP_BRVLAN`, FR-OFL-3,
+    /// FR-OFL-5); PolyWAN never sends one.
+    BridgeVlan(super::msg::BridgeVlanMessage),
 }
 
 impl From<RouteNetlinkMessage> for Message {
@@ -122,6 +125,8 @@ impl NetlinkSerializable for Message {
             Message::DelNexthop(_) => RTM_DELNEXTHOP,
             Message::GetNexthops => RTM_GETNEXTHOP,
             Message::Tc(t) => t.kind,
+            Message::BridgeVlan(v) if v.deleted => super::msg::RTM_DELVLAN,
+            Message::BridgeVlan(_) => super::msg::RTM_NEWVLAN,
         }
     }
 
@@ -129,6 +134,7 @@ impl NetlinkSerializable for Message {
         match self {
             Message::Route(m) => NetlinkSerializable::buffer_len(m),
             Message::Tc(t) => t.payload.len(),
+            Message::BridgeVlan(_) => 0,
             // PolyWAN sends only the dump request: an `nhmsg` of family
             // `AF_UNSPEC`, which strict checking accepts.
             _ => 8,
@@ -139,6 +145,7 @@ impl NetlinkSerializable for Message {
         match self {
             Message::Route(m) => NetlinkSerializable::serialize(m, buffer),
             Message::Tc(t) => buffer[..t.payload.len()].copy_from_slice(&t.payload),
+            Message::BridgeVlan(_) => {}
             _ => buffer[..8].fill(0),
         }
     }
@@ -151,6 +158,9 @@ impl NetlinkDeserializable for Message {
         match header.message_type {
             RTM_NEWNEXTHOP => NexthopMessage::parse(payload).map(Message::NewNexthop),
             RTM_DELNEXTHOP => NexthopMessage::parse(payload).map(Message::DelNexthop),
+            t @ (super::msg::RTM_NEWVLAN | super::msg::RTM_DELVLAN) => {
+                super::msg::BridgeVlanMessage::parse(t, payload).map(Message::BridgeVlan)
+            }
             t if super::tc::is_tc(t) => Ok(Message::Tc(super::tc::TcRaw {
                 kind: t,
                 payload: payload.to_vec(),

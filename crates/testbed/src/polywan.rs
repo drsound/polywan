@@ -623,19 +623,42 @@ impl Polywan {
     /// Waits for the first application, then for offload's objects, which
     /// a later pass adds once offload's inputs are read: its first report
     /// (`offload_changed`, at every start) and, when it is active, their
-    /// first installation (the flowtable listed); then the desired state
-    /// applied, or failing (`apply_failed`, a case's injected failure).
+    /// first installation (the flowtable listed) while the status says
+    /// they are due: offload `active` with a pair of ends (an eligible
+    /// downlink, not suspended, and another eligible interface), and the
+    /// application not failing; a later report that suspends (a failed
+    /// installation, Codex PK11B-T88) ends the wait as well. Then the
+    /// desired state applied, or failing (`apply_failed`, a case's
+    /// injected failure).
     pub fn wait_installed(&self, t: &Topology) -> Result<()> {
         self.wait_log(t, "applied", 1, Duration::from_secs(20))?;
         self.wait_log(t, "offload_changed:", 1, Duration::from_secs(20))?;
-        if self.log().contains("offload_changed: offload active") {
-            t.wait_for("offload's flowtable", Duration::from_secs(20), || {
-                Ok(t.router()
-                    .output("nft", ["list", "flowtable", "inet", "polywan", "ofl_ft"])?
-                    .status
-                    .success())
-            })?;
-        }
+        t.wait_for(
+            "offload's flowtable, while the status says it is due",
+            Duration::from_secs(20),
+            || {
+                let s = self.status()?;
+                let ends = |list: &str| {
+                    s[list].as_array().map_or(0, |a| {
+                        a.iter()
+                            .filter(|x| {
+                                x["offload"]["eligible"] == true
+                                    && x["offload"]["suspended"].as_array().is_none_or(Vec::is_empty)
+                            })
+                            .count()
+                    })
+                };
+                let due = s["offload"]["state"] == "active"
+                    && ends("downlinks") > 0
+                    && ends("downlinks") + ends("uplinks") > 1
+                    && !s["reasons"].to_string().contains("apply_failed");
+                Ok(!due
+                    || t.router()
+                        .output("nft", ["list", "flowtable", "inet", "polywan", "ofl_ft"])?
+                        .status
+                        .success())
+            },
+        )?;
         self.wait_status(
             t,
             "the desired state applied, or failing",

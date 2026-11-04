@@ -8,6 +8,7 @@
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
+use netlink_packet_core::DecodeError;
 use netlink_packet_route::address::{AddressAttribute, AddressFlags, AddressMessage};
 use netlink_packet_route::link::{
     InfoBridge, InfoData, InfoVlan, LinkAttribute, LinkFlags, LinkInfo, LinkLayerType, LinkMessage,
@@ -778,8 +779,163 @@ impl BridgeVlans {
                 }
             }
         }
+        if let Some(v) = v.as_mut() {
+            v.normalize();
+        }
         v
     }
+
+    /// Sorts and merges the tagged ranges, so that a list read from a dump
+    /// and one built from VLAN notifications compare equal.
+    fn normalize(&mut self) {
+        self.tagged.sort_unstable();
+        let mut merged: Vec<(u16, u16)> = Vec::with_capacity(self.tagged.len());
+        for (a, b) in self.tagged.drain(..) {
+            match merged.last_mut() {
+                Some(last) if u32::from(a) <= u32::from(last.1) + 1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        self.tagged = merged;
+    }
+
+    /// Removes `first..=last` from the tagged ranges.
+    fn untag(&mut self, first: u16, last: u16) {
+        let mut out = Vec::with_capacity(self.tagged.len() + 1);
+        for &(a, b) in &self.tagged {
+            if b < first || a > last {
+                out.push((a, b));
+                continue;
+            }
+            if a < first {
+                out.push((a, first - 1));
+            }
+            if b > last {
+                out.push((last + 1, b));
+            }
+        }
+        self.tagged = out;
+    }
+
+    /// Applies a VLAN notification (`RTNLGRP_BRVLAN`) about this device.
+    /// The kernel sets an entry's PVID flag when its first VLAN is the
+    /// device's PVID, and then gives no range (`br_vlan_notify`): a flagged
+    /// entry sets the PVID, an unflagged one starting at the PVID known
+    /// clears it, and a deletion covering it clears it. An unflagged range
+    /// that covers the PVID further in leaves it: only an option change
+    /// sends such a range alone (`bridge vlan set … state`), the other
+    /// changes being followed by the bridge's link message with the whole
+    /// list (`br_ifinfo_notify`). All of an entry's VLANs share its
+    /// untagged flag (the kernel groups only equal flags into a range).
+    pub fn apply(&mut self, m: &BridgeVlanMessage) {
+        for e in &m.entries {
+            self.untag(e.first, e.last);
+            let covered = self.pvid.is_some_and(|p| (e.first..=e.last).contains(&p));
+            if m.deleted {
+                if covered {
+                    self.pvid = None;
+                }
+                continue;
+            }
+            if !e.untagged {
+                self.tagged.push((e.first, e.last));
+            }
+            if e.pvid {
+                self.pvid = Some(e.first);
+            } else if self.pvid == Some(e.first) {
+                self.pvid = None;
+            }
+        }
+        self.normalize();
+    }
+}
+
+/// `RTM_NEWVLAN` and `RTM_DELVLAN`: the bridge's VLAN notifications
+/// (`RTNLGRP_BRVLAN`). The only notification of a change of the bridge's
+/// default PVID (`__br_vlan_set_default_pvid`) and of a VLAN's options
+/// (`bridge vlan set … state blocking`, `BRIDGE_VLAN_INFO_ONLY_OPTS`): no
+/// link message follows either (Codex PK11B-T86, T87, measured on 7.1).
+pub const RTM_NEWVLAN: u16 = 112;
+pub const RTM_DELVLAN: u16 = 113;
+
+/// One VLAN entry (`BRIDGE_VLANDB_ENTRY`) of a VLAN notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VlanEntry {
+    pub first: u16,
+    pub last: u16,
+    pub pvid: bool,
+    pub untagged: bool,
+}
+
+/// A VLAN notification about one device: a bridge (its own VLANs) or a
+/// port. Global options (`BRIDGE_VLANDB_GLOBAL_OPTIONS`) leave `entries`
+/// empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeVlanMessage {
+    pub index: u32,
+    pub deleted: bool,
+    pub entries: Vec<VlanEntry>,
+}
+
+impl BridgeVlanMessage {
+    /// Parses the payload after the netlink header: a `br_vlan_msg`
+    /// (family, two reserved fields, the device's index), then attributes.
+    pub fn parse(message_type: u16, payload: &[u8]) -> Result<BridgeVlanMessage, DecodeError> {
+        const ENTRY: u16 = 1;
+        const ENTRY_INFO: u16 = 1;
+        const ENTRY_RANGE: u16 = 2;
+        const PVID: u16 = 1 << 1;
+        const UNTAGGED: u16 = 1 << 2;
+        let index = payload
+            .get(4..8)
+            .map(|b| u32::from_ne_bytes(b.try_into().expect("four bytes")))
+            .ok_or_else(|| DecodeError::from("a short br_vlan_msg"))?;
+        let mut entries = Vec::new();
+        for (kind, value) in attributes(&payload[8..])? {
+            if kind != ENTRY {
+                continue;
+            }
+            let mut info = None;
+            let mut range = None;
+            for (kind, value) in attributes(value)? {
+                match (kind, value) {
+                    (ENTRY_INFO, [f0, f1, v0, v1, ..]) => {
+                        info = Some((u16::from_ne_bytes([*f0, *f1]), u16::from_ne_bytes([*v0, *v1])));
+                    }
+                    (ENTRY_RANGE, [r0, r1, ..]) => range = Some(u16::from_ne_bytes([*r0, *r1])),
+                    _ => {}
+                }
+            }
+            let (flags, vid) = info.ok_or_else(|| DecodeError::from("a VLAN entry without its information"))?;
+            entries.push(VlanEntry {
+                first: vid,
+                last: range.filter(|r| *r > vid).unwrap_or(vid),
+                pvid: flags & PVID != 0,
+                untagged: flags & UNTAGGED != 0,
+            });
+        }
+        Ok(BridgeVlanMessage {
+            index,
+            deleted: message_type == RTM_DELVLAN,
+            entries,
+        })
+    }
+}
+
+/// The attributes of `buf`, their kinds without the nested and byte-order
+/// bits.
+fn attributes(mut buf: &[u8]) -> Result<Vec<(u16, &[u8])>, DecodeError> {
+    let mut out = Vec::new();
+    while buf.len() >= 4 {
+        let len = usize::from(u16::from_ne_bytes([buf[0], buf[1]]));
+        let kind = u16::from_ne_bytes([buf[2], buf[3]]) & 0x3fff;
+        if len < 4 || len > buf.len() {
+            return Err(DecodeError::from("a malformed attribute"));
+        }
+        out.push((kind, &buf[4..len]));
+        buf = &buf[((len + 3) & !3).min(buf.len())..];
+    }
+    Ok(out)
 }
 
 // -------------------------------------------------------------- addresses

@@ -3567,6 +3567,10 @@ impl Daemon {
     fn notification(&mut self, message: Message, port: u32, flags: u16) {
         let message = match message {
             Message::Route(m) => m,
+            Message::BridgeVlan(v) => {
+                self.bridge_vlan_notification(v);
+                return;
+            }
             other => {
                 // FR-OFL-5: another program's nexthop object, before the
                 // handler's own filter (design note 11 D6).
@@ -3801,6 +3805,28 @@ impl Daemon {
         };
         if let Some(c) = cause {
             self.offload_event(c);
+        }
+    }
+
+    /// A bridge's VLAN notification (FR-OFL-3, FR-OFL-5; Codex PK11B-T86,
+    /// T87): the device's VLANs in the view, which its bridge's eligibility
+    /// reads, and while offload runs a retirement when the device or its
+    /// bridge is listed: a VLAN's option (`state blocking`) changes
+    /// forwarding with nothing else notified, and a connection the
+    /// flowtable sends to the port directly would keep bypassing it.
+    fn bridge_vlan_notification(&mut self, v: crate::netlink::msg::BridgeVlanMessage) {
+        if self.offload.is_some() {
+            let listed = |i: u32| self.system.links.get(&i).is_some_and(|l| self.offload_listed(&l.name));
+            let master = self.system.links.get(&v.index).and_then(|l| l.stack.master);
+            if listed(v.index) || master.is_some_and(listed) {
+                self.offload_event(Cause::Link);
+            }
+        }
+        if !matches!(
+            self.system.apply_message(&self.scope, &Message::BridgeVlan(v)),
+            Change::None
+        ) {
+            self.dirty = true;
         }
     }
 
@@ -4311,7 +4337,7 @@ impl Daemon {
         let (id, deleted) = match m {
             Message::NewNexthop(n) => (n.id, false),
             Message::DelNexthop(n) => (n.id, true),
-            Message::Route(_) | Message::GetNexthops | Message::Tc(_) => return,
+            Message::Route(_) | Message::GetNexthops | Message::Tc(_) | Message::BridgeVlan(_) => return,
         };
         // Before applying: a deletion drops the object, and with it the
         // group membership by which its users are found.

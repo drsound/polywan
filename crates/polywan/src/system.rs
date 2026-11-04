@@ -204,6 +204,16 @@ impl System {
                 self.nexthops.remove(&n.id);
                 Change::Nexthop { removed: true }
             }
+            Message::BridgeVlan(v) => {
+                let entry = self.bridge_vlans.entry(v.index).or_default();
+                let old = entry.clone();
+                entry.apply(v);
+                if *entry == old {
+                    Change::None
+                } else {
+                    Change::Link(v.index)
+                }
+            }
             Message::GetNexthops | Message::Tc(_) => Change::None,
         }
     }
@@ -586,6 +596,115 @@ mod tests {
             "the last VLAN gone, or the port gone"
         );
         assert!(sys.bridge_vlans.is_empty());
+    }
+
+    /// A raw VLAN notification as the kernel sends it (`br_vlan_notify`):
+    /// a `br_vlan_msg`, then per entry a nested `BRIDGE_VLANDB_ENTRY` with
+    /// its information, its range when it has one, and its state.
+    fn vlan_notification(kind: u16, index: u32, entries: &[(u16, u16, Option<u16>)]) -> Message {
+        let attr = |kind: u16, value: &[u8]| {
+            let mut v = u16::try_from(4 + value.len()).unwrap().to_ne_bytes().to_vec();
+            v.extend_from_slice(&kind.to_ne_bytes());
+            v.extend_from_slice(value);
+            while !v.len().is_multiple_of(4) {
+                v.push(0);
+            }
+            v
+        };
+        let mut p = vec![7u8, 0, 0, 0];
+        p.extend_from_slice(&index.to_ne_bytes());
+        for (flags, vid, range) in entries {
+            let mut info = flags.to_ne_bytes().to_vec();
+            info.extend_from_slice(&vid.to_ne_bytes());
+            let mut nested = attr(1, &info);
+            if let Some(r) = range {
+                nested.extend(attr(2, &r.to_ne_bytes()));
+            }
+            nested.extend(attr(3, &[3]));
+            p.extend(attr(1 | 0x8000, &nested));
+        }
+        let mut header = netlink_packet_core::NetlinkHeader::default();
+        header.message_type = kind;
+        <Message as netlink_packet_core::NetlinkDeserializable>::deserialize(&header, &p).unwrap()
+    }
+
+    /// Codex PK11B-T86, T87: the VLAN notifications keep a device's VLANs
+    /// (as measured on 7.1: a default PVID's change notifies the bridge's
+    /// new PVID alone, a state change the port's entry with its flags): a
+    /// flagged entry sets the PVID, an unflagged one at the PVID clears it,
+    /// a range covering it further in (an option change) keeps it, a
+    /// deletion removes VLANs; an option change alone changes nothing the
+    /// view holds.
+    #[test]
+    fn a_devices_bridge_vlans_follow_the_vlan_notifications() {
+        use crate::netlink::msg::{BridgeVlans, RTM_DELVLAN, RTM_NEWVLAN};
+        const PVID: u16 = 2;
+        const UNTAGGED: u16 = 4;
+        let scope = Scope::default();
+        let mut sys = System::default();
+        let mut apply = |m: Message| sys.apply_message(&scope, &m);
+        // The bridge's default PVID moved from 1 to 30.
+        assert_eq!(
+            apply(vlan_notification(RTM_NEWVLAN, 5, &[(PVID | UNTAGGED, 30, None)])),
+            Change::Link(5)
+        );
+        // A port with 1 untagged PVID gains 2 to 4094 tagged, in two parts.
+        apply(vlan_notification(RTM_NEWVLAN, 6, &[(PVID | UNTAGGED, 1, None)]));
+        apply(vlan_notification(RTM_NEWVLAN, 6, &[(0, 2, Some(29))]));
+        apply(vlan_notification(RTM_NEWVLAN, 6, &[(0, 30, Some(4094))]));
+        assert_eq!(
+            apply(vlan_notification(RTM_NEWVLAN, 6, &[(0, 30, None)])),
+            Change::None,
+            "VLAN 30 blocked: its options only"
+        );
+        let v = |sys: &System, i| sys.bridge_vlans[&i].clone();
+        assert_eq!(
+            v(&sys, 5),
+            BridgeVlans {
+                pvid: Some(30),
+                tagged: vec![]
+            }
+        );
+        assert_eq!(
+            v(&sys, 6),
+            BridgeVlans {
+                pvid: Some(1),
+                tagged: vec![(2, 4094)]
+            }
+        );
+        let mut apply = |m: Message| sys.apply_message(&scope, &m);
+        // VLAN 41 deleted, 30 made untagged.
+        apply(vlan_notification(RTM_DELVLAN, 6, &[(0, 41, None)]));
+        apply(vlan_notification(RTM_NEWVLAN, 6, &[(UNTAGGED, 30, None)]));
+        assert_eq!(v(&sys, 6).tagged, vec![(2, 29), (31, 40), (42, 4094)]);
+        // An option range from 1 that starts at the PVID carries its flag
+        // and no range; one covering it further in keeps it.
+        let mut apply = |m: Message| sys.apply_message(&scope, &m);
+        apply(vlan_notification(RTM_NEWVLAN, 5, &[(UNTAGGED, 20, Some(40))]));
+        assert_eq!(v(&sys, 5).pvid, Some(30), "kept");
+        let mut apply = |m: Message| sys.apply_message(&scope, &m);
+        // 30 re-added without the PVID flag: the bridge has none.
+        apply(vlan_notification(RTM_NEWVLAN, 5, &[(UNTAGGED, 30, None)]));
+        assert_eq!(v(&sys, 5).pvid, None);
+        let mut apply = |m: Message| sys.apply_message(&scope, &m);
+        apply(vlan_notification(RTM_DELVLAN, 6, &[(0, 1, None)]));
+        assert_eq!(v(&sys, 6).pvid, None, "the PVID deleted");
+        // A dump's list compares equal with one built from notifications.
+        let mut d = BridgeVlans {
+            pvid: None,
+            tagged: vec![(2, 29), (31, 40), (42, 4094)],
+        };
+        d.apply(&crate::netlink::msg::BridgeVlanMessage {
+            index: 6,
+            deleted: false,
+            entries: vec![crate::netlink::msg::VlanEntry {
+                first: 30,
+                last: 30,
+                pvid: false,
+                untagged: false,
+            }],
+        });
+        assert_eq!(d.tagged, vec![(2, 40), (42, 4094)]);
     }
 
     #[test]

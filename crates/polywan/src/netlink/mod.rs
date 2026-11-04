@@ -249,12 +249,15 @@ pub mod groups {
     pub const IPV6_ROUTE: u32 = 11;
     pub const IPV6_RULE: u32 = 19;
     pub const NEXTHOP: u32 = 32;
+    /// `RTNLGRP_BRVLAN`: the bridge's VLAN notifications, the only ones of
+    /// a default PVID's or a VLAN option's change (Codex PK11B-T86, T87).
+    pub const BRVLAN: u32 = 33;
     /// `RTNLGRP_NEIGH`: offload's own subscription (design note 11 D6),
     /// not the Observer's.
     pub const NEIGH: u32 = 3;
     /// `RTNLGRP_TC`: offload's traffic-control subscription (FR-OFL-8).
     pub const TC: u32 = 4;
-    pub const ALL: [u32; 8] = [
+    pub const ALL: [u32; 9] = [
         LINK,
         IPV4_IFADDR,
         IPV4_ROUTE,
@@ -263,6 +266,7 @@ pub mod groups {
         IPV6_ROUTE,
         IPV6_RULE,
         NEXTHOP,
+        BRVLAN,
     ];
 }
 

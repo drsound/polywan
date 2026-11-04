@@ -1403,6 +1403,119 @@ fn as72_a_vlan_filtering_bridge_is_accelerated_and_its_vlan_changes_retire() -> 
     Ok(())
 }
 
+/// AS-72 (part, ns; FR-OFL-3, FR-OFL-5; Codex PK11B-T86, T87): the
+/// bridge's VLAN notifications, which no link message accompanies. A
+/// bridge downlink filtering VLANs as Incus ships it, the client's flow
+/// accelerated. Blocking the client's VLAN on its port (`bridge vlan set …
+/// state blocking`, a VLAN option) retires, and the client then receives
+/// nothing: an accelerated connection bypasses the bridge, whose path the
+/// kernel builds without the VLAN's state, and the client's packets,
+/// dropped on the bridge's ingress, leave no evidence to admit it again
+/// (FR-OFL-4). Forwarding again, the flow is accelerated again. Then the
+/// container's port also sends VLAN 30 tagged, and the bridge's default
+/// VLAN moves to 30: the bridge and the client's port take it as their
+/// PVID, the container's port keeps PVID 1 (it had VLAN 30 already), so
+/// the routed VLAN 30 leaves tagged there; before 6.19 the bridge is held
+/// back naming the port and VLAN 30, where a view keeping PVID 1 would
+/// still call it eligible.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as72_a_bridges_vlan_notifications_retire_and_move_its_pvid() -> Result<()> {
+    let fam = Family::V4;
+    let t = bridge_downlink(None)?;
+    filter_vlans(&t, Shape::Untagged, "802.1Q")?;
+    let held = ::polywan::offload::kernel::Release::running().is_some_and(|k| k.bridge_vlan_tag_dropped());
+    let d1 = plan::server(fam, 1);
+    let flows = Flows::new(
+        &t,
+        vec![(d1, vec![tcp_point("lan-client", "lan", lan_client(fam), d1)])],
+    )?;
+    let f = start(&t, &polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", ""))?;
+    let lan = || -> Result<serde_json::Value> { Ok(status_row(&f.status()?, "downlinks", "interface", "lan")) };
+    assert_eq!(lan()?["offload"]["eligible"], true, "{:#}", lan()?);
+    // The server's packets reaching the client.
+    t.ns(Node::Client).nft(&format!(
+        "table netdev m7kc {{\n  chain in {{\n    type filter hook ingress device \"lan\" priority 0; policy accept;\n    ip saddr {d1} counter\n  }}\n}}\n"
+    ))?;
+    let received = || -> Result<u64> {
+        let listed = t.ns(Node::Client).sh("nft list table netdev m7kc")?;
+        Ok(listed
+            .split("counter packets ")
+            .nth(1)
+            .and_then(|c| c.split_whitespace().next()?.parse().ok())
+            .unwrap_or(0))
+    };
+    let running = t.start_flow(Node::Client, d1, Duration::from_millis(100))?;
+    flows.wait(&t, d1, true, Duration::from_secs(10))?;
+    let link = || f.log().matches("offload retirement completed: cause link").count();
+    let before = link();
+    t.router().sh("bridge vlan set dev lan-client vid 1 state blocking")?;
+    t.wait_for("a retirement for the blocked VLAN", Duration::from_secs(3), || {
+        Ok(link() > before)
+    })
+    .with_context(|| log_tail(&f))?;
+    std::thread::sleep(Duration::from_secs(1));
+    let blocked = received()?;
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        received()?,
+        blocked,
+        "the server's packets reached the client through a blocked VLAN\n{}",
+        t.router()
+            .sh("bridge -d vlan show; conntrack -L 2>/dev/null")
+            .unwrap_or_default()
+    );
+    let before = link();
+    t.router().sh("bridge vlan set dev lan-client vid 1 state forwarding")?;
+    t.wait_for(
+        "a retirement for the VLAN forwarding again",
+        Duration::from_secs(3),
+        || Ok(link() > before),
+    )
+    .with_context(|| log_tail(&f))?;
+    flows
+        .wait(&t, d1, true, Duration::from_secs(20))
+        .with_context(|| log_tail(&f))?;
+    let _ = running.stop();
+    // The default VLAN moved to one the container's port sends tagged.
+    t.router().sh("bridge vlan add vid 30 dev lan-ctr")?;
+    t.router().sh("ip link set lan type bridge vlan_default_pvid 30")?;
+    let vlans = t.router().sh("bridge vlan show")?;
+    let pvid = |dev: &str| -> Result<Option<u64>> {
+        let all: serde_json::Value = serde_json::from_str(&t.router().sh("bridge -j vlan show")?)?;
+        Ok(all
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["ifname"] == dev)
+            .flat_map(|d| d["vlans"].as_array().cloned().unwrap_or_default())
+            .find(|v| v["flags"].as_array().is_some_and(|f| f.iter().any(|x| x == "PVID")))
+            .and_then(|v| v["vlan"].as_u64()))
+    };
+    assert_eq!(
+        (pvid("lan")?, pvid("lan-client")?, pvid("lan-ctr")?),
+        (Some(30), Some(30), Some(1)),
+        "{vlans}"
+    );
+    if held {
+        t.wait_for("the bridge held back by its new PVID", Duration::from_secs(3), || {
+            Ok(lan()?["offload"]["reason"] == "kernel_tagged_vlan")
+        })
+        .with_context(|| format!("{vlans}\n{:#}", lan().unwrap_or_default()))?;
+        let row = lan()?;
+        assert!(
+            row["offload"]["summary"]
+                .as_str()
+                .is_some_and(|x| x.starts_with("not accelerated: lan-ctr sends VLAN 30, this bridge's own, tagged")),
+            "{row:#}"
+        );
+    } else {
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(lan()?["offload"]["eligible"], true, "{vlans}\n{:#}", lan()?);
+    }
+    Ok(())
+}
+
 /// AS-74 (part, FR-OFL-9 as amended, Codex PK11B-T5): a retirement whose
 /// installation fails after its removal committed leaves no flowtable,
 /// which the read-back establishes; the next replacement carrying the
