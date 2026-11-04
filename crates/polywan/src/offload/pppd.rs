@@ -574,11 +574,16 @@ pub fn clock_offset() -> Option<i64> {
 /// resolution (the process start in hundredths of a second).
 const ALLOWANCE_MS: i64 = 1000;
 
-/// Where pppd writes its pid files (`/run` up to 2.4.9, its own directory
-/// below it from 2.5 by default) and what the reader reads.
+/// Where pppd writes its pid files, each runtime directory with the
+/// prefixes of their names, and what the reader reads. pppd writes them in
+/// `/run` up to 2.4.9 and in its own directory below it from 2.5; 2.5.0
+/// joins that directory (`/run/pppd`) and the name without a slash, so its
+/// files are `/run/pppdIF.pid` and `/run/pppdppp-LINKNAME.pid`
+/// (`pppd/main.c` at ppp-2.5.0, as RHEL 10 builds it; 2.5.1 adds the
+/// slash).
 pub struct Paths {
     pub proc: PathBuf,
-    pub run: Vec<PathBuf>,
+    pub run: Vec<(PathBuf, &'static [&'static str])>,
     pub etc: PathBuf,
 }
 
@@ -586,7 +591,7 @@ impl Paths {
     pub fn system() -> Paths {
         Paths {
             proc: "/proc".into(),
-            run: vec!["/run".into(), "/run/pppd".into()],
+            run: vec![("/run".into(), &["", "pppd"]), ("/run/pppd".into(), &[""])],
             etc: "/etc/ppp".into(),
         }
     }
@@ -607,31 +612,35 @@ fn small(path: &Path, bound: u64) -> Option<(String, i64)> {
 }
 
 /// The processes `name`'s pid and link files name: `(pid, the file's
-/// modification time, the link name)`. A pid file holds the pid; a link
-/// file `ppp-LINKNAME.pid` the pid then the interface (pppd's
-/// `create_pidfile`, `create_linkpidfile`).
+/// modification time, the link name)`. A pid file `PREFIXIF.pid` holds the
+/// pid; a link file `PREFIXppp-LINKNAME.pid` the pid then the interface
+/// (pppd's `create_pidfile`, `create_linkpidfile`), PREFIX one of its
+/// directory's ([`Paths`]).
 fn candidates(paths: &Paths, name: &str) -> Vec<(u32, i64, Option<String>)> {
     let mut found = Vec::new();
-    for dir in &paths.run {
-        if let Some((text, time)) = small(&dir.join(format!("{name}.pid")), 64)
-            && let Some(pid) = text.lines().next().and_then(|l| l.trim().parse().ok())
-        {
-            found.push((pid, time, None));
+    for (dir, prefixes) in &paths.run {
+        for prefix in *prefixes {
+            if let Some((text, time)) = small(&dir.join(format!("{prefix}{name}.pid")), 64)
+                && let Some(pid) = text.lines().next().and_then(|l| l.trim().parse().ok())
+            {
+                found.push((pid, time, None));
+            }
         }
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
         let links = entries.flatten().take(ENTRIES_MAX).filter_map(|e| {
-            let link = e
-                .file_name()
-                .to_str()
-                .and_then(|f| f.strip_prefix("ppp-"))
-                .and_then(|f| f.strip_suffix(".pid"))
-                .map(str::to_owned)?;
-            Some((e, link))
+            let file = e.file_name();
+            let file = file.to_str()?;
+            let link = prefixes.iter().find_map(|p| {
+                file.strip_prefix(p)
+                    .and_then(|f| f.strip_prefix("ppp-"))
+                    .and_then(|f| f.strip_suffix(".pid"))
+            })?;
+            Some((e.path(), link.to_owned()))
         });
-        for (e, link) in links.take(LINK_FILES_MAX) {
-            let Some((text, time)) = small(&e.path(), 64) else {
+        for (path, link) in links.take(LINK_FILES_MAX) {
+            let Some((text, time)) = small(&path, 64) else {
                 continue;
             };
             let mut lines = text.lines();

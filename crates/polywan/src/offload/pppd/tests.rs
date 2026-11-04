@@ -283,8 +283,8 @@ fn files_unit() -> BTreeMap<PathBuf, String> {
 }
 
 /// The live reader on a test tree: pid files in either runtime directory,
-/// link files naming the interface, the process read through its own
-/// `/proc` directory.
+/// and in `/run` with pppd 2.5.0's prefix, link files naming the
+/// interface, the process read through its own `/proc` directory.
 #[test]
 fn processes_are_found_through_pid_and_link_files() {
     let root = std::env::temp_dir().join(format!("polywan-pppd-{}", std::process::id()));
@@ -293,9 +293,14 @@ fn processes_are_found_through_pid_and_link_files() {
     for d in [&proc, &rund] {
         std::fs::create_dir_all(d).unwrap();
     }
+    // The system's directories and prefixes, below the test tree.
     let paths = Paths {
         proc: proc.clone(),
-        run: vec![run.clone(), rund.clone()],
+        run: Paths::system()
+            .run
+            .into_iter()
+            .map(|(d, p)| (root.join(d.strip_prefix("/").unwrap()), p))
+            .collect(),
         etc: root.join("etc"),
     };
     std::fs::write(run.join("ppp0.pid"), "41\n").unwrap();
@@ -308,6 +313,17 @@ fn processes_are_found_through_pid_and_link_files() {
     assert_eq!(pids, [(41, None), (43, Some("old"))]);
     let pids: Vec<u32> = candidates(&paths, "ppp1").iter().map(|c| c.0).collect();
     assert_eq!(pids, [42], "the link file of a renamed interface");
+    // pppd 2.5.0's names, its directory and the file joined without a
+    // slash: in `/run` only.
+    std::fs::write(run.join("pppdppp2.pid"), "47\n").unwrap();
+    std::fs::write(run.join("pppdppp-fibre.pid"), "48\nppp2\n").unwrap();
+    std::fs::write(rund.join("pppdppp3.pid"), "49\n").unwrap();
+    std::fs::write(rund.join("pppdppp-x.pid"), "50\nppp3\n").unwrap();
+    let mut found = candidates(&paths, "ppp2");
+    found.sort();
+    let pids: Vec<(u32, Option<&str>)> = found.iter().map(|(p, _, l)| (*p, l.as_deref())).collect();
+    assert_eq!(pids, [(47, None), (48, Some("fibre"))]);
+    assert!(candidates(&paths, "ppp3").is_empty(), "no prefix in /run/pppd");
     // A pppd process, and another program at a reused pid. A process's
     // `net/dev` is PolyWAN's (the same inode) unless `foreign`.
     std::fs::create_dir_all(proc.join("self/net")).unwrap();
