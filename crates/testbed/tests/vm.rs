@@ -1033,6 +1033,194 @@ fn vm_accelerated_udp_entries_are_refused_before_6_1_32() {
     );
 }
 
+/// The first global address of `family` on the guest's `iface` with its
+/// prefix length (`ip -j addr`), skipping temporary ones.
+fn global_address(m: &Machine, iface: &str, family: Family) -> Result<Option<(std::net::IpAddr, u8)>> {
+    let out = m.sh(&format!("ip -j {} addr show dev {iface} scope global", family.flag()))?;
+    let v: serde_json::Value = serde_json::from_str(&out).with_context(|| format!("ip -j addr: {out}"))?;
+    let found = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|l| l["addr_info"].as_array().cloned().unwrap_or_default())
+        .filter(|a| a["temporary"].as_bool() != Some(true))
+        .find_map(|a| {
+            let ip: std::net::IpAddr = a["local"].as_str()?.parse().ok()?;
+            Some((ip, u8::try_from(a["prefixlen"].as_u64()?).ok()?))
+        });
+    Ok(found)
+}
+
+/// Another address of `ip`'s network: host `.200` (IPv4) or `::200`.
+fn sibling(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip {
+        std::net::IpAddr::V4(a) => {
+            let [x, y, z, _] = a.octets();
+            std::net::Ipv4Addr::new(x, y, z, 200).into()
+        }
+        std::net::IpAddr::V6(a) => {
+            let mut s = a.segments();
+            s[4..].copy_from_slice(&[0, 0, 0, 0x200]);
+            std::net::Ipv6Addr::from(s).into()
+        }
+    }
+}
+
+/// The guest's conntrack entries of `family`'s TCP connections to `port`
+/// from the LAN client, as `conntrack -L` prints them.
+fn tcp_entries(m: &Machine, family: Family, port: u16) -> Result<String> {
+    let client = match family {
+        Family::V4 => testbed::plan::LAN_CLIENT_V4.to_string(),
+        Family::V6 => testbed::plan::LAN_CLIENT_V6.to_string(),
+    };
+    m.sh(&format!(
+        "conntrack -L -f {family} -p tcp -s {client} --dport {port} 2>/dev/null || true"
+    ))
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_static_snat_is_translated_as_without_offload() {
+    // AS-72's static SNAT: uplink A translates both families to a static
+    // `source`, another address of A's networks on wana (so that the
+    // servers tell it from masquerade's), B only its backup. The servers
+    // see the static address for short connections and for a long-lived
+    // one in each family, which keeps exchanging (its replies translated
+    // back); that one is accelerated exactly when the status says offload
+    // is active with wana and the LAN eligible, its entry translated to
+    // the static address either way.
+    let case = "vm_static_snat_is_translated_as_without_offload";
+    each_where(
+        case,
+        |c| c.mode != Mode::Host,
+        |m, c| {
+            let spec = fixture_spec(c);
+            install_fixture(m, &spec)?;
+            install_package(m, c)?;
+            m.op::<_, Configured>(
+                "lines.configure",
+                &Lines {
+                    manager: c.lines,
+                    uplinks: vec![Uplink::A, Uplink::B],
+                    pppoe: c.pppoe,
+                    lan: true,
+                    wifi: false,
+                },
+            )?;
+            m.op::<_, ()>("installed.require_fixture", &())?;
+            let mut statics = Vec::new();
+            for family in Family::ALL {
+                let (ip, len) = m
+                    .wait_for(
+                        &format!("wana's {family} address"),
+                        Duration::from_secs(60),
+                        Duration::from_secs(1),
+                        || global_address(m, "wana", family),
+                    )
+                    .with_context(|| m.sh("ip addr show dev wana").unwrap_or_default())?;
+                let s = sibling(ip);
+                ensure!(s != ip, "wana's {family} address {ip} is already .200");
+                let nodad = if family == Family::V6 { " nodad" } else { "" };
+                m.sh(&format!("ip {} addr add {s}/{len} dev wana{nodad}", family.flag()))?;
+                statics.push((family, s));
+            }
+            let source = |f: Family| statics.iter().find(|(x, _)| *x == f).map(|(_, s)| *s).unwrap();
+            let a = UplinkSpec::new(Uplink::A)
+                .path(
+                    Family::V4,
+                    &format!("nat = \"snat\"\nsource = \"{}\"", source(Family::V4)),
+                )
+                .ipv6_nat(Some("snat"))
+                .path(Family::V6, &format!("source = \"{}\"", source(Family::V6)));
+            let b = UplinkSpec::new(Uplink::B).priority(Some(2));
+            m.op::<_, ()>(
+                "installed.configure",
+                &Configure {
+                    config: testbed::polywan::config(&[a, b], &Family::ALL, &HealthSpec::fast(), "", ""),
+                    enable: true,
+                },
+            )?;
+            balancing(m, &["wana"], "after the installation")?;
+            let traffic: Vec<(Family, Vec<ConnResult>)> = m.op("vm.traffic", &Traffic { count: 8 })?;
+            for (f, r) in &traffic {
+                ensure!(
+                    r.len() == 8
+                        && r.iter()
+                            .all(|c| c.outcome == Outcome::Ok && c.observed.map(|o| o.ip()) == Some(source(*f))),
+                    "{f}: the servers see {}: {r:?}",
+                    source(*f)
+                );
+            }
+            let s = guest_status(m)?;
+            let eligible = |list: &str, iface: &str| {
+                s[list].as_array().is_some_and(|l| {
+                    l.iter()
+                        .any(|x| x["interface"] == iface && x["offload"]["eligible"] == true)
+                })
+            };
+            let accelerated =
+                s["offload"]["state"] == "active" && eligible("uplinks", "wana") && eligible("downlinks", "lan");
+            eprintln!(
+                "{}: offload {}, wana and lan eligible: {accelerated}",
+                m.name(),
+                s["offload"]["state"]
+            );
+            let client = format!("{}client", testbed::topology::prefix(fixture::RUN_ID));
+            let port = testbed::plan::TCP_PORT;
+            for family in Family::ALL {
+                let dst = std::net::SocketAddr::new(testbed::plan::server(family, 1), port);
+                let report = format!("/tmp/{case}-{family}.json");
+                m.sh(&format!(
+                    "setsid -f sh -c 'sleep 30 | ip netns exec {client} {GUEST_BIN} agent flow --interval-ms 50 \
+                     --duration-ms 15000 {dst} > {report} 2>&1' </dev/null >/dev/null 2>&1"
+                ))?;
+                // Accelerated within a few exchanges when it may be; never
+                // otherwise (checked for as long). The agent's standard
+                // input stays open: its end would stop the flow.
+                let mut seen = String::new();
+                let mut offloaded = false;
+                let until = Instant::now() + Duration::from_secs(8);
+                while Instant::now() < until && !offloaded {
+                    std::thread::sleep(Duration::from_millis(500));
+                    seen = tcp_entries(m, family, port)?;
+                    offloaded = seen.contains("[OFFLOAD]");
+                }
+                eprintln!("{}: {family}: {}", m.name(), seen.trim());
+                ensure!(
+                    offloaded == accelerated,
+                    "{family}: accelerated {offloaded}, the status says {accelerated}: {seen}\nthe flow: {}",
+                    m.sh(&format!("cat {report} 2>&1 || true"))?
+                );
+                // The flow's own entry (not a short connection's).
+                let to = format!("dst={}", source(family));
+                ensure!(
+                    seen.lines()
+                        .any(|l| (l.contains("[OFFLOAD]") || l.contains("ESTABLISHED")) && l.contains(&to)),
+                    "{family}: the flow's entry translated to {}: {seen}",
+                    source(family)
+                );
+                let r: FlowReport = m.wait_for(
+                    &format!("the {family} flow's report"),
+                    Duration::from_secs(30),
+                    Duration::from_secs(1),
+                    || {
+                        let out = m.sh(&format!("cat {report} 2>/dev/null || true"))?;
+                        Ok(out.lines().last().and_then(|l| serde_json::from_str(l).ok()))
+                    },
+                )?;
+                eprintln!("{}: {family} flow: {r:?}", m.name());
+                ensure!(
+                    r.observed.map(|o| o.ip()) == Some(source(family)) && r.continuous(Duration::from_secs(2)),
+                    "{family}: the flow seen from {} and continuous: {r:?}",
+                    source(family)
+                );
+            }
+            teardown_clean(m)?;
+            Ok(())
+        },
+    );
+}
+
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_power_loss_and_reboot() {
