@@ -7803,6 +7803,7 @@ impl Daemon {
         }
         let nm = self.managers.network_manager.as_ref().and_then(|n| n.ppp.as_ref());
         let ppp = rt.ppp_identities(&configured, nm);
+        rt.log_ppp_identities(&ppp);
         let sessions = rt.pppoe_sessions.clone();
         let inputs = crate::offload::eligible::Inputs {
             links: &self.system.links,

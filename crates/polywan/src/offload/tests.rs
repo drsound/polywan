@@ -210,7 +210,10 @@ fn eligibility_follows_the_device_kind() {
 /// 11a 3a, L1).
 #[test]
 fn pppoe_devices_list_every_session_device() {
-    let over = |parent: &str| PppIdentity::Pppoe { parent: parent.into() };
+    let over = |parent: &str| PppIdentity::Pppoe {
+        parent: parent.into(),
+        source: ppp::Source::Pppd,
+    };
     let mut ppp: BTreeMap<String, PppIdentity> = [
         ("ppp0".to_owned(), over("eth0")),
         ("ppp1".to_owned(), PppIdentity::NotPppoe),
@@ -271,10 +274,19 @@ fn ppp_identification_takes_the_first_source_that_knows() {
     let listed: BTreeSet<String> = ["eth0".to_owned()].into();
     let pppoe = |d: &str| Finding::Pppoe { device: d.into() };
     use Finding::{NotPppoe, Unknown};
-    let over = |parent: &str| PppIdentity::Pppoe { parent: parent.into() };
-    assert_eq!(ppp::identify(&pppoe("eth9"), &NotPppoe, &listed), over("eth9"));
+    let over = |parent: &str, source| PppIdentity::Pppoe {
+        parent: parent.into(),
+        source,
+    };
+    assert_eq!(
+        ppp::identify(&pppoe("eth9"), &NotPppoe, &listed),
+        over("eth9", ppp::Source::NetworkManager)
+    );
     assert_eq!(ppp::identify(&NotPppoe, &pppoe("eth0"), &listed), PppIdentity::NotPppoe);
-    assert_eq!(ppp::identify(&Unknown, &pppoe("eth0"), &listed), over("eth0"));
+    assert_eq!(
+        ppp::identify(&Unknown, &pppoe("eth0"), &listed),
+        over("eth0", ppp::Source::Pppd)
+    );
     assert_eq!(
         ppp::identify(&Unknown, &pppoe("eth1"), &listed),
         PppIdentity::Unidentified,
@@ -465,7 +477,14 @@ fn supported() -> Release {
 #[test]
 fn plan_lists_the_eligible_stacks() {
     let links = links();
-    let ppp = [("ppp0".to_owned(), PppIdentity::Pppoe { parent: "eth0".into() })].into();
+    let ppp = [(
+        "ppp0".to_owned(),
+        PppIdentity::Pppoe {
+            parent: "eth0".into(),
+            source: ppp::Source::Pppd,
+        },
+    )]
+    .into();
     let sessions: BTreeSet<String> = ["eth0".to_owned()].into();
     let inputs = Inputs {
         links: &links,

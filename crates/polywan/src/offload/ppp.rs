@@ -17,13 +17,39 @@ pub const PPPOE_SESSIONS: &str = "/proc/net/pppoe";
 /// What PolyWAN concluded about a PPP device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PppIdentity {
-    /// A kernel-mode PPPoE line over `parent`, its Ethernet device or VLAN.
-    Pppoe { parent: String },
+    /// A kernel-mode PPPoE line over `parent`, its Ethernet device or VLAN,
+    /// as `source` told.
+    Pppoe { parent: String, source: Source },
     /// Another PPP link: a serial line, L2TP, PPTP, or PPPoE run by a
     /// user-mode client.
     NotPppoe,
     /// No source could tell.
     Unidentified,
+}
+
+/// The source that identified a PPPoE line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    NetworkManager,
+    Pppd,
+}
+
+impl std::fmt::Display for PppIdentity {
+    /// How the daemon's log names the identification of a PPP device.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PppIdentity::Pppoe {
+                parent,
+                source: Source::NetworkManager,
+            } => write!(f, "a PPPoE line over {parent}, as NetworkManager's connection says"),
+            PppIdentity::Pppoe {
+                parent,
+                source: Source::Pppd,
+            } => write!(f, "a PPPoE line over {parent}, as its pppd's options say"),
+            PppIdentity::NotPppoe => f.write_str("a PPP link other than kernel-mode PPPoE"),
+            PppIdentity::Unidentified => f.write_str("a PPP link neither NetworkManager nor a pppd process identifies"),
+        }
+    }
 }
 
 /// What one source says about a PPP device.
@@ -44,13 +70,19 @@ pub enum Finding {
 pub fn identify(network_manager: &Finding, pppd: &Finding, listed: &BTreeSet<String>) -> PppIdentity {
     match network_manager {
         Finding::Pppoe { device } => {
-            return PppIdentity::Pppoe { parent: device.clone() };
+            return PppIdentity::Pppoe {
+                parent: device.clone(),
+                source: Source::NetworkManager,
+            };
         }
         Finding::NotPppoe => return PppIdentity::NotPppoe,
         Finding::Unknown => {}
     }
     match pppd {
-        Finding::Pppoe { device } if listed.contains(device) => PppIdentity::Pppoe { parent: device.clone() },
+        Finding::Pppoe { device } if listed.contains(device) => PppIdentity::Pppoe {
+            parent: device.clone(),
+            source: Source::Pppd,
+        },
         Finding::Pppoe { .. } | Finding::Unknown => PppIdentity::Unidentified,
         Finding::NotPppoe => PppIdentity::NotPppoe,
     }

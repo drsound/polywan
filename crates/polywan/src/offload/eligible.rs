@@ -285,7 +285,7 @@ impl Inputs<'_> {
     /// any device (security review 11a 3a, L1).
     fn pppoe(&self, l: &ObservedLink) -> Result<BTreeSet<String>, Reason> {
         let parent = match self.ppp.get(&l.name) {
-            Some(PppIdentity::Pppoe { parent }) => parent,
+            Some(PppIdentity::Pppoe { parent, .. }) => parent,
             Some(PppIdentity::NotPppoe) => return Err(Reason::PppNotPppoe),
             Some(PppIdentity::Unidentified) | None => return Err(Reason::PppUnidentified),
         };

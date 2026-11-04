@@ -402,6 +402,8 @@ pub struct Runtime {
     pub read_due: bool,
     pub read_flight: Option<ReadFlight>,
     pub read_once: bool,
+    /// The PPP devices' identifications last logged, by name.
+    pub ppp_logged: BTreeMap<String, PppIdentity>,
 }
 
 /// A configured interface that is a PPP device: its name and index.
@@ -519,6 +521,7 @@ impl Runtime {
             read_due: true,
             read_flight: None,
             read_once: false,
+            ppp_logged: BTreeMap::new(),
         }
     }
 
@@ -557,6 +560,18 @@ impl Runtime {
         self.pppoe_sessions = read.sessions;
         self.ppp_clock = read.clock;
         self.read_once = true;
+    }
+
+    /// Logs each PPP device's identification that changed since the last
+    /// one logged (which source told, for troubleshooting); forgets the
+    /// devices no longer configured.
+    pub fn log_ppp_identities(&mut self, ppp: &BTreeMap<String, PppIdentity>) {
+        for (device, identity) in ppp {
+            if self.ppp_logged.get(device) != Some(identity) {
+                tracing::info!("{device}: {identity}");
+            }
+        }
+        self.ppp_logged.clone_from(ppp);
     }
 
     /// FR-OFL-3's identification of the `configured` PPP devices, from
