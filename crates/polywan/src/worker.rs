@@ -924,6 +924,9 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
                     crate::nft::Change::Elements(..) => ("apply the nftables elements".to_owned(), None),
                     crate::nft::Change::Retire(_) => ("retire the offload objects".to_owned(), Some(false)),
                     crate::nft::Change::RemoveOffload => ("remove the offload objects".to_owned(), Some(true)),
+                    // Read back at its success: the table's structure changed
+                    // (Codex PK11B-T85).
+                    crate::nft::Change::Offload { .. } => ("change the offload objects".to_owned(), None),
                 };
                 let TwoPhases {
                     result,

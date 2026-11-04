@@ -915,6 +915,76 @@ fn detail_of(s: &serde_json::Value, code: Code, object: &str) -> String {
         .to_owned()
 }
 
+/// The objects of PolyWAN's table other than offload's, with their
+/// handles: equal before and after a change only if none was re-created.
+fn core_handles(t: &Topology) -> Result<Vec<(String, u64)>> {
+    let v: serde_json::Value = serde_json::from_str(&t.router().sh("nft -j -a list table inet polywan")?)?;
+    Ok(v["nftables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| {
+            let (kind, x) = ["counter", "set", "chain"]
+                .into_iter()
+                .find_map(|k| o.get(k).map(|x| (k, x)))?;
+            let name = x["name"].as_str()?;
+            (!name.starts_with("ofl_")).then(|| (format!("{kind} {name}"), x["handle"].as_u64().unwrap_or(0)))
+        })
+        .collect())
+}
+
+/// as97's defect, in a case of its own (Codex PK11B-T81..T85): with the
+/// kill switch on and offload active, a change of the offload objects alone
+/// (a foreign forward rule queueing established traffic suspends offload,
+/// its removal resumes it) re-creates nothing else of the table: the
+/// record of a rejected router connection made just before keeps it until
+/// it is read and reported, and every other object keeps its handle (the
+/// counters theirs counts). Before, each such change replaced the whole
+/// table, emptying the records not read yet (FR-KS-9).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn a_change_of_the_offload_objects_alone_keeps_the_kill_switch_record() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let f = t.start_polywan(&overlay_config(&[fam], &["wg0"], "overlay_kill_switch = true", ""))?;
+    f.wait_installed(&t)?;
+    let flowtable = || -> Result<bool> {
+        Ok(t.router()
+            .output("nft", ["list", "flowtable", "inet", "polywan", "ofl_ft"])?
+            .status
+            .success())
+    };
+    let state = |want: &'static str| move |s: &serde_json::Value| s["offload"]["state"] == want;
+    f.wait_status(&t, "offload active", Duration::from_secs(10), state("active"))?;
+    assert!(flowtable()?);
+    let before = core_handles(&t)?;
+    let server = testbed::plan::server(fam, 1);
+    assert_eq!(router_tcp(&t, &format!("{server}:8080"))?, Outcome::Refused);
+    let recorded = || -> Result<bool> {
+        Ok(t.router()
+            .sh("nft list set inet polywan rejected_output_v4")?
+            .contains(&server.to_string()))
+    };
+    assert!(recorded()?, "rejected and recorded");
+    t.router().sh(
+        "nft add table inet m5q && nft add chain inet m5q f '{ type filter hook forward priority 0; }' \
+         && nft add rule inet m5q f ct state established queue num 7 bypass",
+    )?;
+    f.wait_status(&t, "offload suspended", Duration::from_secs(10), state("suspended"))?;
+    t.wait_for("the objects removed", Duration::from_secs(5), || Ok(!flowtable()?))?;
+    assert!(recorded()?, "the record kept through the suspension");
+    assert_eq!(core_handles(&t)?, before, "nothing else re-created");
+    t.router().sh("nft delete table inet m5q")?;
+    f.wait_status(&t, "offload active again", Duration::from_secs(15), state("active"))?;
+    t.wait_for("the objects back", Duration::from_secs(5), flowtable)?;
+    assert!(recorded()?, "the record kept through the resumption");
+    assert_eq!(core_handles(&t)?, before, "nothing else re-created");
+    f.wait_status(&t, "the rejection reported", Duration::from_secs(25), |s| {
+        blocked(s).iter().any(|b| b["address"] == server.to_string())
+    })?;
+    Ok(())
+}
+
 /// AS-97 (namespace part): `overlay_kill_switch_allow_local_network` with
 /// wg0 declared and absent. Derived from the view: a private on-link IPv4
 /// /24 and ULA /64 allowed, A's public IPv4 /24 and global IPv6 /64 left

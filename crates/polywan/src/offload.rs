@@ -341,9 +341,10 @@ pub struct Runtime {
     /// next change carrying the objects runs with the barrier (Codex
     /// PK11B-T16).
     pub unfenced: bool,
-    /// The next replacement carrying the objects is the retry of a failed
-    /// retirement whose second transaction failed: it counts as that
-    /// retirement's retry (FR-OFL-9, Codex PK11B-T17).
+    /// The next application carrying the objects (a replacement, or the
+    /// objects alone) is the retry of a failed retirement whose second
+    /// transaction failed: it counts as that retirement's retry (FR-OFL-9,
+    /// Codex PK11B-T17).
     pub retry_by_replacement: bool,
     /// Objects a previous run left that the start could not remove: until
     /// they are, a pass makes only the withdrawals FR-HEALTH-5 requires
@@ -357,6 +358,13 @@ pub struct Runtime {
     pub retry: Option<bool>,
     /// Why the planned table leaves the objects out for now (FR-OFL-9).
     pub withheld: Option<Withheld>,
+    /// The inventory of the offload objects the kernel holds, installed
+    /// or left inert by a removal by name, since the last whole
+    /// replacement (`nft::Table::offload_inventory`, Codex PK11B-T82):
+    /// what a change of the objects alone deletes before creating the new
+    /// ones. `None` when unknown, and then such a change replaces the
+    /// table.
+    pub installed: Option<std::sync::Arc<nft::Table>>,
     /// The configuration's generation for that sequence: a reload's commit
     /// starts a new one, and an application dispatched before it no longer
     /// updates it (Codex PK11A-R50).
@@ -494,6 +502,7 @@ impl Runtime {
             left_at_start: false,
             retry: None,
             withheld: None,
+            installed: None,
             epoch: 0,
             removal_owed: false,
             removal_failed: false,
@@ -645,8 +654,10 @@ impl Runtime {
         }
         if retirement {
             // A replacement that retries a retirement counts as the
-            // retirement (Codex PK11B-T17).
-            let kind = replace && !(objects && std::mem::take(&mut self.retry_by_replacement));
+            // retirement (Codex PK11B-T17), as does a change of the
+            // objects alone, which consumes the mark too.
+            let by_replacement = objects && std::mem::take(&mut self.retry_by_replacement);
+            let kind = replace && !by_replacement;
             // Any successful retirement ends the retry (Fable PK11A-F34);
             // each kind has its own (PK11A-F37).
             s.retry = !ok && self.retry != Some(kind);

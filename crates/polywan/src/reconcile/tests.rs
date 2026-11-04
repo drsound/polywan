@@ -1615,6 +1615,7 @@ fn orders_match_the_golden() {
         ),
         crate::nft::Change::Retire(_) => "retire the offload objects".to_owned(),
         crate::nft::Change::RemoveOffload => "remove the offload objects".to_owned(),
+        crate::nft::Change::Offload { .. } => "change the offload objects".to_owned(),
     };
     out.push_str("## nftables changes (FR-FW-5, FR-REC-2)\n");
     out.push_str(&format!(

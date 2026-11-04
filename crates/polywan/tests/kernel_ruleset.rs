@@ -10,7 +10,7 @@
 //! The tests of this file share one namespace: each uses its own interfaces
 //! and replaces PolyWAN's table.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::os::unix::process::CommandExt as _;
@@ -904,6 +904,173 @@ async fn retirement_replaces_the_offload_objects_only() {
     nft("delete table inet polywan\ntable inet polywan {\n  flowtable ofl_ft { hook ingress priority 0; }\n  chain ofl_add { }\n}\n").unwrap();
     nft(&nft::offload_removal()).unwrap();
     assert!(!handles(&listed()).contains_key("flowtable ofl_ft"));
+}
+
+/// A difference of the offload objects alone (FR-OFL-7; Codex
+/// PK11B-T81..T85, as97), on this kernel and nftables: in two phases (the
+/// removal by fixed names, then the installation over the inventory), the
+/// objects become the new plan's (another slot layout, a failure counter
+/// of each changed slot declared again, the others kept), and every other
+/// object keeps its handle, so that the kill switch's records and every
+/// counter stay; after a removal by name, the objects installed over its
+/// inert leftovers in one transaction. A leftover evidence set whose
+/// definition is not the inventory's (only another program's change, which
+/// PolyWAN repairs by a whole replacement, could make it so) fails the
+/// transaction as a whole, changing nothing (T83: nft 1.0.6 on 6.1 passes
+/// it and the kernel refuses it with `EEXIST`; nft 1.1.7 refuses it).
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn a_change_of_the_offload_objects_alone_keeps_the_rest() {
+    private_netns();
+    links(&["ko-lan", "ko-p1", "ko-gst", "ko-wan", "ko-ppp", "ko-eth"]);
+    let cfg = resolved(
+        "[routing]\noverlay_kill_switch = true\n\
+         [[downlink]]\ninterface = \"ko-lan\"\n[[downlink]]\ninterface = \"ko-gst\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"ko-wan\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"none\"\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"ko-ppp\"\npriority = 2\n[uplink.ipv4]\n\
+         [[overlay]]\ninterface = \"ko-wg\"\n",
+    );
+    let id = |name| nft::End::Uplink([uplink(&cfg, name)].into());
+    // The ends without `drop` (sorted by name: dropping the last keeps
+    // the other slots, dropping the first moves them all).
+    let plan = |drop: Option<&str>| {
+        let mut snap = Snapshot::from_config(&cfg);
+        let ends: BTreeMap<String, nft::End> = [
+            ("ko-gst".to_owned(), nft::End::Downlink),
+            ("ko-lan".to_owned(), nft::End::Downlink),
+            ("ko-ppp".to_owned(), id("b")),
+            ("ko-wan".to_owned(), id("a")),
+        ]
+        .into_iter()
+        .filter(|(n, _)| Some(n.as_str()) != drop)
+        .collect();
+        snap.offload = Some(nft::OffloadPlan {
+            devices: ["ko-lan", "ko-p1", "ko-gst", "ko-wan", "ko-ppp", "ko-eth"]
+                .into_iter()
+                .filter(|d| Some(*d) != drop)
+                .map(String::from)
+                .collect(),
+            ends,
+        });
+        Arc::new(nft::generate(&cfg, &snap))
+    };
+    let t = plan(None);
+    install(&t);
+    let handles = || -> BTreeMap<String, serde_json::Value> {
+        listed()
+            .iter()
+            .filter_map(|o| {
+                let name = object_name(o)?;
+                let kind = name.split(' ').next().unwrap();
+                Some((name.clone(), o[kind]["handle"].clone()))
+            })
+            .collect()
+    };
+    let offload = |name: &str| {
+        name == "flowtable ofl_ft"
+            || name.strip_prefix("chain ").is_some_and(nft::offload_chain)
+            || name.strip_prefix("set ").is_some_and(nft::evidence_set)
+            || name.strip_prefix("counter ").is_some_and(nft::offload_chain)
+    };
+    let core = |h: &BTreeMap<String, serde_json::Value>| -> BTreeMap<String, serde_json::Value> {
+        h.iter()
+            .filter(|(n, _)| !offload(n))
+            .map(|(n, v)| (n.clone(), v.clone()))
+            .collect()
+    };
+    let names = |t: &nft::Table| -> BTreeSet<String> {
+        let mut n: BTreeSet<String> = t.chains.iter().map(|c| format!("chain {}", c.name)).collect();
+        n.extend(t.sets.iter().map(|s| format!("set {}", s.name)));
+        n.extend(t.counters.iter().map(|c| format!("counter {}", c.name)));
+        n.extend(t.flowtable.iter().map(|_| "flowtable ofl_ft".to_owned()));
+        n.into_iter().filter(|n| offload(n)).collect()
+    };
+    let devices = || -> Vec<String> {
+        let v: serde_json::Value =
+            serde_json::from_str(&nft_out(&["-j", "list", "flowtable", "inet", "polywan", "ofl_ft"])).unwrap();
+        let mut d: Vec<String> = v["nftables"][1]["flowtable"]["dev"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap().to_owned())
+            .collect();
+        d.sort();
+        d
+    };
+    let first = handles();
+    // Applies the change from the inventory `from` to `to`, in two phases
+    // or one, the first removing the flowtable when one is `held` (else
+    // the barrier's, as on a kernel whose flush is conditional after a
+    // removal by name), and checks what it kept: every
+    // other object, and a failure counter exactly when the inventory held
+    // it as `to` declares it. Returns the next inventory.
+    let apply = |from: &Arc<nft::Table>, to: &Arc<nft::Table>, phased: bool, held: bool| -> Arc<nft::Table> {
+        let before = handles();
+        let change = nft::Change::Offload {
+            from: Arc::clone(from),
+            to: Arc::clone(to),
+            held,
+        };
+        if phased {
+            nft(&change.render_phase(nft::Phase::Removal, now()).unwrap()).unwrap();
+            nft(&change.render_phase(nft::Phase::Installation, now()).unwrap()).unwrap();
+        } else {
+            nft(&change.render(now()).unwrap()).unwrap();
+        }
+        let after = handles();
+        assert_eq!(core(&after), core(&first), "every other object kept");
+        let next = Arc::new(to.offload_inventory(Some(from)));
+        assert_eq!(
+            after.keys().filter(|n| offload(n)).cloned().collect::<BTreeSet<_>>(),
+            names(&next),
+            "the new objects, and the counters of slots gone"
+        );
+        for c in to.counters.iter().filter(|c| nft::offload_chain(&c.name)) {
+            let key = format!("counter {}", c.name);
+            assert_eq!(
+                before.get(&key) == Some(&after[&key]),
+                from.counters.contains(c),
+                "{key}"
+            );
+        }
+        let mut wanted = to.flowtable.as_ref().unwrap().devices.clone();
+        wanted.sort();
+        assert_eq!(devices(), wanted);
+        next
+    };
+    let inventory = Arc::new(t.offload_inventory(None));
+    // The last end gone: the other slots keep their counters.
+    let next = apply(&inventory, &plan(Some("ko-wan")), true, true);
+    // A removal by name, then all four again over its leftovers, in one
+    // transaction (no flowtable left), and again in two after another.
+    nft(&nft::offload_removal()).unwrap();
+    let next = apply(&next, &t, false, false);
+    nft(&nft::offload_removal()).unwrap();
+    let next = apply(&next, &t, true, false);
+    // The first end gone: every slot moves.
+    let next = apply(&next, &plan(Some("ko-gst")), true, true);
+    // The inventory wrong about a leftover evidence set's definition.
+    nft(&nft::offload_removal()).unwrap();
+    let flush: String = next
+        .chains
+        .iter()
+        .filter(|c| nft::offload_chain(&c.name))
+        .map(|c| format!("flush chain inet polywan {}\n", c.name))
+        .collect();
+    nft(&format!(
+        "{flush}delete set inet polywan ofl_o_0_4tcp\nadd set inet polywan ofl_o_0_4tcp {{ type ipv4_addr; }}\n"
+    ))
+    .unwrap();
+    let held = handles();
+    let outcome = nft(&nft::Change::Offload {
+        from: Arc::clone(&next),
+        to: Arc::clone(&t),
+        held: false,
+    }
+    .render(now())
+    .unwrap());
+    assert!(outcome.is_err());
+    assert_eq!(handles(), held, "nothing changed");
 }
 
 /// iptables-nft's rules whose `xt` options the offload scanner reads

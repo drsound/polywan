@@ -457,6 +457,109 @@ impl Table {
         out.push_str(&objects.render(0));
         Ok(out)
     }
+
+    /// The inventory of the offload objects the kernel holds once this
+    /// table's are installed over `previous`, the inventory before (Codex
+    /// PK11B-T82): this table's offload objects, and every offload counter
+    /// of both, since only a whole replacement deletes them.
+    pub fn offload_inventory(&self, previous: Option<&Table>) -> Table {
+        let mut t = self.only_offload();
+        for c in previous.map(|p| p.counters.as_slice()).unwrap_or_default() {
+            if offload_chain(&c.name) && !t.counters.iter().any(|x| x.name == c.name) {
+                t.counters.push(c.clone());
+            }
+        }
+        t
+    }
+
+    /// This table with the runtime sets' elements of `other`, a table of the
+    /// same structure apart from the offload objects: the core's element
+    /// change applied first, the offload objects kept as they are installed
+    /// (Codex PK11B-T81).
+    pub fn with_elements_of(&self, other: &Table) -> Table {
+        let mut t = self.clone();
+        for s in t.sets.iter_mut().filter(|s| s.kind.runtime()) {
+            if let Some(o) = other.set(&s.name) {
+                s.elements.clone_from(&o.elements);
+            }
+        }
+        t
+    }
+
+    /// The installation of this table's offload objects over those the
+    /// kernel may hold, whose inventory `from` is
+    /// ([`Table::offload_inventory`]), with no flowtable left (Codex
+    /// PK11B-T82, T83): every offload chain of either added bare (which
+    /// keeps an existing base chain as it is, and creates a missing one),
+    /// all flushed, then all deleted; every evidence set of either declared
+    /// (with the inventory's definition when it has one: the kernel takes
+    /// an existing set's declaration as it is) and deleted; then this
+    /// table's objects, with its offload counters that the inventory lacks
+    /// or holds with another definition (a slot's counter names its
+    /// interface: those are deleted first). The counters the inventory
+    /// holds as they are stay, and with them their counts; the rest of the
+    /// table is untouched, the kill switch's records and counters included.
+    pub fn reinstallation(&self, from: &Table) -> Result<String, String> {
+        let mut objects = self
+            .offload_objects()
+            .ok_or_else(|| format!("no offload objects in table inet {TABLE}"))?;
+        let mut chains: Vec<&str> = Vec::new();
+        for c in from.chains.iter().chain(&objects.chains) {
+            if offload_chain(&c.name) && !chains.contains(&c.name.as_str()) {
+                chains.push(&c.name);
+            }
+        }
+        let mut sets: Vec<Set> = from
+            .sets
+            .iter()
+            .filter(|s| matches!(s.kind, SetKind::Evidence(_)))
+            .cloned()
+            .collect();
+        for s in &objects.sets {
+            if !sets.iter().any(|x| x.name == s.name) {
+                sets.push(s.clone());
+            }
+        }
+        let mut out = String::new();
+        for verb in ["add", "flush", "delete"] {
+            for c in &chains {
+                let _ = writeln!(out, "{verb} chain inet {TABLE} {c}");
+            }
+        }
+        if !sets.is_empty() {
+            let declared = Table {
+                mask: self.mask,
+                counters: Vec::new(),
+                sets: sets
+                    .iter()
+                    .map(|s| Set {
+                        elements: Vec::new(),
+                        ..s.clone()
+                    })
+                    .collect(),
+                flowtable: None,
+                chains: Vec::new(),
+            };
+            out.push_str(&declared.render(0));
+            for s in &sets {
+                let _ = writeln!(out, "delete set inet {TABLE} {}", s.name);
+            }
+        }
+        objects.counters = self
+            .counters
+            .iter()
+            .filter(|c| offload_chain(&c.name) && !from.counters.contains(c))
+            .cloned()
+            .collect();
+        for c in &objects.counters {
+            if from.counters.iter().any(|x| x.name == c.name) {
+                let _ = writeln!(out, "delete counter inet {TABLE} {}", c.name);
+            }
+        }
+        // No window set is among the objects: the time does not matter.
+        out.push_str(&objects.render(0));
+        Ok(out)
+    }
 }
 
 /// One `nft` run of a change that carries the offload objects while old
@@ -523,6 +626,21 @@ pub enum Change {
     /// The removal of the offload objects by their fixed names
     /// ([`offload_removal`], FR-OFL-9), whatever the rest of the table.
     RemoveOffload,
+    /// A difference of the offload objects alone (FR-OFL-7; Codex
+    /// PK11B-T81..T85): `to`'s objects replace those the kernel may hold,
+    /// whose inventory `from` is ([`Table::offload_inventory`]), as a
+    /// retirement re-creates them: the rest of the table stays, so that the
+    /// kill switch's records and every counter survive, where a whole
+    /// replacement empties and resets them. `held`: whether the kernel may
+    /// hold a flowtable, which the first of two phases then removes by
+    /// name; otherwise that phase is the barrier's transaction, which the
+    /// kernels whose flush is conditional need before a new flowtable
+    /// (Codex PK11B-T16), and which fails nothing.
+    Offload {
+        from: Arc<Table>,
+        to: Arc<Table>,
+        held: bool,
+    },
 }
 
 impl Change {
@@ -582,6 +700,9 @@ impl Change {
             Change::Elements(t, sets) => t.elements_delta(sets, now_ms),
             Change::Retire(t) => t.retirement(),
             Change::RemoveOffload => Ok(offload_removal()),
+            // In one transaction only with no flowtable in the kernel
+            // (`Phase`: two otherwise).
+            Change::Offload { from, to, .. } => to.reinstallation(from),
         }
     }
 
@@ -590,7 +711,7 @@ impl Change {
     pub fn carries_offload(&self) -> bool {
         match self {
             Change::Retire(_) => true,
-            Change::Replace(t) => t.flowtable.is_some(),
+            Change::Replace(t) | Change::Offload { to: t, .. } => t.flowtable.is_some(),
             Change::Elements(..) | Change::RemoveOffload => false,
         }
     }
@@ -600,7 +721,9 @@ impl Change {
     pub fn render_phase(&self, phase: Phase, now_ms: u64) -> Result<String, String> {
         match (self, phase) {
             (_, Phase::Barrier) => Ok(barrier()),
-            (Change::Retire(_), Phase::Removal) => Ok(offload_removal()),
+            (Change::Retire(_) | Change::Offload { held: true, .. }, Phase::Removal) => Ok(offload_removal()),
+            (Change::Offload { held: false, .. }, Phase::Removal) => Ok(barrier()),
+            (Change::Offload { from, to, .. }, Phase::Installation) => to.reinstallation(from),
             (Change::Retire(t), Phase::Installation) => t.recreation(false),
             (Change::Replace(t), Phase::Removal) if t.flowtable.is_some() => {
                 Ok(t.without_offload().transaction(now_ms))

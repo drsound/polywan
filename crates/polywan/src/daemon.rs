@@ -471,6 +471,10 @@ struct NftFlight {
     /// Applied in two phases (FR-OFL-5 as amended, `worker::Phases`): it
     /// carries the offload objects while old ones may remain.
     phased: bool,
+    /// A change of the offload objects alone (`Change::Offload`, Codex
+    /// PK11B-T81..T85): a retirement that changes the table's structure,
+    /// read back, and resets no counter.
+    offload_only: bool,
 }
 
 impl NftFlight {
@@ -7516,13 +7520,79 @@ impl Daemon {
     /// table, the whole table otherwise and for every repair (FR-FW-5,
     /// FR-REC-2, design note 7 D3).
     fn dispatch_nft(&mut self, table: Arc<nft::Table>, configured: BTreeSet<Assignment>, overrun_ready: bool) {
-        let applied = self.nft_applied.as_ref().map(|(t, _)| &**t);
+        let applied = self.nft_applied.as_ref().map(|(t, _)| Arc::clone(t));
         // While the objects are withheld, the next step is a whole
         // replacement, whatever an inspection found meanwhile (Fable
         // PK11A-F39).
         let withheld = self.offload.as_ref().is_some_and(|rt| rt.withheld.is_some());
-        let change = nft::Change::between(applied, &table, self.nft_missing || overrun_ready || withheld);
+        let repair = self.nft_missing || overrun_ready || withheld;
+        // The core's elements and the offload objects both differ (as97:
+        // an overlay's device appearing changes the transport selectors
+        // while its rescan withholds the objects): the objects' removal
+        // first, or the core's elements first with the objects as
+        // installed, and the objects alone next, so that neither replaces
+        // the table (Codex PK11B-T81).
+        if !repair
+            && let Some(applied) = applied.clone()
+            && !applied.same_structure(&table)
+            && applied.without_offload().same_structure(&table.without_offload())
+            && !applied.same_except_offload(&table)
+        {
+            let first = match self.offload_change(&applied, &table) {
+                Some(nft::Change::RemoveOffload) => Some((nft::Change::RemoveOffload, applied)),
+                _ => {
+                    let core = Arc::new(applied.with_elements_of(&table));
+                    match nft::Change::between(Some(&applied), &core, false) {
+                        c @ nft::Change::Elements(..) => Some((c, core)),
+                        _ => None,
+                    }
+                }
+            };
+            if let Some((change, table)) = first {
+                debug!("the core's elements and the offload objects changed: applied apart");
+                self.send_nft(change, table, configured, None);
+                return;
+            }
+        }
+        if !repair
+            && let Some(applied) = applied.clone()
+            && !same_table(&applied, &table)
+            && applied.same_except_offload(&table)
+            && let Some(change) = self.offload_change(&applied, &table)
+        {
+            let to = if matches!(change, nft::Change::RemoveOffload) {
+                applied
+            } else {
+                Arc::clone(&table)
+            };
+            self.send_nft(change, to, configured, Some(Cause::Link));
+            return;
+        }
+        let change = nft::Change::between(applied.as_deref(), &table, repair);
         self.send_nft(change, table, configured, None);
+    }
+
+    /// The change for a difference of the offload objects alone from the
+    /// table `applied` to `desired` (FR-OFL-7; Codex PK11B-T81..T85, as97):
+    /// their removal by name when `desired` has none, or `desired`'s
+    /// objects over the inventory of those installed; either keeps the
+    /// rest of the table, the kill switch's records and every counter. A
+    /// whole replacement (`None`) before the start's first one, while a
+    /// previous run's objects are left, while the objects are withheld
+    /// (FR-OFL-9's probe), and when the inventory is unknown.
+    fn offload_change(&self, applied: &Arc<nft::Table>, desired: &Arc<nft::Table>) -> Option<nft::Change> {
+        let rt = self.offload.as_ref()?;
+        if !rt.started || rt.left_at_start || rt.withheld.is_some() {
+            return None;
+        }
+        if desired.flowtable.is_none() {
+            return (applied.flowtable.is_some() && rt.may_hold).then_some(nft::Change::RemoveOffload);
+        }
+        Some(nft::Change::Offload {
+            from: Arc::clone(rt.installed.as_ref()?),
+            to: Arc::clone(desired),
+            held: rt.may_hold,
+        })
     }
 
     /// Queues `change` (to `table`, holding `configured`) on the nftables
@@ -7545,7 +7615,8 @@ impl Daemon {
         let retire = matches!(change, nft::Change::Retire(_));
         let removal = matches!(change, nft::Change::RemoveOffload);
         let elements = matches!(change, nft::Change::Elements(..));
-        let objects = retire || (replace && table.flowtable.is_some());
+        let offload_only = matches!(change, nft::Change::Offload { .. });
+        let objects = retire || offload_only || (replace && table.flowtable.is_some());
         let forwarded_elements = match &change {
             // Window sets concern router-originated traffic only.
             nft::Change::Elements(t, sets)
@@ -7578,7 +7649,8 @@ impl Daemon {
         };
         // What this change can delete: the offload objects by name, or a
         // flowtable the kernel may hold (replaced or retired).
-        let deletes = removal || ((replace || retire) && self.offload.as_ref().is_some_and(|rt| rt.may_hold));
+        let deletes =
+            removal || ((replace || retire || offload_only) && self.offload.as_ref().is_some_and(|rt| rt.may_hold));
         let phased = phases != worker::Phases::One;
         let seq = self.next_seq();
         let job = NftJob::Apply {
@@ -7628,7 +7700,7 @@ impl Daemon {
                     // dispatch (security review 11a 3b1, M2).
                 }
                 if retirement {
-                    debug!(replace, phased, "offload retirement begins");
+                    debug!(replace, phased, offload_only, "offload retirement begins");
                 }
                 self.nft_flight = Some(NftFlight {
                     seq,
@@ -7643,6 +7715,7 @@ impl Daemon {
                     epoch: self.offload.as_ref().map_or(0, |rt| rt.epoch),
                     removal,
                     phased,
+                    offload_only,
                 })
             }
             Err(Lost::Full) => self.dirty = true,
@@ -7770,17 +7843,23 @@ impl Daemon {
             && !self.held_table
             && !self.backing_off(NFT_ATTEMPT)
         {
-            let configured = self.nft_applied.as_ref().map(|(_, a)| a.clone()).unwrap_or_default();
-            debug!("offload objects changed alone: replaced at once");
+            let Some((applied, configured)) = self.nft_applied.clone() else {
+                return;
+            };
             let table = Arc::clone(&self.nft_table);
             // An offload-only difference: a device of a stack, or a
-            // suspension's end (Fable PK11A-F24).
-            self.send_nft(
-                nft::Change::Replace(Arc::clone(&table)),
-                table,
-                configured,
-                Some(Cause::Link),
+            // suspension's end (Fable PK11A-F24). Only the objects change,
+            // unless the table must be replaced (Codex PK11B-T81).
+            let (change, table) = match self.offload_change(&applied, &table) {
+                Some(nft::Change::RemoveOffload) => (nft::Change::RemoveOffload, applied),
+                Some(c) => (c, table),
+                None => (nft::Change::Replace(Arc::clone(&table)), table),
+            };
+            debug!(
+                replace = matches!(change, nft::Change::Replace(_)),
+                "offload objects changed alone: applied at once"
             );
+            self.send_nft(change, table, configured, Some(Cause::Link));
         }
     }
 
@@ -8361,7 +8440,7 @@ impl Daemon {
                 flight.epoch,
                 &flight.table,
                 flight.replace,
-                flight.replace_with_objects(),
+                flight.replace_with_objects() || flight.offload_only,
                 flight.retirement,
                 ok,
             )
@@ -8476,12 +8555,36 @@ impl Daemon {
             if let Some(rt) = self.offload.as_mut() {
                 rt.failures.restart(table.counters.iter().map(|c| &c.name));
             }
+            self.nft_listing = listing.clone();
+        }
+        // A change of the objects alone keeps every counter and record; its
+        // read-back is the new structural baseline once it shows the
+        // flowtable (Codex PK11B-T85).
+        let unverified = flight.offload_only && !listing.as_ref().is_some_and(nftctl::Listing::holds_flowtable);
+        if flight.offload_only && !unverified {
             self.nft_listing = listing;
+        }
+        // The inventory of the objects the kernel holds (Codex PK11B-T82):
+        // a replacement starts it again, a retirement or a change of the
+        // objects adds to it.
+        if let Some(rt) = self.offload.as_mut() {
+            if flight.replace {
+                rt.installed = table
+                    .flowtable
+                    .is_some()
+                    .then(|| Arc::new(table.offload_inventory(None)));
+            } else if flight.retirement {
+                rt.installed = Some(Arc::new(table.offload_inventory(rt.installed.as_deref())));
+            }
         }
         self.nft_applied = Some((table, flight.configured.clone()));
         // A third party's change during the application is repaired by
         // another one (design note 7 D10).
         self.nft_missing = self.table_changes != flight.changes;
+        if unverified {
+            warn!("the offload objects' change could not be verified by reading the table back: it is replaced");
+            self.nft_missing = true;
+        }
         // A replacement started after the last overrun pays it.
         if flight.replace && flight.overruns == self.overruns {
             self.overrun_due = false;
@@ -8518,7 +8621,7 @@ impl Daemon {
                 flight.epoch,
                 &flight.table,
                 flight.replace,
-                flight.replace_with_objects(),
+                flight.replace_with_objects() || flight.offload_only,
                 flight.retirement,
                 false,
             )
@@ -8549,6 +8652,14 @@ impl Daemon {
         let consistent = removed && !self.nft_missing && self.table_changes == flight.changes;
         if consistent {
             let without = Arc::new(flight.table.without_offload());
+            // A replacement's first phase replaced the whole table: nothing
+            // of the objects is left. A retirement's left the inventory's
+            // chains and sets inert.
+            if flight.replace
+                && let Some(rt) = self.offload.as_mut()
+            {
+                rt.installed = None;
+            }
             if flight.replace {
                 self.nft_committed(&flight, without, listing);
             } else {

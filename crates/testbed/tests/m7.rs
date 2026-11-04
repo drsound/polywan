@@ -1518,12 +1518,13 @@ fn as72_a_bridges_vlan_notifications_retire_and_move_its_pvid() -> Result<()> {
 
 /// AS-74 (part, FR-OFL-9 as amended, Codex PK11B-T5): a retirement whose
 /// installation fails after its removal committed leaves no flowtable,
-/// which the read-back establishes; the next replacement carrying the
-/// objects, in one transaction since nothing old remains, is its retry,
-/// and the connections are accelerated again, offload never suspended.
+/// which the read-back establishes; the next application carrying the
+/// objects, of the objects alone (FR-OFL-2: nothing else differs) and in
+/// one transaction since nothing old remains, is its retry, and the
+/// connections are accelerated again, offload never suspended.
 #[test]
 #[ignore = "needs root and network namespaces"]
-fn as74_a_failed_installation_after_the_removal_is_retried_by_a_replacement() -> Result<()> {
+fn as74_a_failed_installation_after_the_removal_is_retried_with_the_objects_alone() -> Result<()> {
     let t = build();
     let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let faults = Faults::new(&mut f);
@@ -1542,8 +1543,8 @@ fn as74_a_failed_installation_after_the_removal_is_retried_by_a_replacement() ->
         1,
         Duration::from_secs(3),
     )?;
-    let with_objects = "apply the nftables table with the offload objects";
-    t.wait_for("the replacement", Duration::from_secs(3), || {
+    let with_objects = "change the offload objects";
+    t.wait_for("the retry", Duration::from_secs(3), || {
         Ok(faults.steps().iter().any(|s| s == with_objects))
     })
     .with_context(|| format!("{:?}\n{}", faults.steps(), log_tail(&f)))?;
@@ -1576,13 +1577,14 @@ fn as74_a_failed_installation_after_the_removal_is_retried_by_a_replacement() ->
 }
 
 /// AS-74 (part, FR-OFL-9 as amended, Codex PK11B-T17): when the
-/// replacement that retries a retirement whose second transaction failed
-/// fails too, it counts as the retirement's retry: offload is suspended
+/// application that retries a retirement whose second transaction failed
+/// (the objects alone, FR-OFL-2) fails too, it counts as the retirement's
+/// retry: offload is suspended
 /// with `offload_retirement_failed`, the table applied without the
 /// objects, and it resumes at the next full reconciliation.
 #[test]
 #[ignore = "needs root and network namespaces"]
-fn as74_a_failed_retry_by_replacement_suspends_as_the_retirement() -> Result<()> {
+fn as74_a_failed_retry_with_the_objects_suspends_as_the_retirement() -> Result<()> {
     let t = build();
     let mut f = t.prepare_polywan(&polywan::config(
         &ab(),
@@ -1601,7 +1603,7 @@ fn as74_a_failed_retry_by_replacement_suspends_as_the_retirement() -> Result<()>
     flows.wait(&t, dst, true, Duration::from_secs(5))?;
     wait_quiet(&t, &f)?;
     // The retry held before it runs, so that its failure is injected too.
-    let with_objects = "apply the nftables table with the offload objects";
+    let with_objects = "change the offload objects";
     std::fs::write(&hold, with_objects)?;
     faults.arm_matching(&format!("{RETIRE}: installation"))?;
     t.router().sh("ip route add 192.0.2.0/24 dev lo table 4242")?;

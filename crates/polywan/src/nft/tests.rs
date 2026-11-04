@@ -1233,3 +1233,128 @@ fn forwarded_sets_are_derived_from_the_rules() {
         "evidence sets are written by the ruleset"
     );
 }
+
+/// A difference of the offload objects alone (FR-OFL-7; Codex
+/// PK11B-T81..T85): the table without its objects is the table generated
+/// without offload, so that their removal by name leaves the record the
+/// planner wants; their change deletes every offload chain and evidence
+/// set of the inventory and of the new objects (added or declared first,
+/// so that a missing one changes nothing), never the flowtable (the
+/// removal's first phase deletes it), and creates the new objects with
+/// only the failure counters the inventory lacks; nothing else of the
+/// table appears in it.
+#[test]
+fn a_change_of_the_offload_objects_alone_touches_only_them() {
+    let (cfg, snap) = offload_golden();
+    let t = Arc::new(generate(&cfg, &snap));
+    let plain = Arc::new(table(&cfg));
+    assert_eq!(t.without_offload(), *plain, "the record after a removal by name");
+    assert!(t.same_except_offload(&plain));
+    // One downlink fewer, then one more: other slots, chains and sets.
+    let mut fewer = snap.clone();
+    fewer.offload.as_mut().unwrap().ends.remove("guest");
+    let fewer = Arc::new(generate(&cfg, &fewer));
+    assert!(fewer.same_except_offload(&t) && !fewer.same_structure(&t));
+    let inventory = t.offload_inventory(None);
+    assert!(inventory.flowtable.is_some() && inventory.chains.iter().all(|c| offload_chain(&c.name)));
+    assert_eq!(
+        inventory
+            .counters
+            .iter()
+            .filter(|c| c.name.starts_with("ofl_f_"))
+            .count(),
+        t.counters.iter().filter(|c| c.name.starts_with("ofl_f_")).count()
+    );
+    let change = Change::Offload {
+        from: Arc::new(inventory.clone()),
+        to: Arc::clone(&fewer),
+        held: true,
+    };
+    assert!(change.carries_offload());
+    assert_eq!(change.render_phase(Phase::Removal, NOW).unwrap(), offload_removal());
+    let text = change.render_phase(Phase::Installation, NOW).unwrap();
+    assert_eq!(change.render(NOW).unwrap(), text);
+    let chains: Vec<&str> = t
+        .chains
+        .iter()
+        .map(|c| c.name.as_str())
+        .filter(|c| offload_chain(c))
+        .collect();
+    let mut expected = String::new();
+    for verb in ["add", "flush", "delete"] {
+        for c in &chains {
+            expected += &format!("{verb} chain inet polywan {c}\n");
+        }
+    }
+    assert!(text.starts_with(&expected), "{text}");
+    let sets: Vec<&str> = t
+        .sets
+        .iter()
+        .map(|s| s.name.as_str())
+        .filter(|s| evidence_set(s))
+        .collect();
+    for s in &sets {
+        assert!(text.contains(&format!("\tset {s} {{\n")), "{s} declared");
+        assert!(text.contains(&format!("delete set inet polywan {s}\n")), "{s} deleted");
+    }
+    assert!(
+        !text.contains("flowtable inet polywan ofl_ft"),
+        "the removal deletes it"
+    );
+    assert!(text.contains("flowtable ofl_ft {"), "created again");
+    // Slot 0 (br-lan) keeps its counters; slots 1 and 2 now name ppp0
+    // and wana: theirs are deleted and declared again.
+    let kept = |text: &str, c: &str| {
+        !text.contains(&format!("\tcounter {c} {{")) && !text.contains(&format!("delete counter inet polywan {c}\n"))
+    };
+    assert!(kept(&text, "ofl_f_o_0_4tcp"), "{text}");
+    for slot in [1, 2] {
+        let c = format!("ofl_f_o_{slot}_4tcp");
+        assert!(
+            text.contains(&format!("delete counter inet polywan {c}\n")) && text.contains(&format!("\tcounter {c} {{")),
+            "{c}"
+        );
+    }
+    for other in ["chain prerouting", "rejected_", "chain forward ", "delete table"] {
+        assert!(!text.contains(other), "{other}");
+    }
+    // The inventory keeps every failure counter declared since the last
+    // replacement, each with its last definition: back to the four ends,
+    // slot 3 (wana's) is kept as it is, the slots that name another
+    // interface now are deleted and declared again; from an inventory
+    // without slot 3, it is declared.
+    let next = fewer.offload_inventory(Some(&inventory));
+    let names = |t: &Table| t.counters.iter().map(|c| c.name.clone()).collect::<BTreeSet<_>>();
+    assert_eq!(names(&next), names(&inventory));
+    let back = Change::Offload {
+        from: Arc::new(next.clone()),
+        to: Arc::clone(&t),
+        held: false,
+    };
+    // No flowtable held: the first phase, if any, removes nothing.
+    assert_eq!(back.render_phase(Phase::Removal, NOW).unwrap(), barrier());
+    let text = back.render(NOW).unwrap();
+    assert!(
+        text.contains("delete counter inet polywan ofl_f_o_1_4tcp\n") && text.contains("\tcounter ofl_f_o_1_4tcp {")
+    );
+    assert!(kept(&text, "ofl_f_o_3_4tcp") && kept(&text, "ofl_f_o_0_4tcp"), "{text}");
+    let fresh = Change::Offload {
+        from: Arc::new(fewer.offload_inventory(None)),
+        to: Arc::clone(&t),
+        held: false,
+    };
+    let text = fresh.render(NOW).unwrap();
+    assert!(
+        text.contains("\tcounter ofl_f_o_3_4tcp {") && !text.contains("delete counter inet polywan ofl_f_o_3_4tcp")
+    );
+    // No objects to create: never this change.
+    let none = Change::Offload {
+        from: Arc::new(inventory),
+        to: Arc::clone(&plain),
+        held: true,
+    };
+    assert!(!none.carries_offload() && none.render(NOW).is_err());
+    // The core's elements first, the objects as installed.
+    let hybrid = t.with_elements_of(&plain);
+    assert!(hybrid.same_structure(&t));
+}
