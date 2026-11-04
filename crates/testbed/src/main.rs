@@ -245,6 +245,9 @@ enum AgentCommand {
         count: u32,
         #[arg(long, default_value_t = 100)]
         interval_ms: u64,
+        /// Send from `src` although it is not this node's address.
+        #[arg(long)]
+        transparent: bool,
         dst: SocketAddr,
     },
 }
@@ -414,9 +417,18 @@ fn run(cli: Cli) -> Result<()> {
                 ports,
                 count,
                 interval_ms,
+                transparent,
                 dst,
             } => {
-                let sent = agent::udp_send(dst, src, src_port, ports, count, Duration::from_millis(interval_ms))?;
+                let sent = agent::udp_send(
+                    dst,
+                    src,
+                    src_port,
+                    ports,
+                    count,
+                    Duration::from_millis(interval_ms),
+                    transparent,
+                )?;
                 println!("{sent}");
             }
         },

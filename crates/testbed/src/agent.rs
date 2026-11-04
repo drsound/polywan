@@ -460,6 +460,9 @@ pub fn flow(dst: SocketAddr, interval: Duration, duration: Option<Duration>, rea
 /// `interval`, from `src` when given; with `ports` above 1, one datagram
 /// per round from each of the ports from `src_port` on, a socket at a time
 /// (a flow per port, thousands of them within the open-file limit).
+/// `transparent` lets the socket send from an address that is not the
+/// node's (`IP_TRANSPARENT`, `IPV6_TRANSPARENT`): a datagram spoofed as
+/// another host, without that address diverting the node's traffic.
 pub fn udp_send(
     dst: SocketAddr,
     src: Option<std::net::IpAddr>,
@@ -467,6 +470,7 @@ pub fn udp_send(
     ports: u16,
     count: u32,
     interval: Duration,
+    transparent: bool,
 ) -> Result<u32> {
     let any = if dst.is_ipv4() {
         std::net::IpAddr::from([0u8; 4])
@@ -479,6 +483,13 @@ pub fn udp_send(
         let s = socket2::Socket::new(socket2::Domain::for_address(a), socket2::Type::DGRAM, None)?;
         if a.is_ipv6() {
             s.set_only_v6(true)?;
+        }
+        if transparent {
+            if a.is_ipv6() {
+                s.set_ip_transparent_v6(true)?;
+            } else {
+                s.set_ip_transparent_v4(true)?;
+            }
         }
         s.bind(&a.into()).with_context(|| format!("binding {a}"))?;
         Ok(s.into())

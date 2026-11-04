@@ -55,7 +55,7 @@ use testbed::machine::wifi;
 use testbed::machine::{Config, GUEST_BIN, Heartbeat, Lease, Machine, Nic, SuspendedHotplug};
 use testbed::polywan::{HealthSpec, UplinkSpec};
 use testbed::traffic::{ConnResult, FlowReport, Outcome};
-use testbed::{Family, Uplink};
+use testbed::{Family, Uplink, plan};
 
 fn config_path() -> PathBuf {
     Config::path_from_env().unwrap_or_else(|e| panic!("{e:#}"))
@@ -1215,6 +1215,546 @@ fn vm_static_snat_is_translated_as_without_offload() {
                     source(family)
                 );
             }
+            teardown_clean(m)?;
+            Ok(())
+        },
+    );
+}
+
+/// The strongSwan setup of the IPsec case (`@…@` filled in): a responder,
+/// a second charon in the fixture's internet namespace with its own
+/// configuration and vici socket, whose swanctl file lives under
+/// /etc/swanctl (AppArmor confines swanctl there); the router's charon
+/// (strongswan.service) installing no routes. Site-to-site: the LAN's
+/// prefixes and S2. Client: virtual addresses from the responder's pools
+/// and S3. The internet node reaches the LAN through provider A from S2
+/// (peer-originated connections) and the virtual addresses; provider A
+/// routes the LAN to the router for the spoof.
+const SWAN_SETUP: &str = r#"set -eu
+P=tb-vmfx-
+for a in @S2@/32 @S3@/32; do ip -n ${P}inet addr add $a dev targets; done
+for a in @S2V6@/128 @S3V6@/128; do ip -n ${P}inet addr add $a dev targets nodad; done
+ip -n ${P}inet route replace 198.51.100.0/24 via 198.18.0.2 src @S2@
+ip -n ${P}inet -6 route replace 2001:db8:1::/64 via 2001:db8:fff0:a::2 src @S2V6@
+ip -n ${P}inet route replace 10.99.0.1/32 via 198.18.0.2
+ip -n ${P}inet -6 route replace fd99::1/128 via 2001:db8:fff0:a::2
+ip -n ${P}ispa route replace 198.51.100.0/24 via @W4@
+R=/run/tb-swan
+mkdir -p $R /etc/swanctl/tb-responder
+cat > $R/strongswan.conf <<EOC
+charon {
+  load_modular = yes
+  plugins {
+    include /etc/strongswan.d/charon/*.conf
+  }
+}
+include /etc/strongswan.d/*.conf
+charon {
+  install_routes = no
+  plugins {
+    vici {
+      socket = unix://$R/charon.vici
+    }
+  }
+}
+charon-systemd {
+  install_routes = no
+  plugins {
+    vici {
+      socket = unix://$R/charon.vici
+    }
+  }
+}
+EOC
+cat > /etc/swanctl/tb-responder/swanctl.conf <<EOC
+connections {
+  site {
+    local_addrs = 198.18.0.1
+    local {
+      auth = psk
+      id = site
+    }
+    remote {
+      auth = psk
+      id = router
+    }
+    children {
+      site {
+        local_ts = @S2@/32, @S2V6@/128
+        remote_ts = 198.51.100.0/24, 2001:db8:1::/64
+        esp_proposals = aes128gcm16-modp3072, aes128gcm16
+      }
+    }
+  }
+  gateway {
+    local_addrs = 198.18.0.1
+    pools = v4, v6
+    local {
+      auth = psk
+      id = gateway
+    }
+    remote {
+      auth = psk
+      id = client
+    }
+    children {
+      gw {
+        local_ts = @S3@/32, @S3V6@/128
+        esp_proposals = aes128gcm16-modp3072, aes128gcm16
+      }
+    }
+  }
+}
+pools {
+  v4 {
+    addrs = 10.99.0.1/32
+  }
+  v6 {
+    addrs = fd99::1/128
+  }
+}
+@SECRETS@
+EOC
+setsid -f env STRONGSWAN_CONF=$R/strongswan.conf ip netns exec ${P}inet /usr/sbin/charon-systemd > $R/charon.log 2>&1 < /dev/null
+for i in $(seq 40); do [ -S $R/charon.vici ] && break; sleep 0.25; done
+swanctl --load-all --uri unix://$R/charon.vici --file /etc/swanctl/tb-responder/swanctl.conf > $R/responder-load.log 2>&1
+printf 'charon {\n  install_routes = no\n}\ncharon-systemd {\n  install_routes = no\n}\n' > /etc/strongswan.d/tb-routes.conf
+cat > /etc/swanctl/conf.d/tb.conf <<EOC
+connections {
+  s2s {
+    local_addrs = @W4@
+    remote_addrs = 198.18.0.1
+    local {
+      auth = psk
+      id = router
+    }
+    remote {
+      auth = psk
+      id = site
+    }
+    children {
+      s2s {
+        local_ts = 198.51.100.0/24, 2001:db8:1::/64
+        remote_ts = @S2@/32, @S2V6@/128
+        esp_proposals = aes128gcm16-modp3072
+      }
+    }
+  }
+  rw {
+    local_addrs = @W4@
+    remote_addrs = 198.18.0.1
+    vips = 0.0.0.0, ::
+    local {
+      auth = psk
+      id = client
+    }
+    remote {
+      auth = psk
+      id = gateway
+    }
+    children {
+      rw {
+        remote_ts = @S3@/32, @S3V6@/128
+        esp_proposals = aes128gcm16-modp3072
+      }
+    }
+  }
+}
+@SECRETS@
+EOC
+systemctl start strongswan.service
+for i in $(seq 40); do swanctl --stats > /dev/null 2>&1 && break; sleep 0.25; done
+swanctl --load-all > $R/router-load.log 2>&1
+"#;
+
+const SWAN_SECRETS: &str = "secrets {
+  ike-site {
+    id-1 = router
+    id-2 = site
+    secret = polywan-testbed-site
+  }
+  ike-gw {
+    id-1 = client
+    id-2 = gateway
+    secret = polywan-testbed-gateway
+  }
+}";
+
+/// The guest's conntrack entries of `family` whose lines contain `has`.
+fn entries_with(m: &Machine, family: Family, has: &str) -> Result<Vec<String>> {
+    let out = m.sh(&format!("conntrack -L -f {family} 2>/dev/null || true"))?;
+    Ok(out.lines().filter(|l| l.contains(has)).map(str::to_owned).collect())
+}
+
+/// The counters of an nftables listing, in order.
+fn counters(listing: &str) -> Vec<u64> {
+    listing
+        .split("counter packets ")
+        .skip(1)
+        .filter_map(|c| c.split_whitespace().next()?.parse().ok())
+        .collect()
+}
+
+/// A connection's reply destination (the translated address and port
+/// the peer answers to) in a `conntrack -L` line.
+fn reply_destination(line: &str) -> Option<std::net::SocketAddr> {
+    let field = |key: &str| line.split_whitespace().filter_map(move |w| w.strip_prefix(key)).nth(1);
+    Some(std::net::SocketAddr::new(
+        field("dst=")?.parse().ok()?,
+        field("dport=")?.parse().ok()?,
+    ))
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_strongswan_tunnels_are_never_accelerated() {
+    // AS-72 (vm, strongSwan; FR-OFL-4, FR-OFL-5, FR-NAT-2, FR-DISC-2):
+    // uplink A masquerades both families and carries two IKEv2 tunnels of
+    // the router's charon to a responder behind the internet node. A
+    // site-to-site tunnel whose policies name the LAN's prefixes and
+    // server S2: its traffic is left untranslated and protected (ESP only
+    // on the wire), its connections opened from either side are never
+    // accelerated beside the accelerated connections to S1, a cleartext
+    // datagram spoofed as S2 from provider A is dropped while one spoofed
+    // as S1 reaches the client, and a rekey is counted as an `ipsec`
+    // retirement. A client with virtual addresses and no routes installed,
+    // the administrator translating the LAN's traffic to S3 to them (NAT
+    // before IPsec): never accelerated, protected, and the virtual
+    // addresses, which charon installs on wana, are not A's source.
+    let case = "vm_strongswan_tunnels_are_never_accelerated";
+    each_where(
+        case,
+        |c| c.strongswan && c.mode != Mode::Host,
+        |m, c| {
+            let spec = fixture_spec(c);
+            install_fixture(m, &spec)?;
+            install_package(m, c)?;
+            m.op::<_, Configured>(
+                "lines.configure",
+                &Lines {
+                    manager: c.lines,
+                    uplinks: vec![Uplink::A, Uplink::B],
+                    pppoe: c.pppoe,
+                    lan: true,
+                    wifi: false,
+                },
+            )?;
+            m.op::<_, ()>("installed.require_fixture", &())?;
+            let srv = |f: Family, n: u8| plan::server(f, n);
+            let pins = format!(
+                "[[policy]]\nname = \"servers-a-4\"\nfamily = \"ipv4\"\ndestination = \"{}\"\nuplink = \"a\"\nfallback = \"balance\"\n\
+                 [[policy]]\nname = \"servers-a-6\"\nfamily = \"ipv6\"\ndestination = \"{}\"\nuplink = \"a\"\nfallback = \"balance\"\n",
+                plan::SERVERS_V4,
+                plan::SERVERS_V6
+            );
+            m.op::<_, ()>(
+                "installed.configure",
+                &Configure {
+                    config: testbed::polywan::config(
+                        &[UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B)],
+                        &Family::ALL,
+                        &HealthSpec::fast(),
+                        "",
+                        &pins,
+                    ),
+                    enable: true,
+                },
+            )?;
+            balancing(m, &["wana", "wanb"], "after the installation")?;
+            let w4 = global_address(m, "wana", Family::V4)?.context("wana's IPv4 address")?.0;
+            let status = || guest_status(m);
+            let ipsec = |s: &serde_json::Value| s["offload"]["retirements"]["by_cause"]["ipsec"].as_u64().unwrap_or(0);
+            let s = status()?;
+            let eligible = |list: &str, iface: &str| {
+                s[list].as_array().is_some_and(|l| {
+                    l.iter()
+                        .any(|x| x["interface"] == iface && x["offload"]["eligible"] == true)
+                })
+            };
+            ensure!(
+                s["offload"]["state"] == "active" && eligible("uplinks", "wana") && eligible("downlinks", "lan"),
+                "offload active with wana and lan eligible: {:#}",
+                s["offload"]
+            );
+
+            // strongSwan, the wire at provider A's ingress, the spoof's
+            // marking at provider A and its counters at the client, and a
+            // server on the client for the peer-originated connections.
+            let script = SWAN_SETUP
+                .replace("@SECRETS@", SWAN_SECRETS)
+                .replace("@W4@", &w4.to_string())
+                .replace("@S2@", &srv(Family::V4, 2).to_string())
+                .replace("@S3@", &srv(Family::V4, 3).to_string())
+                .replace("@S2V6@", &srv(Family::V6, 2).to_string())
+                .replace("@S3V6@", &srv(Family::V6, 3).to_string());
+            m.sh(&script).with_context(|| {
+                m.sh("cat /run/tb-swan/*.log; journalctl -u strongswan --no-pager | tail -20")
+                    .unwrap_or_default()
+            })?;
+            let p = testbed::topology::prefix(fixture::RUN_ID);
+            let (ispa, client, inet) = (format!("{p}ispa"), format!("{p}client"), format!("{p}inet"));
+            let mut wire = String::from(
+                "table netdev tbw {\n  chain in {\n    type filter hook ingress device \"wan\" priority 0; policy accept;\n    meta l4proto esp counter\n",
+            );
+            for n in [2, 3] {
+                wire += &format!(
+                    "    ip daddr {} counter\n    ip6 daddr {} counter\n",
+                    srv(Family::V4, n),
+                    srv(Family::V6, n)
+                );
+            }
+            wire += "  }\n}\n";
+            m.sh(&format!(
+                "ip netns exec {ispa} nft -f - <<'EON'\n{wire}table inet tbs {{\n  chain out {{\n    type filter hook output priority 0; policy accept;\n    \
+                 udp sport 7001 counter ip dscp set cs1\n  }}\n}}\nEON\n\
+                 ip netns exec {client} nft -f - <<'EON'\ntable inet tbc {{\n  chain in {{\n    type filter hook input priority 0; policy accept;\n    \
+                 ip dscp cs1 udp sport 7001 udp dport 5900 counter\n    ip dscp cs1 udp sport 7001 udp dport 5901 counter\n  }}\n}}\nEON\n\
+                 setsid -f ip netns exec {client} {GUEST_BIN} agent serve --log /tmp/{case}-client-serve.jsonl > /dev/null 2>&1 < /dev/null"
+            ))?;
+            let wire_counts = || -> Result<Vec<u64>> {
+                Ok(counters(
+                    &m.sh(&format!("ip netns exec {ispa} nft list table netdev tbw"))?,
+                ))
+            };
+
+            // The site-to-site tunnel: its coming up retires.
+            let before = ipsec(&status()?);
+            m.sh("swanctl --initiate --child s2s 2>/dev/null")?;
+            m.wait_for(
+                "the site-to-site tunnel's retirement",
+                Duration::from_secs(10),
+                Duration::from_millis(500),
+                || Ok((ipsec(&status()?) > before).then_some(())),
+            )?;
+            // Flows (a report per line of /tmp): TCP to S1 and S2 in both
+            // families from the client, to the client from S2, and UDP
+            // to S1 and S2 (answered by the servers' echo).
+            let flow = |ns: &str, dst: std::net::SocketAddr, name: &str, secs: u64| -> Result<String> {
+                let report = format!("/tmp/{case}-{name}.json");
+                m.sh(&format!(
+                    "setsid -f sh -c 'sleep {} | ip netns exec {ns} {GUEST_BIN} agent flow --interval-ms 50 \
+                     --duration-ms {} {dst} > {report} 2>&1' </dev/null >/dev/null 2>&1",
+                    secs + 10,
+                    secs * 1000
+                ))?;
+                Ok(report)
+            };
+            let port = plan::TCP_PORT;
+            let lan = |f: Family| match f {
+                Family::V4 => std::net::IpAddr::from(plan::LAN_CLIENT_V4),
+                Family::V6 => plan::LAN_CLIENT_V6.into(),
+            };
+            let mut reports = Vec::new();
+            for f in Family::ALL {
+                for (n, name) in [(1, "control"), (2, "site")] {
+                    let r = flow(
+                        &client,
+                        std::net::SocketAddr::new(srv(f, n), port),
+                        &format!("{name}-{f}"),
+                        70,
+                    )?;
+                    reports.push((format!("{name} {f}"), r, n));
+                }
+                let r = flow(&inet, std::net::SocketAddr::new(lan(f), port), &format!("peer-{f}"), 70)?;
+                reports.push((format!("peer {f}"), r, 0));
+            }
+            for (sport, n) in [(5900, 1), (5901, 2)] {
+                m.sh(&format!(
+                    "setsid -f ip netns exec {client} {GUEST_BIN} agent udp-send --src-port {sport} --count 1400 \
+                     --interval-ms 50 {}:{} > /dev/null 2>&1 < /dev/null",
+                    srv(Family::V4, n),
+                    plan::UDP_PORT
+                ))?;
+            }
+            // The connections to S1 are accelerated; those of the tunnel,
+            // from either side and of either protocol, never are.
+            let site = |f: Family| format!("={} ", srv(f, 2));
+            let check = |when: &str, wait: Duration| -> Result<()> {
+                m.wait_for(
+                    &format!("the connections to S1 accelerated {when}"),
+                    wait,
+                    Duration::from_millis(500),
+                    || {
+                        let mut all = true;
+                        for f in Family::ALL {
+                            let control = entries_with(m, f, &format!("={} ", srv(f, 1)))?;
+                            // TCP, and IPv4's UDP.
+                            let expected = if f == Family::V4 { 2 } else { 1 };
+                            all &= control.iter().filter(|l| l.contains("[OFFLOAD]")).count() >= expected;
+                        }
+                        Ok(all.then_some(()))
+                    },
+                )
+                .with_context(|| {
+                    m.sh("conntrack -L 2>/dev/null | grep 198.18.100; conntrack -L -f ipv6 2>/dev/null | grep ff00")
+                        .unwrap_or_default()
+                })?;
+                let until = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < until {
+                    for f in Family::ALL {
+                        let tunnel = entries_with(m, f, &site(f))?;
+                        // The client's and the peer's TCP, IPv4's UDP.
+                        let expected = if f == Family::V4 { 3 } else { 2 };
+                        ensure!(
+                            tunnel.len() >= expected && !tunnel.iter().any(|l| l.contains("[OFFLOAD]")),
+                            "{when}, {f}: the tunnel's connections (client's, peer's, UDP) never accelerated: {tunnel:#?}"
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                Ok(())
+            };
+            check("with the site-to-site tunnel", Duration::from_secs(10))?;
+            let wire_s2s = wire_counts()?;
+            ensure!(
+                wire_s2s[0] >= 40 && wire_s2s[1..3] == [0, 0],
+                "provider A's ingress (ESP, cleartext to S2 v4 v6, S3 v4 v6): {wire_s2s:?}"
+            );
+
+            // The spoof: provider A sends cleartext datagrams from S1 and S2
+            // to the client's UDP flows (S1's to its translated address).
+            let control = entries_with(m, Family::V4, "sport=5900 dport=7001")?;
+            let to = control
+                .first()
+                .and_then(|l| reply_destination(l))
+                .with_context(|| format!("the UDP flow to S1: {control:?}"))?;
+            for (from, dst) in [
+                (srv(Family::V4, 1), to),
+                (srv(Family::V4, 2), std::net::SocketAddr::new(lan(Family::V4), 5901)),
+            ] {
+                m.sh(&format!(
+                    "ip netns exec {ispa} {GUEST_BIN} agent udp-send --transparent --src {from} --src-port 7001 --count 5 --interval-ms 100 {dst}"
+                ))?;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            let sent = counters(&m.sh(&format!("ip netns exec {ispa} nft list table inet tbs"))?);
+            let got = counters(&m.sh(&format!("ip netns exec {client} nft list table inet tbc"))?);
+            eprintln!(
+                "{}: spoofed datagrams sent {sent:?}, received as S1 and S2 {got:?}",
+                m.name()
+            );
+            ensure!(
+                sent == [10] && got == [5, 0],
+                "the spoof: sent {sent:?}, received as S1 and S2 {got:?}"
+            );
+
+            // A rekey retires; the tunnel's connections stay on the slow path.
+            let before = ipsec(&status()?);
+            m.sh("swanctl --rekey --child s2s 2>/dev/null")?;
+            m.wait_for(
+                "the rekey's retirement",
+                Duration::from_secs(10),
+                Duration::from_millis(500),
+                || Ok((ipsec(&status()?) > before).then_some(())),
+            )?;
+            check("after the rekey", Duration::from_secs(15))?;
+            let wire_rekey = wire_counts()?;
+            ensure!(
+                wire_rekey[0] > wire_s2s[0] && wire_rekey[1..3] == [0, 0],
+                "provider A's ingress after the rekey: {wire_rekey:?}"
+            );
+
+            // The client: virtual addresses on wana, A's source unchanged
+            // and A still balanced; the administrator's translation to them.
+            let before = ipsec(&status()?);
+            m.sh("swanctl --initiate --child rw 2>/dev/null")?;
+            let vips = m.sh("ip -br addr show dev wana")?;
+            ensure!(
+                vips.contains("10.99.0.1/32") && vips.contains("fd99::1/128"),
+                "the virtual addresses on wana: {vips}"
+            );
+            m.wait_for(
+                "the client's retirement",
+                Duration::from_secs(10),
+                Duration::from_millis(500),
+                || Ok((ipsec(&status()?) > before).then_some(())),
+            )?;
+            std::thread::sleep(Duration::from_secs(5));
+            let s = status()?;
+            for f in Family::ALL {
+                let path = s["paths"]
+                    .as_array()
+                    .and_then(|p| p.iter().find(|p| p["uplink"] == "a" && p["family"] == f.to_string()))
+                    .with_context(|| format!("A's {f} path: {:#}", s["paths"]))?;
+                ensure!(
+                    path["state"] == "up" && !["10.99.0.1", "fd99::1"].contains(&path["source"].as_str().unwrap_or("")),
+                    "A's {f} path with the virtual addresses: {path:#}"
+                );
+            }
+            balancing(m, &["wana", "wanb"], "with the client's virtual addresses")?;
+            m.sh(&format!(
+                "nft -f - <<'EON'\ntable inet tb_vip {{\n  chain post {{\n    type nat hook postrouting priority srcnat - 1; policy accept;\n    \
+                 oifname \"wana\" ip daddr {} snat ip to 10.99.0.1\n    oifname \"wana\" ip6 daddr {} snat ip6 to fd99::1\n  }}\n}}\nEON",
+                srv(Family::V4, 3),
+                srv(Family::V6, 3)
+            ))?;
+            let mut vip_reports = Vec::new();
+            for f in Family::ALL {
+                let r = flow(
+                    &client,
+                    std::net::SocketAddr::new(srv(f, 3), port),
+                    &format!("client-{f}"),
+                    12,
+                )?;
+                vip_reports.push((f, r));
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            let until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < until {
+                for f in Family::ALL {
+                    let e = entries_with(m, f, &format!("={} ", srv(f, 3)))?;
+                    ensure!(
+                        !e.is_empty() && !e.iter().any(|l| l.contains("[OFFLOAD]")),
+                        "{f}: the client tunnel's connection never accelerated: {e:#?}"
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            let wire_vip = wire_counts()?;
+            ensure!(
+                wire_vip[0] > wire_rekey[0] && wire_vip[1..] == [0, 0, 0, 0],
+                "provider A's ingress with the client: {wire_vip:?}"
+            );
+
+            // Every flow continuous, each seen from the address its tunnel
+            // or the masquerade gives.
+            let report = |path: &str| -> Result<FlowReport> {
+                m.wait_for(
+                    &format!("the report {path}"),
+                    Duration::from_secs(60),
+                    Duration::from_secs(1),
+                    || {
+                        let out = m.sh(&format!("cat {path} 2>/dev/null || true"))?;
+                        Ok(out.lines().last().and_then(|l| serde_json::from_str(l).ok()))
+                    },
+                )
+            };
+            for (f, path) in vip_reports {
+                let r = report(&path)?;
+                let vip: std::net::IpAddr = if f == Family::V4 { "10.99.0.1" } else { "fd99::1" }.parse()?;
+                ensure!(
+                    r.continuous(Duration::from_secs(2)) && r.observed.map(|o| o.ip()) == Some(vip),
+                    "{f} through the client: {r:?}"
+                );
+            }
+            for (name, path, n) in reports {
+                let r = report(&path)?;
+                eprintln!("{}: {name}: {r:?}", m.name());
+                let seen = r.observed.map(|o| o.ip());
+                let f = if name.ends_with("ipv4") { Family::V4 } else { Family::V6 };
+                let from = match n {
+                    1 => seen.is_some_and(|ip| ip != lan(f)),
+                    2 => seen == Some(lan(f)),
+                    _ => seen == Some(srv(f, 2)),
+                };
+                ensure!(r.continuous(Duration::from_secs(2)) && from, "{name}: {r:?}");
+            }
+            // The bracket keeps pkill from matching its own shell.
+            m.sh(
+                "pkill -f 'agent serve --log /tmp/[v]m_strongswan' || true; swanctl --terminate --ike rw >/dev/null 2>&1 || true; \
+                 swanctl --terminate --ike s2s >/dev/null 2>&1 || true; systemctl stop strongswan.service; \
+                 for p in $(pgrep charon-systemd); do kill $p; done; nft delete table inet tb_vip",
+            )?;
             teardown_clean(m)?;
             Ok(())
         },
