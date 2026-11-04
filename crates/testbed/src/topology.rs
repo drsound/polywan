@@ -836,7 +836,9 @@ impl Topology {
 
     /// Provider C's IPv6 on each PPP session: pppd 2.4.9 (Debian 12) runs
     /// only `/etc/ppp/ipv6-up` and `ipv6-down`, so they live in the
-    /// namespace's own `/etc/ppp`. The server's end of the link gets an
+    /// namespace's own `/etc/ppp`. Their `PATH` names the sbin directories:
+    /// RHEL 10's pppd runs scripts with `/usr/local/bin:/usr/bin`, where
+    /// neither `ip` nor dnsmasq is. The server's end of the link gets an
     /// address of 2001:db8:c:ffff::/64 and a dnsmasq instance that announces
     /// that prefix for SLAAC, with the server's link-local address as the
     /// router.
@@ -848,6 +850,7 @@ impl Topology {
         let up = format!(
             r#"#!/bin/sh
 # polywan-testbed provider C, pppd ipv6-up: $1 is the interface.
+PATH=/usr/local/sbin:/usr/sbin:/sbin:$PATH
 ip -6 addr add 2001:db8:c:ffff::1/64 dev "$1" nodad
 exec dnsmasq {common} \
   --interface="$1" --enable-ra --dhcp-range=::,constructor:"$1",ra-only,64 \
@@ -856,7 +859,7 @@ exec dnsmasq {common} \
 "#
         );
         let down = format!(
-            "#!/bin/sh\n# polywan-testbed provider C, pppd ipv6-down.\n[ -f {d}/dnsmasq-c-\"$1\".pid ] && kill \"$(cat {d}/dnsmasq-c-\"$1\".pid)\"\nexit 0\n"
+            "#!/bin/sh\n# polywan-testbed provider C, pppd ipv6-down.\nPATH=/usr/local/sbin:/usr/sbin:/sbin:$PATH\n[ -f {d}/dnsmasq-c-\"$1\".pid ] && kill \"$(cat {d}/dnsmasq-c-\"$1\".pid)\"\nexit 0\n"
         );
         for (name, text) in [("ipv6-up", up), ("ipv6-down", down)] {
             let p = dir.join(name);
@@ -870,10 +873,18 @@ exec dnsmasq {common} \
     pub(crate) fn start_pppoe_server(&self, first: &str) -> Result<()> {
         let opts = self.dir.join("pppoe-server.options");
         // User-mode PPPoE on the server side: the kernel-mode plugin path is
-        // hard-coded differently across rp-pppoe versions.
+        // hard-coded differently across rp-pppoe versions. Its own /run (a
+        // tmpfs in the mount namespace `ip netns exec` gives it): the
+        // server's pppd names its device ppp0 like the router's line, and
+        // its pid file would replace the router's pppd's /run/ppp0.pid, so
+        // that PolyWAN would read the server's user-mode pppd as the line's
+        // (measured on ubuntu2604-server: `ppp_not_pppoe`).
         self.ns(Node::IspC).run(
-            "pppoe-server",
+            "sh",
             [
+                "-c",
+                "mount -t tmpfs polywan-testbed /run && exec pppoe-server \"$@\"",
+                "sh",
                 "-I",
                 "wan",
                 "-L",

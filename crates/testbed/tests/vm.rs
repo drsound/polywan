@@ -1078,6 +1078,47 @@ fn tcp_entries(m: &Machine, family: Family, port: u16) -> Result<String> {
     ))
 }
 
+/// A long-lived flow of `family` from the LAN client to server 1 (the
+/// guest's agent, 15 s, an exchange every 50 ms): accelerated within a few
+/// exchanges when `accelerated`, never otherwise (checked for as long);
+/// the conntrack entries seen and the flow's report. The agent's standard
+/// input stays open: its end would stop the flow.
+fn long_flow(m: &Machine, case: &str, family: Family, accelerated: bool) -> Result<(String, FlowReport)> {
+    let client = format!("{}client", testbed::topology::prefix(fixture::RUN_ID));
+    let port = testbed::plan::TCP_PORT;
+    let dst = std::net::SocketAddr::new(testbed::plan::server(family, 1), port);
+    let report = format!("/tmp/{case}-{family}.json");
+    m.sh(&format!(
+        "rm -f {report}; setsid -f sh -c 'sleep 30 | ip netns exec {client} {GUEST_BIN} agent flow --interval-ms 50 \
+         --duration-ms 15000 {dst} > {report} 2>&1' </dev/null >/dev/null 2>&1"
+    ))?;
+    let mut seen = String::new();
+    let mut offloaded = false;
+    let until = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < until && !offloaded {
+        std::thread::sleep(Duration::from_millis(500));
+        seen = tcp_entries(m, family, port)?;
+        offloaded = seen.contains("[OFFLOAD]");
+    }
+    eprintln!("{}: {family}: {}", m.name(), seen.trim());
+    ensure!(
+        offloaded == accelerated,
+        "{family}: accelerated {offloaded}, expected {accelerated}: {seen}\nthe flow: {}",
+        m.sh(&format!("cat {report} 2>&1 || true"))?
+    );
+    let r: FlowReport = m.wait_for(
+        &format!("the {family} flow's report"),
+        Duration::from_secs(30),
+        Duration::from_secs(1),
+        || {
+            let out = m.sh(&format!("cat {report} 2>/dev/null || true"))?;
+            Ok(out.lines().last().and_then(|l| serde_json::from_str(l).ok()))
+        },
+    )?;
+    eprintln!("{}: {family} flow: {r:?}", m.name());
+    Ok((seen, r))
+}
+
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_static_snat_is_translated_as_without_offload() {
@@ -1165,32 +1206,8 @@ fn vm_static_snat_is_translated_as_without_offload() {
                 m.name(),
                 s["offload"]["state"]
             );
-            let client = format!("{}client", testbed::topology::prefix(fixture::RUN_ID));
-            let port = testbed::plan::TCP_PORT;
             for family in Family::ALL {
-                let dst = std::net::SocketAddr::new(testbed::plan::server(family, 1), port);
-                let report = format!("/tmp/{case}-{family}.json");
-                m.sh(&format!(
-                    "setsid -f sh -c 'sleep 30 | ip netns exec {client} {GUEST_BIN} agent flow --interval-ms 50 \
-                     --duration-ms 15000 {dst} > {report} 2>&1' </dev/null >/dev/null 2>&1"
-                ))?;
-                // Accelerated within a few exchanges when it may be; never
-                // otherwise (checked for as long). The agent's standard
-                // input stays open: its end would stop the flow.
-                let mut seen = String::new();
-                let mut offloaded = false;
-                let until = Instant::now() + Duration::from_secs(8);
-                while Instant::now() < until && !offloaded {
-                    std::thread::sleep(Duration::from_millis(500));
-                    seen = tcp_entries(m, family, port)?;
-                    offloaded = seen.contains("[OFFLOAD]");
-                }
-                eprintln!("{}: {family}: {}", m.name(), seen.trim());
-                ensure!(
-                    offloaded == accelerated,
-                    "{family}: accelerated {offloaded}, the status says {accelerated}: {seen}\nthe flow: {}",
-                    m.sh(&format!("cat {report} 2>&1 || true"))?
-                );
+                let (seen, r) = long_flow(m, case, family, accelerated)?;
                 // The flow's own entry (not a short connection's).
                 let to = format!("dst={}", source(family));
                 ensure!(
@@ -1199,22 +1216,164 @@ fn vm_static_snat_is_translated_as_without_offload() {
                     "{family}: the flow's entry translated to {}: {seen}",
                     source(family)
                 );
-                let r: FlowReport = m.wait_for(
-                    &format!("the {family} flow's report"),
-                    Duration::from_secs(30),
-                    Duration::from_secs(1),
-                    || {
-                        let out = m.sh(&format!("cat {report} 2>/dev/null || true"))?;
-                        Ok(out.lines().last().and_then(|l| serde_json::from_str(l).ok()))
-                    },
-                )?;
-                eprintln!("{}: {family} flow: {r:?}", m.name());
                 ensure!(
                     r.observed.map(|o| o.ip()) == Some(source(family)) && r.continuous(Duration::from_secs(2)),
                     "{family}: the flow seen from {} and continuous: {r:?}",
                     source(family)
                 );
             }
+            teardown_clean(m)?;
+            Ok(())
+        },
+    );
+}
+
+/// Whether a kernel of `series` (major.minor) sends a flowtable's PPPoE
+/// packets without the peer's hardware address (PLAT-6: 6.19 to 7.0).
+fn pppoe_broken(series: &str) -> bool {
+    let mut p = series.split('.').map(|x| x.parse::<u32>().unwrap_or(0));
+    let version = (p.next().unwrap_or(0), p.next().unwrap_or(0), 0);
+    ::polywan::offload::kernel::Release {
+        version,
+        name: series.to_owned(),
+    }
+    .pppoe_transmission_broken()
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_pppoe_lines_are_accelerated() {
+    // AS-72's PPPoE connection of NetworkManager (alma10) and pppd's lines
+    // under a systemd unit (the Ubuntu servers), on the routers: provider
+    // C's line as the machine's own configuration writes it, first in
+    // priority, A its backup. The line is identified as PPPoE by its own
+    // program's source (NetworkManager's applied connection, or the live
+    // pppd's options), as the daemon's log names it, and eligible, its stack (ppp0 and the NIC) in the flowtable; a long-lived
+    // flow per family through it is accelerated, continuous, seen from the
+    // line's address. After the provider ends the session, the new one
+    // (another ppp0) is identified again and its flows accelerated. On a
+    // kernel from 6.19 to 7.0 (Ubuntu 26.04) the line is not eligible
+    // (`kernel_pppoe`), its stack not listed and its flows never
+    // accelerated.
+    let case = "vm_pppoe_lines_are_accelerated";
+    each_where(
+        case,
+        |c| c.mode == Mode::Router && matches!(c.pppoe, Pppoe::Nm | Pppoe::Pppd),
+        |m, c| {
+            let spec = fixture_spec(c);
+            install_fixture(m, &spec)?;
+            install_package(m, c)?;
+            m.op::<_, Configured>(
+                "lines.configure",
+                &Lines {
+                    manager: c.lines,
+                    uplinks: vec![Uplink::A, Uplink::C],
+                    pppoe: c.pppoe,
+                    lan: true,
+                    wifi: false,
+                },
+            )?;
+            m.op::<_, ()>("installed.require_fixture", &())?;
+            let a = UplinkSpec::new(Uplink::A).priority(Some(2));
+            let line = UplinkSpec::new(Uplink::C);
+            m.op::<_, ()>(
+                "installed.configure",
+                &Configure {
+                    config: testbed::polywan::config(&[a, line], &Family::ALL, &HealthSpec::fast(), "", ""),
+                    enable: true,
+                },
+            )?;
+            let broken = pppoe_broken(&c.kernel_series);
+            let ppp = Uplink::C.l3_iface();
+            let nic = Uplink::C.carrier_iface();
+            let accelerated = |m: &Machine, when: &str| -> Result<()> {
+                balancing(m, &[ppp], when)?;
+                let mut last = serde_json::Value::Null;
+                m.wait_for(
+                    &format!("the PPPoE line identified {when}"),
+                    Duration::from_secs(30),
+                    Duration::from_secs(1),
+                    || {
+                        let s = guest_status(m)?;
+                        let row = |list: &str, iface: &str| {
+                            s[list]
+                                .as_array()
+                                .and_then(|l| l.iter().find(|x| x["interface"] == iface).cloned())
+                                .unwrap_or_default()
+                        };
+                        let (line, lan) = (row("uplinks", ppp), row("downlinks", "lan"));
+                        let identified = if broken {
+                            line["offload"]["eligible"] == false && line["offload"]["reason"] == "kernel_pppoe"
+                        } else {
+                            line["offload"]["eligible"] == true
+                        };
+                        let done =
+                            s["offload"]["state"] == "active" && lan["offload"]["eligible"] == true && identified;
+                        last = serde_json::json!({ "offload": s["offload"]["state"], "line": line, "lan": lan });
+                        Ok(done.then_some(()))
+                    },
+                )
+                .with_context(|| format!("{last:#}"))?;
+                // The source that identified the line, as the daemon logs
+                // it: the line's own program, not another source.
+                let said = match c.pppoe {
+                    Pppoe::Nm => "as NetworkManager's connection says",
+                    _ => "as its pppd's options say",
+                };
+                let journal = m.sh(&format!(
+                    "journalctl -b --no-pager -o cat -u polywan.service | grep -o '{ppp}: a PPP.*' || true"
+                ))?;
+                let expected = format!("{ppp}: a PPPoE line over {nic}, {said}");
+                ensure!(
+                    journal.lines().last() == Some(expected.as_str()),
+                    "{when}: the line's last identification is not {expected:?}: {journal}"
+                );
+                eprintln!("{}: {when}: {}", m.name(), journal.trim().replace('\n', " | "));
+                let listed = m.sh("nft list flowtables 2>&1")?;
+                for d in [ppp, nic] {
+                    let present = listed.contains(&format!(" {d},"))
+                        || listed.contains(&format!(" {d} "))
+                        || listed.contains(&format!("\"{d}\""));
+                    ensure!(
+                        present != broken,
+                        "{when}: {d} listed in the flowtable exactly when the line is eligible: {listed}"
+                    );
+                }
+                for family in Family::ALL {
+                    let (_, r) = long_flow(m, case, family, !broken)?;
+                    // Masquerade takes the kernel's source, a temporary
+                    // address where privacy extensions are on (Ubuntu).
+                    let own = m.sh(&format!(
+                        "ip -j {} addr show dev {ppp} scope global | jq -r '.[].addr_info[].local'",
+                        family.flag()
+                    ))?;
+                    ensure!(
+                        r.observed.is_some_and(|o| own.lines().any(|a| a == o.ip().to_string()))
+                            && r.continuous(Duration::from_secs(2)),
+                        "{when}: {family}: the flow seen from an address of {ppp} ({}) and continuous: {r:?}",
+                        own.trim()
+                    );
+                }
+                Ok(())
+            };
+            accelerated(m, "after the installation")?;
+            let ifindex = |m: &Machine| -> Result<String> {
+                Ok(m.sh(&format!("cat /sys/class/net/{ppp}/ifindex 2>/dev/null || true"))?
+                    .trim()
+                    .to_owned())
+            };
+            let before = ifindex(m)?;
+            m.op::<_, ()>("fixture.pppoe_reset", &())?;
+            m.wait_for(
+                "a new PPP session after the provider ended the last one",
+                Duration::from_secs(120),
+                Duration::from_secs(1),
+                || {
+                    let now = ifindex(m)?;
+                    Ok((!now.is_empty() && now != before).then_some(()))
+                },
+            )?;
+            accelerated(m, "after the PPPoE session's end")?;
             teardown_clean(m)?;
             Ok(())
         },
@@ -1828,8 +1987,8 @@ fn vm_packaged_unit_routes_over_the_pairs() {
     // each provider counts exactly the connections the servers attribute to
     // it. Again after the provider ends the PPPoE session (the line's own
     // configuration reconnects, PK8-D21) and after a reboot (the lines, the
-    // fixture and PolyWAN come back by themselves). Where the target has no
-    // PPPoE (alma10: no PPPoE server on RHEL 10), A and B only. Every
+    // fixture and PolyWAN come back by themselves). Where a target has no
+    // PPPoE (`pppoe = "none"`), A and B only. Every
     // target, the emulated armv7 machine included (its NIC pairs are QEMU's
     // NICs joined by UDP on the driving host's loopback). The case's
     // teardown then leaves nothing running.

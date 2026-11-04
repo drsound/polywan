@@ -263,8 +263,9 @@ firefox_snap = false
 flatpak = true
 
 [targets.alma10]
-# AlmaLinux 10 Server: SELinux enforcing, firewalld, NetworkManager. RHEL 10
-# and EPEL 10 have no PPPoE server: no PPPoE provider in the fixture here.
+# AlmaLinux 10 Server: SELinux enforcing, firewalld, NetworkManager (its
+# PPPoE too). RHEL 10 and EPEL 10 have no PPPoE server: the fixture's is
+# built from source by the provisioning.
 arch = "x86_64"
 mode = "router"
 desktop = false
@@ -281,7 +282,7 @@ netconsole = true
 suspend = true
 hotplug = true
 wifi = false
-pppoe = "none"
+pppoe = "nm"
 docker = false
 tailscale = false
 headscale = false
