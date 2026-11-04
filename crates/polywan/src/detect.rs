@@ -504,6 +504,7 @@ mod tests {
                 family: Family::of(n.addr()),
                 address: n.addr(),
                 prefix_len: n.prefix_len(),
+                peer: None,
                 scope: 0,
                 flags: AddressFlags::Permanent,
             };

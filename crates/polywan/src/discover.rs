@@ -156,21 +156,31 @@ fn static_source_elsewhere(system: &System, p: &PathSettings, ifindex: Option<u3
 }
 
 /// FR-DISC-2: among the source candidates (local addresses of the interface
-/// that are neither temporary nor deprecated), prefer those inside a
-/// network the interface is connected to (`on_network`), then permanent
-/// addresses, then IPv4 primary addresses, then the numerically lowest.
+/// that are neither temporary nor deprecated), prefer the interface's own
+/// addresses to injected ones, then permanent addresses, then IPv4 primary
+/// addresses, then the numerically lowest.
 fn auto_source(on_link: &[&ObservedAddress], on_network: impl Fn(IpAddr) -> bool) -> Option<IpAddr> {
     on_link
         .iter()
         .filter(|a| !a.temporary() && !a.deprecated())
-        .min_by_key(|a| (!on_network(a.address), !a.permanent(), a.secondary(), a.address))
+        .min_by_key(|a| (injected(a, &on_network), !a.permanent(), a.secondary(), a.address))
         .map(|a| a.address)
 }
 
-/// FR-DISC-2: a connected route of interface `ifindex` in the main table
-/// (no gateway), shorter than a host route, covers `a`: not the virtual
-/// address an IKE client installs on the line, whose only route is its
-/// own. Looked up by prefix, whatever the main table's size.
+/// FR-DISC-2: an address injected on the line, as the virtual address an
+/// IKE client installs: permanent, of a host's length, without a peer, and
+/// inside no network that a connected route of the interface covers. An
+/// address of a network (whether or not its prefix is on-link: DHCPv6's,
+/// an RA's without the on-link flag), a point-to-point address with its
+/// peer, and a dynamic one are the line's own.
+fn injected(a: &ObservedAddress, on_network: impl Fn(IpAddr) -> bool) -> bool {
+    let host = if a.address.is_ipv4() { 32 } else { 128 };
+    a.permanent() && a.prefix_len == host && a.peer.is_none() && !on_network(a.address)
+}
+
+/// A connected route of interface `ifindex` in the main table (no
+/// gateway), shorter than a host route, covers `a`. Looked up by prefix,
+/// whatever the main table's size.
 fn on_network(system: &System, family: Family, ifindex: u32, a: IpAddr) -> bool {
     let host = if a.is_ipv4() { 32 } else { 128 };
     (0..host).any(|len| {

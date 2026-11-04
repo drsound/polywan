@@ -946,6 +946,9 @@ pub struct ObservedAddress {
     pub family: Family,
     pub address: IpAddr,
     pub prefix_len: u8,
+    /// The peer of a point-to-point address (IFA_ADDRESS differing from
+    /// IFA_LOCAL: a PPP link's remote end).
+    pub peer: Option<IpAddr>,
     /// `RT_SCOPE_*`: 0 universe (global), 253 link, 254 host.
     pub scope: u8,
     pub flags: AddressFlags,
@@ -965,6 +968,7 @@ impl ObservedAddress {
         }
         // IFA_LOCAL is the local address; on IPv4 point-to-point links
         // IFA_ADDRESS is the peer.
+        let peer = local.and(address).filter(|a| Some(*a) != local);
         let address = local.or(address)?;
         let flags = flags.unwrap_or_else(|| AddressFlags::from_bits_retain(u32::from(m.header.flags.bits())));
         Some(ObservedAddress {
@@ -972,6 +976,7 @@ impl ObservedAddress {
             family,
             address,
             prefix_len: m.header.prefix_len,
+            peer,
             scope: u8::from(m.header.scope),
             flags,
         })

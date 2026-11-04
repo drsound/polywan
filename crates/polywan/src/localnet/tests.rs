@@ -70,6 +70,7 @@ fn address(ifindex: u32, a: &str) -> ObservedAddress {
         family: Family::of(n.addr()),
         address: n.addr(),
         prefix_len: n.prefix_len(),
+        peer: None,
         scope: 0,
         flags: netlink_packet_route::address::AddressFlags::empty(),
     }

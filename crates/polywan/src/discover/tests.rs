@@ -49,6 +49,7 @@ fn addr(index: u32, a: [u8; 4], flags: AddressFlags) -> ObservedAddress {
         family: Family::V4,
         address: v4(a),
         prefix_len: 24,
+        peer: None,
         scope: 0,
         flags,
     }
@@ -400,6 +401,7 @@ fn addr6(index: u32, a: &str, scope: u8, flags: AddressFlags) -> ObservedAddress
         family: Family::V6,
         address: v6(a),
         prefix_len: 64,
+        peer: None,
         scope,
         flags,
     }
@@ -573,39 +575,76 @@ fn expired_router_advertisement_routes_are_not_used() {
 }
 
 /// FR-DISC-2: the virtual addresses an IKE client installs on the line
-/// (permanent, outside the line's networks, at most with their own host
-/// route) are not chosen as the source over the line's dynamic addresses.
+/// (permanent, of a host's length, without a peer, at most with their own
+/// host route) are not chosen as the source over the line's own
+/// addresses: dynamic ones, ones whose network has no connected route (a
+/// DHCPv6 address, an RA's prefix without the on-link flag) and a PPP
+/// address with its peer.
 #[test]
 fn an_ike_client_s_virtual_address_is_not_the_source() {
     let cfg = config::resolved(CONFIG);
     let mut s = system();
-    let vip = addr(5, [10, 99, 0, 1], AddressFlags::Permanent);
-    s.addresses
-        .insert((vip.index, vip.address), ObservedAddress { prefix_len: 32, ..vip });
+    let host = |index, a| ObservedAddress {
+        prefix_len: 32,
+        ..addr(index, a, AddressFlags::Permanent)
+    };
+    for a in [host(5, [10, 99, 0, 1]), host(9, [10, 99, 0, 2])] {
+        s.addresses.insert((a.index, a.address), a);
+    }
     assert_eq!(run(&cfg, &s)[&key(1)].ready.unwrap().source, v4([192, 0, 2, 2]));
     // Without the line's permanent addresses, its dynamic one.
     s.addresses
         .retain(|_, a| ![v4([192, 0, 2, 2]), v4([192, 0, 2, 99])].contains(&a.address));
     s.insert_route(&scope(), connected_route(5, [10, 99, 0, 1], 32));
     assert_eq!(run(&cfg, &s)[&key(1)].ready.unwrap().source, v4([192, 0, 2, 20]));
-    // With no connected network at all, the order of permanence decides.
+    // Still with no connected network at all.
     s.routes.retain(|_, r| r.destination != Some((v4([192, 0, 2, 0]), 24)));
-    assert_eq!(run(&cfg, &s)[&key(1)].ready.unwrap().source, v4([10, 99, 0, 1]));
+    assert_eq!(run(&cfg, &s)[&key(1)].ready.unwrap().source, v4([192, 0, 2, 20]));
+    // A permanent host address inside a connected network is the line's.
+    s.insert_route(&scope(), connected_route(5, [192, 0, 2, 0], 24));
+    let alias = host(5, [192, 0, 2, 30]);
+    s.addresses.insert((alias.index, alias.address), alias);
+    assert_eq!(run(&cfg, &s)[&key(1)].ready.unwrap().source, v4([192, 0, 2, 30]));
+    // PPP: the local address with its peer (only the peer has a connected
+    // route), permanent like the virtual address and numerically higher.
+    let ppp = ObservedAddress {
+        peer: Some(v4([203, 0, 113, 1])),
+        ..host(9, [203, 0, 113, 10])
+    };
+    s.addresses.insert((ppp.index, ppp.address), ppp);
+    s.insert_route(&scope(), connected_route(9, [203, 0, 113, 1], 32));
+    assert_eq!(run(&cfg, &s)[&key(2)].ready.unwrap().source, v4([203, 0, 113, 10]));
 
     let cfg = config::resolved(CONFIG_V6);
     let mut s = system6();
     let vip = addr6(5, "fd99::1", 0, AddressFlags::Permanent);
     s.addresses
         .insert((vip.index, vip.address), ObservedAddress { prefix_len: 128, ..vip });
-    for (net, len) in [("2001:db8:a:ffff::", 64), ("fd99::1", 128)] {
-        let mut r = ra_route(5, "fe80::1", 256, 0);
-        r.destination = Some((v6(net), len));
-        r.protocol = 2;
-        r.nexthops[0].gateway = None;
-        s.insert_route(&scope(), r);
-    }
+    let mut r = ra_route(5, "fe80::1", 256, 0);
+    r.destination = Some((v6("fd99::1"), 128));
+    r.protocol = 2;
+    r.nexthops[0].gateway = None;
+    s.insert_route(&scope(), r.clone());
+    // The line's dynamic address, its prefix not on-link (no connected
+    // route), beside a ULA address whose prefix is: the numerically lowest.
+    let ula = addr6(5, "fd00:a::1234", 0, AddressFlags::empty());
+    s.addresses.insert((ula.index, ula.address), ula);
+    r.destination = Some((v6("fd00:a::"), 64));
+    s.insert_route(&scope(), r);
     assert_eq!(
         run(&cfg, &s)[&key6(1)].ready.unwrap().source,
         v6("2001:db8:a:ffff::1234")
     );
+    // A DHCPv6 address (of a host's length, dynamic) is the line's too.
+    s.addresses
+        .retain(|_, a| a.address != v6("2001:db8:a:ffff::1234") && a.address != v6("fd00:a::1234"));
+    let dhcp = addr6(5, "2001:db8:a::99", 0, AddressFlags::empty());
+    s.addresses.insert(
+        (dhcp.index, dhcp.address),
+        ObservedAddress {
+            prefix_len: 128,
+            ..dhcp
+        },
+    );
+    assert_eq!(run(&cfg, &s)[&key6(1)].ready.unwrap().source, v6("2001:db8:a::99"));
 }
