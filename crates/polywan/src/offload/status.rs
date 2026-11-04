@@ -110,7 +110,7 @@ pub fn published(
             Severity::Degraded,
             Object::new(ObjectKind::Offload, "offload"),
             "offload removal failed: guarantees unavailable",
-            "PolyWAN retries by itself; if this lasts, look in the log for the nftables error and fix it. If it cannot be fixed while PolyWAN runs, stop PolyWAN: its stop removes the flowtable, and the `polywan remove-offload` its service runs afterwards tries again (while PolyWAN runs, `remove-offload` does nothing). Why: PolyWAN could not remove its flowtable, or could not verify by reading it back that it is gone, so connections accelerated before may still skip PolyWAN's line choice and kill switch.",
+            "PolyWAN retries by itself; if this lasts, look in the log for the nftables error and fix it. If it cannot be fixed while PolyWAN runs, stop PolyWAN: its stop, then the `polywan remove-offload` its service runs afterwards, try the removal again (while PolyWAN runs, `remove-offload` does nothing); `nft list flowtables` shows whether flowtable ofl_ft of table inet polywan is gone. Why: PolyWAN could not remove its flowtable, or could not verify by reading it back that it is gone, so connections accelerated before may still skip PolyWAN's line choice and kill switch.",
             since.to_owned(),
         )));
     }
