@@ -40,7 +40,10 @@ const WINDOW: Duration = Duration::from_millis(100);
 /// The (interface, router) pairs one window reports at most: a flood of
 /// sources on a link cannot grow the listener's memory. Beyond it, further
 /// routers of the window are dropped (their interfaces' tables are still
-/// re-read through the pairs reported).
+/// re-read through the pairs reported); a zero lifetime among them is
+/// reported for its interface as an overflow, which ends the gateways
+/// learnt from advertisements there (Codex PK12A-C16): a revocation is
+/// never lost, and an on-link sender able to flood could forge one anyway.
 const PAIRS: usize = 256;
 
 /// An (interface, router)'s advertisements of one window.
@@ -56,6 +59,9 @@ pub struct Advertisement {
     pub received_ms: u64,
     /// One of the window's advertisements had a zero router lifetime.
     pub revoked: bool,
+    /// A full window dropped advertisements of this interface with a zero
+    /// lifetime, from routers not reported (`router` is then unspecified).
+    pub overflow: bool,
 }
 
 /// Starts the listener; it reports advertisements on `tx`.
@@ -91,6 +97,9 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::UnboundedSender<Advertisement>) {
     // Only the fixed part is read; the rest of the datagram is discarded.
     let mut buf = [0u8; HEADER_LEN];
     let mut pending: BTreeMap<(u32, Ipv6Addr), Advertisement> = BTreeMap::new();
+    // Interfaces whose dropped advertisements had a zero lifetime: bounded
+    // by the host's interfaces (the receiving interface is the scope).
+    let mut overflowed: BTreeMap<u32, u64> = BTreeMap::new();
     let mut due: Option<Instant> = None;
     loop {
         tokio::select! {
@@ -106,7 +115,7 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::UnboundedSender<Advertisement>) {
                 {
                     read += 1;
                     if let Some(a) = from.and_then(|from| advertisement(&buf[..len.min(HEADER_LEN)], &from, hops, received_ms)) {
-                        coalesce(&mut pending, a);
+                        coalesce(&mut pending, &mut overflowed, a);
                         due.get_or_insert_with(|| Instant::now() + WINDOW);
                     }
                 }
@@ -119,14 +128,29 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::UnboundedSender<Advertisement>) {
                 for a in std::mem::take(&mut pending).into_values() {
                     let _ = tx.send(a);
                 }
+                for (ifindex, received_ms) in std::mem::take(&mut overflowed) {
+                    let _ = tx.send(Advertisement {
+                        ifindex,
+                        router: Ipv6Addr::UNSPECIFIED,
+                        lifetime_s: 0,
+                        received_ms,
+                        revoked: true,
+                        overflow: true,
+                    });
+                }
             }
         }
     }
 }
 
 /// Adds `a` to the window's reports: the latest lifetime and receipt
-/// time, a revocation kept.
-fn coalesce(pending: &mut BTreeMap<(u32, Ipv6Addr), Advertisement>, a: Advertisement) {
+/// time, a revocation kept; one a full window cannot hold, as an overflow
+/// of its interface when it revokes.
+fn coalesce(
+    pending: &mut BTreeMap<(u32, Ipv6Addr), Advertisement>,
+    overflowed: &mut BTreeMap<u32, u64>,
+    a: Advertisement,
+) {
     let full = pending.len() >= PAIRS;
     match pending.get_mut(&(a.ifindex, a.router)) {
         Some(p) => {
@@ -135,6 +159,9 @@ fn coalesce(pending: &mut BTreeMap<(u32, Ipv6Addr), Advertisement>, a: Advertise
         }
         None if !full => {
             pending.insert((a.ifindex, a.router), a);
+        }
+        None if a.revoked => {
+            overflowed.insert(a.ifindex, a.received_ms);
         }
         None => {}
     }
@@ -162,6 +189,7 @@ fn advertisement(packet: &[u8], from: &SockaddrIn6, hops: Option<i32>, received_
         lifetime_s,
         received_ms,
         revoked: lifetime_s == 0,
+        overflow: false,
     })
 }
 
@@ -219,16 +247,19 @@ mod tests {
             lifetime_s,
             received_ms,
             revoked: lifetime_s == 0,
+            overflow: false,
         };
-        coalesce(&mut pending, a(1800, 1));
-        coalesce(&mut pending, a(0, 2));
-        coalesce(&mut pending, a(600, 3));
+        let mut over = BTreeMap::new();
+        coalesce(&mut pending, &mut over, a(1800, 1));
+        coalesce(&mut pending, &mut over, a(0, 2));
+        coalesce(&mut pending, &mut over, a(600, 3));
         let got = pending[&(7, ll())];
         assert_eq!((got.lifetime_s, got.received_ms, got.revoked), (600, 3, true));
         // Bounded: further routers of a full window are dropped.
         for i in 0..PAIRS as u16 + 10 {
             coalesce(
                 &mut pending,
+                &mut over,
                 Advertisement {
                     router: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 1, i),
                     ..a(1800, 4)
@@ -237,5 +268,16 @@ mod tests {
         }
         assert_eq!(pending.len(), PAIRS);
         assert!(pending[&(7, ll())].revoked);
+        assert!(over.is_empty(), "no revocation dropped");
+        // A revocation a full window cannot hold: its interface overflows.
+        coalesce(
+            &mut pending,
+            &mut over,
+            Advertisement {
+                router: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 2, 1),
+                ..a(0, 5)
+            },
+        );
+        assert_eq!(over.get(&7), Some(&5));
     }
 }

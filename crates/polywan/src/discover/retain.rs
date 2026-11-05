@@ -90,6 +90,16 @@ impl Learnt {
     /// The basis it was learnt with still holds: the link-local scope
     /// always; a connected route of the interface in the main table with
     /// the same prefix.
+    /// The source address is still a usable address of the interface with
+    /// the same prefix (checked while the carrier is lost, when discovery
+    /// chooses no source).
+    fn source_present(&self, system: &System) -> bool {
+        system
+            .addresses
+            .get(&(self.ifindex, self.source.address))
+            .is_some_and(|a| a.prefix_len == self.source.len && super::usable(a))
+    }
+
     fn basis_holds(&self, system: &System) -> bool {
         match &self.basis {
             Reachability::LinkLocal => true,
@@ -137,8 +147,9 @@ pub struct Memory {
     pub last: Option<Learnt>,
     /// The path's hop at the last evaluation.
     current: Option<ReadyPath>,
-    /// The settling period's end and the hop it keeps.
-    settling: Option<(Instant, ReadyPath)>,
+    /// The settling period's end, the hop it keeps and the source with its
+    /// prefix it started with.
+    settling: Option<(Instant, ReadyPath, Option<Prefix>)>,
     /// While retained: the VPN-type interface and the retained gateway.
     retained: Option<(String, IpAddr)>,
     /// The last gateway whose validity ended (FR-DISC-3: expiry and
@@ -151,8 +162,11 @@ impl Memory {
     /// being the last gateway `d` gives ([`super::last_gateway`]).
     pub fn apply(&mut self, d: &mut Discovered, learnt: Option<Learnt>, cx: &Context) -> Option<Edge> {
         if !d.automatic {
+            // The device gone, or the path no longer automatic: a retention
+            // ends with it (Codex PK12A-C17).
+            let was = self.retained.take();
             *self = Memory::default();
-            return None;
+            return was.map(|(_, old)| Edge::Ended { old, new: None });
         }
         let was = self.retained.take();
         let old = self.current.and_then(|c| c.gateway);
@@ -165,10 +179,17 @@ impl Memory {
             Err(Reason::GatewayLost) => self.lost(d, cx, was.as_ref()),
             Err(Reason::CarrierLost) => {
                 // A carrier loss alone withdraws readiness without ending
-                // retention.
+                // retention; the other conditions are checked meanwhile, so
+                // that one ended during the loss is never revived (Codex
+                // PK12A-C14).
                 self.settling = None;
                 self.drop_expired(cx.boottime_ms);
-                if self.last.is_some() {
+                if self.last.as_ref().is_some_and(|l| {
+                    Some(l.ifindex) != d.ifindex || !l.source_present(cx.system) || !l.basis_holds(cx.system)
+                }) {
+                    self.last = None;
+                }
+                if self.last.is_some() && cx.vpn.is_some() {
                     self.retained = was.clone();
                 }
             }
@@ -202,14 +223,13 @@ impl Memory {
         // A change of the incarnation, the source with its prefix or the
         // basis invalidates the last gateway for good, never revived when
         // the old values return (PK12-D5).
-        if self
+        let invalidated = self
             .last
             .as_ref()
-            .is_some_and(|l| Some(l.ifindex) != d.ifindex || d.source != Some(l.source) || !l.basis_holds(cx.system))
-        {
+            .is_some_and(|l| Some(l.ifindex) != d.ifindex || d.source != Some(l.source) || !l.basis_holds(cx.system));
+        if invalidated {
             self.last = None;
         }
-        let source = d.source.map(|s| s.address);
         let settled = self.settling.take();
         let retainable = self.retainable(cx).map(Learnt::hop);
         // Retention as soon as its conditions hold: the hop is the one the
@@ -220,14 +240,20 @@ impl Memory {
             return;
         }
         // The settling period keeps the current hop until its end, unless
-        // the source changed or the gateway's validity ended.
-        let keeps =
-            |hop: &ReadyPath| Some(hop.ifindex) == d.ifindex && Some(hop.source) == source && hop.gateway != self.ended;
-        if let Some((until, hop)) = settled
+        // the source or its prefix changed, the last gateway's basis no
+        // longer holds (Codex PK12A-C13) or its validity ended.
+        let keeps = |hop: &ReadyPath, source: Option<Prefix>| {
+            !invalidated
+                && Some(hop.ifindex) == d.ifindex
+                && source == d.source
+                && Some(hop.source) == d.source.map(|s| s.address)
+                && hop.gateway != self.ended
+        };
+        if let Some((until, hop, source)) = settled
             && cx.now < until
-            && keeps(&hop)
+            && keeps(&hop, source)
         {
-            self.settling = Some((until, hop));
+            self.settling = Some((until, hop, source));
             self.retained = was.cloned();
             d.ready = Ok(hop);
             return;
@@ -238,10 +264,10 @@ impl Memory {
         if settled.is_none()
             && let Some(hop) = self.current
             && hop.gateway.is_some()
-            && keeps(&hop)
+            && keeps(&hop, d.source)
             && (was.is_none() || retainable.is_some())
         {
-            self.settling = Some((cx.now + SETTLING, hop));
+            self.settling = Some((cx.now + SETTLING, hop, d.source));
             self.retained = was.cloned();
             d.ready = Ok(hop);
         }
@@ -282,6 +308,12 @@ impl Memory {
         if l.ifindex != ifindex || l.gateway != IpAddr::V6(router) || l.ra_expiry_ms.is_none() {
             return false;
         }
+        // Expired before this advertisement: never revived (Codex
+        // PK12A-C15).
+        if l.expired(received_ms) {
+            self.drop_expired(received_ms);
+            return true;
+        }
         let end = if revoked || lifetime_s == 0 {
             received_ms
         } else {
@@ -301,7 +333,33 @@ impl Memory {
             .filter(|_| self.retained.is_some() || self.settling.is_some())
             .and_then(|l| l.ra_expiry_ms)
             .map(|e| now + Duration::from_millis(e.saturating_sub(boottime_ms)));
-        self.settling.map(|(until, _)| until).into_iter().chain(expiry).min()
+        self.settling.map(|(until, ..)| until).into_iter().chain(expiry).min()
+    }
+
+    /// Advertisements on `ifindex` were dropped by a full window, a zero
+    /// lifetime among them (`ra::Advertisement::overflow`): a last gateway
+    /// learnt from advertisements on that interface ends, as its revocation
+    /// may have been one of them (Codex PK12A-C16). Returns whether the
+    /// memory changed.
+    pub fn overflow(&mut self, ifindex: u32, received_ms: u64) -> bool {
+        match self.last.as_mut() {
+            Some(l) if l.ifindex == ifindex && l.ra_expiry_ms.is_some() => {
+                l.ra_expiry_ms = Some(received_ms);
+                self.drop_expired(received_ms);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A new incarnation of the path's device (FR-DISC-1): nothing of the
+    /// old one is kept, but a retention still ends with its event at the
+    /// next evaluation (Codex PK12A-C17).
+    pub fn new_incarnation(&mut self) {
+        *self = Memory {
+            retained: self.retained.take(),
+            ..Memory::default()
+        };
     }
 
     /// Whether the gateway is retained.

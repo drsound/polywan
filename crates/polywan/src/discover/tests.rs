@@ -923,4 +923,101 @@ gateway = "192.0.2.1"
         s.routes.retain(|_, r| !r.is_default());
         assert!(hidden(&s).is_empty());
     }
+
+    #[test]
+    fn codex_c13_c14_c17_conditions_end_settling_and_retention_at_once() {
+        let cfg = config::resolved(RETAIN);
+        let without = without_default(system());
+        let g1 = v4([192, 0, 2, 1]);
+        let t0 = Instant::now();
+        let mut unconnected = without.clone();
+        unconnected.routes.retain(|_, r| r.destination.is_none());
+        // C13: the basis goes during a settling period: ended at once.
+        let mut m = Memory::default();
+        eval(&mut m, &cfg, &system(), t0, 0, None);
+        assert!(eval(&mut m, &cfg, &without, t0, 10, None).0.ready.is_ok(), "settling");
+        assert_eq!(
+            eval(&mut m, &cfg, &unconnected, t0, 20, None).0.ready,
+            Err(Reason::GatewayLost)
+        );
+        // C14: the source removed and restored while the carrier is lost:
+        // never revived.
+        let mut m = Memory::default();
+        eval(&mut m, &cfg, &system(), t0, 0, None);
+        assert!(eval(&mut m, &cfg, &without, t0, 10, Some("tun0")).0.retained.is_some());
+        let mut down = without.clone();
+        down.links.get_mut(&5).unwrap().lower_up = false;
+        let mut down_gone = down.clone();
+        down_gone.addresses.remove(&(5, v4([192, 0, 2, 2])));
+        eval(&mut m, &cfg, &down, t0, 20, Some("tun0"));
+        let (_, e) = eval(&mut m, &cfg, &down_gone, t0, 30, Some("tun0"));
+        assert_eq!(e, Some(Edge::Ended { old: g1, new: None }));
+        eval(&mut m, &cfg, &down, t0, 40, Some("tun0"));
+        assert_eq!(
+            eval(&mut m, &cfg, &without, t0, 50, Some("tun0")).0.ready,
+            Err(Reason::GatewayLost)
+        );
+        // C17: the device goes while retained: the end is recorded.
+        let mut m = Memory::default();
+        eval(&mut m, &cfg, &system(), t0, 0, None);
+        eval(&mut m, &cfg, &without, t0, 10, Some("tun0"));
+        let mut gone = without.clone();
+        gone.links.remove(&5);
+        let (d, e) = eval(&mut m, &cfg, &gone, t0, 20, Some("tun0"));
+        assert_eq!(d.ready, Err(Reason::InterfaceRemoved));
+        assert_eq!(e, Some(Edge::Ended { old: g1, new: None }));
+        // ... and on a new incarnation.
+        let mut m = Memory::default();
+        eval(&mut m, &cfg, &system(), t0, 0, None);
+        eval(&mut m, &cfg, &without, t0, 10, Some("tun0"));
+        m.new_incarnation();
+        let (d, e) = eval(&mut m, &cfg, &without, t0, 20, Some("tun0"));
+        assert_eq!(d.ready, Err(Reason::GatewayLost));
+        assert_eq!(e, Some(Edge::Ended { old: g1, new: None }));
+    }
+
+    #[test]
+    fn codex_c15_c16_a_late_advertisement_or_an_overflow_never_keeps_an_expired_gateway() {
+        let cfg = config::resolved(CONFIG_V6);
+        let mut with = system6();
+        let route = with.routes.values_mut().find(|r| r.nexthops[0].ifindex == 5).unwrap();
+        route.expires_at = Some(Instant::now() + Duration::from_secs(10));
+        let without = without_default(with.clone());
+        let router = "fe80::1".parse().unwrap();
+        let t0 = Instant::now();
+        let eval6 = |m: &mut Memory, s: &System, t: u64, vpn: Option<&str>| {
+            let mut d = run(&cfg, s).remove(&key6(1)).unwrap();
+            let learnt = last_gateway(&cfg, s, 249, Family::V6, &d, t);
+            let cx = Context {
+                system: s,
+                now: t0 + Duration::from_millis(t),
+                boottime_ms: t,
+                vpn,
+            };
+            m.apply(&mut d, learnt, &cx).map(|_| ()).unwrap_or(());
+            d
+        };
+        let mut m = Memory::default();
+        eval6(&mut m, &with, 0, None);
+        // The settling period ends without a VPN default; the gateway
+        // expires unevaluated; a late advertisement does not revive it.
+        eval6(&mut m, &without, 10, None);
+        assert_eq!(eval6(&mut m, &without, 600, None).ready, Err(Reason::GatewayLost));
+        assert!(m.advertisement(5, router, 1800, 20_000, false));
+        assert!(m.last.is_none());
+        assert_eq!(
+            eval6(&mut m, &without, 20_100, Some("tun0")).ready,
+            Err(Reason::GatewayLost)
+        );
+        // An overflow on the interface ends a retained gateway.
+        let mut m = Memory::default();
+        eval6(&mut m, &with, 0, None);
+        assert!(eval6(&mut m, &without, 10, Some("tun0")).retained.is_some());
+        assert!(!m.overflow(6, 20), "another interface");
+        assert!(m.overflow(5, 20));
+        assert_eq!(
+            eval6(&mut m, &without, 30, Some("tun0")).ready,
+            Err(Reason::GatewayLost)
+        );
+    }
 }

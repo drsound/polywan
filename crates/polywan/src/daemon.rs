@@ -4600,7 +4600,12 @@ impl Daemon {
         // FR-DISC-3: the validity of a last gateway learnt from this
         // router's advertisements, refreshed, shortened or ended.
         for g in self.gateways.values_mut() {
-            if g.advertisement(i, a.router, a.lifetime_s, a.received_ms, a.revoked) {
+            let changed = if a.overflow {
+                g.overflow(i, a.received_ms)
+            } else {
+                g.advertisement(i, a.router, a.lifetime_s, a.received_ms, a.revoked)
+            };
+            if changed {
                 debug!(ifindex = i, router = %a.router, lifetime = a.lifetime_s, revoked = a.revoked, retained = g.is_retained(), "router advertisement for a last gateway");
                 self.dirty = true;
             }
@@ -6622,7 +6627,9 @@ impl Daemon {
                     info!(uplink = %u.name, device = %n.name, "the uplink matches a device");
                     // A new incarnation has no last gateway (FR-DISC-3).
                     for k in &keys {
-                        self.gateways.remove(k);
+                        if let Some(g) = self.gateways.get_mut(k) {
+                            g.new_incarnation();
+                        }
                     }
                     if managed {
                         self.identity_pending.extend(keys);
@@ -6639,7 +6646,9 @@ impl Daemon {
                     }
                     for k in keys {
                         self.identity_pending.remove(&k);
-                        self.gateways.remove(&k);
+                        if let Some(g) = self.gateways.get_mut(&k) {
+                            g.new_incarnation();
+                        }
                     }
                 }
             }
