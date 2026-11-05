@@ -38,6 +38,7 @@ How offload works is in [how it works](how-it-works.md#flow-offload), its settin
 ### IPsec
 
 - Connections that IPsec protects are never accelerated; other connections on the same line are.
+- Without the kernel's `xfrm_user` module, with IPsec policies set through PF_KEY (racoon, strongSwan's `kernel-pfkey` plugin), PolyWAN does not notice a tunnel coming up: a connection accelerated before it keeps its cleartext path until another retirement or until it ends. Make `xfrm_user` available, or set `flow_offload = "off"`. See [IPsec and flow offload](how-it-works.md#ipsec-and-flow-offload).
 - A tunnel that comes up while a connection to its networks is accelerated lets that connection's packets through in cleartext until the retirement that its policies cause.
 - Policies written by hand that protect only the packets arriving from the peer (IKE daemons never install them) do not keep their connections off the shortcut, whose accelerated packets from the peer then skip the policy check.
 - strongSwan's routing rule at priority 220 is reported as a rule before PolyWAN's (`foreign_rule_before_range`); `charon.routing_table = 0` removes it. See [IPsec and flow offload](how-it-works.md#ipsec-and-flow-offload).
