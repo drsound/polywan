@@ -660,7 +660,7 @@ mod retention {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::discover::retain::{Context, Edge, Memory};
+    use crate::discover::retain::{Context, Edge, Learnt, Memory, UNKNOWN_VALIDITY_MS};
 
     const RETAIN: &str = r#"[[uplink]]
 name = "a"
@@ -1074,6 +1074,73 @@ gateway = "192.0.2.1"
             d.source.map(|p| (p.address, p.len)),
             Some((v6("2001:db8:a:ffff::1234"), 64))
         );
+    }
+
+    /// Fable PK12A-F21, F23, F24 and Codex PK12A-C21: a lifetime heard
+    /// before the route exists gives its validity; an unknown validity
+    /// ends RFC 8319's largest Router Lifetime after the route was last
+    /// seen, also across a checkpoint.
+    #[test]
+    fn unknown_validity_is_bounded_and_heard_before_the_route() {
+        let cfg = config::resolved(CONFIG_V6);
+        let with = system6();
+        let without = without_default(with.clone());
+        let router: std::net::Ipv6Addr = "fe80::1".parse().unwrap();
+        let t0 = Instant::now();
+        let eval6 = |m: &mut Memory, s: &System, t: u64, vpn: Option<&str>| {
+            let mut d = run(&cfg, s).remove(&key6(1)).unwrap();
+            let learnt = last_gateway(&cfg, s, 249, Family::V6, &d, t);
+            let cx = Context {
+                system: s,
+                now: t0 + Duration::from_millis(t),
+                boottime_ms: t,
+                vpn,
+            };
+            m.apply(&mut d, learnt, &cx);
+            d
+        };
+        // F21: the advertisement precedes its route.
+        let mut m = Memory::default();
+        assert!(!m.advertisement(5, router, 1800, 100, false), "no last gateway yet");
+        eval6(&mut m, &with, 200, None);
+        assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, Some(1_800_100));
+        // Another router's lifetime is not this gateway's.
+        let mut m = Memory::default();
+        m.advertisement(5, "fe80::9".parse().unwrap(), 1800, 100, false);
+        eval6(&mut m, &with, 200, None);
+        assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, None);
+        // F23: seen at 0, lost at 10 h: retained until 65535 s.
+        let h = 3_600_000;
+        let mut m = Memory::default();
+        eval6(&mut m, &with, 0, None);
+        assert!(eval6(&mut m, &without, 10 * h, Some("tun0")).retained.is_some());
+        assert!(
+            eval6(&mut m, &without, UNKNOWN_VALIDITY_MS - 1, Some("tun0"))
+                .retained
+                .is_some()
+        );
+        assert_eq!(
+            eval6(&mut m, &without, UNKNOWN_VALIDITY_MS, Some("tun0")).ready,
+            Err(Reason::GatewayLost)
+        );
+        // Seen again at 10 h, lost at 11 h: the bound follows the sighting.
+        let mut m = Memory::default();
+        eval6(&mut m, &with, 0, None);
+        eval6(&mut m, &with, 10 * h, None);
+        assert!(eval6(&mut m, &without, 11 * h, Some("tun0")).retained.is_some());
+        assert!(
+            eval6(&mut m, &without, 10 * h + UNKNOWN_VALIDITY_MS - 1, Some("tun0"))
+                .retained
+                .is_some()
+        );
+        let wake = m.next_wake(t0 + Duration::from_millis(11 * h), 11 * h).unwrap();
+        assert_eq!(wake, t0 + Duration::from_millis(10 * h + UNKNOWN_VALIDITY_MS));
+        // F24: the checkpoint carries the sighting.
+        let l = m.last.clone().unwrap();
+        let r = l.record();
+        assert_eq!(r.seen_boottime_ms, 10 * h);
+        assert!(Learnt::restored(5, &r, 10 * h + UNKNOWN_VALIDITY_MS - 1).is_some());
+        assert!(Learnt::restored(5, &r, 10 * h + UNKNOWN_VALIDITY_MS).is_none());
     }
 
     #[test]

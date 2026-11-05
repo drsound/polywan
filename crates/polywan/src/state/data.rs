@@ -124,6 +124,10 @@ pub struct LastGateway {
     /// of its validity on `CLOCK_BOOTTIME`, in milliseconds, absent while
     /// unknown.
     pub ra_expiry_boottime_ms: Option<u64>,
+    /// When its route was last seen, on `CLOCK_BOOTTIME` in milliseconds:
+    /// an unknown validity ends at most RFC 8319's largest Router Lifetime
+    /// after it (Codex PK12A-C21, Fable PK12A-F24).
+    pub seen_boottime_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +340,7 @@ mod tests {
                 },
                 advertised: true,
                 ra_expiry_boottime_ms: Some(1_800_000),
+                seen_boottime_ms: 5,
             }),
         };
         let v = serde_json::to_value(&p).unwrap();

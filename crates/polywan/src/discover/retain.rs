@@ -34,6 +34,12 @@ use crate::system::System;
 /// The settling period (FR-DISC-3).
 pub const SETTLING: Duration = Duration::from_millis(500);
 
+/// The longest validity an advertised gateway can have without PolyWAN
+/// having heard its lifetime: RFC 8319 §4's largest Router Lifetime
+/// (65535 s), counted from the last moment its route was in the view,
+/// which proves its validity then (Codex PK12A-C21, Fable PK12A-F23).
+pub const UNKNOWN_VALIDITY_MS: u64 = 65_535_000;
+
 /// A path's last gateway (FR-DISC-3): the gateway with its `onlink` flag,
 /// the incarnation's interface, the source and prefix it was learnt with,
 /// its reachability basis and, for one learnt from a Router
@@ -50,8 +56,12 @@ pub struct Learnt {
     pub advertised: bool,
     /// The end of its validity, `None` while unknown (an advertised route
     /// installed without an expiry: ended only by a zero lifetime, Fable
-    /// PK12A-F14).
+    /// PK12A-F14) but bounded by [`UNKNOWN_VALIDITY_MS`] after
+    /// `seen_ms`.
     pub ra_expiry_ms: Option<u64>,
+    /// When its route was last in the view (`CLOCK_BOOTTIME`), refreshed
+    /// at every ready pass.
+    pub seen_ms: u64,
 }
 
 impl Learnt {
@@ -64,6 +74,7 @@ impl Learnt {
             source: self.source,
             advertised: self.advertised,
             ra_expiry_boottime_ms: self.ra_expiry_ms,
+            seen_boottime_ms: self.seen_ms,
         }
     }
 
@@ -78,12 +89,23 @@ impl Learnt {
             basis: r.basis.clone(),
             advertised: r.advertised,
             ra_expiry_ms: r.ra_expiry_boottime_ms,
+            seen_ms: r.seen_boottime_ms,
         };
         (!l.expired(boottime_ms)).then_some(l)
     }
 
     fn expired(&self, boottime_ms: u64) -> bool {
-        self.ra_expiry_ms.is_some_and(|e| boottime_ms >= e)
+        self.end_ms().is_some_and(|e| boottime_ms >= e)
+    }
+
+    /// The end of its validity: the known one, or for an advertised
+    /// gateway whose lifetime PolyWAN never heard, the bound after its
+    /// route was last seen.
+    fn end_ms(&self) -> Option<u64> {
+        self.ra_expiry_ms.or_else(|| {
+            self.advertised
+                .then(|| self.seen_ms.saturating_add(UNKNOWN_VALIDITY_MS))
+        })
     }
 
     fn hop(&self) -> ReadyPath {
@@ -158,6 +180,12 @@ pub struct Memory {
     /// a lifetime again: the kernel's deletion of the route may be seen
     /// after it (Fable PK12A-F17).
     revoked: Option<(u32, IpAddr, u64)>,
+    /// The latest non-zero lifetime heard (interface, router, end) while no
+    /// last gateway of that router exists: user-space clients such as
+    /// NetworkManager install the route after the advertisement that
+    /// carries its lifetime, and without a kernel expiry (Fable
+    /// PK12A-F21).
+    heard: Option<(u32, IpAddr, u64)>,
 }
 
 impl Memory {
@@ -184,6 +212,15 @@ impl Memory {
                         && (o.ifindex, o.gateway) == (n.ifindex, n.gateway)
                     {
                         n.ra_expiry_ms = o.ra_expiry_ms;
+                    }
+                    // A lifetime heard before the route existed.
+                    if n.ra_expiry_ms.is_none()
+                        && n.advertised
+                        && let Some((i, g, end)) = self.heard
+                        && (i, g) == (n.ifindex, n.gateway)
+                        && end > cx.boottime_ms
+                    {
+                        n.ra_expiry_ms = Some(end);
                     }
                     if let Some((i, g, at)) = self.revoked
                         && (i, g) == (n.ifindex, n.gateway)
@@ -335,8 +372,16 @@ impl Memory {
         {
             self.revoked = None;
         }
+        let gateway = IpAddr::V6(router);
+        if zero {
+            if self.heard.is_some_and(|(i, g, _)| (i, g) == (ifindex, gateway)) {
+                self.heard = None;
+            }
+        } else {
+            self.heard = Some((ifindex, gateway, received_ms + u64::from(lifetime_s) * 1000));
+        }
         let Some(l) = self.last.as_mut() else { return false };
-        if l.ifindex != ifindex || l.gateway != IpAddr::V6(router) || !l.advertised {
+        if l.ifindex != ifindex || l.gateway != gateway || !l.advertised {
             return false;
         }
         if zero {
@@ -365,7 +410,7 @@ impl Memory {
             .last
             .as_ref()
             .filter(|_| self.retained.is_some() || self.settling.is_some())
-            .and_then(|l| l.ra_expiry_ms)
+            .and_then(Learnt::end_ms)
             // Absolute, a passed expiry in the past, so that the event
             // loop's filter by the last pass holds (Fable PK12A-F13).
             .and_then(|e| {

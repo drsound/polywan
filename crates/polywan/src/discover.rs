@@ -369,6 +369,7 @@ pub fn last_gateway(
         basis,
         advertised,
         ra_expiry_ms,
+        seen_ms: boottime_ms,
     })
 }
 
