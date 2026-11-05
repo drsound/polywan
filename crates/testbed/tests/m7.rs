@@ -4791,3 +4791,76 @@ fn check_config_says_when_the_ruleset_cannot_be_listed() -> Result<()> {
     );
     Ok(())
 }
+
+/// AS-33 (ns; FR-CT-2, night decision 26; Fable PK11C9-F1): another
+/// program's flowtable listing only the Ethernet device of provider C's
+/// PPPoE line, there before the line was ever identified (PolyWAN started
+/// before the line's pppd), degrades the status with `foreign_flowtable` as
+/// soon as the line comes up and is identified, not at the next full
+/// reconciliation (300 s here), also with offload off: the check is about
+/// other programs' offload.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as33_a_pppoe_line_identified_later_is_compared_at_once() -> Result<()> {
+    let t = build();
+    let r = t.router();
+    // The router's own pppd only: the suite's topologies share /proc.
+    for pid in r.pids()? {
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        if comm.trim() == "pppd" {
+            let _ = r.sh(&format!("kill -TERM {pid}"));
+        }
+    }
+    t.wait_for("provider C's line down", Duration::from_secs(20), || {
+        Ok(r.sh("ip link show ppp0").is_err())
+    })?;
+    // With offload off the line's identification changes no scanner scope
+    // (which would inspect the ruleset by itself): the comparison must
+    // follow the identification alone.
+    let mut f = t.prepare_polywan(&polywan::config(
+        &abc(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "reconcile_interval = \"300s\"\nflow_offload = \"off\"",
+        "",
+    ))?;
+    f.set_env("POLYWAN_LOG", "debug");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_settled(&t)?;
+    let foreign = |s: &serde_json::Value| s["reasons"].to_string().contains("foreign_flowtable");
+    r.nft("table inet m7ft {\n  flowtable f {\n    hook ingress priority 0; devices = { wanc };\n  }\n}\n")?;
+    // The ruleset's change is inspected with nothing below the line that
+    // was never identified.
+    std::thread::sleep(Duration::from_secs(2));
+    let down = f.status()?;
+    let back = (|| -> Result<()> {
+        r.run("pppd", ["call", &format!("tb-{}-c", t.run_id())])?;
+        t.wait_for("provider C's line up", Duration::from_secs(30), || {
+            Ok(r.sh("ip link show ppp0").is_ok())
+        })?;
+        // As `wait_ppp_eligible`: an address change of ppp0 brings a read
+        // when another topology's pppd left it unidentified.
+        let mut poked = std::time::Instant::now();
+        let mut s = serde_json::Value::Null;
+        t.wait_for("foreign_flowtable", Duration::from_secs(30), || {
+            s = f.status()?;
+            if poked.elapsed() > Duration::from_secs(3) {
+                let _ = r.sh("ip addr add 10.255.72.1/32 dev ppp0 && ip addr del 10.255.72.1/32 dev ppp0");
+                poked = std::time::Instant::now();
+            }
+            Ok(foreign(&s))
+        })
+        .with_context(|| format!("{:#}", s["uplinks"]))?;
+        Ok(())
+    })();
+    r.sh("nft delete table inet m7ft")?;
+    assert!(!foreign(&down), "nothing below the line never identified: {down:#}");
+    back.with_context(|| f.log())?;
+    assert!(
+        f.log().contains("remove wanc from flowtable inet m7ft f"),
+        "{}",
+        f.log()
+    );
+    Ok(())
+}

@@ -7764,8 +7764,15 @@ impl Daemon {
             return;
         }
         let nm = self.managers.network_manager.as_ref().and_then(|n| n.ppp.as_ref());
-        let ppp = rt.ppp_identities(&configured, nm);
-        rt.log_ppp_identities(&ppp);
+        let ppp = self.offload.ppp_identities(&configured, nm);
+        // An identification that changed changes the devices below the
+        // configured PPP devices: other programs' flowtables are compared
+        // with them at once, not at the next full reconciliation (FR-CT-2,
+        // night decision 26; Fable PK11C9-F1).
+        if self.offload.log_ppp_identities(&ppp) {
+            self.inspect_nft(false);
+        }
+        let rt = &mut self.offload;
         let sessions = rt.pppoe_sessions.clone();
         let inputs = crate::offload::eligible::Inputs {
             links: &self.system.links,

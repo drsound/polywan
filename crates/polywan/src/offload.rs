@@ -632,14 +632,16 @@ impl Runtime {
 
     /// Logs each PPP device's identification that changed since the last
     /// one logged (which source told, for troubleshooting); forgets the
-    /// devices no longer configured.
-    pub fn log_ppp_identities(&mut self, ppp: &BTreeMap<String, PppIdentity>) {
+    /// devices no longer configured. Whether any identification changed.
+    pub fn log_ppp_identities(&mut self, ppp: &BTreeMap<String, PppIdentity>) -> bool {
         for (device, identity) in ppp {
             if self.ppp_logged.get(device) != Some(identity) {
                 tracing::info!("{device}: {identity}");
             }
         }
+        let changed = self.ppp_logged != *ppp;
         self.ppp_logged.clone_from(ppp);
+        changed
     }
 
     /// FR-OFL-3's identification of the `configured` PPP devices, from
