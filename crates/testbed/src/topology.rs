@@ -795,16 +795,35 @@ impl Topology {
     /// Restarts the DHCP and Router Advertisement server of provider A or B
     /// with another router lifetime (AS-28: expiry of the default router).
     /// Leases survive in the lease file.
+    /// A stopped server is started (after
+    /// [`Topology::stop_router_advertisements`]).
     pub fn set_router_lifetime(&self, uplink: Uplink, seconds: u32) -> Result<()> {
-        let pid_file = self.dnsmasq_file(dnsmasq_name(uplink)?, "pid");
-        let pid: u32 = fs::read_to_string(&pid_file)?.trim().parse()?;
-        netns::host("kill", ["-TERM", &pid.to_string()])?;
-        self.wait_for(
-            &format!("dnsmasq of provider {uplink} to exit"),
-            Duration::from_secs(5),
-            || Ok(netns::exited(pid)),
-        )?;
+        self.stop_router_advertisements(uplink)?;
         self.provider_dnsmasq(uplink, seconds)
+    }
+
+    /// Stops the DHCP and Router Advertisement server of provider A or B
+    /// (AS-83: advertisements stopping), if it runs. Leases survive in the
+    /// lease file.
+    pub fn stop_router_advertisements(&self, uplink: Uplink) -> Result<()> {
+        let pid_file = self.dnsmasq_file(dnsmasq_name(uplink)?, "pid");
+        let Ok(text) = fs::read_to_string(&pid_file) else {
+            return Ok(());
+        };
+        let pid: u32 = text.trim().parse()?;
+        if !netns::exited(pid) {
+            netns::host("kill", ["-TERM", &pid.to_string()])?;
+            self.wait_for(
+                &format!("dnsmasq of provider {uplink} to exit"),
+                Duration::from_secs(5),
+                || Ok(netns::exited(pid)),
+            )?;
+        }
+        // dnsmasq removes it when it exits.
+        match fs::remove_file(&pid_file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     fn provider_c(&self) -> Result<()> {

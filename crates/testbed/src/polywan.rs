@@ -505,6 +505,17 @@ impl Polywan {
             .context("no daemon_started event with `start`")
     }
 
+    /// The events after sequence number `after` (0: all those kept), as
+    /// `/v1/events` returns them (FR-API-2), with their type's fields.
+    pub fn events_json(&self, after: u64) -> Result<Vec<serde_json::Value>> {
+        let query = if after > 0 {
+            format!("/v1/events?after={after}")
+        } else {
+            "/v1/events".to_owned()
+        };
+        Ok(self.get(&query)?["events"].as_array().cloned().unwrap_or_default())
+    }
+
     pub fn latest_event(&self) -> Result<u64> {
         Ok(self.events()?.last().map_or(0, |e| e.0))
     }

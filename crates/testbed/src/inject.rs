@@ -226,6 +226,45 @@ impl Topology {
         Ok(())
     }
 
+    /// Renews the DHCPv4 lease of an uplink, then stops its `udhcpc`
+    /// (SIGSTOP) until [`Topology::dhcp_resume`]: its renewals replace the
+    /// line's default route, which a scenario replacing that route (AS-83)
+    /// must control. The address stays valid for the lease (2 minutes)
+    /// after the renewal.
+    pub fn dhcp_pause(&self, uplink: Uplink) -> Result<()> {
+        let pid = self.udhcpc_pid(uplink)?;
+        let ifc = uplink.l3_iface();
+        let lifetime = || -> Result<u64> {
+            let out = self.router().ip(&format!("-4 -o addr show dev {ifc} scope global"))?;
+            Ok(out
+                .split_whitespace()
+                .skip_while(|w| *w != "valid_lft")
+                .nth(1)
+                .and_then(|v| v.trim_end_matches("sec").parse().ok())
+                .unwrap_or(0))
+        };
+        netns::host("kill", ["-USR1", &pid])?;
+        self.wait_for(&format!("{uplink}'s lease renewed"), Duration::from_secs(10), || {
+            Ok(lifetime()? >= 115)
+        })?;
+        netns::host("kill", ["-STOP", &pid])?;
+        Ok(())
+    }
+
+    /// Resumes an uplink's `udhcpc` stopped by [`Topology::dhcp_pause`].
+    pub fn dhcp_resume(&self, uplink: Uplink) -> Result<()> {
+        netns::host("kill", ["-CONT", &self.udhcpc_pid(uplink)?])?;
+        Ok(())
+    }
+
+    fn udhcpc_pid(&self, uplink: Uplink) -> Result<String> {
+        let pidfile = self.dir().join(format!("udhcpc-{}.pid", uplink.carrier_iface()));
+        Ok(std::fs::read_to_string(&pidfile)
+            .with_context(|| format!("reading {}", pidfile.display()))?
+            .trim()
+            .to_owned())
+    }
+
     /// Starts the daemon under test in the router namespace with `args`
     /// (for example `run --config PATH`) and environment variables (its test
     /// hooks), logging to `daemon.log` in the run directory.

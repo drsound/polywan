@@ -589,6 +589,12 @@ pub enum OvpnRoutes {
     /// an existing route of the same prefix, so a failure of that line takes
     /// the tunnel down until it reconnects.
     Def1Local,
+    /// `--redirect-gateway` without `def1` (IPv4): when it connects, the
+    /// client adds a host route to the server through the main table's
+    /// default gateway, deletes that default route and adds its own; when it
+    /// stops, it deletes its default, adds the line's back (metric 0) and
+    /// deletes the host route (FR-DISC-3, AS-83).
+    Redirect,
 }
 
 /// The router's OpenVPN client.
@@ -603,6 +609,9 @@ pub struct OvpnClient {
     /// Whether to wait for the tunnel: off, the client is only started (a
     /// kill switch may keep it from ever connecting).
     pub wait: bool,
+    /// `--persist-tun`: the device and its routes stay across the client's
+    /// restarts (a kill switch blocking its transport makes it restart).
+    pub persist_tun: bool,
 }
 
 impl Default for OvpnClient {
@@ -613,6 +622,7 @@ impl Default for OvpnClient {
             routes: OvpnRoutes::None,
             dco: false,
             wait: true,
+            persist_tun: false,
         }
     }
 }
@@ -630,6 +640,23 @@ impl Drop for OvpnTunnel {
     }
 }
 
+impl OvpnTunnel {
+    /// Stops the client as a user does (SIGTERM), so that it undoes its
+    /// routes, and waits for it to exit.
+    pub fn stop(mut self) -> Result<()> {
+        crate::netns::host("kill", ["-TERM".to_owned(), self.child.id().to_string()])?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while self.child.try_wait()?.is_none() {
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "the OpenVPN client did not exit after SIGTERM"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+}
+
 impl Topology {
     /// Starts the router's OpenVPN client for `server`, once the tunnel is
     /// up (the log says "Initialization Sequence Completed").
@@ -643,7 +670,7 @@ impl Topology {
         write_secret(&dir.join("client.key"), &pki.client_key)?;
         let args = format!(
             "--client --dev {} --dev-type tun --proto {} --remote {} {} --nobind --ca {} --cert {} --key {} \
-             --remote-cert-tls server --verb 3 {} {}",
+             --remote-cert-tls server --verb 3 {} {}{}",
             c.ifname,
             if c.endpoint == Family::V6 { "udp6" } else { "udp" },
             plan::ovpn_endpoint(n, c.endpoint),
@@ -656,7 +683,9 @@ impl Topology {
                 OvpnRoutes::None => "--route-noexec",
                 OvpnRoutes::Def1 => "--redirect-gateway def1 ipv6",
                 OvpnRoutes::Def1Local => "--redirect-gateway local def1 ipv6",
+                OvpnRoutes::Redirect => "--redirect-gateway",
             },
+            if c.persist_tun { " --persist-tun" } else { "" },
         );
         let log = self.dir().join(format!("openvpn{n}-client.log"));
         fs::write(&log, "")?;
