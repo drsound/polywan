@@ -2294,6 +2294,86 @@ fn published_flow(m: &Machine, case: &str, accelerated: bool) -> Result<()> {
 
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_ipsec_without_xfrm_user_warns_with_pfkey() {
+    // AS-72's kernel without the IPsec netlink interface whose PF_KEY
+    // interface is loaded (night decision 28, FR-OFL-5), on the routers
+    // whose `xfrm_user` is a module: made impossible to load (an `install`
+    // line of modprobe, so that the socket's creation answers
+    // `EPROTONOSUPPORT` as on a kernel without it) and `af_key` loaded
+    // before PolyWAN starts. Offload stays active with the warning
+    // `offload_ipsec_unfollowed` in the status and in the online
+    // check-config; unloading `af_key` ends it at the next full
+    // reconciliation (60 s) in both.
+    let case = "vm_ipsec_without_xfrm_user_warns_with_pfkey";
+    let code = "offload_ipsec_unfollowed";
+    let warned = |m: &Machine| -> Result<(String, bool, bool)> {
+        let s = guest_status(m)?;
+        let out = m.sh("polywan check-config --json 2>/dev/null || true")?;
+        let cc: serde_json::Value = serde_json::from_str(&out).with_context(|| format!("check-config: {out}"))?;
+        let has = |list: &serde_json::Value| {
+            list.as_array()
+                .is_some_and(|l| l.iter().any(|f| f["code"] == code && f["severity"] == "warning"))
+        };
+        Ok((
+            s["offload"]["state"].as_str().unwrap_or("?").to_owned(),
+            has(&s["findings"]),
+            has(&cc["findings"]),
+        ))
+    };
+    each_where(
+        case,
+        |c| c.mode == Mode::Router,
+        |m, c| {
+            let module = m.sh("modinfo -F filename xfrm_user 2>/dev/null || true")?;
+            if !module.trim().ends_with(".ko") && !module.contains(".ko.") {
+                eprintln!("{}: xfrm_user is {:?}, not a module: skipped", m.name(), module.trim());
+                return Ok(());
+            }
+            let probe = m.sh(
+                "echo 'install xfrm_user /bin/false' > /etc/modprobe.d/tb-no-xfrm-user.conf; \
+                 modprobe -r xfrm_user 2>/dev/null; modprobe af_key; \
+                 lsmod | awk '{print $1}' | grep -qx xfrm_user && echo xfrm_user-loaded; \
+                 test -e /proc/net/pfkey && echo pfkey-present; ip xfrm policy 2>&1 | head -1",
+            )?;
+            eprintln!("{}: {}", m.name(), probe.trim().replace('\n', ", "));
+            ensure!(
+                !probe.contains("xfrm_user-loaded") && probe.contains("pfkey-present"),
+                "xfrm_user unloadable and af_key loaded: {probe}"
+            );
+            install_polywan(m, c)?;
+            let state = |m: &Machine, want: bool, when: &str| -> Result<()> {
+                let mut last = (String::new(), false, false);
+                m.wait_for(
+                    &format!(
+                        "offload active, {code} {} {when}",
+                        if want { "in both" } else { "in neither" }
+                    ),
+                    Duration::from_secs(if want { 60 } else { 100 }),
+                    Duration::from_secs(2),
+                    || {
+                        last = warned(m)?;
+                        Ok((last.0 == "active" && last.1 == want && last.2 == want).then_some(()))
+                    },
+                )
+                .with_context(|| {
+                    format!(
+                        "offload {}, in the status {}, in check-config {}",
+                        last.0, last.1, last.2
+                    )
+                })
+            };
+            state(m, true, "with af_key loaded")?;
+            m.sh("modprobe -r af_key; test ! -e /proc/net/pfkey")?;
+            state(m, false, "after af_key's unloading")?;
+            m.sh("rm -f /etc/modprobe.d/tb-no-xfrm-user.conf")?;
+            teardown_clean(m)?;
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_common_rulesets_leave_offload_active() {
     // AS-74's common rulesets (vm; FR-OFL-7, FR-OFL-8) on the routers that
     // have them: firewalld as AlmaLinux ships and enables it, ufw enabled

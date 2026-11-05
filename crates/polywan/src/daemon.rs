@@ -2081,6 +2081,12 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     let release = crate::offload::kernel::Release::running();
     f.extend(checks::offload_inactive(cfg, release.as_ref()));
     f.extend(checks::hypothetical(checks::offload_udp_timeout(cfg, release.as_ref())));
+    f.extend(checks::offload_ipsec_unfollowed(
+        cfg,
+        release.as_ref(),
+        crate::netlink::xfrm::available,
+        crate::netlink::xfrm::pfkey_present,
+    ));
     f.extend(checks::offload_kernel(
         cfg.routing.flow_offload,
         cfg.firewall.mode == FirewallMode::Managed && !cfg.downlinks.is_empty(),
@@ -4160,9 +4166,27 @@ impl Daemon {
             (Some(_), false) => {
                 rt.xfrm_task = None;
                 rt.xfrm_ready = false;
+                rt.xfrm_unavailable = false;
+                self.offload_ipsec_unfollowed();
             }
             _ => {}
         }
+    }
+
+    /// `offload_ipsec_unfollowed` (night decision 28, FR-OFL-5): the
+    /// running subscription found no IPsec netlink interface and the last
+    /// read of offload's inputs found PF_KEY; a warning, no suspension.
+    fn offload_ipsec_unfollowed(&mut self) {
+        let rt = &self.offload;
+        let present = rt.xfrm_unavailable && rt.pfkey;
+        let reason = crate::offload::state::Reason::global(Code::OffloadIpsecUnfollowed);
+        if present && !rt.state.reasons().contains_key(&reason) {
+            warn!(
+                "{}: if IPsec here is set up through PF_KEY (racoon, strongSwan's kernel-pfkey), make xfrm_user available and restart PolyWAN, or set flow_offload = \"off\"; if nothing uses PF_KEY, unload af_key: without xfrm_user offload does not notice tunnels set up through PF_KEY",
+                Code::OffloadIpsecUnfollowed.as_str()
+            );
+        }
+        self.offload_reason(Code::OffloadIpsecUnfollowed, present);
     }
 
     /// What the IPsec subscription forwards: its first answer lets offload
@@ -4181,6 +4205,10 @@ impl Daemon {
         if rt.xfrm_ready != ready {
             rt.xfrm_ready = ready;
             self.dirty = true;
+        }
+        if x == Xfrm::Unavailable {
+            rt.xfrm_unavailable = true;
+            self.offload_ipsec_unfollowed();
         }
         if x == Xfrm::Changed {
             debug!("an IPsec policy or association changed: offload retires");
@@ -7906,8 +7934,10 @@ impl Daemon {
         match read {
             Some(r) if !answered => {
                 let udp_timeouts = r.udp_timeouts;
+                rt.pfkey = r.pfkey;
                 rt.take_read(*r);
                 self.offload_udp_timeouts(udp_timeouts);
+                self.offload_ipsec_unfollowed();
             }
             Some(_) => rt.read_due = true,
             None if answered => {}

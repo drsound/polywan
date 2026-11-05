@@ -201,6 +201,32 @@ pub fn offload_udp_timeout(cfg: &Resolved, release: Option<&crate::offload::kern
     f
 }
 
+/// `offload_ipsec_unfollowed` for online `check-config` (night decision
+/// 28), while offload could be active: `available` tells whether the
+/// kernel has the IPsec netlink interface, `pfkey` whether PF_KEY is
+/// present (asked only without the first).
+pub fn offload_ipsec_unfollowed(
+    cfg: &Resolved,
+    release: Option<&crate::offload::kernel::Release>,
+    available: impl FnOnce() -> bool,
+    pfkey: impl FnOnce() -> bool,
+) -> Findings {
+    let mut f = Findings::default();
+    if crate::offload::inactive(cfg, release).is_some() || available() || !pfkey() {
+        return f;
+    }
+    let reconcile = crate::duration::format(cfg.routing.reconcile_interval);
+    let (summary, detail) = crate::offload::status::ipsec_unfollowed_texts(&reconcile);
+    f.summarised(
+        Code::OffloadIpsecUnfollowed,
+        CheckSeverity::Warning,
+        Object::new(ObjectKind::Offload, "offload"),
+        summary,
+        detail,
+    );
+    f
+}
+
 /// The offload scanner's findings (FR-OFL-7, FR-OFL-8, FR-CT-4; texts
 /// drafted in session 11b-7, awaiting the owner's approval):
 /// `conntrack_zone_unsupported` always, the offload codes only while
@@ -1545,6 +1571,54 @@ mod tests {
             Some("flow offload would be suspended for lan: x")
         );
         assert_eq!(f.items[0].message, "Why: offload would stay active.");
+    }
+
+    /// Night decision 28: the warning only while offload could be active,
+    /// the kernel has no IPsec netlink interface and PF_KEY is present;
+    /// PF_KEY is not asked when the interface exists.
+    #[test]
+    fn ipsec_unfollowed_needs_pfkey_without_xfrm_user() {
+        let release = crate::offload::kernel::Release {
+            version: (6, 12, 0),
+            name: "6.12.0".into(),
+        };
+        let toml = |mode: &str| {
+            crate::config::resolved(&format!(
+                "[routing]\nflow_offload = \"{mode}\"\n[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n"
+            ))
+        };
+        let codes = |f: Findings| f.items.iter().map(|d| d.code).collect::<Vec<_>>();
+        let cfg = toml("auto");
+        let f = offload_ipsec_unfollowed(&cfg, Some(&release), || false, || true);
+        assert_eq!(codes(f.clone()), [Code::OffloadIpsecUnfollowed]);
+        assert!(
+            f.items[0]
+                .message
+                .starts_with("If IPsec on this machine is set up through PF_KEY")
+        );
+        assert!(f.items[0].message.contains("within 60s."), "{}", f.items[0].message);
+        assert!(codes(offload_ipsec_unfollowed(&cfg, Some(&release), || false, || false)).is_empty());
+        let asked = std::cell::Cell::new(false);
+        assert!(
+            codes(offload_ipsec_unfollowed(
+                &cfg,
+                Some(&release),
+                || true,
+                || asked.replace(true)
+            ))
+            .is_empty()
+        );
+        assert!(!asked.get());
+        assert!(
+            codes(offload_ipsec_unfollowed(
+                &toml("off"),
+                Some(&release),
+                || false,
+                || true
+            ))
+            .is_empty()
+        );
+        assert!(codes(offload_ipsec_unfollowed(&cfg, None, || false, || true)).is_empty());
     }
 
     #[test]

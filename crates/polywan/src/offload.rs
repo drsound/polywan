@@ -326,6 +326,12 @@ pub struct Runtime {
     pub xfrm_task: Option<crate::netlink::xfrm::Handle>,
     pub xfrm_generation: u64,
     pub xfrm_ready: bool,
+    /// Whether the running subscription found no IPsec netlink interface,
+    /// and whether the older PF_KEY interface was present at the last read
+    /// of offload's inputs: both make `offload_ipsec_unfollowed` (night
+    /// decision 28).
+    pub xfrm_unavailable: bool,
+    pub pfkey: bool,
     /// PolyWAN's own failures (FR-OFL-9, design note 11 D9): whether the
     /// kernel may hold the offload objects (a change carrying them was
     /// dispatched since the last removal verified by reading back); whether
@@ -431,6 +437,8 @@ pub struct Read {
     pub sessions: BTreeSet<String>,
     pub clock: pppd::Clock,
     pub udp_timeouts: Option<(u64, u64)>,
+    /// Whether `/proc/net/pfkey` exists (night decision 28).
+    pub pfkey: bool,
 }
 
 /// Reads offload's inputs from the system (blocking: small files of
@@ -438,7 +446,7 @@ pub struct Read {
 /// write): the pppd finding of each PPP device of `configured`, whose
 /// lower devices are plain Ethernet when in `ether`, the PPPoE sessions'
 /// devices when there are any, the clock offsets observed into `clock`,
-/// and the UDP timeouts on `kernel`.
+/// the UDP timeouts on `kernel`, and whether PF_KEY is present.
 pub fn read(
     configured: BTreeSet<PppDevice>,
     ether: BTreeSet<String>,
@@ -465,6 +473,7 @@ pub fn read(
         sessions,
         clock,
         udp_timeouts: udp_timeouts(kernel.as_ref(), netfilter_sysctl),
+        pfkey: crate::netlink::xfrm::pfkey_present(),
     }
 }
 
@@ -565,6 +574,8 @@ impl Runtime {
             xfrm_task: None,
             xfrm_generation: 0,
             xfrm_ready: false,
+            xfrm_unavailable: false,
+            pfkey: false,
             neigh_overflow: None,
             may_hold: false,
             unfenced,
@@ -618,6 +629,7 @@ impl Runtime {
             sessions: self.pppoe_sessions.clone(),
             clock: self.ppp_clock.clone(),
             udp_timeouts: self.udp_timeouts,
+            pfkey: self.pfkey,
         };
         self.take_read(read);
     }

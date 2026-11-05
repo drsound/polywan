@@ -8,7 +8,8 @@
 //! notifications, retires, which empties the evidence. Nothing is decoded:
 //! any message counts. The socket's creation loads `xfrm_user` when it is a
 //! module; a kernel without it (`EPROTONOSUPPORT`) has no IPsec netlink
-//! interface to follow, which is reported once. The State runs it only
+//! interface to follow, which is reported once (and, with the older PF_KEY
+//! interface present, warned about by the State: night decision 28). The State runs it only
 //! while offload can be active, and installs no offload object before it
 //! answered.
 
@@ -84,6 +85,20 @@ fn drain(socket: &netlink_sys::TokioSocket, buf: &mut [u8]) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether this kernel has the IPsec netlink interface, for online
+/// `check-config` (night decision 28): only `EPROTONOSUPPORT` says it has
+/// not; like the subscription's, the socket's creation loads `xfrm_user`
+/// when it is a module.
+pub fn available() -> bool {
+    netlink_sys::Socket::new(NETLINK_XFRM).map_or_else(|e| e.raw_os_error() != Some(EPROTONOSUPPORT), |_| true)
+}
+
+/// The older PF_KEY interface's presence (`af_key`, night decision 28):
+/// its policies are possible, not known to exist.
+pub fn pfkey_present() -> bool {
+    std::path::Path::new("/proc/net/pfkey").exists()
 }
 
 /// Runs the subscription, forwarding through `send`; returns when `send`

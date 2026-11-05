@@ -829,6 +829,7 @@ fn ppp_findings_belong_to_one_device() {
         sessions: ["eth0".to_owned()].into(),
         clock: pppd::Clock::default(),
         udp_timeouts: None,
+        pfkey: false,
     };
     rt.take_read(read);
     assert!(rt.read_pending(&configured), "the read was the earlier ppp0's");

@@ -240,6 +240,17 @@ pub fn udp_timeout_texts(
     (summary, detail)
 }
 
+/// `offload_ipsec_unfollowed`'s texts (night decision 28), `reconcile` the
+/// full reconciliation's interval as written.
+pub fn ipsec_unfollowed_texts(reconcile: &str) -> (String, String) {
+    (
+        "flow offload cannot notice IPsec tunnels set up through PF_KEY: a connection accelerated before such a tunnel comes up can stay in cleartext".to_owned(),
+        format!(
+            "If IPsec on this machine is set up through PF_KEY (racoon, strongSwan's kernel-pfkey plugin), make the kernel's xfrm_user module available (`modprobe xfrm_user`, or install the package that has it) and restart PolyWAN, or set flow_offload = \"off\". If nothing uses PF_KEY, unload it (`modprobe -r af_key`): the warning ends at the next full check, within {reconcile}. Why: PolyWAN learns that an IPsec tunnel comes up from the kernel's IPsec netlink interface, which this kernel lacks, while its older PF_KEY interface is loaded; a connection accelerated before a tunnel set up through PF_KEY comes up keeps its cleartext path until offload's next refresh or until it ends. New connections are protected in every case."
+        ),
+    )
+}
+
 /// The texts of a reason's finding, for PolyWAN's own reasons (FR-OFL-5,
 /// FR-OFL-9); `None` for a reason with a finding of its own elsewhere
 /// (`foreign_flowtable`, `ownership_conflict`).
@@ -276,6 +287,7 @@ fn reason_texts(r: &OffloadReason, cfg: &Resolved, udp: Option<(u64, u64)>) -> O
             "Nothing to do: offload resumes once the reading completes. Why: the kernel dropped notifications that tell PolyWAN when to return accelerated connections to the normal path.".to_owned(),
         ),
         Code::OffloadUdpTimeout => udp_timeout_texts(cfg.routing.flow_offload, udp?, &reconcile),
+        Code::OffloadIpsecUnfollowed => ipsec_unfollowed_texts(&reconcile),
         Code::OffloadEvidencePressure => (
             "flow offload cannot record every new connection: some stay unaccelerated".to_owned(),
             format!(
