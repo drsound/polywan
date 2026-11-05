@@ -169,8 +169,11 @@ pub fn read_device(key: &str, name: &str, ifindex: u32) -> io::Result<String> {
 /// the file is opened first and the device checked after, so that the
 /// write goes to the device checked: a rename re-registers the
 /// interface's settings (`NETDEV_CHANGENAME` in devinet and addrconf), so
-/// the open file should no longer reach another device that took the name
-/// (Codex PK12A-C9; to be measured on a VM, limits catalogue otherwise).
+/// the open file no longer reaches another device that took the name
+/// (Codex PK12A-C9). Measured on Linux 7.1 and 6.1 for every per-device
+/// key PolyWAN sets: after a rename, a file opened before it fails reads
+/// and writes with `ENOENT` and changes neither the renamed device nor a
+/// new device with the old name.
 pub fn write_device(key: &str, value: &str, name: &str, ifindex: u32) -> io::Result<()> {
     use std::io::Write;
     let mut f = fs::OpenOptions::new().write(true).open(path(key)?)?;
