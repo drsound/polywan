@@ -1043,24 +1043,33 @@ fn kernel_a_deleted_flowtable_ends_closing_connections_before_6_14() -> Result<(
         })?;
         client.nft(&drop_acks)?;
         // All closed at once: the collection that unlinks their flows runs
-        // once a second.
+        // about once a second.
         std::thread::scope(|s| {
             let stops: Vec<_> = flows.into_iter().map(|f| s.spawn(move || f.stop())).collect();
             stops.into_iter().try_for_each(|h| {
-                h.join()
-                    .map_err(|_| anyhow::anyhow!("a flow's stop panicked"))?
-                    .map(|_| ())
+                let report = h.join().map_err(|_| anyhow::anyhow!("a flow's stop panicked"))??;
+                anyhow::ensure!(report.error.is_none(), "{report:?}");
+                Ok(())
             })
+        })?;
+        // Both FINs crossed the router once the client's socket is in
+        // TIME-WAIT (Codex PK11C9-A1).
+        t.wait_for("both FINs of every flow", Duration::from_secs(3), || {
+            let waiting = client.run("ss", ["-Htn", "state", "time-wait"])?;
+            Ok(dsts
+                .iter()
+                .all(|d| waiting.lines().any(|l| l.contains(&format!(" {d}:{}", plan::TCP_PORT)))))
         })?;
         std::thread::sleep(after);
         r.nft("delete table inet m7k\n")?;
         std::thread::sleep(Duration::from_millis(200));
-        let left = entries()?.len();
+        let left = entries()?;
         client.nft("delete table inet m7kd\n")?;
-        Ok(left)
+        anyhow::ensure!(left.iter().all(|e| !e.offloaded()), "an entry kept its flag: {left:?}");
+        Ok(left.len())
     };
-    // Four rounds deleting soon: one collection between the closing and
-    // the deletion (about one round in five) saves that round's entries.
+    // Four rounds deleting soon: a collection between the closing and the
+    // deletion saves that round's entries (inconclusive, not a failure).
     let servers = |first: u8| -> Vec<IpAddr> { (first..first + 3).map(|n| plan::server(fam, n)).collect() };
     let soon = [1, 4, 7, 10]
         .into_iter()
