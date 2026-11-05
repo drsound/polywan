@@ -612,6 +612,18 @@ fn replace_findings(old: &mut Vec<Finding>, new: Vec<Finding>) -> bool {
 }
 
 /// The status findings of FR-UDP-5's SIP helper assignments.
+/// The blocks whose identity matches a device, with that identity
+/// (FR-API-6).
+fn matched_identities(
+    identification: &crate::identify::Identification,
+) -> impl Iterator<Item = (crate::identify::Block, crate::config::Identity)> + '_ {
+    identification
+        .entries
+        .iter()
+        .filter(|(_, e)| matches!(e.matched, crate::identify::Match::Device(_)))
+        .map(|(b, e)| (*b, e.identity.clone()))
+}
+
 fn sip_findings(found: &checks::Findings, since: &str) -> Vec<Finding> {
     found.items.iter().filter_map(|d| d.status_finding(since)).collect()
 }
@@ -1480,7 +1492,7 @@ pub async fn run(opts: Options) -> Result<()> {
     // FR-CT-2 compares the devices below the configured interfaces too,
     // a PPPoE line's as identified now (night decision 26).
     let below = {
-        let ppp = ppp_once(&cfg, &system, state::runtime_dir(&opts.lock)).await;
+        let ppp = ppp_once(&cfg, &identification, &system, state::runtime_dir(&opts.lock)).await;
         checks::below_configured(&cfg, &identification, &ppp.inputs(&system.links, &system.bridge_vlans))
     };
     let (mut findings, ..) = system_findings(&system, &cfg, &identification, &below).await;
@@ -1648,12 +1660,7 @@ pub async fn run(opts: Options) -> Result<()> {
         protocol: cfg.routing.route_protocol,
         layout,
         scope,
-        identity_seen: identification
-            .entries
-            .iter()
-            .filter(|(_, e)| matches!(e.matched, crate::identify::Match::Device(_)))
-            .map(|(b, e)| (*b, e.identity.clone()))
-            .collect(),
+        identity_seen: matched_identities(&identification).collect(),
         identity_findings: sip_findings(
             &checks::identification(&cfg, &identification),
             &events::rfc3339(std::time::SystemTime::now()),
@@ -2256,7 +2263,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     // retained gateways (its status reports those).
     let discovered = discover::discover(cfg, &identification, &system, cfg.routing.route_protocol);
     f.extend(checks::gateway_hidden(cfg, &identification, &system, &discovered));
-    let ppp = ppp_once(cfg, &system, runtime_dir).await;
+    let ppp = ppp_once(cfg, &identification, &system, runtime_dir).await;
     let below = checks::below_configured(cfg, &identification, &ppp.inputs(&system.links, &system.bridge_vlans));
     let (found, ruleset, generation) = system_findings(&system, cfg, &identification, &below).await;
     f.extend(found);
@@ -2292,6 +2299,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
         let read = crate::endpoints::read_files(cfg).await;
         let local = crate::localnet::derive(
             cfg,
+            &identification,
             &system,
             &scope,
             &derived,
@@ -2354,9 +2362,16 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     // FR-ROUTE-9, FR-ROUTE-10 (design note 9 D7 to D9).
     let now = std::time::Instant::now();
     let mut vpn = crate::vpn::Tracker::default();
-    vpn.observe(cfg, &system, now);
+    vpn.observe(cfg, &identification, &system, now);
     let mut found: Vec<detect::Detection> = vpn.detections().cloned().collect();
-    found.extend(detect::routes::observed(cfg, &system, &devices, &derived, now));
+    found.extend(detect::routes::observed(
+        cfg,
+        &identification,
+        &system,
+        &devices,
+        &derived,
+        now,
+    ));
     if !cfg.overlays.is_empty() || vpn.in_use() {
         let transports: BTreeSet<(u32, u32)> = derived
             .iter()
@@ -2475,13 +2490,18 @@ async fn system_findings(
 /// its first pass (NetworkManager, pppd's files, this boot's clock record
 /// in `runtime_dir` read, never written): startup's and online
 /// `check-config`'s.
-async fn ppp_once(cfg: &Resolved, system: &System, runtime_dir: &Path) -> PppOnce {
+async fn ppp_once(
+    cfg: &Resolved,
+    identification: &crate::identify::Identification,
+    system: &System,
+    runtime_dir: &Path,
+) -> PppOnce {
     let clock = state::boot_id().map_or_else(
         |_| crate::offload::pppd::Clock::default(),
         |b| crate::offload::pppd::Clock::load(runtime_dir, &b),
     );
     let nm = async { crate::managers::read_once().await.and_then(|n| n.ppp) };
-    PppOnce::read(cfg, &system.links, clock, nm).await
+    PppOnce::read(cfg, identification, &system.links, clock, nm).await
 }
 
 /// Online `check-config`'s offload causes (FR-OFL-7, FR-OFL-8, FR-CT-4,
@@ -2878,7 +2898,7 @@ impl Daemon {
         let boottime_ms = now_ms();
         let mut edges = BTreeMap::new();
         for (key, d) in &mut out {
-            let learnt = discover::last_gateway(&self.cfg, &self.system, self.protocol, key.family, d, boottime_ms);
+            let learnt = discover::last_gateway(&self.system, key.family, d, boottime_ms);
             let cx = discover::retain::Context {
                 system: &self.system,
                 now,
@@ -4638,17 +4658,12 @@ impl Daemon {
                 self.dirty = true;
             }
         }
-        let ra = u8::from(netlink_packet_route::route::RouteProtocol::Ra);
         // The kernel refreshes an advertised route's lifetime in place,
         // without a notification: the defaults and, with the kill switch,
         // the local networks' on-link prefixes are re-read (PK9-F44).
         let tables: BTreeSet<(Family, u32)> = self
             .expiring()
-            .filter(|r| {
-                r.family == Family::V6
-                    && (r.expires_at.is_some() || r.protocol == ra)
-                    && r.nexthops.iter().any(|h| h.ifindex == i)
-            })
+            .filter(|r| discover::advertised(r) && r.nexthops.iter().any(|h| h.ifindex == i))
             .map(|r| (r.family, r.table))
             .collect();
         if !tables.is_empty() {
@@ -4753,7 +4768,15 @@ impl Daemon {
         self.expiry_checked = now;
     }
 
-    /// The uplink on an interface, also after the interface is gone.
+    /// Whether `block`'s current identity has matched a device since the
+    /// configuration was applied.
+    fn identity_was_seen(&self, block: crate::identify::Block) -> bool {
+        self.identification
+            .entries
+            .get(&block)
+            .is_some_and(|e| self.identity_seen.contains(&(block, e.identity.clone())))
+    }
+
     /// The uplink of device `ifindex`: the one that matches it, or the one
     /// whose paths last discovered it (a device just deleted).
     fn uplink_on(&self, ifindex: u32) -> Option<UplinkId> {
@@ -6114,15 +6137,8 @@ impl Daemon {
                 .iter()
                 .map(|u| {
                     let block = crate::identify::Block::Uplink(u.id);
-                    let seen = self.identity_seen.iter().any(|(b, i)| {
-                        *b == block
-                            && self
-                                .identification
-                                .entries
-                                .get(&block)
-                                .is_some_and(|e| e.identity == *i)
-                    });
-                    let (interface, identity) = status::IdentityStatus::of(&self.identification, block, seen);
+                    let (interface, identity) =
+                        status::IdentityStatus::of(&self.identification, block, self.identity_was_seen(block));
                     status::UplinkStatus {
                         name: u.name.clone(),
                         id: u.id.get(),
@@ -6140,15 +6156,8 @@ impl Daemon {
                 .enumerate()
                 .map(|(k, _)| {
                     let block = crate::identify::Block::Downlink(k);
-                    let seen = self.identity_seen.iter().any(|(b, i)| {
-                        *b == block
-                            && self
-                                .identification
-                                .entries
-                                .get(&block)
-                                .is_some_and(|e| e.identity == *i)
-                    });
-                    let (interface, identity) = status::IdentityStatus::of(&self.identification, block, seen);
+                    let (interface, identity) =
+                        status::IdentityStatus::of(&self.identification, block, self.identity_was_seen(block));
                     status::DownlinkStatus {
                         offload: interface.as_ref().and_then(|i| offload.interfaces.get(i).cloned()),
                         interface,
@@ -6681,11 +6690,7 @@ impl Daemon {
                 }
             }
         }
-        for (block, e) in &self.identification.entries {
-            if matches!(e.matched, crate::identify::Match::Device(_)) {
-                self.identity_seen.insert((*block, e.identity.clone()));
-            }
-        }
+        self.identity_seen.extend(matched_identities(&self.identification));
         self.rename_sysctls(&renames);
         for name in fresh {
             let scope = SysctlScope::Interface(name.clone());
@@ -7006,7 +7011,9 @@ impl Daemon {
     /// The VPN default of the pass (FR-ROUTE-9): its events, and the copies
     /// for table T + 97.
     fn observe_vpn_default(&mut self) -> BTreeMap<Family, Vec<(Option<ipnet::IpNet>, plan::NextHop)>> {
-        let events = self.vpn.observe(&self.cfg, &self.system, std::time::Instant::now());
+        let events = self
+            .vpn
+            .observe(&self.cfg, &self.identification, &self.system, std::time::Instant::now());
         if !events.is_empty() {
             // FR-ROUTE-10: the sockets that skip it are read again.
             self.sockets_due = true;
@@ -7035,6 +7042,7 @@ impl Daemon {
             .collect();
         found.extend(detect::routes::observed(
             &self.cfg,
+            &self.identification,
             &self.system,
             &self.overlays.devices,
             &self.overlays.current,
@@ -7921,6 +7929,7 @@ impl Daemon {
             let remembered = remembered_cuts(&self.cfg, &self.overlay_record, &self.overlay_allowed);
             crate::localnet::derive(
                 &self.cfg,
+                &self.identification,
                 &self.system,
                 &self.scope,
                 &self.overlays.current,

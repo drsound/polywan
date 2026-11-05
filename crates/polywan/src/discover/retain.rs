@@ -117,6 +117,13 @@ impl Learnt {
         }
     }
 
+    /// A change of the incarnation, the source with its prefix or the basis
+    /// since it was learnt: invalid for good, never revived when the old
+    /// values return (PK12-D5).
+    fn invalidated(&self, d: &Discovered, system: &System) -> bool {
+        Some(self.ifindex) != d.ifindex || d.source != Some(self.source) || !self.basis_holds(system)
+    }
+
     /// The basis it was learnt with still holds: the link-local scope
     /// always; a connected route of the interface in the main table with
     /// the same prefix.
@@ -180,8 +187,8 @@ pub struct Memory {
     /// a lifetime again: the kernel's deletion of the route may be seen
     /// after it (Fable PK12A-F17).
     revoked: Option<(u32, IpAddr, u64)>,
-    /// The latest non-zero lifetime heard (interface, router, end) while no
-    /// last gateway of that router exists: user-space clients such as
+    /// The latest non-zero lifetime heard (interface, router, end), for a
+    /// last gateway learnt after it: user-space clients such as
     /// NetworkManager install the route after the advertisement that
     /// carries its lifetime, and without a kernel expiry (Fable
     /// PK12A-F21).
@@ -243,9 +250,7 @@ impl Memory {
                 self.drop_expired(cx.boottime_ms);
                 // The source as discovery chooses it, a static one on
                 // another interface included (Codex PK12A-C18).
-                if self.last.as_ref().is_some_and(|l| {
-                    Some(l.ifindex) != d.ifindex || d.source != Some(l.source) || !l.basis_holds(cx.system)
-                }) {
+                if self.last.as_ref().is_some_and(|l| l.invalidated(d, cx.system)) {
                     self.last = None;
                 }
                 if self.last.is_some() && cx.vpn.is_some() {
@@ -279,18 +284,14 @@ impl Memory {
     /// Discovery found no default route through the usable interface.
     fn lost(&mut self, d: &mut Discovered, cx: &Context, was: Option<&(String, IpAddr)>) {
         self.drop_expired(cx.boottime_ms);
-        // A change of the incarnation, the source with its prefix or the
-        // basis invalidates the last gateway for good, never revived when
-        // the old values return (PK12-D5).
-        let invalidated = self
-            .last
-            .as_ref()
-            .is_some_and(|l| Some(l.ifindex) != d.ifindex || d.source != Some(l.source) || !l.basis_holds(cx.system));
+        let invalidated = self.last.as_ref().is_some_and(|l| l.invalidated(d, cx.system));
         if invalidated {
             self.last = None;
         }
         let settled = self.settling.take();
-        let retainable = self.retainable(cx).map(Learnt::hop);
+        // Neither expired nor invalidated: its conditions other than the
+        // VPN-default candidate hold.
+        let retainable = self.last.as_ref().map(Learnt::hop);
         // Retention as soon as its conditions hold: the hop is the one the
         // settling period would keep.
         if let (Some(vpn), Some(hop)) = (cx.vpn, retainable) {
@@ -332,12 +333,6 @@ impl Memory {
         }
     }
 
-    /// The last gateway, when its conditions other than the VPN-default
-    /// candidate hold (the others checked by [`Memory::lost`]).
-    fn retainable(&self, cx: &Context) -> Option<&Learnt> {
-        self.last.as_ref().filter(|l| !l.expired(cx.boottime_ms))
-    }
-
     /// An expired or revoked last gateway is forgotten: it is never
     /// revived, and a settling period keeping it ends.
     fn drop_expired(&mut self, boottime_ms: u64) {
@@ -364,22 +359,23 @@ impl Memory {
         revoked: bool,
     ) -> bool {
         let zero = revoked || lifetime_s == 0;
+        let gateway = IpAddr::V6(router);
+        let end = if zero {
+            received_ms
+        } else {
+            received_ms + u64::from(lifetime_s) * 1000
+        };
         // A lifetime advertised again lifts the router's revocation, also
         // while no last gateway is kept (Codex PK12A-C20).
-        if !zero
-            && self
-                .revoked
-                .is_some_and(|(i, g, _)| (i, g) == (ifindex, IpAddr::V6(router)))
-        {
+        if !zero && self.revoked.is_some_and(|(i, g, _)| (i, g) == (ifindex, gateway)) {
             self.revoked = None;
         }
-        let gateway = IpAddr::V6(router);
         if zero {
             if self.heard.is_some_and(|(i, g, _)| (i, g) == (ifindex, gateway)) {
                 self.heard = None;
             }
         } else {
-            self.heard = Some((ifindex, gateway, received_ms + u64::from(lifetime_s) * 1000));
+            self.heard = Some((ifindex, gateway, end));
         }
         let Some(l) = self.last.as_mut() else { return false };
         if l.ifindex != ifindex || l.gateway != gateway || !l.advertised {
@@ -394,11 +390,6 @@ impl Memory {
             self.drop_expired(received_ms);
             return true;
         }
-        let end = if zero {
-            received_ms
-        } else {
-            received_ms + u64::from(lifetime_s) * 1000
-        };
         let changed = l.ra_expiry_ms != Some(end);
         l.ra_expiry_ms = Some(end);
         changed

@@ -17,6 +17,11 @@ const BR0: u32 = 7;
 const PPP0: u32 = 8;
 const WG0: u32 = 9;
 
+/// The devices the configuration identifies in `s` (FR-DISC-1).
+fn ident(cfg: &Resolved, s: &System) -> Identification {
+    crate::identify::identify(cfg, &s.links, &BTreeMap::new())
+}
+
 fn cfg(extra_routing: &str) -> Resolved {
     crate::config::resolved(&format!(
         "[routing]\n{extra_routing}\n[[downlink]]\ninterface = \"lan\"\n\
@@ -128,7 +133,9 @@ fn uplinks4() -> Vec<ObservedRoute> {
 
 fn eval(cfg: &Resolved, routes: Vec<ObservedRoute>) -> (FamilyDefault, Outcome) {
     let s = system(routes);
-    let d = compute(cfg, &s, Instant::now()).remove(&Family::V4).unwrap();
+    let d = compute(cfg, &ident(cfg, &s), &s, Instant::now())
+        .remove(&Family::V4)
+        .unwrap();
     let o = outcome(&s, Family::V4, &d, cfg.routing.overlay_kill_switch);
     (d, o)
 }
@@ -199,7 +206,9 @@ fn ipv6_split_prefixes_up_to_7_are_candidates() {
     // A /8 is not a split default: it bypasses PolyWAN (INV-1).
     routes.push(v6(route(Some("fd00::/8"), &[(TUN0, None)], 1024)));
     let s = system(routes);
-    let d = compute(&cfg, &s, Instant::now()).remove(&Family::V6).unwrap();
+    let d = compute(&cfg, &ident(&cfg, &s), &s, Instant::now())
+        .remove(&Family::V6)
+        .unwrap();
     let o = outcome(&s, Family::V6, &d, false);
     assert_eq!(o.published.prefixes, ["::/3", "2000::/4", "3000::/4", "fc00::/7"]);
 }
@@ -356,13 +365,13 @@ fn the_tracker_reports_each_change_once() {
     let cfg = cfg("");
     let mut t = Tracker::default();
     let s = system(uplinks4());
-    let e = t.observe(&cfg, &s, Instant::now());
+    let e = t.observe(&cfg, &ident(&cfg, &s), &s, Instant::now());
     assert_eq!(e.len(), 2, "both families published: {e:?}");
-    assert!(t.observe(&cfg, &s, Instant::now()).is_empty());
+    assert!(t.observe(&cfg, &ident(&cfg, &s), &s, Instant::now()).is_empty());
     let mut routes = uplinks4();
     routes.push(route(None, &[(TUN0, None)], 50));
     let s = system(routes);
-    let e = t.observe(&cfg, &s, Instant::now());
+    let e = t.observe(&cfg, &ident(&cfg, &s), &s, Instant::now());
     assert_eq!(e.len(), 1);
     assert_eq!(e[0].object, Object::family(Family::V4));
     assert_eq!(e[0].message, "IPv4 VPN default in use through tun0 (default)");

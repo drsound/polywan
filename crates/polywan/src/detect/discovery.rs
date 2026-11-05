@@ -8,7 +8,7 @@
 //! (the end of the Observer's coalescing) evaluates them again; none of
 //! them changes routing or health.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ipnet::IpNet;
 use netlink_packet_route::route::RouteType;
@@ -53,16 +53,14 @@ pub fn missing_prefixes(
         if !link.usable() {
             continue;
         }
-        let missing: Vec<(IpAddr, IpNet)> = system
-            .addresses
-            .values()
-            .filter(|a| a.index == link.index && a.global())
+        let missing: Vec<(IpAddr, IpNet)> = addresses_of(system, link.index)
+            .filter(|a| a.global())
             .filter(|a| a.prefix_len < crate::netlink::msg::host_len(a.address))
             .filter_map(|a| {
                 let net = discover::network(a.address, a.prefix_len);
-                let covered = system.routes_in(a.family, TABLE_MAIN).any(|r| {
-                    r.destination == Some((net, a.prefix_len)) && r.nexthops.iter().any(|h| h.ifindex == link.index)
-                });
+                let covered = system
+                    .routes_to(a.family, TABLE_MAIN, (net, a.prefix_len))
+                    .any(|r| r.nexthops.iter().any(|h| h.ifindex == link.index));
                 (!covered).then(|| (a.address, IpNet::new(net, a.prefix_len).expect("an address's prefix")))
             })
             .collect();
@@ -195,10 +193,33 @@ pub fn local_target_detections(targets: &[LocalTarget]) -> Vec<Detection> {
     v
 }
 
-/// Whether a main-table route is a unicast default of `family` through
-/// the interface `index`.
+/// Whether a main-table route is a unicast default through the interface
+/// `index`.
 fn default_through(r: &ObservedRoute, index: u32) -> bool {
     r.kind == RouteType::Unicast && r.is_default() && r.nexthops.iter().any(|h| h.ifindex == index)
+}
+
+/// The main table's defaults of `family`, which sort first in it.
+fn main_defaults(system: &System, family: Family) -> impl Iterator<Item = &ObservedRoute> {
+    system.routes_in(family, TABLE_MAIN).take_while(|r| r.is_default())
+}
+
+/// The addresses of the device `ifindex`: a range of the view's map.
+fn addresses_of(system: &System, ifindex: u32) -> impl Iterator<Item = &ObservedAddress> {
+    let first = (ifindex, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    let last = (ifindex, IpAddr::V6(Ipv6Addr::from(u128::MAX)));
+    system.addresses.range(first..=last).map(|(_, a)| a)
+}
+
+/// How the device `ifindex` offers `family` (FR-ROUTE-11, FR-KS-6): with
+/// usable addresses of the family other than the CLAT's, and with a
+/// unicast default of the family through it in main, not through
+/// translation (FR-DISC-10).
+pub(crate) fn offers(system: &System, ifindex: u32, family: Family) -> (bool, bool) {
+    (
+        addresses_of(system, ifindex).any(|a| a.family == family && discover::usable(a) && !clat_address(a)),
+        main_defaults(system, family).any(|r| default_through(r, ifindex) && !r.translated()),
+    )
 }
 
 /// FR-DISC-10: the uplinks that enable IPv4 and whose device has an IPv4
@@ -213,8 +234,7 @@ pub fn translated_only(config: &Resolved, identification: &Identification, syste
             let Some(d) = identification.device(Block::Uplink(u.id)) else {
                 return false;
             };
-            let defaults: Vec<&ObservedRoute> = system
-                .routes_in(Family::V4, TABLE_MAIN)
+            let defaults: Vec<&ObservedRoute> = main_defaults(system, Family::V4)
                 .filter(|r| default_through(r, d.index))
                 .collect();
             defaults.iter().any(|r| r.translated()) && !defaults.iter().any(|r| !r.translated())
@@ -294,14 +314,7 @@ pub fn offered_families(config: &Resolved, identification: &Identification, syst
             continue;
         };
         for family in Family::ALL.into_iter().filter(|f| u.path(*f).is_none()) {
-            let addresses = system
-                .addresses
-                .values()
-                .any(|a| a.index == d.index && a.family == family && discover::usable(a) && !clat_address(a));
-            let default = system
-                .routes_in(family, TABLE_MAIN)
-                .any(|r| default_through(r, d.index) && !r.translated());
-            if addresses || default {
+            if offers(system, d.index, family) != (false, false) {
                 v.push(OfferedFamily {
                     uplink: u.name.clone(),
                     family,

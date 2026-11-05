@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
+use netlink_packet_route::route::RouteProtocol;
+
 use crate::config::{AutoOr, PathSettings, Resolved, ResolvedUplink};
 use crate::health::Reason;
 use crate::identify::{Block, Identification};
@@ -43,6 +45,17 @@ pub struct Discovered {
     /// The VPN-type interface beside which the gateway is retained
     /// (FR-DISC-3), set by [`retain::Memory::apply`].
     pub retained: Option<String>,
+    /// The default route an automatic gateway was found in, as
+    /// [`last_gateway`] needs it: whether a Router Advertisement gave it,
+    /// and its kernel expiry.
+    pub route: Option<ChosenRoute>,
+}
+
+/// What [`last_gateway`] reads of the default route discovery chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChosenRoute {
+    pub advertised: bool,
+    pub expires_at: Option<std::time::Instant>,
 }
 
 /// Discovers every configured path, on the devices `identification`
@@ -113,6 +126,7 @@ fn discover_path(
             automatic: false,
             source: None,
             retained: None,
+            route: None,
         };
     };
     let ifindex = link.index;
@@ -125,11 +139,12 @@ fn discover_path(
     local.extend(static_source_elsewhere(system, p, Some(ifindex)));
     let automatic = p.gateway == AutoOr::Auto && !(family == Family::V4 && link.point_to_point);
     // Evaluated once, so that readiness and the FR-SYS-3 warning agree.
-    let auto_hop = if automatic && link.usable() {
-        auto_gateway(config, system, own_protocol, family, ifindex)
+    let chosen = if automatic && link.usable() {
+        best_default(config, system, own_protocol, family, ifindex)
     } else {
         None
     };
+    let auto_hop = chosen.map(|(gw, onlink, _)| (Some(gw), onlink));
     let gateway_missing = automatic && link.usable() && auto_hop.is_none();
     let group_only = gateway_missing && group_routes(config, system, own_protocol, family, ifindex);
     let discovered = |ready, source| Discovered {
@@ -141,6 +156,10 @@ fn discover_path(
         automatic,
         source,
         retained: None,
+        route: chosen.map(|(_, _, r)| ChosenRoute {
+            advertised: advertised(r),
+            expires_at: r.expires_at,
+        }),
     };
 
     let source = match p.source {
@@ -240,10 +259,23 @@ fn on_network(system: &System, family: Family, ifindex: u32, a: IpAddr) -> bool 
 /// FR-DISC-4: the gateway is covered by a connected route of the interface
 /// in the main table.
 fn connected(system: &System, family: Family, ifindex: u32, gw: IpAddr) -> bool {
-    system.routes_in(family, TABLE_MAIN).any(|r| {
-        let Some((net, len)) = r.destination else { return false };
-        r.nexthops.iter().any(|h| h.ifindex == ifindex && h.gateway.is_none()) && contains(net, len, gw)
+    connected_prefix(system, family, ifindex, gw).is_some()
+}
+
+/// The longest connected route of the interface in the main table that
+/// covers `gw` (no gateway), looked up by prefix whatever the table's size.
+fn connected_prefix(system: &System, family: Family, ifindex: u32, gw: IpAddr) -> Option<(IpAddr, u8)> {
+    (0..=host_len(gw)).rev().map(|len| (network(gw, len), len)).find(|&d| {
+        system
+            .routes_to(family, TABLE_MAIN, d)
+            .any(|r| r.nexthops.iter().any(|h| h.ifindex == ifindex && h.gateway.is_none()))
     })
+}
+
+/// A route a Router Advertisement gave (FR-DISC-3, FR-DISC-5): IPv6, with
+/// the `ra` protocol or a kernel expiry.
+pub(crate) fn advertised(r: &ObservedRoute) -> bool {
+    r.family == Family::V6 && (r.protocol == u8::from(RouteProtocol::Ra) || r.expires_at.is_some())
 }
 
 pub(crate) fn contains(net: IpAddr, len: u8, a: IpAddr) -> bool {
@@ -273,19 +305,7 @@ pub(crate) fn network(a: IpAddr, len: u8) -> IpAddr {
 }
 
 /// FR-DISC-3: the best default route of the discovery tables that uses the
-/// interface.
-fn auto_gateway(
-    config: &Resolved,
-    system: &System,
-    own_protocol: u8,
-    family: Family,
-    ifindex: u32,
-) -> Option<(Option<IpAddr>, bool)> {
-    best_default(config, system, own_protocol, family, ifindex).map(|(gw, onlink, _)| (Some(gw), onlink))
-}
-
-/// The default route discovery selects, with its gateway and `onlink`
-/// flag.
+/// interface, with its gateway and `onlink` flag.
 fn best_default<'a>(
     config: &Resolved,
     system: &'a System,
@@ -318,43 +338,21 @@ fn best_default<'a>(
 /// the end of its validity on `CLOCK_BOOTTIME` at `boottime_ms`. A gateway
 /// without a basis (an `onlink` one outside every connected route) is
 /// never retained.
-pub fn last_gateway(
-    config: &Resolved,
-    system: &System,
-    own_protocol: u8,
-    family: Family,
-    d: &Discovered,
-    boottime_ms: u64,
-) -> Option<retain::Learnt> {
+pub fn last_gateway(system: &System, family: Family, d: &Discovered, boottime_ms: u64) -> Option<retain::Learnt> {
     let ready = d.ready.as_ref().ok()?;
     let source = d.source?;
-    if !d.automatic {
-        return None;
-    }
-    let (gateway, onlink, route) = best_default(config, system, own_protocol, family, ready.ifindex)?;
-    if Some(gateway) != ready.gateway {
-        return None;
-    }
-    let basis = if link_local(gateway) {
-        Reachability::LinkLocal
-    } else {
-        let (net, len) = system
-            .routes_in(family, TABLE_MAIN)
-            .filter_map(|r| {
-                let (net, len) = r.destination?;
-                let connected = r
-                    .nexthops
-                    .iter()
-                    .any(|h| h.ifindex == ready.ifindex && h.gateway.is_none());
-                (connected && contains(net, len, gateway)).then_some((net, len))
-            })
-            .max_by_key(|(_, len)| *len)?;
-        Reachability::Connected {
-            prefix: Prefix { address: net, len },
+    let route = d.route.filter(|_| d.automatic)?;
+    let (gateway, onlink) = (ready.gateway?, ready.onlink);
+    let basis = match gateway {
+        IpAddr::V6(a) if a.is_unicast_link_local() => Reachability::LinkLocal,
+        _ => {
+            let (net, len) = connected_prefix(system, family, ready.ifindex, gateway)?;
+            Reachability::Connected {
+                prefix: Prefix { address: net, len },
+            }
         }
     };
-    let ra = u8::from(netlink_packet_route::route::RouteProtocol::Ra);
-    let advertised = family == Family::V6 && (route.protocol == ra || route.expires_at.is_some());
+    let advertised = route.advertised;
     // A route without an expiry leaves the validity unknown: the router's
     // advertisements then give it (Fable PK12A-F14).
     let ra_expiry_ms = route.expires_at.filter(|_| advertised).map(|t| {
@@ -373,11 +371,6 @@ pub fn last_gateway(
     })
 }
 
-/// An IPv6 link-local address (fe80::/10).
-fn link_local(a: IpAddr) -> bool {
-    matches!(a, IpAddr::V6(a) if a.segments()[0] & 0xffc0 == 0xfe80)
-}
-
 /// The default routes of a discovery table that discovery considers.
 fn candidates(
     system: &System,
@@ -386,12 +379,13 @@ fn candidates(
     table: u32,
     now: std::time::Instant,
 ) -> impl Iterator<Item = &ObservedRoute> {
-    system.routes_in(family, table).filter(move |r| {
-        r.is_default()
-            && r.kind == netlink_packet_route::route::RouteType::Unicast
-            && r.protocol != own_protocol
-            && !r.expired(now)
-    })
+    // Defaults sort first in a table's routes.
+    system
+        .routes_in(family, table)
+        .take_while(|r| r.is_default())
+        .filter(move |r| {
+            r.kind == netlink_packet_route::route::RouteType::Unicast && r.protocol != own_protocol && !r.expired(now)
+        })
 }
 
 /// Whether a default route through a nexthop group uses the interface: by

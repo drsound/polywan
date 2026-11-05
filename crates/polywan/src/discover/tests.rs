@@ -685,7 +685,7 @@ gateway = "192.0.2.1"
         vpn: Option<&str>,
     ) -> (Discovered, Option<Edge>) {
         let mut d = run(cfg, s).remove(&key(1)).unwrap();
-        let learnt = last_gateway(cfg, s, 249, Family::V4, &d, 1_000_000 + t);
+        let learnt = last_gateway(s, Family::V4, &d, 1_000_000 + t);
         let cx = Context {
             system: s,
             now: t0 + Duration::from_millis(t),
@@ -840,7 +840,7 @@ gateway = "192.0.2.1"
         let mut m = Memory::default();
         let eval6 = |m: &mut Memory, s: &System, t: u64, vpn: Option<&str>| {
             let mut d = run(&cfg, s).remove(&key6(1)).unwrap();
-            let learnt = last_gateway(&cfg, s, 249, Family::V6, &d, t);
+            let learnt = last_gateway(s, Family::V6, &d, t);
             let cx = Context {
                 system: s,
                 now: t0 + Duration::from_millis(t),
@@ -987,7 +987,7 @@ gateway = "192.0.2.1"
         let t0 = Instant::now();
         let eval6 = |m: &mut Memory, s: &System, t: u64, vpn: Option<&str>| {
             let mut d = run(&cfg, s).remove(&key6(1)).unwrap();
-            let learnt = last_gateway(&cfg, s, 249, Family::V6, &d, t);
+            let learnt = last_gateway(s, Family::V6, &d, t);
             let cx = Context {
                 system: s,
                 now: t0 + Duration::from_millis(t),
@@ -1031,7 +1031,7 @@ gateway = "192.0.2.1"
         let t0 = Instant::now();
         let eval6 = |m: &mut Memory, s: &System, t: u64, vpn: Option<&str>| {
             let mut d = run(&cfg, s).remove(&key6(1)).unwrap();
-            let learnt = last_gateway(&cfg, s, 249, Family::V6, &d, t);
+            let learnt = last_gateway(s, Family::V6, &d, t);
             let cx = Context {
                 system: s,
                 now: t0 + Duration::from_millis(t),
@@ -1089,7 +1089,7 @@ gateway = "192.0.2.1"
         let t0 = Instant::now();
         let eval6 = |m: &mut Memory, s: &System, t: u64, vpn: Option<&str>| {
             let mut d = run(&cfg, s).remove(&key6(1)).unwrap();
-            let learnt = last_gateway(&cfg, s, 249, Family::V6, &d, t);
+            let learnt = last_gateway(s, Family::V6, &d, t);
             let cx = Context {
                 system: s,
                 now: t0 + Duration::from_millis(t),
@@ -1157,7 +1157,7 @@ gateway = "192.0.2.1"
         let t0 = Instant::now();
         let eval6 = |m: &mut Memory, s: &System, t: u64, vpn: Option<&str>| {
             let mut d = run(&cfg, s).remove(&key6(1)).unwrap();
-            let learnt = last_gateway(&cfg, s, 249, Family::V6, &d, t);
+            let learnt = last_gateway(s, Family::V6, &d, t);
             let cx = Context {
                 system: s,
                 now: t0 + Duration::from_millis(t),

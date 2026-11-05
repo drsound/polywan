@@ -183,12 +183,11 @@ fn coalesce(
 /// receiving interface), code 0, at least the fixed part.
 fn advertisement(packet: &[u8], from: &SockaddrIn6, hops: Option<i32>, received_ms: u64) -> Option<Advertisement> {
     let router = from.ip();
-    let link_local = router.segments()[0] & 0xffc0 == 0xfe80;
     if packet.len() < HEADER_LEN
         || packet[0] != ROUTER_ADVERTISEMENT
         || packet[1] != 0
         || hops != Some(255)
-        || !link_local
+        || !router.is_unicast_link_local()
         || from.scope_id() == 0
     {
         return None;

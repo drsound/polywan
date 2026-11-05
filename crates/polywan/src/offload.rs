@@ -22,6 +22,7 @@ pub mod storm;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{FirewallMode, FlowOffload, Resolved};
+use crate::identify::Identification;
 use crate::model::UplinkId;
 use crate::nft::{self, End};
 
@@ -495,6 +496,7 @@ impl PppOnce {
     /// identify); nothing is read without one.
     pub async fn read<F>(
         cfg: &Resolved,
+        identification: &Identification,
         links: &BTreeMap<u32, ObservedLink>,
         clock: pppd::Clock,
         network_manager: F,
@@ -502,8 +504,7 @@ impl PppOnce {
     where
         F: std::future::Future<Output = Option<BTreeMap<String, ppp::Finding>>>,
     {
-        let identification = crate::identify::identify(cfg, links, &BTreeMap::new());
-        let names = nft::Snapshot::of(cfg, &identification);
+        let names = nft::Snapshot::of(cfg, identification);
         let configured = Runtime::ppp_configured(&names, links);
         if configured.is_empty() {
             return PppOnce::default();

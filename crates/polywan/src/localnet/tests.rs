@@ -14,6 +14,21 @@ use crate::overlay::{Device, Devices};
 const UPLINK: u32 = 5;
 const WG: u32 = 9;
 
+/// [`super::derive`] with the devices the configuration identifies in `s`.
+#[allow(clippy::too_many_arguments)]
+fn derive(
+    c: &Resolved,
+    s: &System,
+    scope: &Scope,
+    overlays: &[Overlay],
+    remembered: &BTreeMap<String, Vec<IpNet>>,
+    now: Instant,
+    held: &BTreeSet<Family>,
+) -> BTreeMap<(UplinkId, Family), Local> {
+    let identification = crate::identify::identify(c, &s.links, &BTreeMap::new());
+    super::derive(c, &identification, s, scope, overlays, remembered, now, held)
+}
+
 fn cfg() -> Resolved {
     crate::config::resolved(
         "[routing]\noverlay_kill_switch = true\noverlay_kill_switch_allow_local_network = true\n\

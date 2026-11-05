@@ -15,6 +15,7 @@ use ipnet::IpNet;
 use netlink_packet_route::route::RouteType;
 
 use crate::config::Resolved;
+use crate::identify::Identification;
 use crate::model::{Family, UplinkId};
 use crate::netlink::msg::{ObservedRoute, TABLE_MAIN};
 use crate::overlay::Overlay;
@@ -331,8 +332,10 @@ pub fn present_cuts(system: &System, scope: &Scope, overlays: &[Overlay]) -> BTr
 /// Every configured uplink's local networks in both families, whether
 /// managed or not, on the system as observed at `now`; an uplink whose
 /// interface is absent has none.
+#[allow(clippy::too_many_arguments)]
 pub fn derive(
     cfg: &Resolved,
+    identification: &Identification,
     system: &System,
     scope: &Scope,
     overlays: &[Overlay],
@@ -340,8 +343,6 @@ pub fn derive(
     now: Instant,
     held: &BTreeSet<Family>,
 ) -> BTreeMap<(UplinkId, Family), Local> {
-    // The uplinks' devices as the identification matches them (FR-DISC-1).
-    let identification = crate::identify::identify(cfg, &system.links, &BTreeMap::new());
     let mut out = BTreeMap::new();
     for family in Family::ALL {
         let cuts = overlay_prefixes(system, scope, overlays, remembered, family);

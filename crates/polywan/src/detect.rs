@@ -11,7 +11,6 @@ use ipnet::IpNet;
 
 use crate::checks::Findings;
 use crate::config::{Diagnostic, Resolved};
-use crate::discover;
 use crate::doc::finding::logged;
 use crate::doc::{Code, Finding, Object, ObjectKind};
 use crate::identify::Identification;
@@ -233,17 +232,8 @@ pub fn unmanaged_families(
             .device(crate::identify::Block::Uplink(u.id))
             .and_then(|d| system.links.get(&d.index));
         for family in Family::ALL.into_iter().filter(|f| u.path(*f).is_none()) {
-            let addresses = link.is_some_and(|l| {
-                system.addresses.values().any(|a| {
-                    a.index == l.index && a.family == family && discover::usable(a) && !discovery::clat_address(a)
-                })
-            });
-            // Not a route through translation (FR-ROUTE-11, FR-DISC-10).
-            let default_route = link.is_some_and(|l| {
-                system.routes_in(family, TABLE_MAIN).any(|r| {
-                    r.destination.is_none() && !r.translated() && r.nexthops.iter().any(|h| h.ifindex == l.index)
-                })
-            });
+            let (addresses, default_route) =
+                link.map_or((false, false), |l| discovery::offers(system, l.index, family));
             let rejected = rejected(u.id, family);
             if addresses || default_route || rejected {
                 v.push(UnmanagedFamily {

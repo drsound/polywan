@@ -28,10 +28,7 @@ use crate::system::System;
 /// VPN default.
 pub fn vpn_interface(cfg: &Resolved, identification: &Identification, link: &ObservedLink) -> bool {
     link.vpn_type()
-        && !cfg
-            .uplinks
-            .iter()
-            .any(|u| identification.uplink(u.id) == Some(link.name.as_str()))
+        && identification.uplink_named(&link.name).is_none()
         && !cfg.overlays.iter().any(|o| o.interface == link.name)
 }
 
@@ -208,12 +205,16 @@ pub fn candidate<'a>(
 
 /// Each managed family's VPN default as the main table shows it (FR-ROUTE-9),
 /// at `now` (expired routes are gone).
-pub fn compute(cfg: &Resolved, system: &System, now: Instant) -> BTreeMap<Family, FamilyDefault> {
-    let identification = crate::identify::identify(cfg, &system.links, &BTreeMap::new());
+pub fn compute(
+    cfg: &Resolved,
+    identification: &Identification,
+    system: &System,
+    now: Instant,
+) -> BTreeMap<Family, FamilyDefault> {
     let vpn_links: BTreeSet<u32> = system
         .links
         .values()
-        .filter(|l| vpn_interface(cfg, &identification, l))
+        .filter(|l| vpn_interface(cfg, identification, l))
         .map(|l| l.index)
         .collect();
     Family::ALL
@@ -548,11 +549,17 @@ pub struct Tracker {
 
 impl Tracker {
     /// Takes a pass's evaluation; returns the events of what changed.
-    pub fn observe(&mut self, cfg: &Resolved, system: &System, now: Instant) -> Vec<NewEvent> {
+    pub fn observe(
+        &mut self,
+        cfg: &Resolved,
+        identification: &Identification,
+        system: &System,
+        now: Instant,
+    ) -> Vec<NewEvent> {
         let kill_switch = cfg.routing.overlay_kill_switch;
         let mut events = Vec::new();
         let mut last = BTreeMap::new();
-        for (f, d) in compute(cfg, system, now) {
+        for (f, d) in compute(cfg, identification, system, now) {
             let o = outcome(system, f, &d, kill_switch);
             let old = self.last.get(&f);
             let before: Vec<Code> = old

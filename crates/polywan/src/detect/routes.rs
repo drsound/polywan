@@ -14,6 +14,7 @@ use netlink_packet_route::rule::{RuleAction, RuleAttribute};
 use super::Detection;
 use crate::config::Resolved;
 use crate::doc::{Code, Object, ObjectKind};
+use crate::identify::Identification;
 use crate::model::Family;
 use crate::netlink::msg::{ObservedRoute, ObservedRule, TABLE_MAIN};
 use crate::overlay::{Device, Devices, Free, Kind, Outcome, Overlay, Refusal, TAILSCALE_MASK, settings};
@@ -51,14 +52,14 @@ fn rule_object(r: &ObservedRule) -> Object {
 /// range checks: [`after_guard`], [`unused_routes`], [`wireguard_marks`].
 pub fn observed(
     cfg: &Resolved,
+    identification: &Identification,
     system: &System,
     devices: &Devices,
     overlays: &[Overlay],
     now: Instant,
 ) -> Vec<Detection> {
     let mut v = after_guard(cfg, system, devices, overlays);
-    let identification = crate::identify::identify(cfg, &system.links, &std::collections::BTreeMap::new());
-    v.extend(unused_routes(cfg, &identification, system, now));
+    v.extend(unused_routes(cfg, identification, system, now));
     v.extend(wireguard_marks(cfg, system, devices));
     v
 }
@@ -286,12 +287,7 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
 /// a VPN-type interface nor a declared overlay (`unused_default_route`),
 /// and other routes of `/1` or shorter (`/7` for IPv6) through such
 /// interfaces or through uplinks (`unused_short_route`).
-pub fn unused_routes(
-    cfg: &Resolved,
-    identification: &crate::identify::Identification,
-    system: &System,
-    now: Instant,
-) -> Vec<Detection> {
+pub fn unused_routes(cfg: &Resolved, identification: &Identification, system: &System, now: Instant) -> Vec<Detection> {
     let uplink = |i: u32| {
         system
             .links

@@ -905,8 +905,10 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
     match proposed {
         Ok(r) => {
             // The proposed configuration's PPP devices, identified for it.
-            let ppp = crate::offload::PppOnce::read(&new, &links, ppp_clock, async { network_manager }).await;
             let identification = crate::identify::identify(&new, &links, &BTreeMap::new());
+            let ppp =
+                crate::offload::PppOnce::read(&new, &identification, &links, ppp_clock, async { network_manager })
+                    .await;
             let below = checks::below_configured(&new, &identification, &ppp.inputs(&links, &bridge_vlans));
             let found = checks::flowtables(&r, &new, &identification, &below);
             if found.has_errors() {

@@ -1030,9 +1030,6 @@ fn device_object(d: &crate::identify::Device) -> Object {
     }
 }
 
-/// The identification's conflicts and hints (FR-DISC-1), for the status,
-/// its `detection_changed` events and online `check-config`, which
-/// reports them without refusing the configuration.
 /// FR-DISC-3's cold-start diagnostic (`gateway_hidden_by_vpn`): a path with
 /// `gateway = "auto"` has no gateway because no default route through its
 /// interface exists while the main table holds a VPN-default candidate of
@@ -1097,6 +1094,9 @@ pub fn gateway_hidden(
     f
 }
 
+/// The identification's conflicts and hints (FR-DISC-1), for the status,
+/// its `detection_changed` events and online `check-config`, which
+/// reports them without refusing the configuration.
 pub fn identification(config: &Resolved, identification: &Identification) -> Findings {
     use crate::identify::{Block, Conflict, Hint};
     let block = |b: &Block| -> (Object, String) {
