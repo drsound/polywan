@@ -182,6 +182,25 @@ pub(crate) fn choice_key(r: &ObservedRoute) -> (u32, i16) {
     (r.metric, -i16::from(r.preference))
 }
 
+/// The VPN-type interface of a VPN-default candidate of `f` in the main
+/// table (FR-ROUTE-9's candidate shapes, chosen or not, whatever the kill
+/// switch), which gateway retention needs (FR-DISC-3): the first in the
+/// view's order.
+pub fn candidate<'a>(
+    cfg: &Resolved,
+    identification: &Identification,
+    system: &'a System,
+    f: Family,
+    now: Instant,
+) -> Option<&'a str> {
+    main_short(cfg, system, f, now)
+        .filter(|r| r.kind == RouteType::Unicast)
+        .flat_map(|r| r.nexthops.iter().filter(|h| !h.dead && !h.linkdown))
+        .filter_map(|h| system.links.get(&h.ifindex))
+        .find(|l| vpn_interface(cfg, identification, l))
+        .map(|l| l.name.as_str())
+}
+
 /// Each managed family's VPN default as the main table shows it (FR-ROUTE-9),
 /// at `now` (expired routes are gone).
 pub fn compute(cfg: &Resolved, system: &System, now: Instant) -> BTreeMap<Family, FamilyDefault> {

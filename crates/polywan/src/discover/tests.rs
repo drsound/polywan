@@ -654,3 +654,273 @@ fn an_ike_client_s_virtual_address_is_not_the_source() {
     );
     assert_eq!(run(&cfg, &s)[&key6(1)].ready.unwrap().source, v6("2001:db8:a::99"));
 }
+
+/// Gateway retention and settling (FR-DISC-3, AS-83's unit cases).
+mod retention {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::discover::retain::{Context, Edge, Memory};
+
+    const RETAIN: &str = r#"[[uplink]]
+name = "a"
+interface = "wana"
+[uplink.ipv4]
+"#;
+
+    const STATIC: &str = r#"[[uplink]]
+name = "a"
+interface = "wana"
+[uplink.ipv4]
+gateway = "192.0.2.1"
+"#;
+
+    /// One evaluation of uplink a's IPv4 path at `t` ms after `t0`.
+    fn eval(
+        mem: &mut Memory,
+        cfg: &Resolved,
+        s: &System,
+        t0: Instant,
+        t: u64,
+        vpn: Option<&str>,
+    ) -> (Discovered, Option<Edge>) {
+        let mut d = run(cfg, s).remove(&key(1)).unwrap();
+        let learnt = last_gateway(cfg, s, 249, Family::V4, &d, 1_000_000 + t);
+        let cx = Context {
+            system: s,
+            now: t0 + Duration::from_millis(t),
+            boottime_ms: 1_000_000 + t,
+            vpn,
+        };
+        let e = mem.apply(&mut d, learnt, &cx);
+        (d, e)
+    }
+
+    fn without_default(mut s: System) -> System {
+        s.routes.retain(|_, r| !r.is_default());
+        s
+    }
+
+    fn gw(d: &Discovered) -> Option<IpAddr> {
+        d.ready.as_ref().ok().and_then(|r| r.gateway)
+    }
+
+    #[test]
+    fn a_replacement_within_the_settling_period_keeps_the_gateway() {
+        let cfg = config::resolved(RETAIN);
+        let (with, without) = (system(), without_default(system()));
+        let g1 = v4([192, 0, 2, 1]);
+        let one = Some(g1);
+        let t0 = Instant::now();
+        let mut m = Memory::default();
+        let (d, e) = eval(&mut m, &cfg, &with, t0, 0, None);
+        assert_eq!((gw(&d), e), (one, None));
+        assert_eq!(
+            m.last.as_ref().map(|l| &l.basis),
+            Some(&Reachability::Connected {
+                prefix: Prefix {
+                    address: v4([192, 0, 2, 0]),
+                    len: 24
+                }
+            })
+        );
+        // OpenVPN deletes the line's default, then adds its own: the
+        // settling period keeps the gateway, then retention takes over.
+        let (d, e) = eval(&mut m, &cfg, &without, t0, 10, None);
+        assert_eq!((gw(&d), e, d.retained.clone()), (one, None, None));
+        let (d, e) = eval(&mut m, &cfg, &without, t0, 20, Some("tun0"));
+        assert_eq!(gw(&d), one);
+        assert_eq!(d.retained.as_deref(), Some("tun0"));
+        assert_eq!(
+            e,
+            Some(Edge::Started {
+                old: one,
+                new: g1,
+                vpn: "tun0".into()
+            })
+        );
+        // The VPN default goes: settled again, still shown retained.
+        let (d, e) = eval(&mut m, &cfg, &without, t0, 30, None);
+        assert_eq!((gw(&d), e, d.retained.as_deref()), (one, None, Some("tun0")));
+        assert_eq!(m.next_wake(t0, 0), Some(t0 + Duration::from_millis(530)));
+        // Later notifications do not extend the period; at its end the
+        // path has no gateway.
+        let (d, e) = eval(&mut m, &cfg, &without, t0, 529, None);
+        assert_eq!((gw(&d), e), (one, None));
+        let (d, e) = eval(&mut m, &cfg, &without, t0, 530, None);
+        assert_eq!(d.ready, Err(Reason::GatewayLost));
+        assert_eq!(e, Some(Edge::Ended { old: g1, new: None }));
+        // A later VPN default gives it the gateway again, at once.
+        let (d, e) = eval(&mut m, &cfg, &without, t0, 2000, Some("tun1"));
+        assert_eq!(gw(&d), one);
+        assert!(matches!(e, Some(Edge::Started { old: None, .. })));
+        // The line's default back ends retention.
+        let (d, e) = eval(&mut m, &cfg, &with, t0, 2100, Some("tun1"));
+        assert_eq!((gw(&d), d.retained.clone()), (one, None));
+        assert_eq!(e, Some(Edge::Ended { old: g1, new: one }));
+    }
+
+    #[test]
+    fn a_longer_gap_withdraws_the_gateway_once_settled() {
+        let cfg = config::resolved(RETAIN);
+        let (with, without) = (system(), without_default(system()));
+        let t0 = Instant::now();
+        let mut m = Memory::default();
+        eval(&mut m, &cfg, &with, t0, 0, None);
+        assert!(eval(&mut m, &cfg, &without, t0, 100, None).0.ready.is_ok());
+        assert_eq!(
+            eval(&mut m, &cfg, &without, t0, 600, None).0.ready,
+            Err(Reason::GatewayLost)
+        );
+        // One period per loss episode.
+        assert_eq!(
+            eval(&mut m, &cfg, &without, t0, 700, None).0.ready,
+            Err(Reason::GatewayLost)
+        );
+        assert_eq!(m.next_wake(t0, 0), None);
+    }
+
+    #[test]
+    fn retention_ends_with_the_source_or_the_basis_and_survives_a_carrier_loss() {
+        let cfg = config::resolved(RETAIN);
+        let without = without_default(system());
+        let one = v4([192, 0, 2, 1]);
+        let t0 = Instant::now();
+        let retained = |m: &mut Memory| {
+            *m = Memory::default();
+            eval(m, &cfg, &system(), t0, 0, None);
+            let (d, _) = eval(m, &cfg, &without, t0, 10, Some("tun0"));
+            assert_eq!(d.retained.as_deref(), Some("tun0"));
+        };
+        let mut m = Memory::default();
+        // The carrier lost and back: readiness withdrawn, retention kept.
+        retained(&mut m);
+        let mut down = without.clone();
+        down.links.get_mut(&5).unwrap().lower_up = false;
+        let (d, e) = eval(&mut m, &cfg, &down, t0, 20, Some("tun0"));
+        assert_eq!((d.ready, e), (Err(Reason::CarrierLost), None));
+        let (d, e) = eval(&mut m, &cfg, &without, t0, 3000, Some("tun0"));
+        assert_eq!((gw(&d), e), (Some(one), None));
+        // The source changes: ended at once, no settling.
+        retained(&mut m);
+        let mut other = without.clone();
+        other.addresses.remove(&(5, v4([192, 0, 2, 2])));
+        let (d, e) = eval(&mut m, &cfg, &other, t0, 20, Some("tun0"));
+        assert_eq!(d.ready, Err(Reason::GatewayLost));
+        assert_eq!(e, Some(Edge::Ended { old: one, new: None }));
+        // The old source back does not revive it (PK12-D5).
+        assert_eq!(
+            eval(&mut m, &cfg, &without, t0, 30, Some("tun0")).0.ready,
+            Err(Reason::GatewayLost)
+        );
+        // The connected route goes: the basis changed.
+        retained(&mut m);
+        let mut unconnected = without.clone();
+        unconnected.routes.retain(|_, r| r.destination.is_none());
+        assert_eq!(
+            eval(&mut m, &cfg, &unconnected, t0, 20, Some("tun0")).0.ready,
+            Err(Reason::GatewayLost)
+        );
+        // A static gateway is never retained.
+        let cfg = config::resolved(STATIC);
+        let mut m = Memory::default();
+        eval(&mut m, &cfg, &system(), t0, 0, None);
+        assert!(m.last.is_none());
+    }
+
+    #[test]
+    fn an_advertised_gateway_follows_its_router_lifetime() {
+        let cfg = config::resolved(CONFIG_V6);
+        let mut with = system6();
+        let route = with.routes.values_mut().find(|r| r.nexthops[0].ifindex == 5).unwrap();
+        route.expires_at = Some(Instant::now() + Duration::from_secs(1800));
+        let without = without_default(with.clone());
+        let ll = v6("fe80::1");
+        let t0 = Instant::now();
+        let mut m = Memory::default();
+        let eval6 = |m: &mut Memory, s: &System, t: u64, vpn: Option<&str>| {
+            let mut d = run(&cfg, s).remove(&key6(1)).unwrap();
+            let learnt = last_gateway(&cfg, s, 249, Family::V6, &d, t);
+            let cx = Context {
+                system: s,
+                now: t0 + Duration::from_millis(t),
+                boottime_ms: t,
+                vpn,
+            };
+            let e = m.apply(&mut d, learnt, &cx);
+            (d, e)
+        };
+        eval6(&mut m, &with, 0, None);
+        let l = m.last.clone().unwrap();
+        assert_eq!(l.basis, Reachability::LinkLocal);
+        assert!(
+            l.ra_expiry_ms.is_some_and(|e| (1_799_000..=1_800_000).contains(&e)),
+            "{l:?}"
+        );
+        let (d, _) = eval6(&mut m, &without, 10, Some("tun0"));
+        assert_eq!(gw(&d), Some(ll));
+        // Shortened by an advertisement, then ended by its expiry.
+        let router = "fe80::1".parse().unwrap();
+        assert!(m.advertisement(5, router, 30, 1000, false));
+        assert!(!m.advertisement(6, router, 30, 1000, false), "another interface's");
+        assert_eq!(m.next_wake(t0, 1000), Some(t0 + Duration::from_secs(30)));
+        assert!(eval6(&mut m, &without, 30_999, Some("tun0")).0.ready.is_ok());
+        let (d, e) = eval6(&mut m, &without, 31_000, Some("tun0"));
+        assert_eq!(d.ready, Err(Reason::GatewayLost));
+        assert!(matches!(e, Some(Edge::Ended { .. })));
+        // Never revived by a later advertisement.
+        assert!(!m.advertisement(5, router, 1800, 32_000, false));
+        // A zero lifetime ends it at once, even within a settling period.
+        let mut m = Memory::default();
+        eval6(&mut m, &with, 0, None);
+        assert!(eval6(&mut m, &without, 10, None).0.ready.is_ok(), "settling");
+        m.advertisement(5, router, 1800, 20, true);
+        assert_eq!(
+            eval6(&mut m, &without, 30, Some("tun0")).0.ready,
+            Err(Reason::GatewayLost)
+        );
+    }
+
+    #[test]
+    fn a_vpn_started_first_gets_the_static_gateway_remedy() {
+        let cfg = config::resolved(RETAIN);
+        let mut s = without_default(system());
+        let mut tun = link(11, "tun0", true, true);
+        tun.kind = Some("tun".into());
+        s.links.insert(11, tun);
+        let mut vpn = default_route(254, 0, &[]);
+        vpn.nexthops = vec![ObservedHop {
+            ifindex: 11,
+            gateway: None,
+            weight: 1,
+            onlink: false,
+            dead: false,
+            linkdown: false,
+        }];
+        s.insert_route(&scope(), vpn);
+        let host = |dest: [u8; 4], gw: [u8; 4]| {
+            let mut r = default_route(254, 0, &[(5, gw)]);
+            r.destination = Some((v4(dest), 32));
+            r
+        };
+        s.insert_route(&scope(), host([198, 51, 100, 7], [192, 0, 2, 1]));
+        let hidden = |s: &System| {
+            let id = crate::identify::identify(&cfg, &s.links, &Default::default());
+            crate::checks::gateway_hidden(&cfg, &id, s, &run(&cfg, s)).items
+        };
+        let f = hidden(&s);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(format!("{:?}", f[0]).contains("a has no IPv4 gateway"), "{f:?}");
+        let text = f[0].to_string();
+        assert!(text.contains(r#"gateway = "192.0.2.1""#), "{text}");
+        assert!(text.contains("the VPN tun0"), "{text}");
+        // Two distinct gateways in host routes: none offered.
+        s.insert_route(&scope(), host([198, 51, 100, 8], [192, 0, 2, 254]));
+        let text = hidden(&s)[0].to_string();
+        assert!(text.contains(r#"gateway = "ADDRESS""#), "{text}");
+        // Without the VPN default, or with the line's default, nothing.
+        assert!(hidden(&system()).is_empty());
+        s.routes.retain(|_, r| !r.is_default());
+        assert!(hidden(&s).is_empty());
+    }
+}

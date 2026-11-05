@@ -65,8 +65,9 @@ pub enum Observed {
     Resynced(Result<View, KernelError>),
     Reread(Result<super::Tables, KernelError>),
     Rules(Result<Vec<netlink_packet_route::RouteNetlinkMessage>, KernelError>),
-    /// Router Advertisements arrived on this interface.
-    RouterAdvertisement(u32),
+    /// Router Advertisements arrived from a router on an interface (one
+    /// report per window, PK12-D6).
+    RouterAdvertisement(crate::ra::Advertisement),
     Nftables(nftables::Event),
     Executed(Executed),
     /// An `nft` child of PolyWAN's ended, and whether it succeeded; the
@@ -78,7 +79,7 @@ pub enum Observed {
 pub struct Observer {
     pub routes: Subscription,
     pub nftables: nftables::Subscription,
-    pub advertisements: mpsc::UnboundedReceiver<u32>,
+    pub advertisements: mpsc::UnboundedReceiver<crate::ra::Advertisement>,
     pub dumper: Client,
     /// The `nft` children that ended (`nftctl::retirements`).
     pub retired: mpsc::UnboundedReceiver<(u32, bool)>,

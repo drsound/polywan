@@ -122,8 +122,9 @@ impl Scope {
     /// (whose gateway can change without a route notification), and those
     /// with a gateway towards global destinations not through an uplink
     /// (FR-KS-1's interfaces outside the kill switch), those through a
-    /// declared overlay (FR-KS-12's cut), and those with a TOS (FR-OFL-7's
-    /// routing causes).
+    /// declared overlay (FR-KS-12's cut), those with a TOS (FR-OFL-7's
+    /// routing causes), and host routes (FR-DISC-3's cold-start diagnostic
+    /// offers the gateway of a VPN client's route to its server, PK12-D4).
     pub fn keeps(&self, r: &ObservedRoute) -> bool {
         match r.table {
             TABLE_LOCAL => false,
@@ -136,6 +137,8 @@ impl Scope {
                         && r.nexthops.iter().all(|h| !self.uplink_indexes.contains(&h.ifindex)))
                     || r.nexthops.iter().any(|h| self.overlay_indexes.contains(&h.ifindex))
                     || r.tos != 0
+                    || r.destination
+                        .is_some_and(|(a, len)| len == crate::netlink::msg::host_len(a))
             }
             _ => true,
         }
@@ -848,6 +851,10 @@ mod tests {
         assert!(
             !keeps(&scope, route4(main, Some("198.51.100.0/24"), 5, Some("192.0.2.1"))),
             "a gateway route through an uplink: a full table on the lines stays out"
+        );
+        assert!(
+            keeps(&scope, route4(main, Some("198.51.100.7/32"), 5, Some("192.0.2.1"))),
+            "a host route through an uplink: a VPN client's route to its server (FR-DISC-3)"
         );
         assert!(
             keeps(&scope, route4(main, Some("198.51.100.0/24"), 7, Some("10.8.0.1"))),

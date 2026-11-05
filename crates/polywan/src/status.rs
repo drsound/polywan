@@ -705,6 +705,15 @@ pub struct PathStatus {
     pub source: Option<IpAddr>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gateway: Option<IpAddr>,
+    /// How the gateway was obtained (FR-API-6, FR-DISC-3): `discovered`,
+    /// `configured` or `retained`; absent without a gateway (none, or a
+    /// device-only next hop).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway_origin: Option<&'static str>,
+    /// While the gateway is retained: the VPN-type interface whose default
+    /// route replaced the line's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retained_beside: Option<String>,
     pub addresses: Vec<IpAddr>,
     /// Of the samples of the quality window (FR-PROBE-5); `None` without
     /// the inputs a statistic needs.

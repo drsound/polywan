@@ -1045,6 +1045,70 @@ fn device_object(d: &crate::identify::Device) -> Object {
 /// The identification's conflicts and hints (FR-DISC-1), for the status,
 /// its `detection_changed` events and online `check-config`, which
 /// reports them without refusing the configuration.
+/// FR-DISC-3's cold-start diagnostic (`gateway_hidden_by_vpn`): a path with
+/// `gateway = "auto"` has no gateway because no default route through its
+/// interface exists while the main table holds a VPN-default candidate of
+/// its family, and none is retained (the VPN started before PolyWAN first
+/// saw the line, or before the line's current incarnation). The remedy is
+/// a static `gateway`; the single distinct gateway of the main table's host
+/// routes through the interface, typically the VPN client's route to its
+/// server, is offered as a value to check, never used.
+pub fn gateway_hidden(
+    config: &Resolved,
+    identification: &Identification,
+    system: &System,
+    discovered: &BTreeMap<crate::model::PathKey, discover::Discovered>,
+) -> Findings {
+    let mut f = Findings::default();
+    let now = std::time::Instant::now();
+    for (key, d) in discovered {
+        let (Some(u), Some(ifindex)) = (config.uplink(key.uplink), d.ifindex) else {
+            continue;
+        };
+        if !d.automatic || d.ready != Err(crate::health::Reason::GatewayLost) || d.retained.is_some() || d.group_only {
+            continue;
+        }
+        let Some(vpn) = crate::vpn::candidate(config, identification, system, key.family, now) else {
+            continue;
+        };
+        let interface = crate::vpn::link_name(system, ifindex);
+        let mut gateways: Vec<IpAddr> = system
+            .routes_in(key.family, TABLE_MAIN)
+            .filter(|r| {
+                r.destination
+                    .is_some_and(|(a, len)| len == crate::netlink::msg::host_len(a))
+            })
+            .flat_map(|r| r.nexthops.iter())
+            .filter(|h| h.ifindex == ifindex)
+            .filter_map(|h| h.gateway)
+            .filter(|g| Family::of(*g) == key.family)
+            .collect();
+        gateways.sort();
+        gateways.dedup();
+        let (name, family) = (&u.name, key.family);
+        let section = format!("[uplink.{}]", family.key());
+        let why = format!(
+            "Why: there is no default route through {interface} while the VPN {vpn} provides one, so PolyWAN cannot learn the line's gateway"
+        );
+        let detail = match gateways.as_slice() {
+            [g] => format!(
+                "Add gateway = \"{g}\" under {section} of {name} in the PolyWAN configuration, after checking that {g} is this line's gateway. {why}; a route through {interface} uses {g}."
+            ),
+            _ => format!(
+                "Add gateway = \"ADDRESS\" under {section} of {name} in the PolyWAN configuration, with this line's gateway. {why}."
+            ),
+        };
+        f.summarised(
+            Code::GatewayHiddenByVpn,
+            CheckSeverity::Warning,
+            Object::path(name, family),
+            format!("{name} has no {} gateway", family.title()),
+            detail,
+        );
+    }
+    f
+}
+
 pub fn identification(config: &Resolved, identification: &Identification) -> Findings {
     use crate::identify::{Block, Conflict, Hint};
     let block = |b: &Block| -> (Object, String) {

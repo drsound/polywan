@@ -381,6 +381,8 @@ Path fields:
 | `since` | when the path entered its state (RFC 3339, UTC) |
 | `source` | the source address used for probes and NAT; absent when there is none |
 | `gateway` | the next hop; absent when there is none, and on IPv4 point-to-point links, which need none |
+| `gateway_origin` | how the gateway was obtained: `discovered` from a default route, `configured` (a static `gateway`), or `retained` (the line's default route was replaced by a VPN's, see [gateway retention](how-it-works.md#discovery)); absent without a gateway |
+| `retained_beside` | while the gateway is retained: the VPN interface whose default route replaced the line's |
 | `addresses` | the uplink's addresses of the family that have `from` rules |
 | `statistics` | over the samples of the last `quality_window` rounds: `samples`, `loss` (0 to 1), `rtt_seconds` (median), `jitter_seconds` (median difference between consecutive round-trip times); `null` when there are too few samples to compute it |
 
@@ -446,7 +448,7 @@ Event fields: `seq` (increasing within a run), `instance`, `time` (RFC 3339, UTC
 | `reload_failed` | daemon | | a reload was rejected; the running configuration is kept, the errors are in the log |
 | `path_state_changed` | path | `old`, `new` (`up`, `down`), `reason` | a path's health changed |
 | `path_address_changed` | path | `old`, `new` (addresses or `null`) | a path's source address changed |
-| `path_gateway_changed` | path | `old`, `new` (addresses or `null`) | a path's next hop changed |
+| `path_gateway_changed` | path | `old`, `new` (addresses or `null`); `reason` `gateway_retained` at the start and the end of a [gateway retention](how-it-works.md#discovery), also when the address stays the same | a path's next hop changed |
 | `active_set_changed` | family | `old`, `new` (lists of uplink names) | a family's active set changed |
 | `uplink_drained`, `uplink_undrained` | uplink | | an uplink was drained or undrained |
 | `artifact_repaired` | artifact | `kind` (`route`, `rule`, `nftables`, `sysctl`) | PolyWAN restored objects that another program removed |

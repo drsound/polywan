@@ -1,0 +1,311 @@
+//! Gateway retention and the settling period (SPEC.md FR-DISC-3; design
+//! note 12 D4 with PK12-D4 to D6). Discovery stays a pure function of the
+//! view; each path's [`Memory`] is retention's state across evaluations,
+//! applied to discovery's result by [`Memory::apply`]:
+//!
+//! - a discovered gateway with a reachability basis is the path's **last
+//!   gateway** ([`Learnt`]);
+//! - while discovery finds no default route through the interface and the
+//!   main table holds a VPN-default candidate of the family, the last
+//!   gateway is used (**retained**) as long as the incarnation, the source
+//!   with its prefix and the basis are those it was learnt with, and a
+//!   Router Advertisement gateway's validity has not ended;
+//! - when the loss of the discovered default, or during retention the loss
+//!   of the VPN-default candidate, would remove the path's gateway, the
+//!   current gateway is kept for [`SETTLING`], once per loss episode, and
+//!   the state at its end decides (discovery first, then retention); a
+//!   change of the source, the gateway's expiry or its revocation ends it
+//!   at once, and a readiness loss for another reason is discovery's own.
+//!
+//! The State resets a path's memory when its device changes incarnation
+//! (FR-DISC-1), and carries the last gateway in the health checkpoint.
+
+use std::net::{IpAddr, Ipv6Addr};
+use std::time::{Duration, Instant};
+
+use super::Discovered;
+use crate::health::Reason;
+use crate::model::Family;
+use crate::netlink::msg::TABLE_MAIN;
+use crate::plan::ReadyPath;
+use crate::state::{LastGateway, Prefix, Reachability};
+use crate::system::System;
+
+/// The settling period (FR-DISC-3).
+pub const SETTLING: Duration = Duration::from_millis(500);
+
+/// A path's last gateway (FR-DISC-3): the gateway with its `onlink` flag,
+/// the incarnation's interface, the source and prefix it was learnt with,
+/// its reachability basis and, for one learnt from a Router
+/// Advertisement, the end of its validity on `CLOCK_BOOTTIME`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Learnt {
+    pub ifindex: u32,
+    pub gateway: IpAddr,
+    pub onlink: bool,
+    pub source: Prefix,
+    pub basis: Reachability,
+    pub ra_expiry_ms: Option<u64>,
+}
+
+impl Learnt {
+    /// The checkpoint's record (IMPL-5).
+    pub fn record(&self) -> LastGateway {
+        LastGateway {
+            address: self.gateway,
+            onlink: self.onlink,
+            basis: self.basis.clone(),
+            source: self.source,
+            ra_expiry_boottime_ms: self.ra_expiry_ms,
+        }
+    }
+
+    /// A checkpoint's record for the device `ifindex`, unless its validity
+    /// has ended at `boottime_ms`: an expired gateway is never revived.
+    pub fn restored(ifindex: u32, r: &LastGateway, boottime_ms: u64) -> Option<Learnt> {
+        let l = Learnt {
+            ifindex,
+            gateway: r.address,
+            onlink: r.onlink,
+            source: r.source,
+            basis: r.basis.clone(),
+            ra_expiry_ms: r.ra_expiry_boottime_ms,
+        };
+        (!l.expired(boottime_ms)).then_some(l)
+    }
+
+    fn expired(&self, boottime_ms: u64) -> bool {
+        self.ra_expiry_ms.is_some_and(|e| boottime_ms >= e)
+    }
+
+    fn hop(&self) -> ReadyPath {
+        ReadyPath {
+            ifindex: self.ifindex,
+            gateway: Some(self.gateway),
+            onlink: self.onlink,
+            source: self.source.address,
+        }
+    }
+
+    /// The basis it was learnt with still holds: the link-local scope
+    /// always; a connected route of the interface in the main table with
+    /// the same prefix.
+    fn basis_holds(&self, system: &System) -> bool {
+        match &self.basis {
+            Reachability::LinkLocal => true,
+            Reachability::Connected { prefix } => system
+                .routes_to(Family::of(self.gateway), TABLE_MAIN, (prefix.address, prefix.len))
+                .any(|r| {
+                    r.nexthops
+                        .iter()
+                        .any(|h| h.ifindex == self.ifindex && h.gateway.is_none())
+                }),
+        }
+    }
+}
+
+/// What retention reads at an evaluation, besides discovery's result.
+pub struct Context<'a> {
+    pub system: &'a System,
+    pub now: Instant,
+    pub boottime_ms: u64,
+    /// The VPN-type interface of a VPN-default candidate of the path's
+    /// family in the main table (FR-ROUTE-9's shapes, used or not).
+    pub vpn: Option<&'a str>,
+}
+
+/// A start or an end of retention, which `path_gateway_changed` records
+/// with reason `gateway_retained` (FR-DISC-3, FR-EV-1), also when the
+/// address stays the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Started {
+        old: Option<IpAddr>,
+        new: IpAddr,
+        vpn: String,
+    },
+    Ended {
+        old: IpAddr,
+        new: Option<IpAddr>,
+    },
+}
+
+/// One path's retention state.
+#[derive(Clone, Debug, Default)]
+pub struct Memory {
+    /// The last gateway, on the current incarnation.
+    pub last: Option<Learnt>,
+    /// The path's hop at the last evaluation.
+    current: Option<ReadyPath>,
+    /// The settling period's end and the hop it keeps.
+    settling: Option<(Instant, ReadyPath)>,
+    /// While retained: the VPN-type interface and the retained gateway.
+    retained: Option<(String, IpAddr)>,
+    /// The last gateway whose validity ended (FR-DISC-3: expiry and
+    /// revocation take effect at once).
+    ended: Option<IpAddr>,
+}
+
+impl Memory {
+    /// Applies retention to discovery's result `d` for the path, `learnt`
+    /// being the last gateway `d` gives ([`super::last_gateway`]).
+    pub fn apply(&mut self, d: &mut Discovered, learnt: Option<Learnt>, cx: &Context) -> Option<Edge> {
+        if !d.automatic {
+            *self = Memory::default();
+            return None;
+        }
+        let was = self.retained.take();
+        let old = self.current.and_then(|c| c.gateway);
+        match d.ready {
+            Ok(_) => {
+                self.last = learnt;
+                self.ended = None;
+                self.settling = None;
+            }
+            Err(Reason::GatewayLost) => self.lost(d, cx, was.as_ref()),
+            Err(Reason::CarrierLost) => {
+                // A carrier loss alone withdraws readiness without ending
+                // retention.
+                self.settling = None;
+                self.drop_expired(cx.boottime_ms);
+                if self.last.is_some() {
+                    self.retained = was.clone();
+                }
+            }
+            Err(reason) => {
+                self.settling = None;
+                // The source is gone: the memory is invalid for good.
+                if reason == Reason::AddressLost {
+                    self.last = None;
+                }
+            }
+        }
+        self.current = d.ready.as_ref().ok().copied();
+        d.retained = self.retained.as_ref().map(|(v, _)| v.clone());
+        match (was, &self.retained) {
+            (None, Some((vpn, gw))) => Some(Edge::Started {
+                old,
+                new: *gw,
+                vpn: vpn.clone(),
+            }),
+            (Some((_, gw)), None) => Some(Edge::Ended {
+                old: gw,
+                new: d.ready.as_ref().ok().and_then(|r| r.gateway),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Discovery found no default route through the usable interface.
+    fn lost(&mut self, d: &mut Discovered, cx: &Context, was: Option<&(String, IpAddr)>) {
+        self.drop_expired(cx.boottime_ms);
+        // A change of the incarnation, the source with its prefix or the
+        // basis invalidates the last gateway for good, never revived when
+        // the old values return (PK12-D5).
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|l| Some(l.ifindex) != d.ifindex || d.source != Some(l.source) || !l.basis_holds(cx.system))
+        {
+            self.last = None;
+        }
+        let source = d.source.map(|s| s.address);
+        let settled = self.settling.take();
+        let retainable = self.retainable(cx).map(Learnt::hop);
+        // Retention as soon as its conditions hold: the hop is the one the
+        // settling period would keep.
+        if let (Some(vpn), Some(hop)) = (cx.vpn, retainable) {
+            self.retained = Some((vpn.to_owned(), hop.gateway.expect("a last gateway")));
+            d.ready = Ok(hop);
+            return;
+        }
+        // The settling period keeps the current hop until its end, unless
+        // the source changed or the gateway's validity ended.
+        let keeps =
+            |hop: &ReadyPath| Some(hop.ifindex) == d.ifindex && Some(hop.source) == source && hop.gateway != self.ended;
+        if let Some((until, hop)) = settled
+            && cx.now < until
+            && keeps(&hop)
+        {
+            self.settling = Some((until, hop));
+            self.retained = was.cloned();
+            d.ready = Ok(hop);
+            return;
+        }
+        // A period starts at the loss of the discovered default, or during
+        // retention at the loss of the VPN-default candidate alone (another
+        // condition ending takes effect at once); once per loss episode.
+        if settled.is_none()
+            && let Some(hop) = self.current
+            && hop.gateway.is_some()
+            && keeps(&hop)
+            && (was.is_none() || retainable.is_some())
+        {
+            self.settling = Some((cx.now + SETTLING, hop));
+            self.retained = was.cloned();
+            d.ready = Ok(hop);
+        }
+    }
+
+    /// The last gateway, when its conditions other than the VPN-default
+    /// candidate hold (the others checked by [`Memory::lost`]).
+    fn retainable(&self, cx: &Context) -> Option<&Learnt> {
+        self.last.as_ref().filter(|l| !l.expired(cx.boottime_ms))
+    }
+
+    /// An expired or revoked last gateway is forgotten: it is never
+    /// revived, and a settling period keeping it ends.
+    fn drop_expired(&mut self, boottime_ms: u64) {
+        if let Some(l) = &self.last
+            && l.expired(boottime_ms)
+        {
+            self.ended = Some(l.gateway);
+            self.last = None;
+        }
+    }
+
+    /// An advertisement from `router` received on `ifindex` at
+    /// `received_ms` (`CLOCK_BOOTTIME`) with its router lifetime, `revoked`
+    /// when it, or one before it in its window, had a zero lifetime: it
+    /// refreshes or shortens the validity of a last gateway learnt from
+    /// that router's advertisements, and a zero lifetime ends it. Returns
+    /// whether the memory changed.
+    pub fn advertisement(
+        &mut self,
+        ifindex: u32,
+        router: Ipv6Addr,
+        lifetime_s: u16,
+        received_ms: u64,
+        revoked: bool,
+    ) -> bool {
+        let Some(l) = self.last.as_mut() else { return false };
+        if l.ifindex != ifindex || l.gateway != IpAddr::V6(router) || l.ra_expiry_ms.is_none() {
+            return false;
+        }
+        let end = if revoked || lifetime_s == 0 {
+            received_ms
+        } else {
+            received_ms + u64::from(lifetime_s) * 1000
+        };
+        let changed = l.ra_expiry_ms != Some(end);
+        l.ra_expiry_ms = Some(end);
+        changed
+    }
+
+    /// When the State must evaluate the path again without a notification:
+    /// the settling period's end, a retained gateway's expiry.
+    pub fn next_wake(&self, now: Instant, boottime_ms: u64) -> Option<Instant> {
+        let expiry = self
+            .last
+            .as_ref()
+            .filter(|_| self.retained.is_some() || self.settling.is_some())
+            .and_then(|l| l.ra_expiry_ms)
+            .map(|e| now + Duration::from_millis(e.saturating_sub(boottime_ms)));
+        self.settling.map(|(until, _)| until).into_iter().chain(expiry).min()
+    }
+
+    /// Whether the gateway is retained.
+    pub fn is_retained(&self) -> bool {
+        self.retained.is_some()
+    }
+}

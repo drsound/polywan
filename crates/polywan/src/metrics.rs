@@ -385,6 +385,8 @@ mod tests {
             since: String::new(),
             source: None,
             gateway: None,
+            gateway_origin: None,
+            retained_beside: None,
             addresses: Vec::new(),
             statistics: Statistics {
                 samples: 4,

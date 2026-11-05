@@ -113,6 +113,8 @@ pub struct PathCheckpoint {
 #[serde(deny_unknown_fields)]
 pub struct LastGateway {
     pub address: IpAddr,
+    /// The `onlink` flag of the route it was learnt from (PK12-D4).
+    pub onlink: bool,
     pub basis: Reachability,
     /// The path's source address with its prefix length.
     pub source: Prefix,
@@ -143,6 +145,13 @@ pub struct Prefix {
 pub const CHECKPOINT_MAX_AGE_MS: u64 = 10 * 60 * 1000;
 
 impl Checkpoint {
+    /// Valid for the paths' last gateways (FR-DISC-3, PK12-D5): same boot
+    /// and structural settings, whatever its age (each gateway's own expiry
+    /// is checked).
+    pub fn valid_for_gateways(&self, boot_id: &str, now_ms: u64, structure: &RecordedStructure) -> bool {
+        self.boot_id == boot_id && now_ms >= self.boottime_ms && self.structure == *structure
+    }
+
     /// Valid: same boot, younger than 10 minutes, same structural settings.
     pub fn valid(&self, boot_id: &str, now_ms: u64, structure: &RecordedStructure) -> bool {
         self.boot_id == boot_id
@@ -316,6 +325,7 @@ mod tests {
             failures: 0,
             last_gateway: Some(LastGateway {
                 address: "fe80::1".parse().unwrap(),
+                onlink: false,
                 basis: Reachability::LinkLocal,
                 source: Prefix {
                     address: "2001:db8::2".parse().unwrap(),

@@ -838,6 +838,8 @@ struct Daemon {
     identity_seen: BTreeSet<(crate::identify::Block, crate::config::Identity)>,
     /// The identification's conflicts and hints, as status findings.
     identity_findings: Vec<Finding>,
+    /// FR-DISC-3's cold-start diagnostic, `gateway_hidden_by_vpn`.
+    gateway_findings: Vec<Finding>,
     /// Paths whose uplink newly matched a device (a first match at
     /// runtime, or another device): not ready (`route_install_failed`) until
     /// the table applied names the device (FR-FW-5, Fable PK12-F6); in
@@ -1031,6 +1033,9 @@ struct Daemon {
     /// Route expiries up to this instant have been handled by a re-read;
     /// a later one, even one already past, is still due (FR-DISC-5).
     expiry_checked: std::time::Instant,
+    /// Each automatic path's gateway retention (FR-DISC-3), reset with its
+    /// device's incarnation.
+    gateways: BTreeMap<PathKey, discover::retain::Memory>,
     last_checkpoint: Instant,
     /// When the last pass started: a retry whose time passed before it was
     /// seen by it (PK7-R4).
@@ -1110,6 +1115,40 @@ fn change_event(
     NewEvent::new(
         body,
         format!("uplink {uplink} {family}: {what} {} -> {}", text(old), text(new)),
+    )
+    .path(uplink, family)
+}
+
+/// `path_gateway_changed` at a start or an end of gateway retention
+/// (FR-DISC-3, FR-EV-1), also when the address stays the same.
+fn retention_event(uplink: &str, family: Family, edge: &discover::retain::Edge) -> NewEvent {
+    use discover::retain::Edge;
+    let text = |a: Option<std::net::IpAddr>| a.map_or_else(|| "none".to_owned(), |a| a.to_string());
+    let (old, new, message) = match edge {
+        Edge::Started { old, new, vpn } => (
+            *old,
+            Some(*new),
+            format!(
+                "uplink {uplink} {family}: gateway {} -> {new}, retained: no default route through the line while the VPN {vpn} provides one",
+                text(*old)
+            ),
+        ),
+        Edge::Ended { old, new } => (
+            Some(*old),
+            *new,
+            format!(
+                "uplink {uplink} {family}: gateway {old} -> {}, retention ended",
+                text(*new)
+            ),
+        ),
+    };
+    NewEvent::new(
+        EventBody::PathGatewayChanged {
+            old: old.map(|a| a.to_string()),
+            new: new.map(|a| a.to_string()),
+            reason: Some(crate::doc::GatewayReason::GatewayRetained),
+        },
+        message,
     )
     .path(uplink, family)
 }
@@ -1620,6 +1659,7 @@ pub async fn run(opts: Options) -> Result<()> {
             &events::rfc3339(std::time::SystemTime::now()),
         ),
         identity_pending: BTreeSet::new(),
+        gateway_findings: Vec::new(),
         names_owed: Names::default(),
         names_flight: None,
         names_retry: None,
@@ -1708,6 +1748,7 @@ pub async fn run(opts: Options) -> Result<()> {
         dirty: true,
         reread: BTreeSet::new(),
         expiry_checked: std::time::Instant::now(),
+        gateways: BTreeMap::new(),
         last_checkpoint: Instant::now(),
         last_pass: Instant::now(),
         cfg,
@@ -2211,6 +2252,10 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     // FR-DISC-1: both identity conflicts, reported without refusing.
     let identification = crate::identify::identify(cfg, &system.links, &BTreeMap::new());
     f.extend(checks::identification(cfg, &identification));
+    // FR-DISC-3's cold-start diagnostic, without the running daemon's
+    // retained gateways (its status reports those).
+    let discovered = discover::discover(cfg, &identification, &system, cfg.routing.route_protocol);
+    f.extend(checks::gateway_hidden(cfg, &identification, &system, &discovered));
     let ppp = ppp_once(cfg, &system, runtime_dir).await;
     let below = checks::below_configured(cfg, &identification, &ppp.inputs(&system.links, &system.bridge_vlans));
     let (found, ruleset, generation) = system_findings(&system, cfg, &identification, &below).await;
@@ -2803,11 +2848,42 @@ impl Daemon {
         });
     }
 
+    /// Discovery with gateway retention (FR-DISC-3): each automatic path's
+    /// memory applied to discovery's result, with the starts and ends of
+    /// retention.
+    fn discover(&mut self) -> (BTreeMap<PathKey, Discovered>, BTreeMap<PathKey, discover::retain::Edge>) {
+        let mut out = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
+        let now = std::time::Instant::now();
+        let boottime_ms = now_ms();
+        let mut edges = BTreeMap::new();
+        for (key, d) in &mut out {
+            let learnt = discover::last_gateway(&self.cfg, &self.system, self.protocol, key.family, d, boottime_ms);
+            let cx = discover::retain::Context {
+                system: &self.system,
+                now,
+                boottime_ms,
+                vpn: crate::vpn::candidate(&self.cfg, &self.identification, &self.system, key.family, now),
+            };
+            if let Some(e) = self.gateways.entry(*key).or_default().apply(d, learnt, &cx) {
+                edges.insert(*key, e);
+            }
+        }
+        self.gateways.retain(|k, _| out.contains_key(k));
+        (out, edges)
+    }
+
     /// IMPL-6: an unreadable checkpoint is ignored and every path starts
     /// cold (FR-HEALTH-1).
     fn load_checkpoint(&mut self) {
         let structure: state::RecordedStructure = self.cfg.structural().into();
-        let checkpoint = match self.state_dir.checkpoint() {
+        let read = self.state_dir.checkpoint();
+        // The last gateways' own validity, apart from warm health's
+        // (FR-DISC-3, PK12-D5).
+        let gateways = match &read {
+            Ok(Data::Found(c)) if c.valid_for_gateways(&self.boot_id, now_ms(), &structure) => Some(c.clone()),
+            _ => None,
+        };
+        let checkpoint = match read {
             Ok(Data::Found(c)) if c.valid(&self.boot_id, now_ms(), &structure) => Some(c),
             Ok(Data::Found(_) | Data::Missing) => None,
             Ok(Data::Discarded { error: e, .. }) | Err(e) => {
@@ -2818,7 +2894,41 @@ impl Daemon {
                 None
             }
         };
-        let discovered = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
+        // The last gateways first, matched by the observed identity
+        // (ifindex, source and prefix).
+        let raw = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
+        for p in gateways.iter().flat_map(|c| &c.paths) {
+            let (Some(uplink), Some(family), Some(lg)) = (
+                UplinkId::new(p.uplink),
+                Family::ALL.into_iter().find(|f| f.key() == p.family),
+                p.last_gateway.as_ref(),
+            ) else {
+                continue;
+            };
+            let key = PathKey { uplink, family };
+            let Some(d) = raw.get(&key) else { continue };
+            if let Some(ifindex) = p.ifindex
+                && Some(ifindex) == d.ifindex
+                && d.source == Some(lg.source)
+                && let Some(l) = discover::retain::Learnt::restored(ifindex, lg, now_ms())
+            {
+                info!(uplink = p.uplink, family = %family, gateway = %l.gateway, "last gateway restored from the checkpoint");
+                self.gateways.entry(key).or_default().last = Some(l);
+            }
+        }
+        let (discovered, edges) = self.discover();
+        // FR-DISC-3's cold-start diagnostic at startup.
+        let hidden = checks::gateway_hidden(&self.cfg, &self.identification, &self.system, &discovered);
+        for w in &hidden.items {
+            warn!("{} {w}", w.code.as_str());
+        }
+        self.gateway_findings = sip_findings(&hidden, &events::rfc3339(std::time::SystemTime::now()));
+        for (key, e) in &edges {
+            if let Some(u) = self.cfg.uplink(key.uplink) {
+                info!(uplink = %u.name, family = %key.family, edge = ?e, "gateway retention at startup");
+                self.pending_events.push(retention_event(&u.name, key.family, e));
+            }
+        }
         for (key, d) in discovered {
             if d.group_only {
                 self.warn_group_only(key);
@@ -4482,9 +4592,18 @@ impl Daemon {
     /// zero lifetime are notified. A route of the kernel's Router
     /// Advertisement protocol counts even without a known expiry: a read
     /// within a clock tick of the expiry shows none.
-    fn router_advertisement(&mut self, i: u32) {
+    fn router_advertisement(&mut self, a: crate::ra::Advertisement) {
+        let i = a.ifindex;
         if self.uplink_on(i).is_none() {
             return;
+        }
+        // FR-DISC-3: the validity of a last gateway learnt from this
+        // router's advertisements, refreshed, shortened or ended.
+        for g in self.gateways.values_mut() {
+            if g.advertisement(i, a.router, a.lifetime_s, a.received_ms, a.revoked) {
+                debug!(ifindex = i, router = %a.router, lifetime = a.lifetime_s, revoked = a.revoked, retained = g.is_retained(), "router advertisement for a last gateway");
+                self.dirty = true;
+            }
         }
         let ra = u8::from(netlink_packet_route::route::RouteProtocol::Ra);
         // The kernel refreshes an advertised route's lifetime in place,
@@ -4726,9 +4845,14 @@ impl Daemon {
                         since_ms: p.since_ms,
                         passes: snap.passes,
                         failures: snap.failures,
-                        // Gateway retention's producer is FR-DISC-3's
-                        // (implementation package 12).
-                        last_gateway: None,
+                        // FR-DISC-3: the last gateway on the device the
+                        // checkpoint names.
+                        last_gateway: self
+                            .gateways
+                            .get(k)
+                            .and_then(|g| g.last.as_ref())
+                            .filter(|l| p.discovered.as_ref().and_then(|d| d.ifindex) == Some(l.ifindex))
+                            .map(discover::retain::Learnt::record),
                     }
                 })
                 .collect(),
@@ -6015,6 +6139,18 @@ impl Daemon {
                         since: since(p.since_ms),
                         source: ready.map(|r| r.source),
                         gateway: ready.and_then(|r| r.gateway),
+                        gateway_origin: ready.and_then(|r| r.gateway).map(|_| {
+                            if d.is_some_and(|d| d.retained.is_some()) {
+                                "retained"
+                            } else if d.is_some_and(|d| d.automatic) {
+                                "discovered"
+                            } else {
+                                "configured"
+                            }
+                        }),
+                        retained_beside: d
+                            .and_then(|d| d.retained.clone())
+                            .filter(|_| ready.is_some_and(|r| r.gateway.is_some())),
                         addresses: d
                             .map(|d| d.local_addresses.iter().copied().collect())
                             .unwrap_or_default(),
@@ -6037,6 +6173,7 @@ impl Daemon {
                 .chain(&self.unlabelled)
                 .chain(&self.undeclared)
                 .chain(&self.identity_findings)
+                .chain(&self.gateway_findings)
                 .chain(&self.bindings.1)
                 .chain(&offload.findings)
                 .cloned()
@@ -6473,7 +6610,7 @@ impl Daemon {
         let mut fresh = Vec::new();
         for u in &self.cfg.uplinks {
             let block = Block::Uplink(u.id);
-            let keys = u.families().map(|family| PathKey { uplink: u.id, family });
+            let keys: Vec<PathKey> = u.families().map(|family| PathKey { uplink: u.id, family }).collect();
             match (old.device(block), self.identification.device(block)) {
                 (Some(w), Some(n)) if w.index == n.index => {
                     if w.name != n.name {
@@ -6483,6 +6620,10 @@ impl Daemon {
                 }
                 (_, Some(n)) => {
                     info!(uplink = %u.name, device = %n.name, "the uplink matches a device");
+                    // A new incarnation has no last gateway (FR-DISC-3).
+                    for k in &keys {
+                        self.gateways.remove(k);
+                    }
                     if managed {
                         self.identity_pending.extend(keys);
                     }
@@ -6498,6 +6639,7 @@ impl Daemon {
                     }
                     for k in keys {
                         self.identity_pending.remove(&k);
+                        self.gateways.remove(&k);
                     }
                 }
             }
@@ -6653,7 +6795,10 @@ impl Daemon {
     /// Discovery, readiness, probers and active sets; returns the planner
     /// input.
     fn evaluate(&mut self) -> Input {
-        let discovered = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
+        let (discovered, edges) = self.discover();
+        let found = checks::gateway_hidden(&self.cfg, &self.identification, &self.system, &discovered);
+        let found = sip_findings(&found, &events::rfc3339(std::time::SystemTime::now()));
+        self.status_dirty |= replace_detected(&mut self.gateway_findings, found, &mut self.pending_events);
         let mut input = Input::default();
         // The assignments the applied table holds: a path whose uplink
         // newly matched a device waits for the table that names it
@@ -6754,11 +6899,16 @@ impl Daemon {
                             .push(change_event(false, &u.name, key.family, old, new));
                     }
                     let (old, new) = (was.and_then(|r| r.gateway), now.and_then(|r| r.gateway));
-                    if old != new {
+                    if old != new && !edges.contains_key(&key) {
                         self.pending_events
                             .push(change_event(true, &u.name, key.family, old, new));
                     }
                 }
+            }
+            if let (Some(e), Some(u)) = (edges.get(&key), self.cfg.uplink(key.uplink)) {
+                info!(uplink = %u.name, family = %key.family, edge = ?e, "gateway retention");
+                self.pending_events.push(retention_event(&u.name, key.family, e));
+                self.status_dirty = true;
             }
             let reason = d.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
             let transition = p.machine.set_ready(d.ready.is_ok(), reason);
@@ -10168,6 +10318,16 @@ impl Daemon {
                         .map(Instant::from_std)
                         .filter(|at| *at > self.last_pass),
                 )
+                // FR-DISC-3: a settling period's end, a retained gateway's
+                // expiry.
+                .chain({
+                    let (now, boottime_ms) = (Instant::now(), now_ms());
+                    self.gateways
+                        .values()
+                        .filter_map(move |g| g.next_wake(now.into_std(), boottime_ms))
+                        .map(Instant::from_std)
+                        .filter(|at| *at > self.last_pass)
+                })
                 .chain(self.paths.values().filter_map(|p| match p.gateway_wait {
                     Some((since, false)) => Some(since + gateway_warning()),
                     _ => None,

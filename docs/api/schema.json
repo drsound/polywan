@@ -2499,11 +2499,25 @@
             "null"
           ]
         },
+        "gateway_origin": {
+          "description": "How the gateway was obtained (FR-API-6, FR-DISC-3): `discovered`,\n`configured` or `retained`; absent without a gateway (none, or a\ndevice-only next hop).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "ready": {
           "type": "boolean"
         },
         "reason": {
           "type": "string"
+        },
+        "retained_beside": {
+          "description": "While the gateway is retained: the VPN-type interface whose default\nroute replaced the line's.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "since": {
           "description": "Since when the path is in its state (RFC 3339, UTC).",
