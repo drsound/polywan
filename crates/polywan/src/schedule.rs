@@ -119,9 +119,11 @@ pub struct Schedule {
     /// The start of the last round: the prober's measurement once its report
     /// arrived, the dispatch time until then.
     last_start: Option<Instant>,
-    /// When the next round is due under the cadence; `None` before the
-    /// first round, which is due at once.
-    next: Option<Instant>,
+    /// The shortest period of the cadences in effect since the last start:
+    /// the next round is due that long after it (a change of cadence never
+    /// postpones a round, Codex PK12B-C1, C6), counted from the measured
+    /// start once known (C9). Before the first round, due at once.
+    period: Duration,
     /// The round in flight, by its number.
     running: Option<u64>,
     /// An immediate round is pending (triggers coalesce into it).
@@ -135,7 +137,7 @@ impl Schedule {
             periods,
             cadence,
             last_start: None,
-            next: None,
+            period: periods.of(cadence),
             running: None,
             immediate: false,
             next_round: 1,
@@ -172,10 +174,7 @@ impl Schedule {
     }
 
     fn retarget(&mut self) {
-        if let Some(s) = self.last_start {
-            let new = s + self.periods.of(self.cadence);
-            self.next = Some(self.next.map_or(new, |n| n.min(new)));
-        }
+        self.period = self.period.min(self.periods.of(self.cadence));
     }
 
     /// One of FR-PROBE-4's triggers: an immediate round, coalesced with one
@@ -197,7 +196,7 @@ impl Schedule {
         if self.immediate {
             return Some(now);
         }
-        Some(self.next.unwrap_or(now))
+        Some(self.last_start.map_or(now, |s| s + self.period))
     }
 
     /// The number the next started round will have.
@@ -219,24 +218,19 @@ impl Schedule {
         self.running = Some(self.next_round);
         self.next_round += 1;
         self.last_start = Some(now);
-        self.next = Some(now + self.periods.of(self.cadence));
+        self.period = self.periods.of(self.cadence);
         kind
     }
 
-    /// A round's report: whether it is the round in flight. The next round
-    /// is due at the earlier of the deadline set at its dispatch (or by a
-    /// change of cadence since) and the current cadence counted from the
-    /// measured start.
+    /// A round's report: whether it is the round in flight. Its measured
+    /// start replaces the dispatch time: the next round is due the
+    /// shortest period in effect since then after it.
     pub fn ended(&mut self, round: u64, start: Instant) -> bool {
         if self.running != Some(round) {
             return false;
         }
         self.running = None;
         self.last_start = Some(start);
-        // A cadence changed while the round ran never postpones the
-        // deadline set before (Codex PK12B-C6).
-        let new = start + self.periods.of(self.cadence);
-        self.next = Some(self.next.map_or(new, |n| n.min(new)));
         true
     }
 }
@@ -355,18 +349,26 @@ mod tests {
         assert_eq!(s.due(t0), None, "still running");
     }
 
-    /// A cadence that becomes longer while a round runs keeps the deadline
-    /// set at its dispatch (PK12B-C6); the measured start never moves it
-    /// later.
+    /// A cadence that becomes longer while a round runs keeps the shorter
+    /// period (PK12B-C6); every period counts from the measured start,
+    /// never from the dispatch (PK12B-C9).
     #[test]
-    fn a_change_during_a_round_never_postpones() {
+    fn periods_count_from_the_measured_start_and_never_lengthen_mid_round() {
         let t0 = Instant::now();
+        let late = Duration::from_millis(20);
         let mut s = Schedule::new(periods(), Cadence::Normal);
         let id = s.next_round();
         s.started(t0);
         s.set_cadence(Cadence::Standby);
-        s.ended(id, t0 + Duration::from_millis(20));
-        assert_eq!(s.due(t0 + S), Some(t0 + 5 * S));
+        s.ended(id, t0 + late);
+        assert_eq!(s.due(t0 + S), Some(t0 + late + 5 * S));
+        // Unchanged fast cadence: F after the measured start.
+        let mut s = Schedule::new(periods(), Cadence::Fast);
+        let id = s.next_round();
+        s.started(t0);
+        s.ended(id, t0 + late);
+        s.set_cadence(Cadence::Fast);
+        assert_eq!(s.due(t0 + S), Some(t0 + late + 2 * S));
     }
 
     #[test]
