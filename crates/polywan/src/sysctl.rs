@@ -148,6 +148,23 @@ pub fn write(key: &str, value: &str) -> io::Result<()> {
     fs::write(path(key)?, value)
 }
 
+/// [`write`] for the device `ifindex` that has interface name `name` now:
+/// the file is opened first and the device checked after, so that the
+/// write goes to the device checked: a rename re-registers the
+/// interface's settings (`NETDEV_CHANGENAME` in devinet and addrconf), so
+/// the open file should no longer reach another device that took the name
+/// (Codex PK12A-C9; to be measured on a VM, limits catalogue otherwise).
+pub fn write_device(key: &str, value: &str, name: &str, ifindex: u32) -> io::Result<()> {
+    use std::io::Write;
+    let mut f = fs::OpenOptions::new().write(true).open(path(key)?)?;
+    if !is_device(name, ifindex) {
+        return Err(io::Error::other(format!(
+            "{name} is no longer the device the settings are for"
+        )));
+    }
+    f.write_all(value.as_bytes())
+}
+
 /// A setting that differs from what PolyWAN wants.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Difference {
@@ -344,9 +361,11 @@ pub fn rename(manifest: &mut Manifest, renames: &[(String, String)]) {
                 Some((k.clone(), to, v.clone()))
             })
             .collect();
-        for (from, ..) in &moved {
-            map.remove(from);
-        }
+        // Every record of a source or destination name goes: the
+        // destination's earlier owner no longer has the name, also for keys
+        // the renamed device has none of (Codex PK12A-C11).
+        let names: Vec<&str> = renames.iter().flat_map(|(o, n)| [o.as_str(), n.as_str()]).collect();
+        map.retain(|k, _| !names.iter().any(|n| renamed_key(k, n, n).is_some()));
         for (_, to, v) in moved {
             map.insert(to, v);
         }
@@ -692,6 +711,16 @@ interface = "wan0.100"
                 .get("net/ipv4/conf/wan1/rp_filter")
                 .map(String::as_str),
             Some("0")
+        );
+        // A key only the destination name has goes too.
+        m.record_sysctl("net/ipv4/conf/wan3/src_valid_mark", "0", "1");
+        rename(&mut m, &[("wan2".into(), "wan3".into())]);
+        assert!(!m.sysctl_baseline.contains_key("net/ipv4/conf/wan3/src_valid_mark"));
+        assert_eq!(
+            m.sysctl_baseline
+                .get("net/ipv4/conf/wan3/rp_filter")
+                .map(String::as_str),
+            Some("1")
         );
         let s = Setting {
             key: "net/ipv4/conf/wan1/src_valid_mark".into(),

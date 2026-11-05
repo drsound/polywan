@@ -3017,6 +3017,19 @@ impl Daemon {
         snapshot
     }
 
+    /// The names the table is generated with: the identification's; in
+    /// external mode, with the last names of absent devices identified by
+    /// `permanent_mac`, so that the derivation equals the administrator's
+    /// export while a device is merely absent and differs on a rename
+    /// (Fable PK12A-F8).
+    fn table_names(&self) -> nft::Snapshot {
+        if self.cfg.firewall.mode == FirewallMode::External {
+            self.external_snapshot()
+        } else {
+            nft::Snapshot::of(&self.cfg, &self.identification)
+        }
+    }
+
     /// External mode's comparison of the loaded table with the derivation
     /// (FR-FW-2, FR-KS-8, design D11).
     fn compare_external(&mut self, l: &nftctl::Listing) {
@@ -7302,6 +7315,9 @@ impl Daemon {
         self.planned = false;
         self.last_pass = Instant::now();
         self.trials();
+        // The names owed to the manifest, whatever else is pending (Fable
+        // PK12A-F9).
+        self.dispatch_names();
         // FR-REC-3: sysctls before the routes and rules that rely on them.
         if !self.sysctls_pending.is_empty() {
             let global = !self.backing_off(SYSCTL_ATTEMPT);
@@ -7393,7 +7409,7 @@ impl Daemon {
         };
         self.bootstrap_pass();
         let inputs = TableInputs {
-            identified: nft::Snapshot::of(&self.cfg, &self.identification),
+            identified: self.table_names(),
             transports,
             local,
             windows: self.windows.windows(),
@@ -9855,6 +9871,8 @@ impl Daemon {
         if self.cfg.routing.overlay_kill_switch {
             self.overlays.touch_all();
         }
+        // With the new configuration's names (Fable PK12A-F10).
+        self.nft_inputs.identified = self.table_names();
         self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
         // FR-FW-2: the loaded table against the new derivation at once.
         if self.cfg.firewall.mode == FirewallMode::External {
@@ -10130,6 +10148,7 @@ impl Daemon {
                 .backoffs
                 .values()
                 .chain(self.sysctl_retries.values())
+                .chain(self.names_retry.as_ref())
                 .map(|r| r.at)
                 .filter(|at| *at > self.last_pass)
                 .chain(self.notify_retry)

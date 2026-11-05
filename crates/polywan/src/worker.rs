@@ -1258,7 +1258,7 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
                 (SysctlScope::Interface(name), Some(i)) if !sysctl::is_device(name, i) => {
                     Err(format!("{name} is no longer the device the settings are for"))
                 }
-                _ => apply_sysctls(&scope, &settings, manage, dir, &mut manifest),
+                _ => apply_sysctls(&scope, ifindex, &settings, manage, dir, &mut manifest),
             }
             .map(|changed| if repair { changed } else { Vec::new() });
             (
@@ -1515,6 +1515,7 @@ pub fn forget(
 /// warnings only (§4.6). Returns the keys set.
 fn apply_sysctls(
     scope: &SysctlScope,
+    ifindex: Option<u32>,
     settings: &[Setting],
     manage: bool,
     dir: &StateDir,
@@ -1552,7 +1553,11 @@ fn apply_sysctls(
     crate::test_hooks::step(format_args!("set sysctls ({scope})")).map_err(|e| e.to_string())?;
     let mut set = Vec::new();
     for d in diffs {
-        sysctl::write(&d.setting.key, d.setting.value).map_err(|e| format!("{}: {e}", d.setting.display()))?;
+        let written = match (scope, ifindex) {
+            (SysctlScope::Interface(name), Some(i)) => sysctl::write_device(&d.setting.key, d.setting.value, name, i),
+            _ => sysctl::write(&d.setting.key, d.setting.value),
+        };
+        written.map_err(|e| format!("{}: {e}", d.setting.display()))?;
         info!("set {} = {} (was {})", d.setting.display(), d.setting.value, d.current);
         set.push(d.setting.key);
     }
