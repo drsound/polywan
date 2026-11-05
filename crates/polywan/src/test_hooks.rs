@@ -20,6 +20,38 @@ pub fn boottime_shift_ms() -> u64 {
     })
 }
 
+/// `POLYWAN_TEST_SUSPEND_FILE`: a file holding milliseconds that the daemon
+/// takes as time spent suspended, added to `CLOCK_BOOTTIME` and to the
+/// suspend offset (FR-PROBE-4), so that a namespace scenario injects a
+/// resume (design note 12 D6). One value every consumer reads (the State's
+/// check, `state::boottime_ms`, the probers' rounds; Fable PK12-F11), read
+/// outside the State by a thread of its own every 50 ms; it never
+/// decreases.
+#[cfg(feature = "test-hooks")]
+pub fn suspended_ms() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static VALUE: AtomicU64 = AtomicU64::new(0);
+    static WATCH: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    WATCH.get_or_init(|| {
+        let Some(path) = std::env::var_os("POLYWAN_TEST_SUSPEND_FILE") else {
+            return;
+        };
+        let read = move || {
+            if let Some(v) = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse().ok()) {
+                VALUE.fetch_max(v, Ordering::SeqCst);
+            }
+        };
+        read();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+                read();
+            }
+        });
+    });
+    VALUE.load(Ordering::SeqCst)
+}
+
 /// `POLYWAN_TEST_TAILSCALE_SOCKET`: tailscaled's socket instead of
 /// `default`, so that scenarios running side by side each ask their own
 /// tailscaled (design note 9 D15).
@@ -314,6 +346,11 @@ pub fn mail_times(default: crate::mail::Times) -> crate::mail::Times {
 
 #[cfg(not(feature = "test-hooks"))]
 pub fn boottime_shift_ms() -> u64 {
+    0
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn suspended_ms() -> u64 {
     0
 }
 

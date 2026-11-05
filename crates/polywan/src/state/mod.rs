@@ -203,9 +203,10 @@ pub fn boot_id() -> io::Result<String> {
 }
 
 /// `CLOCK_BOOTTIME` in milliseconds, from `/proc/uptime` (which reports it,
-/// suspend included, with centisecond resolution).
+/// suspend included, with centisecond resolution); with the tests' shift
+/// and injected suspend.
 pub fn boottime_ms() -> io::Result<u64> {
-    Ok(uptime_ms()? + crate::test_hooks::boottime_shift_ms())
+    Ok(uptime_ms()? + crate::test_hooks::boottime_shift_ms() + crate::test_hooks::suspended_ms())
 }
 
 /// [`boottime_ms`] as the kernel reports it, without the tests' shift: the
