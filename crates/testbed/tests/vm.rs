@@ -1209,6 +1209,7 @@ fn vm_static_snat_is_translated_as_without_offload() {
                 },
             )?;
             balancing(m, &["wana"], "after the installation")?;
+            settled(m, "after the installation")?;
             let traffic: Vec<(Family, Vec<ConnResult>)> = m.op("vm.traffic", &Traffic { count: 8 })?;
             for (f, r) in &traffic {
                 ensure!(
@@ -1254,6 +1255,26 @@ fn vm_static_snat_is_translated_as_without_offload() {
             Ok(())
         },
     );
+}
+
+/// Waits until PolyWAN applied its desired state and reports nothing
+/// degraded: on the emulated armv7 machine, `nft` runs exceed their 10 s
+/// deadline for a minute or two after a boot (seen since package 8, before
+/// offload), and offload is retried, suspended and resumed meanwhile.
+fn settled(m: &Machine, when: &str) -> Result<()> {
+    let mut last = serde_json::Value::Null;
+    m.wait_for(
+        &format!("PolyWAN's desired state applied {when}"),
+        Duration::from_secs(60),
+        Duration::from_secs(1),
+        || {
+            let s = guest_status(m)?;
+            let done = s["status"] == "ok" && s["generation"]["applied"] == s["generation"]["desired"];
+            last = serde_json::json!({ "status": s["status"], "reasons": s["reasons"], "generation": s["generation"] });
+            Ok(done.then_some(()))
+        },
+    )
+    .with_context(|| format!("{last:#}"))
 }
 
 /// Whether a kernel of `series` (major.minor) sends a flowtable's PPPoE
@@ -2099,7 +2120,10 @@ impl Control {
             Some((want, code)) => ensure!(
                 state == want
                     && reasons.iter().any(|r| r == code)
-                    && warned.iter().any(|w| w.contains(code) && w.contains(chain.as_str())),
+                    // Both reporting paths, each on its own (Codex PK11B-T98).
+                    && ["status: ", "check-config: "].iter().all(|from| warned
+                        .iter()
+                        .any(|w| w.starts_with(from) && w.contains(code) && w.contains(chain.as_str()))),
                 "a rule reachable in {chain}: offload {state} (expected {want}), reasons {reasons:?} (expected \
                  {code}), warnings:\n{}",
                 warned.join("\n")
@@ -2316,8 +2340,12 @@ fn vm_common_rulesets_leave_offload_active() {
                     "docker rm -f tb-serve >/dev/null 2>&1; docker run -d -q --name tb-serve -p 7700:7000 \
                      -v {GUEST_BIN}:/tb:ro alpine:3.22 /tb agent serve >/dev/null"
                 ))?;
+                // Not accelerated because docker0 is not declared, not
+                // because the published port's rules suspend (PK11B-T99).
+                offload_clean(m, &["lan"], "with a port published")?;
                 container_flow(m, "tb-flow", false)?;
                 published_flow(m, case, false)?;
+                offload_clean(m, &["lan"], "after the undeclared bridge's flows")?;
                 let config = polywan_config(&[Uplink::A, Uplink::B], false).replace(
                     "[[downlink]]\ninterface = \"lan\"\n",
                     "[[downlink]]\ninterface = \"lan\"\n\n[[downlink]]\ninterface = \"docker0\"\n",
