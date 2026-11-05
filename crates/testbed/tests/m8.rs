@@ -391,13 +391,15 @@ fn as83_route_steps_within_and_beyond_the_settling_period(fam: Family) -> Result
     let cursor = f.latest_event()?;
     let gap = Duration::from_secs(2);
     let [host, del, vpn] = steps.replace();
-    // FR-DISC-5's bound from the period's end, for the status and for A's
-    // route in table T + 1 (Codex PK12A-C24).
+    // At the period's end, and within FR-DISC-5's 1 s of the change that
+    // began it, for the status and for A's route in table T + 1 (Codex
+    // PK12A-C24).
     let within = |what: &str, from: Instant, at: Instant| {
         let after = at.saturating_duration_since(from);
+        eprintln!("{fam}: {what} after {after:?}");
         assert!(
-            after >= SETTLING - Duration::from_millis(100) && after <= SETTLING + Duration::from_secs(1),
-            "{fam}: {what} at the end of the settling period: {after:?}"
+            after >= SETTLING - Duration::from_millis(100) && after <= Duration::from_secs(1),
+            "{fam}: {what} at the end of the settling period, within 1 s: {after:?}"
         );
     };
     let mon = t.router().monitor_routing()?;
