@@ -1097,7 +1097,7 @@ pub fn flowtables(ruleset: &Value, config: &Resolved, below: &BTreeMap<String, V
                     CheckSeverity::Error,
                     Object::new(ObjectKind::Flowtable, &ft),
                     format!("PolyWAN's flowtable {ft} is left over from an earlier run in managed firewall mode"),
-                    "Run `polywan remove-offload` (or `polywan cleanup` with PolyWAN stopped) to remove it. Why: in external firewall mode PolyWAN installs no flowtable, and this one, left by a run in managed mode whose removal did not complete, still accelerates connections past PolyWAN's line choice and kill switch (FR-CT-2)".to_owned(),
+                    "Stop PolyWAN, run `polywan remove-offload` (or `polywan cleanup`) to remove it, then start PolyWAN again; while PolyWAN runs, `remove-offload` does nothing. Why: in external firewall mode PolyWAN installs no flowtable, and this one, left by a run in managed mode whose removal did not complete, still accelerates connections past PolyWAN's line choice and kill switch (FR-CT-2)".to_owned(),
                 );
             }
             continue;
@@ -2101,7 +2101,7 @@ mod tests {
         );
         assert!(
             own.message
-                .starts_with("Run `polywan remove-offload` (or `polywan cleanup` with PolyWAN stopped)")
+                .starts_with("Stop PolyWAN, run `polywan remove-offload` (or `polywan cleanup`) to remove it")
         );
         let finding = own
             .finding(crate::doc::Channel::CheckConfig, Path::new("/etc/polywan/config.toml"))
