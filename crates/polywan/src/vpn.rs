@@ -137,8 +137,13 @@ pub fn describe(system: &System, r: &ObservedRoute) -> String {
         s += &format!(" nhid {id}");
     }
     for h in &r.nexthops {
-        if let Some(g) = h.gateway {
-            s += &format!(" via {g}");
+        match h.gateway {
+            // `ip route`'s form of `RTA_VIA`.
+            Some(g) if crate::model::Family::of(g) != r.family => {
+                s += &format!(" via {} {g}", if g.is_ipv6() { "inet6" } else { "inet" });
+            }
+            Some(g) => s += &format!(" via {g}"),
+            None => {}
         }
         s += &format!(" dev {}", link_name(system, h.ifindex));
     }
@@ -300,6 +305,14 @@ fn family(cfg: &Resolved, system: &System, vpn_links: &BTreeSet<u32>, f: Family,
                 let why = NotCopied::UnsupportedShape {
                     route: describe(system, w),
                     shape: "a nexthop object",
+                };
+                refuse(w, why, &mut out);
+            }
+            // A gateway of the other family (`RTA_VIA`, Fable PK12-F5).
+            [w] if vpn(w) && w.translated() => {
+                let why = NotCopied::UnsupportedShape {
+                    route: describe(system, w),
+                    shape: "a gateway of the other family",
                 };
                 refuse(w, why, &mut out);
             }

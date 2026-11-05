@@ -15,7 +15,7 @@ use netlink_packet_route::link::{
 };
 use netlink_packet_route::route::{
     RouteAddress, RouteAttribute, RouteFlags, RouteHeader, RouteMessage, RouteNextHop, RouteNextHopFlags,
-    RoutePreference, RouteProtocol, RouteScope, RouteType,
+    RoutePreference, RouteProtocol, RouteScope, RouteType, RouteVia,
 };
 use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleFlags, RuleMessage, RulePortRange, RuleUidRange};
 use netlink_packet_route::{AddressFamily, IpProtocol, RouteNetlinkMessage};
@@ -70,6 +70,17 @@ fn ip(a: &RouteAddress) -> Option<IpAddr> {
     match a {
         RouteAddress::Inet(v) => Some(IpAddr::V4(*v)),
         RouteAddress::Inet6(v) => Some(IpAddr::V6(*v)),
+        _ => None,
+    }
+}
+
+/// `RTA_VIA`: a gateway that may be of the other family (an IPv4 route
+/// through an IPv6 gateway, as NetworkManager's CLAT installs it,
+/// FR-DISC-10).
+fn via(v: &RouteVia) -> Option<IpAddr> {
+    match v {
+        RouteVia::Inet(a) => Some(IpAddr::V4(*a)),
+        RouteVia::Inet6(a) => Some(IpAddr::V6(*a)),
         _ => None,
     }
 }
@@ -404,6 +415,7 @@ impl ObservedRoute {
                 RouteAttribute::Source(s) => src = ip(s),
                 RouteAttribute::PrefSource(s) => source = ip(s),
                 RouteAttribute::Gateway(g) => gateway = ip(g),
+                RouteAttribute::Via(v) => gateway = via(v),
                 RouteAttribute::Oif(i) => oif = Some(*i),
                 RouteAttribute::NhId(i) => nh_id = Some(*i),
                 RouteAttribute::MultiPath(h) => multipath = Some(h),
@@ -425,6 +437,7 @@ impl ObservedRoute {
                     ifindex: h.interface_index,
                     gateway: h.attributes.iter().find_map(|a| match a {
                         RouteAttribute::Gateway(g) => ip(g),
+                        RouteAttribute::Via(v) => via(v),
                         _ => None,
                     }),
                     weight: u16::from(h.hops) + 1,
@@ -493,6 +506,16 @@ impl ObservedRoute {
 
     pub fn is_default(&self) -> bool {
         self.destination.is_none()
+    }
+
+    /// Whether a next hop's gateway is of the other family (`RTA_VIA`):
+    /// a route through translation, such as NetworkManager's CLAT IPv4
+    /// default through an IPv6 gateway (FR-DISC-10). Never a connected
+    /// route, never a gateway of the route's family.
+    pub fn translated(&self) -> bool {
+        self.nexthops
+            .iter()
+            .any(|h| h.gateway.is_some_and(|g| Family::of(g) != self.family))
     }
 
     /// Of `/1` or shorter (IPv4) or `/7` or shorter (IPv6), default routes
@@ -1082,6 +1105,46 @@ mod tests {
             None
         );
         assert_eq!(parse(vec![current]), None, "the current address never stands in");
+    }
+
+    /// FR-DISC-10 (design note 12, PK12-D14, Fable PK12-F5): `RTA_VIA`'s
+    /// gateway of the other family is the hop's gateway, at top level and
+    /// in a multipath hop, so that the route is through translation and
+    /// never a connected route.
+    #[test]
+    fn routes_through_another_family_carry_their_gateway() {
+        let router: std::net::Ipv6Addr = "fe80::1".parse().unwrap();
+        let parse = |m: RouteMessage| {
+            let RouteNetlinkMessage::NewRoute(m) = reparse(RouteNetlinkMessage::NewRoute(m)) else {
+                panic!("a route");
+            };
+            ObservedRoute::parse(&m).unwrap()
+        };
+        let mut m = RouteMessage::default();
+        m.header.address_family = AddressFamily::Inet;
+        m.header.table = 254;
+        m.header.kind = RouteType::Unicast;
+        m.attributes.push(RouteAttribute::Oif(4));
+        m.attributes.push(RouteAttribute::Via(RouteVia::Inet6(router)));
+        let r = parse(m.clone());
+        assert_eq!(r.nexthops[0].gateway, Some(IpAddr::V6(router)));
+        assert!(r.translated() && r.is_default());
+        let mut hop = RouteNextHop::default();
+        hop.interface_index = 4;
+        hop.attributes.push(RouteAttribute::Via(RouteVia::Inet6(router)));
+        m.attributes = vec![RouteAttribute::MultiPath(vec![hop])];
+        let r = parse(m);
+        assert_eq!(r.nexthops[0].gateway, Some(IpAddr::V6(router)));
+        assert!(r.translated());
+        // A native gateway is not through translation.
+        let mut n = RouteMessage::default();
+        n.header.address_family = AddressFamily::Inet;
+        n.header.table = 254;
+        n.header.kind = RouteType::Unicast;
+        n.attributes.push(RouteAttribute::Oif(4));
+        n.attributes
+            .push(RouteAttribute::Gateway(RouteAddress::Inet(Ipv4Addr::new(192, 0, 2, 1))));
+        assert!(!parse(n).translated());
     }
 
     /// Design note 11 D3: what the offload's eligibility reads about a
