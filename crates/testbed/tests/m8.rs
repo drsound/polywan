@@ -1271,7 +1271,7 @@ fn as80_injected_resume_cancels_the_running_round_and_probes_every_path() -> Res
     std::fs::write(&suspend, "10000")?;
     f.wait_log(&t, "resumed from a suspend", 1, Duration::from_secs(2))?;
     f.wait_log(&t, "uplink=1 family=ipv4 canceled=", 1, Duration::from_secs(2))?;
-    f.wait_log(&t, "resume: every ready path probed", 1, Duration::from_secs(3))?;
+    f.wait_log(&t, "resume: ready paths probed waiting=0", 1, Duration::from_secs(3))?;
     std::thread::sleep(Duration::from_secs(3));
     // The resume is seen within 1 s of the injection, 500 ms into A's
     // round; B's next standby round would be about a minute later.
@@ -1287,5 +1287,146 @@ fn as80_injected_resume_cancels_the_running_round_and_probes_every_path() -> Res
         a_path["state"] == "up" && a_path["probing"]["failed_rounds"] == 0,
         "the cancelled round is no failure: {a_path}"
     );
+    Ok(())
+}
+
+/// The daemon log's times (milliseconds of the day, UTC) of the lines that
+/// contain `needle`, in order.
+fn log_times(log: &str, needle: &str) -> Vec<u64> {
+    log.lines()
+        .filter(|l| l.contains(needle))
+        .filter_map(|l| {
+            let t = l.get(11..23)?;
+            let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<u64>().ok();
+            Some(((n(0..2)? * 60 + n(3..5)?) * 60 + n(6..8)?) * 1000 + n(9..12)?)
+        })
+        .collect()
+}
+
+/// AS-05's standby case and AS-80's slow cases, with the default timers:
+/// B (priority 2, standby) failing silently goes `down` within
+/// `standby_interval + (fall − 1) × (F + ε) + timeout × attempts` (64.1 s);
+/// working again, it recovers at the standby cadence within
+/// `rise × standby_interval + timeout × attempts` (182 s) of that moment,
+/// plus ε per round; then, dead again right after one of its standby
+/// rounds (believed `up`), it takes over at once when A fails and goes
+/// `down` within ε + (fall − 1) × (F + ε) + timeout × attempts = 4.2 s of
+/// the trigger (A's first failed round, which probes it at once).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as80_standby_line_failing_recovering_and_entering_use_dead() -> Result<()> {
+    let fam = Family::V4;
+    let t = topology();
+    let ups = [UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B).priority(Some(2))];
+    let mut egress = t.capture_uplinks()?;
+    let mut f = t.prepare_polywan(&polywan::config(&ups, &[fam], &HealthSpec::defaults(), "", ""))?;
+    f.set_env("POLYWAN_LOG", "debug");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_members(&t, fam, &["wana"], Duration::from_secs(10))?;
+    let b_up = |p: &serde_json::Value| p["state"] == "up" && p["probing"]["role"] == "standby";
+    f.wait_path_where(&t, "b", fam, "standby and up", Duration::from_secs(10), b_up)?;
+    // B fails silently while standby.
+    let failed = Instant::now();
+    t.upstream_down(Uplink::B)?;
+    f.wait_path_where(&t, "b", fam, "down", Duration::from_secs(80), |p| p["state"] == "down")?;
+    let took = failed.elapsed();
+    anyhow::ensure!(took <= Duration::from_millis(64_100 + 300), "B down after {took:?}");
+    // B works again: `rise` passed standby rounds.
+    let working = Instant::now();
+    t.upstream_up(Uplink::B)?;
+    f.wait_path_where(&t, "b", fam, "up again", Duration::from_secs(200), |p| {
+        p["state"] == "up"
+    })?;
+    let took = working.elapsed();
+    anyhow::ensure!(
+        took <= Duration::from_millis(182_000 + 300),
+        "B recovered after {took:?}"
+    );
+    let s = f.status()?;
+    anyhow::ensure!(
+        polywan::path(&s, "b", fam)["probing"]["cadence"] == "standby",
+        "B recovered at the standby cadence: {s}"
+    );
+    // B dies right after one of its standby rounds, then A fails.
+    let mark = egress.mark()?;
+    t.wait_for("one of B's standby rounds", Duration::from_secs(65), || {
+        Ok(!bursts(&egress.since(&mark)?, Uplink::B, fam).is_empty())
+    })?;
+    std::thread::sleep(Duration::from_millis(500));
+    t.upstream_down(Uplink::B)?;
+    let cursor = f.latest_event()?;
+    t.upstream_down(Uplink::A)?;
+    f.wait_path_where(&t, "b", fam, "down", Duration::from_secs(15), |p| p["state"] == "down")?;
+    let log = f.log();
+    let a_failed = log_times(&log, "probe round uplink=1 family=ipv4 passed=false");
+    let b_down = log_times(&log, "uplink=2 family=ipv4 from=Up to=Down");
+    let (Some(trigger), Some(down)) = (a_failed.first(), b_down.last()) else {
+        anyhow::bail!("A's failed rounds {a_failed:?}, B's down {b_down:?}");
+    };
+    let took = down.saturating_sub(*trigger);
+    anyhow::ensure!(took <= 4_200, "B down {took} ms after A's first failed round");
+    // B was used at once on A's failure: the active set never waited for
+    // a fresh round of B.
+    let changes = f.events_json(cursor)?;
+    anyhow::ensure!(changes.iter().any(|e| e["type"] == "active_set_changed"), "{changes:?}");
+    t.upstream_up(Uplink::A)?;
+    t.upstream_up(Uplink::B)?;
+    Ok(())
+}
+
+/// AS-80: a drained line is standby, its undrain making it in use starts
+/// its round at once (within ε of the command's return here); under
+/// `all_down_policy = "keep"` with every candidate `down`, every candidate
+/// is in use and probed at the normal cadence.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as80_drain_undrain_and_every_candidate_down() -> Result<()> {
+    let fam = Family::V4;
+    let t = topology();
+    let ups = [UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B).priority(Some(2))];
+    let mut egress = t.capture_uplinks()?;
+    let config = polywan::config(&ups, &[fam], &HealthSpec::defaults(), "all_down_policy = \"keep\"", "");
+    let f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    wait_members(&t, fam, &["wana"], Duration::from_secs(10))?;
+    polywan::succeeded(f.drain("a", true, true)?)?;
+    f.wait_path_where(&t, "a", fam, "drained: standby", Duration::from_secs(3), |p| {
+        p["probing"]["role"] == "standby" && p["probing"]["cadence"] == "standby"
+    })?;
+    f.wait_path_where(&t, "b", fam, "in use", Duration::from_secs(3), |p| {
+        p["probing"]["role"] == "in_use"
+    })?;
+    // Past A's last round at the normal cadence.
+    std::thread::sleep(Duration::from_secs(6));
+    let mark = egress.mark()?;
+    let undrained = Instant::now();
+    polywan::succeeded(f.drain("a", false, false)?)?;
+    let returned = undrained.elapsed();
+    t.wait_for("A's round after the undrain", Duration::from_secs(1), || {
+        Ok(!bursts(&egress.since(&mark)?, Uplink::A, fam).is_empty())
+    })?;
+    let a = bursts(&egress.since(&mark)?, Uplink::A, fam);
+    // Within 1 s of the command, where A's next standby round was about
+    // 55 s away.
+    anyhow::ensure!(a.len() == 1, "one round of A after the undrain: {a:?} ({returned:?})");
+    f.wait_path_where(&t, "a", fam, "in use", Duration::from_secs(2), |p| {
+        p["probing"]["role"] == "in_use" && p["probing"]["rounds"]["immediate"].as_u64() >= Some(1)
+    })?;
+    // Every candidate down under "keep": every one in use.
+    t.upstream_down(Uplink::A)?;
+    t.upstream_down(Uplink::B)?;
+    for u in ["a", "b"] {
+        f.wait_path_where(
+            &t,
+            u,
+            fam,
+            "down and in use, normal cadence",
+            Duration::from_secs(80),
+            |p| p["state"] == "down" && p["probing"]["role"] == "in_use" && p["probing"]["cadence"] == "normal",
+        )?;
+    }
+    t.upstream_up(Uplink::A)?;
+    t.upstream_up(Uplink::B)?;
     Ok(())
 }

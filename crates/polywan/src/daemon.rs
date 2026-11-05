@@ -151,7 +151,17 @@ const SUSPEND_CHECK: Duration = Duration::from_secs(1);
 struct Resume {
     needed: u64,
     dumped: bool,
+    /// Failed dumps since the resume.
+    failed: u8,
 }
+
+/// Failed resynchronisations after which a resume probes on the last view.
+const RESUME_FAILURES: u8 = 3;
+
+/// After a resume's resynchronisation: the paths whose readiness the
+/// resynchronised view leaves in doubt, probed once `evaluate` ran on it
+/// (Codex PK12B-C3); the others are probed at once.
+type ResumePending = BTreeSet<PathKey>;
 
 /// The periods of an uplink's cadences (FR-PROBE-4).
 fn periods(u: &config::ResolvedUplink) -> Periods {
@@ -933,6 +943,7 @@ struct Daemon {
     suspend_epoch: i64,
     next_suspend_check: Instant,
     resume: Option<Resume>,
+    resume_pending: ResumePending,
     system: System,
     state_dir: StateDir,
     manifest: Manifest,
@@ -1735,6 +1746,7 @@ pub async fn run(opts: Options) -> Result<()> {
         suspend_epoch: crate::clock::suspend_offset_ms(),
         next_suspend_check: Instant::now() + SUSPEND_CHECK,
         resume: None,
+        resume_pending: ResumePending::new(),
         system,
         resync_due: interrupted,
         state_dir,
@@ -4886,7 +4898,7 @@ impl Daemon {
                     self.check_suspend();
                 }
                 if r.cancelled || across {
-                    info!(uplink = r.path.uplink.get(), family = %r.path.family, canceled = r.canceled, "probe round cancelled");
+                    info!(uplink = r.path.uplink.get(), family = %r.path.family, canceled = r.canceled + r.samples.len(), "probe round cancelled");
                     self.reschedule();
                     return;
                 }
@@ -4922,7 +4934,7 @@ impl Daemon {
                     (true, false) => Round::Degraded,
                 };
                 debug!(uplink = r.path.uplink.get(), family = %r.path.family, passed = r.passed, reachable = r.reachable, loss = ?p.stats.loss, rtt = ?p.stats.rtt, jitter = ?p.stats.jitter, "probe round");
-                p.last_round = Some(std::time::SystemTime::now());
+                p.last_round = Some(r.ended);
                 p.last_passed = Some(round == Round::Passed);
                 let was_suspected = suspected(&p.machine);
                 let t = p.machine.round(round, h);
@@ -7425,13 +7437,10 @@ impl Daemon {
             match (&wanted, &mut p.prober) {
                 (None, None) => continue,
                 (Some(w), Some((prober, _))) if same(w, prober.spec()) => {
-                    if w.interface != prober.spec().interface && prober.rename(w.interface.clone()).is_err() {
-                        // A prober that takes no command is gone or stuck:
-                        // it is replaced.
-                        warn!(uplink = key.uplink.get(), family = %key.family, "the prober took no rename: replaced");
-                    } else {
-                        continue;
+                    if w.interface != prober.spec().interface {
+                        prober.rename(w.interface.clone());
                     }
+                    continue;
                 }
                 _ => {}
             }
@@ -7525,15 +7534,19 @@ impl Daemon {
             return;
         }
         let now = Instant::now().into_std();
+        // The offset checked with no resume seen: each round's start offset
+        // is at most this (Fable PK12B-F2).
+        let offset = crate::clock::suspend_offset_ms();
         for (key, p) in &mut self.paths {
             let Some((prober, schedule)) = &mut p.prober else {
                 continue;
             };
-            if schedule.due(now).is_none_or(|d| d > now) {
+            if self.resume_pending.contains(key) || schedule.due(now).is_none_or(|d| d > now) {
                 continue;
             }
             let round = schedule.next_round();
-            match prober.command(probe::Command::Start(round)) {
+            let start = probe::Command::Start { round, offset };
+            match prober.command(start) {
                 Ok(()) => {
                     let kind = schedule.started(now);
                     p.rounds[kind.index()] += 1;
@@ -7560,8 +7573,9 @@ impl Daemon {
         }
         let now = Instant::now().into_std();
         self.paths
-            .values()
-            .filter_map(|p| p.prober.as_ref())
+            .iter()
+            .filter(|(k, _)| !self.resume_pending.contains(k))
+            .filter_map(|(_, p)| p.prober.as_ref())
             .filter(|(prober, _)| prober.takes_commands())
             .filter_map(|(_, s)| s.due(now))
             .min()
@@ -7606,23 +7620,48 @@ impl Daemon {
         } else {
             before + 1
         };
-        self.resume = Some(Resume { needed, dumped: false });
+        self.resume = Some(Resume {
+            needed,
+            dumped: false,
+            failed: 0,
+        });
         self.status_dirty = true;
     }
 
-    /// After discovery ran on the resynchronised view: one immediate round
-    /// for every ready path (FR-PROBE-4).
-    fn finish_resume(&mut self) {
+    /// The resume's resynchronisation is applied: an immediate round at once
+    /// for every probed path that discovery on the new view finds ready on
+    /// the same device and source as its prober, without waiting for the
+    /// pass (Codex PK12B-C3); the others once `evaluate` ran, which may
+    /// replace or stop their probers (no round from a stale readiness).
+    fn release_resume(&mut self) {
         if !self.resume.is_some_and(|r| r.dumped) {
             return;
         }
         self.resume = None;
-        for p in self.paths.values_mut() {
-            if let Some((_, schedule)) = &mut p.prober {
-                schedule.immediate();
+        let raw = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
+        self.resume_pending.clear();
+        for (key, p) in &mut self.paths {
+            let Some((prober, schedule)) = &mut p.prober else {
+                continue;
+            };
+            let spec = prober.spec();
+            let same = raw
+                .get(key)
+                .and_then(|d| d.ready.as_ref().ok())
+                .is_some_and(|r| (r.ifindex, r.source) == (spec.ifindex, spec.source));
+            schedule.immediate();
+            if !same {
+                self.resume_pending.insert(*key);
             }
         }
-        info!("resume: every ready path probed");
+        info!(waiting = self.resume_pending.len(), "resume: ready paths probed");
+    }
+
+    /// After `evaluate` ran on the resynchronised view: the paths left in
+    /// doubt are probed (their immediate round is pending), or were
+    /// replaced or stopped by it.
+    fn finish_resume(&mut self) {
+        self.resume_pending.clear();
     }
 
     /// The mark assignment of every configured path: its interface's
@@ -10012,17 +10051,28 @@ impl Daemon {
                 self.resync_flight = false;
                 self.resyncs_done += 1;
                 // A resume waits for an uninterrupted resynchronisation sent
-                // after it; a failed or interrupted one owes the next
-                // (PK12-D9: no round from a stale readiness).
-                let usable = v.as_ref().is_ok_and(|v| !v.interrupted);
+                // after it (PK12-D9: no round from a stale readiness): any
+                // dump the State applies as its view, an interrupted one
+                // included (the owed resynchronisation still follows,
+                // Fable PK12B-F1); after RESUME_FAILURES failed dumps in a
+                // row, the last view, with a warning, rather than no round
+                // at all.
                 if let Some(r) = &mut self.resume
                     && self.resyncs_done >= r.needed
                 {
-                    if usable {
+                    if v.is_ok() {
                         r.dumped = true;
                     } else {
-                        r.needed = self.resyncs_done + 1;
-                        self.resync_due = true;
+                        r.failed += 1;
+                        if r.failed >= RESUME_FAILURES {
+                            warn!(
+                                "after a resume, the view could not be read again: the paths are probed on the view read before"
+                            );
+                            r.dumped = true;
+                        } else {
+                            r.needed = self.resyncs_done + 1;
+                            self.resync_due = true;
+                        }
                     }
                 }
                 if v.is_ok() {
@@ -10059,6 +10109,7 @@ impl Daemon {
                 if std::mem::take(&mut self.resync_again) {
                     self.request_resync();
                 }
+                self.release_resume();
                 self.dirty = true;
             }
             observer::Observed::Reread(r) => {

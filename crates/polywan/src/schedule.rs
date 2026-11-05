@@ -126,9 +126,6 @@ pub struct Schedule {
     running: Option<u64>,
     /// An immediate round is pending (triggers coalesce into it).
     immediate: bool,
-    /// The last round ended: the next deadline follows the cadence set
-    /// after its result, not the earliest of the old and the new.
-    rebase: bool,
     next_round: u64,
 }
 
@@ -141,7 +138,6 @@ impl Schedule {
             next: None,
             running: None,
             immediate: false,
-            rebase: false,
             next_round: 1,
         }
     }
@@ -163,15 +159,14 @@ impl Schedule {
         }
     }
 
-    /// The cadence the path's role, family and last result give. After a
-    /// round's end the next round follows it from that round's start;
-    /// otherwise a change never postpones a round already due earlier.
+    /// The cadence the path's role, family and last result give. A change
+    /// applies from the next round start and never postpones a round
+    /// already due earlier: the next round stays at the earlier of its
+    /// deadline and the new cadence's, also after the result that ends the
+    /// fast cadence (Codex PK12B-C1).
     pub fn set_cadence(&mut self, cadence: Cadence) {
-        let changed = cadence != self.cadence;
-        self.cadence = cadence;
-        if std::mem::take(&mut self.rebase) {
-            self.next = self.last_start.map(|s| s + self.periods.of(cadence));
-        } else if changed {
+        if cadence != self.cadence {
+            self.cadence = cadence;
             self.retarget();
         }
     }
@@ -228,9 +223,9 @@ impl Schedule {
         kind
     }
 
-    /// A round's report: whether it is the round in flight. Its actual start
-    /// replaces the dispatch time; the cadence set next places the round
-    /// after it.
+    /// A round's report: whether it is the round in flight. Its measured
+    /// start replaces the dispatch time, from which the next round's
+    /// deadline is counted.
     pub fn ended(&mut self, round: u64, start: Instant) -> bool {
         if self.running != Some(round) {
             return false;
@@ -238,15 +233,7 @@ impl Schedule {
         self.running = None;
         self.last_start = Some(start);
         self.next = Some(start + self.periods.of(self.cadence));
-        self.rebase = true;
         true
-    }
-
-    /// The round in flight is lost without a report (its command could not
-    /// be delivered, or its prober was replaced): nothing runs, and the
-    /// round's place stays as dispatched.
-    pub fn lost(&mut self) {
-        self.running = None;
     }
 }
 
@@ -314,7 +301,8 @@ mod tests {
     }
 
     /// After a failed round of an `up` path, the next starts F after it; a
-    /// pass returns to the role's cadence from that round's start.
+    /// pass returns to the role's cadence from the next round start: the
+    /// round already due F later is not postponed (PK12B-C1).
     #[test]
     fn fast_rounds_follow_a_failed_round_and_end_on_a_pass() {
         let t0 = Instant::now();
@@ -322,11 +310,9 @@ mod tests {
         round(&mut s, t0, S, Cadence::Fast);
         assert_eq!(s.due(t0 + S), Some(t0 + 2 * S));
         assert_eq!(round(&mut s, t0 + 2 * S, S, Cadence::Normal), Start::Fast);
-        assert_eq!(
-            s.due(t0 + 3 * S),
-            Some(t0 + 7 * S),
-            "normal from the passing round's start"
-        );
+        assert_eq!(s.due(t0 + 3 * S), Some(t0 + 4 * S), "the round already due");
+        assert_eq!(round(&mut s, t0 + 4 * S, S, Cadence::Normal), Start::Normal);
+        assert_eq!(s.due(t0 + 5 * S), Some(t0 + 9 * S), "then the normal cadence");
     }
 
     /// An immediate round starts at once; during a round, at its end; the
@@ -362,9 +348,7 @@ mod tests {
         s.started(t0);
         assert!(!s.ended(id + 1, t0));
         assert_eq!(s.running(), Some(id));
-        s.lost();
-        assert_eq!(s.due(t0), Some(t0 + 5 * S), "the lost round keeps its place");
-        assert!(!s.ended(id, t0), "and its late report is not taken");
+        assert_eq!(s.due(t0), None, "still running");
     }
 
     /// The prober's measured start replaces the dispatch time.

@@ -93,7 +93,12 @@ async fn one_round(s: Spec) -> probe::RoundReport {
 async fn round_cancelled(s: Spec, cancel_after: Option<Duration>) -> probe::RoundReport {
     let (tx, mut rx) = mpsc::channel(4);
     let prober = probe::spawn(s, tx);
-    prober.command(probe::Command::Start(1)).unwrap();
+    prober
+        .command(probe::Command::Start {
+            round: 1,
+            offset: polywan::clock::suspend_offset_ms(),
+        })
+        .unwrap();
     if let Some(after) = cancel_after {
         tokio::time::sleep(after).await;
         prober.command(probe::Command::Cancel(1)).unwrap();

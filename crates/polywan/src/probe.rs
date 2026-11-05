@@ -83,7 +83,7 @@ pub struct Spec {
     pub path: PathKey,
     pub generation: u64,
     /// The device's current name, which a rename changes without a new
-    /// generation ([`Command::Rename`]).
+    /// generation ([`Prober::rename`]).
     pub interface: String,
     /// The interface's index when the prober starts: an interface recreated
     /// under the same name is a new generation (FR-PROBE-3), since sockets
@@ -118,6 +118,9 @@ pub struct RoundReport {
     /// The whole round was cancelled by [`Command::Cancel`]: no outcome, its
     /// attempts counted in `canceled` (FR-PROBE-3).
     pub cancelled: bool,
+    /// When the round ended, as the prober saw it: a report queued across
+    /// a suspend keeps its time (FR-API-6's last completed round).
+    pub ended: std::time::SystemTime,
     /// The suspend offset at the round's start and end
     /// ([`crate::clock`]): a round that ran across a suspend is cancelled
     /// on receipt (PK12-D9).
@@ -142,16 +145,17 @@ pub struct StartError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Run this round now; rounds never overlap, the State sends the next
-    /// one only after the report of the previous one.
-    Start(u64),
+    /// one only after the report of the previous one. `offset` is the
+    /// suspend offset the State last accepted: the round's start offset is
+    /// the lower of it and the prober's own reading, so that a round
+    /// commanded before a suspend and started after it is still seen as
+    /// across it (Fable PK12B-F2).
+    Start { round: u64, offset: i64 },
     /// Cancel this round if it is running (a resume, FR-PROBE-4).
     Cancel(u64),
-    /// The device's new name, for the sockets opened from now on.
-    Rename(String),
 }
 
-/// Commands waiting for the prober: a start and a cancellation at most, and
-/// renames, which are rare.
+/// Commands waiting for the prober: a start and a cancellation at most.
 const COMMANDS: usize = 8;
 
 pub enum Report {
@@ -166,6 +170,9 @@ pub enum Report {
 /// commands.
 pub struct Prober {
     spec: Spec,
+    /// Shared with the task: a rename is seen by the next socket at once
+    /// (Codex PK12B-C2).
+    name: Arc<Name>,
     commands: mpsc::Sender<Command>,
     _task: AbortOnDrop,
 }
@@ -189,9 +196,9 @@ impl Prober {
 
     /// A rename of the same device (FR-DISC-1): the sockets opened from now
     /// on bind the new name; health, window and schedule are unchanged.
-    pub fn rename(&mut self, name: String) -> Result<(), mpsc::error::TrySendError<Command>> {
+    pub fn rename(&mut self, name: String) {
         self.spec.interface.clone_from(&name);
-        self.commands.try_send(Command::Rename(name))
+        *self.name.lock().unwrap_or_else(|e| e.into_inner()) = name;
     }
 }
 
@@ -200,13 +207,15 @@ impl Prober {
 /// the returned prober aborts both.
 pub fn spawn<T: From<Report> + Send + 'static>(spec: Spec, tx: mpsc::Sender<T>) -> Prober {
     let (commands, rx) = mpsc::channel(COMMANDS);
+    let name = Arc::new(Name::new(spec.interface.clone()));
     let task = {
         let spec = spec.clone();
+        let name = Arc::clone(&name);
         tokio::spawn(async move {
             let (path, generation) = (spec.path, spec.generation);
             let inner_tx = tx.clone();
             let mut inner = AbortOnDrop(tokio::spawn(async move {
-                if let Err(error) = run(spec.clone(), rx, &inner_tx).await {
+                if let Err(error) = run(spec.clone(), &name, rx, &inner_tx).await {
                     let _ = inner_tx
                         .send(T::from(Report::Failed(StartError {
                             path: spec.path,
@@ -225,6 +234,7 @@ pub fn spawn<T: From<Report> + Send + 'static>(spec: Spec, tx: mpsc::Sender<T>) 
     };
     Prober {
         spec,
+        name,
         commands,
         _task: AbortOnDrop(task),
     }
@@ -236,12 +246,12 @@ type Name = Mutex<String>;
 
 async fn run<T: From<Report>>(
     spec: Spec,
+    name: &Name,
     mut commands: mpsc::Receiver<Command>,
     tx: &mpsc::Sender<T>,
 ) -> io::Result<()> {
-    let name = Name::new(spec.interface.clone());
     let icmp = if spec.targets.iter().any(|t| matches!(t, Target::Icmp(_))) {
-        Some(Arc::new(Icmp::new(&spec, &name)?))
+        Some(Arc::new(Icmp::new(&spec, name)?))
     } else {
         None
     };
@@ -249,39 +259,35 @@ async fn run<T: From<Report>>(
         let i = Arc::clone(i);
         AbortOnDrop(tokio::spawn(async move { i.read_loop().await }))
     });
-    let set_name = |n: String| *name.lock().unwrap_or_else(|e| e.into_inner()) = n;
     loop {
-        let id = match commands.recv().await {
+        let (id, commanded) = match commands.recv().await {
             None => return Ok(()),
-            Some(Command::Start(id)) => id,
-            Some(Command::Rename(n)) => {
-                set_name(n);
-                continue;
-            }
+            Some(Command::Start { round, offset }) => (round, offset),
             // A cancellation that arrives after its round's end.
             Some(Command::Cancel(_)) => continue,
         };
         let started = Instant::now();
-        let offset = crate::clock::suspend_offset_ms();
+        let offset = commanded.min(crate::clock::suspend_offset_ms());
         let tally = Tally::default();
         let outcome = {
             // Dropping the round cancels its open attempts.
-            let running = round(&spec, &name, icmp.as_deref(), &tally);
+            let running = round(&spec, name, icmp.as_deref(), &tally);
             tokio::pin!(running);
             loop {
                 tokio::select! {
                     r = &mut running => break Some(r),
                     c = commands.recv() => match c {
                         None => return Ok(()),
-                        Some(Command::Rename(n)) => set_name(n),
                         Some(Command::Cancel(r)) if r == id => break None,
                         Some(_) => {}
                     },
                 }
             }
         };
+        let ended = std::time::SystemTime::now();
         let offsets = (offset, crate::clock::suspend_offset_ms());
-        let report = tally.report(&spec, id, (started.into_std(), offsets), outcome);
+        let mut report = tally.report(&spec, id, (started.into_std(), offsets), outcome);
+        report.ended = ended;
         if tx.send(T::from(Report::Round(report))).await.is_err() {
             return Ok(());
         }
@@ -324,6 +330,7 @@ impl Tally {
             round,
             started,
             cancelled: outcome.is_none(),
+            ended: std::time::SystemTime::now(),
             offsets,
             passed,
             reachable,
