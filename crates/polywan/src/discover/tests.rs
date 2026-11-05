@@ -1020,4 +1020,59 @@ gateway = "192.0.2.1"
             Err(Reason::GatewayLost)
         );
     }
+
+    #[test]
+    fn fable_f13_f14_f16_f17_advertised_validity_and_restart_inputs() {
+        let cfg = config::resolved(CONFIG_V6);
+        // An advertised route installed without an expiry (F14).
+        let with = system6();
+        let without = without_default(with.clone());
+        let router: std::net::Ipv6Addr = "fe80::1".parse().unwrap();
+        let t0 = Instant::now();
+        let eval6 = |m: &mut Memory, s: &System, t: u64, vpn: Option<&str>| {
+            let mut d = run(&cfg, s).remove(&key6(1)).unwrap();
+            let learnt = last_gateway(&cfg, s, 249, Family::V6, &d, t);
+            let cx = Context {
+                system: s,
+                now: t0 + Duration::from_millis(t),
+                boottime_ms: t,
+                vpn,
+            };
+            m.apply(&mut d, learnt, &cx);
+            d
+        };
+        let mut m = Memory::default();
+        eval6(&mut m, &with, 0, None);
+        let l = m.last.clone().unwrap();
+        assert!(l.advertised && l.ra_expiry_ms.is_none(), "{l:?}");
+        // Settling and retention apply; the listener's validity survives a
+        // ready pass; a zero lifetime ends it.
+        assert!(eval6(&mut m, &without, 10, None).ready.is_ok(), "settling");
+        assert!(eval6(&mut m, &without, 20, Some("tun0")).retained.is_some());
+        assert!(m.advertisement(5, router, 60, 30, false));
+        eval6(&mut m, &with, 40, None);
+        assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, Some(60_030));
+        // F13: a passed expiry wakes in the past, not at once.
+        assert!(eval6(&mut m, &without, 50, Some("tun0")).retained.is_some());
+        let woke = m.next_wake(t0 + Duration::from_secs(70), 70_000).unwrap();
+        assert!(woke < t0 + Duration::from_secs(70), "{woke:?}");
+        // F17: a revocation seen before the route's deletion stays.
+        let mut m = Memory::default();
+        eval6(&mut m, &with, 0, None);
+        assert!(m.advertisement(5, router, 0, 5, true));
+        eval6(&mut m, &with, 10, None);
+        assert_eq!(
+            eval6(&mut m, &without, 20, Some("tun0")).ready,
+            Err(Reason::GatewayLost)
+        );
+        // F16: the source with its prefix also while the carrier is lost.
+        let mut down = with.clone();
+        down.links.get_mut(&5).unwrap().lower_up = false;
+        let d = run(&cfg, &down).remove(&key6(1)).unwrap();
+        assert_eq!(d.ready, Err(Reason::CarrierLost));
+        assert_eq!(
+            d.source.map(|p| (p.address, p.len)),
+            Some((v6("2001:db8:a:ffff::1234"), 64))
+        );
+    }
 }

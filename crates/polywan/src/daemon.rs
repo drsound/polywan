@@ -3980,6 +3980,13 @@ impl Daemon {
             && !bridge_family
         {
             self.overlays.new_incarnation(l.header.index);
+            // Also when the identification sees no change (a device
+            // recreated with its index across an overrun, Fable PK12A-F18).
+            for g in self.gateways.values_mut() {
+                if g.last_on(l.header.index) {
+                    g.new_incarnation();
+                }
+            }
         }
         // A WireGuard overlay's link, or another program's rule (D5, PK9-F14).
         match &change {

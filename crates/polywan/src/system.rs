@@ -123,7 +123,7 @@ impl Scope {
     /// with a gateway towards global destinations not through an uplink
     /// (FR-KS-1's interfaces outside the kill switch), those through a
     /// declared overlay (FR-KS-12's cut), those with a TOS (FR-OFL-7's
-    /// routing causes), and host routes (FR-DISC-3's cold-start diagnostic
+    /// routing causes), and host routes through an uplink (FR-DISC-3's cold-start diagnostic
     /// offers the gateway of a VPN client's route to its server, PK12-D4).
     pub fn keeps(&self, r: &ObservedRoute) -> bool {
         match r.table {
@@ -137,8 +137,10 @@ impl Scope {
                         && r.nexthops.iter().all(|h| !self.uplink_indexes.contains(&h.ifindex)))
                     || r.nexthops.iter().any(|h| self.overlay_indexes.contains(&h.ifindex))
                     || r.tos != 0
-                    || r.destination
+                    || (r
+                        .destination
                         .is_some_and(|(a, len)| len == crate::netlink::msg::host_len(a))
+                        && r.nexthops.iter().any(|h| self.uplink_indexes.contains(&h.ifindex)))
             }
             _ => true,
         }

@@ -115,7 +115,12 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::UnboundedSender<Advertisement>) {
                 {
                     read += 1;
                     if let Some(a) = from.and_then(|from| advertisement(&buf[..len.min(HEADER_LEN)], &from, hops, received_ms)) {
-                        coalesce(&mut pending, &mut overflowed, a);
+                        // A revocation at once, once per pair and window:
+                        // the kernel deletes the route as it processes the
+                        // advertisement (Fable PK12A-F17).
+                        if coalesce(&mut pending, &mut overflowed, a) {
+                            let _ = tx.send(a);
+                        }
                         due.get_or_insert_with(|| Instant::now() + WINDOW);
                     }
                 }
@@ -145,25 +150,31 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::UnboundedSender<Advertisement>) {
 
 /// Adds `a` to the window's reports: the latest lifetime and receipt
 /// time, a revocation kept; one a full window cannot hold, as an overflow
-/// of its interface when it revokes.
+/// of its interface when it revokes. Returns whether `a` is the pair's
+/// first revocation of the window, which is reported at once too.
 fn coalesce(
     pending: &mut BTreeMap<(u32, Ipv6Addr), Advertisement>,
     overflowed: &mut BTreeMap<u32, u64>,
     a: Advertisement,
-) {
+) -> bool {
     let full = pending.len() >= PAIRS;
     match pending.get_mut(&(a.ifindex, a.router)) {
         Some(p) => {
+            let first = a.revoked && !p.revoked;
             let revoked = p.revoked || a.revoked;
             *p = Advertisement { revoked, ..a };
+            first
         }
         None if !full => {
             pending.insert((a.ifindex, a.router), a);
+            a.revoked
         }
-        None if a.revoked => {
-            overflowed.insert(a.ifindex, a.received_ms);
+        None => {
+            if a.revoked {
+                overflowed.insert(a.ifindex, a.received_ms);
+            }
+            false
         }
-        None => {}
     }
 }
 
@@ -250,8 +261,9 @@ mod tests {
             overflow: false,
         };
         let mut over = BTreeMap::new();
-        coalesce(&mut pending, &mut over, a(1800, 1));
-        coalesce(&mut pending, &mut over, a(0, 2));
+        assert!(!coalesce(&mut pending, &mut over, a(1800, 1)));
+        assert!(coalesce(&mut pending, &mut over, a(0, 2)), "a revocation at once");
+        assert!(!coalesce(&mut pending, &mut over, a(0, 3)), "once per window");
         coalesce(&mut pending, &mut over, a(600, 3));
         let got = pending[&(7, ll())];
         assert_eq!((got.lifetime_s, got.received_ms, got.revoked), (600, 3, true));

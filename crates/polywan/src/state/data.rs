@@ -118,8 +118,11 @@ pub struct LastGateway {
     pub basis: Reachability,
     /// The path's source address with its prefix length.
     pub source: Prefix,
+    /// Learnt from a Router Advertisement.
+    pub advertised: bool,
     /// For a gateway learnt from a Router Advertisement: the absolute end
-    /// of its validity on `CLOCK_BOOTTIME`, in milliseconds.
+    /// of its validity on `CLOCK_BOOTTIME`, in milliseconds, absent while
+    /// unknown.
     pub ra_expiry_boottime_ms: Option<u64>,
 }
 
@@ -331,6 +334,7 @@ mod tests {
                     address: "2001:db8::2".parse().unwrap(),
                     len: 64,
                 },
+                advertised: true,
                 ra_expiry_boottime_ms: Some(1_800_000),
             }),
         };

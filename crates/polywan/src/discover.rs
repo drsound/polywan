@@ -143,9 +143,6 @@ fn discover_path(
         retained: None,
     };
 
-    if !link.usable() {
-        return discovered(Err(Reason::CarrierLost), None);
-    }
     let source = match p.source {
         AutoOr::Static(s) => {
             let present = system
@@ -156,17 +153,25 @@ fn discover_path(
         }
         AutoOr::Auto => auto_source(&on_link, |a| on_network(system, family, ifindex, a)),
     };
+    // The source with its prefix, also while the carrier is lost, so that a
+    // restart during a carrier loss restores the last gateway (Fable
+    // PK12A-F16).
+    let with_prefix = source.and_then(|source| {
+        system
+            .addresses
+            .get(&(ifindex, source))
+            .or_else(|| system.addresses.values().find(|a| a.address == source))
+            .map(|a| Prefix {
+                address: source,
+                len: a.prefix_len,
+            })
+    });
+    if !link.usable() {
+        return discovered(Err(Reason::CarrierLost), with_prefix);
+    }
     let Some(source) = source else {
         return discovered(Err(Reason::AddressLost), None);
     };
-    let with_prefix = system
-        .addresses
-        .get(&(ifindex, source))
-        .or_else(|| system.addresses.values().find(|a| a.address == source))
-        .map(|a| Prefix {
-            address: source,
-            len: a.prefix_len,
-        });
     let hop = match p.gateway {
         AutoOr::Static(gw) => {
             let reachable = p.gateway_onlink || connected(system, family, ifindex, gw);
@@ -349,12 +354,11 @@ pub fn last_gateway(
         }
     };
     let ra = u8::from(netlink_packet_route::route::RouteProtocol::Ra);
-    let ra_expiry_ms = (family == Family::V6 && (route.protocol == ra || route.expires_at.is_some())).then(|| {
-        // A route of the kernel's protocol without a known expiry is read
-        // within a clock tick of it (see `Daemon::router_advertisement`).
-        let left = route.expires_at.map_or(0, |t| {
-            t.saturating_duration_since(std::time::Instant::now()).as_millis()
-        });
+    let advertised = family == Family::V6 && (route.protocol == ra || route.expires_at.is_some());
+    // A route without an expiry leaves the validity unknown: the router's
+    // advertisements then give it (Fable PK12A-F14).
+    let ra_expiry_ms = route.expires_at.filter(|_| advertised).map(|t| {
+        let left = t.saturating_duration_since(std::time::Instant::now()).as_millis();
         boottime_ms + u64::try_from(left).unwrap_or(u64::MAX)
     });
     Some(retain::Learnt {
@@ -363,6 +367,7 @@ pub fn last_gateway(
         onlink,
         source,
         basis,
+        advertised,
         ra_expiry_ms,
     })
 }

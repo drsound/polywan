@@ -45,6 +45,12 @@ pub struct Learnt {
     pub onlink: bool,
     pub source: Prefix,
     pub basis: Reachability,
+    /// Learnt from a Router Advertisement: its validity follows the
+    /// router's advertisements.
+    pub advertised: bool,
+    /// The end of its validity, `None` while unknown (an advertised route
+    /// installed without an expiry: ended only by a zero lifetime, Fable
+    /// PK12A-F14).
     pub ra_expiry_ms: Option<u64>,
 }
 
@@ -56,6 +62,7 @@ impl Learnt {
             onlink: self.onlink,
             basis: self.basis.clone(),
             source: self.source,
+            advertised: self.advertised,
             ra_expiry_boottime_ms: self.ra_expiry_ms,
         }
     }
@@ -69,6 +76,7 @@ impl Learnt {
             onlink: r.onlink,
             source: r.source,
             basis: r.basis.clone(),
+            advertised: r.advertised,
             ra_expiry_ms: r.ra_expiry_boottime_ms,
         };
         (!l.expired(boottime_ms)).then_some(l)
@@ -155,6 +163,11 @@ pub struct Memory {
     /// The last gateway whose validity ended (FR-DISC-3: expiry and
     /// revocation take effect at once).
     ended: Option<IpAddr>,
+    /// A zero lifetime from the last gateway's router (interface, router,
+    /// receipt time), kept across ready passes until the router advertises
+    /// a lifetime again: the kernel's deletion of the route may be seen
+    /// after it (Fable PK12A-F17).
+    revoked: Option<(u32, IpAddr, u64)>,
 }
 
 impl Memory {
@@ -172,6 +185,22 @@ impl Memory {
         let old = self.current.and_then(|c| c.gateway);
         match d.ready {
             Ok(_) => {
+                let mut learnt = learnt;
+                if let Some(n) = learnt.as_mut() {
+                    // The listener's validity of the same gateway, when the
+                    // route gives none (Fable PK12A-F14), and a revocation.
+                    if n.ra_expiry_ms.is_none()
+                        && let Some(o) = &self.last
+                        && (o.ifindex, o.gateway) == (n.ifindex, n.gateway)
+                    {
+                        n.ra_expiry_ms = o.ra_expiry_ms;
+                    }
+                    if let Some((i, g, at)) = self.revoked
+                        && (i, g) == (n.ifindex, n.gateway)
+                    {
+                        n.ra_expiry_ms = Some(at);
+                    }
+                }
                 self.last = learnt;
                 self.ended = None;
                 self.settling = None;
@@ -305,8 +334,14 @@ impl Memory {
         revoked: bool,
     ) -> bool {
         let Some(l) = self.last.as_mut() else { return false };
-        if l.ifindex != ifindex || l.gateway != IpAddr::V6(router) || l.ra_expiry_ms.is_none() {
+        if l.ifindex != ifindex || l.gateway != IpAddr::V6(router) || !l.advertised {
             return false;
+        }
+        let zero = revoked || lifetime_s == 0;
+        if zero {
+            self.revoked = Some((ifindex, l.gateway, received_ms));
+        } else if self.revoked.is_some_and(|(i, g, _)| (i, g) == (ifindex, l.gateway)) {
+            self.revoked = None;
         }
         // Expired before this advertisement: never revived (Codex
         // PK12A-C15).
@@ -314,7 +349,7 @@ impl Memory {
             self.drop_expired(received_ms);
             return true;
         }
-        let end = if revoked || lifetime_s == 0 {
+        let end = if zero {
             received_ms
         } else {
             received_ms + u64::from(lifetime_s) * 1000
@@ -332,7 +367,15 @@ impl Memory {
             .as_ref()
             .filter(|_| self.retained.is_some() || self.settling.is_some())
             .and_then(|l| l.ra_expiry_ms)
-            .map(|e| now + Duration::from_millis(e.saturating_sub(boottime_ms)));
+            // Absolute, a passed expiry in the past, so that the event
+            // loop's filter by the last pass holds (Fable PK12A-F13).
+            .map(|e| {
+                if e >= boottime_ms {
+                    now + Duration::from_millis(e - boottime_ms)
+                } else {
+                    now.checked_sub(Duration::from_millis(boottime_ms - e)).unwrap_or(now)
+                }
+            });
         self.settling.map(|(until, ..)| until).into_iter().chain(expiry).min()
     }
 
@@ -343,7 +386,7 @@ impl Memory {
     /// memory changed.
     pub fn overflow(&mut self, ifindex: u32, received_ms: u64) -> bool {
         match self.last.as_mut() {
-            Some(l) if l.ifindex == ifindex && l.ra_expiry_ms.is_some() => {
+            Some(l) if l.ifindex == ifindex && l.advertised => {
                 l.ra_expiry_ms = Some(received_ms);
                 self.drop_expired(received_ms);
                 true
@@ -360,6 +403,11 @@ impl Memory {
             retained: self.retained.take(),
             ..Memory::default()
         };
+    }
+
+    /// Whether the memory concerns the device `ifindex`.
+    pub fn last_on(&self, ifindex: u32) -> bool {
+        self.last.as_ref().is_some_and(|l| l.ifindex == ifindex) || self.current.is_some_and(|c| c.ifindex == ifindex)
     }
 
     /// Whether the gateway is retained.
