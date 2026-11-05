@@ -188,7 +188,11 @@ pub struct InterfaceOffload {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct DownlinkStatus {
-    pub interface: String,
+    /// As an uplink's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(flatten)]
+    pub identity: IdentityStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offload: Option<InterfaceOffload>,
 }
@@ -582,12 +586,104 @@ pub struct Generations {
     pub applied: u64,
 }
 
+/// A configured interface's identity and the device it matches (FR-API-6,
+/// FR-DISC-1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct IdentityStatus {
+    /// `interface` or `permanent_mac`: the key the configuration names it
+    /// with.
+    pub identity: &'static str,
+    /// The configured value: the interface name or the permanent address.
+    pub configured: String,
+    /// The matched device; absent while none is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceStatus>,
+    /// Why no device is matched: `no_device` or `identity_conflict`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unmatched: Option<&'static str>,
+    /// With `no_device`: whether a matching device has been seen since the
+    /// daemon started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen: Option<bool>,
+    /// With `identity_conflict`: the devices concerned, by name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conflicting: Vec<String>,
+}
+
+impl IdentityStatus {
+    /// A block's identity in `identification`; `seen`, whether a device
+    /// matched it since the daemon started.
+    pub fn of(
+        identification: &crate::identify::Identification,
+        block: crate::identify::Block,
+        seen: bool,
+    ) -> (Option<String>, IdentityStatus) {
+        use crate::identify::{Conflict, Match};
+        let entry = identification.entries.get(&block);
+        let (key, configured) = entry.map_or(("interface", String::new()), |e| {
+            (e.identity.key(), e.identity.to_string())
+        });
+        let matched = entry.map(|e| &e.matched);
+        let conflicting = identification
+            .conflicts
+            .iter()
+            .filter_map(|c| match c {
+                Conflict::SharedAddress { block: b, devices, .. } if *b == block => {
+                    Some(devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>())
+                }
+                Conflict::SharedDevice { device, blocks } if blocks.contains(&block) => Some(vec![device.name.clone()]),
+                _ => None,
+            })
+            .flatten()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let status = IdentityStatus {
+            identity: key,
+            configured,
+            device: match matched {
+                Some(Match::Device(d)) => Some(DeviceStatus {
+                    name: d.name.clone(),
+                    permanent_address: d.permanent_text(),
+                }),
+                _ => None,
+            },
+            unmatched: match matched {
+                Some(Match::Absent) | None => Some("no_device"),
+                Some(Match::Conflict) => Some("identity_conflict"),
+                Some(Match::Device(_)) => None,
+            },
+            seen: matches!(matched, Some(Match::Absent) | None).then_some(seen),
+            conflicting,
+        };
+        (identification.name(block).map(str::to_owned), status)
+    }
+}
+
+/// A matched device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DeviceStatus {
+    pub name: String,
+    /// Its permanent hardware address (`IFLA_PERM_ADDRESS`), absent when the
+    /// kernel reports none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permanent_address: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct UplinkStatus {
     pub name: String,
     pub id: u8,
-    pub interface: String,
+    /// The name PolyWAN uses for its device (FR-CFG-12); absent while a
+    /// device identified by `permanent_mac` is not matched, and in an
+    /// identity conflict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(flatten)]
+    pub identity: IdentityStatus,
     pub drained: bool,
     /// Offload's use of it (FR-OFL-3), while the offload engine runs.
     #[serde(skip_serializing_if = "Option::is_none")]

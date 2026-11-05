@@ -22,7 +22,7 @@
 //! dumps never wait behind `nft` or manifest writes nor delay them
 //! (design note 10 D3).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -238,6 +238,17 @@ pub enum PersistJob {
     Overlays(state::OverlayRecord),
     /// A health checkpoint; only the latest waiting one is written.
     Checkpoint(Box<Checkpoint>),
+    /// The identification's names in the manifest (FR-DISC-1, IMPL-5): the
+    /// last name matched for each configured permanent address, and the
+    /// recorded settings of devices renamed under the same incarnation
+    /// moved from the old name to the new one (PK12-D20), queued before any
+    /// setting is written under the new name. The lane's manifest takes
+    /// them even when the write fails: its next write carries them.
+    Names {
+        seq: u64,
+        last_names: BTreeMap<String, String>,
+        renames: Vec<(String, String)>,
+    },
     /// Logs the FR-SYS-3 warning about a missing IPv6 gateway, with the
     /// causes read from the interface's settings.
     GatewayWarning {
@@ -330,6 +341,12 @@ pub enum Done {
         manifest: Manifest,
     },
     Relinquished {
+        seq: u64,
+        result: Result<(), String>,
+        manifest: Manifest,
+    },
+    /// The identification's names recorded ([`PersistJob::Names`]).
+    Named {
         seq: u64,
         result: Result<(), String>,
         manifest: Manifest,
@@ -821,6 +838,7 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
         ppp_clock,
         network_manager,
     } = running;
+    let observed = links.clone();
     let loaded = tokio::task::spawn_blocking(move || {
         let (digest, result) = validate_file(
             &path_owned,
@@ -831,7 +849,10 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
             &crate::subprocess::inherited_descriptors(),
         );
         let result = result.and_then(|(new, warnings)| {
-            let targets = checks::targets(&local_addresses, &new);
+            // FR-PROBE-2 against the downlinks the proposed configuration
+            // identifies in the view (FR-DISC-1).
+            let identification = crate::identify::identify(&new, &observed, &std::collections::BTreeMap::new());
+            let targets = checks::targets(&local_addresses, &new, &identification);
             if targets.has_errors() {
                 return Err(targets.items);
             }
@@ -881,8 +902,9 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
         Ok(r) => {
             // The proposed configuration's PPP devices, identified for it.
             let ppp = crate::offload::PppOnce::read(&new, &links, ppp_clock, async { network_manager }).await;
-            let below = checks::below_configured(&new, &ppp.inputs(&links, &bridge_vlans));
-            let found = checks::flowtables(&r, &new, &below);
+            let identification = crate::identify::identify(&new, &links, &BTreeMap::new());
+            let below = checks::below_configured(&new, &identification, &ppp.inputs(&links, &bridge_vlans));
+            let found = checks::flowtables(&r, &new, &identification, &below);
             if found.has_errors() {
                 return reject(found.items, Some(listing));
             }
@@ -1310,6 +1332,25 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             };
             (
                 Some(Done::Relinquished {
+                    seq,
+                    result,
+                    manifest: manifest.clone(),
+                }),
+                manifest,
+            )
+        }
+        PersistJob::Names {
+            seq,
+            last_names,
+            renames,
+        } => {
+            manifest.last_names.extend(last_names);
+            for (old, new) in &renames {
+                sysctl::rename(&mut manifest, old, new);
+            }
+            let result = dir.write_manifest(&manifest).map_err(|e| e.to_string());
+            (
+                Some(Done::Named {
                     seq,
                     result,
                     manifest: manifest.clone(),

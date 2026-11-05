@@ -14,6 +14,7 @@ use crate::config::{Diagnostic, Resolved};
 use crate::discover;
 use crate::doc::finding::logged;
 use crate::doc::{Code, Finding, Object, ObjectKind};
+use crate::identify::Identification;
 use crate::model::{Family, UplinkId};
 use crate::netlink::msg::{ObservedRoute, TABLE_MAIN};
 use crate::system::System;
@@ -136,17 +137,12 @@ fn list(nets: &[IpNet]) -> String {
 /// FR-KS-1: with the kill switch on, each interface that is neither an
 /// uplink, a downlink nor an overlay and through which the main table
 /// routes global destinations.
-pub fn unmanaged_egress(cfg: &Resolved, system: &System) -> Findings {
+pub fn unmanaged_egress(cfg: &Resolved, identification: &Identification, system: &System) -> Findings {
     let mut f = Findings::default();
     if !cfg.routing.overlay_kill_switch {
         return f;
     }
-    let known = |n: &str| {
-        n == "lo"
-            || cfg.uplinks.iter().any(|u| u.interface == n)
-            || cfg.downlinks.iter().any(|d| d == n)
-            || cfg.overlays.iter().any(|o| o.interface == n)
-    };
+    let known = |n: &str| n == "lo" || identification.names(n) || cfg.overlays.iter().any(|o| o.interface == n);
     let mut by: BTreeMap<&str, Vec<IpNet>> = BTreeMap::new();
     for (net, names) in main_routes(system) {
         if !global(&net) {
@@ -223,6 +219,7 @@ impl UnmanagedFamily {
 /// of the family through the uplink within the last 10 minutes.
 pub fn unmanaged_families(
     cfg: &Resolved,
+    identification: &Identification,
     system: &System,
     rejected: impl Fn(UplinkId, Family) -> bool,
 ) -> Vec<UnmanagedFamily> {
@@ -231,7 +228,9 @@ pub fn unmanaged_families(
         return v;
     }
     for u in &cfg.uplinks {
-        let link = system.link_by_name(&u.interface);
+        let link = identification
+            .device(crate::identify::Block::Uplink(u.id))
+            .and_then(|d| system.links.get(&d.index));
         for family in Family::ALL.into_iter().filter(|f| u.path(*f).is_none()) {
             let addresses = link.is_some_and(|l| {
                 system
@@ -263,16 +262,25 @@ pub fn unmanaged_families(
 /// FR-KS-6 for `check-config` and startup: an error in `check-config`
 /// (`strict`) when the uplink holds global addresses of the family, a
 /// warning otherwise (startup continues).
-pub fn kill_switch_families(cfg: &Resolved, system: &System, strict: bool) -> Findings {
-    family_findings(unmanaged_families(cfg, system, |_, _| false), |u| strict && u.addresses)
+pub fn kill_switch_families(
+    cfg: &Resolved,
+    identification: &Identification,
+    system: &System,
+    strict: bool,
+) -> Findings {
+    family_findings(unmanaged_families(cfg, identification, system, |_, _| false), |u| {
+        strict && u.addresses
+    })
 }
 
 /// FR-KS-6 for a reload: rejected only when the reload introduces the
 /// conflict itself, by changing the managed families or by enabling the
-/// kill switch, never because a provider added an address.
+/// kill switch, never because a provider added an address. Each
+/// configuration's uplinks are identified in the view (FR-DISC-1).
 pub fn reload_families(running: &Resolved, proposed: &Resolved, system: &System) -> Findings {
-    let before = unmanaged_families(running, system, |_, _| false);
-    family_findings(unmanaged_families(proposed, system, |_, _| false), |u| {
+    let of = |c: &Resolved| crate::identify::identify(c, &system.links, &BTreeMap::new());
+    let before = unmanaged_families(running, &of(running), system, |_, _| false);
+    family_findings(unmanaged_families(proposed, &of(proposed), system, |_, _| false), |u| {
         u.addresses && !before.iter().any(|b| b.uplink == u.uplink && b.family == u.family)
     })
 }
@@ -346,7 +354,7 @@ pub(crate) fn overlap(a: &IpNet, b: &IpNet) -> bool {
 /// FR-POL-6, online `check-config`: for each terminal local policy, the
 /// main-table destinations it loses, routed through a configured uplink
 /// outside its selection's tiers.
-pub fn lost_destinations(cfg: &Resolved, system: &System) -> Findings {
+pub fn lost_destinations(cfg: &Resolved, identification: &Identification, system: &System) -> Findings {
     let mut f = Findings::default();
     let routes = main_routes(system);
     for (i, p) in cfg.local_policies.iter().enumerate().filter(|(_, p)| p.terminal) {
@@ -385,7 +393,7 @@ pub fn lost_destinations(cfg: &Resolved, system: &System) -> Findings {
                 if let Some(u) = cfg
                     .uplinks
                     .iter()
-                    .find(|u| u.interface == *n && !inside.contains(&u.id))
+                    .find(|u| identification.uplink(u.id) == Some(&**n) && !inside.contains(&u.id))
                 {
                     let v = by.entry(u.name.as_str()).or_default();
                     if !v.contains(&net) {
@@ -534,7 +542,11 @@ mod tests {
             ],
             &[],
         );
-        let f = unmanaged_egress(&cfg, &s);
+        let f = unmanaged_egress(
+            &cfg,
+            &crate::identify::identify(&cfg, &s.links, &Default::default()),
+            &s,
+        );
         assert_eq!(f.items.len(), 1, "{f:?}");
         assert_eq!(f.items[0].code, Code::UnmanagedEgressInterface);
         assert!(
@@ -544,7 +556,15 @@ mod tests {
         );
         assert!(f.items[0].message.contains("(0.0.0.0/1)"));
         let off = config::resolved_lifting(&BASE.replace("overlay_kill_switch = true", ""), LIFT);
-        assert!(unmanaged_egress(&off, &s).items.is_empty());
+        assert!(
+            unmanaged_egress(
+                &off,
+                &crate::identify::identify(&off, &s.links, &Default::default()),
+                &s
+            )
+            .items
+            .is_empty()
+        );
     }
 
     /// FR-KS-6's conditions, texts, severities and the reload rule.
@@ -552,7 +572,12 @@ mod tests {
     fn fr_ks_6_unmanaged_families() {
         let cfg = config::resolved_lifting(BASE, LIFT);
         let s = system(vec![route(None, 3, Some("fe80::1"))], &[(2, "2001:db8::5/64")]);
-        let v = unmanaged_families(&cfg, &s, |_, _| false);
+        let v = unmanaged_families(
+            &cfg,
+            &crate::identify::identify(&cfg, &s.links, &Default::default()),
+            &s,
+            |_, _| false,
+        );
         assert_eq!(v.len(), 2);
         assert!(v[0].addresses && !v[0].default_route && v[0].uplink == "a");
         assert!(!v[1].addresses && v[1].default_route && v[1].uplink == "b");
@@ -562,17 +587,32 @@ mod tests {
             "Your provider offers IPv6 on a, but IPv6 is not enabled for a in the PolyWAN configuration. The kill switch lets nothing leave a line unprotected, so new IPv6 connections through a are blocked, including your devices' (only the kill switch's usual exceptions pass, such as VPN traffic and local-network essentials). To use IPv6 on a: add an [uplink.ipv6] section to a (if a has no IPv6 address of its own, see \"Lines without their own IPv6 address\" in the documentation). To silence this: turn IPv6 off on a."
         );
         // Rejected traffic only: the first sentence changes.
-        let r = unmanaged_families(&cfg, &system(Vec::new(), &[]), |id, f| id.get() == 1 && f == Family::V6);
+        let empty = system(Vec::new(), &[]);
+        let i = crate::identify::identify(&cfg, &empty.links, &Default::default());
+        let r = unmanaged_families(&cfg, &i, &empty, |id, f| id.get() == 1 && f == Family::V6);
         assert_eq!(r.len(), 1);
         assert!(
             r[0].detail()
                 .starts_with("IPv6 traffic is being attempted through a, but")
         );
         // check-config: an error only with global addresses; startup never.
-        let c = kill_switch_families(&cfg, &s, true);
+        let c = kill_switch_families(
+            &cfg,
+            &crate::identify::identify(&cfg, &s.links, &Default::default()),
+            &s,
+            true,
+        );
         assert_eq!(c.errors().len(), 1);
         assert_eq!(c.items.len(), 2);
-        assert!(!kill_switch_families(&cfg, &s, false).has_errors());
+        assert!(
+            !kill_switch_families(
+                &cfg,
+                &crate::identify::identify(&cfg, &s.links, &Default::default()),
+                &s,
+                false
+            )
+            .has_errors()
+        );
         // A reload that enables the kill switch introduces the conflict; one
         // that keeps it does not.
         let off = config::resolved_lifting(&BASE.replace("overlay_kill_switch = true", ""), LIFT);
@@ -629,7 +669,11 @@ mod tests {
             ],
             &[],
         );
-        let lost = lost_destinations(&cfg, &s);
+        let lost = lost_destinations(
+            &cfg,
+            &crate::identify::identify(&cfg, &s.links, &Default::default()),
+            &s,
+        );
         assert_eq!(lost.items.len(), 1, "{lost:?}");
         assert!(
             lost.items[0].message.contains("reach 192.168.100.0/24 through b"),
@@ -643,7 +687,15 @@ mod tests {
             ),
             LIFT,
         );
-        assert!(lost_destinations(&remedied, &s).items.is_empty());
+        assert!(
+            lost_destinations(
+                &remedied,
+                &crate::identify::identify(&remedied, &s.links, &Default::default()),
+                &s
+            )
+            .items
+            .is_empty()
+        );
         // A terminal policy for one modem address, an earlier policy for
         // that address: the wider route is not lost either (PK6-R21).
         let narrow = config::resolved_lifting(
@@ -654,9 +706,19 @@ mod tests {
             LIFT,
         );
         assert!(
-            lost_destinations(&narrow, &s).items.is_empty(),
+            lost_destinations(
+                &narrow,
+                &crate::identify::identify(&narrow, &s.links, &Default::default()),
+                &s
+            )
+            .items
+            .is_empty(),
             "{:?}",
-            lost_destinations(&narrow, &s)
+            lost_destinations(
+                &narrow,
+                &crate::identify::identify(&narrow, &s.links, &Default::default()),
+                &s
+            )
         );
         let sh = shadowed(&cfg, &s);
         assert_eq!(sh.items.len(), 1, "{sh:?}");

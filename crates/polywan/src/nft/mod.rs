@@ -151,12 +151,25 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// The configured names, with empty runtime sets: what the system shows
-    /// before any derivation.
+    /// The names without a view ([`Identification::configured`]): the
+    /// interfaces identified by `interface`, none identified by
+    /// `permanent_mac`. Offline commands and tests.
+    ///
+    /// [`Identification::configured`]: crate::identify::Identification::configured
     pub fn from_config(config: &Resolved) -> Snapshot {
+        Snapshot::of(config, &crate::identify::Identification::configured(config))
+    }
+
+    /// The current names `identification` gives (FR-CFG-12, FR-FW-5), with
+    /// empty runtime sets: what the system shows before any derivation.
+    pub fn of(config: &Resolved, identification: &crate::identify::Identification) -> Snapshot {
         Snapshot {
-            uplinks: config.uplinks.iter().map(|u| (u.id, u.interface.clone())).collect(),
-            downlinks: config.downlinks.iter().cloned().enumerate().collect(),
+            uplinks: config
+                .uplinks
+                .iter()
+                .filter_map(|u| Some((u.id, identification.uplink(u.id)?.to_owned())))
+                .collect(),
+            downlinks: identification.downlinks().map(|(k, n)| (k, n.to_owned())).collect(),
             overlays: config.overlays.iter().map(|o| (o.id, o.interface.clone())).collect(),
             ..Snapshot::default()
         }

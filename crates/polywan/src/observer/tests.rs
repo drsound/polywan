@@ -206,7 +206,12 @@ interface = "wanb"
 
 fn gateway(s: &System, id: u8) -> Option<IpAddr> {
     let cfg = config::resolved(CONFIG);
-    let d = discover::discover(&cfg, s, 249);
+    let d = discover::discover(
+        &cfg,
+        &crate::identify::identify(&cfg, &s.links, &Default::default()),
+        s,
+        249,
+    );
     d[&PathKey {
         uplink: UplinkId::new(id).unwrap(),
         family: Family::V4,

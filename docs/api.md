@@ -187,12 +187,21 @@ Status and event requests are served from snapshots and never wait for the routi
   "status": "ok",
   "reasons": [],
   "uplinks": [
-    { "name": "fiber", "id": 1, "interface": "wan0", "drained": false, "offload": { "eligible": true } }
+    {
+      "name": "fiber", "id": 1, "interface": "wan0",
+      "identity": "permanent_mac", "configured": "52:54:00:12:34:56",
+      "device": { "name": "wan0", "permanent_address": "52:54:00:12:34:56" },
+      "drained": false, "offload": { "eligible": true }
+    }
   ],
   "downlinks": [
-    { "interface": "br-lan", "offload": { "eligible": true } },
     {
-      "interface": "bond0",
+      "interface": "br-lan", "identity": "interface", "configured": "br-lan",
+      "device": { "name": "br-lan" }, "offload": { "eligible": true }
+    },
+    {
+      "interface": "bond0", "identity": "interface", "configured": "bond0",
+      "device": { "name": "bond0" },
       "offload": {
         "eligible": false,
         "reason": "unsupported_device",
@@ -337,8 +346,8 @@ Status and event requests are served from snapshots and never wait for the routi
 | `generation.desired`, `generation.applied` | the generation of the desired state and the last one fully applied; they differ while changes are being applied or retried |
 | `status` | `ok` or `degraded` |
 | `reasons` | why the status is `degraded`, see below; empty when `ok` |
-| `uplinks[]` | every configured uplink: `name`, `id`, `interface`, `drained`, and whether [flow offload](configuration.md#flow-offload) may use it (`offload`: `eligible`; if not, the `reason`, `disabled`, `absent`, `unsupported_device`, `ppp_unidentified`, `ppp_not_pppoe`, `kernel_pppoe` or `kernel_tagged_vlan`, with a `summary` and a `detail`; if so, the reasons it is `suspended` for this interface alone, with `code` and `since`) |
-| `downlinks[]` | every configured downlink: its `interface` and `offload`, as for uplinks |
+| `uplinks[]` | every configured uplink: `name`, `id`; its device's identity: how the configuration names it (`identity`: `interface` or `permanent_mac`, with the `configured` value), the matched `device` with its `name` and `permanent_address` (when the kernel reports one), or why none is matched (`unmatched`: `no_device`, with `seen`, whether a matching device has been seen since the daemon started; or `identity_conflict`, with the `conflicting` devices); `interface`, the name PolyWAN uses for it (absent while a device identified by `permanent_mac` is not matched, and in an identity conflict); `drained`, and whether [flow offload](configuration.md#flow-offload) may use it (`offload`: `eligible`; if not, the `reason`, `disabled`, `absent`, `unsupported_device`, `ppp_unidentified`, `ppp_not_pppoe`, `kernel_pppoe` or `kernel_tagged_vlan`, with a `summary` and a `detail`; if so, the reasons it is `suspended` for this interface alone, with `code` and `since`) |
+| `downlinks[]` | every configured downlink: its identity, `interface` and `offload`, as for uplinks |
 | `paths[]` | every configured path, see below |
 | `active` | for each managed family (`ipv4`, `ipv6`), the names of the uplinks in its active set |
 | `selections` | every selection that has a number (each strategy a policy names, and each uplink named by a policy's `uplink`, as `uplink:NAME`): its `key`, its `number` and, for each managed family, the selected `tier` (counted from 1, absent when none), the selected `members`, the `reason` (`healthy`, `last_resort_ready` or `empty`), with `empty` what its policies then do (`when_empty`: `default`, the default stage, or `block`), and a `message` saying why |

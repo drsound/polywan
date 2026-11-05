@@ -57,7 +57,8 @@ pub fn observed(
     now: Instant,
 ) -> Vec<Detection> {
     let mut v = after_guard(cfg, system, devices, overlays);
-    v.extend(unused_routes(cfg, system, now));
+    let identification = crate::identify::identify(cfg, &system.links, &std::collections::BTreeMap::new());
+    v.extend(unused_routes(cfg, &identification, system, now));
     v.extend(wireguard_marks(cfg, system, devices));
     v
 }
@@ -285,19 +286,24 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
 /// a VPN-type interface nor a declared overlay (`unused_default_route`),
 /// and other routes of `/1` or shorter (`/7` for IPv6) through such
 /// interfaces or through uplinks (`unused_short_route`).
-pub fn unused_routes(cfg: &Resolved, system: &System, now: Instant) -> Vec<Detection> {
+pub fn unused_routes(
+    cfg: &Resolved,
+    identification: &crate::identify::Identification,
+    system: &System,
+    now: Instant,
+) -> Vec<Detection> {
     let uplink = |i: u32| {
         system
             .links
             .get(&i)
-            .is_some_and(|l| cfg.uplinks.iter().any(|u| u.interface == l.name))
+            .is_some_and(|l| identification.uplink_named(&l.name).is_some())
     };
     // Neither an uplink, VPN-type nor a declared overlay, nor `lo`.
     let other = |i: u32| {
         system.links.get(&i).is_some_and(|l| {
             l.name != "lo"
                 && !l.vpn_type()
-                && !cfg.uplinks.iter().any(|u| u.interface == l.name)
+                && identification.uplink_named(&l.name).is_none()
                 && !cfg.overlays.iter().any(|o| o.interface == l.name)
         })
     };

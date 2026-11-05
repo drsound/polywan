@@ -365,10 +365,60 @@
       ],
       "type": "string"
     },
-    "DownlinkStatus": {
+    "DeviceStatus": {
+      "description": "A matched device.",
       "properties": {
-        "interface": {
+        "name": {
           "type": "string"
+        },
+        "permanent_address": {
+          "description": "Its permanent hardware address (`IFLA_PERM_ADDRESS`), absent when the\nkernel reports none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "DownlinkStatus": {
+      "description": "A configured interface's identity and the device it matches (FR-API-6,\nFR-DISC-1).",
+      "properties": {
+        "configured": {
+          "description": "The configured value: the interface name or the permanent address.",
+          "type": "string"
+        },
+        "conflicting": {
+          "description": "With `identity_conflict`: the devices concerned, by name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The matched device; absent while none is."
+        },
+        "identity": {
+          "description": "`interface` or `permanent_mac`: the key the configuration names it\nwith.",
+          "type": "string"
+        },
+        "interface": {
+          "description": "As an uplink's.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "offload": {
           "anyOf": [
@@ -379,10 +429,25 @@
               "type": "null"
             }
           ]
+        },
+        "seen": {
+          "description": "With `no_device`: whether a matching device has been seen since the\ndaemon started.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "unmatched": {
+          "description": "Why no device is matched: `no_device` or `identity_conflict`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
-        "interface"
+        "identity",
+        "configured"
       ],
       "type": "object"
     },
@@ -3289,7 +3354,30 @@
       "type": "object"
     },
     "UplinkStatus": {
+      "description": "A configured interface's identity and the device it matches (FR-API-6,\nFR-DISC-1).",
       "properties": {
+        "configured": {
+          "description": "The configured value: the interface name or the permanent address.",
+          "type": "string"
+        },
+        "conflicting": {
+          "description": "With `identity_conflict`: the devices concerned, by name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The matched device; absent while none is."
+        },
         "drained": {
           "type": "boolean"
         },
@@ -3299,8 +3387,16 @@
           "minimum": 0,
           "type": "integer"
         },
-        "interface": {
+        "identity": {
+          "description": "`interface` or `permanent_mac`: the key the configuration names it\nwith.",
           "type": "string"
+        },
+        "interface": {
+          "description": "The name PolyWAN uses for its device (FR-CFG-12); absent while a\ndevice identified by `permanent_mac` is not matched, and in an\nidentity conflict.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "type": "string"
@@ -3315,12 +3411,27 @@
             }
           ],
           "description": "Offload's use of it (FR-OFL-3), while the offload engine runs."
+        },
+        "seen": {
+          "description": "With `no_device`: whether a matching device has been seen since the\ndaemon started.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "unmatched": {
+          "description": "Why no device is matched: `no_device` or `identity_conflict`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "name",
         "id",
-        "interface",
+        "identity",
+        "configured",
         "drained"
       ],
       "type": "object"

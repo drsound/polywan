@@ -589,7 +589,7 @@ async fn readiness_barrier_reads_the_generated_assignments() {
                     let found = nftctl::assigns(
                         &listing.structure,
                         f.key(),
-                        &u.interface,
+                        &u.identity.to_string(),
                         mask.encode(FieldValue::path(v.id)),
                     );
                     assert_eq!(found, u.id == v.id && u.path(f).is_some(), "{} {f} {}", u.name, v.name);
@@ -870,9 +870,14 @@ async fn retirement_replaces_the_offload_objects_only() {
     // FR-CT-2: the flowtable is PolyWAN's own.
     let flowtables = nftctl::flowtables(&nft_path()).await.unwrap();
     assert!(
-        polywan::checks::flowtables(&flowtables, &cfg, &Default::default())
-            .errors()
-            .is_empty()
+        polywan::checks::flowtables(
+            &flowtables,
+            &cfg,
+            &polywan::identify::Identification::configured(&cfg),
+            &Default::default()
+        )
+        .errors()
+        .is_empty()
     );
     // The removal by fixed names (FR-OFL-9, design note 11 D10): the
     // flowtable goes, the base chains are empty, the per-slot chains and

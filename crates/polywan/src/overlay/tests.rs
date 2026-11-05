@@ -522,7 +522,14 @@ fn startup_lists_bypassing_policies_and_refuses_other_tunnels() {
     let mut s = system(tunnel_defaults(51820), Vec::new());
     s.links.insert(14, link(14, "tun0", Some("tun")));
     let d = derive(&c, &s, &read(0xca6c));
-    let f = checks(&c, &s, &d, true, false);
+    let f = checks(
+        &c,
+        &crate::identify::identify(&c, &s.links, &Default::default()),
+        &s,
+        &d,
+        true,
+        false,
+    );
     let codes: Vec<_> = f.items.iter().map(|d| d.code).collect();
     assert_eq!(
         codes,
@@ -538,5 +545,17 @@ fn startup_lists_bypassing_policies_and_refuses_other_tunnels() {
         f.items[1].message
     );
     // A reload checks the refusals only.
-    assert_eq!(checks(&c, &s, &d, false, false).items.len(), 1);
+    assert_eq!(
+        checks(
+            &c,
+            &crate::identify::identify(&c, &s.links, &Default::default()),
+            &s,
+            &d,
+            false,
+            false
+        )
+        .items
+        .len(),
+        1
+    );
 }

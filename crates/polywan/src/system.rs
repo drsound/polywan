@@ -52,11 +52,13 @@ pub struct Scope {
     /// PolyWAN's table ranges: the configured layout's, and for cleanup the
     /// installed one's too (IMPL-7).
     pub polywan_tables: Vec<std::ops::RangeInclusive<u32>>,
-    /// The configured uplinks' interface names, and their indexes in the
-    /// view last resolved ([`Scope::resolve`]): routes of `main` with a
-    /// gateway through an uplink are not kept, so that a router carrying a
-    /// full routing table on its lines keeps its view small.
-    pub uplinks: Vec<String>,
+    /// The configured identities of the uplinks and downlinks, and the
+    /// uplinks' devices in the view last resolved ([`Scope::resolve`]) by
+    /// the identification's matcher (FR-DISC-1, Fable PK12-F2): routes of
+    /// `main` with a gateway through an uplink are not kept, so that a
+    /// router carrying a full routing table on its lines keeps its view
+    /// small. An uplink in an identity conflict has no device here either.
+    pub identities: Vec<(crate::identify::Block, crate::config::Identity)>,
     pub uplink_indexes: BTreeSet<u32>,
     /// The declared overlays' interface names and indexes: their routes of
     /// `main` are kept whatever their next hop, so that FR-KS-12 cuts the
@@ -77,28 +79,34 @@ impl Scope {
     }
 
     /// The scope of a configuration: its layout's tables and its uplinks'
-    /// interfaces, not resolved yet.
+    /// and downlinks' identities, not resolved yet.
     pub fn of(cfg: &crate::config::Resolved) -> Scope {
         Scope {
             polywan_tables: vec![crate::plan::Layout::of(cfg).tables()],
-            uplinks: cfg.uplinks.iter().map(|u| u.interface.clone()).collect(),
+            identities: crate::identify::blocks(cfg),
             overlays: cfg.overlays.iter().map(|o| o.interface.clone()).collect(),
             ..Scope::default()
         }
     }
 
-    /// Resolves the uplinks' and the overlays' names against `links`;
-    /// whether the indexes changed, which calls for a re-read of `main`
-    /// (PK9-F21).
+    /// Resolves the uplinks' identities and the overlays' names against
+    /// `links`; whether the indexes changed, which calls for a re-read of
+    /// `main` (PK9-F21).
     pub fn resolve(&mut self, links: &BTreeMap<u32, ObservedLink>) -> bool {
-        let of = |names: &[String]| -> BTreeSet<u32> {
-            links
-                .values()
-                .filter(|l| names.contains(&l.name))
-                .map(|l| l.index)
-                .collect()
-        };
-        let (uplinks, overlays) = (of(&self.uplinks), of(&self.overlays));
+        use crate::identify::{Block, Match};
+        let (matched, _) = crate::identify::matches(self.identities.iter().map(|(b, i)| (*b, i)), links);
+        let uplinks: BTreeSet<u32> = matched
+            .iter()
+            .filter_map(|(b, m)| match (b, m) {
+                (Block::Uplink(_), Match::Device(d)) => Some(d.index),
+                _ => None,
+            })
+            .collect();
+        let overlays: BTreeSet<u32> = links
+            .values()
+            .filter(|l| self.overlays.contains(&l.name))
+            .map(|l| l.index)
+            .collect();
         let changed = uplinks != self.uplink_indexes || overlays != self.overlay_indexes;
         self.uplink_indexes = uplinks;
         self.overlay_indexes = overlays;
@@ -811,7 +819,10 @@ mod tests {
             })
             .collect();
         let mut scope = Scope {
-            uplinks: vec!["wana".into()],
+            identities: vec![(
+                crate::identify::Block::Uplink(crate::model::UplinkId::new(1).unwrap()),
+                crate::config::Identity::Interface("wana".into()),
+            )],
             ..scope()
         };
         assert!(scope.resolve(&links), "the first resolution changes the indexes");

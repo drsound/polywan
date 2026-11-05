@@ -58,8 +58,10 @@ fn per_interface(family: Family, interface: &str, name: &str, value: &'static st
 }
 
 /// FR-SYS-1, FR-SYS-2, FR-SYS-4 (FR-ROUTE-5), FR-SYS-5, for the managed
-/// families. Values are written as the kernel reads them back.
-pub fn desired(config: &Resolved) -> Vec<Setting> {
+/// families. Values are written as the kernel reads them back. The
+/// per-interface settings use the current names `identification` gives
+/// (FR-CFG-12): an uplink without one has none.
+pub fn desired(config: &Resolved, identification: &crate::identify::Identification) -> Vec<Setting> {
     let mut v = Vec::new();
     let v4 = config.manages(Family::V4);
     let v6 = config.manages(Family::V6);
@@ -92,29 +94,22 @@ pub fn desired(config: &Resolved) -> Vec<Setting> {
         }
     }
     for u in &config.uplinks {
+        let Some(interface) = identification.uplink(u.id) else {
+            continue;
+        };
         if v4 {
             // rp_filter and src_valid_mark exist only for IPv4.
-            v.push(per_interface(Family::V4, &u.interface, "rp_filter", "2"));
-            v.push(per_interface(Family::V4, &u.interface, "src_valid_mark", "1"));
-            v.push(per_interface(
-                Family::V4,
-                &u.interface,
-                "ignore_routes_with_linkdown",
-                "1",
-            ));
+            v.push(per_interface(Family::V4, interface, "rp_filter", "2"));
+            v.push(per_interface(Family::V4, interface, "src_valid_mark", "1"));
+            v.push(per_interface(Family::V4, interface, "ignore_routes_with_linkdown", "1"));
             if config.routing.arp_interfaces == ArpInterfaces::Uplinks {
                 for (name, value) in arp {
-                    v.push(per_interface(Family::V4, &u.interface, name, value));
+                    v.push(per_interface(Family::V4, interface, name, value));
                 }
             }
         }
         if v6 {
-            v.push(per_interface(
-                Family::V6,
-                &u.interface,
-                "ignore_routes_with_linkdown",
-                "1",
-            ));
+            v.push(per_interface(Family::V6, interface, "ignore_routes_with_linkdown", "1"));
         }
     }
     v
@@ -268,19 +263,91 @@ pub fn relinquish(
 /// The recorded settings that the configuration no longer manages (§4.6):
 /// all of them with `manage_sysctls = false`; otherwise those it no longer
 /// wants: an uplink's interface removed, the scope `arp_interfaces` left,
-/// a family no longer managed (FR-REC-9).
-pub fn relinquished(manifest: &Manifest, config: &Resolved) -> Vec<String> {
-    let wanted: Vec<String> = if config.routing.manage_sysctls {
-        desired(config).into_iter().map(|s| s.key).collect()
-    } else {
-        Vec::new()
-    };
+/// a family no longer managed (FR-REC-9). An uplink without a current name
+/// (its device absent, or in an identity conflict) keeps the settings
+/// recorded under the name it last had: its configured interface name, or
+/// for a device identified by `permanent_mac` the manifest's last matched
+/// name (FR-DISC-1); they go back only when the uplink leaves the
+/// configuration.
+pub fn relinquished(
+    manifest: &Manifest,
+    config: &Resolved,
+    identification: &crate::identify::Identification,
+) -> Vec<String> {
+    let mut wanted: Vec<String> = Vec::new();
+    if config.routing.manage_sysctls {
+        wanted.extend(desired(config, identification).into_iter().map(|s| s.key));
+        let kept: Vec<String> = config
+            .uplinks
+            .iter()
+            .filter(|u| identification.uplink(u.id).is_none())
+            .filter_map(|u| match &u.identity {
+                crate::config::Identity::Interface(n) => Some(n.clone()),
+                crate::config::Identity::PermanentMac(m) => manifest.last_names.get(&m.to_string()).cloned(),
+            })
+            .collect();
+        wanted.extend(
+            manifest
+                .sysctl_set
+                .keys()
+                .filter(|k| kept.iter().any(|n| interface_of(k) == Some(n.as_str())))
+                .cloned(),
+        );
+    }
     manifest
         .sysctl_set
         .keys()
         .filter(|k| !wanted.contains(k))
         .cloned()
         .collect()
+}
+
+/// A per-interface setting of interface `old` written for `new`.
+pub fn renamed(s: &Setting, old: &str, new: &str) -> Setting {
+    match (s.interface.as_deref(), renamed_key(&s.key, old, new)) {
+        (Some(i), Some(key)) if i == old => Setting {
+            key,
+            interface: Some(new.to_owned()),
+            ..s.clone()
+        },
+        _ => s.clone(),
+    }
+}
+
+/// `key` of interface `old` (`net/ipv4/conf/OLD/…`), for interface `new`.
+fn renamed_key(key: &str, old: &str, new: &str) -> Option<String> {
+    let (prefix, rest) = ["net/ipv4/conf/", "net/ipv6/conf/"]
+        .into_iter()
+        .find_map(|p| Some((p, key.strip_prefix(p)?)))?;
+    let (name, setting) = rest.rsplit_once('/')?;
+    (name == old).then(|| format!("{prefix}{new}/{setting}"))
+}
+
+/// Moves the settings recorded under interface `old` to `new`, for a
+/// device renamed under the same incarnation (FR-DISC-1, PK12-D20): its
+/// baseline is its own, so cleanup restores it under the name the device
+/// has. A key already recorded under `new` keeps its own record, and the
+/// old name's is dropped: a baseline never moves onto another device's.
+pub fn rename(manifest: &mut Manifest, old: &str, new: &str) {
+    let moved = |key: &str| renamed_key(key, old, new);
+    for map in [&mut manifest.sysctl_set, &mut manifest.sysctl_baseline] {
+        let keys: Vec<String> = map.keys().filter(|k| moved(k).is_some()).cloned().collect();
+        for key in keys {
+            let value = map.remove(&key).expect("listed");
+            let to = moved(&key).expect("moved");
+            map.entry(to).or_insert(value);
+        }
+    }
+}
+
+/// The interface of a recorded per-interface key (`net/ipv4/conf/NAME/…`,
+/// `net/ipv6/conf/NAME/…`), never `all` or `default`.
+fn interface_of(key: &str) -> Option<&str> {
+    let rest = key
+        .strip_prefix("net/ipv4/conf/")
+        .or_else(|| key.strip_prefix("net/ipv6/conf/"))?;
+    let (name, _) = rest.rsplit_once('/')?;
+    (name != "all" && name != "default").then_some(name)
 }
 
 /// The family a recorded key belongs to.
@@ -299,6 +366,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::identify::Identification;
 
     #[test]
     fn keys_stay_below_proc_sys_net() {
@@ -340,7 +408,7 @@ interface = "wan0.100"
     #[test]
     fn ipv4_only_configurations_change_no_ipv6_setting() {
         let cfg = config::resolved(CONFIG);
-        let d = desired(&cfg);
+        let d = desired(&cfg, &Identification::configured(&cfg));
         assert!(d.iter().all(|s| s.family == Some(Family::V4)));
         let keys: Vec<&str> = d.iter().map(|s| s.key.as_str()).collect();
         assert!(keys.contains(&"net/ipv4/conf/wan0.100/rp_filter"));
@@ -359,10 +427,13 @@ interface = "wan0.100"
             "[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n",
         );
         let pairs = |text: &str| -> Vec<(String, &'static str)> {
-            desired(&config::resolved(text))
-                .into_iter()
-                .map(|s| (s.key, s.value))
-                .collect()
+            {
+                let c = config::resolved(text);
+                desired(&c, &Identification::configured(&c))
+            }
+            .into_iter()
+            .map(|s| (s.key, s.value))
+            .collect()
         };
         let d = pairs(&dual);
         for (k, v) in [
@@ -406,7 +477,7 @@ interface = "wan0.100"
                 .map(|v| (*v).to_owned())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         };
-        let d = differences(&desired(&cfg), read).unwrap();
+        let d = differences(&desired(&cfg, &Identification::configured(&cfg)), read).unwrap();
         assert_eq!(d.len(), 1);
         assert_eq!(
             (d[0].setting.key.as_str(), d[0].current.as_str()),
@@ -417,7 +488,7 @@ interface = "wan0.100"
         // FR-SYS-1: forwarding is set but never recorded, so never restored.
         assert!(m.sysctl_baseline.is_empty() && m.sysctl_set.is_empty());
         let rp = Difference {
-            setting: desired(&cfg)
+            setting: desired(&cfg, &Identification::configured(&cfg))
                 .into_iter()
                 .find(|s| s.key.ends_with("rp_filter"))
                 .unwrap(),
@@ -476,7 +547,7 @@ interface = "wan0.100"
         m.record_sysctl("net/ipv6/fib_multipath_hash_policy", "0", "1");
         m.record_sysctl("net/ipv6/conf/gone/ignore_routes_with_linkdown", "0", "1");
         m.record_sysctl("net/ipv4/conf/all/arp_ignore", "2", "1");
-        let mut gone = relinquished(&m, &cfg);
+        let mut gone = relinquished(&m, &cfg, &Identification::configured(&cfg));
         gone.sort();
         assert_eq!(
             gone,
@@ -526,17 +597,80 @@ interface = "wan0.100"
             "2"
         );
         // The failure stays recorded for a retry; the wanted key stays.
-        assert_eq!(relinquished(&m, &cfg), ["net/ipv6/fib_multipath_hash_policy"]);
+        assert_eq!(
+            relinquished(&m, &cfg, &Identification::configured(&cfg)),
+            ["net/ipv6/fib_multipath_hash_policy"]
+        );
         assert!(m.sysctl_set.contains_key("net/ipv4/conf/wan0.100/rp_filter"));
-        let again = relinquished(&m, &cfg);
+        let again = relinquished(&m, &cfg, &Identification::configured(&cfg));
         let h = relinquish(&mut m, &again, read, |k: &str, v: &str| {
             current.borrow_mut().insert(k.to_owned(), v.to_owned());
             Ok(())
         });
         assert_eq!(h.restored, ["net/ipv6/fib_multipath_hash_policy"]);
-        assert!(relinquished(&m, &cfg).is_empty());
+        assert!(relinquished(&m, &cfg, &Identification::configured(&cfg)).is_empty());
         // Management turned off: every recorded setting is relinquished.
         let off = config::resolved(&format!("[routing]\nmanage_sysctls = false\n{CONFIG}"));
-        assert_eq!(relinquished(&m, &off), ["net/ipv4/conf/wan0.100/rp_filter"]);
+        assert_eq!(
+            relinquished(&m, &off, &Identification::configured(&off)),
+            ["net/ipv4/conf/wan0.100/rp_filter"]
+        );
+    }
+
+    /// FR-DISC-1: a device identified by permanent address keeps its
+    /// recorded settings while absent, under the name it last had, and a
+    /// rename under the same incarnation moves them (PK12-D20).
+    #[test]
+    fn identified_devices_keep_and_move_their_settings() {
+        let text = CONFIG.replace("interface = \"wan0.100\"", "permanent_mac = \"02:00:00:00:00:0a\"");
+        let cfg = config::resolved(&text);
+        let mut m = Manifest::new(&cfg);
+        m.record_sysctl("net/ipv4/conf/enp1s0/rp_filter", "1", "2");
+        m.record_sysctl("net/ipv4/conf/other/rp_filter", "1", "2");
+        m.last_names.insert("02:00:00:00:00:0a".into(), "enp1s0".into());
+        let absent = Identification::configured(&cfg);
+        assert!(
+            desired(&cfg, &absent).iter().all(|s| s.interface.is_none()),
+            "no device, no per-interface setting"
+        );
+        assert_eq!(
+            relinquished(&m, &cfg, &absent),
+            ["net/ipv4/conf/other/rp_filter"],
+            "the absent device's settings stay recorded under its last name"
+        );
+        rename(&mut m, "enp1s0", "wan0");
+        assert_eq!(
+            m.sysctl_set.get("net/ipv4/conf/wan0/rp_filter").map(String::as_str),
+            Some("2")
+        );
+        assert_eq!(
+            m.sysctl_baseline
+                .get("net/ipv4/conf/wan0/rp_filter")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert!(!m.sysctl_set.contains_key("net/ipv4/conf/enp1s0/rp_filter"));
+        // A key already recorded under the new name keeps its own record.
+        m.record_sysctl("net/ipv4/conf/wan1/rp_filter", "0", "2");
+        rename(&mut m, "wan0", "wan1");
+        assert_eq!(
+            m.sysctl_baseline
+                .get("net/ipv4/conf/wan1/rp_filter")
+                .map(String::as_str),
+            Some("0")
+        );
+        assert!(!m.sysctl_baseline.contains_key("net/ipv4/conf/wan0/rp_filter"));
+        let s = Setting {
+            key: "net/ipv4/conf/wan1/src_valid_mark".into(),
+            value: "1",
+            interface: Some("wan1".into()),
+            family: Some(Family::V4),
+        };
+        let r = renamed(&s, "wan1", "wan2");
+        assert_eq!(
+            (r.key.as_str(), r.interface.as_deref()),
+            ("net/ipv4/conf/wan2/src_valid_mark", Some("wan2"))
+        );
+        assert_eq!(renamed(&s, "other", "x"), s);
     }
 }

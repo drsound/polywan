@@ -340,12 +340,15 @@ pub fn derive(
     now: Instant,
     held: &BTreeSet<Family>,
 ) -> BTreeMap<(UplinkId, Family), Local> {
+    // The uplinks' devices as the identification matches them (FR-DISC-1).
+    let identification = crate::identify::identify(cfg, &system.links, &BTreeMap::new());
     let mut out = BTreeMap::new();
     for family in Family::ALL {
         let cuts = overlay_prefixes(system, scope, overlays, remembered, family);
         let cut_nets: Vec<IpNet> = cuts.iter().map(|(n, _)| *n).collect();
         for u in &cfg.uplinks {
-            let Some(link) = system.link_by_name(&u.interface) else {
+            let device = identification.device(crate::identify::Block::Uplink(u.id));
+            let Some(link) = device.and_then(|d| system.links.get(&d.index)) else {
                 continue;
             };
             let mut onlink = Vec::new();

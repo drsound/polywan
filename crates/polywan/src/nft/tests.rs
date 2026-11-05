@@ -454,7 +454,7 @@ fn every_end(cfg: &Resolved) -> Option<OffloadPlan> {
     for u in &cfg.uplinks {
         match plan
             .ends
-            .entry(u.interface.clone())
+            .entry(u.identity.to_string())
             .or_insert_with(|| End::Uplink(BTreeSet::new()))
         {
             End::Uplink(ids) => {
@@ -464,7 +464,7 @@ fn every_end(cfg: &Resolved) -> Option<OffloadPlan> {
         }
     }
     for d in &cfg.downlinks {
-        plan.ends.insert(d.clone(), End::Downlink);
+        plan.ends.insert(d.identity.to_string(), End::Downlink);
     }
     plan.devices = plan.ends.keys().cloned().collect();
     plan.devices.insert("lower0".into());
@@ -1357,4 +1357,30 @@ fn a_change_of_the_offload_objects_alone_touches_only_them() {
     // The core's elements first, the objects as installed.
     let hybrid = t.with_elements_of(&plain);
     assert!(hybrid.same_structure(&t));
+}
+
+/// FR-FW-5, AS-82: a downlink identified by `permanent_mac` without a
+/// device has no interface match, and a policy naming it has no rule until
+/// the device appears, under the name it has then; the downlinks' set and
+/// counters exist in router mode whatever is present.
+#[test]
+fn a_downlink_without_its_device_matches_nothing() {
+    let cfg = config::resolved(
+        "[[downlink]]\npermanent_mac = \"02:00:00:00:00:0b\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n\
+         [[policy]]\nname = \"from-lab\"\ninput_interface = \"02:00:00:00:00:0b\"\nuplink = \"a\"\n",
+    );
+    assert_eq!(cfg.policies[0].input_interface, Some(0));
+    let absent = table(&cfg).render(NOW);
+    assert!(!absent.contains("policy from-lab"), "{absent}");
+    assert!(absent.contains("set downlinks"), "the set exists, empty: {absent}");
+    assert!(
+        absent.contains("downlink 02:00:00:00:00:0b"),
+        "its counters are named by its identity"
+    );
+    let mut snap = Snapshot::from_config(&cfg);
+    snap.downlinks.insert(0, "lab0".into());
+    let present = generate(&cfg, &snap).render(NOW);
+    assert!(present.contains("iifname \"lab0\""), "{present}");
+    assert!(present.contains("policy from-lab"));
 }

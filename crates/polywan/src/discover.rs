@@ -6,6 +6,7 @@ use std::net::IpAddr;
 
 use crate::config::{AutoOr, PathSettings, Resolved, ResolvedUplink};
 use crate::health::Reason;
+use crate::identify::{Block, Identification};
 use crate::model::{Family, PathKey};
 use crate::netlink::NexthopMessage;
 use crate::netlink::msg::{ObservedAddress, ObservedRoute, TABLE_MAIN, host_len};
@@ -32,13 +33,19 @@ pub struct Discovered {
     pub group_only: bool,
 }
 
-/// Discovers every configured path.
-pub fn discover(config: &Resolved, system: &System, own_protocol: u8) -> BTreeMap<PathKey, Discovered> {
+/// Discovers every configured path, on the devices `identification`
+/// matches (FR-DISC-1).
+pub fn discover(
+    config: &Resolved,
+    identification: &Identification,
+    system: &System,
+    own_protocol: u8,
+) -> BTreeMap<PathKey, Discovered> {
     let mut out = BTreeMap::new();
     for u in &config.uplinks {
         for family in u.families() {
             let p = u.path(family).expect("families() lists configured paths");
-            let d = discover_path(config, system, own_protocol, u, family, p);
+            let d = discover_path(config, identification, system, own_protocol, u, family, p);
             out.insert(PathKey { uplink: u.id, family }, d);
         }
     }
@@ -68,18 +75,26 @@ pub(crate) fn usable(a: &ObservedAddress) -> bool {
 
 fn discover_path(
     config: &Resolved,
+    identification: &Identification,
     system: &System,
     own_protocol: u8,
     u: &ResolvedUplink,
     family: Family,
     p: &PathSettings,
 ) -> Discovered {
-    let Some(link) = system.link_by_name(&u.interface) else {
+    let block = Block::Uplink(u.id);
+    let device = identification.device(block);
+    let Some(link) = device.and_then(|d| system.links.get(&d.index)) else {
         // A static source on another interface is still a local address.
         let local = static_source_elsewhere(system, p, None).into_iter().collect();
+        let reason = if identification.in_conflict(block) {
+            Reason::IdentityConflict
+        } else {
+            Reason::InterfaceRemoved
+        };
         return Discovered {
             ifindex: None,
-            ready: Err(Reason::InterfaceRemoved),
+            ready: Err(reason),
             local_addresses: local,
             gateway_missing: false,
             group_only: false,

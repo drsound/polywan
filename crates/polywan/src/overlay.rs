@@ -888,6 +888,7 @@ pub async fn read_devices(cfg: &Resolved, system: &System) -> Devices {
 /// warnings.
 pub fn checks(
     cfg: &Resolved,
+    identification: &crate::identify::Identification,
     system: &System,
     derived: &[Overlay],
     listing: bool,
@@ -961,7 +962,10 @@ pub fn checks(
         let mtu = cfg
             .uplinks
             .iter()
-            .filter_map(|u| system.link_by_name(&u.interface)?.mtu)
+            .filter_map(|u| {
+                let d = identification.device(crate::identify::Block::Uplink(u.id))?;
+                system.links.get(&d.index)?.mtu
+            })
             .min()
             .unwrap_or(1500)
             .saturating_sub(80);

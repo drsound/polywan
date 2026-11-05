@@ -15,8 +15,8 @@ use std::sync::Arc;
 use ipnet::IpNet;
 
 use super::{
-    Api, Config, Diagnostic, Firewall, Health, Identity, LastResort, Notify, PathSettings, Protocol, Routing, Scope,
-    Structural, User, Who,
+    Api, Config, Diagnostic, Downlink, Firewall, Health, Identity, LastResort, Notify, PathSettings, Protocol, Routing,
+    Scope, Structural, User, Who,
 };
 use crate::doc::{Code, Object, ObjectKind};
 use crate::model::{Family, GroupKey, Number, NumberKind, SelectionKey, UplinkId};
@@ -94,9 +94,10 @@ pub struct ResolvedUplink {
     pub id: UplinkId,
     pub name: String,
     pub description: String,
-    /// The interface name (identities by permanent address are refused
-    /// until discovery follows them, package 12).
-    pub interface: String,
+    /// The configured identity (FR-CFG-12); the device it matches and its
+    /// current name are the identification's (`identify`), never stored
+    /// here.
+    pub identity: Identity,
     pub priority: Option<u16>,
     pub weight: u16,
     pub ipv4: Option<PathSettings>,
@@ -136,8 +137,9 @@ pub struct ResolvedSelection {
 pub struct ResolvedPolicy {
     pub name: String,
     pub family: Family,
-    /// `None`: any downlink.
-    pub input_interface: Option<String>,
+    /// The downlink, by its index in the configuration; `None`: any
+    /// downlink.
+    pub input_interface: Option<usize>,
     pub source: Option<IpNet>,
     pub destination: Option<IpNet>,
     pub protocol: Option<Protocol>,
@@ -189,8 +191,9 @@ pub struct ResolvedOverlay {
 pub struct Resolved {
     pub routing: Routing,
     pub firewall: Firewall,
-    /// Downlink interface names.
-    pub downlinks: Vec<String>,
+    /// The downlinks, in declaration order: their index is their
+    /// identification block's (`identify::Block::Downlink`).
+    pub downlinks: Vec<Downlink>,
     pub uplinks: Vec<ResolvedUplink>,
     pub overlays: Vec<ResolvedOverlay>,
     /// The selections policies name, in the order they first name them.
@@ -382,10 +385,6 @@ pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> 
     let c = &*config;
     let groups = lift.groups;
     let mut errors = Vec::new();
-    let mac = |i: &Identity| matches!(i, Identity::PermanentMac(_));
-    if c.uplinks.iter().any(|u| mac(&u.identity)) || c.downlinks.iter().any(|d| mac(&d.identity)) {
-        errors.push(pending("permanent_mac", "identifying a device by permanent_mac", 12));
-    }
     let bindings = match allocate(c, recorded) {
         Ok(b) => b,
         Err(e) => {
@@ -408,7 +407,7 @@ pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> 
                 id: id_of(&u.name)?,
                 name: u.name.clone(),
                 description: u.description.clone(),
-                interface: u.identity.interface()?.to_owned(),
+                identity: u.identity.clone(),
                 priority: u.priority,
                 weight: u.weight,
                 ipv4: u.ipv4.clone(),
@@ -524,7 +523,7 @@ pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> 
                 input_interface: p
                     .input_interface
                     .as_ref()
-                    .and_then(|d| d.interface().map(str::to_owned)),
+                    .and_then(|i| c.downlinks.iter().position(|d| &d.identity == i)),
                 source: p.source,
                 destination: p.destination,
                 protocol: p.protocol,
@@ -540,11 +539,7 @@ pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> 
     Ok(Resolved {
         routing: c.routing.clone(),
         firewall: c.firewall.clone(),
-        downlinks: c
-            .downlinks
-            .iter()
-            .filter_map(|d| d.identity.interface().map(str::to_owned))
-            .collect(),
+        downlinks: c.downlinks.clone(),
         uplinks,
         overlays,
         selections,
@@ -688,6 +683,11 @@ mod tests {
         let e = resolve(Arc::new(parse(&unit).unwrap()), &[]).unwrap_err();
         assert!(e[0].message.contains("not implemented yet"), "{}", e[0].message);
         let mac = TWO.replace("interface = \"wana\"", "permanent_mac = \"02:00:00:00:00:01\"");
-        assert!(resolve(Arc::new(parse(&mac).unwrap()), &[]).is_err());
+        let r = resolve(Arc::new(parse(&mac).unwrap()), &[]).unwrap();
+        assert_eq!(
+            r.uplinks[0].identity,
+            Identity::PermanentMac(crate::config::MacAddr([2, 0, 0, 0, 0, 1])),
+            "an identity by permanent address kept, never refused"
+        );
     }
 }

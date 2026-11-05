@@ -378,10 +378,25 @@ pub struct Input {
 }
 
 impl Input {
-    /// The interface names the configuration gives, until discovery follows
-    /// devices identified by permanent address (package 12).
+    /// [`Input::current_interfaces`] without a view: the interfaces
+    /// identified by `interface`. Offline commands and tests.
     pub fn configured_interfaces(config: &Resolved) -> BTreeMap<UplinkId, String> {
-        config.uplinks.iter().map(|u| (u.id, u.interface.clone())).collect()
+        Input::current_interfaces(config, &crate::identify::Identification::configured(config))
+    }
+
+    /// The current name of each uplink that has one (FR-CFG-12): the
+    /// device `identification` matches, or the configured name of an
+    /// uplink identified by `interface` whose device is absent; none in an
+    /// identity conflict or without a device identified by `permanent_mac`.
+    pub fn current_interfaces(
+        config: &Resolved,
+        identification: &crate::identify::Identification,
+    ) -> BTreeMap<UplinkId, String> {
+        config
+            .uplinks
+            .iter()
+            .filter_map(|u| Some((u.id, identification.uplink(u.id)?.to_owned())))
+            .collect()
     }
 }
 

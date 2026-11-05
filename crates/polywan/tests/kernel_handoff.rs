@@ -88,7 +88,12 @@ async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_p
     };
     let client = Client::new().unwrap();
     let mut system = observer::full(&client, &scope).await.unwrap().system;
-    let discovered = discover::discover(cfg, &system, cfg.routing.route_protocol);
+    let discovered = discover::discover(
+        cfg,
+        &polywan::identify::identify(cfg, &system.links, &Default::default()),
+        &system,
+        cfg.routing.route_protocol,
+    );
     let mut input = Input::default();
     for (key, d) in &discovered {
         input.paths.insert(
@@ -160,9 +165,13 @@ async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_p
             .unwrap_or_else(fail);
     }
     // Settings: record baselines write-ahead, then apply.
-    let diffs = sysctl::differences(&sysctl::desired(cfg), sysctl::read).unwrap();
+    let diffs = sysctl::differences(
+        &sysctl::desired(cfg, &polywan::identify::Identification::configured(cfg)),
+        sysctl::read,
+    )
+    .unwrap();
     sysctl::record(manifest, &diffs);
-    let keys = sysctl::relinquished(manifest, cfg);
+    let keys = sysctl::relinquished(manifest, cfg, &polywan::identify::Identification::configured(cfg));
     let h = sysctl::relinquish(manifest, &keys, sysctl::read, sysctl::write);
     assert!(h.failed.is_empty(), "{:?}", h.failed);
     manifest.bind(cfg).unwrap();

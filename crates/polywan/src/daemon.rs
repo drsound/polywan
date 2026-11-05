@@ -804,6 +804,22 @@ struct Daemon {
     transport_flight: Option<(u64, crate::overlay::track::NotConnecting, u64, crate::flows::Cancel)>,
     layout: Layout,
     scope: Scope,
+    /// The devices the configuration's uplinks and downlinks match in the
+    /// view (FR-DISC-1), identified again at every link change and
+    /// resynchronisation before anything reads it (Fable PK12-F2), and at a
+    /// reload.
+    identification: crate::identify::Identification,
+    /// The blocks a device matched since the daemon started (FR-API-6).
+    identity_seen: BTreeSet<crate::identify::Block>,
+    /// The identification's conflicts and hints, as status findings.
+    identity_findings: Vec<Finding>,
+    /// Paths whose uplink newly matched a device (a first match at
+    /// runtime, or another device): not ready (`route_install_failed`) until
+    /// the table applied names the device (FR-FW-5, Fable PK12-F6); in
+    /// managed mode only (FR-FW-2).
+    identity_pending: BTreeSet<PathKey>,
+    /// The last names queued for the manifest and not yet in it.
+    last_names_queued: BTreeMap<String, String>,
     protocol: u8,
     /// The Reconciler's inbox, and its mutation socket's port id, which
     /// attributes PolyWAN's own changes (FR-COEX-3).
@@ -1387,20 +1403,33 @@ pub async fn run(opts: Options) -> Result<()> {
     // The State's scope follows the uplinks' indexes from the start (the
     // dump resolved only its own copy, PK9-R4).
     scope.resolve(&system.links);
+    // FR-DISC-1: the devices the configuration identifies, the manifest's
+    // last names read for the hints only.
+    let none = BTreeMap::new();
+    let last_names = manifest.as_ref().map_or(&none, |m| &m.last_names);
+    let identification = crate::identify::identify(&cfg, &system.links, last_names);
     // FR-CT-2 compares the devices below the configured interfaces too,
     // a PPPoE line's as identified now (night decision 26).
     let below = {
         let ppp = ppp_once(&cfg, &system, state::runtime_dir(&opts.lock)).await;
-        checks::below_configured(&cfg, &ppp.inputs(&system.links, &system.bridge_vlans))
+        checks::below_configured(&cfg, &identification, &ppp.inputs(&system.links, &system.bridge_vlans))
     };
-    let (mut findings, ..) = system_findings(&system, &cfg, &below).await;
+    let (mut findings, ..) = system_findings(&system, &cfg, &identification, &below).await;
+    findings.extend(checks::identification(&cfg, &identification));
     // FR-CFG-16, FR-ROUTE-7: the overlays as the system shows them.
-    findings.extend(crate::overlay::checks(&cfg, &system, &derived, true, false));
+    findings.extend(crate::overlay::checks(
+        &cfg,
+        &identification,
+        &system,
+        &derived,
+        true,
+        false,
+    ));
     // FR-KS-9's servers given by name: the runtime reader's first read
     // (`read_endpoints`) warns.
     // FR-KS-1, FR-KS-6: startup continues.
-    findings.extend(detect::unmanaged_egress(&cfg, &system));
-    findings.extend(detect::kill_switch_families(&cfg, &system, false));
+    findings.extend(detect::unmanaged_egress(&cfg, &identification, &system));
+    findings.extend(detect::kill_switch_families(&cfg, &identification, &system, false));
     report(&findings)?;
     // IMPL-6: without a manifest, PolyWAN objects are never adopted: the
     // numbers they encode cannot be bound to keys.
@@ -1430,10 +1459,15 @@ pub async fn run(opts: Options) -> Result<()> {
         if rewrite_drain {
             state_dir.write_drain(&drain).context("writing the drain state")?;
         }
-        // Write-ahead (IMPL-5, FR-REC-1 step 1): before any mutation.
+        // Write-ahead (IMPL-5, FR-REC-1 step 1): before any mutation; with
+        // the names the devices identified by permanent address have now
+        // (FR-DISC-1).
         manifest
             .bind(&cfg)
             .map_err(|e| anyhow::anyhow!("binding the configuration: {e}"))?;
+        manifest
+            .last_names
+            .extend(identification.last_names().map(|(m, n)| (m, n.to_owned())));
         state_dir.write_manifest(&manifest).context("writing the manifest")?;
         // The runtime record of this run's state directory (IMPL-5).
         // A record that cannot be written is removed, so that check-config
@@ -1457,6 +1491,13 @@ pub async fn run(opts: Options) -> Result<()> {
     let managers_reader = (!opts.dry_run).then(|| crate::managers::spawn(io.handle(), inbox_tx.clone()));
     // The notifiers and the API run on the I/O runtime too.
     let io_handle = io.handle().clone();
+    let initial_table = nft_table(
+        &cfg,
+        &TableInputs {
+            identified: nft::Snapshot::of(&cfg, &identification),
+            ..TableInputs::default()
+        },
+    );
     let mut d = Daemon {
         config_path: opts.config.clone(),
         io: Some(io),
@@ -1538,6 +1579,19 @@ pub async fn run(opts: Options) -> Result<()> {
         protocol: cfg.routing.route_protocol,
         layout,
         scope,
+        identity_seen: identification
+            .entries
+            .iter()
+            .filter(|(_, e)| matches!(e.matched, crate::identify::Match::Device(_)))
+            .map(|(b, _)| *b)
+            .collect(),
+        identity_findings: sip_findings(
+            &checks::identification(&cfg, &identification),
+            &events::rfc3339(std::time::SystemTime::now()),
+        ),
+        identity_pending: BTreeSet::new(),
+        last_names_queued: BTreeMap::new(),
+        identification,
         reconciler: reconciler_tx,
         own_port,
         observer: observer_tx.clone(),
@@ -1564,7 +1618,7 @@ pub async fn run(opts: Options) -> Result<()> {
         routing_resync_owed: false,
         neigh_resync: false,
         offload: crate::offload::Runtime::new(crate::offload::kernel::Release::running()),
-        nft_table: nft_table(&cfg, &TableInputs::default()),
+        nft_table: initial_table,
         nft_inputs: TableInputs::default(),
         local: BTreeMap::new(),
         overlay_record,
@@ -1923,6 +1977,9 @@ fn same_table(a: &Arc<nft::Table>, b: &Arc<nft::Table>) -> bool {
 /// of a pass (design note 9 D16).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct TableInputs {
+    /// The current names of the configured interfaces (FR-FW-5): the
+    /// identification's, as `nft::Snapshot::of` gives them.
+    identified: nft::Snapshot,
     /// The derived selectors and those of the observed escapes, which stay
     /// whatever the derivations show, so that an observed escape never
     /// outlives its element: at a restart before a derivation, and while a
@@ -1940,8 +1997,8 @@ struct TableInputs {
 
 impl TableInputs {
     /// The generator's snapshot of these inputs.
-    fn snapshot(&self, cfg: &Resolved) -> nft::Snapshot {
-        let mut snapshot = nft::Snapshot::from_config(cfg);
+    fn snapshot(&self) -> nft::Snapshot {
+        let mut snapshot = self.identified.clone();
         snapshot.local_networks = self.local.clone();
         snapshot.windows = self.windows.clone();
         snapshot.offload = self.offload.clone();
@@ -1953,7 +2010,7 @@ impl TableInputs {
 }
 
 fn nft_table(cfg: &Resolved, inputs: &TableInputs) -> Arc<nft::Table> {
-    Arc::new(nft::generate(cfg, &inputs.snapshot(cfg)))
+    Arc::new(nft::generate(cfg, &inputs.snapshot()))
 }
 
 /// Each declared overlay's remembered cut, used while it routes nothing
@@ -2049,15 +2106,20 @@ fn email_selection(cfg: &Resolved) -> Vec<String> {
 /// external mode's comparison (FR-FW-2, FR-KS-5): the derived overlays'
 /// transports. The other runtime sets belong to features external mode
 /// does not offer (local networks, windows).
-pub fn observed_snapshot(cfg: &Resolved, derived: &[crate::overlay::Overlay]) -> nft::Snapshot {
+pub fn observed_snapshot(
+    cfg: &Resolved,
+    identification: &crate::identify::Identification,
+    derived: &[crate::overlay::Overlay],
+) -> nft::Snapshot {
     TableInputs {
+        identified: nft::Snapshot::of(cfg, identification),
         transports: derived
             .iter()
             .filter_map(|o| o.outcome.derived().map(|d| d.transport))
             .collect(),
         ..TableInputs::default()
     }
-    .snapshot(cfg)
+    .snapshot()
 }
 
 /// [`observed_snapshot`] of the running system: dumped, its WireGuard
@@ -2069,7 +2131,12 @@ pub async fn observe_snapshot(cfg: &Resolved) -> Result<nft::Snapshot> {
         .map_err(|e| anyhow::anyhow!("dump: {e}"))?
         .system;
     let devices = crate::overlay::read_devices(cfg, &system).await;
-    Ok(observed_snapshot(cfg, &crate::overlay::derive(cfg, &system, &devices)))
+    let identification = crate::identify::identify(cfg, &system.links, &BTreeMap::new());
+    Ok(observed_snapshot(
+        cfg,
+        &identification,
+        &crate::overlay::derive(cfg, &system, &devices),
+    ))
 }
 
 /// The system checks of online `check-config` (§9, FR-CFG-8) on a
@@ -2109,15 +2176,25 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
         .await
         .map_err(|e| anyhow::anyhow!("dump: {e}"))?
         .system;
+    // FR-DISC-1: both identity conflicts, reported without refusing.
+    let identification = crate::identify::identify(cfg, &system.links, &BTreeMap::new());
+    f.extend(checks::identification(cfg, &identification));
     let ppp = ppp_once(cfg, &system, runtime_dir).await;
-    let below = checks::below_configured(cfg, &ppp.inputs(&system.links, &system.bridge_vlans));
-    let (found, ruleset, generation) = system_findings(&system, cfg, &below).await;
+    let below = checks::below_configured(cfg, &identification, &ppp.inputs(&system.links, &system.bridge_vlans));
+    let (found, ruleset, generation) = system_findings(&system, cfg, &identification, &below).await;
     f.extend(found);
     let devices = crate::overlay::read_devices(cfg, &system).await;
     let derived = crate::overlay::derive(cfg, &system, &devices);
-    f.extend(crate::overlay::checks(cfg, &system, &derived, true, true));
+    f.extend(crate::overlay::checks(
+        cfg,
+        &identification,
+        &system,
+        &derived,
+        true,
+        true,
+    ));
     f.extend(checks::hypothetical(
-        offload_checks(cfg, &system, &devices, &ruleset, generation, &ppp).await,
+        offload_checks(cfg, &identification, &system, &devices, &ruleset, generation, &ppp).await,
     ));
     f.extend(crate::endpoints::checks(cfg));
     // FR-KS-12: the local networks as the kill switch derives them, the
@@ -2154,7 +2231,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     // its findings once, also when the ruleset's inspection above failed.
     match nftctl::flowtables(&cfg.firewall.nft_path).await {
         Ok(r) => {
-            for d in checks::flowtables(&r, cfg, &below).items {
+            for d in checks::flowtables(&r, cfg, &identification, &below).items {
                 if !f.items.contains(&d) {
                     f.items.push(d);
                 }
@@ -2172,9 +2249,9 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
         &checks::forwarding(sysctl::read),
     ));
     // FR-KS-1, FR-KS-6 and FR-POL-6's lists (design D13).
-    f.extend(detect::unmanaged_egress(cfg, &system));
-    f.extend(detect::kill_switch_families(cfg, &system, true));
-    f.extend(detect::lost_destinations(cfg, &system));
+    f.extend(detect::unmanaged_egress(cfg, &identification, &system));
+    f.extend(detect::kill_switch_families(cfg, &identification, &system, true));
+    f.extend(detect::lost_destinations(cfg, &identification, &system));
     f.extend(detect::shadowed(cfg, &system));
     // FR-ROUTE-9, FR-ROUTE-10 (design note 9 D7 to D9).
     let now = std::time::Instant::now();
@@ -2197,7 +2274,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     if cfg.firewall.mode == FirewallMode::External
         && let Ok(Some(l)) = nftctl::table(&cfg.firewall.nft_path).await
     {
-        let snapshot = observed_snapshot(cfg, &derived);
+        let snapshot = observed_snapshot(cfg, &identification, &derived);
         let table = nft::generate(cfg, &snapshot);
         let transports = external::transports_differ(&table, &l, now_ms());
         let found = external::compare(cfg, &snapshot, &table, &l.structure, transports);
@@ -2209,7 +2286,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
             );
         }
     }
-    for d in sysctl::differences(&sysctl::desired(cfg), sysctl::read)? {
+    for d in sysctl::differences(&sysctl::desired(cfg, &identification), sysctl::read)? {
         let what = if cfg.routing.manage_sysctls {
             "will be set to"
         } else {
@@ -2239,6 +2316,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
 async fn system_findings(
     system: &System,
     cfg: &Resolved,
+    identification: &crate::identify::Identification,
     below: &BTreeMap<String, Vec<crate::offload::eligible::Below>>,
 ) -> (
     checks::Findings,
@@ -2246,9 +2324,10 @@ async fn system_findings(
     Option<u32>,
 ) {
     let mut f = checks::routing_of(system, cfg);
-    f.extend(checks::downlinks(system, cfg));
-    f.extend(checks::targets(&checks::local_addresses(system), cfg));
-    f.extend(checks::accept_ra(cfg, sysctl::read));
+    f.extend(checks::downlinks(system, cfg, identification));
+    f.extend(checks::targets(&checks::local_addresses(system), cfg, identification));
+    f.extend(checks::accept_ra(cfg, identification, sysctl::read));
+    let downlink_names = identification.downlink_names();
     if checks::networkd_running() {
         f.extend(checks::networkd(Path::new("/")));
     }
@@ -2265,20 +2344,20 @@ async fn system_findings(
                     system
                         .links
                         .get(&a.index)
-                        .is_some_and(|l| cfg.downlinks.contains(&l.name))
+                        .is_some_and(|l| downlink_names.contains(&l.name))
                 })
                 .filter_map(|a| ipnet::IpNet::new(a.address, a.prefix_len).ok().map(|n| n.trunc()))
                 .collect();
-            f.extend(checks::ruleset(r, cfg, &downlinks, below));
+            f.extend(checks::ruleset(r, cfg, identification, &downlinks, below));
             // FR-UDP-5: iptables-nft's CT targets are read from its own
             // listing; without it, nothing is reported (best effort).
             if cfg.udp_recovery_on() {
-                let sip = nftscan::sip_helpers(r, &cfg.downlinks);
+                let sip = nftscan::sip_helpers(r, &downlink_names);
                 let iptables = if sip.xt_ct.is_empty() {
                     Vec::new()
                 } else {
                     match nftctl::iptables_raw(&sip.xt_ct).await {
-                        Ok(saved) => nftscan::iptables_sip(&saved, &cfg.downlinks),
+                        Ok(saved) => nftscan::iptables_sip(&saved, &downlink_names),
                         Err(e) => {
                             f.notes
                                 .push(format!("cannot inspect iptables-nft's helper assignments: {e}"));
@@ -2315,6 +2394,7 @@ async fn ppp_once(cfg: &Resolved, system: &System, runtime_dir: &Path) -> PppOnc
 /// offload only the conntrack zones.
 async fn offload_checks(
     cfg: &Resolved,
+    identification: &crate::identify::Identification,
     system: &System,
     devices: &crate::overlay::Devices,
     listing: &std::result::Result<serde_json::Value, String>,
@@ -2324,7 +2404,7 @@ async fn offload_checks(
     use crate::offload::{self, scan};
     let ruleset = listing.as_ref().ok();
     let mut f = checks::Findings::default();
-    let names = nft::Snapshot::from_config(cfg);
+    let names = nft::Snapshot::of(cfg, identification);
     let kernel = offload::kernel::Release::running();
     let plan = offload::plan(
         cfg,
@@ -2634,7 +2714,7 @@ impl Daemon {
         // rules; an uplink's own rules depend on its addresses and on
         // whether it is new, and do not make a state partial.
         let input = Input {
-            interfaces: Input::configured_interfaces(&self.cfg),
+            interfaces: Input::current_interfaces(&self.cfg, &self.identification),
             ..Input::default()
         };
         let desired = plan::plan(&self.cfg, &input);
@@ -2706,7 +2786,7 @@ impl Daemon {
                 None
             }
         };
-        let discovered = discover::discover(&self.cfg, &self.system, self.protocol);
+        let discovered = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
         for (key, d) in discovered {
             if d.group_only {
                 self.warn_group_only(key);
@@ -2829,7 +2909,7 @@ impl Daemon {
     /// it until it is. A reload identifies its proposed configuration's
     /// own (`worker::ReloadContext`).
     fn devices_below(&self) -> BTreeMap<String, Vec<crate::offload::eligible::Below>> {
-        let names = nft::Snapshot::from_config(&self.cfg);
+        let names = nft::Snapshot::of(&self.cfg, &self.identification);
         let configured = crate::offload::Runtime::ppp_configured(&names, &self.system.links);
         let nm = self.managers.network_manager.as_ref().and_then(|n| n.ppp.as_ref());
         let ppp = self.offload.ppp_identities(&configured, nm);
@@ -2839,7 +2919,7 @@ impl Daemon {
             pppoe_devices: &self.offload.pppoe_sessions,
             bridge_vlans: &self.system.bridge_vlans,
         };
-        checks::below_configured(&self.cfg, &inputs)
+        checks::below_configured(&self.cfg, &self.identification, &inputs)
     }
 
     /// The `foreign_flowtable` reason from a flowtable listing, against the
@@ -2856,7 +2936,7 @@ impl Daemon {
                 } else {
                     BTreeMap::new()
                 };
-                let found = checks::flowtables(r, &self.cfg, &below);
+                let found = checks::flowtables(r, &self.cfg, &self.identification, &below);
                 if !found.has_errors() {
                     if full {
                         self.recover("foreign_flowtable");
@@ -2881,7 +2961,7 @@ impl Daemon {
     fn compare_external(&mut self, l: &nftctl::Listing) {
         // The table compared carries the derived transports (the export
         // writes them, `observed_snapshot`).
-        let snapshot = nft::Snapshot::from_config(&self.cfg);
+        let snapshot = nft::Snapshot::of(&self.cfg, &self.identification);
         let transports = external::transports_differ(&self.nft_table, l, now_ms());
         let found = external::compare(&self.cfg, &snapshot, &self.nft_table, &l.structure, transports);
         let since = events::rfc3339(std::time::SystemTime::now());
@@ -2934,7 +3014,7 @@ impl Daemon {
         let (Ok(r), Some(s)) = (ruleset, sources) else {
             return;
         };
-        let names = nft::Snapshot::from_config(&self.cfg);
+        let names = nft::Snapshot::of(&self.cfg, &self.identification);
         let field = self.cfg.routing.fwmark_mask.mask();
         let marks: Vec<u32> = self.overlays.own_marks(field).into_iter().map(|(_, v, _)| v).collect();
         let plan = self.offload.plan.as_ref();
@@ -3020,7 +3100,7 @@ impl Daemon {
     /// for; while it cannot be read, what was found stays.
     fn record_sip(&mut self, ruleset: &serde_json::Value, since: &str) {
         let sip = if self.cfg.udp_recovery_on() {
-            nftscan::sip_helpers(ruleset, &self.cfg.downlinks)
+            nftscan::sip_helpers(ruleset, &self.identification.downlink_names())
         } else {
             nftscan::SipHelpers::default()
         };
@@ -3049,7 +3129,7 @@ impl Daemon {
         }
         match saved {
             Ok(saved) => {
-                let rules = nftscan::iptables_sip(&saved, &self.cfg.downlinks);
+                let rules = nftscan::iptables_sip(&saved, &self.identification.downlink_names());
                 let since = events::rfc3339(std::time::SystemTime::now());
                 let found = sip_findings(&checks::sip_helper(&[], &rules), &since);
                 self.status_dirty |=
@@ -3261,7 +3341,7 @@ impl Daemon {
             .map(|u| crate::record::Uplink {
                 id: u.id,
                 name: u.name.clone(),
-                interface: u.interface.clone(),
+                interface: self.identification.uplink(u.id).unwrap_or_default().to_owned(),
                 families: u.families().collect(),
             })
             .collect()
@@ -3337,7 +3417,7 @@ impl Daemon {
             .forward_watch
             .raised()
             .filter_map(|(k, family)| {
-                let name = self.cfg.downlinks.get(k)?;
+                let name = self.identification.downlink(k)?;
                 let (summary, detail) = forwarding::texts(name, family, &self.forward_chains);
                 let object = Object {
                     family: Some(family),
@@ -3360,14 +3440,16 @@ impl Daemon {
     /// FR-KS-6), the latter with the rejections of the last 10 minutes.
     fn refresh_kill_switch(&mut self) {
         let since = events::rfc3339(std::time::SystemTime::now());
-        let mut findings: Vec<Finding> = detect::unmanaged_egress(&self.cfg, &self.system)
+        let mut findings: Vec<Finding> = detect::unmanaged_egress(&self.cfg, &self.identification, &self.system)
             .items
             .iter()
             .filter_map(|d| d.status_finding(&since))
             .collect();
         let now = now_ms();
         let rejections = &self.rejections;
-        let families = detect::unmanaged_families(&self.cfg, &self.system, |id, f| rejections.recent(now, id, f));
+        let families = detect::unmanaged_families(&self.cfg, &self.identification, &self.system, |id, f| {
+            rejections.recent(now, id, f)
+        });
         for u in &families {
             findings.extend(logged(Finding::new(
                 Code::KillSwitchUnmanagedFamily,
@@ -3597,7 +3679,7 @@ impl Daemon {
             uplink = %u.name,
             family = %key.family,
             "the only default routes on {} use a nexthop group, which PolyWAN does not use: the path is not ready; configure a static gateway (FR-DISC-3)",
-            u.interface
+            self.identification.uplink(u.id).unwrap_or_default()
         );
     }
 
@@ -3661,13 +3743,13 @@ impl Daemon {
             RouteNetlinkMessage::NewLink(l) => {
                 self.system.links.contains_key(&l.header.index)
                     && crate::netlink::msg::ObservedLink::parse(l)
-                        .is_some_and(|l| crate::vpn::vpn_interface(&self.cfg, &l))
+                        .is_some_and(|l| crate::vpn::vpn_interface(&self.cfg, &self.identification, &l))
             }
             RouteNetlinkMessage::DelLink(l) => self
                 .system
                 .links
                 .get(&l.header.index)
-                .is_some_and(|l| crate::vpn::vpn_interface(&self.cfg, l)),
+                .is_some_and(|l| crate::vpn::vpn_interface(&self.cfg, &self.identification, l)),
             _ => false,
         };
         let change = match &message {
@@ -3760,6 +3842,10 @@ impl Daemon {
                 self.held_routes.push(route);
             }
         }
+        // The identification first: what follows reads it (FR-DISC-1,
+        // Fable PK12-F2). The previous one still attributes a deleted
+        // device (`uplink_on` reads the paths' last discovered index).
+        let previous = matches!(change, Change::Link(_)).then(|| self.identify());
         // Routes of main through an uplink are kept or not by the uplinks'
         // indexes: a change of them re-reads main (PK9-F21).
         if matches!(change, Change::Link(_)) && self.scope.resolve(&self.system.links) {
@@ -3767,7 +3853,8 @@ impl Daemon {
         }
         match change {
             Change::Link(i) | Change::Address(i) => {
-                if let Some(u) = self.uplink_on(i) {
+                let attributed = previous.flatten().and_then(|p| p.uplink_on(i));
+                if let Some(u) = self.uplink_on(i).or(attributed) {
                     for f in Family::ALL {
                         self.reread.insert((f, self.layout.balancing_table()));
                         self.reread.insert((f, self.layout.path_table(u)));
@@ -3776,17 +3863,17 @@ impl Daemon {
                         }
                     }
                     if matches!(change, Change::Link(_))
-                        && let Some(up) = self.cfg.uplink(u)
+                        && let Some(name) = self.identification.uplink(u).map(str::to_owned)
                     {
                         // A new incarnation of the interface gets its
                         // settings at once, not after the old one's backoff.
                         // A job in flight wrote to the old incarnation: its
                         // completion no longer counts.
-                        let scope = SysctlScope::Interface(up.interface.clone());
+                        let scope = SysctlScope::Interface(name.clone());
                         self.sysctls_applied.remove(&scope);
                         self.sysctls_flight.remove(&scope);
                         self.sysctls_pending.insert(scope);
-                        self.sysctl_retries.remove(&up.interface);
+                        self.sysctl_retries.remove(&name);
                     }
                 }
                 self.dirty = true;
@@ -4443,18 +4530,15 @@ impl Daemon {
     }
 
     /// The uplink on an interface, also after the interface is gone.
+    /// The uplink of device `ifindex`: the one that matches it, or the one
+    /// whose paths last discovered it (a device just deleted).
     fn uplink_on(&self, ifindex: u32) -> Option<UplinkId> {
-        let name = self.system.links.get(&ifindex).map(|l| l.name.as_str());
-        self.cfg
-            .uplinks
-            .iter()
-            .find(|u| {
-                name == Some(u.interface.as_str())
-                    || self.paths.iter().any(|(k, p)| {
-                        k.uplink == u.id && p.discovered.as_ref().and_then(|d| d.ifindex) == Some(ifindex)
-                    })
-            })
-            .map(|u| u.id)
+        self.identification.uplink_on(ifindex).or_else(|| {
+            self.paths
+                .iter()
+                .find(|(_, p)| p.discovered.as_ref().and_then(|d| d.ifindex) == Some(ifindex))
+                .map(|(k, _)| k.uplink)
+        })
     }
 
     fn probe_report(&mut self, r: probe::Report) {
@@ -5117,19 +5201,15 @@ impl Daemon {
     fn direction(&self) -> crate::flows::Direction {
         crate::flows::Direction {
             router: self.system.addresses.values().map(|a| a.address).collect(),
-            downlinks: self
-                .system
-                .links
-                .values()
-                .filter(|l| self.cfg.downlinks.contains(&l.name))
-                .map(|l| l.index)
+            downlinks: (0..self.cfg.downlinks.len())
+                .filter_map(|k| Some(self.identification.device(crate::identify::Block::Downlink(k))?.index))
                 .collect(),
             configured: self
                 .system
                 .links
                 .values()
                 .filter(|l| {
-                    self.cfg.uplinks.iter().any(|u| u.interface == l.name)
+                    self.identification.uplink_on(l.index).is_some()
                         || self.cfg.overlays.iter().any(|o| o.interface == l.name)
                 })
                 .map(|l| l.index)
@@ -5803,23 +5883,34 @@ impl Daemon {
                 .cfg
                 .uplinks
                 .iter()
-                .map(|u| status::UplinkStatus {
-                    name: u.name.clone(),
-                    id: u.id.get(),
-                    interface: u.interface.clone(),
-                    drained: self.drained.contains(&u.id),
-                    offload: offload.interfaces.get(&u.interface).cloned(),
+                .map(|u| {
+                    let block = crate::identify::Block::Uplink(u.id);
+                    let seen = self.identity_seen.contains(&block);
+                    let (interface, identity) = status::IdentityStatus::of(&self.identification, block, seen);
+                    status::UplinkStatus {
+                        name: u.name.clone(),
+                        id: u.id.get(),
+                        offload: interface.as_ref().and_then(|i| offload.interfaces.get(i).cloned()),
+                        interface,
+                        identity,
+                        drained: self.drained.contains(&u.id),
+                    }
                 })
                 .collect(),
             downlinks: self
                 .cfg
-                .config
                 .downlinks
                 .iter()
-                .filter_map(|d| d.identity.interface())
-                .map(|name| status::DownlinkStatus {
-                    interface: name.to_owned(),
-                    offload: offload.interfaces.get(name).cloned(),
+                .enumerate()
+                .map(|(k, _)| {
+                    let block = crate::identify::Block::Downlink(k);
+                    let seen = self.identity_seen.contains(&block);
+                    let (interface, identity) = status::IdentityStatus::of(&self.identification, block, seen);
+                    status::DownlinkStatus {
+                        offload: interface.as_ref().and_then(|i| offload.interfaces.get(i).cloned()),
+                        interface,
+                        identity,
+                    }
                 })
                 .collect(),
             paths: self
@@ -5859,6 +5950,7 @@ impl Daemon {
                 .chain(&self.tailscale_findings)
                 .chain(&self.unlabelled)
                 .chain(&self.undeclared)
+                .chain(&self.identity_findings)
                 .chain(&self.bindings.1)
                 .chain(&offload.findings)
                 .cloned()
@@ -6218,10 +6310,9 @@ impl Daemon {
             let uplinks = interfaces
                 .iter()
                 .map(|i| {
-                    self.cfg
-                        .uplinks
-                        .iter()
-                        .find(|u| &u.interface == i)
+                    self.identification
+                        .uplink_named(i)
+                        .and_then(|id| self.cfg.uplink(id))
                         .map_or_else(|| i.clone(), |u| u.name.clone())
                 })
                 .collect();
@@ -6272,6 +6363,118 @@ impl Daemon {
         st
     }
 
+    /// Identifies the configuration's devices in the view again (FR-DISC-1);
+    /// the previous identification when it changed.
+    fn identify(&mut self) -> Option<crate::identify::Identification> {
+        let new = crate::identify::identify(&self.cfg, &self.system.links, &self.manifest.last_names);
+        if new == self.identification {
+            return None;
+        }
+        let old = std::mem::replace(&mut self.identification, new);
+        self.identification_changed(&old);
+        Some(old)
+    }
+
+    /// What follows a change of the identification: the barrier of newly
+    /// matched devices, the settings and names of renamed ones, the names
+    /// recorded, the findings and their events.
+    fn identification_changed(&mut self, old: &crate::identify::Identification) {
+        use crate::identify::Block;
+        self.dirty = true;
+        self.status_dirty = true;
+        let managed = self.cfg.firewall.mode == FirewallMode::Managed;
+        let mut renames = Vec::new();
+        for u in &self.cfg.uplinks {
+            let block = Block::Uplink(u.id);
+            let keys = u.families().map(|family| PathKey { uplink: u.id, family });
+            match (old.device(block), self.identification.device(block)) {
+                (Some(w), Some(n)) if w.index == n.index => {
+                    if w.name != n.name {
+                        info!(uplink = %u.name, from = %w.name, to = %n.name, "the uplink's device was renamed");
+                        renames.push((w.name.clone(), n.name.clone()));
+                    }
+                }
+                (_, Some(n)) => {
+                    info!(uplink = %u.name, device = %n.name, "the uplink matches a device");
+                    if managed {
+                        self.identity_pending.extend(keys);
+                    }
+                }
+                (w, None) => {
+                    if let Some(w) = w {
+                        info!(uplink = %u.name, device = %w.name, "the uplink no longer matches its device");
+                    }
+                    for k in keys {
+                        self.identity_pending.remove(&k);
+                    }
+                }
+            }
+        }
+        for (block, e) in &self.identification.entries {
+            if matches!(e.matched, crate::identify::Match::Device(_)) {
+                self.identity_seen.insert(*block);
+            }
+        }
+        for (from, to) in &renames {
+            self.rename_sysctls(from, to);
+        }
+        // The last names, write-ahead before the settings of a renamed
+        // device are written under its new name (PK12-D20).
+        let last_names: BTreeMap<String, String> = self
+            .identification
+            .last_names()
+            .filter(|(m, n)| {
+                let queued = self
+                    .last_names_queued
+                    .get(m)
+                    .or_else(|| self.manifest.last_names.get(m));
+                queued.map(String::as_str) != Some(*n)
+            })
+            .map(|(m, n)| (m, n.to_owned()))
+            .collect();
+        if !last_names.is_empty() || !renames.is_empty() {
+            self.last_names_queued.extend(last_names.clone());
+            let seq = self.next_seq();
+            let job = PersistJob::Names {
+                seq,
+                last_names,
+                renames,
+            };
+            match self.lanes.persist(job) {
+                Ok(()) => {}
+                Err(Lost::Full) => warn!("the devices' last names are not recorded: the persistence lane is full"),
+                Err(Lost::Closed) => self.lost(),
+            }
+        }
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let found = sip_findings(&checks::identification(&self.cfg, &self.identification), &since);
+        self.status_dirty |= replace_detected(&mut self.identity_findings, found, &mut self.pending_events);
+    }
+
+    /// A device renamed under the same incarnation keeps its settings
+    /// (FR-DISC-1): what was applied under the old name counts under the
+    /// new one, checked again there; a job in flight under the old name no
+    /// longer counts (PK12-D20).
+    fn rename_sysctls(&mut self, from: &str, to: &str) {
+        let (old, new) = (
+            SysctlScope::Interface(from.to_owned()),
+            SysctlScope::Interface(to.to_owned()),
+        );
+        if let Some((settings, manage)) = self.sysctls_applied.remove(&old) {
+            let settings = settings.iter().map(|s| sysctl::renamed(s, from, to)).collect();
+            self.sysctls_applied.insert(new.clone(), (settings, manage));
+        }
+        self.sysctls_flight.remove(&old);
+        self.sysctls_pending.remove(&old);
+        self.sysctls_pending.insert(new);
+        if let Some(r) = self.sysctl_retries.remove(from) {
+            self.sysctl_retries.insert(to.to_owned(), r);
+        }
+        if let Some(e) = self.sysctls_failed.remove(from) {
+            self.sysctls_failed.insert(to.to_owned(), e);
+        }
+    }
+
     fn set_manifest(&mut self, manifest: Manifest) {
         // The bindings follow the manifest and the configuration (a reload
         // refreshes them itself).
@@ -6307,8 +6510,12 @@ impl Daemon {
     /// Discovery, readiness, probers and active sets; returns the planner
     /// input.
     fn evaluate(&mut self) -> Input {
-        let discovered = discover::discover(&self.cfg, &self.system, self.protocol);
+        let discovered = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
         let mut input = Input::default();
+        // The assignments the applied table holds: a path whose uplink
+        // newly matched a device waits for the table that names it
+        // (Fable PK12-F6).
+        let applied: BTreeSet<Assignment> = self.nft_applied.as_ref().map(|(_, a)| a.clone()).unwrap_or_default();
         for (key, raw) in discovered {
             let previous = self.paths.get(&key).and_then(|p| p.discovered.as_ref());
             let unchanged = previous == Some(&raw);
@@ -6326,19 +6533,26 @@ impl Daemon {
                 debug!("path {key:?} not ready: route installation failed ({e})");
                 d.ready = Err(Reason::RouteInstallFailed);
             }
+            let interface = self.identification.uplink(key.uplink).map(str::to_owned);
+            if self.identity_pending.contains(&key) {
+                let named = interface.as_ref().is_some_and(|n| applied.contains(&(key, n.clone())));
+                if named {
+                    self.identity_pending.remove(&key);
+                } else if d.ready.is_ok() {
+                    debug!("path {key:?} not ready: its device waits for the table that names it");
+                    d.ready = Err(Reason::RouteInstallFailed);
+                }
+            }
             // The interface's settings are part of the path's installation:
             // a path is not ready until those of its family are applied, nor
             // while they fail.
-            if let Some(u) = self.cfg.uplink(key.uplink)
-                && self.sysctls_unapplied(&SysctlScope::Interface(u.interface.clone()), Some(key.family))
+            if let Some(i) = &interface
+                && self.sysctls_unapplied(&SysctlScope::Interface(i.clone()), Some(key.family))
                 && d.ready.is_ok()
             {
                 debug!(
-                    "path {key:?} not ready: sysctls of {} pending ({})",
-                    u.interface,
-                    self.sysctls_failed
-                        .get(&u.interface)
-                        .map_or("not applied yet", String::as_str)
+                    "path {key:?} not ready: sysctls of {i} pending ({})",
+                    self.sysctls_failed.get(i).map_or("not applied yet", String::as_str)
                 );
                 d.ready = Err(Reason::RouteInstallFailed);
             }
@@ -6368,7 +6582,7 @@ impl Daemon {
                     // outside the State task (IMPL-4).
                     let job = PersistJob::GatewayWarning {
                         uplink: u.name.clone(),
-                        interface: u.interface.clone(),
+                        interface: interface.clone().unwrap_or_default(),
                         delay,
                     };
                     if self.lanes.persist(job) == Err(Lost::Closed) {
@@ -6445,7 +6659,7 @@ impl Daemon {
         // Selections and families a reload removed.
         self.selected
             .retain(|(n, f), _| self.cfg.manages(*f) && self.cfg.selection(*n).is_some());
-        input.interfaces = Input::configured_interfaces(&self.cfg);
+        input.interfaces = Input::current_interfaces(&self.cfg, &self.identification);
         input.vpn_default = self.observe_vpn_default();
         self.observe_detections();
         self.dispatch_sockets();
@@ -6682,16 +6896,18 @@ impl Daemon {
         let mask = self.cfg.routing.fwmark_mask;
         for (key, p) in self.paths.iter_mut() {
             let u = self.cfg.uplink(key.uplink).expect("configured");
+            let interface = self.identification.uplink(key.uplink).map(str::to_owned);
             let ready = p
                 .discovered
                 .as_ref()
                 .and_then(|d| d.ready.as_ref().ok())
                 .filter(|_| p.machine.is_ready())
-                .copied();
-            let wanted = ready.map(|r| probe::Spec {
+                .copied()
+                .zip(interface);
+            let wanted = ready.map(|(r, interface)| probe::Spec {
                 path: *key,
                 generation: 0,
-                interface: u.interface.clone(),
+                interface,
                 ifindex: r.ifindex,
                 source: r.source,
                 mark: mask.encode(FieldValue::probe(key.uplink)),
@@ -6709,6 +6925,10 @@ impl Daemon {
             if wanted == current {
                 continue;
             }
+            // A rename alone (FR-DISC-1) rebinds the probes to the device's
+            // new name and keeps the window: the device is the same.
+            let renamed = matches!((&wanted, &current), (Some(w), Some(c))
+                if w.interface != c.interface && probe::Spec { interface: c.interface.clone(), ..w.clone() } == *c);
             if let Some((_, h)) = p.prober.take() {
                 h.abort();
             }
@@ -6716,9 +6936,11 @@ impl Daemon {
             p.generation = self.probe_generation;
             // FR-PROBE-5: a new probing generation, or a path no longer
             // ready, starts an empty window.
-            p.window.clear();
-            p.stats = quality::Stats::default();
-            p.violating = false;
+            if !renamed {
+                p.window.clear();
+                p.stats = quality::Stats::default();
+                p.violating = false;
+            }
             if let Some(mut spec) = wanted {
                 spec.generation = p.generation;
                 let handle = probe::spawn(spec.clone(), self.probe_tx.clone());
@@ -6727,15 +6949,17 @@ impl Daemon {
         }
     }
 
-    /// The mark assignment of every configured path: its interface, which a
-    /// reload may change while the uplink keeps its id.
+    /// The mark assignment of every configured path: its interface's
+    /// current name (FR-CFG-12), which a reload or a rename may change
+    /// while the uplink keeps its id; none without a name.
     fn assignments(&self) -> BTreeSet<Assignment> {
         self.cfg
             .uplinks
             .iter()
-            .flat_map(|u| {
+            .filter_map(|u| Some((u, self.identification.uplink(u.id)?)))
+            .flat_map(|(u, name)| {
                 u.families()
-                    .map(|family| (PathKey { uplink: u.id, family }, u.interface.clone()))
+                    .map(move |family| (PathKey { uplink: u.id, family }, name.to_owned()))
             })
             .collect()
     }
@@ -6770,7 +6994,7 @@ impl Daemon {
             .into_iter()
             .map(|s| (s, (Vec::new(), manage)))
             .collect();
-        for s in sysctl::desired(&self.cfg) {
+        for s in sysctl::desired(&self.cfg, &self.identification) {
             m.entry(sysctl_scope(&s))
                 .or_insert_with(|| (Vec::new(), manage))
                 .0
@@ -6786,7 +7010,7 @@ impl Daemon {
             SysctlScope::Global => None,
             SysctlScope::Interface(i) => Some(i.as_str()),
         };
-        let settings: Vec<sysctl::Setting> = sysctl::desired(&self.cfg)
+        let settings: Vec<sysctl::Setting> = sysctl::desired(&self.cfg, &self.identification)
             .into_iter()
             .filter(|s| s.interface.as_deref() == interface)
             .collect();
@@ -6796,7 +7020,7 @@ impl Daemon {
     /// Every scope of the desired settings: the global ones, then each
     /// interface's.
     fn sysctl_scopes(&self) -> Vec<SysctlScope> {
-        let interfaces: BTreeSet<String> = sysctl::desired(&self.cfg)
+        let interfaces: BTreeSet<String> = sysctl::desired(&self.cfg, &self.identification)
             .into_iter()
             .filter_map(|s| s.interface)
             .collect();
@@ -7014,6 +7238,7 @@ impl Daemon {
         };
         self.bootstrap_pass();
         let inputs = TableInputs {
+            identified: nft::Snapshot::of(&self.cfg, &self.identification),
             transports,
             local,
             windows: self.windows.windows(),
@@ -7773,7 +7998,7 @@ impl Daemon {
         };
         self.offload_reason(Code::OffloadRetirementStorm, storm);
         // The generator's names (`TableInputs::snapshot`).
-        let names = nft::Snapshot::from_config(&self.cfg);
+        let names = nft::Snapshot::of(&self.cfg, &self.identification);
         let configured = crate::offload::Runtime::ppp_configured(&names, &self.system.links);
         self.request_offload_read(&configured);
         // Withheld objects leave the table at once, whatever the plan waits
@@ -8220,7 +8445,7 @@ impl Daemon {
         // Routing and nftables no longer rely on them: the settings a
         // reload relinquished go back last, after the settings that take
         // their place (an ARP scope's, applied at the pass's start).
-        let keys = sysctl::relinquished(&self.manifest, &self.cfg);
+        let keys = sysctl::relinquished(&self.manifest, &self.cfg, &self.identification);
         if !keys.is_empty() {
             if self.backing_off(RELINQUISH_ATTEMPT) || !self.sysctls_pending.is_empty() {
                 return;
@@ -9102,7 +9327,10 @@ impl Daemon {
                         }
                         self.offload_resync_check();
                         self.system = v.system;
-                        // The dump resolved the uplinks itself (PK9-D16).
+                        // The identification before anything reads the new
+                        // view (Fable PK12-F2); the dump resolved the
+                        // uplinks itself (PK9-D16).
+                        self.identify();
                         self.scope.resolve(&self.system.links);
                         self.resync_due |= v.interrupted;
                     }
@@ -9302,7 +9530,8 @@ impl Daemon {
         v.warnings.extend(families.items);
         // FR-CFG-16: the declared interfaces as the system shows them.
         let derived = crate::overlay::derive(&v.config, &self.system, &self.overlays.devices);
-        let refused = crate::overlay::checks(&v.config, &self.system, &derived, false, false);
+        let proposed = crate::identify::identify(&v.config, &self.system.links, &self.manifest.last_names);
+        let refused = crate::overlay::checks(&v.config, &proposed, &self.system, &derived, false, false);
         if refused.has_errors() {
             let errors = refused.items.into_iter().filter(Diagnostic::is_error).collect();
             return self.reload_failed(digest, errors);
@@ -9477,8 +9706,10 @@ impl Daemon {
         self.totals().retain_uplinks(|id| configured.contains(&id));
         self.prune_paths(|k| configured.contains(&k.uplink));
         let scope = Scope::of(&self.cfg);
-        self.scope.uplinks = scope.uplinks;
+        self.scope.identities = scope.identities;
         self.scope.overlays = scope.overlays;
+        // The new configuration's identification (FR-DISC-1).
+        self.identify();
         if self.scope.resolve(&self.system.links) {
             self.reread_main();
         }
@@ -9618,6 +9849,18 @@ impl Daemon {
             Done::Relinquished { seq, result, manifest } => {
                 self.set_manifest(manifest);
                 self.relinquished(seq, result);
+            }
+            Done::Named {
+                seq: _,
+                result,
+                manifest,
+            } => {
+                if let Err(e) = result {
+                    warn!("the devices' last names are not recorded yet: {e}");
+                }
+                self.set_manifest(manifest);
+                let recorded = &self.manifest.last_names;
+                self.last_names_queued.retain(|m, n| recorded.get(m) != Some(n));
             }
             Done::Reload(outcome) => self.reload_validated(outcome),
             Done::ConfigFile(c) => self.config_file_checked(c),
@@ -9947,7 +10190,7 @@ impl Daemon {
 
     fn dry_run(&mut self) -> Result<()> {
         // Cold-start view: every ready path is up (FR-HEALTH-1).
-        let discovered = discover::discover(&self.cfg, &self.system, self.protocol);
+        let discovered = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
         for (key, d) in discovered {
             let ready = d.ready.is_ok();
             let reason = d.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
@@ -9978,7 +10221,7 @@ impl Daemon {
                 input.selected.insert((number, family), selected.members);
             }
         }
-        input.interfaces = Input::configured_interfaces(&self.cfg);
+        input.interfaces = Input::current_interfaces(&self.cfg, &self.identification);
         // The producers as a pass derives them.
         self.overlays.derive(&self.cfg, &self.system);
         input.overlays = self.overlays.inputs();
@@ -10003,7 +10246,7 @@ impl Daemon {
         for op in &ops {
             info!("dry run: would {op}");
         }
-        for d in sysctl::differences(&sysctl::desired(&self.cfg), sysctl::read)? {
+        for d in sysctl::differences(&sysctl::desired(&self.cfg, &self.identification), sysctl::read)? {
             info!(
                 "dry run: would set {} = {} (now {})",
                 d.setting.display(),

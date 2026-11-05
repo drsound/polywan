@@ -138,7 +138,12 @@ fn key(id: u8) -> PathKey {
 }
 
 fn run(cfg: &Resolved, s: &System) -> BTreeMap<PathKey, Discovered> {
-    discover(cfg, s, 249)
+    discover(
+        cfg,
+        &crate::identify::identify(cfg, &s.links, &Default::default()),
+        s,
+        249,
+    )
 }
 
 #[test]

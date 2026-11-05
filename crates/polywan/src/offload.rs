@@ -114,9 +114,12 @@ pub fn plan(
 ) -> Plan {
     // Interfaces are unique across uplinks and downlinks (FR-CFG-12).
     let mut interfaces = Vec::new();
-    let mut add = |name: Option<&String>, configured: &str, uplink, offload| {
+    // An interface the snapshot does not name keeps its configured
+    // identity as its name: its interface name, or the permanent address
+    // of a device not present (FR-DISC-1).
+    let mut add = |name: Option<&String>, configured: &crate::config::Identity, uplink, offload| {
         interfaces.push(Interface {
-            name: name.map_or_else(|| configured.to_owned(), Clone::clone),
+            name: name.map_or_else(|| configured.to_string(), Clone::clone),
             uplink,
             eligibility: match name {
                 Some(n) => inputs.eligibility(n, offload, kernel),
@@ -128,15 +131,13 @@ pub fn plan(
     for u in &cfg.uplinks {
         add(
             names.uplinks.get(&u.id),
-            &u.interface,
+            &u.identity,
             Some((u.name.clone(), u.id)),
             u.offload,
         );
     }
-    for (i, d) in cfg.config.downlinks.iter().enumerate() {
-        if let Some(name) = d.identity.interface() {
-            add(names.downlinks.get(&i), name, None, d.offload);
-        }
+    for (i, d) in cfg.downlinks.iter().enumerate() {
+        add(names.downlinks.get(&i), &d.identity, None, d.offload);
     }
     let inactive = inactive(cfg, kernel);
     let objects = if inactive.is_some() {
@@ -501,7 +502,8 @@ impl PppOnce {
     where
         F: std::future::Future<Output = Option<BTreeMap<String, ppp::Finding>>>,
     {
-        let names = nft::Snapshot::from_config(cfg);
+        let identification = crate::identify::identify(cfg, links, &BTreeMap::new());
+        let names = nft::Snapshot::of(cfg, &identification);
         let configured = Runtime::ppp_configured(&names, links);
         if configured.is_empty() {
             return PppOnce::default();

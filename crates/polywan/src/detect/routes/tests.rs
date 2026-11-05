@@ -256,7 +256,12 @@ fn defaults_and_short_routes_that_polywan_never_uses() {
         },
     ];
     let s = system(routes, Vec::new());
-    let d = unused_routes(&cfg, &s, Instant::now());
+    let d = unused_routes(
+        &cfg,
+        &crate::identify::identify(&cfg, &s.links, &Default::default()),
+        &s,
+        Instant::now(),
+    );
     assert_eq!(
         codes(&d),
         [
@@ -278,7 +283,15 @@ fn defaults_and_short_routes_that_polywan_never_uses() {
     assert_eq!(d[4].object.name.as_str(), "ipv4 128.0.0.0/1 tos 0x4 dev eth1 metric 9");
     // Controls: the uplink's default alone, ties between uplinks.
     let s = system(vec![route(TABLE_MAIN, None, WANA, 100)], Vec::new());
-    assert!(unused_routes(&cfg, &s, Instant::now()).is_empty());
+    assert!(
+        unused_routes(
+            &cfg,
+            &crate::identify::identify(&cfg, &s.links, &Default::default()),
+            &s,
+            Instant::now()
+        )
+        .is_empty()
+    );
 }
 
 #[test]

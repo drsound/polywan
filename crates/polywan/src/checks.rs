@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::config::{AutoOr, Config, Diagnostic, FirewallMode, FlowOffload, Resolved};
 use crate::discover;
 use crate::doc::{CheckSeverity, Code, Object, ObjectKind};
+use crate::identify::Identification;
 use crate::model::Family;
 use crate::netlink::msg::TABLE_MAIN;
 use crate::nft;
@@ -928,20 +929,23 @@ fn accept_ra_one(interface: &str, polywan_enables_forwarding: bool) -> String {
 /// on interfaces with `accept_ra = 1`, so an IPv6 path with `gateway =
 /// "auto"` there would never get its default route. `read` reads a key
 /// below `/proc/sys`; absent interfaces are skipped.
-pub fn accept_ra(config: &Resolved, read: impl Fn(&str) -> std::io::Result<String>) -> Findings {
+pub fn accept_ra(
+    config: &Resolved,
+    identification: &Identification,
+    read: impl Fn(&str) -> std::io::Result<String>,
+) -> Findings {
     let mut f = Findings::default();
     for u in &config.uplinks {
         if !u.path(Family::V6).is_some_and(|p| p.gateway == AutoOr::Auto) {
             continue;
         }
-        if read(&format!("net/ipv6/conf/{}/accept_ra", u.interface))
-            .ok()
-            .as_deref()
-            != Some("1")
-        {
+        let Some(interface) = identification.uplink(u.id) else {
+            continue;
+        };
+        if read(&format!("net/ipv6/conf/{interface}/accept_ra")).ok().as_deref() != Some("1") {
             continue;
         }
-        let enabled = read(&format!("net/ipv6/conf/{}/forwarding", u.interface)).is_ok_and(|v| v == "1");
+        let enabled = read(&format!("net/ipv6/conf/{interface}/forwarding")).is_ok_and(|v| v == "1");
         // PolyWAN enables forwarding only with downlinks (FR-SYS-1).
         let polywan_enables = config.routing.manage_sysctls && !config.downlinks.is_empty();
         if polywan_enables || enabled {
@@ -951,7 +955,7 @@ pub fn accept_ra(config: &Resolved, read: impl Fn(&str) -> std::io::Result<Strin
                 format!(
                     "uplink {}: the IPv6 path with gateway = \"auto\" would get no default route: {} (FR-SYS-3)",
                     u.name,
-                    accept_ra_one(&u.interface, !enabled)
+                    accept_ra_one(interface, !enabled)
                 ),
             );
         }
@@ -1000,7 +1004,7 @@ pub fn local_addresses(system: &System) -> Vec<LocalAddress> {
 /// answered by the router itself, and one inside a downlink's network
 /// would test the LAN rather than the internet. Checked against the
 /// addresses present when the configuration is validated.
-pub fn targets(locals: &[LocalAddress], config: &Resolved) -> Findings {
+pub fn targets(locals: &[LocalAddress], config: &Resolved, identification: &Identification) -> Findings {
     let mut errors = Findings::default();
     for u in &config.uplinks {
         for family in u.families() {
@@ -1012,10 +1016,10 @@ pub fn targets(locals: &[LocalAddress], config: &Resolved) -> Findings {
                         "uplink {}: the {family} probe target {t} is an address of the router ({}): the router would answer its probes itself (FR-PROBE-2)",
                         u.name, l.interface
                     ));
-                } else if let Some(l) = locals
-                    .iter()
-                    .find(|l| config.downlinks.contains(&l.interface) && discover::contains(l.address, l.prefix_len, a))
-                {
+                } else if let Some(l) = locals.iter().find(|l| {
+                    identification.downlinks().any(|(_, n)| n == l.interface)
+                        && discover::contains(l.address, l.prefix_len, a)
+                }) {
                     errors.error(Code::ProbeTargetLocal, object(), format!(
                         "uplink {}: the {family} probe target {t} is inside {}/{}, the network of downlink {}: its probes would test the LAN, not the internet (FR-PROBE-2)",
                         u.name,
@@ -1030,14 +1034,115 @@ pub fn targets(locals: &[LocalAddress], config: &Resolved) -> Findings {
     errors
 }
 
-/// FR-DISC-8: connected prefixes of the downlinks must be in main.
-pub fn downlinks(system: &System, config: &Resolved) -> Findings {
+/// A device as a finding's object: its name and permanent address (§10).
+fn device_object(d: &crate::identify::Device) -> Object {
+    match d.permanent_text() {
+        Some(p) => Object::new(ObjectKind::Device, &format!("{} {p}", d.name)),
+        None => Object::new(ObjectKind::Device, &d.name),
+    }
+}
+
+/// The identification's conflicts and hints (FR-DISC-1), for the status,
+/// its `detection_changed` events and online `check-config`, which
+/// reports them without refusing the configuration.
+pub fn identification(config: &Resolved, identification: &Identification) -> Findings {
+    use crate::identify::{Block, Conflict, Hint};
+    let block = |b: &Block| -> (Object, String) {
+        match b {
+            Block::Uplink(id) => {
+                let name = config.uplink(*id).map_or_else(|| id.to_string(), |u| u.name.clone());
+                (Object::new(ObjectKind::Uplink, &name), format!("uplink {name}"))
+            }
+            Block::Downlink(k) => {
+                let identity = config
+                    .downlinks
+                    .get(*k)
+                    .map_or_else(String::new, |d| d.identity.to_string());
+                (
+                    Object::new(ObjectKind::Downlink, &identity),
+                    format!("downlink {identity}"),
+                )
+            }
+        }
+    };
+    let devices = |ds: &[crate::identify::Device]| -> String {
+        ds.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" and ")
+    };
     let mut f = Findings::default();
-    for d in &config.downlinks {
-        let Some(link) = system.link_by_name(d) else {
-            f.notes.push(format!("downlink {d}: the interface does not exist"));
+    for c in &identification.conflicts {
+        match c {
+            Conflict::SharedAddress {
+                block: b,
+                address,
+                devices: ds,
+            } => {
+                let (object, what) = block(b);
+                f.summarised(
+                    Code::IdentityConflict,
+                    CheckSeverity::Warning,
+                    object,
+                    format!("{what} is not used: the devices {} both have its permanent address {address}", devices(ds)),
+                    "Remove one of the devices or give it another address, or identify the right device with interface = \"NAME\". Why: two devices with one permanent address cannot be told apart, so PolyWAN uses neither (FR-DISC-1)".to_owned(),
+                );
+            }
+            Conflict::SharedDevice { device, blocks } => {
+                let names: Vec<String> = blocks.iter().map(|b| block(b).1).collect();
+                for b in blocks {
+                    let (object, what) = block(b);
+                    f.summarised(
+                        Code::IdentityConflict,
+                        CheckSeverity::Warning,
+                        object,
+                        format!("{what} is not used: the device {} is named by {}", device.name, names.join(" and ")),
+                        "Name the device in one block only. Why: one block names it by interface, another by its permanent address, and PolyWAN uses it for neither (FR-DISC-1)".to_owned(),
+                    );
+                }
+            }
+        }
+    }
+    for h in &identification.hints {
+        match h {
+            Hint::InheritedAddress { block: b, device } => {
+                let (_, what) = block(b);
+                let address = match identification.entries.get(b).map(|e| &e.identity) {
+                    Some(crate::config::Identity::PermanentMac(m)) => m.to_string(),
+                    _ => String::new(),
+                };
+                f.summarised(
+                    Code::IdentityHintInheritedAddress,
+                    CheckSeverity::Info,
+                    device_object(device),
+                    format!("the device {} has the address {address} that {what} identifies, as its current address only", device.name),
+                    format!("To use {} for {what}, write interface = \"{}\" instead of permanent_mac. Why: a bond, bridge or VLAN inherits an adapter's address, which is not its own permanent address; PolyWAN matches permanent addresses only (FR-DISC-1)", device.name, device.name),
+                );
+            }
+            Hint::Replaced { block: b, device } => {
+                let (object, what) = block(b);
+                let address = device.permanent_text().unwrap_or_default();
+                f.summarised(
+                    Code::IdentityHintReplacedDevice,
+                    CheckSeverity::Info,
+                    object,
+                    format!("{what} has no device; {} has its last name, with the permanent address {address}", device.name),
+                    format!("If {} replaced the old adapter, write permanent_mac = \"{address}\" for {what}. Why: PolyWAN identifies the device by its permanent address, never by its name (FR-DISC-1)", device.name),
+                );
+            }
+        }
+    }
+    f
+}
+
+/// FR-DISC-8: connected prefixes of the downlinks must be in main.
+pub fn downlinks(system: &System, config: &Resolved, identification: &Identification) -> Findings {
+    let mut f = Findings::default();
+    for (k, downlink) in config.downlinks.iter().enumerate() {
+        let device = identification.device(crate::identify::Block::Downlink(k));
+        let Some(link) = device.and_then(|d| system.links.get(&d.index)) else {
+            f.notes
+                .push(format!("downlink {}: no device matches it", downlink.identity));
             continue;
         };
+        let d = &link.name;
         for a in system
             .addresses
             .values()
@@ -1058,15 +1163,31 @@ pub fn downlinks(system: &System, config: &Resolved) -> Findings {
     f
 }
 
-/// The devices below `config`'s uplinks and downlinks on the system
-/// `inputs` describe, for [`flowtables`].
-pub fn below_configured(config: &Resolved, inputs: &crate::offload::eligible::Inputs) -> BTreeMap<String, Vec<Below>> {
-    let names = config.uplinks.iter().map(|u| u.interface.as_str());
-    inputs.below_each(names.chain(config.downlinks.iter().map(String::as_str)))
+/// The devices below `config`'s uplinks and downlinks, by their current
+/// names, on the system `inputs` describe, for [`flowtables`].
+pub fn below_configured(
+    config: &Resolved,
+    identification: &Identification,
+    inputs: &crate::offload::eligible::Inputs,
+) -> BTreeMap<String, Vec<Below>> {
+    inputs.below_each(configured_names(config, identification).into_iter().map(|(n, _)| n))
+}
+
+/// The current names of the uplinks and downlinks (FR-CFG-12), each with
+/// its role.
+fn configured_names<'a>(config: &Resolved, identification: &'a Identification) -> Vec<(&'a str, &'static str)> {
+    let uplinks = config
+        .uplinks
+        .iter()
+        .filter_map(|u| Some((identification.uplink(u.id)?, "uplink")));
+    uplinks
+        .chain(identification.downlinks().map(|(_, n)| (n, "downlink")))
+        .collect()
 }
 
 /// Flowtables whose device selectors match a configured uplink or downlink
-/// (FR-CT-2): by name, also for interfaces that do not exist, a trailing `*`
+/// (FR-CT-2): by current name, also for interfaces identified by
+/// `interface` that do not exist, a trailing `*`
 /// treated as a possible prefix selector. Software and hardware offload
 /// alike. PolyWAN's own flowtable is not one of them in managed mode, where
 /// only PolyWAN writes its table (another program's flowtable there is
@@ -1077,15 +1198,15 @@ pub fn below_configured(config: &Resolved, inputs: &crate::offload::eligible::In
 /// line's device accelerates the interface's connections just the same
 /// (night decision 26); `below` holds what the system shows when the check
 /// runs, empty where no system is read.
-pub fn flowtables(ruleset: &Value, config: &Resolved, below: &BTreeMap<String, Vec<Below>>) -> Findings {
+pub fn flowtables(
+    ruleset: &Value,
+    config: &Resolved,
+    identification: &Identification,
+    below: &BTreeMap<String, Vec<Below>>,
+) -> Findings {
     let own = format!("inet {} {}", nft::TABLE, nft::FLOWTABLE);
     let managed = config.firewall.mode == FirewallMode::Managed;
-    let interfaces = config
-        .uplinks
-        .iter()
-        .map(|u| (u.interface.as_str(), "uplink"))
-        .chain(config.downlinks.iter().map(|d| (d.as_str(), "downlink")));
-    let interfaces: Vec<(&str, &str)> = interfaces.collect();
+    let interfaces = configured_names(config, identification);
     let mut v = Findings::default();
     for (ft, selector) in nftctl::flowtable_devices(ruleset) {
         if ft == own {
@@ -1148,11 +1269,12 @@ pub fn flowtables(ruleset: &Value, config: &Resolved, below: &BTreeMap<String, V
 pub fn ruleset(
     ruleset: &Value,
     config: &Resolved,
+    identification: &Identification,
     downlinks: &[ipnet::IpNet],
     below: &BTreeMap<String, Vec<Below>>,
 ) -> Findings {
     let mut f = Findings::default();
-    f.extend(flowtables(ruleset, config, below));
+    f.extend(flowtables(ruleset, config, identification, below));
     for c in nftscan::notrack_chains(ruleset) {
         f.warning(
             Code::NotrackRules,
@@ -1160,7 +1282,7 @@ pub fn ruleset(
             format!("chain {c} contains notrack statements: untracked data traffic is not pinned (FR-CT-1)"),
         );
     }
-    f.extend(foreign_nat(ruleset, config, downlinks));
+    f.extend(foreign_nat(ruleset, config, identification, downlinks));
     f.extend(writers(ruleset, config));
     f
 }
@@ -1173,14 +1295,23 @@ pub fn ruleset(
 /// per chain and PolyWAN setting, naming the lines, the families when not
 /// both, and the source networks of its rules. Host mode translates
 /// nothing and routes nothing (FR-CFG-11).
-fn foreign_nat(ruleset: &Value, config: &Resolved, downlinks: &[ipnet::IpNet]) -> Findings {
+fn foreign_nat(
+    ruleset: &Value,
+    config: &Resolved,
+    identification: &Identification,
+    downlinks: &[ipnet::IpNet],
+) -> Findings {
     use crate::config::Nat;
     use nftscan::NatKind;
     let mut f = Findings::default();
     if config.downlinks.is_empty() {
         return f;
     }
-    let interfaces: Vec<&str> = config.uplinks.iter().map(|u| u.interface.as_str()).collect();
+    let interfaces: Vec<&str> = config
+        .uplinks
+        .iter()
+        .filter_map(|u| identification.uplink(u.id))
+        .collect();
     /// One chain under one PolyWAN setting.
     struct Group {
         chain: String,
@@ -1197,7 +1328,7 @@ fn foreign_nat(ruleset: &Value, config: &Resolved, downlinks: &[ipnet::IpNet]) -
         for u in &config.uplinks {
             let on = match &r.on {
                 nftscan::NatOn::Every => true,
-                nftscan::NatOn::Uplinks(i) => i.contains(&u.interface),
+                nftscan::NatOn::Uplinks(i) => identification.uplink(u.id).is_some_and(|n| i.iter().any(|x| x == n)),
             };
             if !on {
                 continue;
@@ -1919,7 +2050,7 @@ mod tests {
             local("198.51.100.1", 24, "lan"),
             local("2001:db8:1::1", 64, "lan"),
         ];
-        let errors = targets(&locals, &cfg).errors();
+        let errors = targets(&locals, &cfg, &crate::identify::Identification::configured(&cfg)).errors();
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert!(
             errors[0].contains("icmp:198.51.100.7")
@@ -1929,15 +2060,17 @@ mod tests {
         // Uplink b's default targets, and a's IPv6 ones, are neither.
         locals.push(local("1.1.1.0", 24, "dmz"));
         assert_eq!(
-            targets(&locals, &cfg).errors().len(),
+            targets(&locals, &cfg, &crate::identify::Identification::configured(&cfg))
+                .errors()
+                .len(),
             2,
             "a network of an interface that is no downlink"
         );
         locals.push(local("2606:4700:4700::1111", 128, "lo"));
-        let errors = targets(&locals, &cfg).errors();
+        let errors = targets(&locals, &cfg, &crate::identify::Identification::configured(&cfg)).errors();
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors[2].contains("ipv6 probe target icmp:2606:4700:4700::1111"));
-        assert!(!targets(&[], &cfg).has_errors());
+        assert!(!targets(&[], &cfg, &crate::identify::Identification::configured(&cfg)).has_errors());
     }
 
     #[test]
@@ -2047,12 +2180,18 @@ mod tests {
         .map(|n| n.parse().unwrap())
         .collect();
         let warnings = |r: &Value, c: &Resolved| -> Vec<String> {
-            ruleset(r, c, &nets, &BTreeMap::new())
-                .items
-                .iter()
-                .filter(|d| d.code == Code::ForeignNat)
-                .map(ToString::to_string)
-                .collect()
+            ruleset(
+                r,
+                c,
+                &crate::identify::Identification::configured(c),
+                &nets,
+                &BTreeMap::new(),
+            )
+            .items
+            .iter()
+            .filter(|d| d.code == Code::ForeignNat)
+            .map(ToString::to_string)
+            .collect()
         };
         // Masquerade over masquerade, both families: silent.
         assert_eq!(warnings(&listing(&[]), &cfg("masquerade", "")), Vec::<String>::new());
@@ -2116,7 +2255,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            ruleset(&r, &cfg, &[], &BTreeMap::new()).errors().len(),
+            ruleset(
+                &r,
+                &cfg,
+                &crate::identify::Identification::configured(&cfg),
+                &[],
+                &BTreeMap::new()
+            )
+            .errors()
+            .len(),
             2,
             "uplink and downlink"
         );
@@ -2124,7 +2271,13 @@ mod tests {
             r#"{"nftables":[{"flowtable":{"family":"inet","table":"f","name":"ft","dev":"wan*"}},{"flowtable":{"family":"ip","table":"g","name":"other","dev":"eth9"}}]}"#,
         )
         .unwrap();
-        let e = flowtables(&r, &cfg, &BTreeMap::new()).errors();
+        let e = flowtables(
+            &r,
+            &cfg,
+            &crate::identify::Identification::configured(&cfg),
+            &BTreeMap::new(),
+        )
+        .errors();
         assert_eq!(
             e.len(),
             1,
@@ -2137,7 +2290,13 @@ mod tests {
             r#"{"nftables":[{"flowtable":{"family":"inet","table":"polywan","name":"ofl_ft","dev":["lan","wana"]}},{"flowtable":{"family":"inet","table":"polywan","name":"other","dev":"lan"}}]}"#,
         )
         .unwrap();
-        let e = flowtables(&r, &cfg, &BTreeMap::new()).errors();
+        let e = flowtables(
+            &r,
+            &cfg,
+            &crate::identify::Identification::configured(&cfg),
+            &BTreeMap::new(),
+        )
+        .errors();
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].contains("inet polywan other"), "{e:?}");
         let external = crate::config::resolved(
@@ -2145,7 +2304,12 @@ mod tests {
         );
         // External mode installs none: PolyWAN's own is a leftover, once,
         // with its remedy (night decision 24).
-        let f = flowtables(&r, &external, &BTreeMap::new());
+        let f = flowtables(
+            &r,
+            &external,
+            &crate::identify::Identification::configured(&external),
+            &BTreeMap::new(),
+        );
         assert_eq!(f.errors().len(), 2, "{f:?}");
         let own = &f.items[0];
         assert_eq!(
@@ -2195,10 +2359,18 @@ mod tests {
         )
         .unwrap();
         assert!(
-            flowtables(&r, &cfg, &BTreeMap::new()).errors().len() == 1,
+            flowtables(
+                &r,
+                &cfg,
+                &crate::identify::Identification::configured(&cfg),
+                &BTreeMap::new()
+            )
+            .errors()
+            .len()
+                == 1,
             "the name alone"
         );
-        let f = flowtables(&r, &cfg, &below);
+        let f = flowtables(&r, &cfg, &crate::identify::Identification::configured(&cfg), &below);
         assert_eq!(f.errors().len(), 5, "{f:?}");
         assert!(f.items.iter().all(|d| d.code == Code::ForeignFlowtable && d.is_error()));
         let summaries: Vec<&str> = f.items.iter().filter_map(|d| d.summary.as_deref()).collect();
@@ -2254,22 +2426,76 @@ mod tests {
             }
         };
         // Only the automatic gateway is concerned; PolyWAN enables forwarding.
-        let f = accept_ra(&cfg, values("1", "0"));
+        let f = accept_ra(
+            &cfg,
+            &crate::identify::Identification::configured(&cfg),
+            values("1", "0"),
+        );
         assert_eq!(f.warnings().len(), 1, "{f:?}");
         assert!(
             f.warnings()[0].contains("wana has accept_ra = 1") && f.warnings()[0].contains("which PolyWAN enables")
         );
-        assert!(accept_ra(&cfg, values("2", "1")).warnings().is_empty());
-        assert!(accept_ra(&cfg, values("0", "1")).warnings().is_empty());
+        assert!(
+            accept_ra(
+                &cfg,
+                &crate::identify::Identification::configured(&cfg),
+                values("2", "1")
+            )
+            .warnings()
+            .is_empty()
+        );
+        assert!(
+            accept_ra(
+                &cfg,
+                &crate::identify::Identification::configured(&cfg),
+                values("0", "1")
+            )
+            .warnings()
+            .is_empty()
+        );
         let mut unmanaged = cfg.clone();
         unmanaged.routing.manage_sysctls = false;
-        assert!(accept_ra(&unmanaged, values("1", "0")).warnings().is_empty());
-        assert_eq!(accept_ra(&unmanaged, values("1", "1")).warnings().len(), 1);
+        assert!(
+            accept_ra(
+                &unmanaged,
+                &crate::identify::Identification::configured(&unmanaged),
+                values("1", "0")
+            )
+            .warnings()
+            .is_empty()
+        );
+        assert_eq!(
+            accept_ra(
+                &unmanaged,
+                &crate::identify::Identification::configured(&unmanaged),
+                values("1", "1")
+            )
+            .warnings()
+            .len(),
+            1
+        );
         // Host mode: PolyWAN leaves forwarding alone (FR-SYS-1).
         let mut host = cfg.clone();
         host.downlinks.clear();
-        assert!(accept_ra(&host, values("1", "0")).warnings().is_empty());
-        assert_eq!(accept_ra(&host, values("1", "1")).warnings().len(), 1);
+        assert!(
+            accept_ra(
+                &host,
+                &crate::identify::Identification::configured(&host),
+                values("1", "0")
+            )
+            .warnings()
+            .is_empty()
+        );
+        assert_eq!(
+            accept_ra(
+                &host,
+                &crate::identify::Identification::configured(&host),
+                values("1", "1")
+            )
+            .warnings()
+            .len(),
+            1
+        );
     }
 
     #[test]

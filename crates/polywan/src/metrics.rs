@@ -373,7 +373,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::status::{PathStatus, Statistics, UplinkStatus};
+    use crate::status::{IdentityStatus, PathStatus, Statistics, UplinkStatus};
 
     fn status() -> Status {
         let path = |uplink: &str, state: &'static str, rtt: Option<f64>| PathStatus {
@@ -400,14 +400,30 @@ mod tests {
                 UplinkStatus {
                     name: "a".into(),
                     id: 1,
-                    interface: "wana".into(),
+                    interface: Some("wana".into()),
+                    identity: IdentityStatus {
+                        identity: "interface",
+                        configured: "wana".into(),
+                        device: None,
+                        unmatched: None,
+                        seen: None,
+                        conflicting: Vec::new(),
+                    },
                     drained: true,
                     offload: None,
                 },
                 UplinkStatus {
                     name: "b\"x".into(),
                     id: 2,
-                    interface: "wanb".into(),
+                    interface: Some("wanb".into()),
+                    identity: IdentityStatus {
+                        identity: "interface",
+                        configured: "wanb".into(),
+                        device: None,
+                        unmatched: None,
+                        seen: None,
+                        conflicting: Vec::new(),
+                    },
                     drained: false,
                     offload: None,
                 },

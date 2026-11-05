@@ -30,6 +30,7 @@ pub mod forwarding;
 pub mod health;
 pub mod heartbeat;
 pub mod hooks;
+pub mod identify;
 pub mod identity;
 pub mod inbox;
 pub mod localnet;

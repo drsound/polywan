@@ -385,7 +385,7 @@ impl<'a> Gen<'a> {
         for p in &self.cfg.policies {
             l.extend(self.policy(p).into_iter().map(Line::Rule));
         }
-        if !self.downlinks.is_empty() {
+        if !self.cfg.downlinks.is_empty() {
             if self.kill_switch {
                 l.push(Line::Note(
                     "Unclaimed connections during a portal-login window (FR-KS-4).",
@@ -436,13 +436,19 @@ impl<'a> Gen<'a> {
     /// One rule writes the value and the labels, so that both classify the
     /// same connections (FR-MARK-5).
     fn policy(&self, p: &ResolvedPolicy) -> Vec<Rule> {
+        // A policy naming a downlink without a device matches nothing
+        // until the device appears (FR-FW-5, AS-82): it has no rule.
+        let iif = match p.input_interface {
+            Some(k) => match self.downlinks.iter().find(|(i, _)| *i == k) {
+                Some((_, n)) => Ifaces::One((*n).to_owned()),
+                None => return Vec::new(),
+            },
+            None => Ifaces::In("downlinks"),
+        };
         let base = |l4: Option<L4>| {
             let mut m = vec![
                 Match::NfProto(p.family),
-                Match::Iif(match &p.input_interface {
-                    Some(i) => Ifaces::One(i.clone()),
-                    None => Ifaces::In("downlinks"),
-                }),
+                Match::Iif(iif.clone()),
                 Match::Direction(Direction::Original),
             ];
             m.extend(p.source.map(Match::Saddr));
@@ -753,7 +759,7 @@ impl<'a> Gen<'a> {
         l.extend(self.family_skip());
         l.push(self.probe_skip());
         l.push(Self::untracked_skip());
-        if !self.downlinks.is_empty() {
+        if !self.cfg.downlinks.is_empty() {
             l.push(Line::Note(
                 "New forwarded connections that reached postrouting (FR-FW-7).",
             ));
@@ -904,7 +910,7 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-        if stage == Stage::Forward && !self.downlinks.is_empty() {
+        if stage == Stage::Forward && !self.cfg.downlinks.is_empty() {
             l.push(Line::Note(
                 "New forwarded connections rejected here never reach postrouting (FR-FW-7).",
             ));
@@ -980,7 +986,7 @@ impl<'a> Gen<'a> {
     /// the filter chains of other software; connections the router
     /// redirects to itself or its routing rejects never reach it.
     fn forward_count(&self) -> Option<Chain> {
-        if self.downlinks.is_empty() {
+        if self.cfg.downlinks.is_empty() {
             return None;
         }
         let mut l = Vec::new();
@@ -1008,7 +1014,7 @@ impl<'a> Gen<'a> {
 
     fn nat(&self) -> Chain {
         let mut l = Vec::new();
-        if !self.downlinks.is_empty() {
+        if !self.cfg.downlinks.is_empty() {
             for (u, name) in &self.uplinks {
                 for f in u.families() {
                     let p = u.path(f).expect("families lists enabled families");
@@ -1060,10 +1066,13 @@ impl<'a> Gen<'a> {
             &[("seen", "seen"), ("left", "that reached postrouting")]
         };
         for (which, what) in kinds {
-            for (k, name) in &self.downlinks {
+            // Every configured downlink's, present or not: its identity
+            // names it, so that a rename changes no counter (FR-FW-7).
+            for (k, d) in self.cfg.downlinks.iter().enumerate() {
+                let name = &d.identity;
                 for f in &self.managed {
                     v.push(Counter {
-                        name: forwarded_counter(which, *k, *f),
+                        name: forwarded_counter(which, k, *f),
                         comment: format!("downlink {name}, {f}: new forwarded connections {what} (FR-FW-7)"),
                     });
                 }
@@ -1124,7 +1133,10 @@ impl<'a> Gen<'a> {
     fn sets(&self) -> Vec<Set> {
         let mut v = Vec::new();
         let names = |names: Vec<&str>| names.into_iter().map(|n| Element::Name(n.into())).collect();
-        if !self.downlinks.is_empty() {
+        // With every downlink configured, also while none is present (a
+        // device identified by `permanent_mac` not plugged in): the rules
+        // that name the set exist in router mode (FR-FW-5).
+        if !self.cfg.downlinks.is_empty() {
             v.push(Set {
                 name: "downlinks".into(),
                 kind: SetKind::Ifname,
@@ -1615,7 +1627,7 @@ impl Offload<'_> {
 /// with the routing rules' selectors).
 #[cfg(test)]
 pub(super) fn local_selectors(config: &Resolved, p: &ResolvedLocalPolicy) -> Vec<Match> {
-    let snap = Snapshot::from_config(config);
+    let snap = Snapshot::of(config, &crate::identify::Identification::configured(config));
     let g = Gen::new(config, &snap);
     let user: Vec<(u32, u32)> = g
         .user_fields()

@@ -17,16 +17,21 @@ use crate::config::Resolved;
 use crate::detect::Detection;
 use crate::doc::{Code, Object, ObjectKind, VpnDefaultState};
 use crate::events::{EventBody, FindingChange, NewEvent};
+use crate::identify::Identification;
 use crate::model::Family;
 use crate::netlink::msg::{ObservedLink, ObservedRoute, TABLE_MAIN};
 use crate::plan::NextHop;
 use crate::system::System;
 
-/// A VPN-type interface that is neither an uplink nor a declared overlay
-/// (§2): its default routes can form a VPN default.
-pub fn vpn_interface(cfg: &Resolved, link: &ObservedLink) -> bool {
+/// A VPN-type interface that is neither an uplink (by its current name,
+/// FR-CFG-12) nor a declared overlay (§2): its default routes can form a
+/// VPN default.
+pub fn vpn_interface(cfg: &Resolved, identification: &Identification, link: &ObservedLink) -> bool {
     link.vpn_type()
-        && !cfg.uplinks.iter().any(|u| u.interface == link.name)
+        && !cfg
+            .uplinks
+            .iter()
+            .any(|u| identification.uplink(u.id) == Some(link.name.as_str()))
         && !cfg.overlays.iter().any(|o| o.interface == link.name)
 }
 
@@ -180,10 +185,11 @@ pub(crate) fn choice_key(r: &ObservedRoute) -> (u32, i16) {
 /// Each managed family's VPN default as the main table shows it (FR-ROUTE-9),
 /// at `now` (expired routes are gone).
 pub fn compute(cfg: &Resolved, system: &System, now: Instant) -> BTreeMap<Family, FamilyDefault> {
+    let identification = crate::identify::identify(cfg, &system.links, &BTreeMap::new());
     let vpn_links: BTreeSet<u32> = system
         .links
         .values()
-        .filter(|l| vpn_interface(cfg, l))
+        .filter(|l| vpn_interface(cfg, &identification, l))
         .map(|l| l.index)
         .collect();
     Family::ALL
