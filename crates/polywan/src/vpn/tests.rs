@@ -37,6 +37,7 @@ fn link(index: u32, name: &str, kind: Option<&str>, ppp: bool) -> ObservedLink {
         ppp,
         mtu: Some(1500),
         stack: Default::default(),
+        permanent_address: None,
     }
 }
 

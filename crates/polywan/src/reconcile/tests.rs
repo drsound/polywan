@@ -1501,6 +1501,7 @@ fn orders_match_the_golden() {
             ppp: false,
             mtu: Some(1420),
             stack: Default::default(),
+            permanent_address: None,
         },
     );
     let mut tunnel = crate::netlink::msg::ObservedRoute::parse(&crate::netlink::msg::route_message(

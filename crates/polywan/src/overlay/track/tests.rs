@@ -34,6 +34,7 @@ fn system(default: bool) -> System {
             ppp: false,
             mtu: Some(1420),
             stack: Default::default(),
+            permanent_address: None,
         },
     );
     let route = |dst: Option<(std::net::IpAddr, u8)>| ObservedRoute {

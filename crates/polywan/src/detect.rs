@@ -454,6 +454,7 @@ mod tests {
             ppp: false,
             mtu: None,
             stack: Default::default(),
+            permanent_address: None,
         }
     }
 

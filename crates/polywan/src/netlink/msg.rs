@@ -565,6 +565,10 @@ pub struct ObservedLink {
     pub mtu: Option<u32>,
     /// The device's place in a stack of devices (FR-OFL-3).
     pub stack: LinkStack,
+    /// `IFLA_PERM_ADDRESS` when the kernel reports one and it is not zero:
+    /// the address a device identified by `permanent_mac` is matched by
+    /// (FR-DISC-1). Its current address is `stack.address`.
+    pub permanent_address: Option<Vec<u8>>,
 }
 
 /// `ETH_P_8021Q`: an IEEE 802.1Q VLAN's protocol.
@@ -694,6 +698,10 @@ impl ObservedLink {
                 _ => None,
             }),
             stack: LinkStack::parse(m),
+            permanent_address: m.attributes.iter().find_map(|a| match a {
+                LinkAttribute::PermAddress(b) if b.iter().any(|x| *x != 0) => Some(b.clone()),
+                _ => None,
+            }),
         })
     }
 
@@ -1044,6 +1052,36 @@ mod tests {
         assert!(ovpn.vpn_type());
         assert!(link(None, true).vpn_type(), "a PPP device");
         assert!(!link(None, false).vpn_type(), "an Ethernet device");
+    }
+
+    /// FR-DISC-1 (design note 12, PK12-D3): the permanent address as the
+    /// kernel sends it, kept only when it is not zero; never the current
+    /// address in its place.
+    #[test]
+    fn links_carry_a_non_zero_permanent_address() {
+        let parse = |attributes: Vec<LinkAttribute>| {
+            let mut m = LinkMessage::default();
+            m.header.index = 7;
+            m.attributes.push(LinkAttribute::IfName("x0".into()));
+            m.attributes.extend(attributes);
+            let RouteNetlinkMessage::NewLink(m) = reparse(RouteNetlinkMessage::NewLink(m)) else {
+                panic!("a link");
+            };
+            ObservedLink::parse(&m).unwrap().permanent_address
+        };
+        let current = LinkAttribute::Address(vec![2, 0, 0, 0, 0, 1]);
+        assert_eq!(
+            parse(vec![
+                current.clone(),
+                LinkAttribute::PermAddress(vec![0x52, 0x54, 0, 1, 2, 3])
+            ]),
+            Some(vec![0x52, 0x54, 0, 1, 2, 3])
+        );
+        assert_eq!(
+            parse(vec![current.clone(), LinkAttribute::PermAddress(vec![0; 6])]),
+            None
+        );
+        assert_eq!(parse(vec![current]), None, "the current address never stands in");
     }
 
     /// Design note 11 D3: what the offload's eligibility reads about a

@@ -24,6 +24,7 @@ fn link(index: u32, name: &str, kind: Option<&str>) -> ObservedLink {
             ether: true,
             ..LinkStack::default()
         },
+        permanent_address: None,
     }
 }
 
