@@ -197,6 +197,10 @@ pub enum PersistJob {
     /// scope (FR-REC-3, FR-DISC-7); only checks them without management.
     Sysctls {
         seq: u64,
+        /// For an interface's settings, the device they are for: nothing
+        /// is read or written when the name is another device's (a rename
+        /// meanwhile, Codex PK12A-C3).
+        ifindex: Option<u32>,
         scope: SysctlScope,
         settings: Vec<Setting>,
         manage: bool,
@@ -242,12 +246,12 @@ pub enum PersistJob {
     /// last name matched for each configured permanent address, and the
     /// recorded settings of devices renamed under the same incarnation
     /// moved from the old name to the new one (PK12-D20), queued before any
-    /// setting is written under the new name. The lane's manifest takes
-    /// them even when the write fails: its next write carries them.
+    /// setting is written under the new name; each batch is one
+    /// identification change's renames, moved together.
     Names {
         seq: u64,
         last_names: BTreeMap<String, String>,
-        renames: Vec<(String, String)>,
+        renames: Vec<Vec<(String, String)>>,
     },
     /// Logs the FR-SYS-3 warning about a missing IPv6 gateway, with the
     /// causes read from the interface's settings.
@@ -1241,6 +1245,7 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
     match job {
         PersistJob::Sysctls {
             seq,
+            ifindex,
             scope,
             mut settings,
             manage,
@@ -1249,8 +1254,13 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             if repair {
                 settings.retain(|s| !sysctl::FORWARDING.contains(&s.key.as_str()));
             }
-            let result = apply_sysctls(&scope, &settings, manage, dir, &mut manifest)
-                .map(|changed| if repair { changed } else { Vec::new() });
+            let result = match (&scope, ifindex) {
+                (SysctlScope::Interface(name), Some(i)) if !sysctl::is_device(name, i) => {
+                    Err(format!("{name} is no longer the device the settings are for"))
+                }
+                _ => apply_sysctls(&scope, &settings, manage, dir, &mut manifest),
+            }
+            .map(|changed| if repair { changed } else { Vec::new() });
             (
                 Some(Done::Sysctls {
                     seq,
@@ -1344,11 +1354,16 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             last_names,
             renames,
         } => {
-            manifest.last_names.extend(last_names);
-            for (old, new) in &renames {
-                sysctl::rename(&mut manifest, old, new);
+            let mut named = manifest.clone();
+            named.last_names.extend(last_names);
+            for batch in &renames {
+                sysctl::rename(&mut named, batch);
             }
-            let result = dir.write_manifest(&manifest).map_err(|e| e.to_string());
+            // Recorded only once written: a failure is owed again.
+            let result = dir.write_manifest(&named).map_err(|e| e.to_string());
+            if result.is_ok() {
+                manifest = named;
+            }
             (
                 Some(Done::Named {
                     seq,

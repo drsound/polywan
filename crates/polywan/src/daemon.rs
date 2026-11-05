@@ -148,6 +148,31 @@ fn unassigned(configured: &BTreeSet<Assignment>, known: Option<&BTreeSet<Assignm
     })
 }
 
+/// Names owed to the manifest: the last name of each permanent address,
+/// and the renames of each identification change in order.
+#[derive(Clone, Debug, Default)]
+struct Names {
+    last_names: BTreeMap<String, String>,
+    renames: Vec<Vec<(String, String)>>,
+}
+
+impl Names {
+    fn is_empty(&self) -> bool {
+        self.last_names.is_empty() && self.renames.is_empty()
+    }
+
+    /// `later` after these.
+    fn merge(&mut self, later: Names) {
+        self.last_names.extend(later.last_names);
+        self.renames.extend(later.renames);
+    }
+
+    /// Whether a rename gives `name`.
+    fn renames_to(&self, name: &str) -> bool {
+        self.renames.iter().flatten().any(|(_, to)| to == name)
+    }
+}
+
 /// Retry state after a failed application (FR-REC-5).
 struct Retry {
     at: Instant,
@@ -810,7 +835,7 @@ struct Daemon {
     /// reload.
     identification: crate::identify::Identification,
     /// The blocks a device matched since the daemon started (FR-API-6).
-    identity_seen: BTreeSet<crate::identify::Block>,
+    identity_seen: BTreeSet<(crate::identify::Block, crate::config::Identity)>,
     /// The identification's conflicts and hints, as status findings.
     identity_findings: Vec<Finding>,
     /// Paths whose uplink newly matched a device (a first match at
@@ -818,8 +843,13 @@ struct Daemon {
     /// the table applied names the device (FR-FW-5, Fable PK12-F6); in
     /// managed mode only (FR-FW-2).
     identity_pending: BTreeSet<PathKey>,
-    /// The last names queued for the manifest and not yet in it.
-    last_names_queued: BTreeMap<String, String>,
+    /// The identification's names owed to the manifest (FR-DISC-1,
+    /// PK12-D20), and those the persist lane is writing: kept until written,
+    /// retried with a backoff; the settings of a rename's new name wait for
+    /// them (Codex PK12A-C5, Fable PK12A-F2).
+    names_owed: Names,
+    names_flight: Option<(u64, Names)>,
+    names_retry: Option<Retry>,
     protocol: u8,
     /// The Reconciler's inbox, and its mutation socket's port id, which
     /// attributes PolyWAN's own changes (FR-COEX-3).
@@ -1583,14 +1613,16 @@ pub async fn run(opts: Options) -> Result<()> {
             .entries
             .iter()
             .filter(|(_, e)| matches!(e.matched, crate::identify::Match::Device(_)))
-            .map(|(b, _)| *b)
+            .map(|(b, e)| (*b, e.identity.clone()))
             .collect(),
         identity_findings: sip_findings(
             &checks::identification(&cfg, &identification),
             &events::rfc3339(std::time::SystemTime::now()),
         ),
         identity_pending: BTreeSet::new(),
-        last_names_queued: BTreeMap::new(),
+        names_owed: Names::default(),
+        names_flight: None,
+        names_retry: None,
         identification,
         reconciler: reconciler_tx,
         own_port,
@@ -2956,12 +2988,41 @@ impl Daemon {
         }
     }
 
+    /// The names external mode compares the loaded table with: the
+    /// identification's, and for a block identified by `permanent_mac`
+    /// without a device the name it last had, so that the administrator's
+    /// export keeps naming a line while its adapter is unplugged (Fable
+    /// PK12A-F3).
+    fn external_snapshot(&self) -> nft::Snapshot {
+        use crate::config::Identity;
+        let mut snapshot = nft::Snapshot::of(&self.cfg, &self.identification);
+        let last = |i: &Identity| match i {
+            Identity::PermanentMac(m) => self.manifest.last_names.get(&m.to_string()).cloned(),
+            Identity::Interface(_) => None,
+        };
+        for u in &self.cfg.uplinks {
+            if !snapshot.uplinks.contains_key(&u.id)
+                && let Some(n) = last(&u.identity)
+            {
+                snapshot.uplinks.insert(u.id, n);
+            }
+        }
+        for (k, d) in self.cfg.downlinks.iter().enumerate() {
+            if !snapshot.downlinks.contains_key(&k)
+                && let Some(n) = last(&d.identity)
+            {
+                snapshot.downlinks.insert(k, n);
+            }
+        }
+        snapshot
+    }
+
     /// External mode's comparison of the loaded table with the derivation
     /// (FR-FW-2, FR-KS-8, design D11).
     fn compare_external(&mut self, l: &nftctl::Listing) {
         // The table compared carries the derived transports (the export
         // writes them, `observed_snapshot`).
-        let snapshot = nft::Snapshot::of(&self.cfg, &self.identification);
+        let snapshot = self.external_snapshot();
         let transports = external::transports_differ(&self.nft_table, l, now_ms());
         let found = external::compare(&self.cfg, &snapshot, &self.nft_table, &l.structure, transports);
         let since = events::rfc3339(std::time::SystemTime::now());
@@ -3861,19 +3922,6 @@ impl Daemon {
                         for t in &self.cfg.routing.discovery_tables {
                             self.reread.insert((f, *t));
                         }
-                    }
-                    if matches!(change, Change::Link(_))
-                        && let Some(name) = self.identification.uplink(u).map(str::to_owned)
-                    {
-                        // A new incarnation of the interface gets its
-                        // settings at once, not after the old one's backoff.
-                        // A job in flight wrote to the old incarnation: its
-                        // completion no longer counts.
-                        let scope = SysctlScope::Interface(name.clone());
-                        self.sysctls_applied.remove(&scope);
-                        self.sysctls_flight.remove(&scope);
-                        self.sysctls_pending.insert(scope);
-                        self.sysctl_retries.remove(&name);
                     }
                 }
                 self.dirty = true;
@@ -5885,7 +5933,14 @@ impl Daemon {
                 .iter()
                 .map(|u| {
                     let block = crate::identify::Block::Uplink(u.id);
-                    let seen = self.identity_seen.contains(&block);
+                    let seen = self.identity_seen.iter().any(|(b, i)| {
+                        *b == block
+                            && self
+                                .identification
+                                .entries
+                                .get(&block)
+                                .is_some_and(|e| e.identity == *i)
+                    });
                     let (interface, identity) = status::IdentityStatus::of(&self.identification, block, seen);
                     status::UplinkStatus {
                         name: u.name.clone(),
@@ -5904,7 +5959,14 @@ impl Daemon {
                 .enumerate()
                 .map(|(k, _)| {
                     let block = crate::identify::Block::Downlink(k);
-                    let seen = self.identity_seen.contains(&block);
+                    let seen = self.identity_seen.iter().any(|(b, i)| {
+                        *b == block
+                            && self
+                                .identification
+                                .entries
+                                .get(&block)
+                                .is_some_and(|e| e.identity == *i)
+                    });
                     let (interface, identity) = status::IdentityStatus::of(&self.identification, block, seen);
                     status::DownlinkStatus {
                         offload: interface.as_ref().and_then(|i| offload.interfaces.get(i).cloned()),
@@ -6384,6 +6446,7 @@ impl Daemon {
         self.status_dirty = true;
         let managed = self.cfg.firewall.mode == FirewallMode::Managed;
         let mut renames = Vec::new();
+        let mut fresh = Vec::new();
         for u in &self.cfg.uplinks {
             let block = Block::Uplink(u.id);
             let keys = u.families().map(|family| PathKey { uplink: u.id, family });
@@ -6399,6 +6462,11 @@ impl Daemon {
                     if managed {
                         self.identity_pending.extend(keys);
                     }
+                    // A new incarnation, or a first match, gets its settings
+                    // at once, not after the old one's backoff; a job in
+                    // flight wrote to another device: its completion no
+                    // longer counts (Codex PK12A-C2, Fable PK12A-F1).
+                    fresh.push(n.name.clone());
                 }
                 (w, None) => {
                     if let Some(w) = w {
@@ -6412,66 +6480,126 @@ impl Daemon {
         }
         for (block, e) in &self.identification.entries {
             if matches!(e.matched, crate::identify::Match::Device(_)) {
-                self.identity_seen.insert(*block);
+                self.identity_seen.insert((*block, e.identity.clone()));
             }
         }
-        for (from, to) in &renames {
-            self.rename_sysctls(from, to);
+        self.rename_sysctls(&renames);
+        for name in fresh {
+            let scope = SysctlScope::Interface(name.clone());
+            self.sysctls_applied.remove(&scope);
+            self.sysctls_flight.remove(&scope);
+            self.sysctls_pending.insert(scope);
+            self.sysctl_retries.remove(&name);
+            self.sysctls_failed.remove(&name);
         }
         // The last names, write-ahead before the settings of a renamed
         // device are written under its new name (PK12-D20).
+        let flight = self.names_flight.as_ref().map(|(_, n)| n);
         let last_names: BTreeMap<String, String> = self
             .identification
             .last_names()
             .filter(|(m, n)| {
-                let queued = self
-                    .last_names_queued
+                let known = self
+                    .names_owed
+                    .last_names
                     .get(m)
+                    .or_else(|| flight.and_then(|f| f.last_names.get(m)))
                     .or_else(|| self.manifest.last_names.get(m));
-                queued.map(String::as_str) != Some(*n)
+                known.map(String::as_str) != Some(*n)
             })
             .map(|(m, n)| (m, n.to_owned()))
             .collect();
-        if !last_names.is_empty() || !renames.is_empty() {
-            self.last_names_queued.extend(last_names.clone());
-            let seq = self.next_seq();
-            let job = PersistJob::Names {
-                seq,
-                last_names,
-                renames,
-            };
-            match self.lanes.persist(job) {
-                Ok(()) => {}
-                Err(Lost::Full) => warn!("the devices' last names are not recorded: the persistence lane is full"),
-                Err(Lost::Closed) => self.lost(),
-            }
-        }
+        self.names_owed.merge(Names {
+            last_names,
+            renames: if renames.is_empty() { Vec::new() } else { vec![renames] },
+        });
+        self.dispatch_names();
         let since = events::rfc3339(std::time::SystemTime::now());
         let found = sip_findings(&checks::identification(&self.cfg, &self.identification), &since);
         self.status_dirty |= replace_detected(&mut self.identity_findings, found, &mut self.pending_events);
     }
 
-    /// A device renamed under the same incarnation keeps its settings
-    /// (FR-DISC-1): what was applied under the old name counts under the
-    /// new one, checked again there; a job in flight under the old name no
-    /// longer counts (PK12-D20).
-    fn rename_sysctls(&mut self, from: &str, to: &str) {
-        let (old, new) = (
-            SysctlScope::Interface(from.to_owned()),
-            SysctlScope::Interface(to.to_owned()),
-        );
-        if let Some((settings, manage)) = self.sysctls_applied.remove(&old) {
-            let settings = settings.iter().map(|s| sysctl::renamed(s, from, to)).collect();
-            self.sysctls_applied.insert(new.clone(), (settings, manage));
+    /// Devices renamed under the same incarnation keep their settings
+    /// (FR-DISC-1): what was applied under an old name counts under the new
+    /// one, checked again there; a job in flight under the old name no
+    /// longer counts (PK12-D20). One identification change's renames move
+    /// together, so that a swap of two names keeps both (Fable PK12A-F5).
+    fn rename_sysctls(&mut self, renames: &[(String, String)]) {
+        let mut moved = Vec::new();
+        for (from, to) in renames {
+            let old = SysctlScope::Interface(from.clone());
+            let applied = self.sysctls_applied.remove(&old);
+            self.sysctls_flight.remove(&old);
+            self.sysctls_pending.remove(&old);
+            moved.push((
+                from,
+                to,
+                applied,
+                self.sysctl_retries.remove(from),
+                self.sysctls_failed.remove(from),
+            ));
         }
-        self.sysctls_flight.remove(&old);
-        self.sysctls_pending.remove(&old);
-        self.sysctls_pending.insert(new);
-        if let Some(r) = self.sysctl_retries.remove(from) {
-            self.sysctl_retries.insert(to.to_owned(), r);
+        for (from, to, applied, retry, failed) in moved {
+            let new = SysctlScope::Interface(to.clone());
+            if let Some((settings, manage)) = applied {
+                let settings = settings.iter().map(|s| sysctl::renamed(s, from, to)).collect();
+                self.sysctls_applied.insert(new.clone(), (settings, manage));
+            }
+            self.sysctls_flight.remove(&new);
+            self.sysctls_pending.insert(new);
+            if let Some(r) = retry {
+                self.sysctl_retries.insert(to.clone(), r);
+            }
+            if let Some(e) = failed {
+                self.sysctls_failed.insert(to.clone(), e);
+            }
         }
-        if let Some(e) = self.sysctls_failed.remove(from) {
-            self.sysctls_failed.insert(to.to_owned(), e);
+    }
+
+    /// Gives the names owed to the persist lane, one job at a time, after
+    /// a failed write's backoff.
+    fn dispatch_names(&mut self) {
+        if self.names_flight.is_some()
+            || self.names_owed.is_empty()
+            || self.names_retry.as_ref().is_some_and(|r| Instant::now() < r.at)
+        {
+            return;
+        }
+        let names = std::mem::take(&mut self.names_owed);
+        let seq = self.next_seq();
+        let job = PersistJob::Names {
+            seq,
+            last_names: names.last_names.clone(),
+            renames: names.renames.clone(),
+        };
+        match self.lanes.persist(job) {
+            Ok(()) => self.names_flight = Some((seq, names)),
+            Err(Lost::Full) => {
+                self.names_owed = names;
+                self.dirty = true;
+            }
+            Err(Lost::Closed) => {
+                self.names_owed = names;
+                self.lost();
+            }
+        }
+    }
+
+    /// The names' write completed: on failure, owed again, before what
+    /// came meanwhile, after a backoff.
+    fn names_written(&mut self, seq: u64, result: std::result::Result<(), String>) {
+        let Some((_, names)) = self.names_flight.take_if(|(s, _)| *s == seq) else {
+            return;
+        };
+        self.dirty = true;
+        match result {
+            Ok(()) => self.names_retry = None,
+            Err(e) => {
+                warn!("the devices' names are not recorded yet, retrying: {e}");
+                let later = std::mem::replace(&mut self.names_owed, names);
+                self.names_owed.merge(later);
+                self.names_retry = Some(Retry::after(self.names_retry.as_ref()));
+            }
         }
     }
 
@@ -6515,7 +6643,14 @@ impl Daemon {
         // The assignments the applied table holds: a path whose uplink
         // newly matched a device waits for the table that names it
         // (Fable PK12-F6).
-        let applied: BTreeSet<Assignment> = self.nft_applied.as_ref().map(|(_, a)| a.clone()).unwrap_or_default();
+        // Only those a transaction in flight keeps count, and none while the
+        // table is missing (Codex PK12A-C6), as for the routing barrier.
+        let applied: BTreeSet<Assignment> = match (&self.nft_applied, &self.nft_flight) {
+            _ if self.nft_missing => BTreeSet::new(),
+            (Some((_, a)), Some(f)) => a.intersection(&f.configured).cloned().collect(),
+            (Some((_, a)), None) => a.clone(),
+            (None, _) => BTreeSet::new(),
+        };
         for (key, raw) in discovered {
             let previous = self.paths.get(&key).and_then(|p| p.discovered.as_ref());
             let unchanged = previous == Some(&raw);
@@ -7036,6 +7171,7 @@ impl Daemon {
     /// paths not ready; it is retried with its own backoff, and no other
     /// interface waits for it (FR-DISC-7).
     fn dispatch_sysctls(&mut self, global: bool) {
+        self.dispatch_names();
         let mut scopes: Vec<SysctlScope> = self.sysctls_pending.iter().cloned().collect();
         // Interfaces first: a failure of the global settings does not keep
         // them from their own.
@@ -7048,13 +7184,32 @@ impl Daemon {
                 SysctlScope::Interface(i) if self.sysctl_retries.get(i).is_some_and(|r| Instant::now() < r.at) => {
                     continue;
                 }
+                // A rename's settings wait for the manifest's move
+                // (write-ahead, PK12-D20).
+                SysctlScope::Interface(i)
+                    if self.names_owed.renames_to(i)
+                        || self.names_flight.as_ref().is_some_and(|(_, n)| n.renames_to(i)) =>
+                {
+                    continue;
+                }
                 SysctlScope::Global if !global => continue,
                 _ => {}
             }
             let wanted = self.wanted_sysctls_of(&scope).unwrap_or_default();
+            // The device the settings are for: the lane writes nothing if
+            // its name is another device's by then (Codex PK12A-C3).
+            let ifindex = match &scope {
+                SysctlScope::Interface(i) => self
+                    .identification
+                    .uplink_named(i)
+                    .and_then(|id| self.identification.device(crate::identify::Block::Uplink(id)))
+                    .map(|d| d.index),
+                SysctlScope::Global => None,
+            };
             let seq = self.next_seq();
             let job = PersistJob::Sysctls {
                 seq,
+                ifindex,
                 scope: scope.clone(),
                 settings: wanted.0.clone(),
                 manage: wanted.1,
@@ -9673,6 +9828,12 @@ impl Daemon {
         self.recovery.reloaded();
         self.cancel_recovery();
         self.cfg = new;
+        // The new configuration's identification before anything reads it
+        // (FR-DISC-1; Fable PK12A-F4): what a reload removed leaves the
+        // barrier.
+        self.identity_pending
+            .retain(|k| self.cfg.uplink(k.uplink).is_some_and(|u| u.path(k.family).is_some()));
+        self.identify();
         // FR-UDP-1: recovery turned off stops every deletion at once; a
         // reset also stops when what it judges changed (PK10-R1).
         if let Some(r) = &self.resetting
@@ -9708,8 +9869,6 @@ impl Daemon {
         let scope = Scope::of(&self.cfg);
         self.scope.identities = scope.identities;
         self.scope.overlays = scope.overlays;
-        // The new configuration's identification (FR-DISC-1).
-        self.identify();
         if self.scope.resolve(&self.system.links) {
             self.reread_main();
         }
@@ -9850,17 +10009,9 @@ impl Daemon {
                 self.set_manifest(manifest);
                 self.relinquished(seq, result);
             }
-            Done::Named {
-                seq: _,
-                result,
-                manifest,
-            } => {
-                if let Err(e) = result {
-                    warn!("the devices' last names are not recorded yet: {e}");
-                }
+            Done::Named { seq, result, manifest } => {
                 self.set_manifest(manifest);
-                let recorded = &self.manifest.last_names;
-                self.last_names_queued.retain(|m, n| recorded.get(m) != Some(n));
+                self.names_written(seq, result);
             }
             Done::Reload(outcome) => self.reload_validated(outcome),
             Done::ConfigFile(c) => self.config_file_checked(c),

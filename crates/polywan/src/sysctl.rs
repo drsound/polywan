@@ -62,6 +62,11 @@ fn per_interface(family: Family, interface: &str, name: &str, value: &'static st
 /// per-interface settings use the current names `identification` gives
 /// (FR-CFG-12): an uplink without one has none.
 pub fn desired(config: &Resolved, identification: &crate::identify::Identification) -> Vec<Setting> {
+    desired_named(config, |id| identification.uplink(id).map(str::to_owned))
+}
+
+/// [`desired`] with each uplink's interface named by `name_of`.
+fn desired_named(config: &Resolved, name_of: impl Fn(crate::model::UplinkId) -> Option<String>) -> Vec<Setting> {
     let mut v = Vec::new();
     let v4 = config.manages(Family::V4);
     let v6 = config.manages(Family::V6);
@@ -94,9 +99,10 @@ pub fn desired(config: &Resolved, identification: &crate::identify::Identificati
         }
     }
     for u in &config.uplinks {
-        let Some(interface) = identification.uplink(u.id) else {
+        let Some(interface) = name_of(u.id) else {
             continue;
         };
+        let interface = interface.as_str();
         if v4 {
             // rp_filter and src_valid_mark exist only for IPv4.
             v.push(per_interface(Family::V4, interface, "rp_filter", "2"));
@@ -274,26 +280,25 @@ pub fn relinquished(
     config: &Resolved,
     identification: &crate::identify::Identification,
 ) -> Vec<String> {
-    let mut wanted: Vec<String> = Vec::new();
-    if config.routing.manage_sysctls {
-        wanted.extend(desired(config, identification).into_iter().map(|s| s.key));
-        let kept: Vec<String> = config
-            .uplinks
-            .iter()
-            .filter(|u| identification.uplink(u.id).is_none())
-            .filter_map(|u| match &u.identity {
-                crate::config::Identity::Interface(n) => Some(n.clone()),
-                crate::config::Identity::PermanentMac(m) => manifest.last_names.get(&m.to_string()).cloned(),
-            })
-            .collect();
-        wanted.extend(
-            manifest
-                .sysctl_set
-                .keys()
-                .filter(|k| kept.iter().any(|n| interface_of(k) == Some(n.as_str())))
-                .cloned(),
-        );
-    }
+    // Only what the configuration still wants of such an uplink stays
+    // (Codex PK12A-C7): its family and ARP settings follow a reload.
+    let wanted: Vec<String> = if config.routing.manage_sysctls {
+        desired_named(config, |id| {
+            let u = config.uplink(id)?;
+            identification
+                .uplink(id)
+                .map(str::to_owned)
+                .or_else(|| match &u.identity {
+                    crate::config::Identity::Interface(n) => Some(n.clone()),
+                    crate::config::Identity::PermanentMac(m) => manifest.last_names.get(&m.to_string()).cloned(),
+                })
+        })
+        .into_iter()
+        .map(|s| s.key)
+        .collect()
+    } else {
+        Vec::new()
+    };
     manifest
         .sysctl_set
         .keys()
@@ -323,31 +328,36 @@ fn renamed_key(key: &str, old: &str, new: &str) -> Option<String> {
     (name == old).then(|| format!("{prefix}{new}/{setting}"))
 }
 
-/// Moves the settings recorded under interface `old` to `new`, for a
-/// device renamed under the same incarnation (FR-DISC-1, PK12-D20): its
-/// baseline is its own, so cleanup restores it under the name the device
-/// has. A key already recorded under `new` keeps its own record, and the
-/// old name's is dropped: a baseline never moves onto another device's.
-pub fn rename(manifest: &mut Manifest, old: &str, new: &str) {
-    let moved = |key: &str| renamed_key(key, old, new);
+/// Moves the settings recorded under each renamed interface to its new
+/// name, for devices renamed under the same incarnation (FR-DISC-1,
+/// PK12-D20): their baselines are their own, so cleanup restores them
+/// under the names the devices have. One identification change's renames
+/// move together (a swap keeps both), and a moved record replaces one
+/// already under the new name: that name's earlier owner no longer has it
+/// (Codex PK12A-C4).
+pub fn rename(manifest: &mut Manifest, renames: &[(String, String)]) {
     for map in [&mut manifest.sysctl_set, &mut manifest.sysctl_baseline] {
-        let keys: Vec<String> = map.keys().filter(|k| moved(k).is_some()).cloned().collect();
-        for key in keys {
-            let value = map.remove(&key).expect("listed");
-            let to = moved(&key).expect("moved");
-            map.entry(to).or_insert(value);
+        let moved: Vec<(String, String, String)> = map
+            .iter()
+            .filter_map(|(k, v)| {
+                let to = renames.iter().find_map(|(old, new)| renamed_key(k, old, new))?;
+                Some((k.clone(), to, v.clone()))
+            })
+            .collect();
+        for (from, ..) in &moved {
+            map.remove(from);
+        }
+        for (_, to, v) in moved {
+            map.insert(to, v);
         }
     }
 }
 
-/// The interface of a recorded per-interface key (`net/ipv4/conf/NAME/…`,
-/// `net/ipv6/conf/NAME/…`), never `all` or `default`.
-fn interface_of(key: &str) -> Option<&str> {
-    let rest = key
-        .strip_prefix("net/ipv4/conf/")
-        .or_else(|| key.strip_prefix("net/ipv6/conf/"))?;
-    let (name, _) = rest.rsplit_once('/')?;
-    (name != "all" && name != "default").then_some(name)
+/// Whether interface `name` is device `ifindex` now
+/// (`/sys/class/net/NAME/ifindex`).
+pub fn is_device(name: &str, ifindex: u32) -> bool {
+    std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex"))
+        .is_ok_and(|t| t.trim().parse::<u32>() == Ok(ifindex))
 }
 
 /// The family a recorded key belongs to.
@@ -627,6 +637,8 @@ interface = "wan0.100"
         let mut m = Manifest::new(&cfg);
         m.record_sysctl("net/ipv4/conf/enp1s0/rp_filter", "1", "2");
         m.record_sysctl("net/ipv4/conf/other/rp_filter", "1", "2");
+        // IPv6 is not enabled for it: that key goes back, absent or not.
+        m.record_sysctl("net/ipv6/conf/enp1s0/ignore_routes_with_linkdown", "0", "1");
         m.last_names.insert("02:00:00:00:00:0a".into(), "enp1s0".into());
         let absent = Identification::configured(&cfg);
         assert!(
@@ -635,10 +647,13 @@ interface = "wan0.100"
         );
         assert_eq!(
             relinquished(&m, &cfg, &absent),
-            ["net/ipv4/conf/other/rp_filter"],
-            "the absent device's settings stay recorded under its last name"
+            [
+                "net/ipv4/conf/other/rp_filter",
+                "net/ipv6/conf/enp1s0/ignore_routes_with_linkdown"
+            ],
+            "the absent device's wanted settings stay recorded under its last name"
         );
-        rename(&mut m, "enp1s0", "wan0");
+        rename(&mut m, &[("enp1s0".into(), "wan0".into())]);
         assert_eq!(
             m.sysctl_set.get("net/ipv4/conf/wan0/rp_filter").map(String::as_str),
             Some("2")
@@ -650,16 +665,34 @@ interface = "wan0.100"
             Some("1")
         );
         assert!(!m.sysctl_set.contains_key("net/ipv4/conf/enp1s0/rp_filter"));
-        // A key already recorded under the new name keeps its own record.
+        // The moved record replaces one under the new name, whose earlier
+        // owner no longer has it; a swap keeps both.
         m.record_sysctl("net/ipv4/conf/wan1/rp_filter", "0", "2");
-        rename(&mut m, "wan0", "wan1");
+        rename(&mut m, &[("wan0".into(), "wan1".into())]);
+        assert_eq!(
+            m.sysctl_baseline
+                .get("net/ipv4/conf/wan1/rp_filter")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert!(!m.sysctl_baseline.contains_key("net/ipv4/conf/wan0/rp_filter"));
+        m.record_sysctl("net/ipv4/conf/wan2/rp_filter", "0", "2");
+        rename(
+            &mut m,
+            &[("wan1".into(), "wan2".into()), ("wan2".into(), "wan1".into())],
+        );
+        assert_eq!(
+            m.sysctl_baseline
+                .get("net/ipv4/conf/wan2/rp_filter")
+                .map(String::as_str),
+            Some("1")
+        );
         assert_eq!(
             m.sysctl_baseline
                 .get("net/ipv4/conf/wan1/rp_filter")
                 .map(String::as_str),
             Some("0")
         );
-        assert!(!m.sysctl_baseline.contains_key("net/ipv4/conf/wan0/rp_filter"));
         let s = Setting {
             key: "net/ipv4/conf/wan1/src_valid_mark".into(),
             value: "1",
