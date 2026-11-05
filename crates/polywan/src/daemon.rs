@@ -2997,7 +2997,7 @@ impl Daemon {
         use crate::config::Identity;
         let mut snapshot = nft::Snapshot::of(&self.cfg, &self.identification);
         let last = |i: &Identity| match i {
-            Identity::PermanentMac(m) => self.manifest.last_names.get(&m.to_string()).cloned(),
+            Identity::PermanentMac(m) => self.last_name(&m.to_string()).map(str::to_owned),
             Identity::Interface(_) => None,
         };
         for u in &self.cfg.uplinks {
@@ -3015,6 +3015,17 @@ impl Daemon {
             }
         }
         snapshot
+    }
+
+    /// The last name of permanent address `mac`: owed, being written, or
+    /// recorded (Fable PK12A-F12).
+    fn last_name(&self, mac: &str) -> Option<&str> {
+        self.names_owed
+            .last_names
+            .get(mac)
+            .or_else(|| self.names_flight.as_ref().and_then(|(_, n)| n.last_names.get(mac)))
+            .or_else(|| self.manifest.last_names.get(mac))
+            .map(String::as_str)
     }
 
     /// The names the table is generated with: the identification's; in
@@ -6507,19 +6518,10 @@ impl Daemon {
         }
         // The last names, write-ahead before the settings of a renamed
         // device are written under its new name (PK12-D20).
-        let flight = self.names_flight.as_ref().map(|(_, n)| n);
         let last_names: BTreeMap<String, String> = self
             .identification
             .last_names()
-            .filter(|(m, n)| {
-                let known = self
-                    .names_owed
-                    .last_names
-                    .get(m)
-                    .or_else(|| flight.and_then(|f| f.last_names.get(m)))
-                    .or_else(|| self.manifest.last_names.get(m));
-                known.map(String::as_str) != Some(*n)
-            })
+            .filter(|(m, n)| self.last_name(m) != Some(*n))
             .map(|(m, n)| (m, n.to_owned()))
             .collect();
         self.names_owed.merge(Names {

@@ -1521,7 +1521,11 @@ fn apply_sysctls(
     dir: &StateDir,
     manifest: &mut Manifest,
 ) -> Result<Vec<String>, String> {
-    let diffs = match sysctl::differences(settings, sysctl::read) {
+    let read = |key: &str| match (scope, ifindex) {
+        (SysctlScope::Interface(name), Some(i)) => sysctl::read_device(key, name, i),
+        _ => sysctl::read(key),
+    };
+    let diffs = match sysctl::differences(settings, read) {
         Ok(diffs) => diffs,
         // Only checked, never a prerequisite of readiness.
         Err(e) if !manage => {

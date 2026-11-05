@@ -148,6 +148,23 @@ pub fn write(key: &str, value: &str) -> io::Result<()> {
     fs::write(path(key)?, value)
 }
 
+/// [`read`] for the device `ifindex` that has interface name `name` now,
+/// as [`write_device`] writes: opened, the device checked, then read
+/// through the open file, so that a value read for a baseline is never
+/// another device's (Codex PK12A-C12).
+pub fn read_device(key: &str, name: &str, ifindex: u32) -> io::Result<String> {
+    use std::io::Read;
+    let mut f = fs::File::open(path(key)?)?;
+    if !is_device(name, ifindex) {
+        return Err(io::Error::other(format!(
+            "{name} is no longer the device the settings are for"
+        )));
+    }
+    let mut text = String::new();
+    f.read_to_string(&mut text)?;
+    Ok(text.trim().to_owned())
+}
+
 /// [`write`] for the device `ifindex` that has interface name `name` now:
 /// the file is opened first and the device checked after, so that the
 /// write goes to the device checked: a rename re-registers the
