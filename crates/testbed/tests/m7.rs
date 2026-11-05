@@ -1018,18 +1018,13 @@ fn kernel_pppoe_flowtable_frames_reach_the_session_peer() -> Result<()> {
     t.ns(Node::IspC).nft(&format!(
         "table netdev m7kc {{\n  chain in {{\n    type filter hook ingress device \"wan\" priority 0; policy accept;\n    ether type 0x8864 meta length > 60 ether daddr 00:00:00:00:00:00 counter\n    ether type 0x8864 meta length > 60 ether daddr {peer} counter\n    ether type 0x8864 meta length > 60 ether daddr != {{ 00:00:00:00:00:00, {peer} }} counter\n  }}\n}}\n"
     ))?;
-    let counters = |node: Node, table: &str| -> Result<Vec<u64>> {
-        let listed = t.ns(node).sh(&format!("nft list table {table}"))?;
-        Ok(listed
-            .split("counter packets ")
-            .skip(1)
-            .filter_map(|c| c.split_whitespace().next()?.parse().ok())
-            .collect())
+    let listed = |node: Node, table: &str| -> Result<Vec<u64>> {
+        Ok(counters(&t.ns(node).sh(&format!("nft list table {table}"))?))
     };
     // [empty destination, the peer's, any other], the router's forwarded.
     let read = || -> Result<(u64, u64, u64, u64)> {
-        let c = counters(Node::IspC, "netdev m7kc")?;
-        let fwd = counters(Node::Router, "inet m7kp")?;
+        let c = listed(Node::IspC, "netdev m7kc")?;
+        let fwd = listed(Node::Router, "inet m7kp")?;
         Ok((c[0], c[1], c[2], fwd[0]))
     };
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
@@ -1138,11 +1133,7 @@ fn kernel_vlan_filtering_bridge(shape: Shape, protocol: &str) -> Result<()> {
     ))?;
     let forwarded = || -> Result<Vec<u64>> {
         let listed = r.sh("nft list table inet m7kb")?;
-        Ok(listed
-            .split("counter packets ")
-            .skip(1)
-            .filter_map(|c| c.split_whitespace().next()?.parse().ok())
-            .collect())
+        Ok(counters(&listed))
     };
     // The frame on the wire (Fable's lesson of 11c: delivery is no proof,
     // a Linux host takes an untagged frame on the VLAN's lower device):
@@ -1153,11 +1144,7 @@ fn kernel_vlan_filtering_bridge(shape: Shape, protocol: &str) -> Result<()> {
     ))?;
     let untagged = || -> Result<u64> {
         let listed = t.container().sh("nft list table netdev m7kv")?;
-        Ok(listed
-            .split("counter packets ")
-            .nth(1)
-            .and_then(|c| c.split_whitespace().next()?.parse().ok())
-            .unwrap_or(0))
+        Ok(counters(&listed).first().copied().unwrap_or(0))
     };
     // Before 6.19 the flowtable sends a tagged port's packets untagged
     // (PLAT-6, FR-OFL-3): the container's flow is judged by its frames
@@ -1439,11 +1426,7 @@ fn as72_a_bridges_vlan_notifications_retire_and_move_its_pvid() -> Result<()> {
     ))?;
     let received = || -> Result<u64> {
         let listed = t.ns(Node::Client).sh("nft list table netdev m7kc")?;
-        Ok(listed
-            .split("counter packets ")
-            .nth(1)
-            .and_then(|c| c.split_whitespace().next()?.parse().ok())
-            .unwrap_or(0))
+        Ok(counters(&listed).first().copied().unwrap_or(0))
     };
     let running = t.start_flow(Node::Client, d1, Duration::from_millis(100))?;
     flows.wait(&t, d1, true, Duration::from_secs(10))?;
@@ -3694,11 +3677,7 @@ fn line_b_accelerated(kind: testbed::LineB) -> Result<()> {
     ))?;
     let framed = || -> Result<Vec<u64>> {
         let listed = t.ns(Node::IspB).sh("nft list table netdev m7wire")?;
-        Ok(listed
-            .split("counter packets ")
-            .skip(1)
-            .filter_map(|c| c.split_whitespace().next()?.parse().ok())
-            .collect())
+        Ok(counters(&listed))
     };
     let f = start(
         &t,
@@ -3954,14 +3933,7 @@ fn as72_ipsec_connections_are_never_accelerated() -> Result<()> {
     }
     wire += "  }\n}\n";
     isp.nft(&wire)?;
-    let counts = || -> Result<Vec<u64>> {
-        Ok(isp
-            .sh("nft list table netdev m7ipsec")?
-            .split("counter packets ")
-            .skip(1)
-            .filter_map(|c| c.split_whitespace().next()?.parse().ok())
-            .collect())
-    };
+    let counts = || -> Result<Vec<u64>> { Ok(counters(&isp.sh("nft list table netdev m7ipsec")?)) };
     let flows = lan_flows(&t, &all)?;
     let mut a = UplinkSpec::new(Uplink::A);
     a.ipv6_nat = Some("none");

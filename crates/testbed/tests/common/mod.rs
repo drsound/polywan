@@ -370,6 +370,15 @@ pub fn counter_value(t: &Topology, name: &str) -> Result<u64> {
     t.router().counter("inet", &format!("t_{name}"), "c")
 }
 
+/// The anonymous counters of an nftables listing, in order.
+pub fn counters(listing: &str) -> Vec<u64> {
+    listing
+        .split("counter packets ")
+        .skip(1)
+        .filter_map(|c| c.split_whitespace().next()?.parse().ok())
+        .collect()
+}
+
 /// A named counter of table `<family> <table>` in a node's namespace (the
 /// providers' counters of DHCP messages, AS-44).
 pub fn provider_counter(t: &Topology, node: Node, family: &str, table: &str, name: &str) -> Result<u64> {
