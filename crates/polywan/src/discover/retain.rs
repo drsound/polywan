@@ -213,12 +213,13 @@ impl Memory {
                     {
                         n.ra_expiry_ms = o.ra_expiry_ms;
                     }
-                    // A lifetime heard before the route existed.
+                    // A lifetime heard before the route existed, also one
+                    // already passed: a known expiry stays authoritative
+                    // (Codex PK12A-C22).
                     if n.ra_expiry_ms.is_none()
                         && n.advertised
                         && let Some((i, g, end)) = self.heard
                         && (i, g) == (n.ifindex, n.gateway)
-                        && end > cx.boottime_ms
                     {
                         n.ra_expiry_ms = Some(end);
                     }

@@ -1104,6 +1104,11 @@ gateway = "192.0.2.1"
         assert!(!m.advertisement(5, router, 1800, 100, false), "no last gateway yet");
         eval6(&mut m, &with, 200, None);
         assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, Some(1_800_100));
+        // C22: one already passed is kept, not taken as unknown.
+        let mut m = Memory::default();
+        m.advertisement(5, router, 10, 100, false);
+        eval6(&mut m, &with, 20_000, None);
+        assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, Some(10_100));
         // Another router's lifetime is not this gateway's.
         let mut m = Memory::default();
         m.advertisement(5, "fe80::9".parse().unwrap(), 1800, 100, false);
