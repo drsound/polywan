@@ -50,3 +50,7 @@ How offload works is in [how it works](how-it-works.md#flow-offload), its settin
 - Empty offload chains and sets may remain after `remove-offload` until the next start; they accelerate nothing.
 - Right after a start, the status can show offload `active` a moment before the flowtable is installed.
 - Offload needs the managed firewall mode and at least one downlink: in external mode and in host mode it is `inactive`.
+
+## IPv4 through translation (CLAT)
+
+On an IPv6-only network, NetworkManager (1.58 and later) can translate IPv4 over IPv6 (CLAT): it gives the line the address 192.0.0.5 and an IPv4 default route through the provider's IPv6 router. PolyWAN does not route IPv4 through such a line: its IPv4 path is not ready and the status shows `clat_unsupported`. While another line has IPv4, your IPv4 traffic uses that line. On a router or laptop whose only IPv4 comes through translation, remove `[uplink.ipv4]` from every line: the system then routes IPv4 through the translation itself, without PolyWAN's health checks and failover for IPv4. With the kill switch on, that IPv4 traffic is blocked.
