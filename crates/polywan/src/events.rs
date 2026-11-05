@@ -402,6 +402,33 @@ pub fn rfc3339(t: SystemTime) -> String {
     )
 }
 
+/// The time [`rfc3339`] wrote; `None` for any other form.
+pub fn parse_rfc3339(text: &str) -> Option<SystemTime> {
+    let b = text.as_bytes();
+    if b.len() != 24 || [4, 7, 10, 13, 16, 19, 23].map(|i| b[i]) != *b"--T::.Z" {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| -> Option<u64> {
+        let t = text.get(r)?;
+        t.bytes().all(|c| c.is_ascii_digit()).then(|| t.parse().ok())?
+    };
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (h, min, sec, ms) = (n(11..13)?, n(14..16)?, n(17..19)?, n(20..23)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    // The inverse of `civil` (Howard Hinnant's days_from_civil).
+    let y = y as i64 - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = u64::try_from(era * 146_097 + doe - 719_468).ok()?;
+    let secs = days * 86_400 + h * 3600 + min * 60 + sec;
+    Some(UNIX_EPOCH + std::time::Duration::from_millis(secs * 1000 + ms))
+}
+
 /// Year, month and day of a day count since 1970-01-01 (proleptic
 /// Gregorian; Howard Hinnant's algorithm).
 pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
@@ -425,6 +452,22 @@ mod tests {
 
     use super::*;
     use crate::doc::{HealthState, TransitionReason};
+
+    #[test]
+    fn rfc3339_is_read_back() {
+        for ms in [0, 951_782_400_123, 1_793_000_000_456, 4_102_444_799_999] {
+            let t = UNIX_EPOCH + Duration::from_millis(ms);
+            assert_eq!(parse_rfc3339(&rfc3339(t)), Some(t), "{}", rfc3339(t));
+        }
+        for bad in [
+            "",
+            "2026-10-05T01:02:03Z",
+            "2026-13-05T01:02:03.456Z",
+            "2026-1x-05T01:02:03.456Z",
+        ] {
+            assert_eq!(parse_rfc3339(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn timestamps_are_rfc3339_utc() {

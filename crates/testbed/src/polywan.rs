@@ -85,6 +85,9 @@ impl UplinkSpec {
     }
 }
 
+/// [`HealthSpec::fast`]'s lines, for scenarios that add their own.
+pub const FAST: &str = "interval = \"1s\"\nstandby_interval = \"1s\"\ntimeout = \"300ms\"\nattempts = 2\n";
+
 /// Health settings for tests: fast unless a scenario needs the defaults.
 #[derive(Clone, Debug)]
 pub struct HealthSpec {
@@ -92,11 +95,11 @@ pub struct HealthSpec {
 }
 
 impl HealthSpec {
-    /// Rounds every second, two attempts of 300 ms, default fall and rise.
+    /// Rounds every second for every path, standby ones included
+    /// (`standby_interval` equal to `interval`, FR-PROBE-4), two attempts of
+    /// 300 ms, default fall and rise.
     pub fn fast() -> HealthSpec {
-        HealthSpec {
-            text: "interval = \"1s\"\ntimeout = \"300ms\"\nattempts = 2\n".into(),
-        }
+        HealthSpec { text: FAST.into() }
     }
 
     /// The defaults of SPEC.md §11.2 (detection bounds of FR-HEALTH-5).

@@ -161,9 +161,10 @@ fn as03_connections_on_a_survive_failure_and_recovery_of_b(fam: Family) -> Resul
 
 per_family!(as05_silent_upstream_failure_within_the_detection_bound);
 
-/// AS-05: provider A disconnected upstream with the link up; A leaves the
-/// active set within (fall + 1) × interval + timeout × attempts = 17 s with
-/// the default health settings (FR-HEALTH-5), reason `probe_failed`.
+/// AS-05: provider A disconnected upstream with the link up, A in use; A
+/// goes `down` within interval + (fall − 1) × (F + ε) + timeout × attempts
+/// = 9.1 s with the default health settings (FR-HEALTH-5), reason
+/// `probe_failed`, and leaves the active set within 1 s more.
 fn as05_silent_upstream_failure_within_the_detection_bound(fam: Family) -> Result<()> {
     let t = build();
     let f = t.start_polywan(&polywan::config(&ab(), &[fam], &HealthSpec::defaults(), "", ""))?;
@@ -175,7 +176,7 @@ fn as05_silent_upstream_failure_within_the_detection_bound(fam: Family) -> Resul
     t.upstream_down(Uplink::A)?;
     wait_members(&t, fam, &["wanb"], Duration::from_secs(25))?;
     let took = start.elapsed();
-    assert!(took <= Duration::from_millis(17_500), "removed after {took:?}");
+    assert!(took <= Duration::from_millis(10_100), "removed after {took:?}");
     assert!(
         f.log()
             .contains(&format!("uplink=1 family={fam} from=Up to=Down reason=probe_failed")),
@@ -1921,7 +1922,7 @@ fn as30_replies_with_an_empty_active_set(fam: Family) -> Result<()> {
     let config = |targets: &str| {
         let health = HealthSpec {
             text: format!(
-                "interval = \"1s\"\ntimeout = \"300ms\"\nattempts = 2\nrequired_reachable = 2\n[health.{fam}]\ntargets = [{targets}]\n"
+                "interval = \"1s\"\nstandby_interval = \"1s\"\ntimeout = \"300ms\"\nattempts = 2\nrequired_reachable = 2\n[health.{fam}]\ntargets = [{targets}]\n"
             ),
         };
         polywan::config(&ups, &[fam], &health, "", "")

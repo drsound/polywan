@@ -1124,3 +1124,168 @@ fn as98_ipv4_only_through_translation() -> Result<()> {
     assert_eq!(states.last().map(String::as_str), Some("ended"), "{states:?}");
     Ok(())
 }
+
+// Session 12b: probe scheduling (FR-PROBE-4, AS-80).
+
+/// The starts of the probe rounds of `uplink` in the frames its provider
+/// received: echo requests to the default targets, grouped in bursts (a
+/// round sends to every target at once; a burst starts 300 ms or more
+/// after the previous frame). Only rounds whose targets all reply are
+/// one burst each: a lost attempt's retry is a burst too.
+fn bursts(frames: &[(Uplink, testbed::capture::Packet)], uplink: Uplink, fam: Family) -> Vec<u64> {
+    let targets = plan::probe_targets(fam);
+    let request = if fam == Family::V4 { 8 } else { 128 };
+    let mut starts: Vec<u64> = Vec::new();
+    let mut last = None;
+    for (_, p) in frames
+        .iter()
+        .filter(|(u, p)| *u == uplink && p.icmp_type == Some(request) && p.dst.is_some_and(|d| targets.contains(&d)))
+    {
+        if last.is_none_or(|l| p.ms >= l + 300) {
+            starts.push(p.ms);
+        }
+        last = Some(p.ms);
+    }
+    starts
+}
+
+/// AS-80 with the default timers: B (priority 2) is standby and probed
+/// every `standby_interval` (60 s) while A (priority 1) is probed every
+/// `interval` (5 s); when A fails silently, A's first failed round probes
+/// B at once (within ε = 100 ms of its end), A goes `down` within 9.1 s of
+/// the failure and the active set follows within 1 s more; B, now in use,
+/// is probed at the normal cadence. Starts measured on the frames the
+/// providers received.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as80_standby_cadence_suspicion_and_failover() -> Result<()> {
+    let fam = Family::V4;
+    let t = topology();
+    let ups = [UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B).priority(Some(2))];
+    let mut egress = t.capture_uplinks()?;
+    let f = t.start_polywan(&polywan::config(&ups, &[fam], &HealthSpec::defaults(), "", ""))?;
+    f.wait_installed(&t)?;
+    wait_members(&t, fam, &["wana"], Duration::from_secs(10))?;
+    f.wait_path_where(
+        &t,
+        "b",
+        fam,
+        "standby at the standby cadence",
+        Duration::from_secs(10),
+        |p| p["probing"]["role"] == "standby" && p["probing"]["cadence"] == "standby",
+    )?;
+    f.wait_path_where(
+        &t,
+        "a",
+        fam,
+        "in use at the normal cadence",
+        Duration::from_secs(10),
+        |p| p["probing"]["role"] == "in_use" && p["probing"]["cadence"] == "normal",
+    )?;
+    // Two standby rounds of B, 60 s apart, and A's every 5 s meanwhile.
+    std::thread::sleep(Duration::from_secs(62));
+    let frames = egress.packets()?;
+    let (a, b) = (bursts(&frames, Uplink::A, fam), bursts(&frames, Uplink::B, fam));
+    anyhow::ensure!(b.len() == 2, "B's standby rounds {b:?}");
+    let gap = b[1] - b[0];
+    anyhow::ensure!((60_000..=60_150).contains(&gap), "B's rounds {gap} ms apart: {b:?}");
+    for w in a.windows(2).skip(1) {
+        let gap = w[1] - w[0];
+        anyhow::ensure!((5_000..=5_150).contains(&gap), "A's rounds {gap} ms apart: {a:?}");
+    }
+    let s = f.status()?;
+    let probing = &polywan::path(&s, "b", fam)["probing"];
+    anyhow::ensure!(probing["rounds"]["standby"] == 2, "{probing}");
+    // A fails silently.
+    let mark = egress.mark()?;
+    let failed = Instant::now();
+    t.upstream_down(Uplink::A)?;
+    wait_members(&t, fam, &["wanb"], Duration::from_secs(15))?;
+    let took = failed.elapsed();
+    anyhow::ensure!(took <= Duration::from_millis(10_100), "active set after {took:?}");
+    f.wait_path_where(&t, "b", fam, "in use", Duration::from_secs(2), |p| {
+        p["probing"]["role"] == "in_use" && p["probing"]["cadence"] == "normal"
+    })?;
+    std::thread::sleep(Duration::from_secs(11));
+    let frames = egress.since(&mark)?;
+    let (a, b) = (bursts(&frames, Uplink::A, fam), bursts(&frames, Uplink::B, fam));
+    // A's first failed round starts a[0]; its retries 1 s later; its fast
+    // round 2 s after it (F = 2 s), then `down`.
+    let first = *a.first().context("A's rounds after the failure")?;
+    let immediate = *b.first().context("B's rounds after the failure")?;
+    // Each provider's capture counts from its own start: a few
+    // milliseconds apart.
+    let after = immediate as i64 - (first as i64 + 2_000);
+    anyhow::ensure!(
+        (-50..=150).contains(&after),
+        "B's immediate round {immediate} ms, A's failed round from {first} ms: {a:?} {b:?}"
+    );
+    // Then at the normal cadence: the round A's `down` started, and 5 s
+    // apart from there.
+    let normal: Vec<u64> = b.windows(2).map(|w| w[1] - w[0]).collect();
+    anyhow::ensure!(
+        normal.last().is_some_and(|g| (5_000..=5_150).contains(g)),
+        "B's rounds after the failure {b:?}"
+    );
+    let s = f.status()?;
+    let probing = &polywan::path(&s, "b", fam)["probing"];
+    anyhow::ensure!(probing["rounds"]["immediate"].as_u64() >= Some(1), "{probing}");
+    t.upstream_up(Uplink::A)?;
+    Ok(())
+}
+
+/// AS-80's suspend, injected (the real one runs at the vm level): a resume
+/// cancels the round running (no failure, no sample), and once the view is
+/// resynchronised every ready path is probed, B's standby path long before
+/// its next standby round. A's rounds run their 2 s to completion (a
+/// quality gate, one target dropped) so that one is running at the resume.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as80_injected_resume_cancels_the_running_round_and_probes_every_path() -> Result<()> {
+    let fam = Family::V4;
+    let t = topology();
+    let ups = [UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B).priority(Some(2))];
+    let health = HealthSpec::defaults().with("[health.quality]\nmax_rtt = \"5s\"\n");
+    let target = plan::PROBE_TARGETS_V4[0];
+    t.provider_rules(Uplink::A, &[format!("ip daddr {target} icmp type echo-request drop")])?;
+    let mut egress = t.capture_uplinks()?;
+    let mut f = t.prepare_polywan(&polywan::config(&ups, &[fam], &health, "", ""))?;
+    let suspend = t.dir().join("suspend");
+    std::fs::write(&suspend, "0")?;
+    f.set_env("POLYWAN_TEST_SUSPEND_FILE", &suspend.display().to_string());
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_path_where(&t, "b", fam, "standby", Duration::from_secs(10), |p| {
+        p["probing"]["role"] == "standby"
+    })?;
+    std::thread::sleep(Duration::from_secs(8));
+    // During one of A's rounds, started at `round` (the captures' times).
+    let mark = egress.mark()?;
+    let mut round = 0;
+    t.wait_for("one of A's rounds", Duration::from_secs(6), || {
+        let a = bursts(&egress.since(&mark)?, Uplink::A, fam);
+        round = a.first().copied().unwrap_or_default();
+        Ok(!a.is_empty())
+    })?;
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(&suspend, "10000")?;
+    f.wait_log(&t, "resumed from a suspend", 1, Duration::from_secs(2))?;
+    f.wait_log(&t, "uplink=1 family=ipv4 canceled=", 1, Duration::from_secs(2))?;
+    f.wait_log(&t, "resume: every ready path probed", 1, Duration::from_secs(3))?;
+    std::thread::sleep(Duration::from_secs(3));
+    // The resume is seen within 1 s of the injection, 500 ms into A's
+    // round; B's next standby round would be about a minute later.
+    let b = bursts(&egress.since(&mark)?, Uplink::B, fam);
+    let at = b.iter().find(|ms| **ms > round).map(|ms| ms - round);
+    anyhow::ensure!(
+        at.is_some_and(|ms| (500..=2_500).contains(&ms)),
+        "B probed at the resume, {at:?} ms after A's round: {b:?}"
+    );
+    let s = f.status()?;
+    let a_path = &polywan::path(&s, "a", fam);
+    anyhow::ensure!(
+        a_path["state"] == "up" && a_path["probing"]["failed_rounds"] == 0,
+        "the cancelled round is no failure: {a_path}"
+    );
+    Ok(())
+}

@@ -7,6 +7,7 @@ use crate::config::{AllDownPolicy, LastResort, Resolved};
 use crate::doc::registry::SelectionReason;
 use crate::model::{Family, Number, PathKey, UplinkId};
 use crate::plan::PathInput;
+use crate::schedule::Role;
 
 /// A candidate: an eligible (not drained, and for the default strategy with
 /// a priority) and ready path.
@@ -78,35 +79,48 @@ pub fn selection(tiers: &[Vec<Candidate>], ready: bool) -> Selected {
     }
 }
 
-/// A path's candidate entry, when it is ready and not drained.
+/// A path's candidate entry, when it is ready and not drained; `up` is
+/// the uplink whose health is taken as `up` whatever it is (the roles).
 fn candidate(
     paths: &BTreeMap<PathKey, PathInput>,
     uplink: UplinkId,
     family: Family,
     priority: u16,
+    up: Option<UplinkId>,
 ) -> Option<Candidate> {
     let p = paths.get(&PathKey { uplink, family })?;
     (p.ready.is_some() && !p.drained).then_some(Candidate {
         uplink,
         priority,
-        healthy: p.healthy,
+        healthy: p.healthy || up == Some(uplink),
     })
+}
+
+fn default_candidates_with(
+    config: &Resolved,
+    paths: &BTreeMap<PathKey, PathInput>,
+    family: Family,
+    up: Option<UplinkId>,
+) -> Vec<Candidate> {
+    config
+        .uplinks
+        .iter()
+        .filter_map(|u| candidate(paths, u.id, family, u.priority?, up))
+        .collect()
 }
 
 /// The default strategy's candidates in `family` (§2): the uplinks with a
 /// priority whose path is ready and not drained.
 pub fn default_candidates(config: &Resolved, paths: &BTreeMap<PathKey, PathInput>, family: Family) -> Vec<Candidate> {
-    config
-        .uplinks
-        .iter()
-        .filter_map(|u| candidate(paths, u.id, family, u.priority?))
-        .collect()
+    default_candidates_with(config, paths, family, None)
 }
 
-/// The outcome of every selection policies name, in `family`: every member
-/// that enables the family, is ready and is not drained is a candidate,
-/// with or without a priority (FR-SEL-2, FR-SEL-3).
-pub fn selections(config: &Resolved, paths: &BTreeMap<PathKey, PathInput>, family: Family) -> Vec<(Number, Selected)> {
+fn selections_with(
+    config: &Resolved,
+    paths: &BTreeMap<PathKey, PathInput>,
+    family: Family,
+    up: Option<UplinkId>,
+) -> Vec<(Number, Selected)> {
     config
         .selections
         .iter()
@@ -114,9 +128,55 @@ pub fn selections(config: &Resolved, paths: &BTreeMap<PathKey, PathInput>, famil
             let tiers: Vec<Vec<Candidate>> = s
                 .tiers
                 .iter()
-                .map(|tier| tier.iter().filter_map(|id| candidate(paths, *id, family, 0)).collect())
+                .map(|tier| {
+                    tier.iter()
+                        .filter_map(|id| candidate(paths, *id, family, 0, up))
+                        .collect()
+                })
                 .collect();
             (s.number, selection(&tiers, s.last_resort == Some(LastResort::Ready)))
+        })
+        .collect()
+}
+
+/// The outcome of every selection policies name, in `family`: every member
+/// that enables the family, is ready and is not drained is a candidate,
+/// with or without a priority (FR-SEL-2, FR-SEL-3).
+pub fn selections(config: &Resolved, paths: &BTreeMap<PathKey, PathInput>, family: Family) -> Vec<(Number, Selected)> {
+    selections_with(config, paths, family, None)
+}
+
+/// The role of every ready path (§2, FR-PROBE-4): in use when, with its
+/// health set to `up` and every other input unchanged, the default stage's
+/// active set, a selection policies name (only those have a table,
+/// FR-CFG-14) or the portal-login window of `portal` would use it for new
+/// connections; standby otherwise. A drained path is never a candidate, so
+/// it is standby; under `all_down_policy = "keep"` with every candidate
+/// `down`, each one taken as `up` is the only healthy one, so every
+/// candidate is in use, as in a total outage.
+pub fn roles(
+    config: &Resolved,
+    paths: &BTreeMap<PathKey, PathInput>,
+    previous: &BTreeMap<Family, BTreeSet<UplinkId>>,
+    portal: Option<UplinkId>,
+) -> BTreeMap<PathKey, Role> {
+    let empty = BTreeSet::new();
+    paths
+        .iter()
+        .filter(|(_, p)| p.ready.is_some())
+        .map(|(key, _)| {
+            let up = Some(key.uplink);
+            let in_use = portal == up
+                || active_set(
+                    &default_candidates_with(config, paths, key.family, up),
+                    config.routing.all_down_policy,
+                    previous.get(&key.family).unwrap_or(&empty),
+                )
+                .contains(&key.uplink)
+                || selections_with(config, paths, key.family, up)
+                    .iter()
+                    .any(|(_, s)| s.members.contains(&key.uplink));
+            (*key, if in_use { Role::InUse } else { Role::Standby })
         })
         .collect()
 }
@@ -135,6 +195,100 @@ mod tests {
 
     fn ids(v: &[u8]) -> BTreeSet<UplinkId> {
         v.iter().map(|i| UplinkId::new(*i).unwrap()).collect()
+    }
+
+    const ROLES: &str = r#"
+[routing]
+all_down_policy = "POLICY"
+[[downlink]]
+interface = "lan"
+[[uplink]]
+name = "a"
+interface = "wana"
+priority = 1
+[uplink.ipv4]
+[[uplink]]
+name = "b"
+interface = "wanb"
+priority = 2
+[uplink.ipv4]
+[[uplink]]
+name = "c"
+interface = "wanc"
+[uplink.ipv4]
+[[uplink]]
+name = "d"
+interface = "wand"
+[uplink.ipv4]
+[[strategy]]
+name = "a-then-c"
+tiers = [["a"], ["c"]]
+[[policy]]
+name = "voip"
+protocol = "udp"
+destination_port = 5060
+strategy = "a-then-c"
+"#;
+
+    /// Uplinks a, b, c, d of [`ROLES`] with their health and drain.
+    fn inputs(paths: &[(u8, bool, bool)]) -> BTreeMap<PathKey, PathInput> {
+        paths
+            .iter()
+            .map(|&(id, healthy, drained)| {
+                let key = PathKey {
+                    uplink: UplinkId::new(id).unwrap(),
+                    family: Family::V4,
+                };
+                let ready = crate::plan::ReadyPath {
+                    ifindex: 10 + u32::from(id),
+                    gateway: None,
+                    onlink: false,
+                    source: std::net::Ipv4Addr::new(192, 0, 2, id).into(),
+                };
+                let input = PathInput {
+                    ready: Some(ready),
+                    local_addresses: BTreeSet::new(),
+                    healthy,
+                    drained,
+                };
+                (key, input)
+            })
+            .collect()
+    }
+
+    fn in_use(policy: &str, paths: &[(u8, bool, bool)], portal: Option<u8>) -> Vec<u8> {
+        let cfg = crate::config::resolved(&ROLES.replace("POLICY", policy));
+        let paths = inputs(paths);
+        let portal = portal.map(|id| UplinkId::new(id).unwrap());
+        roles(&cfg, &paths, &BTreeMap::new(), portal)
+            .into_iter()
+            .filter(|(_, r)| *r == Role::InUse)
+            .map(|(k, _)| k.uplink.get())
+            .collect()
+    }
+
+    /// FR-PROBE-4's consequences of the role (AS-80): the best line in use
+    /// and a lower priority standby; a line without priority standby unless
+    /// a selection with a table would use it; a `down` line that would be
+    /// used if healthy in use; a drained line standby; every candidate in
+    /// use under `"keep"` with every candidate `down` and in a total
+    /// outage; the portal window's line in use.
+    #[test]
+    fn as80_roles_follow_the_selections_with_the_path_taken_as_up() {
+        let all = |a, b, c, d| [(1, a, false), (2, b, false), (3, c, false), (4, d, false)];
+        assert_eq!(in_use("ready", &all(true, true, true, true), None), [1]);
+        assert_eq!(in_use("ready", &all(false, true, true, true), None), [1, 2, 3]);
+        assert_eq!(in_use("ready", &all(false, false, false, false), None), [1, 2, 3]);
+        assert_eq!(in_use("keep", &all(false, false, false, false), None), [1, 2, 3]);
+        assert_eq!(in_use("ready", &all(true, true, true, true), Some(4)), [1, 4]);
+        let drained = [(1, true, true), (2, true, false), (3, true, false), (4, true, false)];
+        assert_eq!(
+            in_use("ready", &drained, None),
+            [2, 3],
+            "a drained, c its strategy's next tier"
+        );
+        let not_ready = in_use("ready", &all(true, true, true, true)[1..], None);
+        assert_eq!(not_ready, [2, 3], "a not ready has no role");
     }
 
     #[test]

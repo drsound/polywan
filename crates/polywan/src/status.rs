@@ -718,6 +718,47 @@ pub struct PathStatus {
     /// Of the samples of the quality window (FR-PROBE-5); `None` without
     /// the inputs a statistic needs.
     pub statistics: Statistics,
+    /// Probe scheduling (FR-PROBE-4).
+    pub probing: Probing,
+}
+
+/// A path's probe scheduling (FR-PROBE-4, FR-API-6).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Probing {
+    /// `in_use` or `standby`; absent while the path is not ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<&'static str>,
+    /// `normal`, `fast` or `standby`; absent while the path is not probed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cadence: Option<&'static str>,
+    /// The end of the last completed round (RFC 3339, UTC), and whether it
+    /// passed; absent before the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_round: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_round_passed: Option<bool>,
+    /// `last_round` for the metrics.
+    #[serde(skip)]
+    pub last_round_at: Option<std::time::SystemTime>,
+    /// Rounds started since the daemon started, per cadence; `immediate`
+    /// counts those FR-PROBE-4's triggers started.
+    pub rounds: Rounds,
+    pub standby_interval_seconds: f64,
+    /// Consecutive failed and passed rounds towards `fall` and `rise`.
+    pub failed_rounds: u8,
+    pub passed_rounds: u8,
+    /// In use, `up`, with failed rounds towards `fall`.
+    pub suspected: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Rounds {
+    pub normal: u64,
+    pub standby: u64,
+    pub fast: u64,
+    pub immediate: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]

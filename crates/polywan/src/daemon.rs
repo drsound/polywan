@@ -45,6 +45,7 @@ use crate::plan::{self, Input, Layout, PathInput, RuleKind};
 use crate::probe;
 use crate::quality;
 use crate::reconcile::{self, DiffInput, Failure, FailureKind, Op};
+use crate::schedule::{Cadence, Periods, Role, Schedule};
 use crate::sdnotify;
 use crate::select;
 use crate::state::{self, Checkpoint, Data, InstanceLock, Manifest, PathCheckpoint, StateDir};
@@ -82,7 +83,19 @@ struct PathRuntime {
     machine: Machine,
     since_ms: u64,
     generation: u64,
-    prober: Option<(probe::Spec, tokio::task::JoinHandle<()>)>,
+    /// The prober and its schedule (FR-PROBE-4, design note 12 D5), while
+    /// the path is ready.
+    prober: Option<(probe::Prober, Schedule)>,
+    /// The role of the last evaluation, while the path is ready.
+    role: Option<Role>,
+    /// The last round failed while the path stayed `up`: the fast cadence.
+    fast: bool,
+    /// Rounds started per kind since the daemon started
+    /// (`polywan_probe_rounds_total`), and the end of the last completed one.
+    rounds: [u64; 4],
+    last_round: Option<std::time::SystemTime>,
+    /// The last completed round passed.
+    last_passed: Option<bool>,
     /// Samples of the last rounds of the current probing generation, their
     /// statistics, and whether a quality gate is violated (FR-PROBE-5).
     window: quality::Window,
@@ -102,6 +115,11 @@ impl PathRuntime {
             since_ms: now_ms(),
             generation: 0,
             prober: None,
+            role: None,
+            fast: false,
+            rounds: [0; 4],
+            last_round: None,
+            last_passed: None,
             window: quality::Window::default(),
             stats: quality::Stats::default(),
             violating: false,
@@ -122,6 +140,29 @@ impl PathRuntime {
         }
         false
     }
+}
+
+/// How often the suspend offset is compared at least (FR-PROBE-4).
+const SUSPEND_CHECK: Duration = Duration::from_secs(1);
+
+/// A resume from a suspend (FR-PROBE-4, PK12-D9): the resynchronisation it
+/// waits for, by number, and whether it has been applied.
+#[derive(Clone, Copy, Debug)]
+struct Resume {
+    needed: u64,
+    dumped: bool,
+}
+
+/// The periods of an uplink's cadences (FR-PROBE-4).
+fn periods(u: &config::ResolvedUplink) -> Periods {
+    let h = &u.health;
+    Periods::new(h.interval, h.standby_interval, h.timeout, h.attempts)
+}
+
+/// A path that is `up` with failed rounds towards `fall`: suspected when
+/// it is in use (FR-PROBE-4).
+fn suspected(m: &Machine) -> bool {
+    m.is_up() && m.failures() > 0
 }
 
 /// FR-SYS-3: how long an IPv6 path waits for a discovered gateway, after
@@ -881,6 +922,17 @@ struct Daemon {
     reread_flight: Option<BTreeSet<(Family, u32)>>,
     resync_flight: bool,
     resync_again: bool,
+    /// Resynchronisations sent and completed, so that a resume waits for one
+    /// sent after it (PK12-D9).
+    resyncs_sent: u64,
+    resyncs_done: u64,
+    /// The suspend offset last accepted ([`crate::clock`]), the next check
+    /// (at least once per second, FR-PROBE-4), and the resume in progress:
+    /// no round starts until a resynchronisation sent after it has been
+    /// applied and discovery has run on it (PK12-D9, D16).
+    suspend_epoch: i64,
+    next_suspend_check: Instant,
+    resume: Option<Resume>,
     system: System,
     state_dir: StateDir,
     manifest: Manifest,
@@ -1678,6 +1730,11 @@ pub async fn run(opts: Options) -> Result<()> {
         reread_flight: None,
         resync_flight: false,
         resync_again: false,
+        resyncs_sent: 0,
+        resyncs_done: 0,
+        suspend_epoch: crate::clock::suspend_offset_ms(),
+        next_suspend_check: Instant::now() + SUSPEND_CHECK,
+        resume: None,
         system,
         resync_due: interrupted,
         state_dir,
@@ -2880,13 +2937,8 @@ impl Daemon {
 
     /// Drops the paths that `keep` rejects and stops their probers.
     fn prune_paths(&mut self, keep: impl Fn(&PathKey) -> bool) {
-        self.paths.retain(|k, p| {
-            let kept = keep(k);
-            if !kept && let Some((_, h)) = p.prober.take() {
-                h.abort();
-            }
-            kept
-        });
+        // Dropping a path's prober aborts it.
+        self.paths.retain(|k, _| keep(k));
     }
 
     /// Discovery with gateway retention (FR-DISC-3): each automatic path's
@@ -4817,15 +4869,31 @@ impl Daemon {
             probe::Report::Round(r) => {
                 // Rounds already queued when their prober was replaced, or
                 // when a reload removed the uplink and its paths.
-                if self.paths.get(&r.path).is_none_or(|p| p.generation != r.generation) {
+                let current = self.paths.get_mut(&r.path).filter(|p| p.generation == r.generation);
+                let Some((_, schedule)) = current.and_then(|p| p.prober.as_mut()) else {
                     debug!("discarding a round of an older generation (FR-PROBE-3)");
+                    return;
+                };
+                if !schedule.ended(r.round, r.started) {
+                    debug!(round = r.round, "discarding a round that is not the one in flight");
+                    return;
+                }
+                self.status_dirty = true;
+                // A round across a suspend is cancelled, and a resume the
+                // State has not seen yet starts now (PK12-D16).
+                let across = crate::clock::resumed(r.offsets.0, r.offsets.1);
+                if across {
+                    self.check_suspend();
+                }
+                if r.cancelled || across {
+                    info!(uplink = r.path.uplink.get(), family = %r.path.family, canceled = r.canceled, "probe round cancelled");
+                    self.reschedule();
                     return;
                 }
                 let h = self.hysteresis(r.path.uplink);
                 let Some(health) = self.cfg.uplink(r.path.uplink).map(|u| &u.health) else {
                     return;
                 };
-                self.status_dirty = true;
                 {
                     let mut totals = self.totals();
                     for sample in &r.samples {
@@ -4854,7 +4922,19 @@ impl Daemon {
                     (true, false) => Round::Degraded,
                 };
                 debug!(uplink = r.path.uplink.get(), family = %r.path.family, passed = r.passed, reachable = r.reachable, loss = ?p.stats.loss, rtt = ?p.stats.rtt, jitter = ?p.stats.jitter, "probe round");
+                p.last_round = Some(std::time::SystemTime::now());
+                p.last_passed = Some(round == Round::Passed);
+                let was_suspected = suspected(&p.machine);
                 let t = p.machine.round(round, h);
+                // FR-PROBE-4: after a failed round of a path that stays
+                // `up`, the fast cadence; a pass or `down` ends it.
+                p.fast = round != Round::Passed && p.machine.is_up();
+                // A path in use becoming suspected: one round for every
+                // standby path of its family.
+                if !was_suspected && suspected(&p.machine) && p.role == Some(Role::InUse) {
+                    self.probe_standby(r.path.family);
+                }
+                let p = self.paths.get_mut(&r.path).expect("checked above");
                 // A cause without a transition (a line down for quality
                 // that stops answering, O1): the pass that plans its
                 // target generation.
@@ -4864,6 +4944,9 @@ impl Daemon {
                     self.dirty = true;
                     self.write_checkpoint();
                 }
+                // The first failed round changes the schedule even without
+                // a transition (PK12-D7).
+                self.reschedule();
             }
         }
     }
@@ -6063,8 +6146,16 @@ impl Daemon {
     /// A health transition of a path: its since, the log line, the event and
     /// its total (FR-MET-2).
     fn transitioned(&mut self, key: PathKey, t: health::Transition) {
+        let mut in_use = false;
         if let Some(p) = self.paths.get_mut(&key) {
             p.since_ms = now_ms();
+            in_use = p.role == Some(Role::InUse);
+        }
+        // FR-PROBE-4: a path in use going `down` (failed rounds, a loss of
+        // carrier, interface or readiness) probes the standby paths of its
+        // family once.
+        if in_use && t.to == health::State::Down {
+            self.probe_standby(key.family);
         }
         info!(uplink = key.uplink.get(), family = %key.family, from = ?t.from, to = ?t.to, reason = %t.reason, "path state changed");
         crate::metrics::Totals::count(
@@ -6202,6 +6293,27 @@ impl Daemon {
                             .map(|d| d.local_addresses.iter().copied().collect())
                             .unwrap_or_default(),
                         statistics: (&p.stats).into(),
+                        probing: {
+                            let [normal, standby, fast, immediate] = p.rounds;
+                            let in_use = p.role == Some(Role::InUse);
+                            status::Probing {
+                                role: p.role.filter(|_| p.machine.is_ready()).map(Role::as_str),
+                                cadence: p.prober.as_ref().map(|(_, s)| s.cadence().as_str()),
+                                last_round: p.last_round.map(events::rfc3339),
+                                last_round_passed: p.last_passed,
+                                last_round_at: p.last_round,
+                                rounds: status::Rounds {
+                                    normal,
+                                    standby,
+                                    fast,
+                                    immediate,
+                                },
+                                standby_interval_seconds: u.health.standby_interval.as_secs_f64(),
+                                failed_rounds: p.machine.failures(),
+                                passed_rounds: p.machine.passes(),
+                                suspected: in_use && suspected(&p.machine),
+                            }
+                        },
                     })
                 })
                 .collect(),
@@ -7006,6 +7118,10 @@ impl Daemon {
         // Selections and families a reload removed.
         self.selected
             .retain(|(n, f), _| self.cfg.manages(*f) && self.cfg.selection(*n).is_some());
+        // The roles after the selections (PK12-D7); a resume's rounds once
+        // discovery has run on the resynchronised view.
+        self.reschedule();
+        self.finish_resume();
         input.interfaces = Input::current_interfaces(&self.cfg, &self.identification);
         input.vpn_default = self.observe_vpn_default();
         self.observe_detections();
@@ -7290,41 +7406,223 @@ impl Daemon {
                 source: r.source,
                 mark: mask.encode(FieldValue::probe(key.uplink)),
                 targets: u.health.targets(key.family).to_vec(),
-                interval: u.health.interval,
                 timeout: u.health.timeout,
                 attempts: u.health.attempts,
                 required_reachable: u.health.required_reachable,
                 run_to_completion: u.health.quality.enabled(),
             });
-            let current = p.prober.as_ref().map(|(s, _)| probe::Spec {
-                generation: 0,
-                ..s.clone()
-            });
-            if wanted == current {
-                continue;
+            // The generation and the name are not the prober's identity:
+            // a rename alone (FR-DISC-1) only changes the name its later
+            // sockets bind (PK12-D19), with health, window and schedule
+            // unchanged; the device is the same.
+            let same = |w: &probe::Spec, c: &probe::Spec| {
+                probe::Spec {
+                    generation: c.generation,
+                    interface: c.interface.clone(),
+                    ..w.clone()
+                } == *c
+            };
+            match (&wanted, &mut p.prober) {
+                (None, None) => continue,
+                (Some(w), Some((prober, _))) if same(w, prober.spec()) => {
+                    if w.interface != prober.spec().interface && prober.rename(w.interface.clone()).is_err() {
+                        // A prober that takes no command is gone or stuck:
+                        // it is replaced.
+                        warn!(uplink = key.uplink.get(), family = %key.family, "the prober took no rename: replaced");
+                    } else {
+                        continue;
+                    }
+                }
+                _ => {}
             }
-            // A rename alone (FR-DISC-1) rebinds the probes to the device's
-            // new name and keeps the window: the device is the same.
-            let renamed = matches!((&wanted, &current), (Some(w), Some(c))
-                if w.interface != c.interface && probe::Spec { interface: c.interface.clone(), ..w.clone() } == *c);
-            if let Some((_, h)) = p.prober.take() {
-                h.abort();
-            }
+            // Dropping the prober aborts it.
+            p.prober = None;
+            p.fast = false;
             self.probe_generation += 1;
             p.generation = self.probe_generation;
             // FR-PROBE-5: a new probing generation, or a path no longer
             // ready, starts an empty window.
-            if !renamed {
-                p.window.clear();
-                p.stats = quality::Stats::default();
-                p.violating = false;
-            }
+            p.window.clear();
+            p.stats = quality::Stats::default();
+            p.violating = false;
             if let Some(mut spec) = wanted {
                 spec.generation = p.generation;
-                let handle = probe::spawn(spec.clone(), self.probe_tx.clone());
-                p.prober = Some((spec, handle));
+                let schedule = Schedule::new(periods(u), Cadence::Standby);
+                p.prober = Some((probe::spawn(spec, self.probe_tx.clone()), schedule));
             }
         }
+    }
+
+    /// The paths' roles and cadences (FR-PROBE-4), after the selections and
+    /// after health or readiness transitions: an immediate round for a path
+    /// whose role changes from standby to in use, the standby paths of a
+    /// family at the normal cadence while a path in use of it is suspected.
+    fn reschedule(&mut self) {
+        let inputs: BTreeMap<PathKey, PathInput> = self
+            .paths
+            .iter()
+            .map(|(k, p)| {
+                let ready = p
+                    .discovered
+                    .as_ref()
+                    .and_then(|d| d.ready.as_ref().ok())
+                    .filter(|_| p.machine.is_ready())
+                    .copied();
+                let input = PathInput {
+                    ready,
+                    local_addresses: BTreeSet::new(),
+                    healthy: p.machine.is_up(),
+                    drained: self.drained.contains(&k.uplink),
+                };
+                (*k, input)
+            })
+            .collect();
+        // The portal-login window's uplink joins in package 12c.
+        let roles = select::roles(&self.cfg, &inputs, &self.active, None);
+        let suspected: BTreeSet<Family> = roles
+            .iter()
+            .filter(|(k, r)| **r == Role::InUse && self.paths.get(k).is_some_and(|p| suspected(&p.machine)))
+            .map(|(k, _)| k.family)
+            .collect();
+        for (key, p) in &mut self.paths {
+            let role = roles.get(key).copied();
+            let Some((_, schedule)) = &mut p.prober else {
+                p.role = role;
+                continue;
+            };
+            if p.role == Some(Role::Standby) && role == Some(Role::InUse) {
+                debug!(uplink = key.uplink.get(), family = %key.family, "standby to in use: an immediate round");
+                schedule.immediate();
+            }
+            p.role = role;
+            if let Some(u) = self.cfg.uplink(key.uplink) {
+                schedule.set_periods(periods(u));
+            }
+            let role = role.unwrap_or(Role::Standby);
+            schedule.set_cadence(Cadence::of(p.fast, role, suspected.contains(&key.family)));
+        }
+    }
+
+    /// One immediate round for every standby path of `family` (FR-PROBE-4:
+    /// a path in use of it became suspected or went `down`).
+    fn probe_standby(&mut self, family: Family) {
+        for (key, p) in &mut self.paths {
+            if key.family == family
+                && p.role == Some(Role::Standby)
+                && let Some((_, schedule)) = &mut p.prober
+            {
+                schedule.immediate();
+            }
+        }
+    }
+
+    /// Commands the rounds that are due (FR-PROBE-4), outside the pass:
+    /// probe deadlines never wait for `step()`'s barriers (PK12-D7, D19).
+    fn dispatch_rounds(&mut self) {
+        // A suspend is looked for before every dispatch (PK12-D16).
+        self.check_suspend();
+        if self.resume.is_some() {
+            return;
+        }
+        let now = Instant::now().into_std();
+        for (key, p) in &mut self.paths {
+            let Some((prober, schedule)) = &mut p.prober else {
+                continue;
+            };
+            if schedule.due(now).is_none_or(|d| d > now) {
+                continue;
+            }
+            let round = schedule.next_round();
+            match prober.command(probe::Command::Start(round)) {
+                Ok(()) => {
+                    let kind = schedule.started(now);
+                    p.rounds[kind.index()] += 1;
+                    self.status_dirty = true;
+                }
+                // The prober reads its commands at once; a full queue means
+                // it is stuck, which its report or its end will show.
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    debug!(uplink = key.uplink.get(), family = %key.family, "the prober's commands are full");
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    debug!(uplink = key.uplink.get(), family = %key.family, "the prober is gone");
+                }
+            }
+        }
+    }
+
+    /// When the next round of some path is due: a deadline of the event
+    /// loop, never a pass's (PK12-D19). A path whose prober takes no
+    /// command waits for its report or its end instead.
+    fn next_round(&self) -> Option<Instant> {
+        if self.resume.is_some() {
+            return None;
+        }
+        let now = Instant::now().into_std();
+        self.paths
+            .values()
+            .filter_map(|p| p.prober.as_ref())
+            .filter(|(prober, _)| prober.takes_commands())
+            .filter_map(|(_, s)| s.due(now))
+            .min()
+            .map(Instant::from_std)
+    }
+
+    /// Compares the suspend offset with the last one accepted: an advance of
+    /// 1 s or more is a resume (FR-PROBE-4).
+    fn check_suspend(&mut self) {
+        let now = Instant::now();
+        let offset = crate::clock::suspend_offset_ms();
+        if now >= self.next_suspend_check || crate::clock::resumed(self.suspend_epoch, offset) {
+            self.next_suspend_check = now + SUSPEND_CHECK;
+        }
+        if crate::clock::resumed(self.suspend_epoch, offset) {
+            info!(
+                suspended_ms = offset - self.suspend_epoch,
+                "resumed from a suspend: running rounds cancelled, the view resynchronised before the next rounds"
+            );
+            self.suspend_epoch = offset;
+            self.start_resume();
+        }
+    }
+
+    /// A resume (FR-PROBE-4, PK12-D9): the running rounds are cancelled,
+    /// and a full resynchronisation sent from now on precedes one round for
+    /// every ready path. Boottime deadlines are recomputed by the loop from
+    /// the clock.
+    fn start_resume(&mut self) {
+        for (key, p) in &self.paths {
+            if let Some((prober, schedule)) = &p.prober
+                && let Some(round) = schedule.running()
+                && prober.command(probe::Command::Cancel(round)).is_err()
+            {
+                debug!(uplink = key.uplink.get(), family = %key.family, "the prober took no cancellation");
+            }
+        }
+        let before = self.resyncs_sent;
+        self.request_resync();
+        let needed = if self.resyncs_sent > before {
+            self.resyncs_sent
+        } else {
+            before + 1
+        };
+        self.resume = Some(Resume { needed, dumped: false });
+        self.status_dirty = true;
+    }
+
+    /// After discovery ran on the resynchronised view: one immediate round
+    /// for every ready path (FR-PROBE-4).
+    fn finish_resume(&mut self) {
+        if !self.resume.is_some_and(|r| r.dumped) {
+            return;
+        }
+        self.resume = None;
+        for p in self.paths.values_mut() {
+            if let Some((_, schedule)) = &mut p.prober {
+                schedule.immediate();
+            }
+        }
+        info!("resume: every ready path probed");
     }
 
     /// The mark assignment of every configured path: its interface's
@@ -9665,7 +9963,10 @@ impl Daemon {
             old: Box::new(self.system.clone()),
         };
         match self.observer.try_send(request) {
-            Ok(()) => self.resync_flight = true,
+            Ok(()) => {
+                self.resync_flight = true;
+                self.resyncs_sent += 1;
+            }
             Err(mpsc::error::TrySendError::Full(_)) => self.resync_due = true,
             Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
         }
@@ -9709,6 +10010,21 @@ impl Daemon {
             }
             observer::Observed::Resynced(v) => {
                 self.resync_flight = false;
+                self.resyncs_done += 1;
+                // A resume waits for an uninterrupted resynchronisation sent
+                // after it; a failed or interrupted one owes the next
+                // (PK12-D9: no round from a stale readiness).
+                let usable = v.as_ref().is_ok_and(|v| !v.interrupted);
+                if let Some(r) = &mut self.resume
+                    && self.resyncs_done >= r.needed
+                {
+                    if usable {
+                        r.dumped = true;
+                    } else {
+                        r.needed = self.resyncs_done + 1;
+                        self.resync_due = true;
+                    }
+                }
                 if v.is_ok() {
                     self.full_round_done(true);
                 }
@@ -10538,9 +10854,7 @@ impl Daemon {
             }
         }
         for p in self.paths.values_mut() {
-            if let Some((_, h)) = p.prober.take() {
-                h.abort();
-            }
+            p.prober = None;
         }
         // The API sockets go first, then the lanes (a running write
         // completes), so that the last checkpoint is not overwritten by an

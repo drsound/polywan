@@ -511,7 +511,13 @@ fn as35_ipv6_over_ppp_joins_and_leaves_a_multipath_route() -> Result<()> {
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as49_nexthop_objects_and_groups() -> Result<()> {
-    let t = build();
+    // Without line C, whose undeclared `ppp0` is a VPN-type interface
+    // with default routes: beside it A's gateway would be retained
+    // (FR-DISC-3) instead of lost.
+    let t = build_with(testbed::Options {
+        pppoe: false,
+        ..testbed::Options::default()
+    });
     let f = t.start_polywan(&polywan::dual(&ab()))?;
     f.wait_installed(&t)?;
     for fam in Family::ALL {

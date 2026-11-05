@@ -175,6 +175,49 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
         per_path(&|p| p.statistics.loss.map(|v| v.to_string())),
     );
     family(
+        "polywan_path_cadence",
+        "gauge",
+        "1 for the path's current probe cadence, 0 for the others, all 0 while the path is not probed.",
+        status
+            .paths
+            .iter()
+            .flat_map(|p| {
+                crate::schedule::Cadence::ALL.into_iter().map(move |c| {
+                    let labels = format!("{},cadence=\"{}\"", path(&p.uplink, p.family), c.as_str());
+                    (labels, flag(p.probing.cadence == Some(c.as_str())))
+                })
+            })
+            .collect(),
+    );
+    family(
+        "polywan_path_last_round_timestamp_seconds",
+        "gauge",
+        "The end of the path's last completed probe round, as a Unix time.",
+        per_path(&|p| {
+            let at = p.probing.last_round_at?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(at.as_secs_f64().to_string())
+        }),
+    );
+    family(
+        "polywan_probe_rounds_total",
+        "counter",
+        "Probe rounds started, by cadence (immediate: started by a trigger).",
+        status
+            .paths
+            .iter()
+            .flat_map(|p| {
+                let r = p.probing.rounds;
+                [r.normal, r.standby, r.fast, r.immediate]
+                    .into_iter()
+                    .zip(crate::schedule::Start::ALL)
+                    .map(move |(n, kind)| {
+                        let labels = format!("{},cadence=\"{}\"", path(&p.uplink, p.family), kind.as_str());
+                        (labels, n.to_string())
+                    })
+            })
+            .collect(),
+    );
+    family(
         "polywan_overlay_usable",
         "gauge",
         "1 while the overlay is usable for some destination of the family.",
@@ -394,6 +437,18 @@ mod tests {
                 rtt_seconds: rtt,
                 jitter_seconds: rtt.map(|_| 0.004),
             },
+            probing: crate::status::Probing {
+                role: Some("in_use"),
+                cadence: Some("normal"),
+                last_round: Some("1970-01-01T00:00:10Z".into()),
+                last_round_at: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(10)),
+                rounds: crate::status::Rounds {
+                    normal: 7,
+                    immediate: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
         };
         Status {
             version: "2.0.0",
@@ -509,6 +564,12 @@ mod tests {
             "polywan_vpn_default_active{family=\"ipv4\"} 1",
             "polywan_path_rtt_seconds{uplink=\"b\\\"x\",family=\"ipv4\"} 0.02",
             "polywan_path_loss_ratio{uplink=\"a\",family=\"ipv4\"} 0.25",
+            "polywan_path_cadence{uplink=\"a\",family=\"ipv4\",cadence=\"normal\"} 1",
+            "polywan_path_cadence{uplink=\"a\",family=\"ipv4\",cadence=\"standby\"} 0",
+            "polywan_path_last_round_timestamp_seconds{uplink=\"a\",family=\"ipv4\"} 10",
+            "polywan_probe_rounds_total{uplink=\"a\",family=\"ipv4\",cadence=\"normal\"} 7",
+            "polywan_probe_rounds_total{uplink=\"a\",family=\"ipv4\",cadence=\"immediate\"} 1",
+            "polywan_probe_rounds_total{uplink=\"a\",family=\"ipv4\",cadence=\"fast\"} 0",
             "polywan_path_transitions_total{uplink=\"a\",family=\"ipv4\",to=\"down\"} 2",
             "polywan_probe_samples_total{uplink=\"a\",family=\"ipv4\",target=\"icmp:192.0.2.1\",result=\"lost\"} 3",
             "polywan_apply_failures_total{kind=\"route\"} 1",
@@ -614,6 +675,10 @@ mod tests {
             }
         };
         check("polywan_probe_samples_total", "result", &PROBE_RESULTS);
+        let cadences: Vec<&str> = crate::schedule::Cadence::ALL.iter().map(|c| c.as_str()).collect();
+        check("polywan_path_cadence", "cadence", &cadences);
+        let starts: Vec<&str> = crate::schedule::Start::ALL.iter().map(|s| s.as_str()).collect();
+        check("polywan_probe_rounds_total", "cadence", &starts);
         check("polywan_events_dropped_total", "notifier", &NOTIFIERS);
         check("polywan_notifications_failed_total", "channel", &NOTIFIERS);
         let states: Vec<&str> = HealthState::ALL.iter().map(|s| s.as_str()).collect();

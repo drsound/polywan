@@ -2506,6 +2506,10 @@
             "null"
           ]
         },
+        "probing": {
+          "$ref": "#/$defs/Probing",
+          "description": "Probe scheduling (FR-PROBE-4)."
+        },
         "ready": {
           "type": "boolean"
         },
@@ -2550,7 +2554,8 @@
         "reason",
         "since",
         "addresses",
-        "statistics"
+        "statistics",
+        "probing"
       ],
       "type": "object"
     },
@@ -2607,6 +2612,71 @@
         "unknown"
       ],
       "type": "string"
+    },
+    "Probing": {
+      "description": "A path's probe scheduling (FR-PROBE-4, FR-API-6).",
+      "properties": {
+        "cadence": {
+          "description": "`normal`, `fast` or `standby`; absent while the path is not probed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failed_rounds": {
+          "description": "Consecutive failed and passed rounds towards `fall` and `rise`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_round": {
+          "description": "The end of the last completed round (RFC 3339, UTC), and whether it\npassed; absent before the first.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_round_passed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "passed_rounds": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "description": "`in_use` or `standby`; absent while the path is not ready.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rounds": {
+          "$ref": "#/$defs/Rounds",
+          "description": "Rounds started since the daemon started, per cadence; `immediate`\ncounts those FR-PROBE-4's triggers started."
+        },
+        "standby_interval_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "suspected": {
+          "description": "In use, `up`, with failed rounds towards `fall`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rounds",
+        "standby_interval_seconds",
+        "failed_rounds",
+        "passed_rounds",
+        "suspected"
+      ],
+      "type": "object"
     },
     "Published": {
       "description": "FR-API-6's `vpn_default` of a family, and what `vpn_default_changed`\nreports (FR-EV-1).",
@@ -2916,6 +2986,37 @@
         "refused",
         "excluded",
         "failed"
+      ],
+      "type": "object"
+    },
+    "Rounds": {
+      "properties": {
+        "fast": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "immediate": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "normal": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "standby": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "normal",
+        "standby",
+        "fast",
+        "immediate"
       ],
       "type": "object"
     },

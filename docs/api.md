@@ -221,7 +221,18 @@ Status and event requests are served from snapshots and never wait for the routi
       "source": "203.0.113.10",
       "gateway": "203.0.113.1",
       "addresses": ["203.0.113.10"],
-      "statistics": { "samples": 48, "loss": 0.0, "rtt_seconds": 0.0081, "jitter_seconds": 0.0004 }
+      "statistics": { "samples": 48, "loss": 0.0, "rtt_seconds": 0.0081, "jitter_seconds": 0.0004 },
+      "probing": {
+        "role": "in_use",
+        "cadence": "normal",
+        "last_round": "2026-10-06T09:14:02.117Z",
+        "last_round_passed": true,
+        "rounds": { "normal": 41, "standby": 0, "fast": 1, "immediate": 1 },
+        "standby_interval_seconds": 60.0,
+        "failed_rounds": 0,
+        "passed_rounds": 12,
+        "suspected": false
+      }
     }
   ],
   "active": { "ipv4": ["fiber"], "ipv6": [] },

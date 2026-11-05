@@ -751,7 +751,7 @@ fn dist3_recipe_reverse_path_filter() -> Result<()> {
         ]
     };
     let health = HealthSpec {
-        text: "interval = \"1s\"\ntimeout = \"300ms\"\nattempts = 2\nrequired_reachable = 3\n[health.ipv6]\ntargets = [\"icmp:2606:4700:4700::1111\", \"icmp:2001:4860:4860::8888\", \"tcp:[2620:fe::fe]:443\"]\n".into(),
+        text: "interval = \"1s\"\nstandby_interval = \"1s\"\ntimeout = \"300ms\"\nattempts = 2\nrequired_reachable = 3\n[health.ipv6]\ntargets = [\"icmp:2606:4700:4700::1111\", \"icmp:2001:4860:4860::8888\", \"tcp:[2620:fe::fe]:443\"]\n".into(),
     };
     let config = |priority| polywan::config(&ups(priority), &[fam], &health, "", "");
     t.router().sysctl(&[

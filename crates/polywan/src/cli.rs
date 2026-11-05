@@ -397,6 +397,21 @@ pub async fn status(socket: &Path, json: bool) -> Result<()> {
             if let Some(l) = st["loss"].as_f64() {
                 line += &format!(", loss {:.0}%", l * 100.0);
             }
+            // FR-PROBE-4: role, cadence and the age of the last round.
+            let probing = &p["probing"];
+            if let Some(role) = probing["role"].as_str() {
+                line += &format!(", {}", role.replace('_', " "));
+            }
+            if let Some(cadence) = probing["cadence"].as_str() {
+                line += &format!(", {cadence} cadence");
+            }
+            let age = probing["last_round"]
+                .as_str()
+                .and_then(crate::events::parse_rfc3339)
+                .and_then(|t| std::time::SystemTime::now().duration_since(t).ok());
+            if let Some(age) = age {
+                line += &format!(", last round {} s ago", age.as_secs());
+            }
             crate::say!("{line}");
         }
     }

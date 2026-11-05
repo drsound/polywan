@@ -167,6 +167,17 @@ impl Machine {
         self.state == State::Up
     }
 
+    /// Consecutive failed rounds towards `fall` (FR-HEALTH-2): a path in use
+    /// that is `up` with a non-zero count is suspected (FR-PROBE-4).
+    pub fn failures(&self) -> u8 {
+        self.failures
+    }
+
+    /// Consecutive passed rounds towards `rise`.
+    pub fn passes(&self) -> u8 {
+        self.passes
+    }
+
     /// Whether UDP recovery's cause holds (FR-UDP-1).
     pub fn failing(&self) -> bool {
         self.failing

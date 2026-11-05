@@ -1,12 +1,16 @@
-//! Prober (SPEC.md §5.2, spike S5): one task per ready path, rounds at a
-//! fixed rate, ICMP echo over a raw socket and TCP handshakes, every socket
-//! bound to the path's source and interface and marked with the path's probe
-//! value before its first packet (FR-PROBE-1).
+//! Prober (SPEC.md §5.2, spike S5): one task per ready path, running the
+//! rounds the State commands one at a time (FR-PROBE-4, design note 12 D5:
+//! the schedule is the State's, [`crate::schedule`]), ICMP echo over a raw
+//! socket and TCP handshakes, every socket bound to the path's source and
+//! interface and marked with the path's probe value before its first packet
+//! (FR-PROBE-1).
 //!
-//! Every report carries the path generation the task was started with; the
-//! State task discards reports of older generations (FR-PROBE-3). A task is
-//! aborted as soon as its path stops being ready or its interface, source or
-//! configuration changes, which cancels its open attempts.
+//! Every report carries the path generation the task was started with and
+//! the round's number; the State task discards reports of older generations
+//! (FR-PROBE-3). A task is aborted as soon as its path stops being ready or
+//! its interface index, source or configuration changes, which cancels its
+//! open attempts; a rename of the same device only changes the name later
+//! sockets bind to (PK12-D19).
 
 use std::collections::HashMap;
 use std::io;
@@ -20,7 +24,7 @@ use socket2::{Domain, Protocol, SockAddr, SockFilter, Socket, Type};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, MissedTickBehavior, sleep_until, timeout_at};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 use crate::config::Target;
 use crate::model::PathKey;
@@ -72,11 +76,14 @@ pub(crate) fn icmp_filter(ipv4: bool, icmp_type: u8) -> Vec<SockFilter> {
     v
 }
 
-/// What a prober task needs; any change means a new generation.
+/// What a prober task needs; any change but the interface's name means a
+/// new generation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spec {
     pub path: PathKey,
     pub generation: u64,
+    /// The device's current name, which a rename changes without a new
+    /// generation ([`Command::Rename`]).
     pub interface: String,
     /// The interface's index when the prober starts: an interface recreated
     /// under the same name is a new generation (FR-PROBE-3), since sockets
@@ -86,7 +93,6 @@ pub struct Spec {
     /// Encoded probe value of the uplink (FR-MARK-2, FR-MARK-3).
     pub mark: u32,
     pub targets: Vec<Target>,
-    pub interval: Duration,
     pub timeout: Duration,
     pub attempts: u8,
     pub required_reachable: u8,
@@ -105,6 +111,17 @@ pub struct Sample {
 pub struct RoundReport {
     pub path: PathKey,
     pub generation: u64,
+    /// The round's number, as the State commanded it.
+    pub round: u64,
+    /// When the round actually started (FR-PROBE-4's rates count from it).
+    pub started: std::time::Instant,
+    /// The whole round was cancelled by [`Command::Cancel`]: no outcome, its
+    /// attempts counted in `canceled` (FR-PROBE-3).
+    pub cancelled: bool,
+    /// The suspend offset at the round's start and end
+    /// ([`crate::clock`]): a round that ran across a suspend is cancelled
+    /// on receipt (PK12-D9).
+    pub offsets: (i64, i64),
     pub passed: bool,
     pub reachable: usize,
     pub samples: Vec<Sample>,
@@ -121,6 +138,22 @@ pub struct StartError {
     pub error: io::Error,
 }
 
+/// What the State asks of a prober.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Run this round now; rounds never overlap, the State sends the next
+    /// one only after the report of the previous one.
+    Start(u64),
+    /// Cancel this round if it is running (a resume, FR-PROBE-4).
+    Cancel(u64),
+    /// The device's new name, for the sockets opened from now on.
+    Rename(String),
+}
+
+/// Commands waiting for the prober: a start and a cancellation at most, and
+/// renames, which are rare.
+const COMMANDS: usize = 8;
+
 pub enum Report {
     Round(RoundReport),
     Failed(StartError),
@@ -129,35 +162,86 @@ pub enum Report {
     Ended(PathKey, u64),
 }
 
-/// Starts the prober task of a path. Its work runs in an inner task, so
-/// that a panic is reported ([`Report::Ended`]) rather than silent; aborting
-/// the returned handle aborts the inner task too.
-pub fn spawn<T: From<Report> + Send + 'static>(spec: Spec, tx: mpsc::Sender<T>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let (path, generation) = (spec.path, spec.generation);
-        let inner_tx = tx.clone();
-        let mut inner = AbortOnDrop(tokio::spawn(async move {
-            if let Err(error) = run(&spec, &inner_tx).await {
-                let _ = inner_tx
-                    .send(T::from(Report::Failed(StartError {
-                        path: spec.path,
-                        generation: spec.generation,
-                        error,
-                    })))
-                    .await;
-            }
-        }));
-        if let Err(e) = (&mut inner.0).await
-            && e.is_panic()
-        {
-            let _ = tx.send(T::from(Report::Ended(path, generation))).await;
-        }
-    })
+/// A path's prober: its task, aborted when the value is dropped, and its
+/// commands.
+pub struct Prober {
+    spec: Spec,
+    commands: mpsc::Sender<Command>,
+    _task: AbortOnDrop,
 }
 
-async fn run<T: From<Report>>(spec: &Spec, tx: &mpsc::Sender<T>) -> io::Result<()> {
+impl Prober {
+    pub fn spec(&self) -> &Spec {
+        &self.spec
+    }
+
+    /// Sends a command without waiting: `Full` leaves it to the caller to
+    /// try again, `Closed` means the task is gone.
+    pub fn command(&self, c: Command) -> Result<(), mpsc::error::TrySendError<Command>> {
+        self.commands.try_send(c)
+    }
+
+    /// Whether a command would be taken now (the task runs and its queue
+    /// has room).
+    pub fn takes_commands(&self) -> bool {
+        !self.commands.is_closed() && self.commands.capacity() > 0
+    }
+
+    /// A rename of the same device (FR-DISC-1): the sockets opened from now
+    /// on bind the new name; health, window and schedule are unchanged.
+    pub fn rename(&mut self, name: String) -> Result<(), mpsc::error::TrySendError<Command>> {
+        self.spec.interface.clone_from(&name);
+        self.commands.try_send(Command::Rename(name))
+    }
+}
+
+/// Starts the prober task of a path. Its work runs in an inner task, so
+/// that a panic is reported ([`Report::Ended`]) rather than silent; dropping
+/// the returned prober aborts both.
+pub fn spawn<T: From<Report> + Send + 'static>(spec: Spec, tx: mpsc::Sender<T>) -> Prober {
+    let (commands, rx) = mpsc::channel(COMMANDS);
+    let task = {
+        let spec = spec.clone();
+        tokio::spawn(async move {
+            let (path, generation) = (spec.path, spec.generation);
+            let inner_tx = tx.clone();
+            let mut inner = AbortOnDrop(tokio::spawn(async move {
+                if let Err(error) = run(spec.clone(), rx, &inner_tx).await {
+                    let _ = inner_tx
+                        .send(T::from(Report::Failed(StartError {
+                            path: spec.path,
+                            generation: spec.generation,
+                            error,
+                        })))
+                        .await;
+                }
+            }));
+            if let Err(e) = (&mut inner.0).await
+                && e.is_panic()
+            {
+                let _ = tx.send(T::from(Report::Ended(path, generation))).await;
+            }
+        })
+    };
+    Prober {
+        spec,
+        commands,
+        _task: AbortOnDrop(task),
+    }
+}
+
+/// The interface name sockets bind to, which a rename changes while a round
+/// runs.
+type Name = Mutex<String>;
+
+async fn run<T: From<Report>>(
+    spec: Spec,
+    mut commands: mpsc::Receiver<Command>,
+    tx: &mpsc::Sender<T>,
+) -> io::Result<()> {
+    let name = Name::new(spec.interface.clone());
     let icmp = if spec.targets.iter().any(|t| matches!(t, Target::Icmp(_))) {
-        Some(Arc::new(Icmp::new(spec)?))
+        Some(Arc::new(Icmp::new(&spec, &name)?))
     } else {
         None
     };
@@ -165,11 +249,39 @@ async fn run<T: From<Report>>(spec: &Spec, tx: &mpsc::Sender<T>) -> io::Result<(
         let i = Arc::clone(i);
         AbortOnDrop(tokio::spawn(async move { i.read_loop().await }))
     });
-    let mut ticker = tokio::time::interval(spec.interval);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let set_name = |n: String| *name.lock().unwrap_or_else(|e| e.into_inner()) = n;
     loop {
-        ticker.tick().await;
-        let report = round(spec, icmp.as_deref()).await;
+        let id = match commands.recv().await {
+            None => return Ok(()),
+            Some(Command::Start(id)) => id,
+            Some(Command::Rename(n)) => {
+                set_name(n);
+                continue;
+            }
+            // A cancellation that arrives after its round's end.
+            Some(Command::Cancel(_)) => continue,
+        };
+        let started = Instant::now();
+        let offset = crate::clock::suspend_offset_ms();
+        let tally = Tally::default();
+        let outcome = {
+            // Dropping the round cancels its open attempts.
+            let running = round(&spec, &name, icmp.as_deref(), &tally);
+            tokio::pin!(running);
+            loop {
+                tokio::select! {
+                    r = &mut running => break Some(r),
+                    c = commands.recv() => match c {
+                        None => return Ok(()),
+                        Some(Command::Rename(n)) => set_name(n),
+                        Some(Command::Cancel(r)) if r == id => break None,
+                        Some(_) => {}
+                    },
+                }
+            }
+        };
+        let offsets = (offset, crate::clock::suspend_offset_ms());
+        let report = tally.report(&spec, id, (started.into_std(), offsets), outcome);
         if tx.send(T::from(Report::Round(report))).await.is_err() {
             return Ok(());
         }
@@ -184,16 +296,52 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// What a round's attempts gave: the completed ones as samples, and how
+/// many were started.
+#[derive(Default)]
+struct Tally {
+    samples: Mutex<Vec<Sample>>,
+    started: Mutex<usize>,
+}
+
+impl Tally {
+    /// The report of round `round`; `outcome` (passed, reachable) is `None`
+    /// for a cancelled round, whose attempts are all cancelled.
+    fn report(
+        self,
+        spec: &Spec,
+        round: u64,
+        (started, offsets): (std::time::Instant, (i64, i64)),
+        outcome: Option<(bool, usize)>,
+    ) -> RoundReport {
+        let samples = self.samples.into_inner().unwrap_or_else(|e| e.into_inner());
+        let attempts = self.started.into_inner().unwrap_or_else(|e| e.into_inner());
+        let (passed, reachable) = outcome.unwrap_or_default();
+        let samples = if outcome.is_some() { samples } else { Vec::new() };
+        RoundReport {
+            path: spec.path,
+            generation: spec.generation,
+            round,
+            started,
+            cancelled: outcome.is_none(),
+            offsets,
+            passed,
+            reachable,
+            canceled: attempts.saturating_sub(samples.len()),
+            samples,
+        }
+    }
+}
+
 /// One round (FR-PROBE-4): every target concurrently, attempts in sequence,
 /// early end once the outcome is certain unless `run_to_completion`.
-async fn round(spec: &Spec, icmp: Option<&Icmp>) -> RoundReport {
-    let samples = Mutex::new(Vec::new());
-    let started = Mutex::new(0usize);
+/// Returns whether it passed and the number of reachable targets.
+async fn round(spec: &Spec, name: &Name, icmp: Option<&Icmp>, tally: &Tally) -> (bool, usize) {
     let required = usize::from(spec.required_reachable);
     let mut pending: FuturesUnordered<_> = spec
         .targets
         .iter()
-        .map(|t| target_attempts(spec, icmp, *t, &samples, &started))
+        .map(|t| target_attempts(spec, name, icmp, *t, tally))
         .collect();
     let total = pending.len();
     let (mut reachable, mut done) = (0, 0);
@@ -205,36 +353,21 @@ async fn round(spec: &Spec, icmp: Option<&Icmp>) -> RoundReport {
             break;
         }
     }
-    drop(pending);
-    let samples = samples.into_inner().unwrap_or_else(|e| e.into_inner());
-    let started = started.into_inner().unwrap_or_else(|e| e.into_inner());
-    RoundReport {
-        path: spec.path,
-        generation: spec.generation,
-        passed: reachable >= required,
-        reachable,
-        canceled: started.saturating_sub(samples.len()),
-        samples,
-    }
+    (reachable >= required, reachable)
 }
 
 /// The attempts of one target; true if any got a valid reply.
-async fn target_attempts(
-    spec: &Spec,
-    icmp: Option<&Icmp>,
-    target: Target,
-    samples: &Mutex<Vec<Sample>>,
-    started: &Mutex<usize>,
-) -> bool {
+async fn target_attempts(spec: &Spec, name: &Name, icmp: Option<&Icmp>, target: Target, tally: &Tally) -> bool {
     for _ in 0..spec.attempts {
-        *started.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        *tally.started.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         let deadline = Instant::now() + spec.timeout;
         let rtt = match (target, icmp) {
             (Target::Icmp(addr), Some(i)) => i.attempt(addr, deadline).await,
-            (Target::Tcp(addr), _) => tcp_attempt(spec, addr, deadline).await,
+            (Target::Tcp(addr), _) => tcp_attempt(spec, name, addr, deadline).await,
             (Target::Icmp(_), None) => None,
         };
-        samples
+        tally
+            .samples
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(Sample { target, rtt });
@@ -249,8 +382,8 @@ async fn target_attempts(
 }
 
 /// FR-PROBE-1: non-blocking, `SO_MARK`, `SO_BINDTODEVICE` and bound source,
-/// all before the first packet.
-fn probe_socket(spec: &Spec, ty: Type, protocol: Protocol) -> io::Result<Socket> {
+/// all before the first packet; the device's current name (`name`).
+fn probe_socket(spec: &Spec, name: &Name, ty: Type, protocol: Protocol) -> io::Result<Socket> {
     let domain = if spec.source.is_ipv4() {
         Domain::IPV4
     } else {
@@ -259,16 +392,17 @@ fn probe_socket(spec: &Spec, ty: Type, protocol: Protocol) -> io::Result<Socket>
     let s = Socket::new(domain, ty, Some(protocol))?;
     s.set_nonblocking(true)?;
     s.set_mark(spec.mark)?;
-    s.bind_device(Some(spec.interface.as_bytes()))?;
+    let interface = name.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    s.bind_device(Some(interface.as_bytes()))?;
     s.bind(&SockAddr::from(SocketAddr::new(spec.source, 0)))?;
     Ok(s)
 }
 
 /// TCP attempt: a SYN-ACK or a RST on the attempt's own socket is a reply;
 /// anything else, including local errors, is a loss (FR-PROBE-2, 3).
-async fn tcp_attempt(spec: &Spec, target: SocketAddr, deadline: Instant) -> Option<Duration> {
+async fn tcp_attempt(spec: &Spec, name: &Name, target: SocketAddr, deadline: Instant) -> Option<Duration> {
     let start = Instant::now();
-    let s = probe_socket(spec, Type::STREAM, Protocol::TCP).ok()?;
+    let s = probe_socket(spec, name, Type::STREAM, Protocol::TCP).ok()?;
     // Close with a RST: no TIME_WAIT on the router.
     let _ = s.set_linger(Some(Duration::ZERO));
     match s.connect(&SockAddr::from(target)) {
@@ -308,10 +442,10 @@ struct Icmp {
 }
 
 impl Icmp {
-    fn new(spec: &Spec) -> io::Result<Icmp> {
+    fn new(spec: &Spec, name: &Name) -> io::Result<Icmp> {
         let v6 = spec.source.is_ipv6();
         let protocol = if v6 { Protocol::ICMPV6 } else { Protocol::ICMPV4 };
-        let s = probe_socket(spec, Type::RAW, protocol)?;
+        let s = probe_socket(spec, name, Type::RAW, protocol)?;
         s.attach_filter(&icmp_filter(!v6, if v6 { ECHO_REPLY_V6 } else { ECHO_REPLY_V4 }))?;
         // A raw socket is a datagram socket for send_to/recv_from; std's
         // UdpSocket offers them on initialised buffers.

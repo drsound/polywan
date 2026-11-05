@@ -77,7 +77,6 @@ fn spec(family: Family, targets: &[&str], run_to_completion: bool) -> Spec {
             .iter()
             .map(|t| polywan::config::parse_target(t).unwrap())
             .collect(),
-        interval: Duration::from_secs(1),
         timeout: Duration::from_millis(300),
         attempts: 2,
         required_reachable: 2,
@@ -85,14 +84,25 @@ fn spec(family: Family, targets: &[&str], run_to_completion: bool) -> Spec {
     }
 }
 
+/// Round 1 of a new prober; with `cancel_after`, cancelled that long after
+/// its start.
 async fn one_round(s: Spec) -> probe::RoundReport {
+    round_cancelled(s, None).await
+}
+
+async fn round_cancelled(s: Spec, cancel_after: Option<Duration>) -> probe::RoundReport {
     let (tx, mut rx) = mpsc::channel(4);
-    let task = probe::spawn(s, tx);
+    let prober = probe::spawn(s, tx);
+    prober.command(probe::Command::Start(1)).unwrap();
+    if let Some(after) = cancel_after {
+        tokio::time::sleep(after).await;
+        prober.command(probe::Command::Cancel(1)).unwrap();
+    }
     let r = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("a round")
         .expect("a report");
-    task.abort();
+    drop(prober);
     match r {
         Report::Round(r) => r,
         Report::Failed(e) => panic!("prober failed: {:?}", e.error),
@@ -116,7 +126,7 @@ async fn rounds_validate_replies_and_cancel_open_attempts() {
     ] {
         // Early end: the unreachable target's open attempt is canceled.
         let r = one_round(spec(family, &[up, tcp, down], false)).await;
-        assert_eq!(r.generation, 7);
+        assert_eq!((r.generation, r.round, r.cancelled), (7, 1, false));
         assert!(r.passed, "{family}: {r:?}");
         assert_eq!(r.reachable, 2);
         let replied: Vec<Target> = r.samples.iter().filter(|s| s.rtt.is_some()).map(|s| s.target).collect();
@@ -134,5 +144,10 @@ async fn rounds_validate_replies_and_cancel_open_attempts() {
         // A failing round: one reachable target out of two required.
         let r = one_round(spec(family, &[up, down], false)).await;
         assert!(!r.passed, "{family}: {r:?}");
+        // A round cancelled while its unreachable target waits (a resume,
+        // FR-PROBE-4): no outcome, no sample, its attempts cancelled.
+        let r = round_cancelled(spec(family, &[up, down], true), Some(Duration::from_millis(100))).await;
+        assert!(r.cancelled && !r.passed, "{family}: {r:?}");
+        assert!(r.samples.is_empty() && r.canceled >= 1, "{family}: {r:?}");
     }
 }

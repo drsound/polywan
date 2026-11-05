@@ -2903,7 +2903,13 @@ fn as72_the_kill_switch_catches_connections_accelerated_without_their_flag() -> 
 #[ignore = "needs root and network namespaces"]
 fn as72_a_path_withdrawal_catches_connections_accelerated_without_their_flag() -> Result<()> {
     let fam = Family::V4;
-    let t = build();
+    // Without line C, whose undeclared `ppp0` is a VPN-type interface
+    // with default routes: beside it A's gateway would be retained
+    // (FR-DISC-3) instead of lost.
+    let t = build_with(testbed::Options {
+        pppoe: false,
+        ..testbed::Options::default()
+    });
     let mut f = t.prepare_polywan(&polywan::config(&ab(), &[fam], &HealthSpec::fast(), "", ""))?;
     f.set_env("POLYWAN_TEST_SINGLE_PHASE", "1");
     let f = start_prepared(&t, f)?;
