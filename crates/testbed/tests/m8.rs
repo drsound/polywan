@@ -1188,10 +1188,10 @@ fn as80_standby_cadence_suspicion_and_failover() -> Result<()> {
     let (a, b) = (bursts(&frames, Uplink::A, fam), bursts(&frames, Uplink::B, fam));
     anyhow::ensure!(b.len() == 2, "B's standby rounds {b:?}");
     let gap = b[1] - b[0];
-    anyhow::ensure!((60_000..=60_150).contains(&gap), "B's rounds {gap} ms apart: {b:?}");
+    anyhow::ensure!((59_950..=60_150).contains(&gap), "B's rounds {gap} ms apart: {b:?}");
     for w in a.windows(2).skip(1) {
         let gap = w[1] - w[0];
-        anyhow::ensure!((5_000..=5_150).contains(&gap), "A's rounds {gap} ms apart: {a:?}");
+        anyhow::ensure!((4_950..=5_150).contains(&gap), "A's rounds {gap} ms apart: {a:?}");
     }
     let s = f.status()?;
     let probing = &polywan::path(&s, "b", fam)["probing"];
@@ -1224,7 +1224,7 @@ fn as80_standby_cadence_suspicion_and_failover() -> Result<()> {
     // apart from there.
     let normal: Vec<u64> = b.windows(2).map(|w| w[1] - w[0]).collect();
     anyhow::ensure!(
-        normal.last().is_some_and(|g| (5_000..=5_150).contains(g)),
+        normal.last().is_some_and(|g| (4_950..=5_150).contains(g)),
         "B's rounds after the failure {b:?}"
     );
     let s = f.status()?;

@@ -941,6 +941,8 @@ struct Daemon {
     /// no round starts until a resynchronisation sent after it has been
     /// applied and discovery has run on it (PK12-D9, D16).
     suspend_epoch: i64,
+    /// The offset the last check read.
+    suspend_checked: i64,
     next_suspend_check: Instant,
     resume: Option<Resume>,
     resume_pending: ResumePending,
@@ -1744,6 +1746,7 @@ pub async fn run(opts: Options) -> Result<()> {
         resyncs_sent: 0,
         resyncs_done: 0,
         suspend_epoch: crate::clock::suspend_offset_ms(),
+        suspend_checked: crate::clock::suspend_offset_ms(),
         next_suspend_check: Instant::now() + SUSPEND_CHECK,
         resume: None,
         resume_pending: ResumePending::new(),
@@ -7535,8 +7538,8 @@ impl Daemon {
         }
         let now = Instant::now().into_std();
         // The offset checked with no resume seen: each round's start offset
-        // is at most this (Fable PK12B-F2).
-        let offset = crate::clock::suspend_offset_ms();
+        // is at most this (Fable PK12B-F2, Codex PK12B-C8).
+        let offset = self.suspend_checked;
         for (key, p) in &mut self.paths {
             let Some((prober, schedule)) = &mut p.prober else {
                 continue;
@@ -7587,6 +7590,7 @@ impl Daemon {
     fn check_suspend(&mut self) {
         let now = Instant::now();
         let offset = crate::clock::suspend_offset_ms();
+        self.suspend_checked = offset;
         if now >= self.next_suspend_check || crate::clock::resumed(self.suspend_epoch, offset) {
             self.next_suspend_check = now + SUSPEND_CHECK;
         }
@@ -7638,7 +7642,27 @@ impl Daemon {
             return;
         }
         self.resume = None;
-        let raw = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
+        // Discovery on the new view with each path's retention applied to a
+        // copy of its memory, so that a retained gateway counts (Codex
+        // PK12B-C7) and the pass's own discovery is unchanged.
+        let mut raw = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
+        let now = std::time::Instant::now();
+        let boottime_ms = now_ms();
+        for (key, d) in &mut raw {
+            let learnt = discover::last_gateway(&self.system, key.family, d, boottime_ms);
+            let cx = discover::retain::Context {
+                system: &self.system,
+                now,
+                boottime_ms,
+                vpn: crate::vpn::candidate(&self.cfg, &self.identification, &self.system, key.family, now),
+            };
+            let _ = self
+                .gateways
+                .get(key)
+                .cloned()
+                .unwrap_or_default()
+                .apply(d, learnt, &cx);
+        }
         self.resume_pending.clear();
         for (key, p) in &mut self.paths {
             let Some((prober, schedule)) = &mut p.prober else {

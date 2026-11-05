@@ -223,16 +223,20 @@ impl Schedule {
         kind
     }
 
-    /// A round's report: whether it is the round in flight. Its measured
-    /// start replaces the dispatch time, from which the next round's
-    /// deadline is counted.
+    /// A round's report: whether it is the round in flight. The next round
+    /// is due at the earlier of the deadline set at its dispatch (or by a
+    /// change of cadence since) and the current cadence counted from the
+    /// measured start.
     pub fn ended(&mut self, round: u64, start: Instant) -> bool {
         if self.running != Some(round) {
             return false;
         }
         self.running = None;
         self.last_start = Some(start);
-        self.next = Some(start + self.periods.of(self.cadence));
+        // A cadence changed while the round ran never postpones the
+        // deadline set before (Codex PK12B-C6).
+        let new = start + self.periods.of(self.cadence);
+        self.next = Some(self.next.map_or(new, |n| n.min(new)));
         true
     }
 }
@@ -351,16 +355,18 @@ mod tests {
         assert_eq!(s.due(t0), None, "still running");
     }
 
-    /// The prober's measured start replaces the dispatch time.
+    /// A cadence that becomes longer while a round runs keeps the deadline
+    /// set at its dispatch (PK12B-C6); the measured start never moves it
+    /// later.
     #[test]
-    fn the_measured_start_places_the_next_round() {
+    fn a_change_during_a_round_never_postpones() {
         let t0 = Instant::now();
         let mut s = Schedule::new(periods(), Cadence::Normal);
         let id = s.next_round();
         s.started(t0);
+        s.set_cadence(Cadence::Standby);
         s.ended(id, t0 + Duration::from_millis(20));
-        s.set_cadence(Cadence::Normal);
-        assert_eq!(s.due(t0 + S), Some(t0 + Duration::from_millis(5020)));
+        assert_eq!(s.due(t0 + S), Some(t0 + 5 * S));
     }
 
     #[test]

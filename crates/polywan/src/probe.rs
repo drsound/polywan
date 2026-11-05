@@ -146,10 +146,11 @@ pub struct StartError {
 pub enum Command {
     /// Run this round now; rounds never overlap, the State sends the next
     /// one only after the report of the previous one. `offset` is the
-    /// suspend offset the State last accepted: the round's start offset is
-    /// the lower of it and the prober's own reading, so that a round
-    /// commanded before a suspend and started after it is still seen as
-    /// across it (Fable PK12B-F2).
+    /// suspend offset the State's last check read without seeing a resume:
+    /// the round's start offset is the lower of it and the prober's own
+    /// reading, so that a round commanded before a suspend and started
+    /// after it is still seen as across it (Fable PK12B-F2, Codex
+    /// PK12B-C8).
     Start { round: u64, offset: i64 },
     /// Cancel this round if it is running (a resume, FR-PROBE-4).
     Cancel(u64),
