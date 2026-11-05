@@ -120,10 +120,10 @@ where
             return;
         }
         loop {
+            // An overrun (`ENOBUFS`) is drained like a notification.
             let ended = match socket.recv_from_full().await {
-                Ok(_) => drain(&socket, &mut buf).err(),
-                Err(e) if e.raw_os_error() == Some(ENOBUFS) => drain(&socket, &mut buf).err(),
-                Err(e) => Some(e),
+                Err(e) if e.raw_os_error() != Some(ENOBUFS) => Some(e),
+                _ => drain(&socket, &mut buf).err(),
             };
             if let Some(e) = ended {
                 tracing::warn!("IPsec subscription: {e}: offload waits for it, opened again in {RETRY:?}");

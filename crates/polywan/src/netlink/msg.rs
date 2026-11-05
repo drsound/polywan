@@ -45,7 +45,7 @@ pub fn family(af: AddressFamily) -> Option<Family> {
     }
 }
 
-fn host_len(a: IpAddr) -> u8 {
+pub(crate) fn host_len(a: IpAddr) -> u8 {
     match a {
         IpAddr::V4(_) => 32,
         IpAddr::V6(_) => 128,
@@ -891,14 +891,16 @@ impl BridgeVlanMessage {
             .map(|b| u32::from_ne_bytes(b.try_into().expect("four bytes")))
             .ok_or_else(|| DecodeError::from("a short br_vlan_msg"))?;
         let mut entries = Vec::new();
-        for (kind, value) in attributes(&payload[8..])? {
+        let malformed = |e: String| DecodeError::from(format!("bridge VLAN {e}"));
+        for a in super::attributes(payload, 8) {
+            let (kind, value) = a.map_err(malformed)?;
             if kind != ENTRY {
                 continue;
             }
             let mut info = None;
             let mut range = None;
-            for (kind, value) in attributes(value)? {
-                match (kind, value) {
+            for a in super::attributes(value, 0) {
+                match a.map_err(malformed)? {
                     (ENTRY_INFO, [f0, f1, v0, v1, ..]) => {
                         info = Some((u16::from_ne_bytes([*f0, *f1]), u16::from_ne_bytes([*v0, *v1])));
                     }
@@ -920,22 +922,6 @@ impl BridgeVlanMessage {
             entries,
         })
     }
-}
-
-/// The attributes of `buf`, their kinds without the nested and byte-order
-/// bits.
-fn attributes(mut buf: &[u8]) -> Result<Vec<(u16, &[u8])>, DecodeError> {
-    let mut out = Vec::new();
-    while buf.len() >= 4 {
-        let len = usize::from(u16::from_ne_bytes([buf[0], buf[1]]));
-        let kind = u16::from_ne_bytes([buf[2], buf[3]]) & 0x3fff;
-        if len < 4 || len > buf.len() {
-            return Err(DecodeError::from("a malformed attribute"));
-        }
-        out.push((kind, &buf[4..len]));
-        buf = &buf[((len + 3) & !3).min(buf.len())..];
-    }
-    Ok(out)
 }
 
 // -------------------------------------------------------------- addresses

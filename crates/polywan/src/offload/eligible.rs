@@ -240,6 +240,12 @@ pub struct Inputs<'a> {
 }
 
 impl Inputs<'_> {
+    /// The ports of bridge `l`.
+    fn ports(&self, l: &ObservedLink) -> impl Iterator<Item = &ObservedLink> + use<'_> {
+        let bridge = Some(l.index);
+        self.links.values().filter(move |p| p.stack.master == bridge)
+    }
+
     fn by_name(&self, name: &str) -> Option<&ObservedLink> {
         self.links.values().find(|l| l.name == name)
     }
@@ -306,7 +312,7 @@ impl Inputs<'_> {
     /// `kernel_vlan_filtering_bridge_*`).
     fn bridge(&self, l: &ObservedLink) -> Result<BTreeSet<String>, Unsupported> {
         let mut stack = BTreeSet::from([l.name.clone()]);
-        for port in self.links.values().filter(|p| p.stack.master == Some(l.index)) {
+        for port in self.ports(l) {
             self.plain(port, true)
                 .map_err(|why| Unsupported::below(&port.name, why))?;
             stack.insert(port.name.clone());
@@ -382,9 +388,7 @@ impl Inputs<'_> {
             return None;
         }
         let pvid = self.bridge_vlans.get(&l.index).and_then(|v| v.pvid);
-        self.links
-            .values()
-            .filter(|p| p.stack.master == Some(l.index))
+        self.ports(l)
             .filter(|p| {
                 self.bridge_vlans.get(&p.index).is_some_and(|v| match pvid {
                     Some(id) => v.sends_tagged(id),
@@ -408,7 +412,7 @@ impl Inputs<'_> {
         }
         match l.kind.as_deref() {
             Some("bridge") => {
-                let ports = self.links.values().filter(|p| p.stack.master == Some(l.index));
+                let ports = self.ports(l);
                 Some((Relation::Port, ports.map(|p| p.name.clone()).collect()))
             }
             // A lower device of another namespace: its index is not one of

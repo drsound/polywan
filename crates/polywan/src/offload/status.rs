@@ -17,7 +17,6 @@ use crate::status::{
 };
 
 use super::eligible::Eligibility;
-use super::state::Shown;
 use super::{Inactive, Runtime};
 
 /// What the status shows of offload.
@@ -29,46 +28,31 @@ pub struct Published {
     pub findings: Vec<Finding>,
 }
 
-/// The status of `rt` (`None` while the engine does not run: offload is
-/// then inactive, with the reason the configuration gives, else `off`)
-/// under `cfg`, with the flowtable the kernel was last given, if any;
-/// `since` is when `offload_inactive` began.
-pub fn published(
-    rt: Option<&Runtime>,
-    cfg: &Resolved,
-    applied: Option<&crate::nft::Flowtable>,
-    since: &str,
-) -> Published {
+/// The status of `rt` under `cfg`, with the flowtable the kernel was last
+/// given, if any; `since` is when `offload_inactive` began.
+pub fn published(rt: &Runtime, cfg: &Resolved, applied: Option<&crate::nft::Flowtable>, since: &str) -> Published {
     let mode = cfg.routing.flow_offload;
-    let plan = rt.and_then(|r| r.plan.as_ref());
-    let inactive = match (rt, plan) {
-        (Some(_), Some(p)) => p.inactive.clone(),
-        (Some(r), None) => super::inactive(cfg, r.kernel.as_ref()),
-        (None, _) => Some(
-            super::inactive(cfg, None)
-                .filter(|i| !matches!(i, Inactive::Kernel(_)))
-                .unwrap_or(Inactive::Off),
-        ),
+    let plan = rt.plan.as_ref();
+    let inactive = match plan {
+        Some(p) => p.inactive.clone(),
+        None => super::inactive(cfg, rt.kernel.as_ref()),
     };
-    let removal_failed = rt.is_some_and(|r| r.removal_failed);
-    let shown = match rt {
-        Some(r) => r.state.shown(mode, inactive.as_ref(), removal_failed),
-        None => Shown::Inactive(inactive.as_ref().map_or("off", Inactive::code)),
-    };
+    let removal_failed = rt.removal_failed;
+    let shown = rt.state.shown(mode, inactive.as_ref(), removal_failed);
     let reason = |(r, since): (&super::state::Reason, &String)| OffloadReason {
         code: r.code,
         interface: r.interface.clone(),
         since: since.clone(),
     };
-    let reasons: Vec<OffloadReason> = rt.into_iter().flat_map(|r| r.state.reasons()).map(reason).collect();
+    let reasons: Vec<OffloadReason> = rt.state.reasons().iter().map(reason).collect();
     let mut p = Published {
         section: OffloadStatus {
             state: shown.as_str(),
             reason: inactive.as_ref().map(Inactive::code),
             reasons: reasons.clone(),
-            retirements: rt.map(retirements).unwrap_or_default(),
-            evidence: rt.map(|r| evidence(r, applied)).unwrap_or_default(),
-            flowtable: rt.and_then(|r| flowtable(r, applied)),
+            retirements: retirements(rt),
+            evidence: evidence(rt, applied),
+            flowtable: flowtable(rt, applied),
         },
         ..Published::default()
     };
@@ -115,7 +99,7 @@ pub fn published(
         )));
     }
     for r in &reasons {
-        let Some((summary, detail)) = reason_texts(r, cfg, rt.and_then(|r| r.udp_timeouts)) else {
+        let Some((summary, detail)) = reason_texts(r, cfg, rt.udp_timeouts) else {
             continue;
         };
         let object = match &r.interface {
@@ -353,16 +337,16 @@ mod tests {
         assert!(s.contains("cannot read"));
     }
 
-    /// Without the engine, offload is inactive with the configuration's
-    /// reason, else `off`; every reason with a text of its own gives a
+    /// Before its first plan, offload is inactive with the reason the
+    /// configuration and the kernel give; every reason with a text of its own gives a
     /// finding that the registry accepts.
     #[test]
     fn the_section_and_its_findings() {
         let cfg = crate::config::resolved(
             "[routing]\nflow_offload = \"on\"\n[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
         );
-        let p = published(None, &cfg, None, "t");
-        assert_eq!((p.section.state, p.section.reason), ("inactive", Some("off")));
+        let p = published(&Runtime::new(None), &cfg, None, "t");
+        assert_eq!((p.section.state, p.section.reason), ("inactive", Some("kernel")));
         assert_eq!(p.findings.len(), 1);
         let mut rt = Runtime::new(Some(Release {
             version: (6, 12, 0),
@@ -379,7 +363,7 @@ mod tests {
             "t2",
         );
         rt.removal_failed = true;
-        let p = published(Some(&rt), &cfg, None, "t");
+        let p = published(&rt, &cfg, None, "t");
         assert_eq!(p.section.state, "removal_failed");
         assert_eq!(p.section.reasons.len(), 2);
         let codes: Vec<Code> = p.findings.iter().map(Finding::code).collect();

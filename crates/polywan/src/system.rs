@@ -325,10 +325,7 @@ impl System {
             self.tos_routes.remove(&key);
         } else {
             keep_expiry(self.routes.get(&key).and_then(|o| o.expires_at), &mut r);
-            if key.5.tos != 0 {
-                self.tos_routes.insert(key);
-            }
-            self.routes.insert(key, r);
+            self.put_route(key, r);
         }
         Change::Route {
             family,
@@ -358,10 +355,7 @@ impl System {
             {
                 let key = route_key(scope, &r);
                 keep_expiry(expiries.get(&key).copied(), &mut r);
-                if key.5.tos != 0 {
-                    self.tos_routes.insert(key);
-                }
-                self.routes.insert(key, r);
+                self.put_route(key, r);
             }
         }
     }
@@ -378,6 +372,11 @@ impl System {
     #[cfg(test)]
     pub fn insert_route(&mut self, scope: &Scope, r: ObservedRoute) {
         let key = route_key(scope, &r);
+        self.put_route(key, r);
+    }
+
+    /// Stores a route, with the `tos_routes` index.
+    fn put_route(&mut self, key: RouteKey, r: ObservedRoute) {
         if key.5.tos != 0 {
             self.tos_routes.insert(key);
         }

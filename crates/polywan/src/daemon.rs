@@ -488,6 +488,12 @@ impl NftFlight {
     fn retire_only(&self) -> bool {
         self.retirement && !self.replace
     }
+
+    /// Its outcome in FR-OFL-9's sequence (`ok`: it committed).
+    fn sequence(&self, rt: &mut crate::offload::Runtime, ok: bool) -> crate::offload::Sequence {
+        let objects = self.replace_with_objects() || self.offload_only;
+        rt.sequence(self.epoch, &self.table, self.replace, objects, self.retirement, ok)
+    }
 }
 
 /// A reload in progress: validated on the I/O runtime, then bound in the
@@ -824,9 +830,9 @@ struct Daemon {
     selected: BTreeMap<(Number, Family), select::Selected>,
     drained: BTreeSet<UplinkId>,
     route_failed: BTreeMap<PathKey, String>,
-    /// Offload's runtime (design note 11 D5 to D7), present from the
-    /// start.
-    offload: Option<crate::offload::Runtime>,
+    /// Offload's runtime (design note 11 D5 to D7): off, inactive and
+    /// suspended are its states.
+    offload: crate::offload::Runtime,
     /// A reload committed whose generation is not applied yet: its
     /// retirement follows (FR-OFL-5).
     offload_reload: bool,
@@ -1557,7 +1563,7 @@ pub async fn run(opts: Options) -> Result<()> {
         undecodable: 0,
         routing_resync_owed: false,
         neigh_resync: false,
-        offload: Some(crate::offload::Runtime::new(crate::offload::kernel::Release::running())),
+        offload: crate::offload::Runtime::new(crate::offload::kernel::Release::running()),
         nft_table: nft_table(&cfg, &TableInputs::default()),
         nft_inputs: TableInputs::default(),
         local: BTreeMap::new(),
@@ -1653,9 +1659,8 @@ pub async fn run(opts: Options) -> Result<()> {
     ]);
     d.managers_reader = managers_reader;
     // FR-OFL-3: the clock offsets this boot's earlier runs saw.
-    if !opts.dry_run
-        && let Some(rt) = d.offload.as_mut()
-    {
+    if !opts.dry_run {
+        let rt = &mut d.offload;
         rt.ppp_clock = crate::offload::pppd::Clock::load(state::runtime_dir(&opts.lock), &d.boot_id);
         rt.may_hold = offload_left;
         rt.removal_failed = offload_left;
@@ -2301,8 +2306,7 @@ async fn ppp_once(cfg: &Resolved, system: &System, runtime_dir: &Path) -> PppOnc
 /// plan on the observed system, its PPP devices identified as the daemon
 /// does (`ppp`), the scanner over `ruleset` and its other sources, the
 /// traffic control of the plan's devices and the routing causes. Without
-/// offload (or in a build whose engine is gated off) only the conntrack
-/// zones.
+/// offload only the conntrack zones.
 async fn offload_checks(
     cfg: &Resolved,
     system: &System,
@@ -2316,14 +2320,14 @@ async fn offload_checks(
     let mut f = checks::Findings::default();
     let names = nft::Snapshot::from_config(cfg);
     let kernel = offload::kernel::Release::running();
-    let plan = Some(offload::plan(
+    let plan = offload::plan(
         cfg,
         &names,
         kernel.as_ref(),
         &ppp.inputs(&system.links, &system.bridge_vlans),
         &BTreeSet::new(),
-    ));
-    let active = plan.as_ref().is_some_and(|p| p.inactive.is_none());
+    );
+    let active = plan.inactive.is_none();
     let field = cfg.routing.fwmark_mask.mask();
     let mut tracker = crate::overlay::track::Tracker::new(devices.clone());
     tracker.derive(cfg, system);
@@ -2336,7 +2340,7 @@ async fn offload_checks(
         let sources = nftctl::scan_sources(&cfg.firewall.nft_path, ruleset.unwrap_or(&none), generation).await;
         let scope = offload::scan_scope(
             &names,
-            plan.as_ref(),
+            Some(&plan),
             &system.links,
             marks.iter().map(|(_, v, _)| *v).collect(),
             field,
@@ -2370,7 +2374,7 @@ async fn offload_checks(
     }
     // The traffic control of every eligible stack's devices.
     let mut stacks: BTreeSet<&str> = BTreeSet::new();
-    for i in plan.iter().flat_map(|p| &p.interfaces) {
+    for i in &plan.interfaces {
         if let offload::eligible::Eligibility::Eligible(stack) = &i.eligibility {
             stacks.extend(stack.iter().map(String::as_str));
         }
@@ -2822,13 +2826,11 @@ impl Daemon {
         let names = nft::Snapshot::from_config(&self.cfg);
         let configured = crate::offload::Runtime::ppp_configured(&names, &self.system.links);
         let nm = self.managers.network_manager.as_ref().and_then(|n| n.ppp.as_ref());
-        let (ppp, sessions) = self.offload.as_ref().map_or_else(Default::default, |rt| {
-            (rt.ppp_identities(&configured, nm), rt.pppoe_sessions.clone())
-        });
+        let ppp = self.offload.ppp_identities(&configured, nm);
         let inputs = crate::offload::eligible::Inputs {
             links: &self.system.links,
             ppp: &ppp,
-            pppoe_devices: &sessions,
+            pppoe_devices: &self.offload.pppoe_sessions,
             bridge_vlans: &self.system.bridge_vlans,
         };
         checks::below_configured(&self.cfg, &inputs)
@@ -2840,7 +2842,14 @@ impl Daemon {
     fn record_flowtables(&mut self, listing: &std::result::Result<serde_json::Value, String>, full: bool) {
         match listing {
             Ok(r) => {
-                let below = self.devices_below();
+                // Only another program's flowtable is compared with the
+                // devices below (most rulesets have none).
+                let own = format!("inet {} {}", nft::TABLE, nft::FLOWTABLE);
+                let below = if nftctl::flowtable_devices(r).iter().any(|(ft, _)| *ft != own) {
+                    self.devices_below()
+                } else {
+                    BTreeMap::new()
+                };
                 let found = checks::flowtables(r, &self.cfg, &below);
                 if !found.has_errors() {
                     if full {
@@ -2898,15 +2907,12 @@ impl Daemon {
     }
 
     /// Another program changed nftables: offload retires (FR-OFL-5), and
-    /// while offload can run, the scanner's verdict follows within 1 s
-    /// (FR-OFL-8); without offload the full reconciliations' inspections
-    /// suffice (FR-CT-4's zones, Codex PK11B-T47).
+    /// the scanner's verdict follows within 1 s (FR-OFL-8, FR-CT-4's zones,
+    /// Codex PK11B-T47).
     fn foreign_ruleset_changed(&mut self) {
         self.offload_event(Cause::Ruleset);
         self.foreign_changes += 1;
-        if self.offload.is_some() {
-            self.inspect_nft(false);
-        }
+        self.inspect_nft(false);
     }
 
     /// The offload scanner over a ruleset listing and its other sources
@@ -2925,7 +2931,7 @@ impl Daemon {
         let names = nft::Snapshot::from_config(&self.cfg);
         let field = self.cfg.routing.fwmark_mask.mask();
         let marks: Vec<u32> = self.overlays.own_marks(field).into_iter().map(|(_, v, _)| v).collect();
-        let plan = self.offload.as_ref().and_then(|rt| rt.plan.as_ref());
+        let plan = self.offload.plan.as_ref();
         let scope = crate::offload::scan_scope(&names, plan, &self.system.links, marks, field);
         let mut found = scan::scan(
             &scan::Inputs {
@@ -2958,9 +2964,7 @@ impl Daemon {
             &since,
         );
         self.status_dirty |= replace_detected(&mut self.nft_findings.scan, findings, &mut self.pending_events);
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         let reasons: BTreeSet<Reason> = found
             .iter()
             .filter(|f| f.code != Code::ConntrackZoneUnsupported)
@@ -3138,9 +3142,7 @@ impl Daemon {
     /// [`PRESSURE_READINGS`]: crate::offload::evidence::PRESSURE_READINGS
     /// [`PRESSURE_CLEAR_MS`]: crate::offload::evidence::PRESSURE_CLEAR_MS
     fn evidence_failures(&mut self, now: u64, packets: &BTreeMap<String, u64>) {
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         let total = rt.failures.total();
         let changed = rt.failures.read(now, packets);
         let pressure = rt.failures.pressure();
@@ -3170,7 +3172,7 @@ impl Daemon {
     /// [`SAMPLE_SETTLE`]: crate::offload::evidence::SAMPLE_SETTLE
     fn offload_sample_due(&self) -> Option<Instant> {
         use crate::offload::evidence::{SAMPLE_AGAIN, SAMPLE_EVERY};
-        let rt = self.offload.as_ref()?;
+        let rt = &self.offload;
         self.nft_applied.as_ref()?.0.flowtable.as_ref()?;
         if rt.sample_flight.is_some() || self.nft_flight.is_some() {
             return None;
@@ -3203,17 +3205,14 @@ impl Daemon {
             .map(|e| e.name)
             .collect();
         let seq = self.next_seq();
-        if let Some(rt) = self.offload.as_mut() {
-            rt.sample_flight = Some((seq, rt.sets_changes));
-            rt.sample_began = Some(Instant::now());
-        }
+        let rt = &mut self.offload;
+        rt.sample_flight = Some((seq, rt.sets_changes));
+        rt.sample_began = Some(Instant::now());
         self.lanes.offload_sample(seq, sets);
     }
 
     fn offload_sampled(&mut self, seq: u64, sample: crate::offload::evidence::Sample) {
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         let Some((_, changes)) = rt.sample_flight.take_if(|(s, _)| *s == seq) else {
             return;
         };
@@ -3553,14 +3552,14 @@ impl Daemon {
         // end at this round's first pass that finds nothing to repair
         // (`nothing_to_do`).
         if clean
-            && let Some(rt) = self.offload.as_mut()
             && OWN_FAILURES.iter().any(|c| {
-                rt.state
+                self.offload
+                    .state
                     .reasons()
                     .contains_key(&crate::offload::state::Reason::global(*c))
             })
         {
-            rt.failed_check = true;
+            self.offload.failed_check = true;
             self.dirty = true;
         }
         let mut cleared = Vec::new();
@@ -3622,10 +3621,8 @@ impl Daemon {
             RouteNetlinkMessage::NewLink(l) | RouteNetlinkMessage::SetLink(l) | RouteNetlinkMessage::DelLink(l)
                 if l.header.interface_family == netlink_packet_route::AddressFamily::Bridge
         );
-        if self.offload.is_some() {
-            self.offload_trigger(&message, port, bridge_family);
-            self.ppp_trigger(&message);
-        }
+        self.offload_trigger(&message, port, bridge_family);
+        self.ppp_trigger(&message);
         let removed_rule = match &message {
             RouteNetlinkMessage::DelRule(r) => crate::netlink::msg::ObservedRule::parse(r)
                 .filter(|o| reconcile::is_own_rule(o, self.layout, self.protocol)),
@@ -3848,12 +3845,10 @@ impl Daemon {
     /// forwarding with nothing else notified, and a connection the
     /// flowtable sends to the port directly would keep bypassing it.
     fn bridge_vlan_notification(&mut self, v: crate::netlink::msg::BridgeVlanMessage) {
-        if self.offload.is_some() {
-            let listed = |i: u32| self.system.links.get(&i).is_some_and(|l| self.offload_listed(&l.name));
-            let master = self.system.links.get(&v.index).and_then(|l| l.stack.master);
-            if listed(v.index) || master.is_some_and(listed) {
-                self.offload_event(Cause::Link);
-            }
+        let listed = |i: u32| self.system.links.get(&i).is_some_and(|l| self.offload_listed(&l.name));
+        let master = self.system.links.get(&v.index).and_then(|l| l.stack.master);
+        if listed(v.index) || master.is_some_and(listed) {
+            self.offload_event(Cause::Link);
         }
         if !matches!(
             self.system.apply_message(&self.scope, &Message::BridgeVlan(v)),
@@ -3875,8 +3870,8 @@ impl Daemon {
             RouteNetlinkMessage::NewAddress(a) | RouteNetlinkMessage::DelAddress(a) => ppp(a.header.index),
             _ => false,
         };
-        if due && let Some(rt) = self.offload.as_mut() {
-            rt.read_due = true;
+        if due {
+            self.offload.read_due = true;
             self.dirty = true;
             if let Some(r) = &self.managers_reader {
                 let _ = r.try_send(());
@@ -3908,9 +3903,7 @@ impl Daemon {
     /// messages of a subscription ended before are dropped.
     fn neighbours(&mut self, generation: u64, n: crate::netlink::neigh::Neighbours) {
         use crate::netlink::neigh::Neighbours;
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         if rt.neigh_task.as_ref().is_none_or(|t| t.generation != generation) {
             return;
         }
@@ -3972,9 +3965,7 @@ impl Daemon {
     /// watched devices have more live entries than the cache keeps,
     /// reported on the device with the most entries kept.
     fn neigh_overflow(&mut self) {
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         let Some(device) = rt.neigh.take_overflow_change() else {
             return;
         };
@@ -4008,8 +3999,8 @@ impl Daemon {
 
     /// Asks the subscription for a dump when the cache wants one.
     fn neigh_reseed(&mut self) {
-        if let Some(rt) = self.offload.as_mut()
-            && rt.neigh.take_reseed()
+        let rt = &mut self.offload;
+        if rt.neigh.take_reseed()
             && let Some(t) = &rt.neigh_task
         {
             t.reseed();
@@ -4023,16 +4014,12 @@ impl Daemon {
     /// subscription that starts begins with an empty cache, and offload's
     /// objects wait for its first dump (Codex PK11A-R19).
     fn neigh_follow(&mut self) {
-        let Some((can_run, watched)) = self.offload_watched() else {
-            return;
-        };
+        let (can_run, watched) = self.offload_watched();
         self.tc_follow(can_run, watched.clone());
         self.xfrm_follow(can_run);
         let tx = self.probe_tx.clone();
         let runtime = self.io.as_ref().map(|io| io.handle().clone());
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         match (&rt.neigh_task, can_run) {
             (None, true) => {
                 let Some(runtime) = runtime else {
@@ -4075,8 +4062,8 @@ impl Daemon {
     /// Whether offload can be active and the devices its subscriptions
     /// watch: every device of an eligible stack, suspended ones included
     /// (Fable PK11A-F29), and of a flowtable installed or being installed.
-    fn offload_watched(&self) -> Option<(bool, BTreeSet<u32>)> {
-        let rt = self.offload.as_ref()?;
+    fn offload_watched(&self) -> (bool, BTreeSet<u32>) {
+        let rt = &self.offload;
         let can_run = rt.plan.as_ref().is_some_and(|p| p.inactive.is_none());
         let mut names: BTreeSet<&str> = self
             .nft_tables()
@@ -4095,7 +4082,7 @@ impl Daemon {
             .filter(|l| names.contains(l.name.as_str()))
             .map(|l| l.index)
             .collect();
-        Some((can_run, watched))
+        (can_run, watched)
     }
 
     /// Runs the traffic-control subscription with the neighbours' on the
@@ -4105,9 +4092,7 @@ impl Daemon {
     fn tc_follow(&mut self, can_run: bool, watched: BTreeSet<u32>) {
         let tx = self.probe_tx.clone();
         let runtime = self.io.as_ref().map(|io| io.handle().clone());
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         match (&rt.tc_task, can_run) {
             (None, true) => {
                 let Some(runtime) = runtime else {
@@ -4153,9 +4138,7 @@ impl Daemon {
     fn xfrm_follow(&mut self, can_run: bool) {
         let tx = self.probe_tx.clone();
         let runtime = self.io.as_ref().map(|io| io.handle().clone());
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         match (&rt.xfrm_task, can_run) {
             (None, true) => {
                 let Some(runtime) = runtime else {
@@ -4190,33 +4173,18 @@ impl Daemon {
     /// subscription ended before are dropped.
     fn xfrm(&mut self, generation: u64, x: crate::netlink::xfrm::Xfrm) {
         use crate::netlink::xfrm::Xfrm;
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         if rt.xfrm_task.as_ref().is_none_or(|t| t.generation != generation) {
             return;
         }
-        match x {
-            Xfrm::Bound | Xfrm::Unavailable => {
-                if !rt.xfrm_ready {
-                    rt.xfrm_ready = true;
-                    self.dirty = true;
-                }
-            }
-            Xfrm::Changed => {
-                debug!("an IPsec policy or association changed: offload retires");
-                if !rt.xfrm_ready {
-                    rt.xfrm_ready = true;
-                    self.dirty = true;
-                }
-                self.offload_event(Cause::Ipsec);
-            }
-            Xfrm::Lost => {
-                if rt.xfrm_ready {
-                    rt.xfrm_ready = false;
-                    self.dirty = true;
-                }
-            }
+        let ready = x != Xfrm::Lost;
+        if rt.xfrm_ready != ready {
+            rt.xfrm_ready = ready;
+            self.dirty = true;
+        }
+        if x == Xfrm::Changed {
+            debug!("an IPsec policy or association changed: offload retires");
+            self.offload_event(Cause::Ipsec);
         }
     }
 
@@ -4225,9 +4193,7 @@ impl Daemon {
     /// offload install its objects. Readings of a subscription ended
     /// before are dropped.
     fn tc_reading(&mut self, generation: u64, reading: crate::netlink::tc::Reading) {
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         if rt.tc_task.as_ref().is_none_or(|t| t.generation != generation) {
             return;
         }
@@ -4259,9 +4225,7 @@ impl Daemon {
                 .links
                 .get(index)
                 .map_or_else(|| format!("#{index}"), |l| l.name.clone());
-            let Some(rt) = self.offload.as_ref() else {
-                return;
-            };
+            let rt = &self.offload;
             found.extend(tc_found(&name, rt.tc_read.get(index), rt.tc_failed.get(index)));
         }
         self.record_tc(found);
@@ -4273,9 +4237,7 @@ impl Daemon {
         let since = events::rfc3339(std::time::SystemTime::now());
         let findings = sip_findings(&checks::offload_tc(&found, self.cfg.routing.flow_offload), &since);
         self.status_dirty |= replace_detected(&mut self.nft_findings.tc, findings, &mut self.pending_events);
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         let reasons: BTreeSet<Reason> = found
             .iter()
             .map(|f| Reason {
@@ -5796,12 +5758,8 @@ impl Daemon {
             active.insert(family.key(), self.cfg.uplink_names(set));
         }
         let applied = self.nft_applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref());
-        let offload = crate::offload::status::published(
-            self.offload.as_ref(),
-            &self.cfg,
-            applied,
-            &events::rfc3339(self.started),
-        );
+        let offload =
+            crate::offload::status::published(&self.offload, &self.cfg, applied, &events::rfc3339(self.started));
         Status {
             version: env!("CARGO_PKG_VERSION"),
             instance: self.bus.instance().to_owned(),
@@ -5945,9 +5903,8 @@ impl Daemon {
 
     /// The managers' reader read NetworkManager (design note 9 D14).
     fn managers_read(&mut self, v: crate::managers::View) {
-        if self.offload.is_some()
-            && self.managers.network_manager.as_ref().and_then(|n| n.ppp.as_ref())
-                != v.network_manager.as_ref().and_then(|n| n.ppp.as_ref())
+        if self.managers.network_manager.as_ref().and_then(|n| n.ppp.as_ref())
+            != v.network_manager.as_ref().and_then(|n| n.ppp.as_ref())
         {
             // FR-OFL-3's identification of the PPP devices.
             self.dirty = true;
@@ -6530,10 +6487,7 @@ impl Daemon {
     /// findings, and the reasons `offload_foreign_routing` (suspends with
     /// `"auto"`) and `offload_fwmark_rule` (warns).
     fn offload_routing(&mut self) -> Vec<detect::Detection> {
-        let offload = self
-            .offload
-            .as_ref()
-            .is_some_and(|rt| rt.plan.as_ref().is_some_and(|p| p.inactive.is_none()));
+        let offload = self.offload.plan.as_ref().is_some_and(|p| p.inactive.is_none());
         let field = self.cfg.routing.fwmark_mask.mask();
         let marks: Vec<(u32, u32)> = self
             .overlays
@@ -6956,7 +6910,7 @@ impl Daemon {
         // only the withdrawals FR-HEALTH-5 requires (PK7-R6); so too until
         // offload objects a previous run left are removed (IMPL-7).
         let gated = (!self.sysctls_pending.is_empty() && self.sysctls_unapplied(&SysctlScope::Global, None))
-            || self.offload.as_ref().is_some_and(|rt| rt.left_at_start);
+            || self.offload.left_at_start;
         self.reread_expired();
         // The outcome of the batch in flight is observed first. A pass may
         // run while a dump is in flight: the dump's result, then the
@@ -7073,7 +7027,7 @@ impl Daemon {
         // never wait behind back-to-back retirements (security M1 of 3b1).
         // Withheld offload objects always make a step, which consumes them,
         // whatever an inspection found meanwhile (Fable PK11A-F42).
-        let withheld = self.offload.as_ref().is_some_and(|rt| rt.withheld.is_some());
+        let withheld = self.offload.withheld.is_some();
         let nft_pending = managed
             && (self.nft_missing
                 || overrun_ready
@@ -7245,10 +7199,7 @@ impl Daemon {
         // Leftovers the start could not remove go with a replacement too,
         // whatever the repair's conditions (Codex PK11A-R44); never over a
         // hold (FR-COEX-4), where the removal by name keeps retrying (R45).
-        let leftovers = managed
-            && !self.held_table
-            && self.offload.as_ref().is_some_and(|rt| rt.left_at_start)
-            && !self.backing_off(NFT_ATTEMPT);
+        let leftovers = managed && !self.held_table && self.offload.left_at_start && !self.backing_off(NFT_ATTEMPT);
         if (chain_held && with_table || gated) && (repair || leftovers) {
             runnable.push(Op::ApplyNft);
         }
@@ -7281,9 +7232,7 @@ impl Daemon {
         }
         // Something to repair: not the pass that ends
         // `offload_retirement_failed` (FR-OFL-9).
-        if let Some(rt) = self.offload.as_mut() {
-            rt.failed_check = false;
-        }
+        self.offload.failed_check = false;
         for op in &ops {
             debug!("{op}");
         }
@@ -7553,7 +7502,7 @@ impl Daemon {
         // While the objects are withheld, the next step is a whole
         // replacement, whatever an inspection found meanwhile (Fable
         // PK11A-F39).
-        let withheld = self.offload.as_ref().is_some_and(|rt| rt.withheld.is_some());
+        let withheld = self.offload.withheld.is_some();
         let repair = self.nft_missing || overrun_ready || withheld;
         // The core's elements and the offload objects both differ (as97:
         // an overlay's device appearing changes the transport selectors
@@ -7563,36 +7512,28 @@ impl Daemon {
         // switch and routing never wait for offload (an overlay's rules
         // wait for its selector's element).
         if !repair
-            && let Some(applied) = applied.clone()
-            && !applied.same_structure(&table)
-            && applied.without_offload().same_structure(&table.without_offload())
-            && !applied.same_except_offload(&table)
+            && let Some(applied) = &applied
+            && !same_table(applied, &table)
         {
-            let core = Arc::new(applied.with_elements_of(&table));
-            if let c @ nft::Change::Elements(..) = nft::Change::between(Some(&applied), &core, false) {
-                debug!("the core's elements and the offload objects changed: the elements first");
-                self.send_nft(c, core, configured, None);
+            // `same_except_offload`, with the tables without the objects
+            // built once.
+            let (a, t) = (applied.without_offload(), table.without_offload());
+            let core_same = a.same_structure(&t);
+            let except = core_same && a.drifted_sets(&t).is_empty();
+            if !except && core_same && !applied.same_structure(&table) {
+                let core = Arc::new(applied.with_elements_of(&table));
+                if let c @ nft::Change::Elements(..) = nft::Change::between(Some(applied), &core, false) {
+                    debug!("the core's elements and the offload objects changed: the elements first");
+                    self.send_nft(c, core, configured, None);
+                    return;
+                }
+            }
+            if except && let Some(alone) = self.offload_alone(applied, &table) {
+                if let Some((change, to)) = alone {
+                    self.send_nft(change, to, configured, Some(Cause::Link));
+                }
                 return;
             }
-        }
-        if !repair
-            && let Some(applied) = applied.clone()
-            && !same_table(&applied, &table)
-            && applied.same_except_offload(&table)
-            && let Some(change) = self.offload_change(&applied, &table)
-        {
-            // A removal that failed waits for its backoff (Codex
-            // PK11B-T89); nothing else differs meanwhile.
-            if matches!(change, nft::Change::RemoveOffload) && self.backing_off(OFFLOAD_REMOVAL_ATTEMPT) {
-                return;
-            }
-            let to = if matches!(change, nft::Change::RemoveOffload) {
-                applied
-            } else {
-                Arc::clone(&table)
-            };
-            self.send_nft(change, to, configured, Some(Cause::Link));
-            return;
         }
         let change = nft::Change::between(applied.as_deref(), &table, repair);
         self.send_nft(change, table, configured, None);
@@ -7605,15 +7546,30 @@ impl Daemon {
     /// replaced whatever the planner wants then, counted as the failed
     /// retirement's retry when it carries the objects.
     fn offload_inventory_lost(&mut self, flight: &NftFlight) {
-        if flight.offload_only
-            && let Some(rt) = self.offload.as_mut()
-        {
+        if flight.offload_only {
+            let rt = &mut self.offload;
             rt.installed = None;
             rt.retry_by_replacement = rt.retry.is_some();
             if !self.held_table {
                 self.nft_missing = true;
             }
         }
+    }
+
+    /// `offload_change` with the table it leaves applied: `applied` for
+    /// the removal, else `desired`; `Some(None)` while a removal that
+    /// failed waits for its backoff (Codex PK11B-T89), nothing else
+    /// differing meanwhile.
+    fn offload_alone(
+        &self,
+        applied: &Arc<nft::Table>,
+        desired: &Arc<nft::Table>,
+    ) -> Option<Option<(nft::Change, Arc<nft::Table>)>> {
+        Some(match self.offload_change(applied, desired)? {
+            nft::Change::RemoveOffload if self.backing_off(OFFLOAD_REMOVAL_ATTEMPT) => None,
+            nft::Change::RemoveOffload => Some((nft::Change::RemoveOffload, Arc::clone(applied))),
+            c => Some((c, Arc::clone(desired))),
+        })
     }
 
     /// The change for a difference of the offload objects alone from the
@@ -7625,7 +7581,7 @@ impl Daemon {
     /// previous run's objects are left, while the objects are withheld
     /// (FR-OFL-9's probe), and when the inventory is unknown.
     fn offload_change(&self, applied: &Arc<nft::Table>, desired: &Arc<nft::Table>) -> Option<nft::Change> {
-        let rt = self.offload.as_ref()?;
+        let rt = &self.offload;
         if !rt.started || rt.left_at_start || rt.withheld.is_some() {
             return None;
         }
@@ -7663,9 +7619,7 @@ impl Daemon {
         let objects = retire || offload_only || (replace && table.flowtable.is_some());
         let forwarded_elements = match &change {
             // Window sets concern router-originated traffic only.
-            nft::Change::Elements(t, sets)
-                if self.offload.is_some() && sets.iter().any(|(n, _)| !nft::window_set(n)) =>
-            {
+            nft::Change::Elements(t, sets) if sets.iter().any(|(n, _)| !nft::window_set(n)) => {
                 let forwarded = t.forwarded_sets();
                 sets.iter().any(|(name, _)| forwarded.contains(name))
             }
@@ -7676,25 +7630,22 @@ impl Daemon {
         // next change carrying the objects runs in two phases with the
         // barrier, even when nothing old remains in the table (Codex
         // PK11B-T16).
-        let conditional = self.offload.as_ref().is_some_and(|rt| {
-            rt.kernel
-                .as_ref()
-                .is_none_or(crate::offload::kernel::Release::conditional_flush)
-        });
-        let phases = match self.offload.as_ref() {
-            Some(rt)
-                if change.carries_offload()
-                    && (rt.may_hold || rt.unfenced)
-                    && !(retire && crate::test_hooks::single_phase()) =>
-            {
-                worker::Phases::Two { barrier: conditional }
-            }
-            _ => worker::Phases::One,
+        let rt = &self.offload;
+        let conditional = rt
+            .kernel
+            .as_ref()
+            .is_none_or(crate::offload::kernel::Release::conditional_flush);
+        let phases = if change.carries_offload()
+            && (rt.may_hold || rt.unfenced)
+            && !(retire && crate::test_hooks::single_phase())
+        {
+            worker::Phases::Two { barrier: conditional }
+        } else {
+            worker::Phases::One
         };
         // What this change can delete: the offload objects by name, or a
         // flowtable the kernel may hold (replaced or retired).
-        let deletes =
-            removal || ((replace || retire || offload_only) && self.offload.as_ref().is_some_and(|rt| rt.may_hold));
+        let deletes = removal || ((replace || retire || offload_only) && self.offload.may_hold);
         let phased = phases != worker::Phases::One;
         let seq = self.next_seq();
         let job = NftJob::Apply {
@@ -7720,32 +7671,31 @@ impl Daemon {
                     self.overrun_attempt = Some(Instant::now());
                 }
                 let mut retirement = false;
-                if let Some(rt) = self.offload.as_mut() {
-                    rt.unfenced |= conditional && deletes;
-                    rt.may_hold |= objects;
-                    // The evidence sets are re-created or deleted: the
-                    // occupancy sampled before no longer holds.
-                    if !elements {
-                        rt.sets_changes += 1;
-                        rt.sample = None;
-                    }
-                    if retire {
-                        retirement = rt.retire.dispatched_retire().is_some();
-                    } else if objects {
-                        rt.retire.dispatched_replace(match otherwise {
-                            _ if !rt.started => Cause::Startup,
-                            Some(c) => c,
-                            None => Cause::Config,
-                        });
-                        retirement = true;
-                    }
-                    if retirement {
-                        rt.storm.began(std::time::Instant::now());
-                    }
-                    // A replacement without the objects discharges the
-                    // pending events at its verified success, not at its
-                    // dispatch (security review 11a 3b1, M2).
+                let rt = &mut self.offload;
+                rt.unfenced |= conditional && deletes;
+                rt.may_hold |= objects;
+                // The evidence sets are re-created or deleted: the
+                // occupancy sampled before no longer holds.
+                if !elements {
+                    rt.sets_changes += 1;
+                    rt.sample = None;
                 }
+                if retire {
+                    retirement = rt.retire.dispatched_retire().is_some();
+                } else if objects {
+                    rt.retire.dispatched_replace(match otherwise {
+                        _ if !rt.started => Cause::Startup,
+                        Some(c) => c,
+                        None => Cause::Config,
+                    });
+                    retirement = true;
+                }
+                if retirement {
+                    rt.storm.began(std::time::Instant::now());
+                }
+                // A replacement without the objects discharges the
+                // pending events at its verified success, not at its
+                // dispatch (security review 11a 3b1, M2).
                 if retirement {
                     debug!(replace, phased, offload_only, "offload retirement begins");
                 }
@@ -7759,7 +7709,7 @@ impl Daemon {
                     retirement,
                     forwarded_elements,
                     after_reload: self.offload_reload,
-                    epoch: self.offload.as_ref().map_or(0, |rt| rt.epoch),
+                    epoch: self.offload.epoch,
                     removal,
                     phased,
                     offload_only,
@@ -7782,20 +7732,17 @@ impl Daemon {
         // vouch for a table it does not repair (security review 11a 3b1,
         // M2); its objects are removed by name (`dispatch_removal`).
         self.offload_reason(Code::OwnershipConflict, self.held_table);
-        if self.offload.is_none() {
-            return;
-        }
         // D11 (owner, 2026-11-02): more than 60 retirements begun within
         // 30 s, until 60 s pass with at most 6; only while offload can run.
         // Inactive offload forgets its counts, and with them the wake at
         // a storm's end (Codex PK11B-T71).
-        let storm = self.offload.as_mut().is_some_and(|rt| {
-            if crate::offload::inactive(&self.cfg, rt.kernel.as_ref()).is_some() {
-                rt.storm = crate::offload::storm::Storm::default();
-                return false;
-            }
+        let rt = &mut self.offload;
+        let storm = if crate::offload::inactive(&self.cfg, rt.kernel.as_ref()).is_some() {
+            rt.storm = crate::offload::storm::Storm::default();
+            false
+        } else {
             rt.storm.evaluate(std::time::Instant::now())
-        });
+        };
         self.offload_reason(Code::OffloadRetirementStorm, storm);
         // The generator's names (`TableInputs::snapshot`).
         let names = nft::Snapshot::from_config(&self.cfg);
@@ -7803,13 +7750,11 @@ impl Daemon {
         self.request_offload_read(&configured);
         // Withheld objects leave the table at once, whatever the plan waits
         // for below (Codex PK11A-R48).
-        if self.offload.as_ref().is_some_and(|rt| rt.withheld.is_some()) && self.nft_inputs.offload.is_some() {
+        if self.offload.withheld.is_some() && self.nft_inputs.offload.is_some() {
             self.nft_inputs.offload = None;
             self.nft_table = nft_table(&self.cfg, &self.nft_inputs);
         }
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         // The plan waits for the first read of the system's inputs and for
         // a new PPP device's (IMPL-4: read off the State's thread), so that
         // no transient reason is reported meanwhile; never behind a read
@@ -7849,10 +7794,9 @@ impl Daemon {
         // The traffic-control reading covers the devices this pass may
         // admit on before its objects are taken (Codex PK11B-T60): a new
         // or recreated device is read first.
-        if let Some((can_run, watched)) = self.offload_watched() {
-            self.tc_follow(can_run, watched);
-        }
-        if self.offload.as_ref().is_some_and(|rt| !rt.tc_synced) {
+        let (can_run, watched) = self.offload_watched();
+        self.tc_follow(can_run, watched);
+        if !self.offload.tc_synced {
             objects = None;
         }
         if let Some(t) = transition {
@@ -7898,12 +7842,9 @@ impl Daemon {
             // An offload-only difference: a device of a stack, or a
             // suspension's end (Fable PK11A-F24). Only the objects change,
             // unless the table must be replaced (Codex PK11B-T81).
-            let (change, table) = match self.offload_change(&applied, &table) {
-                // A removal that failed waits for its backoff (Codex
-                // PK11B-T89).
-                Some(nft::Change::RemoveOffload) if self.backing_off(OFFLOAD_REMOVAL_ATTEMPT) => return,
-                Some(nft::Change::RemoveOffload) => (nft::Change::RemoveOffload, applied),
-                Some(c) => (c, table),
+            let (change, table) = match self.offload_alone(&applied, &table) {
+                Some(Some(send)) => send,
+                Some(None) => return,
                 None => (nft::Change::Replace(Arc::clone(&table)), table),
             };
             debug!(
@@ -7918,9 +7859,7 @@ impl Daemon {
     /// waits for them (`configured`: the configured PPP devices), one read
     /// at a time.
     fn request_offload_read(&mut self, configured: &BTreeSet<crate::offload::PppDevice>) {
-        let Some(rt) = self.offload.as_ref() else {
-            return;
-        };
+        let rt = &self.offload;
         if rt.read_flight.is_some() || !(rt.read_due || rt.read_pending(configured)) {
             return;
         }
@@ -7932,9 +7871,7 @@ impl Daemon {
             .map(|l| l.name.clone())
             .collect();
         let seq = self.next_seq();
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         rt.read_due = false;
         rt.read_flight = Some(crate::offload::ReadFlight {
             seq,
@@ -7950,9 +7887,7 @@ impl Daemon {
     /// unidentified until the next read (Codex PK11A-R38). A result that
     /// comes after such an answer is stale: another read follows.
     fn offload_read(&mut self, seq: u64, read: Option<Box<crate::offload::Read>>, ended: bool) {
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         let Some(flight) = rt.read_flight.as_mut().filter(|f| f.seq == seq) else {
             return;
         };
@@ -7987,19 +7922,18 @@ impl Daemon {
     /// objects are installed or being installed.
     fn offload_event(&mut self, cause: Cause) {
         let installed = self.nft_tables().any(|t| t.flowtable.is_some());
-        if let Some(rt) = self.offload.as_mut() {
-            // A batch is counted by its first event's cause: the others
-            // only here.
-            if installed {
-                debug!("offload retirement event: cause {}", cause.as_str());
-            }
-            let now = std::time::Instant::now();
-            rt.retire.event(cause, now, installed);
-            // While the objects are out, the retirements this event would
-            // have begun keep the storm's count (D11).
-            if !installed {
-                rt.storm.uninstalled_event(now);
-            }
+        let rt = &mut self.offload;
+        // A batch is counted by its first event's cause: the others
+        // only here.
+        if installed {
+            debug!("offload retirement event: cause {}", cause.as_str());
+        }
+        let now = std::time::Instant::now();
+        rt.retire.event(cause, now, installed);
+        // While the objects are out, the retirements this event would
+        // have begun keep the storm's count (D11).
+        if !installed {
+            rt.storm.uninstalled_event(now);
         }
     }
 
@@ -8009,9 +7943,7 @@ impl Daemon {
     /// notification exists: `values` are read with offload's other inputs,
     /// at startup and at each full reconciliation.
     fn offload_udp_timeouts(&mut self, values: Option<(u64, u64)>) {
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         let short = values.is_some_and(crate::offload::udp_timeouts_short);
         if rt.udp_timeouts != values {
             if let Some((stream, flowtable)) = values.filter(|_| short) {
@@ -8030,15 +7962,14 @@ impl Daemon {
     /// Sets or clears a reason of offload as a whole (FR-OFL-7, FR-OFL-9);
     /// the next pass replans.
     fn offload_reason(&mut self, code: Code, present: bool) {
-        if let Some(rt) = self.offload.as_mut() {
-            let reason = crate::offload::state::Reason::global(code);
-            if rt.state.reasons().contains_key(&reason) == present {
-                return;
-            }
-            let since = events::rfc3339(std::time::SystemTime::now());
-            rt.state.set(reason, present, &since);
-            self.dirty = true;
+        let rt = &mut self.offload;
+        let reason = crate::offload::state::Reason::global(code);
+        if rt.state.reasons().contains_key(&reason) == present {
+            return;
         }
+        let since = events::rfc3339(std::time::SystemTime::now());
+        rt.state.set(reason, present, &since);
+        self.dirty = true;
     }
 
     /// Dispatches the retirement whose batch is due (FR-OFL-5, design note
@@ -8053,9 +7984,7 @@ impl Daemon {
             return;
         }
         let now = std::time::Instant::now();
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         let installed = self.nft_applied.as_ref().is_some_and(|(t, _)| t.flowtable.is_some());
         if !rt.retire.due(now) {
             return;
@@ -8084,10 +8013,7 @@ impl Daemon {
     /// absence; and a failed removal, under its own backoff. Only with the
     /// nftables lane free. Returns whether it dispatched one.
     fn dispatch_removal(&mut self) -> bool {
-        let Some(rt) = self.offload.as_ref() else {
-            return false;
-        };
-        if !rt.may_hold
+        if !self.offload.may_hold
             || self.cfg.firewall.mode != FirewallMode::Managed
             || !self.nft_lane_free()
             || self.backing_off(OFFLOAD_REMOVAL_ATTEMPT)
@@ -8099,6 +8025,7 @@ impl Daemon {
             || self.backing_off(NFT_ATTEMPT)
             || (self.overrun_due && self.overrun_next().is_some_and(|w| now < w));
         let unwanted = self.nft_table.flowtable.is_none() || self.held_table;
+        let rt = &self.offload;
         let owed =
             rt.removal_owed || rt.removal_failed || (blocked && (unwanted || rt.retire.due(std::time::Instant::now())));
         if !owed {
@@ -8117,9 +8044,7 @@ impl Daemon {
     /// absence verified by a read-back (`absent`; the scheduler's pending
     /// events then need no retirement), or a replacement carrying them.
     fn offload_removal_settled(&mut self, absent: bool) {
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         if absent {
             rt.may_hold = false;
             rt.retire.clear_pending();
@@ -8150,9 +8075,7 @@ impl Daemon {
         result: std::result::Result<(), String>,
         listing: Option<std::result::Result<Option<nftctl::Listing>, String>>,
     ) {
-        let Some(rt) = self.offload.as_mut() else {
-            return;
-        };
+        let rt = &mut self.offload;
         rt.removal_owed = false;
         let verified = match &listing {
             Some(Ok(l)) => l.as_ref().is_none_or(|l| !l.holds_flowtable()),
@@ -8241,15 +8164,14 @@ impl Daemon {
     /// applied, the repairs are reported and the installation phase
     /// advances.
     fn nothing_to_do(&mut self) {
-        if let Some(rt) = self.offload.as_mut()
-            && std::mem::take(&mut rt.failed_check)
-        {
+        if std::mem::take(&mut self.offload.failed_check) {
             for code in OWN_FAILURES {
-                if self.offload.as_ref().is_some_and(|rt| {
-                    rt.state
-                        .reasons()
-                        .contains_key(&crate::offload::state::Reason::global(code))
-                }) {
+                if self
+                    .offload
+                    .state
+                    .reasons()
+                    .contains_key(&crate::offload::state::Reason::global(code))
+                {
                     info!(
                         "a full reconciliation found the table consistent: {} ends",
                         code.as_str()
@@ -8455,8 +8377,8 @@ impl Daemon {
         };
         self.dirty = true;
         // The old flowtable's destruction is complete (Codex PK11B-T16).
-        if fenced && let Some(rt) = self.offload.as_mut() {
-            rt.unfenced = false;
+        if fenced {
+            self.offload.unfenced = false;
         }
         if flight.removal {
             self.offload_removed(&flight, result, listing);
@@ -8486,25 +8408,15 @@ impl Daemon {
         // objects or the table (owner, 2026-10-31; design note 11, security
         // M2 of 3a): the kill switch and routing never wait for offload.
         let ok = result.is_ok();
-        let sequence = self.offload.as_mut().map_or_else(Default::default, |rt| {
-            rt.sequence(
-                flight.epoch,
-                &flight.table,
-                flight.replace,
-                flight.replace_with_objects() || flight.offload_only,
-                flight.retirement,
-                ok,
-            )
-        });
+        let sequence = flight.sequence(&mut self.offload, ok);
         let crate::offload::Sequence {
             retry,
             withhold,
             suspend,
             probe,
         } = sequence;
-        if flight.retirement
-            && let Some(rt) = self.offload.as_mut()
-        {
+        if flight.retirement {
+            let rt = &mut self.offload;
             let cause = rt
                 .retire
                 .completed(ok, std::time::Instant::now(), std::time::SystemTime::now());
@@ -8523,32 +8435,27 @@ impl Daemon {
         if flight.forwarded_elements {
             self.offload_event(Cause::Routing);
         }
-        if let Some(rt) = self.offload.as_mut() {
-            // A committed replacement deletes the whole table first: what a
-            // previous run left is gone, read back or not (Fable PK11A-F36).
-            if flight.replace && result.is_ok() {
-                rt.left_at_start = false;
+        let rt = &mut self.offload;
+        // A committed replacement deletes the whole table first: what a
+        // previous run left is gone, read back or not (Fable PK11A-F36).
+        if flight.replace && result.is_ok() {
+            rt.left_at_start = false;
+        }
+        // A replacement read back: carrying the objects, it leaves
+        // nothing to remove; without them, their absence is verified
+        // (FR-OFL-9), else their removal follows at once.
+        let objects = flight.replace_with_objects();
+        match &listing {
+            Some(Ok(l))
+                if flight.replace && result.is_ok() && (objects || l.as_ref().is_none_or(|l| !l.holds_flowtable())) =>
+            {
+                self.offload_removal_settled(!objects);
             }
-            // A replacement read back: carrying the objects, it leaves
-            // nothing to remove; without them, their absence is verified
-            // (FR-OFL-9), else their removal follows at once.
-            let objects = flight.replace_with_objects();
-            match &listing {
-                Some(Ok(l))
-                    if flight.replace
-                        && result.is_ok()
-                        && (objects || l.as_ref().is_none_or(|l| !l.holds_flowtable())) =>
-                {
-                    self.offload_removal_settled(!objects);
-                }
-                _ if flight.replace && result.is_ok() && !objects && rt.may_hold => {
-                    warn!(
-                        "the replacement without the offload objects could not be verified: they are removed by name"
-                    );
-                    rt.removal_owed = true;
-                }
-                _ => {}
+            _ if flight.replace && result.is_ok() && !objects && rt.may_hold => {
+                warn!("the replacement without the offload objects could not be verified: they are removed by name");
+                rt.removal_owed = true;
             }
+            _ => {}
         }
         let listing = listing.and_then(std::result::Result::ok).flatten();
         match result {
@@ -8609,47 +8516,43 @@ impl Daemon {
             // A replacement resets the counters (FR-FW-7, FR-KS-6).
             self.forward_watch.restart();
             self.rejections.restart(table.counters.iter().map(|c| c.name.clone()));
-            if let Some(rt) = self.offload.as_mut() {
-                rt.failures.restart(table.counters.iter().map(|c| &c.name));
-            }
-            self.nft_listing = listing.clone();
+            self.offload.failures.restart(table.counters.iter().map(|c| &c.name));
         }
         // A change of the objects alone keeps every counter and record; its
         // read-back is the new structural baseline once it shows the
         // flowtable (Codex PK11B-T85).
         let unverified = flight.offload_only && !listing.as_ref().is_some_and(nftctl::Listing::holds_flowtable);
-        if flight.offload_only && !unverified {
+        if flight.replace || (flight.offload_only && !unverified) {
             self.nft_listing = listing;
         }
         // The inventory of the objects the kernel holds (Codex PK11B-T82):
         // a replacement starts it again, a retirement or a change of the
         // objects adds to it.
-        if let Some(rt) = self.offload.as_mut() {
-            // The failure counters it declared start from zero (Codex
-            // PK11B-T90): the inventory before it is the one it was
-            // rendered over.
-            if flight.offload_only {
-                let before = rt
-                    .installed
-                    .as_deref()
-                    .map(|t| t.counters.as_slice())
-                    .unwrap_or_default();
-                let declared: Vec<String> = table
-                    .counters
-                    .iter()
-                    .filter(|c| nft::offload_chain(&c.name) && !before.contains(c))
-                    .map(|c| c.name.clone())
-                    .collect();
-                rt.failures.renew(&declared);
-            }
-            if flight.replace {
-                rt.installed = table
-                    .flowtable
-                    .is_some()
-                    .then(|| Arc::new(table.offload_inventory(None)));
-            } else if flight.retirement {
-                rt.installed = Some(Arc::new(table.offload_inventory(rt.installed.as_deref())));
-            }
+        let rt = &mut self.offload;
+        // The failure counters it declared start from zero (Codex
+        // PK11B-T90): the inventory before it is the one it was
+        // rendered over.
+        if flight.offload_only {
+            let before = rt
+                .installed
+                .as_deref()
+                .map(|t| t.counters.as_slice())
+                .unwrap_or_default();
+            let declared: Vec<String> = table
+                .counters
+                .iter()
+                .filter(|c| nft::offload_chain(&c.name) && !before.contains(c))
+                .map(|c| c.name.clone())
+                .collect();
+            rt.failures.renew(&declared);
+        }
+        if flight.replace {
+            rt.installed = table
+                .flowtable
+                .is_some()
+                .then(|| Arc::new(table.offload_inventory(None)));
+        } else if flight.retirement {
+            rt.installed = Some(Arc::new(table.offload_inventory(rt.installed.as_deref())));
         }
         self.nft_applied = Some((table, flight.configured.clone()));
         // A third party's change during the application is repaired by
@@ -8690,20 +8593,10 @@ impl Daemon {
     /// retirement suspends offload; a replacement whose table without the
     /// objects committed shows that the kernel refused the objects.
     fn phased_failure(&mut self, flight: NftFlight, error: String, listing: Option<nftctl::Listing>, removed: bool) {
-        let sequence = self.offload.as_mut().map_or_else(Default::default, |rt| {
-            rt.sequence(
-                flight.epoch,
-                &flight.table,
-                flight.replace,
-                flight.replace_with_objects() || flight.offload_only,
-                flight.retirement,
-                false,
-            )
-        });
-        if flight.retirement
-            && let Some(rt) = self.offload.as_mut()
-        {
-            let cause = rt
+        let sequence = flight.sequence(&mut self.offload, false);
+        if flight.retirement {
+            let cause = self
+                .offload
                 .retire
                 .completed(false, std::time::Instant::now(), std::time::SystemTime::now());
             self.retire_yield = flight.retire_only();
@@ -8717,23 +8610,18 @@ impl Daemon {
         // and a retirement's is the next replacement carrying the objects
         // (Codex PK11B-T17). On a kernel whose flush is conditional, the
         // barrier obligation stays until one commits (`unfenced`).
-        let retry = self.offload.as_ref().and_then(|rt| rt.retry);
+        let retry = self.offload.retry;
         self.offload_removal_settled(true);
-        if let Some(rt) = self.offload.as_mut() {
-            rt.retry = retry;
-            rt.retry_by_replacement = sequence.retry && !flight.replace;
-        }
+        let rt = &mut self.offload;
+        rt.retry = retry;
+        rt.retry_by_replacement = sequence.retry && !flight.replace;
         let consistent = removed && !self.nft_missing && self.table_changes == flight.changes;
         if consistent {
             let without = Arc::new(flight.table.without_offload());
             // A replacement's first phase replaced the whole table: nothing
-            // of the objects is left. A retirement's left the inventory's
-            // chains and sets inert.
-            if flight.replace
-                && let Some(rt) = self.offload.as_mut()
-            {
-                rt.installed = None;
-            }
+            // of the objects is left (`nft_committed` empties the
+            // inventory). A retirement's left the inventory's chains and
+            // sets inert.
             if flight.replace {
                 self.nft_committed(&flight, without, listing);
             } else {
@@ -8754,9 +8642,7 @@ impl Daemon {
             self.offload_reason(Code::OffloadRetirementFailed, true);
             self.failed(Failure::new(op, FailureKind::Nftables, error), NFT_ATTEMPT.to_owned());
         } else if sequence.withhold && consistent {
-            if let Some(rt) = self.offload.as_mut() {
-                rt.withheld = None;
-            }
+            self.offload.withheld = None;
             error!(
                 "the kernel refused the offload objects and accepted the table without them: offload suspended until the next full check: {error}"
             );
@@ -9061,9 +8947,7 @@ impl Daemon {
         }
         self.request_resync();
         self.inspect_nft(true);
-        if let Some(rt) = self.offload.as_mut() {
-            rt.read_due = true;
-        }
+        self.offload.read_due = true;
         // The managers are read again (design note 9 D14), and the
         // WireGuard configuration files (FR-KS-9).
         if let Some(r) = &self.managers_reader {
@@ -9146,13 +9030,8 @@ impl Daemon {
                         // next full reconciliation's dump shows the view.
                         Notification::Undecodable(n) => {
                             if self.undecodable == 0 {
-                                let offload = if self.offload.is_some() {
-                                    "; offload retires"
-                                } else {
-                                    ""
-                                };
                                 warn!(
-                                    "a netlink notification could not be decoded (it may be a route or rule of another program){offload}"
+                                    "a netlink notification could not be decoded (it may be a route or rule of another program); offload retires"
                                 );
                             }
                             self.undecodable += n;
@@ -9171,7 +9050,7 @@ impl Daemon {
                     Ok(v) => {
                         // FR-OFL-5: a difference the dump shows is another
                         // program's change (design note 11 F15).
-                        if self.offload.is_some() && crate::offload::routing_differs(&self.system, &v.system) {
+                        if crate::offload::routing_differs(&self.system, &v.system) {
                             self.offload_event(Cause::ForeignRouting);
                         }
                         // The routing resynchronisation completes with an
@@ -9205,12 +9084,9 @@ impl Daemon {
                         // without notifications, an expired lifetime).
                         let mut changed = false;
                         for ((f, t), messages) in tables {
-                            let before = self
-                                .offload
-                                .is_some()
-                                .then(|| crate::offload::table_routes(&self.system, f, t));
+                            let before = crate::offload::table_routes(&self.system, f, t);
                             self.system.replace_table(&self.scope, f, t, &messages);
-                            changed |= before.is_some_and(|b| b != crate::offload::table_routes(&self.system, f, t));
+                            changed |= before != crate::offload::table_routes(&self.system, f, t);
                         }
                         if changed {
                             self.offload_event(Cause::ForeignRouting);
@@ -9238,10 +9114,7 @@ impl Daemon {
                                 _ => None,
                             })
                             .collect();
-                        let before = self
-                            .offload
-                            .is_some()
-                            .then(|| crate::offload::rules(&self.system.rules));
+                        let before = crate::offload::rules(&self.system.rules);
                         self.system.rules.retain(|o| {
                             !deleted.iter().any(|d| d.message == o.message)
                                 || dumped.iter().any(|d| d.message == o.message)
@@ -9251,7 +9124,7 @@ impl Daemon {
                         }
                         // FR-OFL-5: what the rules' re-read finds changed
                         // (Codex PK11A-R14).
-                        if before.is_some_and(|b| b != crate::offload::rules(&self.system.rules)) {
+                        if before != crate::offload::rules(&self.system.rules) {
                             self.offload_event(Cause::ForeignRouting);
                         }
                         self.backoffs.remove(CONFIRM_ATTEMPT);
@@ -9323,7 +9196,7 @@ impl Daemon {
             if_digest,
             links: self.system.links.clone(),
             bridge_vlans: self.system.bridge_vlans.clone(),
-            ppp_clock: self.offload.as_ref().map(|rt| rt.ppp_clock.clone()).unwrap_or_default(),
+            ppp_clock: self.offload.ppp_clock.clone(),
             network_manager: self.managers.network_manager.as_ref().and_then(|n| n.ppp.clone()),
         };
         self.lanes.validate_reload(seq, self.config_path.clone(), context);
@@ -9599,9 +9472,7 @@ impl Daemon {
         // A new configuration restarts FR-OFL-9's sequence: no earlier
         // failure is attributed to its table (Fable PK11A-F40, Codex
         // PK11A-R50).
-        if let Some(rt) = self.offload.as_mut() {
-            rt.restart_sequence();
-        }
+        self.offload.restart_sequence();
         self.pending_events.push(NewEvent::new(
             EventBody::config_reloaded(),
             "the configuration was reloaded",
@@ -9868,21 +9739,17 @@ impl Daemon {
                         .map(|r| r.since + crate::api::RESET_WAIT),
                 )
                 // D11: a storm's end once its retirements age out.
-                .chain(
-                    self.offload
-                        .as_ref()
-                        .and_then(|rt| rt.storm.next_wake())
-                        .map(Instant::from_std),
-                )
+                .chain(self.offload.storm.next_wake().map(Instant::from_std))
                 // FR-OFL-5: a batch's beginning; one already due waits for
                 // the completion that holds it.
-                .chain(self.offload.as_ref().and_then(|rt| {
+                .chain({
                     let now = Instant::now();
-                    rt.retire
+                    self.offload
+                        .retire
                         .deadline()
                         .map(Instant::from_std)
                         .filter(|at| *at > now || !self.retirement_waits())
-                }))
+                })
                 .fold(next_full, Instant::min);
             // FR-FW-7, FR-KS-6: the counters, every 10 s.
             let counters = self.counters_wanted().then_some(self.next_counters);

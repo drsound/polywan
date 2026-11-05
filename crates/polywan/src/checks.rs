@@ -993,7 +993,7 @@ pub fn targets(locals: &[LocalAddress], config: &Resolved) -> Findings {
                     errors.error(Code::ProbeTargetLocal, object(), format!(
                         "uplink {}: the {family} probe target {t} is inside {}/{}, the network of downlink {}: its probes would test the LAN, not the internet (FR-PROBE-2)",
                         u.name,
-                        network(l.address, l.prefix_len),
+                        discover::network(l.address, l.prefix_len),
                         l.prefix_len,
                         l.interface
                     ));
@@ -1017,7 +1017,7 @@ pub fn downlinks(system: &System, config: &Resolved) -> Findings {
             .values()
             .filter(|a| a.index == link.index && a.global())
         {
-            let net = network(a.address, a.prefix_len);
+            let net = discover::network(a.address, a.prefix_len);
             let covered = system.routes_in(a.family, TABLE_MAIN).any(|r| {
                 r.destination == Some((net, a.prefix_len)) && r.nexthops.iter().any(|h| h.ifindex == link.index)
             });
@@ -1030,27 +1030,6 @@ pub fn downlinks(system: &System, config: &Resolved) -> Findings {
         }
     }
     f
-}
-
-fn network(a: IpAddr, len: u8) -> IpAddr {
-    match a {
-        IpAddr::V4(v) => {
-            let m = if len == 0 {
-                0
-            } else {
-                u32::MAX << (32 - u32::from(len.min(32)))
-            };
-            IpAddr::V4((u32::from(v) & m).into())
-        }
-        IpAddr::V6(v) => {
-            let m = if len == 0 {
-                0
-            } else {
-                u128::MAX << (128 - u32::from(len.min(128)))
-            };
-            IpAddr::V6((u128::from(v) & m).into())
-        }
-    }
 }
 
 /// The devices below `config`'s uplinks and downlinks on the system
@@ -1483,7 +1462,7 @@ pub(crate) fn real_uid(status: &str) -> Option<u32> {
 /// the namespace itself, but reading it needs ptrace access, which the
 /// packaged unit's capabilities deny for networkd (another user, other
 /// capabilities, no `CAP_SYS_PTRACE`).
-fn netns_identity(proc: &Path) -> Option<u64> {
+pub(crate) fn netns_identity(proc: &Path) -> Option<u64> {
     fs::metadata(proc.join("net/dev")).ok().map(|m| m.ino())
 }
 

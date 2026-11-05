@@ -8,7 +8,7 @@ use crate::config::{AutoOr, PathSettings, Resolved, ResolvedUplink};
 use crate::health::Reason;
 use crate::model::{Family, PathKey};
 use crate::netlink::NexthopMessage;
-use crate::netlink::msg::{ObservedAddress, ObservedRoute, TABLE_MAIN};
+use crate::netlink::msg::{ObservedAddress, ObservedRoute, TABLE_MAIN, host_len};
 use crate::plan::ReadyPath;
 use crate::system::System;
 
@@ -174,16 +174,14 @@ fn auto_source(on_link: &[&ObservedAddress], on_network: impl Fn(IpAddr) -> bool
 /// an RA's without the on-link flag), a point-to-point address with its
 /// peer, and a dynamic one are the line's own.
 fn injected(a: &ObservedAddress, on_network: impl Fn(IpAddr) -> bool) -> bool {
-    let host = if a.address.is_ipv4() { 32 } else { 128 };
-    a.permanent() && a.prefix_len == host && a.peer.is_none() && !on_network(a.address)
+    a.permanent() && a.prefix_len == host_len(a.address) && a.peer.is_none() && !on_network(a.address)
 }
 
 /// A connected route of interface `ifindex` in the main table (no
 /// gateway), shorter than a host route, covers `a`. Looked up by prefix,
 /// whatever the main table's size.
 fn on_network(system: &System, family: Family, ifindex: u32, a: IpAddr) -> bool {
-    let host = if a.is_ipv4() { 32 } else { 128 };
-    (0..host).any(|len| {
+    (0..host_len(a)).any(|len| {
         system
             .routes_to(family, TABLE_MAIN, (network(a, len), len))
             .any(|r| r.nexthops.iter().any(|h| h.ifindex == ifindex && h.gateway.is_none()))
@@ -204,7 +202,7 @@ pub(crate) fn contains(net: IpAddr, len: u8, a: IpAddr) -> bool {
 }
 
 /// `a`'s network of length `len`.
-fn network(a: IpAddr, len: u8) -> IpAddr {
+pub(crate) fn network(a: IpAddr, len: u8) -> IpAddr {
     match a {
         IpAddr::V4(a) => {
             let mask = if len == 0 {

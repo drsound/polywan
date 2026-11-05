@@ -694,7 +694,6 @@ enum Process {
 
 /// What the process `pid` is ([`Process`]).
 fn pppd_process(paths: &Paths, pid: u32) -> Process {
-    use std::os::unix::fs::MetadataExt as _;
     let Ok(dir) = File::open(paths.proc.join(pid.to_string())) else {
         return Process::Other;
     };
@@ -702,14 +701,14 @@ fn pppd_process(paths: &Paths, pid: u32) -> Process {
     // inode of `net/dev` tells the namespace apart; `ns/net` would need
     // ptrace access, which the service's capabilities do not give for a
     // root pppd (measured on 7.1).
-    let own = std::fs::metadata(paths.proc.join("self/net/dev")).map(|m| m.ino());
+    let own = crate::checks::netns_identity(&paths.proc.join("self"));
     let theirs = {
         use std::os::fd::AsFd as _;
         nix::sys::stat::fstatat(dir.as_fd(), "net/dev", nix::fcntl::AtFlags::empty()).map(|s| s.st_ino)
     };
     match (own, theirs) {
-        (Ok(a), Ok(b)) if a == b => {}
-        (Ok(_), Ok(_)) => return Process::Foreign,
+        (Some(a), Ok(b)) if a == b => {}
+        (Some(_), Ok(_)) => return Process::Foreign,
         _ => return Process::Other,
     }
     pppd_of(&dir).map_or(Process::Other, |(start, argv, uid)| Process::Pppd(start, argv, uid))
