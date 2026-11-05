@@ -24,8 +24,8 @@ use crate::model::{Family, UplinkId};
 use crate::netlink::msg::{ObservedAddress, ObservedRoute, TABLE_MAIN};
 use crate::system::System;
 
-/// FR-DISC-8: a downlink's global addresses whose connected network is
-/// not in the main table through the downlink.
+/// FR-DISC-8: a usable downlink's global addresses whose connected
+/// network is not in the main table through the downlink.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MissingPrefixes {
     pub downlink: String,
@@ -48,6 +48,11 @@ pub fn missing_prefixes(
             notes.push(format!("downlink {}: no device matches it", downlink.identity));
             continue;
         };
+        // A link down or without carrier keeps its addresses but loses
+        // its connected routes: no traffic reaches it, nothing to warn of.
+        if !link.usable() {
+            continue;
+        }
         let missing: Vec<(IpAddr, IpNet)> = system
             .addresses
             .values()

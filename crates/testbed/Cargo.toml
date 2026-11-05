@@ -36,6 +36,8 @@ rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", 
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 
 [dev-dependencies]
+# m8's prefixes.
+ipnet.workspace = true
 # The scenarios expect codes as `Code::Name` (polywan::doc::testing).
 polywan = { path = "../polywan" }
 

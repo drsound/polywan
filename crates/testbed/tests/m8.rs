@@ -790,3 +790,320 @@ fn as83_a_vpn_started_before_polywan(fam: Family) -> Result<()> {
     }
     Ok(())
 }
+
+// ------------------------------------------------- runtime detections (D9)
+
+/// The `detection_changed` states of `code` for `object` after `after`, in
+/// order (`active`, `ended`).
+fn detection_states(f: &Polywan, code: Code, object: &str, after: u64) -> Result<Vec<String>> {
+    Ok(f.events_json(after)?
+        .into_iter()
+        .filter(|e| e["type"] == "detection_changed" && e["code"] == code.as_str() && e["object"]["name"] == object)
+        .filter_map(|e| e["new"].as_str().map(str::to_owned))
+        .collect())
+}
+
+/// Whether the status shows a finding of `code` for `object`.
+fn shown(s: &serde_json::Value, code: Code, object: &str) -> bool {
+    s["findings"].as_array().is_some_and(|v| {
+        v.iter()
+            .any(|x| x["code"] == code.as_str() && x["object"]["name"] == object)
+    })
+}
+
+/// Waits at most 1 s (the detections' bound) until the status shows, or
+/// no longer shows, `code` for `object`.
+fn within_a_second(t: &Topology, f: &Polywan, code: Code, object: &str, present: bool, what: &str) -> Result<()> {
+    let d = f
+        .wait_status(t, what, Duration::from_secs(1), |s| shown(s, code, object) == present)
+        .with_context(|| format!("{what}: status {}", f.status().unwrap_or_default()))?;
+    eprintln!("{what}: {} ms", d.as_millis());
+    Ok(())
+}
+
+/// The router's global address of `fam` on `dev`, as `ADDRESS/LEN`.
+fn global_address(t: &Topology, fam: Family, dev: &str) -> Result<String> {
+    let out = t
+        .router()
+        .ip(&format!("{} -o addr show dev {dev} scope global", fam.flag()))?;
+    out.split_whitespace()
+        .skip_while(|w| *w != "inet" && *w != "inet6")
+        .nth(1)
+        .map(str::to_owned)
+        .with_context(|| format!("no {fam} address on {dev}: {out}"))
+}
+
+per_family!(as41_a_downlink_prefix_at_runtime);
+
+/// AS-41's runtime cases (FR-DISC-8): the downlink's connected prefix
+/// removed from main, then of another length, then back; the downlink
+/// appearing with its prefix (nothing raised), then without it. Each
+/// finding in the status within 1 s, cleared within 1 s, with
+/// `detection_changed` active then ended.
+fn as41_a_downlink_prefix_at_runtime(fam: Family) -> Result<()> {
+    let t = topology();
+    if fam == Family::V6 {
+        t.router().sh("sysctl -qw net.ipv6.conf.lan.keep_addr_on_down=1")?;
+    }
+    let f = t.start_polywan(&config(fam, &ab(), ""))?;
+    f.wait_installed(&t)?;
+    let code = Code::DownlinkPrefixMissing;
+    assert!(!shown(&f.status()?, code, "lan"), "nothing at startup");
+    let addr = global_address(&t, fam, "lan")?;
+    let (a, len) = addr.split_once('/').context("prefix")?;
+    let net = ipnet::IpNet::new(a.parse()?, len.parse()?)?.trunc();
+    let route = |verb: &str, net: &ipnet::IpNet| t.router().ip(&format!("{} route {verb} {net} dev lan", fam.flag()));
+    let cursor = f.latest_event()?;
+    route("del", &net)?;
+    within_a_second(&t, &f, code, "lan", true, "prefix removed")?;
+    let detail = finding(&f.status()?, code)
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        detail.starts_with(&format!("Configure lan's address {addr} so that")),
+        "{detail}"
+    );
+    // Another length: the connected network is still missing.
+    let other = ipnet::IpNet::new(net.addr(), net.prefix_len() + 1)?;
+    route("add", &other)?;
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        shown(&f.status()?, code, "lan"),
+        "a route of another length is not the prefix"
+    );
+    route("del", &other)?;
+    route("add", &net)?;
+    within_a_second(&t, &f, code, "lan", false, "prefix back")?;
+    assert_eq!(detection_states(&f, code, "lan", cursor)?, ["active", "ended"]);
+    // The downlink appearing with its prefix: nothing raised.
+    let cursor = f.latest_event()?;
+    t.router().ip("link set lan down")?;
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!shown(&f.status()?, code, "lan"), "a downlink down is not warned about");
+    t.router().ip("link set lan up")?;
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        detection_states(&f, code, "lan", cursor)?.is_empty() && !shown(&f.status()?, code, "lan"),
+        "{fam}: lan appearing with its prefix raised the warning: {}",
+        f.status()?
+    );
+    // Appearing without it (noprefixroute), then the address as before.
+    t.router().ip("link set lan down")?;
+    let nodad = if fam == Family::V6 { " nodad" } else { "" };
+    t.router().ip(&format!("addr del {addr} dev lan"))?;
+    t.router()
+        .ip(&format!("addr add {addr} dev lan noprefixroute{nodad}"))?;
+    t.router().ip("link set lan up")?;
+    within_a_second(&t, &f, code, "lan", true, "lan appearing without its prefix")?;
+    t.router().ip(&format!("addr del {addr} dev lan"))?;
+    t.router().ip(&format!("addr add {addr} dev lan{nodad}"))?;
+    within_a_second(&t, &f, code, "lan", false, "lan's address with its prefix")?;
+    Ok(())
+}
+
+per_family!(as41_a_probe_target_becomes_local);
+
+/// AS-41's runtime target cases (FR-PROBE-2): the first default target
+/// added as an address of the router, then inside the network of an
+/// address of the downlink; the warning for each path probing it within
+/// 1 s, the target still probed (the paths stay up), cleared within 1 s;
+/// a reload while it is local is refused.
+fn as41_a_probe_target_becomes_local(fam: Family) -> Result<()> {
+    let t = topology();
+    let f = t.start_polywan(&config(fam, &ab(), ""))?;
+    f.wait_installed(&t)?;
+    wait_up(&t, &f, fam)?;
+    let (target, inside, host) = match fam {
+        Family::V4 => ("1.1.1.1", "1.1.1.200/24", "32"),
+        Family::V6 => ("2606:4700:4700::1111", "2606:4700:4700::1200/64", "128"),
+    };
+    let code = Code::ProbeTargetLocal;
+    let (a, b) = (a_object(fam), format!("b/{fam}"));
+    let nodad = if fam == Family::V6 { " nodad" } else { "" };
+    let cursor = f.latest_event()?;
+    t.router().ip(&format!("addr add {target}/{host} dev lo{nodad}"))?;
+    within_a_second(&t, &f, code, &a, true, "a target an address of the router")?;
+    assert!(shown(&f.status()?, code, &b), "B probes it too");
+    let detail = finding(&f.status()?, code)
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(detail.contains("is an address of this router (on lo)"), "{detail}");
+    f.write_config(&config(fam, &ab(), ""))?;
+    let out = f.reload_cli()?;
+    assert!(!out.status.success(), "reload refused: {}", polywan::output_text(&out));
+    expect_code_in_log(&polywan::output_text(&out), code);
+    assert_eq!(a_path(&f.status()?, fam)["state"], "up", "still probed");
+    t.router().ip(&format!("addr del {target}/{host} dev lo"))?;
+    within_a_second(&t, &f, code, &a, false, "the router's address removed")?;
+    t.router().ip(&format!("addr add {inside} dev lan{nodad}"))?;
+    within_a_second(&t, &f, code, &a, true, "a target inside the downlink's network")?;
+    let detail = finding(&f.status()?, code)
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(detail.contains("the network of lan"), "{detail}");
+    t.router().ip(&format!("addr del {inside} dev lan"))?;
+    within_a_second(&t, &f, code, &a, false, "the downlink's address removed")?;
+    assert_eq!(
+        detection_states(&f, code, &a, cursor)?,
+        ["active", "ended", "active", "ended"]
+    );
+    Ok(())
+}
+
+/// Whether the status shows a finding of `code` for uplink `name` naming
+/// `family` (FR-ROUTE-11's objects).
+fn of_family(s: &serde_json::Value, code: Code, name: &str, family: Family) -> bool {
+    s["findings"].as_array().is_some_and(|v| {
+        v.iter().any(|x| {
+            x["code"] == code.as_str() && x["object"]["name"] == name && x["object"]["family"] == family.to_string()
+        })
+    })
+}
+
+/// AS-98's family cases (FR-ROUTE-11), kill switch off: both lines offer
+/// IPv6 (addresses and defaults), the configuration enables IPv4 only:
+/// `family_not_enabled` for each, in the status and in online
+/// `check-config`; IPv6 enabled on B: `line_family_unused` for A only.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as98_a_family_offered_but_not_enabled() -> Result<()> {
+    let t = topology();
+    let mut f = t.prepare_polywan(&config(Family::V4, &ab(), ""))?;
+    let checked = polywan::output_text(&f.cli_config(&["check-config"])?);
+    expect_code_in_log(&checked, Code::FamilyNotEnabled);
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let ipv6 = |s: &serde_json::Value, name: &str, code: Code| of_family(s, code, name, Family::V6);
+    f.wait_status(&t, "family_not_enabled for a and b", Duration::from_secs(3), |s| {
+        ipv6(s, "a", Code::FamilyNotEnabled) && ipv6(s, "b", Code::FamilyNotEnabled)
+    })
+    .with_context(|| format!("status: {}", f.status().unwrap_or_default()))?;
+    let s = f.status()?;
+    let detail = finding(&s, Code::FamilyNotEnabled)
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default();
+    assert!(
+        detail.starts_with("To use IPv6 with PolyWAN, add an [uplink.ipv6] section to each line that offers it"),
+        "{detail}"
+    );
+    let b = UplinkSpec::new(Uplink::B).path(Family::V6, "");
+    let both = polywan::config(
+        &[UplinkSpec::new(Uplink::A)],
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "",
+        "",
+    );
+    // A with IPv4 only, B with both families.
+    let b_only = polywan::config(&[b], &Family::ALL, &HealthSpec::fast(), "", "");
+    let text = format!(
+        "{}{}",
+        both.split("[health]").next().unwrap_or_default(),
+        b_only
+            .split_once("[[uplink]]")
+            .map(|(_, r)| format!("[[uplink]]{r}"))
+            .unwrap_or_default()
+    );
+    let out = f.reload_with(&text)?;
+    anyhow::ensure!(out.status.success(), "reload: {}\n{text}", polywan::output_text(&out));
+    f.wait_status(&t, "line_family_unused for a only", Duration::from_secs(3), |s| {
+        ipv6(s, "a", Code::LineFamilyUnused)
+            && !ipv6(s, "b", Code::LineFamilyUnused)
+            && !ipv6(s, "a", Code::FamilyNotEnabled)
+    })
+    .with_context(|| format!("status: {}", f.status().unwrap_or_default()))?;
+    Ok(())
+}
+
+/// AS-98's CLAT cases (FR-DISC-10) with NetworkManager's shape as a
+/// stand-in (measured on 1.58.1: `192.0.0.5/32` on the line and `default
+/// via inet6 ROUTER dev LINE metric NATIVE+1`): A's native IPv4 default
+/// removed (its DHCP client paused) and the translated one added. With B's
+/// IPv4 path usable the remedy names B; with B's IPv4 default gone too,
+/// IPv4-only sites are unreachable through A and the remedy offers to
+/// remove [uplink.ipv4]; A not ready meanwhile; IPv6 only enabled on A
+/// raises no `family_not_enabled` for its IPv4. A native default back
+/// clears it. The kill-switch variant of the text is a unit test's.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as98_ipv4_only_through_translation() -> Result<()> {
+    let t = topology();
+    let f = t.start_polywan(&polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
+    f.wait_installed(&t)?;
+    wait_up(&t, &f, Family::V4)?;
+    let router = t
+        .ns(Node::IspA)
+        .ip("-6 -o addr show dev wan scope link")?
+        .split_whitespace()
+        .skip_while(|w| *w != "inet6")
+        .nth(1)
+        .and_then(|a| a.split('/').next())
+        .map(str::to_owned)
+        .context("provider A's link-local address")?;
+    let code = Code::ClatUnsupported;
+    let a = a_object(Family::V4);
+    let cursor = f.latest_event()?;
+    t.dhcp_pause(Uplink::A)?;
+    // An IPv6-only network gives no lease: its address goes too.
+    let lease = global_address(&t, Family::V4, "wana")?;
+    t.router().ip(&format!("addr del {lease} dev wana"))?;
+    t.router().ip("addr add 192.0.0.5/32 dev wana noprefixroute")?;
+    // Its default may have gone with the address.
+    t.router().sh("ip -4 route del default dev wana 2>/dev/null; true")?;
+    t.router().ip(&format!(
+        "-4 route add default via inet6 {router} dev wana metric 101 src 192.0.0.5"
+    ))?;
+    within_a_second(&t, &f, code, &a, true, "IPv4 only through translation on A")?;
+    let detail = |f: &Polywan| -> Result<String> {
+        Ok(finding(&f.status()?, code)
+            .and_then(|x| x["detail"].as_str())
+            .unwrap_or_default()
+            .to_owned())
+    };
+    let d = detail(&f)?;
+    assert!(
+        d.starts_with(
+            "IPv4 traffic uses b while a offers IPv4 only through translation. Why: a's network is IPv6-only"
+        ),
+        "{d}"
+    );
+    // No IPv4 path (its reason, `address_lost` here, is not the subject).
+    f.wait_path_where(&t, "a", Family::V4, "not ready", Duration::from_secs(3), |p| {
+        p["ready"] == false
+    })?;
+    // B's IPv4 path gone too.
+    t.dhcp_pause(Uplink::B)?;
+    t.router().ip("route del default dev wanb")?;
+    f.wait_status(&t, "the other remedy", Duration::from_secs(3), |s| {
+        finding(s, code)
+            .and_then(|x| x["detail"].as_str())
+            .is_some_and(|d| d.starts_with("IPv4-only sites are unreachable through a. To let the system route IPv4 through a's translation, remove [uplink.ipv4] from every line"))
+    })
+    .with_context(|| format!("status: {}", f.status().unwrap_or_default()))?;
+    // IPv6 only: no family_not_enabled for A's IPv4 (B still holds its
+    // IPv4 address and is reported).
+    let v6 = polywan::config(&ab(), &[Family::V6], &HealthSpec::fast(), "", "");
+    let out = f.reload_with(&v6)?;
+    anyhow::ensure!(out.status.success(), "reload: {}", polywan::output_text(&out));
+    f.wait_status(&t, "b's IPv4 reported, not a's", Duration::from_secs(3), |s| {
+        let named = |n: &str| of_family(s, Code::FamilyNotEnabled, n, Family::V4);
+        named("b") && !named("a") && finding(s, code).is_none()
+    })
+    .with_context(|| format!("status: {}", f.status().unwrap_or_default()))?;
+    // Both families again, A's native default back: cleared.
+    let out = f.reload_with(&polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
+    anyhow::ensure!(out.status.success(), "reload: {}", polywan::output_text(&out));
+    t.dhcp_resume(Uplink::A)?;
+    t.dhcp_resume(Uplink::B)?;
+    f.wait_status(&t, "cleared by a native default", Duration::from_secs(20), |s| {
+        finding(s, code).is_none()
+    })
+    .with_context(|| format!("status: {}", f.status().unwrap_or_default()))?;
+    let states = detection_states(&f, code, &a, cursor)?;
+    assert_eq!(states.first().map(String::as_str), Some("active"), "{states:?}");
+    assert_eq!(states.last().map(String::as_str), Some("ended"), "{states:?}");
+    Ok(())
+}
