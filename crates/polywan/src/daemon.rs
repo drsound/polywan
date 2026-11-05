@@ -4642,12 +4642,17 @@ impl Daemon {
     /// within a clock tick of the expiry shows none.
     fn router_advertisement(&mut self, a: crate::ra::Advertisement) {
         let i = a.ifindex;
-        if self.uplink_on(i).is_none() {
+        let Some(uplink) = self.uplink_on(i) else {
             return;
-        }
+        };
         // FR-DISC-3: the validity of a last gateway learnt from this
-        // router's advertisements, refreshed, shortened or ended.
-        for g in self.gateways.values_mut() {
+        // router's advertisements, refreshed, shortened or ended: the
+        // memory of that uplink's IPv6 path only.
+        let key = PathKey {
+            uplink,
+            family: Family::V6,
+        };
+        if let Some(g) = self.gateways.get_mut(&key) {
             let changed = if a.overflow {
                 g.overflow(i, a.received_ms)
             } else {
@@ -8842,7 +8847,9 @@ impl Daemon {
         // Routing and nftables no longer rely on them: the settings a
         // reload relinquished go back last, after the settings that take
         // their place (an ARP scope's, applied at the pass's start).
-        let keys = sysctl::relinquished(&self.manifest, &self.cfg, &self.identification);
+        let keys = sysctl::relinquished(&self.manifest, &self.cfg, &self.identification, |m| {
+            self.last_name(m).map(str::to_owned)
+        });
         if !keys.is_empty() {
             if self.backing_off(RELINQUISH_ATTEMPT) || !self.sysctls_pending.is_empty() {
                 return;

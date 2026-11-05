@@ -171,7 +171,12 @@ async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_p
     )
     .unwrap();
     sysctl::record(manifest, &diffs);
-    let keys = sysctl::relinquished(manifest, cfg, &polywan::identify::Identification::configured(cfg));
+    let keys = sysctl::relinquished(
+        manifest,
+        cfg,
+        &polywan::identify::Identification::configured(cfg),
+        |m| manifest.last_names.get(m).cloned(),
+    );
     let h = sysctl::relinquish(manifest, &keys, sysctl::read, sysctl::write);
     assert!(h.failed.is_empty(), "{:?}", h.failed);
     manifest.bind(cfg).unwrap();

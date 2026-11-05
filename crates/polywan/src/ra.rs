@@ -37,9 +37,10 @@ const HEADER_LEN: usize = 16;
 /// advertisements of the window are reported once.
 const WINDOW: Duration = Duration::from_millis(100);
 
-/// The (interface, router) pairs one window reports at most: a flood of
-/// sources on a link cannot grow the listener's memory. Beyond it, further
-/// routers of the window are dropped (their interfaces' tables are still
+/// The routers one window reports at most per interface: a flood of
+/// sources on a link cannot grow the listener's memory, nor crowd out the
+/// routers of another interface (an uplink's beside a flooded downlink).
+/// Beyond it, further routers of that interface in the window are dropped (their interfaces' tables are still
 /// re-read through the pairs reported); a zero lifetime among them is
 /// reported for its interface as an overflow, which ends the gateways
 /// learnt from advertisements there (Codex PK12A-C16): a revocation is
@@ -157,7 +158,8 @@ fn coalesce(
     overflowed: &mut BTreeMap<u32, u64>,
     a: Advertisement,
 ) -> bool {
-    let full = pending.len() >= PAIRS;
+    let on_interface = (a.ifindex, Ipv6Addr::UNSPECIFIED)..=(a.ifindex, Ipv6Addr::from(u128::MAX));
+    let full = pending.range(on_interface).count() >= PAIRS;
     match pending.get_mut(&(a.ifindex, a.router)) {
         Some(p) => {
             let first = a.revoked && !p.revoked;
@@ -290,5 +292,16 @@ mod tests {
             },
         );
         assert_eq!(over.get(&7), Some(&5));
+        // Per interface: another interface's router still fits.
+        let other = Advertisement {
+            ifindex: 8,
+            ..a(1800, 6)
+        };
+        coalesce(&mut pending, &mut over, other);
+        assert_eq!(
+            pending.get(&(8, ll())),
+            Some(&other),
+            "a flooded interface crowds out no other"
+        );
     }
 }

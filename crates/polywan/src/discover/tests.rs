@@ -1109,11 +1109,26 @@ gateway = "192.0.2.1"
         m.advertisement(5, router, 10, 100, false);
         eval6(&mut m, &with, 20_000, None);
         assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, Some(10_100));
-        // Another router's lifetime is not this gateway's.
+        // Another router's lifetime is not this gateway's, nor does it
+        // replace the one heard from this gateway's router (security
+        // review of 12a).
         let mut m = Memory::default();
         m.advertisement(5, "fe80::9".parse().unwrap(), 1800, 100, false);
         eval6(&mut m, &with, 200, None);
         assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, None);
+        let mut m = Memory::default();
+        m.advertisement(5, router, 1800, 100, false);
+        for i in 0..20u16 {
+            m.advertisement(
+                5,
+                std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 9, i),
+                3600,
+                150,
+                false,
+            );
+        }
+        eval6(&mut m, &with, 200, None);
+        assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, Some(1_800_100));
         // F23: seen at 0, lost at 10 h: retained until 65535 s.
         let h = 3_600_000;
         let mut m = Memory::default();

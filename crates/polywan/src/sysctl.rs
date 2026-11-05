@@ -309,13 +309,15 @@ pub fn relinquish(
 /// a family no longer managed (FR-REC-9). An uplink without a current name
 /// (its device absent, or in an identity conflict) keeps the settings
 /// recorded under the name it last had: its configured interface name, or
-/// for a device identified by `permanent_mac` the manifest's last matched
-/// name (FR-DISC-1); they go back only when the uplink leaves the
-/// configuration.
+/// for a device identified by `permanent_mac` the last matched name that
+/// `last_name` gives by permanent address, also one not yet in the
+/// manifest (FR-DISC-1, Codex PK12A-C23); they go back only when the
+/// uplink leaves the configuration.
 pub fn relinquished(
     manifest: &Manifest,
     config: &Resolved,
     identification: &crate::identify::Identification,
+    last_name: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
     // Only what the configuration still wants of such an uplink stays
     // (Codex PK12A-C7): its family and ARP settings follow a reload.
@@ -327,7 +329,7 @@ pub fn relinquished(
                 .map(str::to_owned)
                 .or_else(|| match &u.identity {
                     crate::config::Identity::Interface(n) => Some(n.clone()),
-                    crate::config::Identity::PermanentMac(m) => manifest.last_names.get(&m.to_string()).cloned(),
+                    crate::config::Identity::PermanentMac(m) => last_name(&m.to_string()),
                 })
         })
         .into_iter()
@@ -584,6 +586,11 @@ interface = "wan0.100"
         );
     }
 
+    /// [`super::relinquished`] with the manifest's last names only.
+    fn relinquished(m: &Manifest, cfg: &Resolved, identification: &Identification) -> Vec<String> {
+        super::relinquished(m, cfg, identification, |k| m.last_names.get(k).cloned())
+    }
+
     #[test]
     fn relinquished_settings_are_restored_only_where_still_polywans() {
         use std::cell::RefCell;
@@ -691,6 +698,23 @@ interface = "wan0.100"
                 "net/ipv6/conf/enp1s0/ignore_routes_with_linkdown"
             ],
             "the absent device's wanted settings stay recorded under its last name"
+        );
+        // A last name owed to the manifest, not written yet, keeps them as
+        // well (Codex PK12A-C23).
+        let mut pending = m.clone();
+        pending.last_names.clear();
+        assert_eq!(
+            super::relinquished(&pending, &cfg, &absent, |k| (k == "02:00:00:00:00:0a")
+                .then(|| "enp1s0".to_owned())),
+            [
+                "net/ipv4/conf/other/rp_filter",
+                "net/ipv6/conf/enp1s0/ignore_routes_with_linkdown"
+            ],
+        );
+        assert_eq!(
+            super::relinquished(&pending, &cfg, &absent, |_| None).len(),
+            3,
+            "without its last name, its settings would go back"
         );
         rename(&mut m, &[("enp1s0".into(), "wan0".into())]);
         assert_eq!(

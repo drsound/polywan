@@ -391,14 +391,26 @@ fn as83_route_steps_within_and_beyond_the_settling_period(fam: Family) -> Result
     let cursor = f.latest_event()?;
     let gap = Duration::from_secs(2);
     let [host, del, vpn] = steps.replace();
+    // FR-DISC-5's bound from the period's end, for the status and for A's
+    // route in table T + 1 (Codex PK12A-C24).
+    let within = |what: &str, from: Instant, at: Instant| {
+        let after = at.saturating_duration_since(from);
+        assert!(
+            after >= SETTLING - Duration::from_millis(100) && after <= SETTLING + Duration::from_secs(1),
+            "{fam}: {what} at the end of the settling period: {after:?}"
+        );
+    };
+    let mon = t.router().monitor_routing()?;
     steps.run(&t, &[host, del], Duration::from_millis(300))?;
     let deleted = Instant::now();
     wait_not_ready(&t, &f, fam, "gateway_lost", Duration::from_secs(2))?;
-    let after = deleted.elapsed();
-    assert!(
-        after >= SETTLING - Duration::from_millis(100) && after <= SETTLING + Duration::from_secs(1),
-        "{fam}: not ready at the end of the settling period: {after:?}"
+    within("not ready", deleted, Instant::now());
+    within(
+        "A's route withdrawn",
+        deleted,
+        mon.wait_first(&["Deleted", A_TABLE], Duration::from_secs(2))?,
     );
+    drop(mon);
     std::thread::sleep(gap.saturating_sub(deleted.elapsed()));
     let s = f.status()?;
     assert_eq!(
@@ -412,14 +424,17 @@ fn as83_route_steps_within_and_beyond_the_settling_period(fam: Family) -> Result
     assert!(tunnel_carries(&t, fam)?, "{fam}: the transport after the VPN's default");
     // The stop, 2 s apart: the VPN's default goes first.
     let [vpn, back, host] = steps.restore();
+    let mon = t.router().monitor_routing()?;
     steps.run(&t, &[vpn], Duration::ZERO)?;
     let gone = Instant::now();
     wait_not_ready(&t, &f, fam, "gateway_lost", Duration::from_secs(2))?;
-    let after = gone.elapsed();
-    assert!(
-        after >= SETTLING - Duration::from_millis(100) && after <= SETTLING + Duration::from_secs(1),
-        "{fam}: not ready at the end of the period after the VPN's default went: {after:?}"
+    within("not ready after the VPN's default went", gone, Instant::now());
+    within(
+        "A's route withdrawn after the VPN's default went",
+        gone,
+        mon.wait_first(&["Deleted", A_TABLE], Duration::from_secs(2))?,
     );
+    drop(mon);
     std::thread::sleep(gap.saturating_sub(gone.elapsed()));
     assert_eq!(a_path(&f.status()?, fam)["ready"], false);
     steps.run(&t, &[back, host], gap)?;

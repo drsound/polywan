@@ -20,6 +20,7 @@
 //! The State resets a path's memory when its device changes incarnation
 //! (FR-DISC-1), and carries the last gateway in the health checkpoint.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
@@ -187,13 +188,20 @@ pub struct Memory {
     /// a lifetime again: the kernel's deletion of the route may be seen
     /// after it (Fable PK12A-F17).
     revoked: Option<(u32, IpAddr, u64)>,
-    /// The latest non-zero lifetime heard (interface, router, end), for a
-    /// last gateway learnt after it: user-space clients such as
-    /// NetworkManager install the route after the advertisement that
-    /// carries its lifetime, and without a kernel expiry (Fable
-    /// PK12A-F21).
-    heard: Option<(u32, IpAddr, u64)>,
+    /// The latest non-zero lifetime heard from each router (interface,
+    /// router: end), for a last gateway learnt after it: user-space clients
+    /// such as NetworkManager install the route after the advertisement
+    /// that carries its lifetime, and without a kernel expiry (Fable
+    /// PK12A-F21). Per router, so that another router's advertisement does
+    /// not replace it; at most [`HEARD`] routers: when full, the passed
+    /// ones are dropped, and a new router is not kept if none has passed
+    /// (its gateway then has an unknown validity, bounded).
+    heard: BTreeMap<(u32, IpAddr), u64>,
 }
+
+/// The routers whose lifetime one path's memory keeps: a link has one or
+/// two; a flood of forged sources cannot grow it.
+const HEARD: usize = 16;
 
 impl Memory {
     /// Applies retention to discovery's result `d` for the path, `learnt`
@@ -225,10 +233,9 @@ impl Memory {
                     // (Codex PK12A-C22).
                     if n.ra_expiry_ms.is_none()
                         && n.advertised
-                        && let Some((i, g, end)) = self.heard
-                        && (i, g) == (n.ifindex, n.gateway)
+                        && let Some(end) = self.heard.get(&(n.ifindex, n.gateway))
                     {
-                        n.ra_expiry_ms = Some(end);
+                        n.ra_expiry_ms = Some(*end);
                     }
                     if let Some((i, g, at)) = self.revoked
                         && (i, g) == (n.ifindex, n.gateway)
@@ -371,11 +378,14 @@ impl Memory {
             self.revoked = None;
         }
         if zero {
-            if self.heard.is_some_and(|(i, g, _)| (i, g) == (ifindex, gateway)) {
-                self.heard = None;
-            }
+            self.heard.remove(&(ifindex, gateway));
         } else {
-            self.heard = Some((ifindex, gateway, end));
+            if self.heard.len() >= HEARD && !self.heard.contains_key(&(ifindex, gateway)) {
+                self.heard.retain(|_, e| *e > received_ms);
+            }
+            if self.heard.len() < HEARD || self.heard.contains_key(&(ifindex, gateway)) {
+                self.heard.insert((ifindex, gateway), end);
+            }
         }
         let Some(l) = self.last.as_mut() else { return false };
         if l.ifindex != ifindex || l.gateway != gateway || !l.advertised {
