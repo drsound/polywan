@@ -368,11 +368,14 @@ impl Memory {
             .and_then(|l| l.ra_expiry_ms)
             // Absolute, a passed expiry in the past, so that the event
             // loop's filter by the last pass holds (Fable PK12A-F13).
-            .map(|e| {
+            .and_then(|e| {
                 if e >= boottime_ms {
-                    now + Duration::from_millis(e - boottime_ms)
+                    Some(now + Duration::from_millis(e - boottime_ms))
                 } else {
-                    now.checked_sub(Duration::from_millis(boottime_ms - e)).unwrap_or(now)
+                    // Before the monotonic clock's start (a suspend longer
+                    // than its age): no wake, the next pass ends it (Fable
+                    // PK12A-F19).
+                    now.checked_sub(Duration::from_millis(boottime_ms - e))
                 }
             });
         self.settling.map(|(until, ..)| until).into_iter().chain(expiry).min()
