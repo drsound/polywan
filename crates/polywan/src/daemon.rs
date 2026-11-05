@@ -10634,6 +10634,9 @@ impl Daemon {
         // (design note 11 D8), after the table's installation if in flight.
         self.inspect_nft(false);
         loop {
+            // FR-PROBE-4: due rounds start before the pass, and again after
+            // it for the triggers it found (PK12-D19).
+            self.dispatch_rounds();
             // Offload's plan, its suspension and its retirement come before
             // the pass's barriers (Codex PK11-D3): the pass's nftables step
             // then waits for them.
@@ -10678,6 +10681,7 @@ impl Daemon {
             if let Some(e) = self.fatal.take() {
                 bail!("{e}");
             }
+            self.dispatch_rounds();
             self.flush_events();
             self.notify_systemd();
             if std::mem::take(&mut self.resync_due) {
@@ -10770,6 +10774,11 @@ impl Daemon {
             } else {
                 wake_any
             };
+            // FR-PROBE-4: the next round's start, a deadline of the loop
+            // only: it never makes a pass (PK12-D19).
+            let wake_any = self.next_round().map_or(wake_any, |r| r.min(wake_any));
+            // FR-PROBE-4: the suspend offset, at least once per second.
+            let wake_any = wake_any.min(self.next_suspend_check);
             let checkpoint_due = self.last_checkpoint + Duration::from_secs(30);
             tokio::select! {
                 i = inbox.recv() => match i {
