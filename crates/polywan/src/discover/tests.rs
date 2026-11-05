@@ -1075,4 +1075,39 @@ gateway = "192.0.2.1"
             Some((v6("2001:db8:a:ffff::1234"), 64))
         );
     }
+
+    #[test]
+    fn codex_c19_c20_revocations_follow_the_router() {
+        let cfg = config::resolved(CONFIG_V6);
+        let with = system6();
+        let without = without_default(with.clone());
+        let router: std::net::Ipv6Addr = "fe80::1".parse().unwrap();
+        let t0 = Instant::now();
+        let eval6 = |m: &mut Memory, s: &System, t: u64, vpn: Option<&str>| {
+            let mut d = run(&cfg, s).remove(&key6(1)).unwrap();
+            let learnt = last_gateway(&cfg, s, 249, Family::V6, &d, t);
+            let cx = Context {
+                system: s,
+                now: t0 + Duration::from_millis(t),
+                boottime_ms: t,
+                vpn,
+            };
+            m.apply(&mut d, learnt, &cx);
+            d
+        };
+        // C19: an overflow's revocation survives a ready pass.
+        let mut m = Memory::default();
+        eval6(&mut m, &with, 0, None);
+        assert!(m.overflow(5, 5));
+        eval6(&mut m, &with, 10, None);
+        assert_eq!(
+            eval6(&mut m, &without, 20, Some("tun0")).ready,
+            Err(Reason::GatewayLost)
+        );
+        // C20: a lifetime advertised again lifts it, even with no last
+        // gateway kept meanwhile.
+        assert!(!m.advertisement(5, router, 1800, 30, false));
+        eval6(&mut m, &with, 40, None);
+        assert!(eval6(&mut m, &without, 50, Some("tun0")).retained.is_some());
+    }
 }

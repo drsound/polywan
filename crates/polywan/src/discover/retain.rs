@@ -98,16 +98,6 @@ impl Learnt {
     /// The basis it was learnt with still holds: the link-local scope
     /// always; a connected route of the interface in the main table with
     /// the same prefix.
-    /// The source address is still a usable address of the interface with
-    /// the same prefix (checked while the carrier is lost, when discovery
-    /// chooses no source).
-    fn source_present(&self, system: &System) -> bool {
-        system
-            .addresses
-            .get(&(self.ifindex, self.source.address))
-            .is_some_and(|a| a.prefix_len == self.source.len && super::usable(a))
-    }
-
     fn basis_holds(&self, system: &System) -> bool {
         match &self.basis {
             Reachability::LinkLocal => true,
@@ -213,8 +203,10 @@ impl Memory {
                 // PK12A-C14).
                 self.settling = None;
                 self.drop_expired(cx.boottime_ms);
+                // The source as discovery chooses it, a static one on
+                // another interface included (Codex PK12A-C18).
                 if self.last.as_ref().is_some_and(|l| {
-                    Some(l.ifindex) != d.ifindex || !l.source_present(cx.system) || !l.basis_holds(cx.system)
+                    Some(l.ifindex) != d.ifindex || d.source != Some(l.source) || !l.basis_holds(cx.system)
                 }) {
                     self.last = None;
                 }
@@ -333,15 +325,22 @@ impl Memory {
         received_ms: u64,
         revoked: bool,
     ) -> bool {
+        let zero = revoked || lifetime_s == 0;
+        // A lifetime advertised again lifts the router's revocation, also
+        // while no last gateway is kept (Codex PK12A-C20).
+        if !zero
+            && self
+                .revoked
+                .is_some_and(|(i, g, _)| (i, g) == (ifindex, IpAddr::V6(router)))
+        {
+            self.revoked = None;
+        }
         let Some(l) = self.last.as_mut() else { return false };
         if l.ifindex != ifindex || l.gateway != IpAddr::V6(router) || !l.advertised {
             return false;
         }
-        let zero = revoked || lifetime_s == 0;
         if zero {
             self.revoked = Some((ifindex, l.gateway, received_ms));
-        } else if self.revoked.is_some_and(|(i, g, _)| (i, g) == (ifindex, l.gateway)) {
-            self.revoked = None;
         }
         // Expired before this advertisement: never revived (Codex
         // PK12A-C15).
@@ -388,6 +387,9 @@ impl Memory {
         match self.last.as_mut() {
             Some(l) if l.ifindex == ifindex && l.advertised => {
                 l.ra_expiry_ms = Some(received_ms);
+                // Kept across ready passes, as an explicit zero lifetime
+                // (Codex PK12A-C19).
+                self.revoked = Some((ifindex, l.gateway, received_ms));
                 self.drop_expired(received_ms);
                 true
             }
