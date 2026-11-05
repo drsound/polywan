@@ -165,8 +165,9 @@ enum AgentCommand {
         timeout_ms: u64,
         dst: SocketAddr,
     },
-    /// One Router Advertisement without options (RFC 4861 §4.2) to all
-    /// nodes, from the interface's link-local address.
+    /// Router Advertisements (RFC 4861 §4.2) to all nodes, from the
+    /// interface's link-local address, without options unless a prefix or
+    /// a NAT64 prefix is given.
     SendRa {
         #[arg(long)]
         device: String,
@@ -180,6 +181,9 @@ enum AgentCommand {
         /// autonomous, 120 s lifetimes).
         #[arg(long)]
         prefix: Option<Ipv6Addr>,
+        /// A NAT64 /96 announced with the PREF64 option (RFC 8781).
+        #[arg(long)]
+        pref64: Option<Ipv6Addr>,
         /// Advertisements to send (a flood), `interval_us` apart.
         #[arg(long, default_value_t = 1)]
         count: u32,
@@ -365,6 +369,7 @@ fn run(cli: Cli) -> Result<()> {
                 lifetime,
                 flags,
                 prefix,
+                pref64,
                 count,
                 interval_us,
             } => agent::send_ra(
@@ -373,6 +378,7 @@ fn run(cli: Cli) -> Result<()> {
                     lifetime,
                     flags,
                     prefix,
+                    pref64,
                 },
                 count,
                 Duration::from_micros(interval_us),

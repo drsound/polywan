@@ -1,0 +1,347 @@
+//! Discovery's detections over the observed system (design note 12 D9,
+//! PK12-D14): a downlink's connected prefix missing from the main table
+//! (FR-DISC-8), a probe target that became local (FR-PROBE-2), an IPv4
+//! default only through translation (FR-DISC-10) and a family an uplink
+//! offers without the configuration enabling it (FR-ROUTE-11). Pure: each
+//! condition is computed once here, rendered by `checks` for startup and
+//! `check-config` and as [`Detection`]s for the status, where every pass
+//! (the end of the Observer's coalescing) evaluates them again; none of
+//! them changes routing or health.
+
+use std::net::IpAddr;
+
+use ipnet::IpNet;
+use netlink_packet_route::route::RouteType;
+
+use super::Detection;
+use crate::checks::LocalAddress;
+use crate::config::Resolved;
+use crate::config::Target;
+use crate::discover;
+use crate::doc::{Code, Object, ObjectKind};
+use crate::identify::{Block, Identification};
+use crate::model::{Family, UplinkId};
+use crate::netlink::msg::{ObservedAddress, ObservedRoute, TABLE_MAIN};
+use crate::system::System;
+
+/// FR-DISC-8: a downlink's global addresses whose connected network is
+/// not in the main table through the downlink.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingPrefixes {
+    pub downlink: String,
+    /// Each address with its network.
+    pub missing: Vec<(IpAddr, IpNet)>,
+}
+
+/// The downlinks' missing prefixes; `notes`: the downlinks no device
+/// matches (nothing to check).
+pub fn missing_prefixes(
+    system: &System,
+    config: &Resolved,
+    identification: &Identification,
+    notes: &mut Vec<String>,
+) -> Vec<MissingPrefixes> {
+    let mut v = Vec::new();
+    for (k, downlink) in config.downlinks.iter().enumerate() {
+        let device = identification.device(Block::Downlink(k));
+        let Some(link) = device.and_then(|d| system.links.get(&d.index)) else {
+            notes.push(format!("downlink {}: no device matches it", downlink.identity));
+            continue;
+        };
+        let missing: Vec<(IpAddr, IpNet)> = system
+            .addresses
+            .values()
+            .filter(|a| a.index == link.index && a.global())
+            .filter(|a| a.prefix_len < crate::netlink::msg::host_len(a.address))
+            .filter_map(|a| {
+                let net = discover::network(a.address, a.prefix_len);
+                let covered = system.routes_in(a.family, TABLE_MAIN).any(|r| {
+                    r.destination == Some((net, a.prefix_len)) && r.nexthops.iter().any(|h| h.ifindex == link.index)
+                });
+                (!covered).then(|| (a.address, IpNet::new(net, a.prefix_len).expect("an address's prefix")))
+            })
+            .collect();
+        if !missing.is_empty() {
+            v.push(MissingPrefixes {
+                downlink: link.name.clone(),
+                missing,
+            });
+        }
+    }
+    v
+}
+
+impl MissingPrefixes {
+    fn networks(&self) -> String {
+        let mut nets: Vec<String> = self.missing.iter().map(|(_, n)| n.to_string()).collect();
+        nets.dedup();
+        nets.join(", ")
+    }
+
+    /// Its runtime detection: remedy first, then why.
+    pub fn detection(&self) -> Detection {
+        let d = &self.downlink;
+        let nets = self.networks();
+        let addresses = self
+            .missing
+            .iter()
+            .map(|(a, n)| format!("{a}/{}", n.prefix_len()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Detection {
+            code: Code::DownlinkPrefixMissing,
+            object: Object::new(ObjectKind::Downlink, d),
+            summary: format!("{d}: its network {nets} is missing from the main routing table"),
+            detail: format!(
+                "Configure {d}'s address {addresses} so that the route to its network is in the main table (without noprefixroute, and not in another table). Why: replies towards {nets} would follow a line's routing table to a provider instead of reaching {d}."
+            ),
+        }
+    }
+}
+
+/// Why a probe target is local (FR-PROBE-2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Locality {
+    /// An address of the router, on `interface`.
+    Router { interface: String },
+    /// Inside the connected network of a downlink's address.
+    Downlink { downlink: String, network: IpNet },
+}
+
+/// FR-PROBE-2: a configured probe target that is local to the router.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalTarget {
+    pub uplink: String,
+    pub family: Family,
+    pub target: Target,
+    pub locality: Locality,
+}
+
+/// The configured probe targets local to the router, with the addresses
+/// `locals` present now.
+pub fn local_targets(locals: &[LocalAddress], config: &Resolved, identification: &Identification) -> Vec<LocalTarget> {
+    let mut v = Vec::new();
+    for u in &config.uplinks {
+        for family in u.families() {
+            for t in u.health.targets(family) {
+                let a = t.addr();
+                let locality = if let Some(l) = locals.iter().find(|l| l.address == a) {
+                    Locality::Router {
+                        interface: l.interface.clone(),
+                    }
+                } else if let Some(l) = locals.iter().find(|l| {
+                    identification.downlinks().any(|(_, n)| n == l.interface)
+                        && discover::contains(l.address, l.prefix_len, a)
+                }) {
+                    Locality::Downlink {
+                        downlink: l.interface.clone(),
+                        network: IpNet::new(discover::network(l.address, l.prefix_len), l.prefix_len)
+                            .expect("an address's prefix"),
+                    }
+                } else {
+                    continue;
+                };
+                v.push(LocalTarget {
+                    uplink: u.name.clone(),
+                    family,
+                    target: *t,
+                    locality,
+                });
+            }
+        }
+    }
+    v
+}
+
+/// The runtime detections of `targets`: one per path, naming every local
+/// target of it (a detection's identity is its code and object).
+pub fn local_target_detections(targets: &[LocalTarget]) -> Vec<Detection> {
+    let mut v: Vec<Detection> = Vec::new();
+    for t in targets {
+        let (u, fam, key) = (&t.uplink, t.family.title(), t.family.key());
+        let why = match &t.locality {
+            Locality::Router { interface } => {
+                format!(
+                    "{} is an address of this router (on {interface}), which answers its probes itself",
+                    t.target
+                )
+            }
+            Locality::Downlink { downlink, network } => format!(
+                "{} is inside {network}, the network of {downlink}, so its probes test your local network rather than {u}",
+                t.target
+            ),
+        };
+        let object = Object::path(u, t.family);
+        match v.iter_mut().find(|d| d.object == object) {
+            Some(d) => {
+                d.summary += &format!(", {}", t.target);
+                d.detail += &format!(" Also: {why}.");
+            }
+            None => v.push(Detection {
+                code: Code::ProbeTargetLocal,
+                object,
+                summary: format!("{u}: {fam} probes no longer test the line: target {}", t.target),
+                detail: format!(
+                    "Replace it in {u}'s [uplink.health.{key}] targets with an address on the internet: the next start or reload refuses it. Why: {why}."
+                ),
+            }),
+        }
+    }
+    v
+}
+
+/// Whether a main-table route is a unicast default of `family` through
+/// the interface `index`.
+fn default_through(r: &ObservedRoute, index: u32) -> bool {
+    r.kind == RouteType::Unicast && r.is_default() && r.nexthops.iter().any(|h| h.ifindex == index)
+}
+
+/// FR-DISC-10: the uplinks that enable IPv4 and whose device has an IPv4
+/// default in main only through translation (a gateway of the other
+/// family), none native.
+pub fn translated_only(config: &Resolved, identification: &Identification, system: &System) -> Vec<UplinkId> {
+    config
+        .uplinks
+        .iter()
+        .filter(|u| u.path(Family::V4).is_some())
+        .filter(|u| {
+            let Some(d) = identification.device(Block::Uplink(u.id)) else {
+                return false;
+            };
+            let defaults: Vec<&ObservedRoute> = system
+                .routes_in(Family::V4, TABLE_MAIN)
+                .filter(|r| default_through(r, d.index))
+                .collect();
+            defaults.iter().any(|r| r.translated()) && !defaults.iter().any(|r| !r.translated())
+        })
+        .map(|u| u.id)
+        .collect()
+}
+
+/// FR-DISC-10's findings: `usable(id)` says whether an uplink's IPv4 path
+/// is usable (ready and up); the remedy names those of the other uplinks,
+/// and the configuration's way out only while the kill switch is off.
+pub fn translation_detections(
+    config: &Resolved,
+    identification: &Identification,
+    system: &System,
+    usable: impl Fn(UplinkId) -> bool,
+) -> Vec<Detection> {
+    translated_only(config, identification, system)
+        .into_iter()
+        .filter_map(|id| {
+            let u = config.uplink(id)?;
+            let name = &u.name;
+            let others: Vec<&str> = config
+                .uplinks
+                .iter()
+                .filter(|o| o.id != id && o.path(Family::V4).is_some() && usable(o.id))
+                .map(|o| o.name.as_str())
+                .collect();
+            let first = if others.is_empty() {
+                let mut s = format!("IPv4-only sites are unreachable through {name}.");
+                if !config.routing.overlay_kill_switch {
+                    s += &format!(
+                        " To let the system route IPv4 through {name}'s translation, remove [uplink.ipv4] from every line in the PolyWAN configuration; PolyWAN then no longer checks or fails over IPv4."
+                    );
+                }
+                s
+            } else {
+                format!(
+                    "IPv4 traffic uses {} while {name} offers IPv4 only through translation.",
+                    others.join(" and ")
+                )
+            };
+            Some(Detection {
+                code: Code::ClatUnsupported,
+                object: Object::path(name, Family::V4),
+                summary: format!("{name}: IPv4 only through translation (CLAT), not used"),
+                detail: format!(
+                    "{first} Why: {name}'s network is IPv6-only and NetworkManager translates IPv4 over IPv6 (CLAT), which this version of PolyWAN does not route."
+                ),
+            })
+        })
+        .collect()
+}
+
+/// RFC 7335's IPv4 service continuity prefix, the CLAT's own addresses
+/// (NetworkManager 1.58.1 gives its CLAT 192.0.0.5/32, scope global, with
+/// the default `via inet6` the router's link-local address on the same
+/// device, measured): never an address a provider offers.
+pub(crate) fn clat_address(a: &ObservedAddress) -> bool {
+    matches!(a.address, IpAddr::V4(v) if v.octets()[..3] == [192, 0, 0] && v.octets()[3] < 8)
+}
+
+/// FR-ROUTE-11: an uplink and a family it does not enable while it holds
+/// global addresses of the family or main has a default of the family
+/// through it (not through translation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferedFamily {
+    pub uplink: String,
+    pub family: Family,
+}
+
+/// The families offered on uplinks that do not enable them.
+pub fn offered_families(config: &Resolved, identification: &Identification, system: &System) -> Vec<OfferedFamily> {
+    let mut v = Vec::new();
+    for u in &config.uplinks {
+        let Some(d) = identification.device(Block::Uplink(u.id)) else {
+            continue;
+        };
+        for family in Family::ALL.into_iter().filter(|f| u.path(*f).is_none()) {
+            let addresses = system
+                .addresses
+                .values()
+                .any(|a| a.index == d.index && a.family == family && discover::usable(a) && !clat_address(a));
+            let default = system
+                .routes_in(family, TABLE_MAIN)
+                .any(|r| default_through(r, d.index) && !r.translated());
+            if addresses || default {
+                v.push(OfferedFamily {
+                    uplink: u.name.clone(),
+                    family,
+                });
+            }
+        }
+    }
+    v
+}
+
+/// FR-ROUTE-11's findings with the kill switch off (with it, FR-KS-6
+/// reports the same condition): `family_not_enabled` when no uplink
+/// enables the family, `line_family_unused` otherwise.
+pub fn family_detections(config: &Resolved, identification: &Identification, system: &System) -> Vec<Detection> {
+    if config.routing.overlay_kill_switch {
+        return Vec::new();
+    }
+    offered_families(config, identification, system)
+        .into_iter()
+        .map(|o| {
+            let (u, fam, key) = (&o.uplink, o.family.title(), o.family.key());
+            let object = Object {
+                family: Some(o.family),
+                ..Object::uplink(u)
+            };
+            let enabled = config.uplinks.iter().any(|x| x.path(o.family).is_some());
+            if enabled {
+                Detection {
+                    code: Code::LineFamilyUnused,
+                    object,
+                    summary: format!("{u} offers {fam}, not enabled for it"),
+                    detail: format!(
+                        "{u} offers {fam}, which is not enabled for {u} in the PolyWAN configuration, so {fam} connections use your other lines only. To use it, add an [uplink.{key}] section to {u}."
+                    ),
+                }
+            } else {
+                Detection {
+                    code: Code::FamilyNotEnabled,
+                    object,
+                    summary: format!("{u} offers {fam}, but no line has {fam} enabled"),
+                    detail: format!(
+                        "To use {fam} with PolyWAN, add an [uplink.{key}] section to each line that offers it, such as {u}. To silence this, turn {fam} off on {u}. Why: {u} offers {fam}, but no line has {fam} enabled in the PolyWAN configuration, so {fam} connections follow the system's own routes without PolyWAN's health checks and failover, and programs that prefer {fam} can hang when that line fails."
+                    ),
+                }
+            }
+        })
+        .collect()
+}

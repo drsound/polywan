@@ -19,6 +19,7 @@ use crate::model::{Family, UplinkId};
 use crate::netlink::msg::{ObservedRoute, TABLE_MAIN};
 use crate::system::System;
 
+pub mod discovery;
 pub mod routes;
 
 /// A detection over the observed system before it has a time (FR-ROUTE-9,
@@ -233,15 +234,15 @@ pub fn unmanaged_families(
             .and_then(|d| system.links.get(&d.index));
         for family in Family::ALL.into_iter().filter(|f| u.path(*f).is_none()) {
             let addresses = link.is_some_and(|l| {
-                system
-                    .addresses
-                    .values()
-                    .any(|a| a.index == l.index && a.family == family && discover::usable(a))
+                system.addresses.values().any(|a| {
+                    a.index == l.index && a.family == family && discover::usable(a) && !discovery::clat_address(a)
+                })
             });
+            // Not a route through translation (FR-ROUTE-11, FR-DISC-10).
             let default_route = link.is_some_and(|l| {
-                system
-                    .routes_in(family, TABLE_MAIN)
-                    .any(|r| r.destination.is_none() && r.nexthops.iter().any(|h| h.ifindex == l.index))
+                system.routes_in(family, TABLE_MAIN).any(|r| {
+                    r.destination.is_none() && !r.translated() && r.nexthops.iter().any(|h| h.ifindex == l.index)
+                })
             });
             let rejected = rejected(u.id, family);
             if addresses || default_route || rejected {
@@ -724,5 +725,116 @@ mod tests {
         assert_eq!(sh.items.len(), 1, "{sh:?}");
         assert_eq!(sh.items[0].object.name.as_str(), "nas");
         assert!(sh.items[0].message.contains("connections to 192.168.100.0/24 follow"));
+    }
+
+    /// Design note 12 D9: discovery's detections over the view (FR-DISC-8,
+    /// FR-PROBE-2, FR-DISC-10, FR-ROUTE-11), their objects and remedies.
+    #[test]
+    fn discovery_detections() {
+        use discovery::*;
+        let off = |c: &str| config::resolved_lifting(&c.replace("overlay_kill_switch = true", ""), LIFT);
+        let identify = |c: &Resolved, s: &System| crate::identify::identify(c, &s.links, &Default::default());
+        // FR-DISC-8: the downlink's prefix missing, then present.
+        let cfg = off(BASE);
+        let s = system(Vec::new(), &[(4, "192.168.1.1/24")]);
+        let m = missing_prefixes(&s, &cfg, &identify(&cfg, &s), &mut Vec::new());
+        assert_eq!(m.len(), 1);
+        let d = m[0].detection();
+        assert_eq!(d.code, Code::DownlinkPrefixMissing);
+        assert_eq!(
+            d.summary,
+            "lan: its network 192.168.1.0/24 is missing from the main routing table"
+        );
+        assert!(
+            d.detail.starts_with("Configure lan's address 192.168.1.1/24 so that"),
+            "{}",
+            d.detail
+        );
+        let s = system(vec![route(Some("192.168.1.0/24"), 4, None)], &[(4, "192.168.1.1/24")]);
+        assert!(missing_prefixes(&s, &cfg, &identify(&cfg, &s), &mut Vec::new()).is_empty());
+        // FR-PROBE-2: one detection per path naming both local targets.
+        let targets = off(&BASE.replacen(
+            "priority = 1\n[uplink.ipv4]\n",
+            "priority = 1\n[uplink.ipv4]\n[uplink.health.ipv4]\ntargets = [\"icmp:203.0.113.9\", \"icmp:198.51.100.50\", \"icmp:8.8.8.8\"]\n",
+            1,
+        ));
+        let s = system(Vec::new(), &[(4, "198.51.100.1/24"), (3, "203.0.113.9/32")]);
+        let t = local_targets(&crate::checks::local_addresses(&s), &targets, &identify(&targets, &s));
+        assert_eq!(t.len(), 2, "{t:?}");
+        let d = local_target_detections(&t);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].object, Object::path("a", Family::V4));
+        assert_eq!(
+            d[0].summary,
+            "a: IPv4 probes no longer test the line: target icmp:203.0.113.9, icmp:198.51.100.50"
+        );
+        assert!(d[0].detail.contains("on wanb"), "{}", d[0].detail);
+        assert!(
+            d[0].detail.contains("inside 198.51.100.0/24, the network of lan"),
+            "{}",
+            d[0].detail
+        );
+        // FR-DISC-10: a's IPv4 default only through translation; the
+        // remedy names b while b's IPv4 path is usable.
+        let clat = route(None, 2, None);
+        let clat = ObservedRoute {
+            nexthops: vec![ObservedHop {
+                gateway: Some("fe80::1".parse().unwrap()),
+                ..clat.nexthops[0]
+            }],
+            ..clat
+        };
+        let s = system(vec![clat.clone()], &[(2, "192.0.0.5/32"), (2, "2001:db8::5/64")]);
+        let i = identify(&cfg, &s);
+        assert_eq!(translated_only(&cfg, &i, &s), vec![UplinkId::new(1).unwrap()]);
+        let d = translation_detections(&cfg, &i, &s, |_| true);
+        assert_eq!(d[0].object, Object::path("a", Family::V4));
+        assert!(
+            d[0].detail.starts_with(
+                "IPv4 traffic uses b while a offers IPv4 only through translation. Why: a's network is IPv6-only"
+            ),
+            "{}",
+            d[0].detail
+        );
+        let d = translation_detections(&cfg, &i, &s, |_| false);
+        assert!(d[0].detail.starts_with("IPv4-only sites are unreachable through a. To let the system route IPv4 through a's translation, remove [uplink.ipv4]"), "{}", d[0].detail);
+        let ks = config::resolved_lifting(BASE, LIFT);
+        let d = translation_detections(&ks, &identify(&ks, &s), &s, |_| false);
+        assert!(
+            d[0].detail
+                .starts_with("IPv4-only sites are unreachable through a. Why:"),
+            "{}",
+            d[0].detail
+        );
+        // A native default beside it: nothing.
+        let s2 = system(vec![clat, route(None, 2, Some("192.0.2.1"))], &[]);
+        assert!(translated_only(&cfg, &identify(&cfg, &s2), &s2).is_empty());
+        // FR-ROUTE-11: a offers IPv6 (address), no line enables it; the
+        // CLAT's address and default are not IPv4 offered.
+        let f = family_detections(&cfg, &i, &s);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::FamilyNotEnabled);
+        assert_eq!(f[0].object.family, Some(Family::V6));
+        assert!(f[0].detail.starts_with(
+            "To use IPv6 with PolyWAN, add an [uplink.ipv6] section to each line that offers it, such as a."
+        ));
+        let v6 = off(&BASE.replacen(
+            "interface = \"wanb\"\npriority = 1\n[uplink.ipv4]\n",
+            "interface = \"wanb\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"none\"\n",
+            1,
+        ));
+        let f = family_detections(&v6, &identify(&v6, &s), &s);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::LineFamilyUnused);
+        assert_eq!(f[0].summary, "a offers IPv6, not enabled for it");
+        // IPv4 not enabled on a CLAT line: nothing for IPv4.
+        let v6only = off(&BASE.replacen(
+            "interface = \"wana\"\npriority = 1\n[uplink.ipv4]\n",
+            "interface = \"wana\"\npriority = 1\n[uplink.ipv6]\nnat = \"none\"\n",
+            1,
+        ));
+        assert!(offered_families(&v6only, &identify(&v6only, &s), &s).is_empty());
+        // With the kill switch, FR-KS-6 reports it instead.
+        assert!(family_detections(&ks, &identify(&ks, &s), &s).is_empty());
     }
 }

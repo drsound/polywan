@@ -523,6 +523,9 @@ pub struct Advertisement {
     pub lifetime: u16,
     pub flags: u8,
     pub prefix: Option<Ipv6Addr>,
+    /// A NAT64 prefix of length 96 announced with RFC 8781's PREF64
+    /// option (lifetime 1800 s), which NetworkManager's CLAT uses.
+    pub pref64: Option<Ipv6Addr>,
 }
 
 /// Sends `count` Router Advertisements to all nodes on `device`,
@@ -553,6 +556,14 @@ pub fn send_ra(device: &str, ra: &Advertisement, count: u32, interval: Duration)
         packet.extend_from_slice(&120u32.to_be_bytes());
         packet.extend_from_slice(&[0; 4]);
         packet.extend_from_slice(&prefix.octets());
+    }
+    if let Some(nat64) = ra.pref64 {
+        // RFC 8781 §4: type 38, length 2 (16 bytes), the scaled lifetime
+        // (units of 8 s, 13 bits) with the prefix length code (0: /96),
+        // then the prefix's first 96 bits.
+        packet.extend_from_slice(&[38, 2]);
+        packet.extend_from_slice(&((1800u16 / 8) << 3).to_be_bytes());
+        packet.extend_from_slice(&nat64.octets()[..12]);
     }
     let all_nodes = SocketAddr::V6(SocketAddrV6::new(
         Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1),

@@ -1005,31 +1005,19 @@ pub fn local_addresses(system: &System) -> Vec<LocalAddress> {
 /// would test the LAN rather than the internet. Checked against the
 /// addresses present when the configuration is validated.
 pub fn targets(locals: &[LocalAddress], config: &Resolved, identification: &Identification) -> Findings {
+    use crate::detect::discovery::Locality;
     let mut errors = Findings::default();
-    for u in &config.uplinks {
-        for family in u.families() {
-            for t in u.health.targets(family) {
-                let a = t.addr();
-                let object = || Object::path(&u.name, family);
-                if let Some(l) = locals.iter().find(|l| l.address == a) {
-                    errors.error(Code::ProbeTargetLocal, object(), format!(
-                        "uplink {}: the {family} probe target {t} is an address of the router ({}): the router would answer its probes itself (FR-PROBE-2)",
-                        u.name, l.interface
-                    ));
-                } else if let Some(l) = locals.iter().find(|l| {
-                    identification.downlinks().any(|(_, n)| n == l.interface)
-                        && discover::contains(l.address, l.prefix_len, a)
-                }) {
-                    errors.error(Code::ProbeTargetLocal, object(), format!(
-                        "uplink {}: the {family} probe target {t} is inside {}/{}, the network of downlink {}: its probes would test the LAN, not the internet (FR-PROBE-2)",
-                        u.name,
-                        discover::network(l.address, l.prefix_len),
-                        l.prefix_len,
-                        l.interface
-                    ));
-                }
-            }
-        }
+    for t in crate::detect::discovery::local_targets(locals, config, identification) {
+        let (u, family, target) = (&t.uplink, t.family, t.target);
+        let message = match &t.locality {
+            Locality::Router { interface } => format!(
+                "uplink {u}: the {family} probe target {target} is an address of the router ({interface}): the router would answer its probes itself (FR-PROBE-2)"
+            ),
+            Locality::Downlink { downlink, network } => format!(
+                "uplink {u}: the {family} probe target {target} is inside {network}, the network of downlink {downlink}: its probes would test the LAN, not the internet (FR-PROBE-2)"
+            ),
+        };
+        errors.error(Code::ProbeTargetLocal, Object::path(u, family), message);
     }
     errors
 }
@@ -1199,29 +1187,12 @@ pub fn identification(config: &Resolved, identification: &Identification) -> Fin
 /// FR-DISC-8: connected prefixes of the downlinks must be in main.
 pub fn downlinks(system: &System, config: &Resolved, identification: &Identification) -> Findings {
     let mut f = Findings::default();
-    for (k, downlink) in config.downlinks.iter().enumerate() {
-        let device = identification.device(crate::identify::Block::Downlink(k));
-        let Some(link) = device.and_then(|d| system.links.get(&d.index)) else {
-            f.notes
-                .push(format!("downlink {}: no device matches it", downlink.identity));
-            continue;
-        };
-        let d = &link.name;
-        for a in system
-            .addresses
-            .values()
-            .filter(|a| a.index == link.index && a.global())
-        {
-            let net = discover::network(a.address, a.prefix_len);
-            let covered = system.routes_in(a.family, TABLE_MAIN).any(|r| {
-                r.destination == Some((net, a.prefix_len)) && r.nexthops.iter().any(|h| h.ifindex == link.index)
-            });
-            if !covered && a.prefix_len < if a.address.is_ipv4() { 32 } else { 128 } {
-                f.warning(Code::DownlinkPrefixMissing, Object::new(ObjectKind::Downlink, d), format!(
-                    "downlink {d}: the prefix {net}/{} is not in the main table; replies towards it would follow a path table to a provider (FR-DISC-8)",
-                    a.prefix_len
-                ));
-            }
+    for m in crate::detect::discovery::missing_prefixes(system, config, identification, &mut f.notes) {
+        let d = &m.downlink;
+        for (_, net) in &m.missing {
+            f.warning(Code::DownlinkPrefixMissing, Object::new(ObjectKind::Downlink, d), format!(
+                "downlink {d}: the prefix {net} is not in the main table; replies towards it would follow a path table to a provider (FR-DISC-8)"
+            ));
         }
     }
     f

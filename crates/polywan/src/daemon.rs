@@ -2328,6 +2328,27 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     // FR-KS-1, FR-KS-6 and FR-POL-6's lists (design D13).
     f.extend(detect::unmanaged_egress(cfg, &identification, &system));
     f.extend(detect::kill_switch_families(cfg, &identification, &system, true));
+    // FR-DISC-10 (without the running daemon's health: every IPv4 path
+    // ready counts as usable) and FR-ROUTE-11 (design note 12 D9).
+    let ready_v4 = |u: UplinkId| {
+        discovered
+            .get(&PathKey {
+                uplink: u,
+                family: Family::V4,
+            })
+            .is_some_and(|d| d.ready.is_ok())
+    };
+    f.extend(detect::findings(&detect::discovery::translation_detections(
+        cfg,
+        &identification,
+        &system,
+        ready_v4,
+    )));
+    f.extend(detect::findings(&detect::discovery::family_detections(
+        cfg,
+        &identification,
+        &system,
+    )));
     f.extend(detect::lost_destinations(cfg, &identification, &system));
     f.extend(detect::shadowed(cfg, &system));
     // FR-ROUTE-9, FR-ROUTE-10 (design note 9 D7 to D9).
@@ -7021,6 +7042,7 @@ impl Daemon {
         ));
         found.extend(self.vpn.detections().cloned());
         found.extend(self.offload_routing());
+        found.extend(self.discovery_detections());
         let Some(old) = refresh(&mut self.route_findings, &found) else {
             return;
         };
@@ -7039,6 +7061,33 @@ impl Daemon {
             self.recover(c.as_str());
         }
         self.status_dirty = true;
+    }
+
+    /// Discovery's detections over the view, at every pass (design note 12
+    /// D9): FR-DISC-8, FR-PROBE-2 (the target still probed), FR-DISC-10
+    /// with the IPv4 paths usable now, FR-ROUTE-11.
+    fn discovery_detections(&self) -> Vec<detect::Detection> {
+        use crate::detect::discovery as d;
+        let (cfg, id, system) = (&self.cfg, &self.identification, &self.system);
+        let mut found: Vec<detect::Detection> = d::missing_prefixes(system, cfg, id, &mut Vec::new())
+            .iter()
+            .map(d::MissingPrefixes::detection)
+            .collect();
+        found.extend(d::local_target_detections(&d::local_targets(
+            &checks::local_addresses(system),
+            cfg,
+            id,
+        )));
+        found.extend(d::translation_detections(cfg, id, system, |u| {
+            self.paths
+                .get(&PathKey {
+                    uplink: u,
+                    family: Family::V4,
+                })
+                .is_some_and(|p| p.machine.is_ready() && p.machine.is_up())
+        }));
+        found.extend(d::family_detections(cfg, id, system));
+        found
     }
 
     /// FR-OFL-7's routing causes over the view, at every pass: the
