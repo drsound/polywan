@@ -980,6 +980,109 @@ fn kernel_destroys_a_deleted_flowtable_before_nft_exits() -> Result<()> {
     Ok(())
 }
 
+/// The kernel behaviour behind a limit of retirements (night 2026-11-05,
+/// AS-24 on min), without PolyWAN: the flowtable's destruction repairs the
+/// conntrack timeout of each of its connections from the TCP state less
+/// the flowtable's TCP timeout (30 s), down to zero for LAST_ACK. Before
+/// 6.14 it does so also for a connection whose FIN already returned it to
+/// the normal path and whose entry the flowtable's garbage collection has
+/// not yet unlinked (up to a second; 6.1 repairs again, 6.6 and 6.12 have
+/// upstream d2d31ea8cd80's single repair): a connection whose two FINs
+/// passed in that second loses its conntrack entry at once, and its next
+/// packets are invalid. From 6.14 (upstream fdbaf5163331, 03428ca5cee9)
+/// such a connection keeps an entry, in CLOSE. Three accelerated TCP flows
+/// are closed at once with the client's last acknowledgement dropped
+/// (their entries stay in LAST_ACK), and the flowtable deleted 50 ms after,
+/// in four rounds; three more the same with the flowtable deleted 2.5 s
+/// after, once collected.
+/// A kernel whose behaviour disagrees (a distribution's backport) fails
+/// here; 6.6 to 6.13 are only reported (not measured).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn kernel_a_deleted_flowtable_ends_closing_connections_before_6_14() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let r = t.router();
+    let version = ::polywan::offload::kernel::Release::running().map(|k| k.version);
+    for u in [Uplink::A, Uplink::B] {
+        t.wait_for("the line's default route", Duration::from_secs(20), || {
+            Ok(t.os_default_route(u, fam)?.is_some())
+        })?;
+    }
+    r.sysctl_set("net.ipv4.ip_forward", "1")?;
+    let (a, b) = (Uplink::A.l3_iface(), Uplink::B.l3_iface());
+    r.nft(&format!(
+        "table inet m7knat {{\n  chain post {{\n    type nat hook postrouting priority 100; policy accept;\n    oifname {{ \"{a}\", \"{b}\" }} masquerade\n  }}\n}}\n"
+    ))?;
+    let table = format!(
+        "table inet m7k {{\n  flowtable f {{\n    hook ingress priority 0; devices = {{ lan, {a}, {b} }};\n  }}\n  chain fw {{\n    type filter hook forward priority 0; policy accept;\n    ip protocol tcp ct state established flow add @f\n  }}\n}}\n"
+    );
+    // The client's pure acknowledgements: its last one, after the server's
+    // FIN, never leaves.
+    let client = t.ns(Node::Client);
+    let drop_acks = format!(
+        "table inet m7kd {{\n  chain out {{\n    type filter hook output priority 0; policy accept;\n    tcp dport {} tcp flags & (fin | syn | rst | psh | ack) == ack drop\n  }}\n}}\n",
+        plan::TCP_PORT
+    );
+    // The flows to `dsts` closed, the flowtable deleted `after` that:
+    // how many of their entries remain 200 ms later.
+    let round = |dsts: &[IpAddr], after: Duration| -> Result<usize> {
+        r.nft(&table)?;
+        let flows = dsts
+            .iter()
+            .map(|d| t.start_flow(Node::Client, *d, Duration::from_millis(100)))
+            .collect::<Result<Vec<_>>>()?;
+        let entries = || -> Result<Vec<Entry>> {
+            Ok(conntrack(&t)?
+                .into_iter()
+                .filter(|e| e.original.protocol == IPPROTO_TCP && dsts.contains(&e.original.dst))
+                .collect())
+        };
+        t.wait_for("the flows accelerated", Duration::from_secs(10), || {
+            Ok(entries()?.iter().filter(|e| e.offloaded()).count() == dsts.len())
+        })?;
+        client.nft(&drop_acks)?;
+        // All closed at once: the collection that unlinks their flows runs
+        // once a second.
+        std::thread::scope(|s| {
+            let stops: Vec<_> = flows.into_iter().map(|f| s.spawn(move || f.stop())).collect();
+            stops.into_iter().try_for_each(|h| {
+                h.join()
+                    .map_err(|_| anyhow::anyhow!("a flow's stop panicked"))?
+                    .map(|_| ())
+            })
+        })?;
+        std::thread::sleep(after);
+        r.nft("delete table inet m7k\n")?;
+        std::thread::sleep(Duration::from_millis(200));
+        let left = entries()?.len();
+        client.nft("delete table inet m7kd\n")?;
+        Ok(left)
+    };
+    // Four rounds deleting soon: one collection between the closing and
+    // the deletion (about one round in five) saves that round's entries.
+    let servers = |first: u8| -> Vec<IpAddr> { (first..first + 3).map(|n| plan::server(fam, n)).collect() };
+    let soon = [1, 4, 7, 10]
+        .into_iter()
+        .map(|first| round(&servers(first), Duration::from_millis(50)))
+        .collect::<Result<Vec<_>>>()?;
+    let late = round(&servers(13), Duration::from_millis(2500))?;
+    let seen = format!(
+        "kernel {version:?}: entries left of 3, flowtable deleted 50 ms after the closing {soon:?}, 2.5 s after {late}"
+    );
+    eprintln!("{seen}");
+    assert_eq!(late, 3, "{seen}");
+    match version {
+        Some(v) if v < (6, 6, 0) => assert!(
+            soon.iter().any(|l| *l < 3),
+            "no closing connection lost its entry: {seen}"
+        ),
+        Some(v) if v >= (6, 14, 0) => assert!(soon.iter().all(|l| *l == 3), "{seen}"),
+        _ => {}
+    }
+    Ok(())
+}
+
 /// PLAT-6, FR-OFL-3 (design note 11b session 12): the kernel's PPPoE
 /// transmission by a flowtable, without PolyWAN. A TCP flow from the LAN
 /// leaves through provider C's PPPoE line under a flowtable listing the

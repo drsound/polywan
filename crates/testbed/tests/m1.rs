@@ -340,14 +340,21 @@ fn as24_foreign_mark_bits_are_preserved(fam: Family) -> Result<()> {
             c = polywan::foreign_bit(8)
         ),
     )?;
-    // Packets to the test servers: with the foreign bits and a path in
-    // both marks; or invalid ones, which PolyWAN leaves alone (§4.7): foreign
-    // bit kept, no path. Nothing else.
+    // Packets from the LAN to the test servers: with the foreign bits and a
+    // path in both marks; or invalid ones, which PolyWAN leaves alone
+    // (§4.7): foreign bit kept, no path. Nothing else. The router's own
+    // packets are not the other table's: before 6.14, a retirement (the
+    // tables added here cause one, the connections' neighbours another)
+    // can end the conntrack entry of a connection that is closing, and the
+    // server's FIN that follows, invalid and never translated back, reaches
+    // the router's TCP stack, which answers with a reset that never had the
+    // bits (min, 2026-11-05; m7's
+    // kernel_a_deleted_flowtable_ends_closing_connections_before_6_14).
     let (nm, m) = (!polywan::mask(), polywan::mask());
     let (p, c) = (polywan::foreign_bit(0), polywan::foreign_bit(8));
     let (ipk, srv) = (ip(fam), servers_prefix(fam));
     t.router().nft(&format!(
-        "table inet t_as24 {{\n  counter total {{}}\n  counter kept {{}}\n  counter skipped {{}}\n  counter other {{}}\n  chain post {{\n    type filter hook postrouting priority 300; policy accept;\n    oifname {{ \"wana\", \"wanb\" }} {ipk} daddr {srv} jump count\n  }}\n  chain count {{\n    counter name total\n    meta mark & {nm:#010x} == {p:#010x} meta mark & {m:#010x} != 0 ct mark & {c:#010x} == {c:#010x} ct mark & {m:#010x} != 0 counter name kept return\n    ct state invalid meta mark & {nm:#010x} == {p:#010x} meta mark & {m:#010x} == 0 counter name skipped return\n    counter name other\n  }}\n}}\n"
+        "table inet t_as24 {{\n  counter total {{}}\n  counter kept {{}}\n  counter skipped {{}}\n  counter other {{}}\n  chain post {{\n    type filter hook postrouting priority 300; policy accept;\n    iifname \"lan\" oifname {{ \"wana\", \"wanb\" }} {ipk} daddr {srv} jump count\n  }}\n  chain count {{\n    counter name total\n    meta mark & {nm:#010x} == {p:#010x} meta mark & {m:#010x} != 0 ct mark & {c:#010x} == {c:#010x} ct mark & {m:#010x} != 0 counter name kept return\n    ct state invalid meta mark & {nm:#010x} == {p:#010x} meta mark & {m:#010x} == 0 counter name skipped return\n    counter name other\n  }}\n}}\n"
     ))?;
     let r = t.connect_many(Node::Client, fam, 20, 100, false)?;
     assert!(r.iter().all(|c| c.outcome == Outcome::Ok), "{:?}", tally(&r));
