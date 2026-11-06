@@ -449,8 +449,19 @@ pub fn epoch_ns() -> u64 {
     *EPOCH.get_or_init(|| clock_ns(ClockId::CLOCK_MONOTONIC))
 }
 
+/// Now, in the milliseconds of [`Packet::ms`]: marks to place a test's
+/// steps among the frames.
+pub fn now_ms() -> u64 {
+    clock_ns(ClockId::CLOCK_MONOTONIC).saturating_sub(epoch_ns()) / 1_000_000
+}
+
 fn clock_ns(clock: ClockId) -> u64 {
-    clock_gettime(clock).map_or(0, |t| t.tv_sec() as u64 * 1_000_000_000 + t.tv_nsec() as u64)
+    clock_gettime(clock).map_or(0, |t| ns(&t))
+}
+
+/// A time in nanoseconds.
+fn ns(t: &nix::sys::time::TimeSpec) -> u64 {
+    t.tv_sec() as u64 * 1_000_000_000 + t.tv_nsec() as u64
 }
 
 /// The `capture` agent: frames of `ifaces` (every interface but `lo` when
@@ -551,7 +562,7 @@ pub fn agent(out: &Path, ifaces: &[String], direction: Direction, epoch_ns: u64)
                         match c {
                             ControlMessageOwned::RxqOvfl(d) => drops = drops.max(d),
                             ControlMessageOwned::ScmTimestampns(ts) => {
-                                kernel_ns = ts.tv_sec() as u64 * 1_000_000_000 + ts.tv_nsec() as u64;
+                                kernel_ns = ns(&ts);
                             }
                             _ => {}
                         }

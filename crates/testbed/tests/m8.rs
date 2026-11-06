@@ -1552,10 +1552,9 @@ fn as81_short_carrier_losses_return_at_once(fam: Family) -> Result<()> {
                 f.log()
                     .contains("after less than a minute up since the line last came back")
             );
-            // A minute `up` since the `rise`, on the safe side: taken once
-            // the change was seen.
-            let risen = Instant::now();
-            std::thread::sleep(Duration::from_secs(60).saturating_sub(risen.elapsed()));
+            // A minute `up` since the `rise`, on the safe side: counted
+            // from when the change was seen.
+            std::thread::sleep(Duration::from_secs(60));
             renew_paused(&t, fam)?;
         }
         let cursor = carrier_loss(&t, &f, gap, || {
@@ -1625,8 +1624,7 @@ fn as81_the_deciding_round_fails(fam: Family) -> Result<()> {
     let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || Ok(()))?;
     wait_risen(&f, fam, cursor, "up less than a minute since its rise")?;
     // A minute `up` since this `rise`, for the next hold.
-    let risen = Instant::now();
-    std::thread::sleep(Duration::from_secs(60).saturating_sub(risen.elapsed()));
+    std::thread::sleep(Duration::from_secs(60));
     renew_paused(&t, fam)?;
     // The echoes to one target dropped during the loss.
     let drop = format!(

@@ -1927,10 +1927,9 @@ fn as25_notification_tests() -> Result<()> {
 /// limit shortened to 12 s: while B's carrier flaps every 2 s for 60 s, B's
 /// first loss returns through the roaming hold, the next one, with B `up`
 /// less than a minute since that return, takes it down (owner's decision
-/// 30), and with
-/// `rise = 5` 2 s of carrier never bring it back: up once after the
-/// flapping; the emails carry these events within the
-/// coalescing window, with their headers. Then, with `max_per_hour = 3`
+/// 30), and with `rise = 5` 2 s of carrier never bring it back: up once
+/// after the flapping; the emails carry these events within the coalescing
+/// window, with their headers. Then, with `max_per_hour = 3`
 /// and events every second, every 12 s window holds at most three
 /// notifications and one suppression notice, and a notification after the
 /// window reports the suppressed ones. Notification tests, one while a
