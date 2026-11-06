@@ -25,7 +25,7 @@
 # Debian 12 image of the minimum environment (nftables 1.0.6).
 # netns-current: the namespace suite on this host, then the scenarios under
 # the packaged unit (AS-34) with the same binaries, also when the first
-# part failed. netns-minimum: the suite in a virtme-ng machine booted with
+# part failed; each part ends with its timing phase (run-suite.sh). netns-minimum: the suite in a virtme-ng machine booted with
 # the kernel of ROOTFS (CI), or on this host when it is the minimum
 # environment itself (Linux 6.1, nftables 1.0.6). Arguments other than
 # --vm and --host go to tests/vm/run-suite.sh (--bindir DIR runs binaries

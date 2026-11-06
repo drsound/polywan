@@ -75,6 +75,21 @@ pub fn gateway_warning(default: Duration) -> Duration {
     delay.unwrap_or(default)
 }
 
+/// `POLYWAN_TEST_HOLD_REPEAT_MS`: how long a path that returned through
+/// the roaming hold must be `up` before a loss of carrier is held again,
+/// in milliseconds, instead of `default` (a minute, `hold::REPEAT_MS`), so
+/// that AS-81 need not wait minutes; `hold`'s unit tests cover the minute.
+#[cfg(feature = "test-hooks")]
+pub fn hold_repeat_ms(default: u64) -> u64 {
+    static REPEAT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let repeat = *REPEAT.get_or_init(|| {
+        std::env::var("POLYWAN_TEST_HOLD_REPEAT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    });
+    repeat.unwrap_or(default)
+}
+
 /// `POLYWAN_TEST_EVIDENCE_SIZE`: the evidence sets' size instead of
 /// `default`, so that AS-72 fills one with a few connections (design note
 /// 11 D12): a set filled by another program is lost at the retirement its
@@ -361,6 +376,11 @@ pub fn tailscale_socket(default: &str) -> std::path::PathBuf {
 
 #[cfg(not(feature = "test-hooks"))]
 pub fn gateway_warning(default: Duration) -> Duration {
+    default
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn hold_repeat_ms(default: u64) -> u64 {
     default
 }
 

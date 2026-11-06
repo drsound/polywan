@@ -268,18 +268,6 @@ fn hold_line(t: &Topology, fam: Family) -> Result<()> {
     }
 }
 
-/// After a wait of a minute (owner's decision 30), A's paused DHCPv4 client
-/// renews its lease and stops again: the 2 minutes the pause leaves the
-/// address would end during the next loss. Settled before it.
-fn renew_paused(t: &Topology, fam: Family) -> Result<()> {
-    if fam == Family::V4 {
-        t.dhcp_resume(Uplink::A)?;
-        t.dhcp_pause(Uplink::A)?;
-        std::thread::sleep(Duration::from_secs(1));
-    }
-    Ok(())
-}
-
 /// Checks the steps' effect on A: never down since `after`, its routes in
 /// table T + 1 never deleted (`mon`), retention edges as expected.
 fn never_withdrawn(f: &Polywan, fam: Family, after: u64, mon: &testbed::netns::Monitor, what: &str) -> Result<()> {
@@ -1521,6 +1509,21 @@ fn wait_risen(f: &Polywan, fam: Family, cursor: u64, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// How long a path that returned through the roaming hold must be `up`
+/// before a loss is held again, under the test hook
+/// `POLYWAN_TEST_HOLD_REPEAT_MS`: a minute for users (owner's decision 30,
+/// `hold::REPEAT_MS`, covered by `hold`'s unit tests). Short enough that A's
+/// paused DHCPv4 lease (2 minutes) outlasts the scenarios that wait for it.
+const HOLD_REPEAT: Duration = Duration::from_secs(10);
+
+/// The daemon with `config` and the hold's [`HOLD_REPEAT`].
+fn start_short_repeat(t: &Topology, config: &str) -> Result<Polywan> {
+    let mut f = t.prepare_polywan(config)?;
+    f.set_env("POLYWAN_TEST_HOLD_REPEAT_MS", &HOLD_REPEAT.as_millis().to_string());
+    f.start(t)?;
+    Ok(f)
+}
+
 per_family!(as81_short_carrier_losses_return_at_once);
 
 /// AS-81 (FR-HEALTH-3): A's carrier dropped for 0.3 s and for 3 s with its
@@ -1528,34 +1531,33 @@ per_family!(as81_short_carrier_losses_return_at_once);
 /// loss, A `up` at once with `carrier_restored` and back among the
 /// balancing members within 1 s; its immediate round passes and keeps it.
 /// Once A has returned through the hold, a loss before A has been `up` a
-/// minute without interruption needs `rise` (owner's decision 30): the 3 s
-/// loss runs first 5 s after the 0.3 s one's return, then once A has been
-/// `up` a minute since its `rise`.
+/// minute ([`HOLD_REPEAT`] here) without interruption needs `rise` (owner's
+/// decision 30): the 3 s loss runs first 5 s after the 0.3 s one's return,
+/// then once A has been `up` that long since its `rise`.
 fn as81_short_carrier_losses_return_at_once(fam: Family) -> Result<()> {
     let t = topology();
     if fam == Family::V4 {
         // udhcpc's renewal replaces A's default route every minute.
         t.dhcp_pause(Uplink::A)?;
     }
-    let f = t.start_polywan(&config(fam, &ab(), ""))?;
+    let f = start_short_repeat(&t, &config(fam, &ab(), ""))?;
     f.wait_installed(&t)?;
     wait_up(&t, &f, fam)?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
     let mut returned = Instant::now();
     for gap in [Duration::from_millis(300), Duration::from_secs(3)] {
         if gap >= Duration::from_secs(1) {
-            // Within the minute, 5 s after the return: no hold.
+            // Within the repeat, 5 s after the return: no hold.
             std::thread::sleep(Duration::from_secs(5).saturating_sub(returned.elapsed()));
             let cursor = carrier_loss(&t, &f, gap, || Ok(()))?;
-            wait_risen(&f, fam, cursor, "within a minute of the last return")?;
+            wait_risen(&f, fam, cursor, "within the repeat of the last return")?;
             assert!(
                 f.log()
                     .contains("after less than a minute up since the line last came back")
             );
-            // A minute `up` since the `rise`, on the safe side: counted
+            // The repeat `up` since the `rise`, on the safe side: counted
             // from when the change was seen.
-            std::thread::sleep(Duration::from_secs(60));
-            renew_paused(&t, fam)?;
+            std::thread::sleep(HOLD_REPEAT);
         }
         let cursor = carrier_loss(&t, &f, gap, || {
             if gap >= Duration::from_secs(1) {
@@ -1590,8 +1592,9 @@ per_family!(as81_the_deciding_round_fails);
 /// dropped instead, a round that passes reachability but violates
 /// `max_loss` (RTT needs more replies than a round gives):
 /// `quality_degraded`. Between the two, owner's decision 30 with A back by
-/// `rise` after its held return: a loss over a minute after that return
-/// but less than a minute after the `rise` needs `rise`.
+/// `rise` after its held return: a loss over a minute ([`HOLD_REPEAT`]
+/// here) after that return but less than that after the `rise` needs
+/// `rise`.
 fn as81_the_deciding_round_fails(fam: Family) -> Result<()> {
     let t = topology();
     if fam == Family::V4 {
@@ -1600,7 +1603,7 @@ fn as81_the_deciding_round_fails(fam: Family) -> Result<()> {
     // One round's samples evaluate the gates: the window starts empty at
     // the return (FR-PROBE-5).
     let health = HealthSpec::fast().with("quality_min_samples = 1\n[health.quality]\nmax_loss = 0.2\n");
-    let mut f = t.start_polywan(&polywan::config(&ab(), &[fam], &health, "", ""))?;
+    let mut f = start_short_repeat(&t, &polywan::config(&ab(), &[fam], &health, "", ""))?;
     f.wait_installed(&t)?;
     wait_up(&t, &f, fam)?;
     let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || t.upstream_down(Uplink::A))?;
@@ -1610,22 +1613,21 @@ fn as81_the_deciding_round_fails(fam: Family) -> Result<()> {
     // One round (two attempts of 300 ms), not `fall` rounds.
     let took = restored.elapsed();
     assert!(took <= Duration::from_millis(1_500), "{fam}: down after {took:?}");
-    // A `down` long enough that its `rise` ends well after the return.
-    std::thread::sleep(Duration::from_secs(20).saturating_sub(restored.elapsed()));
+    // A `down` long enough that its `rise` ends well over the repeat after
+    // the return.
+    std::thread::sleep((HOLD_REPEAT * 2).saturating_sub(restored.elapsed()));
     t.upstream_up(Uplink::A)?;
     // The window of lost samples clears, then `rise`.
     f.wait_path_where(&t, "a", fam, "up", Duration::from_secs(30), |p| p["state"] == "up")?;
     let risen = Instant::now();
-    // Over a minute since the held return, under one since the `rise`.
-    std::thread::sleep(Duration::from_secs(61).saturating_sub(restored.elapsed()));
-    renew_paused(&t, fam)?;
+    // Over the repeat since the held return, under it since the `rise`.
+    std::thread::sleep((HOLD_REPEAT + Duration::from_secs(1)).saturating_sub(restored.elapsed()));
     let up = risen.elapsed();
-    anyhow::ensure!(up <= Duration::from_secs(50), "{fam}: A up {up:?} already");
+    anyhow::ensure!(up <= HOLD_REPEAT / 2, "{fam}: A up {up:?} already");
     let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || Ok(()))?;
-    wait_risen(&f, fam, cursor, "up less than a minute since its rise")?;
-    // A minute `up` since this `rise`, for the next hold.
-    std::thread::sleep(Duration::from_secs(60));
-    renew_paused(&t, fam)?;
+    wait_risen(&f, fam, cursor, "up less than the repeat since its rise")?;
+    // The repeat `up` since this `rise`, for the next hold.
+    std::thread::sleep(HOLD_REPEAT);
     // The echoes to one target dropped during the loss.
     let drop = format!(
         "{} daddr {} {} type echo-request drop",

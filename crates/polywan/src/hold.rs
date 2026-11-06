@@ -32,9 +32,10 @@ pub const REPEAT_MS: u64 = 60_000;
 
 /// Whether a loss of carrier at `boottime_ms` comes too soon to be held:
 /// the path has returned through the hold in this run (`returned`) and has
-/// been `up` since `up_since_ms` for less than [`REPEAT_MS`].
+/// been `up` since `up_since_ms` for less than [`REPEAT_MS`] (shorter
+/// under the test hook of AS-81).
 pub fn too_soon(returned: bool, up_since_ms: u64, boottime_ms: u64) -> bool {
-    returned && boottime_ms.saturating_sub(up_since_ms) < REPEAT_MS
+    returned && boottime_ms.saturating_sub(up_since_ms) < crate::test_hooks::hold_repeat_ms(REPEAT_MS)
 }
 
 /// A path's roaming hold, from its loss of carrier.

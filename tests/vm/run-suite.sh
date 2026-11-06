@@ -18,6 +18,13 @@
 # says otherwise. --installed starts the daemon and the
 # unit that the polywan package installed instead of the suite's (AS-34
 # against the package, tests/package/lifecycle.sh).
+#
+# The timing phase: the scenarios of $timing below, whose tight bounds
+# (SPEC.md §14.3) a loaded machine exceeds, are left out of the scenarios'
+# run and run after it, one at a time, the masks one after another, with
+# nothing else running; their bounds are the same. With TEST-ARGS (a
+# filter, for example) there is no timing phase: the scenarios run as the
+# arguments say.
 set -eu
 
 mode=host
@@ -80,25 +87,75 @@ else
     [ -x "$bindir/$t" ] || { echo "test executable $t was not built" >&2; exit 1; }
   done
 fi
+scenarios="m1 m2 m3 m4 m5 m6 m7 m8"
+# The timing phase's scenarios: BINARY TEST, where TEST matches the test's
+# name as libtest's filters do (a substring: both families of a scenario).
+timing="
+m1 as10_lease_change_updates_artifacts_within_a_second
+m1 as17_third_party_deletions_are_repaired
+m1 as17_tables_trials_and_settings_are_repaired
+m1 as27_an_added_uplink_gets_its_settings_during_another_backoff
+m1 as27_disabling_sysctl_management_drops_the_backoffs
+m2 fr_disc_5_advertisement_flood
+m5 as64_a_wireguard_overlay_takes_the_default_stage
+m5 as69_the_kill_switch_lifecycle_under_traffic
+m7 kernel_a_deleted_flowtable_ends_closing_connections_before_6_14
+m8 as83_router_advertisements_refresh_shorten_revoke_and_expire
+"
+# timing_args BINARY [OPTION]: BINARY's timing tests, each after OPTION.
+timing_args() {
+  printf '%s\n' "$timing" | while read -r b n; do
+    if [ "$b" = "$1" ]; then printf ' %s %s' "${2:-}" "$n"; fi
+  done
+}
+# Every timing test exists: a renamed one would leave the phase silently.
+printf '%s\n' "$timing" | while read -r b n; do
+  [ -z "$b" ] || "$bindir/$b" --list --ignored "$n" | grep -q ': test$' \
+    || { echo "timing phase: $b has no test $n" >&2; exit 1; }
+done
 if [ "$mode" = build ]; then
   echo "$bindir"
   exit 0
 fi
-scenarios="m1 m2 m3 m4 m5 m6 m7 m8"
+# bulk: the scenarios' run, without the timing phase's (none with TEST-ARGS).
+if [ $# -eq 0 ]; then bulk=bulk; else bulk=all; fi
 sudo=
 [ "$(id -u)" -eq 0 ] || sudo=sudo
 daemon=$bindir/polywan
 unit_file=
-m1() { # m1 MASK TEST-ARGS...: every scenario binary, whatever fails
-  m1_mask=$1
-  shift
+# m1 MASK PHASE TEST-ARGS...: every scenario binary, whatever fails;
+# PHASE all runs every scenario, bulk all but the timing phase's, timing
+# only those, one at a time.
+m1() {
+  m1_mask=$1 m1_phase=$2
+  shift 2
   m1_status=0
   for s in $scenarios; do
+    case $m1_phase in
+      all) sel= ;;
+      bulk) sel=$(timing_args "$s" --skip) ;;
+      timing)
+        sel=$(timing_args "$s")
+        [ -n "$sel" ] || continue
+        sel="$sel --test-threads=1"
+        ;;
+    esac
+    # shellcheck disable=SC2086 # $sel: test names and options, split
     $sudo env POLYWAN_TESTBED_BIN="$bindir/polywan-testbed" POLYWAN_DAEMON_BIN="$daemon" \
       ${unit_file:+"POLYWAN_TEST_UNIT=$unit_file"} POLYWAN_TEST_FWMARK_MASK="$m1_mask" \
-      "$bindir/$s" --ignored "$@" || m1_status=1
+      "$bindir/$s" --ignored $sel "$@" || m1_status=1
   done
   return $m1_status
+}
+# timing_phase: the timing phase over $masks, whatever fails.
+timing_phase() {
+  [ $bulk = bulk ] || return 0
+  tp_status=0
+  for mask in $masks; do
+    echo "== timing phase with fwmark_mask $mask"
+    m1 "$mask" timing || tp_status=1
+  done
+  return $tp_status
 }
 if [ -n "$unit" ]; then
   # systemd as PID 1 is needed: not in the virtme-ng guest.
@@ -112,10 +169,12 @@ if [ -n "$unit" ]; then
     daemon=/usr/bin/polywan unit_file=/usr/lib/systemd/system/polywan.service
   fi
   status=0
-  for mask in ${POLYWAN_TEST_MASKS:-0x00ff0000}; do
+  masks=${POLYWAN_TEST_MASKS:-0x00ff0000}
+  for mask in $masks; do
     echo "== M1 to M4 and unit scenarios under the unit with fwmark_mask $mask"
-    m1 "$mask" "$@" || status=1
+    m1 "$mask" $bulk "$@" || status=1
   done
+  timing_phase || status=1
   exit $status
 fi
 # The M1 to M4 scenarios run once per fwmark_mask (AS-43: offsets 16, 0
@@ -123,16 +182,28 @@ fi
 # POLYWAN_PARALLEL_MASKS=1 runs them at the same time.
 masks=${POLYWAN_TEST_MASKS:-"0x00ff0000 0x000000ff 0xff000000"}
 m1_in_vm=
+vm_env() { echo "POLYWAN_TESTBED_BIN=/mnt/polywan-testbed POLYWAN_DAEMON_BIN=/mnt/polywan POLYWAN_TEST_FWMARK_MASK=$1"; }
 for mask in $masks; do
-  m1_in_vm="$m1_in_vm && echo '== M1 to M4 scenarios with fwmark_mask $mask'"
+  m1_in_vm="$m1_in_vm; echo '== M1 to M4 scenarios with fwmark_mask $mask'"
   for s in $scenarios; do
-    m1_in_vm="$m1_in_vm && POLYWAN_TESTBED_BIN=/mnt/polywan-testbed POLYWAN_DAEMON_BIN=/mnt/polywan POLYWAN_TEST_FWMARK_MASK=$mask /mnt/$s --ignored --test-threads=${VM_TEST_THREADS:-2} $*"
+    skips=
+    [ $bulk = all ] || skips=$(timing_args "$s" --skip)
+    m1_in_vm="$m1_in_vm; $(vm_env "$mask") /mnt/$s --ignored --test-threads=${VM_TEST_THREADS:-2}$skips $* || s=1"
   done
 done
+if [ $bulk = bulk ]; then
+  for mask in $masks; do
+    m1_in_vm="$m1_in_vm; echo '== timing phase with fwmark_mask $mask'"
+    for s in $scenarios; do
+      tests=$(timing_args "$s")
+      [ -z "$tests" ] || m1_in_vm="$m1_in_vm; $(vm_env "$mask") /mnt/$s --ignored --test-threads=1$tests || s=1"
+    done
+  done
+fi
 # They change rules and routes, so each runs in a private network namespace.
 kernel_in_vm=
 for t in $kernel_tests; do
-  kernel_in_vm="$kernel_in_vm unshare -n /mnt/$t --ignored --test-threads=1 &&"
+  kernel_in_vm="$kernel_in_vm unshare -n /mnt/$t --ignored --test-threads=1 || s=1;"
 done
 
 case $mode in
@@ -147,7 +218,7 @@ case $mode in
       # masks can run at the same time, each in its own process.
       out=$(mktemp -d)
       for mask in $masks; do
-        m1 "$mask" "$@" > "$out/$mask" 2>&1 &
+        m1 "$mask" $bulk "$@" > "$out/$mask" 2>&1 &
         echo $! > "$out/$mask.pid"
       done
       failed=0
@@ -157,13 +228,15 @@ case $mode in
         cat "$out/$mask"
       done
       rm -rf "$out"
-      [ $failed = 0 ]
     else
+      failed=0
       for mask in $masks; do
         echo "== M1 to M4 scenarios with fwmark_mask $mask"
-        m1 "$mask" "$@"
+        m1 "$mask" $bulk "$@" || failed=1
       done
     fi
+    timing_phase || failed=1
+    [ $failed = 0 ]
     ;;
   vm)
     rootfs=$(cd "$rootfs" && pwd)
@@ -182,7 +255,7 @@ case $mode in
     # close-on-exec (the daemon found 4 to 7 under virtme-ng 1.35), which
     # the daemon refuses with hooks or email configured (FR-HOOK-3): they
     # are listed, then closed (dash keeps the script itself above 9).
-    printf '%s\n' "ls -l /proc/\$\$/fd; exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; uname -r && nft --version && chmod 0755 /run && cd /tmp &&$kernel_in_vm POLYWAN_TESTBED_BIN=/mnt/polywan-testbed /mnt/netns --ignored --test-threads=${VM_TEST_THREADS:-2} $* $m1_in_vm" \
+    printf '%s\n' "ls -l /proc/\$\$/fd; exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; uname -r && nft --version && chmod 0755 /run && cd /tmp || exit 1; s=0;$kernel_in_vm POLYWAN_TESTBED_BIN=/mnt/polywan-testbed /mnt/netns --ignored --test-threads=${VM_TEST_THREADS:-2} $* || s=1$m1_in_vm; exit \$s" \
       > "$bindir/vm-suite.sh"
     exec $sudo env PATH="$PATH" "$vng" --run "$kernel" --root "$rootfs" --user root \
       --memory "${VM_MEMORY:-2G}" --cpus "${VM_CPUS:-2}" \
