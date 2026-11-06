@@ -201,6 +201,46 @@ fn readiness_reasons() {
     );
 }
 
+/// FR-HEALTH-3: with the carrier lost alone, the path's values ignoring
+/// the flags the loss sets; none when the link is set down or another
+/// condition fails.
+#[test]
+fn values_without_the_carrier() {
+    let cfg = config::resolved(CONFIG);
+    let ready = run(&cfg, &system())[&key(1)].ready.unwrap();
+    let mut s = system();
+    s.links.get_mut(&5).unwrap().lower_up = false;
+    for r in s.routes.values_mut() {
+        for h in &mut r.nexthops {
+            h.linkdown = true;
+            h.dead = true;
+        }
+    }
+    let d = &run(&cfg, &s)[&key(1)];
+    assert_eq!((d.ready, d.carrier_only), (Err(Reason::CarrierLost), Some(ready)));
+    assert_eq!(d.route, None, "no route is learnt without the carrier");
+    let p = &run(&cfg, &s)[&key(2)];
+    assert_eq!(p.carrier_only, None, "ppp0 has its carrier");
+    // The carrier back, the flags not re-read yet: the gateway lost to
+    // them alone.
+    let mut back = s.clone();
+    back.links.get_mut(&5).unwrap().lower_up = true;
+    let d = &run(&cfg, &back)[&key(1)];
+    assert_eq!((d.ready, d.carrier_only), (Err(Reason::GatewayLost), Some(ready)));
+    // Set down: not a carrier loss alone.
+    let mut down = s.clone();
+    down.links.get_mut(&5).unwrap().up = false;
+    let d = &run(&cfg, &down)[&key(1)];
+    assert_eq!((d.ready, d.carrier_only), (Err(Reason::CarrierLost), None));
+    // The default routes gone, or the addresses.
+    let mut gone = s.clone();
+    gone.routes.retain(|_, r| !r.is_default());
+    assert_eq!(run(&cfg, &gone)[&key(1)].carrier_only, None);
+    let mut gone = s.clone();
+    gone.addresses.retain(|(i, _), _| *i != 5);
+    assert_eq!(run(&cfg, &gone)[&key(1)].carrier_only, None);
+}
+
 #[test]
 fn dead_and_linkdown_members_and_own_routes_are_ignored() {
     let cfg = config::resolved(CONFIG);
@@ -799,6 +839,14 @@ gateway = "192.0.2.1"
         down.links.get_mut(&5).unwrap().lower_up = false;
         let (d, e) = eval(&mut m, &cfg, &down, t0, 20, Some("tun0"));
         assert_eq!((d.ready, e), (Err(Reason::CarrierLost), None));
+        assert_eq!(
+            gw(&Discovered {
+                ready: Ok(d.carrier_only.unwrap()),
+                ..d.clone()
+            }),
+            Some(one),
+            "the retained hop without the carrier"
+        );
         let (d, e) = eval(&mut m, &cfg, &without, t0, 3000, Some("tun0"));
         assert_eq!((gw(&d), e), (Some(one), None));
         // The source changes: ended at once, no settling.

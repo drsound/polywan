@@ -49,6 +49,15 @@ pub struct Discovered {
     /// [`last_gateway`] needs it: whether a Router Advertisement gave it,
     /// and its kernel expiry.
     pub route: Option<ChosenRoute>,
+    /// With the carrier lost and nothing else failing (FR-HEALTH-3's
+    /// roaming hold): the path's values as discovery finds them when the
+    /// flags the carrier loss sets on its routes (`linkdown`, `dead`) are
+    /// ignored, or a retained gateway's ([`retain::Memory::apply`]). Also
+    /// on a usable link whose only failure is such a flag, which the view
+    /// keeps until a re-read after the carrier's return (the kernel clears
+    /// it without a notification). `None` otherwise: a ready path, a link
+    /// set down, another condition failing.
+    pub carrier_only: Option<ReadyPath>,
 }
 
 /// What [`last_gateway`] reads of the default route discovery chose.
@@ -127,6 +136,7 @@ fn discover_path(
             source: None,
             retained: None,
             route: None,
+            carrier_only: None,
         };
     };
     let ifindex = link.index;
@@ -138,13 +148,24 @@ fn discover_path(
     let mut local: BTreeSet<IpAddr> = on_link.iter().map(|a| a.address).collect();
     local.extend(static_source_elsewhere(system, p, Some(ifindex)));
     let automatic = p.gateway == AutoOr::Auto && !(family == Family::V4 && link.point_to_point);
+    // A loss of carrier alone (the link still set up).
+    let carrier_lost = link.up && !link.lower_up;
     // Evaluated once, so that readiness and the FR-SYS-3 warning agree.
     let chosen = if automatic && link.usable() {
-        best_default(config, system, own_protocol, family, ifindex)
+        best_default(config, system, own_protocol, family, ifindex, false)
     } else {
         None
     };
     let auto_hop = chosen.map(|(gw, onlink, _)| (Some(gw), onlink));
+    // The flags a carrier loss sets on the routes through the interface
+    // (`linkdown`, `dead`) are the carrier loss itself, not a loss of the
+    // gateway (PK12-D17): ignored for the values without the carrier, also
+    // once the carrier is back, until the re-read that the kernel's silent
+    // clearing of the flags needs has arrived.
+    let relaxed_hop = (automatic && link.up && chosen.is_none())
+        .then(|| best_default(config, system, own_protocol, family, ifindex, true))
+        .flatten()
+        .map(|(gw, onlink, _)| (Some(gw), onlink));
     let gateway_missing = automatic && link.usable() && auto_hop.is_none();
     let group_only = gateway_missing && group_routes(config, system, own_protocol, family, ifindex);
     let discovered = |ready, source| Discovered {
@@ -156,10 +177,11 @@ fn discover_path(
         automatic,
         source,
         retained: None,
-        route: chosen.map(|(_, _, r)| ChosenRoute {
+        route: chosen.filter(|_| link.usable()).map(|(_, _, r)| ChosenRoute {
             advertised: advertised(r),
             expires_at: r.expires_at,
         }),
+        carrier_only: None,
     };
 
     let source = match p.source {
@@ -185,31 +207,44 @@ fn discover_path(
                 len: a.prefix_len,
             })
     });
-    if !link.usable() {
-        return discovered(Err(Reason::CarrierLost), with_prefix);
-    }
-    let Some(source) = source else {
-        return discovered(Err(Reason::AddressLost), None);
+    let Some(source) = source.filter(|_| link.usable() || carrier_lost) else {
+        let reason = if link.usable() {
+            Reason::AddressLost
+        } else {
+            Reason::CarrierLost
+        };
+        let prefix = if link.usable() { None } else { with_prefix };
+        return discovered(Err(reason), prefix);
     };
-    let hop = match p.gateway {
-        AutoOr::Static(gw) => {
-            let reachable = p.gateway_onlink || connected(system, family, ifindex, gw);
-            reachable.then_some((Some(gw), p.gateway_onlink))
+    let hop = |auto: Option<(Option<IpAddr>, bool)>| {
+        match p.gateway {
+            AutoOr::Static(gw) => {
+                let reachable = p.gateway_onlink || connected(system, family, ifindex, gw);
+                reachable.then_some((Some(gw), p.gateway_onlink))
+            }
+            AutoOr::Auto if family == Family::V4 && link.point_to_point => Some((None, false)),
+            AutoOr::Auto => auto,
         }
-        AutoOr::Auto if family == Family::V4 && link.point_to_point => Some((None, false)),
-        AutoOr::Auto => auto_hop,
+        .map(|(gateway, onlink)| ReadyPath {
+            ifindex,
+            gateway,
+            onlink,
+            source,
+        })
     };
-    match hop {
-        Some((gateway, onlink)) => discovered(
-            Ok(ReadyPath {
-                ifindex,
-                gateway,
-                onlink,
-                source,
-            }),
-            with_prefix,
-        ),
-        None => discovered(Err(Reason::GatewayLost), with_prefix),
+    let relaxed = || hop(relaxed_hop.or(auto_hop));
+    if carrier_lost {
+        return Discovered {
+            carrier_only: relaxed(),
+            ..discovered(Err(Reason::CarrierLost), with_prefix)
+        };
+    }
+    match hop(auto_hop) {
+        Some(r) => discovered(Ok(r), with_prefix),
+        None => Discovered {
+            carrier_only: relaxed(),
+            ..discovered(Err(Reason::GatewayLost), with_prefix)
+        },
     }
 }
 
@@ -312,6 +347,7 @@ fn best_default<'a>(
     own_protocol: u8,
     family: Family,
     ifindex: u32,
+    carrier_lost: bool,
 ) -> Option<(IpAddr, bool, &'a ObservedRoute)> {
     let tables = &config.routing.discovery_tables;
     // Ordered by metric, router preference (highest first), table order, gateway.
@@ -320,7 +356,7 @@ fn best_default<'a>(
     let now = std::time::Instant::now();
     for (order, table) in tables.iter().enumerate() {
         for r in candidates(system, own_protocol, family, *table, now) {
-            for (gw, onlink) in route_gateways(r, &system.nexthops, ifindex) {
+            for (gw, onlink) in route_gateways(r, &system.nexthops, ifindex, carrier_lost) {
                 let key = (r.metric, -r.preference, order, gw);
                 if best.as_ref().is_none_or(|(k, _)| key < *k) {
                     best = Some((key, (gw, onlink, r)));
@@ -408,14 +444,26 @@ fn group_routes(config: &Resolved, system: &System, own_protocol: u8, family: Fa
 
 /// Usable gateways of a default route on the interface. A gateway of the
 /// other family (an IPv4 route through an IPv6 nexthop object) cannot be
-/// written as PolyWAN's path route, which carries `RTA_GATEWAY`.
-fn route_gateways(r: &ObservedRoute, nexthops: &BTreeMap<u32, NexthopMessage>, ifindex: u32) -> Vec<(IpAddr, bool)> {
-    let mut gateways = all_gateways(r, nexthops, ifindex);
+/// written as PolyWAN's path route, which carries `RTA_GATEWAY`. With the
+/// carrier lost, the `linkdown` and `dead` flags it sets are ignored.
+fn route_gateways(
+    r: &ObservedRoute,
+    nexthops: &BTreeMap<u32, NexthopMessage>,
+    ifindex: u32,
+    carrier_lost: bool,
+) -> Vec<(IpAddr, bool)> {
+    let mut gateways = all_gateways(r, nexthops, ifindex, carrier_lost);
     gateways.retain(|(g, _)| Family::of(*g) == r.family);
     gateways
 }
 
-fn all_gateways(r: &ObservedRoute, nexthops: &BTreeMap<u32, NexthopMessage>, ifindex: u32) -> Vec<(IpAddr, bool)> {
+fn all_gateways(
+    r: &ObservedRoute,
+    nexthops: &BTreeMap<u32, NexthopMessage>,
+    ifindex: u32,
+    carrier_lost: bool,
+) -> Vec<(IpAddr, bool)> {
+    let flagged = |dead: bool, linkdown: bool| !carrier_lost && (dead || linkdown);
     if let Some(id) = r.nexthop_id {
         // Recognised by RTA_NH_ID although the kernel also reports the
         // resolved gateway; only single nexthop objects are used (an
@@ -425,8 +473,7 @@ fn all_gateways(r: &ObservedRoute, nexthops: &BTreeMap<u32, NexthopMessage>, ifi
                 if n.group.is_empty()
                     && !n.blackhole
                     && !n.fdb
-                    && !n.dead
-                    && !n.linkdown
+                    && !flagged(n.dead, n.linkdown)
                     && n.ifindex == Some(ifindex) =>
             {
                 n.gateway.map(|g| vec![(g, n.onlink)]).unwrap_or_default()
@@ -436,7 +483,7 @@ fn all_gateways(r: &ObservedRoute, nexthops: &BTreeMap<u32, NexthopMessage>, ifi
     }
     r.nexthops
         .iter()
-        .filter(|h| h.ifindex == ifindex && !h.dead && !h.linkdown)
+        .filter(|h| h.ifindex == ifindex && !flagged(h.dead, h.linkdown))
         .filter_map(|h| h.gateway.map(|g| (g, h.onlink)))
         .collect()
 }

@@ -106,6 +106,8 @@ struct PathRuntime {
     gateway_wait: Option<(Instant, bool)>,
     /// Since when UDP recovery's cause holds (FR-UDP-1).
     failing_since: Option<Instant>,
+    /// The roaming hold since a loss of carrier (FR-HEALTH-3).
+    hold: Option<crate::hold::Hold>,
 }
 
 impl PathRuntime {
@@ -125,6 +127,7 @@ impl PathRuntime {
             violating: false,
             gateway_wait: None,
             failing_since: machine.failing().then(Instant::now),
+            hold: None,
             machine,
         }
     }
@@ -4730,6 +4733,22 @@ impl Daemon {
                 self.dirty = true;
             }
         }
+        // A zero lifetime from the gateway of a path in its roaming hold
+        // ends the hold, whatever the kernel does with the route (PK12-D6);
+        // a retained gateway's ended validity too.
+        if let Some(p) = self.paths.get_mut(&key)
+            && let Some(h) = &p.hold
+            && (a.overflow || a.revoked || a.lifetime_s == 0)
+            && h.path().ifindex == i
+            && (a.overflow || h.path().gateway == Some(std::net::IpAddr::V6(a.router)))
+        {
+            info!(
+                uplink = uplink.get(),
+                "roaming hold ended: the gateway's router revoked it"
+            );
+            p.hold = None;
+        }
+        self.check_holds();
         // The kernel refreshes an advertised route's lifetime in place,
         // without a notification: the defaults and, with the kill switch,
         // the local networks' on-link prefixes are re-read (PK9-F44).
@@ -6985,6 +7004,7 @@ impl Daemon {
             (Some((_, a)), None) => a.clone(),
             (None, _) => BTreeSet::new(),
         };
+        let mut restored = Vec::new();
         for (key, raw) in discovered {
             let previous = self.paths.get(&key).and_then(|p| p.discovered.as_ref());
             let unchanged = previous == Some(&raw);
@@ -7085,7 +7105,38 @@ impl Daemon {
                 self.status_dirty = true;
             }
             let reason = d.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
-            let transition = p.machine.set_ready(d.ready.is_ok(), reason);
+            // FR-HEALTH-3's roaming hold: decided before the readiness
+            // change, started by the loss of an `up` path.
+            let boottime_ms = now_ms();
+            let decision = p
+                .hold
+                .as_ref()
+                .map(|h| h.decide(&raw, d.ready.as_ref().ok(), boottime_ms));
+            let was_up = p.machine.is_ready() && p.machine.is_up();
+            let transition = match decision {
+                Some(crate::hold::Decision::Restored) => {
+                    p.hold = None;
+                    info!(uplink = key.uplink.get(), family = %key.family, "carrier restored within the roaming hold: up, an immediate round decides");
+                    restored.push(key);
+                    p.machine.restore()
+                }
+                Some(crate::hold::Decision::Held) => None,
+                Some(crate::hold::Decision::Ended) => {
+                    info!(uplink = key.uplink.get(), family = %key.family, "roaming hold ended");
+                    p.hold = None;
+                    p.machine.set_ready(d.ready.is_ok(), reason)
+                }
+                None => p.machine.set_ready(d.ready.is_ok(), reason),
+            };
+            if was_up
+                && p.hold.is_none()
+                && d.ready.is_err()
+                && let Some(prev) = &p.discovered
+                && let Some(h) = crate::hold::Hold::start(prev, &raw, boottime_ms)
+            {
+                info!(uplink = key.uplink.get(), family = %key.family, "carrier lost: roaming hold for up to 5 s");
+                p.hold = Some(h);
+            }
             let _ = p.note_cause();
             p.discovered = Some(raw);
             input.paths.insert(
@@ -7103,6 +7154,12 @@ impl Daemon {
         }
         self.prune_paths(|k| input.paths.contains_key(k));
         self.manage_probers();
+        // The roaming hold's deciding round (FR-HEALTH-3): immediate.
+        for key in restored {
+            if let Some((_, schedule)) = self.paths.get_mut(&key).and_then(|p| p.prober.as_mut()) {
+                schedule.immediate();
+            }
+        }
         for family in Family::ALL {
             if !self.cfg.manages(family) {
                 continue;
@@ -7642,9 +7699,29 @@ impl Daemon {
             return;
         }
         self.resume = None;
-        // Discovery on the new view with each path's retention applied to a
-        // copy of its memory, so that a retained gateway counts (Codex
-        // PK12B-C7) and the pass's own discovery is unchanged.
+        let raw = self.discover_on_copies();
+        self.resume_pending.clear();
+        for (key, p) in &mut self.paths {
+            let Some((prober, schedule)) = &mut p.prober else {
+                continue;
+            };
+            let spec = prober.spec();
+            let same = raw
+                .get(key)
+                .and_then(|d| d.ready.as_ref().ok())
+                .is_some_and(|r| (r.ifindex, r.source) == (spec.ifindex, spec.source));
+            schedule.immediate();
+            if !same {
+                self.resume_pending.insert(*key);
+            }
+        }
+        info!(waiting = self.resume_pending.len(), "resume: ready paths probed");
+    }
+
+    /// Discovery on the current view with each path's retention applied to
+    /// a copy of its memory: what the pass would find, a retained gateway
+    /// included (Codex PK12B-C7), without changing the pass's own state.
+    fn discover_on_copies(&self) -> BTreeMap<PathKey, Discovered> {
         let mut raw = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
         let now = std::time::Instant::now();
         let boottime_ms = now_ms();
@@ -7663,22 +7740,27 @@ impl Daemon {
                 .unwrap_or_default()
                 .apply(d, learnt, &cx);
         }
-        self.resume_pending.clear();
+        raw
+    }
+
+    /// The roaming holds' continuity (FR-HEALTH-3, PK12-D17), after every
+    /// change of the view: a hold ends as soon as the view breaks one of
+    /// its conditions, so that a value removed and added again ends it
+    /// although the end state looks the same. Nothing is computed while no
+    /// path holds.
+    fn check_holds(&mut self) {
+        if self.paths.values().all(|p| p.hold.is_none()) {
+            return;
+        }
+        let raw = self.discover_on_copies();
         for (key, p) in &mut self.paths {
-            let Some((prober, schedule)) = &mut p.prober else {
-                continue;
-            };
-            let spec = prober.spec();
-            let same = raw
-                .get(key)
-                .and_then(|d| d.ready.as_ref().ok())
-                .is_some_and(|r| (r.ifindex, r.source) == (spec.ifindex, spec.source));
-            schedule.immediate();
-            if !same {
-                self.resume_pending.insert(*key);
+            if let Some(h) = &p.hold
+                && !raw.get(key).is_some_and(|d| h.continues(d))
+            {
+                info!(uplink = key.uplink.get(), family = %key.family, "roaming hold ended: a condition failed during the carrier loss");
+                p.hold = None;
             }
         }
-        info!(waiting = self.resume_pending.len(), "resume: ready paths probed");
     }
 
     /// After `evaluate` ran on the resynchronised view: the paths left in

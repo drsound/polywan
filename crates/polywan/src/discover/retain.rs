@@ -263,6 +263,11 @@ impl Memory {
                 if self.last.is_some() && cx.vpn.is_some() {
                     self.retained = was.clone();
                 }
+                // A retained gateway whose conditions hold is the path's
+                // value without the carrier (FR-HEALTH-3).
+                if self.retained.is_some() && d.carrier_only.is_none() {
+                    d.carrier_only = self.last.as_ref().map(Learnt::hop);
+                }
             }
             Err(reason) => {
                 self.settling = None;

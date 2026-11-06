@@ -1430,3 +1430,313 @@ fn as80_drain_undrain_and_every_candidate_down() -> Result<()> {
     t.upstream_up(Uplink::B)?;
     Ok(())
 }
+
+/// A's path changes of state after `after`, as `from -> to (reason)`.
+fn a_changes(f: &Polywan, fam: Family, after: u64) -> Result<Vec<String>> {
+    let prefix = format!("uplink a {fam}: ");
+    Ok(f.events()?
+        .into_iter()
+        .filter(|(seq, kind, _)| *seq > after && kind == "path_state_changed")
+        .filter_map(|(_, _, m)| m.find(&prefix).map(|i| m[i + prefix.len()..].to_owned()))
+        .collect())
+}
+
+/// A's changes of state and the daemon's lines about readiness and the
+/// roaming hold, for a failure's context.
+fn hold_report(f: &Polywan, fam: Family, cursor: u64) -> String {
+    let log: Vec<String> = f
+        .log()
+        .lines()
+        .filter(|l| l.contains("roaming") || l.contains("carrier") || l.contains("path discovery changed"))
+        .map(str::to_owned)
+        .collect();
+    format!(
+        "{fam}: changes {:?}\nevents {:?}\nlog:\n{}",
+        a_changes(f, fam, cursor).unwrap_or_default(),
+        f.events()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.0 > cursor)
+            .collect::<Vec<_>>(),
+        log.join("\n")
+    )
+}
+
+/// One carrier loss of A for `gap`, `during` run while it lasts; returns
+/// the event cursor from before the loss.
+fn carrier_loss(t: &Topology, f: &Polywan, gap: Duration, during: impl FnOnce() -> Result<()>) -> Result<u64> {
+    let cursor = f.latest_event()?;
+    let lost = Instant::now();
+    t.carrier_down(Uplink::A)?;
+    during()?;
+    std::thread::sleep(gap.saturating_sub(lost.elapsed()));
+    t.carrier_up(Uplink::A)?;
+    Ok(cursor)
+}
+
+/// Waits for A's return `up` by the roaming hold after `cursor`, A back
+/// among the balancing members within 1 s of it (FR-DISC-5).
+fn wait_restored(t: &Topology, f: &Polywan, fam: Family, cursor: u64) -> Result<()> {
+    f.wait_event(
+        cursor,
+        "path_state_changed",
+        &format!("uplink a {fam}: down -> up (carrier_restored)"),
+        1,
+        Duration::from_secs(3),
+    )
+    .with_context(|| hold_report(f, fam, cursor))?;
+    wait_members(t, fam, &["wana", "wanb"], Duration::from_secs(1))?;
+    Ok(())
+}
+
+/// Waits for A `up` again by `rise` passed rounds after `cursor`, never by
+/// the roaming hold.
+fn wait_risen(f: &Polywan, fam: Family, cursor: u64, what: &str) -> Result<()> {
+    f.wait_event(
+        cursor,
+        "path_state_changed",
+        &format!("uplink a {fam}: down -> up (probes_recovered)"),
+        1,
+        Duration::from_secs(15),
+    )
+    .with_context(|| format!("{what}: {}", hold_report(f, fam, cursor)))?;
+    let changes = a_changes(f, fam, cursor)?;
+    assert!(
+        !changes.iter().any(|c| c.contains("carrier_restored")),
+        "{fam} {what}: no roaming hold: {changes:?}"
+    );
+    Ok(())
+}
+
+per_family!(as81_short_carrier_losses_return_at_once);
+
+/// AS-81 (FR-HEALTH-3): A's carrier dropped for 0.3 s and for 3 s with its
+/// addresses and gateway untouched: A's routes withdrawn within 1 s of the
+/// loss, A `up` at once with `carrier_restored` and back among the
+/// balancing members within 1 s; its immediate round passes and keeps it.
+fn as81_short_carrier_losses_return_at_once(fam: Family) -> Result<()> {
+    let t = topology();
+    if fam == Family::V4 {
+        // udhcpc's renewal replaces A's default route every minute.
+        t.dhcp_pause(Uplink::A)?;
+    }
+    let f = t.start_polywan(&config(fam, &ab(), ""))?;
+    f.wait_installed(&t)?;
+    wait_up(&t, &f, fam)?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    for gap in [Duration::from_millis(300), Duration::from_secs(3)] {
+        let cursor = carrier_loss(&t, &f, gap, || {
+            if gap >= Duration::from_secs(1) {
+                wait_members(&t, fam, &["wanb"], Duration::from_secs(1))?;
+            }
+            Ok(())
+        })?;
+        wait_restored(&t, &f, fam, cursor)?;
+        // The deciding round and the next ones pass.
+        std::thread::sleep(Duration::from_secs(3));
+        let changes = a_changes(&f, fam, cursor)?;
+        assert_eq!(
+            changes,
+            ["up -> down (carrier_lost)", "down -> up (carrier_restored)"],
+            "{fam} {gap:?}"
+        );
+        assert_eq!(a_path(&f.status()?, fam)["state"], "up");
+        assert!(f.log().contains("carrier restored within the roaming hold"));
+    }
+    if fam == Family::V4 {
+        t.dhcp_resume(Uplink::A)?;
+    }
+    Ok(())
+}
+
+per_family!(as81_the_deciding_round_fails);
+
+/// AS-81: the targets dropped during the loss: A `up` at once at the
+/// return, its immediate round fails and takes it `down` at once
+/// (`probe_failed`, without `fall`); with the echoes to one of A's targets
+/// dropped instead, a round that passes reachability but violates
+/// `max_loss` (RTT needs more replies than a round gives):
+/// `quality_degraded`.
+fn as81_the_deciding_round_fails(fam: Family) -> Result<()> {
+    let t = topology();
+    if fam == Family::V4 {
+        t.dhcp_pause(Uplink::A)?;
+    }
+    // One round's samples evaluate the gates: the window starts empty at
+    // the return (FR-PROBE-5).
+    let health = HealthSpec::fast().with("quality_min_samples = 1\n[health.quality]\nmax_loss = 0.2\n");
+    let mut f = t.start_polywan(&polywan::config(&ab(), &[fam], &health, "", ""))?;
+    f.wait_installed(&t)?;
+    wait_up(&t, &f, fam)?;
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || t.upstream_down(Uplink::A))?;
+    wait_restored(&t, &f, fam, cursor)?;
+    let restored = Instant::now();
+    f.wait_event(
+        cursor,
+        "path_state_changed",
+        &format!("uplink a {fam}: up -> down (probe_failed)"),
+        1,
+        Duration::from_secs(3),
+    )?;
+    // One round (two attempts of 300 ms), not `fall` rounds.
+    let took = restored.elapsed();
+    assert!(took <= Duration::from_millis(1_500), "{fam}: down after {took:?}");
+    t.upstream_up(Uplink::A)?;
+    // The window of lost samples clears, then `rise`.
+    f.wait_path_where(&t, "a", fam, "up", Duration::from_secs(30), |p| p["state"] == "up")?;
+    // The echoes to one target dropped during the loss.
+    let drop = match fam {
+        Family::V4 => format!("ip daddr {} icmp type echo-request drop", plan::PROBE_TARGETS_V4[0]),
+        Family::V6 => format!("ip6 daddr {} icmpv6 type echo-request drop", plan::PROBE_TARGETS_V6[0]),
+    };
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || t.provider_rules(Uplink::A, &[drop]))?;
+    wait_restored(&t, &f, fam, cursor)?;
+    f.wait_event(
+        cursor,
+        "path_state_changed",
+        &format!("uplink a {fam}: up -> down (quality_degraded)"),
+        1,
+        Duration::from_secs(3),
+    )
+    .with_context(|| {
+        format!(
+            "{}\n{}",
+            hold_report(&f, fam, cursor),
+            a_path(&f.status().unwrap_or_default(), fam)
+        )
+    })?;
+    t.provider_rules(Uplink::A, &[])?;
+    f.stop()?;
+    if fam == Family::V4 {
+        t.dhcp_resume(Uplink::A)?;
+    }
+    Ok(())
+}
+
+per_family!(as81_losses_that_need_rise);
+
+/// AS-81: every other case needs `rise` passed rounds: a carrier loss of
+/// 6 s; one during which an address of A, or A's default route, is removed
+/// and added again with the same value; one spanning a suspend of 10 s
+/// (injected: the hold is measured on `CLOCK_BOOTTIME`); and a path `down`
+/// before the loss.
+fn as81_losses_that_need_rise(fam: Family) -> Result<()> {
+    let t = topology();
+    hold_line(&t, fam)?;
+    let steps = Steps::new(&t, fam)?;
+    // An address of A besides its source, removed and added again below.
+    let extra = match fam {
+        Family::V4 => "192.0.2.250/24",
+        Family::V6 => "2001:db8:a:ffff::10/64",
+    };
+    let nodad = if fam == Family::V6 { " nodad" } else { "" };
+    let mut f = t.prepare_polywan(&config(fam, &ab(), ""))?;
+    let suspend = t.dir().join("suspend");
+    std::fs::write(&suspend, "0")?;
+    f.set_env("POLYWAN_TEST_SUSPEND_FILE", &suspend.display().to_string());
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    steps.ip(&t, &format!("addr add {extra} dev wana{nodad}"))?;
+    wait_up(&t, &f, fam)?;
+    std::thread::sleep(Duration::from_secs(2));
+    wait_up(&t, &f, fam)?;
+    // 6 s.
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(6), || Ok(()))?;
+    wait_risen(&f, fam, cursor, "6 s")?;
+    // An address removed and added again.
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || {
+        std::thread::sleep(Duration::from_millis(200));
+        steps.ip(&t, &format!("addr del {extra} dev wana"))?;
+        steps.ip(&t, &format!("addr add {extra} dev wana{nodad}"))?;
+        Ok(())
+    })?;
+    wait_risen(&f, fam, cursor, "address removed and added again")?;
+    // The default route removed and added again.
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || {
+        std::thread::sleep(Duration::from_millis(200));
+        steps.ip(&t, &format!("route del default via {} dev wana", steps.gw))?;
+        steps.ip(&t, &format!("route append default via {} dev wana", steps.gw))?;
+        Ok(())
+    })?;
+    wait_risen(&f, fam, cursor, "default route removed and added again")?;
+    // A suspend of 10 s during a loss of 1 s on the monotonic clock.
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || {
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(&suspend, "10000")?;
+        Ok(())
+    })?;
+    wait_risen(&f, fam, cursor, "suspend of 10 s")?;
+    // Down before the loss.
+    t.upstream_down(Uplink::A)?;
+    f.wait_path_where(&t, "a", fam, "down", Duration::from_secs(10), |p| p["state"] == "down")?;
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || Ok(()))?;
+    std::thread::sleep(Duration::from_secs(1));
+    t.upstream_up(Uplink::A)?;
+    wait_risen(&f, fam, cursor, "down before the loss")?;
+    steps.ip(&t, &format!("addr del {extra} dev wana"))?;
+    f.stop()?;
+    if fam == Family::V4 {
+        t.dhcp_resume(Uplink::A)?;
+    }
+    Ok(())
+}
+
+per_family!(as81_static_gateways);
+
+/// AS-81 with a static gateway: on-link, the hold applies; with its
+/// covering connected route removed during the loss (and added again),
+/// `rise`.
+fn as81_static_gateways(fam: Family) -> Result<()> {
+    let t = topology();
+    hold_line(&t, fam)?;
+    let gw = gateway(&t, fam, Uplink::A)?;
+    let onlink = [
+        UplinkSpec::new(Uplink::A).path(fam, &format!("gateway = \"{gw}\"\ngateway_onlink = true")),
+        UplinkSpec::new(Uplink::B),
+    ];
+    let mut f = t.start_polywan(&config(fam, &onlink, ""))?;
+    f.wait_installed(&t)?;
+    wait_up(&t, &f, fam)?;
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || Ok(()))?;
+    wait_restored(&t, &f, fam, cursor)?;
+    f.stop()?;
+    // The connected route of A that covers the gateway (IPv6's is
+    // link-local), as the kernel shows it.
+    let link_local = gw.starts_with("fe80");
+    let connected = t
+        .router()
+        .ip(&format!("{} route show dev wana proto kernel", fam.flag()))?
+        .lines()
+        .find(|l| l.starts_with("fe80") == link_local)
+        .map(|l| format!("{} dev wana proto kernel", l.trim().trim_end_matches(" linkdown")))
+        .context("A's connected route")?;
+    let prefix = connected.split_whitespace().next().unwrap_or_default().to_owned();
+    let covered = [
+        UplinkSpec::new(Uplink::A).path(fam, &format!("gateway = \"{gw}\"")),
+        UplinkSpec::new(Uplink::B),
+    ];
+    f.write_config(&config(fam, &covered, ""))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_up(&t, &f, fam)?;
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || {
+        std::thread::sleep(Duration::from_millis(200));
+        let r = t.router();
+        // Every route of the prefix through A, then the kernel's again.
+        while !r
+            .ip(&format!("{} route show {prefix} dev wana", fam.flag()))?
+            .trim()
+            .is_empty()
+        {
+            r.ip(&format!("{} route del {prefix} dev wana", fam.flag()))?;
+        }
+        r.ip(&format!("{} route replace {connected}", fam.flag()))?;
+        Ok(())
+    })?;
+    wait_risen(&f, fam, cursor, "connected route removed and added again")?;
+    f.stop()?;
+    if fam == Family::V4 {
+        t.dhcp_resume(Uplink::A)?;
+    }
+    Ok(())
+}

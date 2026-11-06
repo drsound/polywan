@@ -21,6 +21,8 @@ pub enum Reason {
     GatewayLost,
     RouteInstallFailed,
     ProbesRecovered,
+    /// The roaming hold's return (FR-HEALTH-3).
+    CarrierRestored,
     Startup,
 }
 
@@ -54,6 +56,7 @@ impl From<Reason> for crate::doc::TransitionReason {
             Reason::GatewayLost => T::GatewayLost,
             Reason::RouteInstallFailed => T::RouteInstallFailed,
             Reason::ProbesRecovered => T::ProbesRecovered,
+            Reason::CarrierRestored => T::CarrierRestored,
             Reason::Startup => T::Startup,
         }
     }
@@ -110,6 +113,9 @@ pub struct Machine {
     /// quality gate alone never sets it, later passed rounds keep it, and
     /// only `up` ends it.
     failing: bool,
+    /// Back `up` by the roaming hold (FR-HEALTH-3): the next completed
+    /// round decides, a failure taking the path `down` at once.
+    deciding: bool,
 }
 
 impl Machine {
@@ -127,6 +133,7 @@ impl Machine {
                 ready: false,
                 // A path not yet discovered is no failure.
                 failing: not_ready_reason != Reason::Startup,
+                deciding: false,
             },
             (true, Some(s)) => Machine {
                 state: s.state,
@@ -138,6 +145,7 @@ impl Machine {
                 // A checkpoint does not record the cause: the next failed
                 // check while `down` gives it.
                 failing: false,
+                deciding: false,
             },
             (true, None) => Machine {
                 state: State::Up,
@@ -147,6 +155,7 @@ impl Machine {
                 optimistic: true,
                 ready: true,
                 failing: false,
+                deciding: false,
             },
         }
     }
@@ -176,6 +185,11 @@ impl Machine {
     /// Consecutive passed rounds towards `rise`.
     pub fn passes(&self) -> u8 {
         self.passes
+    }
+
+    /// Back `up` by the roaming hold, its deciding round still to come.
+    pub fn deciding(&self) -> bool {
+        self.deciding
     }
 
     /// Whether UDP recovery's cause holds (FR-UDP-1).
@@ -212,12 +226,28 @@ impl Machine {
         self.passes = 0;
         self.failures = 0;
         self.optimistic = false;
+        self.deciding = false;
         if ready {
             return None;
         }
         let t = self.go(State::Down, reason);
         self.failing = true;
         t
+    }
+
+    /// The roaming hold's return (FR-HEALTH-3): a path that is not ready
+    /// becomes ready and `up` at once with `carrier_restored`, its next
+    /// completed round deciding. A path already ready is unchanged.
+    pub fn restore(&mut self) -> Option<Transition> {
+        if self.ready {
+            return None;
+        }
+        self.ready = true;
+        self.passes = 0;
+        self.failures = 0;
+        self.optimistic = false;
+        self.deciding = true;
+        self.go(State::Up, Reason::CarrierRestored)
     }
 
     /// A completed round (FR-HEALTH-2). Rounds of a path that is not ready
@@ -233,8 +263,11 @@ impl Machine {
                 Reason::ProbeFailed
             }
         };
-        if self.optimistic {
+        if self.optimistic || self.deciding {
+            // Cold start's first round, or the roaming hold's deciding one:
+            // it sets the state directly.
             self.optimistic = false;
+            self.deciding = false;
             return match round {
                 Round::Passed => {
                     self.passes = 1;
@@ -391,5 +424,41 @@ mod tests {
             m.round(Round::Passed, H).map(|t| t.reason),
             Some(Reason::ProbesRecovered)
         );
+    }
+
+    /// FR-HEALTH-3's roaming hold: `up` at once with `carrier_restored`,
+    /// the next completed round deciding without `fall`.
+    #[test]
+    fn the_roaming_hold_restores_up_and_its_round_decides() {
+        for (round, down) in [
+            (Round::Passed, None),
+            (Round::Failed, Some(Reason::ProbeFailed)),
+            (Round::Degraded, Some(Reason::Degraded)),
+        ] {
+            let mut m = Machine::new(true, Reason::Startup, None);
+            m.round(Round::Passed, H);
+            m.set_ready(false, Reason::CarrierLost);
+            let t = m.restore().unwrap();
+            assert_eq!(
+                (t.from, t.to, t.reason),
+                (State::Down, State::Up, Reason::CarrierRestored)
+            );
+            assert!(m.deciding() && m.is_ready() && !m.failing());
+            let t = m.round(round, H);
+            assert_eq!(t.map(|t| t.reason), down, "{round:?}");
+            assert!(!m.deciding());
+            // Then the ordinary hysteresis.
+            if down.is_none() {
+                assert_eq!(m.round(Round::Failed, H), None, "fall applies again");
+            }
+        }
+        // A readiness loss before the deciding round ends it.
+        let mut m = Machine::new(true, Reason::Startup, None);
+        m.set_ready(false, Reason::CarrierLost);
+        m.restore();
+        m.set_ready(false, Reason::CarrierLost);
+        assert!(!m.deciding());
+        assert_eq!(m.restore().map(|t| t.reason), Some(Reason::CarrierRestored));
+        assert_eq!(m.restore(), None, "already ready");
     }
 }
