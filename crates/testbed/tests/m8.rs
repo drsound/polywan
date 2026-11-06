@@ -1510,6 +1510,9 @@ per_family!(as81_short_carrier_losses_return_at_once);
 /// addresses and gateway untouched: A's routes withdrawn within 1 s of the
 /// loss, A `up` at once with `carrier_restored` and back among the
 /// balancing members within 1 s; its immediate round passes and keeps it.
+/// A loss less than a minute after a return through the hold needs `rise`
+/// (owner's decision 30): the 3 s loss runs first 5 s after the 0.3 s one's
+/// return, then once the minute has passed.
 fn as81_short_carrier_losses_return_at_once(fam: Family) -> Result<()> {
     let t = topology();
     if fam == Family::V4 {
@@ -1520,7 +1523,20 @@ fn as81_short_carrier_losses_return_at_once(fam: Family) -> Result<()> {
     f.wait_installed(&t)?;
     wait_up(&t, &f, fam)?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    let mut returned = Instant::now();
     for gap in [Duration::from_millis(300), Duration::from_secs(3)] {
+        if gap >= Duration::from_secs(1) {
+            // Within the minute: no hold.
+            let cursor = carrier_loss(&t, &f, gap, || Ok(()))?;
+            wait_risen(&f, fam, cursor, "within a minute of the last return")?;
+            assert!(
+                f.log()
+                    .contains("less than a minute after a return through the roaming hold")
+            );
+            // The minute from the last return, on the safe side: `returned`
+            // was taken once the return was seen.
+            std::thread::sleep(Duration::from_secs(61).saturating_sub(returned.elapsed()));
+        }
         let cursor = carrier_loss(&t, &f, gap, || {
             if gap >= Duration::from_secs(1) {
                 wait_members(&t, fam, &["wanb"], Duration::from_secs(1))?;
@@ -1528,6 +1544,7 @@ fn as81_short_carrier_losses_return_at_once(fam: Family) -> Result<()> {
             Ok(())
         })?;
         wait_restored(&t, &f, fam, cursor)?;
+        returned = Instant::now();
         // The deciding round and the next ones pass.
         std::thread::sleep(Duration::from_secs(3));
         let changes = a_changes(&f, fam, cursor)?;
@@ -1574,6 +1591,8 @@ fn as81_the_deciding_round_fails(fam: Family) -> Result<()> {
     t.upstream_up(Uplink::A)?;
     // The window of lost samples clears, then `rise`.
     f.wait_path_where(&t, "a", fam, "up", Duration::from_secs(30), |p| p["state"] == "up")?;
+    // A minute from the return, for the next hold (owner's decision 30).
+    std::thread::sleep(Duration::from_secs(61).saturating_sub(restored.elapsed()));
     // The echoes to one target dropped during the loss.
     let drop = format!(
         "{} daddr {} {} type echo-request drop",

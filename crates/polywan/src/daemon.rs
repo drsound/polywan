@@ -117,6 +117,9 @@ struct PathRuntime {
     /// once it has completed, an expiry the view still shows is confirmed
     /// (Codex PK12B-C20, C22, Fable F8, F9).
     hold_reread: Option<u64>,
+    /// The last return through the hold, on `CLOCK_BOOTTIME`: a loss of
+    /// carrier less than a minute after it is not held (owner's decision 30).
+    hold_returned_ms: Option<u64>,
     /// The diagnostic batch of the current `down` episode (FR-PROBE-6).
     batch: crate::batch::Batch,
 }
@@ -141,6 +144,7 @@ impl PathRuntime {
             hold: None,
             episode: false,
             hold_reread: None,
+            hold_returned_ms: None,
             batch: crate::batch::Batch::default(),
             machine,
         }
@@ -7195,6 +7199,7 @@ impl Daemon {
             let transition = match decision {
                 Some(crate::hold::Decision::Restored) => {
                     p.hold = None;
+                    p.hold_returned_ms = Some(boottime_ms);
                     info!(uplink = key.uplink.get(), family = %key.family, "carrier restored within the roaming hold: up, an immediate round decides");
                     restored.push(key);
                     p.machine.restore()
@@ -7936,12 +7941,21 @@ impl Daemon {
             let Some(d) = raw.get(key) else { continue };
             if starting.contains(key) {
                 p.episode = true;
-                if let Some(prev) = &p.discovered {
-                    p.hold = crate::hold::Hold::start(prev, d, boottime_ms);
-                }
                 p.hold_reread = None;
-                if p.hold.is_some() {
-                    info!(uplink = key.uplink.get(), family = %key.family, "carrier lost: roaming hold for up to 5 s");
+                let hold = p
+                    .discovered
+                    .as_ref()
+                    .and_then(|prev| crate::hold::Hold::start(prev, d, boottime_ms));
+                match hold {
+                    // Owner's decision 30: a link flapping is held once.
+                    Some(_) if crate::hold::too_soon(p.hold_returned_ms, boottime_ms) => {
+                        info!(uplink = key.uplink.get(), family = %key.family, "carrier lost less than a minute after a return through the roaming hold: no hold, the usual passed rounds bring the line back");
+                    }
+                    Some(h) => {
+                        info!(uplink = key.uplink.get(), family = %key.family, "carrier lost: roaming hold for up to 5 s");
+                        p.hold = Some(h);
+                    }
+                    None => {}
                 }
             } else if let Some(h) = &p.hold {
                 if h.continues(d) {

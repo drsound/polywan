@@ -1924,9 +1924,11 @@ fn as25_notification_tests() -> Result<()> {
 }
 
 /// AS-07 (FR-HEALTH-2, FR-HEALTH-3, FR-MAIL-2), with the hour of the rate
-/// limit shortened to 12 s: while B's carrier flaps every 2 s for 60 s, B
-/// goes down once (with `rise = 5`, 2 s of carrier never bring it back) and
-/// up once after the flapping; the emails carry these events within the
+/// limit shortened to 12 s: while B's carrier flaps every 2 s for 60 s, B's
+/// first loss returns through the roaming hold, the next one, within a
+/// minute of that return, takes it down (owner's decision 30), and with
+/// `rise = 5` 2 s of carrier never bring it back: up once after the
+/// flapping; the emails carry these events within the
 /// coalescing window, with their headers. Then, with `max_per_hour = 3`
 /// and events every second, every 12 s window holds at most three
 /// notifications and one suppression notice, and a notification after the
@@ -1970,7 +1972,15 @@ fn as07_flapping_coalescing_and_the_hourly_limit() -> Result<()> {
         .filter(|(seq, kind, _)| *seq > start && kind == "path_state_changed")
         .map(|(_, _, l)| l)
         .collect();
-    assert_eq!(changes.len(), 2, "{changes:#?}");
+    let reasons: Vec<&str> = changes
+        .iter()
+        .map(|l| l.rsplit_once(" (").map_or("", |(_, r)| r.trim_end_matches(')')))
+        .collect();
+    assert_eq!(
+        reasons,
+        ["carrier_lost", "carrier_restored", "carrier_lost", "probes_recovered"],
+        "{changes:#?}"
+    );
     // Every selected event reaches an email, within the coalescing window.
     wait_mailed(&t, &f, &stub, start, &["path_state_changed", "active_set_changed"])?;
     let calls = stub.calls()?;

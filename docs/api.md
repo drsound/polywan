@@ -406,7 +406,7 @@ Transition reasons:
 | `degraded` | rounds reached the targets but violated a quality gate |
 | `probes_recovered` | `rise` rounds in a row passed |
 | `carrier_lost` | the interface lost carrier or went down |
-| `carrier_restored` | the carrier came back within 5 s of its loss with the path's addresses and gateway kept (the roaming hold); the next round decides |
+| `carrier_restored` | the carrier came back within 5 s of its loss with the path's addresses and gateway kept (the roaming hold, never twice within a minute); the next round decides |
 | `interface_removed` | the interface disappeared |
 | `address_lost` | the path has no usable source address |
 | `address_conflict` | an address belongs to two uplinks of the same family |

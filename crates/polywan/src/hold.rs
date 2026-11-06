@@ -22,6 +22,18 @@ use crate::plan::ReadyPath;
 /// so that a suspend never looks short. A fixed value, not a key.
 pub const HOLD_MS: u64 = 5_000;
 
+/// How long a path must stay `up` after a return through the hold before a
+/// loss of carrier is held again (FR-HEALTH-3, owner's decision 30): a
+/// link that drops its carrier over and over is held once, then needs the
+/// ordinary `rise`. On `CLOCK_BOOTTIME`, a fixed value.
+pub const REPEAT_MS: u64 = 60_000;
+
+/// Whether a loss of carrier at `boottime_ms` comes too soon after the
+/// path's last return through the hold (`returned_ms`) to be held.
+pub fn too_soon(returned_ms: Option<u64>, boottime_ms: u64) -> bool {
+    returned_ms.is_some_and(|r| boottime_ms.saturating_sub(r) < REPEAT_MS)
+}
+
 /// A path's roaming hold, from its loss of carrier.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hold {
@@ -340,5 +352,13 @@ mod tests {
         };
         let h = Hold::start(&was, &now, 0).unwrap();
         assert_eq!(h.decide(&was, Some(&p), 4_000), Decision::Restored);
+    }
+
+    #[test]
+    fn a_loss_within_a_minute_of_a_held_return_is_not_held() {
+        assert!(!too_soon(None, 0), "never returned through the hold");
+        assert!(too_soon(Some(10_000), 12_000), "a link flapping every 2 s");
+        assert!(too_soon(Some(10_000), 69_999));
+        assert!(!too_soon(Some(10_000), 70_000), "a minute exactly");
     }
 }
