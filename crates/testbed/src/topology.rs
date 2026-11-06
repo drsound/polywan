@@ -1730,6 +1730,8 @@ case "$1" in
       ip -4 route replace default via "$r" dev "$interface" metric "$metric" realm "$realm" proto dhcp
       break
     done
+    # Done: the harness waits for this line (Topology::dhcp_pause).
+    echo "$1" >> "${0%/*}/udhcpc-$interface.done"
     ;;
 esac
 exit 0

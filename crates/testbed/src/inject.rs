@@ -230,22 +230,22 @@ impl Topology {
     /// (SIGSTOP) until [`Topology::dhcp_resume`]: its renewals replace the
     /// line's default route, which a scenario replacing that route (AS-83)
     /// must control. The address stays valid for the lease (2 minutes)
-    /// after the renewal.
+    /// after the renewal; resumed, the client renews again a minute after
+    /// it ([`Topology::dhcp_renew`] for sooner).
+    ///
+    /// The stop waits for the renewal's script to finish (the line it
+    /// appends last): SIGSTOP stops `udhcpc`, not the script it runs, and a
+    /// script still running replaced the address and default route the
+    /// scenario had just removed (measured, AS-98). A lease's remaining
+    /// time cannot tell: a lease bound seconds earlier already has it.
     pub fn dhcp_pause(&self, uplink: Uplink) -> Result<()> {
         let pid = self.udhcpc_pid(uplink)?;
-        let ifc = uplink.l3_iface();
-        let lifetime = || -> Result<u64> {
-            let out = self.router().ip(&format!("-4 -o addr show dev {ifc} scope global"))?;
-            Ok(out
-                .split_whitespace()
-                .skip_while(|w| *w != "valid_lft")
-                .nth(1)
-                .and_then(|v| v.trim_end_matches("sec").parse().ok())
-                .unwrap_or(0))
-        };
+        let done = self.dir().join(format!("udhcpc-{}.done", uplink.carrier_iface()));
+        let count = || std::fs::read_to_string(&done).map_or(0, |s| s.lines().count());
+        let before = count();
         netns::host("kill", ["-USR1", &pid])?;
         self.wait_for(&format!("{uplink}'s lease renewed"), Duration::from_secs(10), || {
-            Ok(lifetime()? >= 115)
+            Ok(count() > before)
         })?;
         netns::host("kill", ["-STOP", &pid])?;
         Ok(())

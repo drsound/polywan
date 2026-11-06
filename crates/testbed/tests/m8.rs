@@ -1128,6 +1128,9 @@ fn as98_ipv4_only_through_translation() -> Result<()> {
     anyhow::ensure!(out.status.success(), "reload: {}", polywan::output_text(&out));
     t.dhcp_resume(Uplink::A)?;
     t.dhcp_resume(Uplink::B)?;
+    // Resumed, A's client waits for its renewal time (a minute after the
+    // pause's renewal): renewed now, it puts back its address and default.
+    t.dhcp_renew(Uplink::A)?;
     f.wait_status(&t, "cleared by a native default", Duration::from_secs(20), |s| {
         finding(s, code).is_none()
     })
