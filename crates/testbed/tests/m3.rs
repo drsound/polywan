@@ -954,8 +954,13 @@ fn api_socket_lifecycle() -> Result<()> {
         .sh("getent group daemon | cut -d: -f3")?
         .trim()
         .parse::<u32>()?;
-    let m = std::fs::metadata(&status)?;
-    assert_eq!((m.mode() & 0o7777, m.gid(), m.ino()), (0o660, daemon_gid, ino));
+    // `config_reloaded` follows the State's hand-over of the commit to the
+    // API task, which changes the access on a blocking thread: the old
+    // access was read at the line once (the fifth gate, min).
+    t.wait_for("the status socket's new access", Duration::from_secs(5), || {
+        let m = std::fs::metadata(&status)?;
+        Ok((m.mode() & 0o7777, m.gid(), m.ino()) == (0o660, daemon_gid, ino))
+    })?;
     // Swapping the roles of the existing paths is refused.
     let mut swapped = polywan::ipv4(&ab());
     swapped += &format!(

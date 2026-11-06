@@ -876,7 +876,12 @@ fn tailscale_under_the_kill_switch(port: u16) -> Result<()> {
         !events
             .iter()
             .any(|(seq, kind, line)| *seq > after && kind == "kill_switch_blocked" && !line.contains("DNS queries")),
-        "{events:?}"
+        "{events:?}\n== tailscaled's dials\n{}",
+        log("tailscaled-tailscale0/log")
+            .lines()
+            .filter(|l| l.contains("control") || l.contains("dial") || l.contains("443") || l.contains("noise"))
+            .collect::<Vec<_>>()
+            .join("\n")
     );
     Ok(())
 }
