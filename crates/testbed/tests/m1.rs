@@ -1007,11 +1007,16 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     };
     // The repairs above retire offload in two transactions: the table is
-    // taken with its objects, between retirements.
+    // taken with its objects, between retirements, as two equal listings
+    // in a row. nft lists a table that a transaction changes meanwhile
+    // with chains repeated, without an error (measured without PolyWAN on
+    // 1.0.6 and 1.1.7: a few listings in a hundred while another process
+    // replaces chains of that table; none while it changes another table).
     let mut installed = String::new();
     t.wait_for("the table with offload's objects", Duration::from_secs(5), || {
+        let first = table()?;
         installed = table()?;
-        Ok(installed.contains("flowtable ofl_ft"))
+        Ok(installed.contains("flowtable ofl_ft") && installed == first)
     })?;
     assert!(installed.contains("chain"), "{installed}");
     r.run("nft", ["delete", "table", "inet", "polywan"])?;
