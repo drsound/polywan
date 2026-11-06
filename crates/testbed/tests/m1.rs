@@ -3625,15 +3625,19 @@ fn as36_strategy_table_updates_under_new_connections(fam: Family) -> Result<()> 
     let mut degraded = 1;
     if fam == Family::V6 {
         // New connections of the terminal strategy (servers 1 to 10 of
-        // block 5; the pinned flows use 20 to 25).
+        // block 5; the pinned flows use 20 to 25), by their opening SYN:
+        // the connections of "after the boundary" above, to the same
+        // servers through B, may still be closing, and their last ACKs
+        // leave through wanb by their own path (measured under load on
+        // min: an ACK 41 ms after the counter, 2 s before the failure).
         let lines = format!(
-            "oifname {{ \"wana\", \"wanb\" }} ip6 daddr {}-{} tcp dport {TCP_PORT}",
+            "oifname {{ \"wana\", \"wanb\" }} ip6 daddr {}-{} tcp dport {TCP_PORT} tcp flags & (syn | ack) == syn",
             testbed::plan::server(fam, 32 * 5 + 1),
             testbed::plan::server(fam, 32 * 5 + 10)
         );
         counter(&t, "terminal_left", &lines)?;
-        // What the counter counts, with the steps' times (it counted one
-        // packet once, u2604, mask 0x000000ff, also alone).
+        // Every packet to those servers out of an uplink, with the steps'
+        // times, for the report of a counted SYN.
         use testbed::capture::{Direction, now_ms};
         let mut left = t.capture(Node::Router, &["wana", "wanb"], Direction::Out)?;
         let counted = now_ms();
@@ -3674,7 +3678,7 @@ fn as36_strategy_table_updates_under_new_connections(fam: Family) -> Result<()> 
                 })
                 .collect();
             anyhow::bail!(
-                "terminal: {n} packet(s) left; counter at {counted} ms, failure injected at {injected} ms, connections tried until {tried} ms; frames: {frames:#?}\n{}",
+                "terminal: {n} SYN(s) left; counter at {counted} ms, failure injected at {injected} ms, connections tried until {tried} ms; frames: {frames:#?}\n{}",
                 f.log()
             );
         }
