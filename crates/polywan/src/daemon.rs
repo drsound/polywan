@@ -7763,6 +7763,16 @@ impl Daemon {
         }
     }
 
+    /// The history of the view is lost (an overrun): no hold can show its
+    /// continuity (PK12-D10).
+    fn end_holds(&mut self) {
+        for (key, p) in &mut self.paths {
+            if p.hold.take().is_some() {
+                info!(uplink = key.uplink.get(), family = %key.family, "roaming hold ended: notifications were lost");
+            }
+        }
+    }
+
     /// After `evaluate` ran on the resynchronised view: the paths left in
     /// doubt are probed (their immediate round is pending), or were
     /// replaced or stopped by it.
@@ -10130,9 +10140,16 @@ impl Daemon {
             observer::Observed::Notifications(all) => {
                 for n in all {
                     match n {
-                        Notification::Message { message, port, flags } => self.notification(message, port, flags),
+                        Notification::Message { message, port, flags } => {
+                            self.notification(message, port, flags);
+                            // After every message, so that a removal
+                            // followed by its re-addition is seen
+                            // (FR-HEALTH-3).
+                            self.check_holds();
+                        }
                         Notification::Overrun => {
                             warn!("netlink notifications were lost (ENOBUFS): full resynchronisation");
+                            self.end_holds();
                             self.routing_resync_owed = true;
                             self.offload_overrun();
                             self.full_reconciliation();
@@ -10209,6 +10226,8 @@ impl Daemon {
                         self.identify();
                         self.scope.resolve(&self.system.links);
                         self.resync_due |= v.interrupted;
+                        // Removals the dump confirms (PK12-D10).
+                        self.check_holds();
                     }
                     Err(e) => warn!("full reconciliation dump failed: {e}"),
                 }
@@ -10233,6 +10252,8 @@ impl Daemon {
                         if changed {
                             self.offload_event(Cause::ForeignRouting);
                         }
+                        // Removals the re-read confirms (PK12-D10).
+                        self.check_holds();
                         // Confirmed, unless asked again since it was sent.
                         self.confirm.retain(|t| !sent.contains(t) || self.reread.contains(t));
                         self.backoffs.remove(CONFIRM_ATTEMPT);
