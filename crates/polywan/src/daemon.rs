@@ -112,10 +112,11 @@ struct PathRuntime {
     /// refused or ended, or the history lost): no hold until the carrier
     /// is back (Codex PK12B-C16).
     episode: bool,
-    /// The hold waited for a re-read of its default's table: once that
-    /// table is no longer pending, an expiry the view still shows is
-    /// confirmed (Codex PK12B-C20, Fable F8).
-    hold_reread: bool,
+    /// The number of the table re-read (`rereads_sent`) that confirms an
+    /// expiry of the hold's default: one sent after the expiry was seen;
+    /// once it has completed, an expiry the view still shows is confirmed
+    /// (Codex PK12B-C20, C22, Fable F8, F9).
+    hold_reread: Option<u64>,
     /// The diagnostic batch of the current `down` episode (FR-PROBE-6).
     batch: crate::batch::Batch,
 }
@@ -139,7 +140,7 @@ impl PathRuntime {
             failing_since: machine.failing().then(Instant::now),
             hold: None,
             episode: false,
-            hold_reread: false,
+            hold_reread: None,
             batch: crate::batch::Batch::default(),
             machine,
         }
@@ -956,6 +957,8 @@ struct Daemon {
     /// resynchronisation is; another overrun while one is in flight asks
     /// for one more.
     reread_flight: Option<BTreeSet<(Family, u32)>>,
+    /// Table re-reads sent so far.
+    rereads_sent: u64,
     resync_flight: bool,
     resync_again: bool,
     /// Resynchronisations sent and completed, so that a resume waits for one
@@ -1769,6 +1772,7 @@ pub async fn run(opts: Options) -> Result<()> {
         observer: observer_tx.clone(),
         batch_flight: None,
         reread_flight: None,
+        rereads_sent: 0,
         resync_flight: false,
         resync_again: false,
         resyncs_sent: 0,
@@ -7935,13 +7939,13 @@ impl Daemon {
                 if let Some(prev) = &p.discovered {
                     p.hold = crate::hold::Hold::start(prev, d, boottime_ms);
                 }
-                p.hold_reread = false;
+                p.hold_reread = None;
                 if p.hold.is_some() {
                     info!(uplink = key.uplink.get(), family = %key.family, "carrier lost: roaming hold for up to 5 s");
                 }
             } else if let Some(h) = &p.hold {
                 if h.continues(d) {
-                    p.hold_reread = false;
+                    p.hold_reread = None;
                 } else {
                     failing.push((*key, h.waits_for_route(d)));
                 }
@@ -7968,7 +7972,7 @@ impl Daemon {
         let family = key.family;
         let Some(p) = self.paths.get(&key) else { return false };
         let Some(h) = &p.hold else { return false };
-        let asked = p.hold_reread;
+        let needed = p.hold_reread;
         let Some(discover::Support::Default { table, metric, nexthop }) = h.support() else {
             return false;
         };
@@ -7987,20 +7991,23 @@ impl Daemon {
         if !expired {
             return false;
         }
-        let t = (family, table);
-        let pending = self.reread.contains(&t) || self.reread_flight.as_ref().is_some_and(|f| f.contains(&t));
-        if !pending {
-            if asked {
-                // Read again since: confirmed.
-                return false;
+        // The re-reads completed: every one sent, but the one in flight.
+        let completed = self.rereads_sent - u64::from(self.reread_flight.is_some());
+        match needed {
+            Some(n) if completed >= n => false,
+            Some(_) => true,
+            None => {
+                // The next one sent, which holds what `reread` holds then:
+                // a read already in flight may predate the expiry (F9), and
+                // one queued again by others never hides it (C22).
+                self.reread.insert((family, table));
+                self.dirty = true;
+                if let Some(p) = self.paths.get_mut(&key) {
+                    p.hold_reread = Some(self.rereads_sent + 1);
+                }
+                true
             }
-            self.reread.insert(t);
-            self.dirty = true;
         }
-        if let Some(p) = self.paths.get_mut(&key) {
-            p.hold_reread = true;
-        }
-        true
     }
 
     /// The history of the view is lost (an overrun): no hold can show its
@@ -8292,7 +8299,12 @@ impl Daemon {
                 tables,
             };
             match self.observer.try_send(request) {
-                Ok(()) => self.reread_flight = Some(std::mem::take(&mut self.reread)),
+                Ok(()) => {
+                    self.reread_flight = Some(std::mem::take(&mut self.reread));
+                    // Numbered, for the roaming hold's confirmation of an
+                    // expiry (FR-HEALTH-3, PK12-D17).
+                    self.rereads_sent += 1;
+                }
                 Err(mpsc::error::TrySendError::Full(_)) => self.dirty = true,
                 Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
             }
