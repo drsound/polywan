@@ -925,17 +925,32 @@ fn inbound_via_each_uplink(t: &Topology, fam: Family, uplinks: &[Uplink]) -> Res
     }
     for &u in uplinks {
         let iface = u.l3_iface();
+        // The router's address on the uplink: the replies' source.
+        let own = address(t, fam, u)?;
         let public = if u == Uplink::B && fam == Family::V4 {
             "198.18.0.6".to_owned()
         } else {
-            address(t, fam, u)?
+            own.clone()
         };
+        // What the second counter below counts, with the times, for its
+        // report.
+        use testbed::capture::{Direction, now_ms};
+        let mut others = t.capture(Node::Router, &[], Direction::Out)?;
+        let captured = now_ms();
         counter(t, &format!("in{iface}"), &format!("oifname \"{iface}\" tcp sport 8007"))?;
+        // The replies of this uplink's connections, by their source: the
+        // earlier uplink's connections may still be closing through their
+        // own uplink (measured under load: A's FIN on wana as B's counters
+        // were installed).
         counter(
             t,
             &format!("out{iface}"),
-            &format!("oifname != \"{iface}\" oifname != \"lan\" tcp sport 8007"),
+            &format!(
+                "oifname != \"{iface}\" oifname != \"lan\" {} saddr {own} tcp sport 8007",
+                ip(fam)
+            ),
         )?;
+        let counted = now_ms();
         let r = t.connect_to(
             Node::Inet,
             &[endpoint(&public, 8007)],
@@ -943,6 +958,7 @@ fn inbound_via_each_uplink(t: &Topology, fam: Family, uplinks: &[Uplink]) -> Res
             false,
             Duration::from_secs(2),
         )?;
+        let connected = now_ms();
         assert!(
             r.iter().all(|c| c.outcome == Outcome::Ok),
             "{u}: {:?}",
@@ -952,11 +968,23 @@ fn inbound_via_each_uplink(t: &Topology, fam: Family, uplinks: &[Uplink]) -> Res
             counter_value(t, &format!("in{iface}"))? >= 20,
             "{u}: replies leave through {iface}"
         );
-        assert_eq!(
-            counter_value(t, &format!("out{iface}"))?,
-            0,
-            "{u}: no reply through another uplink"
-        );
+        let n = counter_value(t, &format!("out{iface}"))?;
+        if n != 0 {
+            let frames: Vec<_> = others
+                .packets()?
+                .into_iter()
+                .filter(|p| {
+                    p.sport == Some(8007)
+                        && p.src.is_some_and(|a| a.to_string() == own)
+                        && p.iface != iface
+                        && p.iface != "lan"
+                })
+                .collect();
+            anyhow::bail!(
+                "{u}: {n} replies through another uplink; capture from {captured} ms, counters at {counted} ms, connections ended at {connected} ms; frames:{}",
+                testbed::capture::listing(&frames)
+            );
+        }
     }
     Ok(())
 }
