@@ -361,6 +361,8 @@ enum Active {
         force: bool,
         left: Vec<StrategyWithoutCandidates>,
         reply: oneshot::Sender<Answer>,
+        /// [`Order::received`]: the start of the wait for the application.
+        received: Instant,
     },
     /// A reload requested through the API: answered when it ends, with its
     /// errors or, once committed, when applied (FR-API-3).
@@ -368,9 +370,16 @@ enum Active {
         reply: oneshot::Sender<Answer>,
         /// The digest the client read (FR-CFG-9).
         if_digest: Option<String>,
+        /// [`Order::received`].
+        received: Instant,
     },
     /// `forget KIND NAME` in the persistence lane (FR-MARK-4).
-    Forgetting { seq: u64, reply: oneshot::Sender<Answer> },
+    Forgetting {
+        seq: u64,
+        reply: oneshot::Sender<Answer>,
+        /// [`Order::received`].
+        received: Instant,
+    },
     /// `forget uplink NAME` waiting for its label clear and the id's
     /// release, answered `incomplete` after [`COMMAND_WAIT`] (design note
     /// 10 D6).
@@ -902,9 +911,6 @@ struct Daemon {
     /// it receives.
     mail: Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>,
     command: Option<Active>,
-    /// When the API queued the command in progress ([`Order::received`]):
-    /// the start of its wait for the application ([`COMMAND_WAIT`]).
-    command_received: Instant,
     clearing: Option<Clearing>,
     /// Keys whose clear did not complete: retried at the next full
     /// reconciliation or by a repeated `forget uplink` (FR-MARK-4).
@@ -1750,7 +1756,6 @@ pub async fn run(opts: Options) -> Result<()> {
         notify_config: watch::channel(Arc::new(cfg.notify.clone())).0,
         mail: None,
         command: None,
-        command_received: Instant::now(),
         clearing: None,
         clear_failed: BTreeSet::new(),
         receipts: VecDeque::new(),
@@ -5136,16 +5141,21 @@ impl Daemon {
             info!(?action, "a command whose client stopped waiting is dropped");
             return;
         }
-        self.command_received = received;
+        // Each command's wait for its application counts from `received`
+        // ([`Order::received`]), as the API's does.
         match action {
-            Action::Drain { uplink, force } => self.start_drain(&uplink, true, force, reply),
-            Action::Undrain { uplink } => self.start_drain(&uplink, false, false, reply),
+            Action::Drain { uplink, force } => self.start_drain(&uplink, true, force, reply, received),
+            Action::Undrain { uplink } => self.start_drain(&uplink, false, false, reply, received),
             Action::Reload { if_digest } => {
-                self.command = Some(Active::Reloading { reply, if_digest });
+                self.command = Some(Active::Reloading {
+                    reply,
+                    if_digest,
+                    received,
+                });
                 self.start_reload();
             }
-            Action::Forget { kind, name } => self.start_forget(kind, name, reply),
-            Action::ResetUdpFlows { uplink, dry_run } => self.start_reset(uplink, dry_run, reply),
+            Action::Forget { kind, name } => self.start_forget(kind, name, reply, received),
+            Action::ResetUdpFlows { uplink, dry_run } => self.start_reset(uplink, dry_run, reply, received),
         }
     }
 
@@ -5205,7 +5215,7 @@ impl Daemon {
     }
 
     /// FR-SEL-3, FR-SEL-4: drain or undrain, persisted before it applies.
-    fn start_drain(&mut self, name: &str, drain: bool, force: bool, reply: oneshot::Sender<Answer>) {
+    fn start_drain(&mut self, name: &str, drain: bool, force: bool, reply: oneshot::Sender<Answer>, received: Instant) {
         let Some(u) = self.cfg.uplinks.iter().find(|u| u.name == name) else {
             let _ = reply.send(Answer::error(
                 ErrorCode::NotFound,
@@ -5257,6 +5267,7 @@ impl Daemon {
                     force,
                     left,
                     reply,
+                    received,
                 })
             }
             Err(Lost::Full) => {
@@ -5268,7 +5279,13 @@ impl Daemon {
 
     /// FR-MARK-4: `forget KIND NAME`, decided against the running
     /// configuration in the persistence lane, which owns the manifest.
-    fn start_forget(&mut self, kind: config::BindingKind, name: String, reply: oneshot::Sender<Answer>) {
+    fn start_forget(
+        &mut self,
+        kind: config::BindingKind,
+        name: String,
+        reply: oneshot::Sender<Answer>,
+        received: Instant,
+    ) {
         // A clear that completed after the first request's answer.
         if kind == config::BindingKind::Uplink
             && self.manifest.number(kind, &name).is_none()
@@ -5291,7 +5308,7 @@ impl Daemon {
             name,
             config: Arc::clone(&self.cfg.config),
         }) {
-            Ok(()) => self.command = Some(Active::Forgetting { seq, reply }),
+            Ok(()) => self.command = Some(Active::Forgetting { seq, reply, received }),
             Err(Lost::Full) => {
                 let _ = reply.send(Answer::error(ErrorCode::Busy, "the state directory is busy; not taken"));
             }
@@ -5300,7 +5317,7 @@ impl Daemon {
     }
 
     fn forgotten(&mut self, seq: u64, result: std::result::Result<ForgetAnswer, (ErrorCode, String)>) {
-        let Some(Active::Forgetting { reply, .. }) = self
+        let Some(Active::Forgetting { reply, received, .. }) = self
             .command
             .take_if(|c| matches!(c, Active::Forgetting { seq: s, .. } if *s == seq))
         else {
@@ -5317,7 +5334,7 @@ impl Daemon {
                 self.command = Some(Active::Clearing {
                     key: a.name,
                     number: u8::try_from(a.number).unwrap_or_default(),
-                    since: self.command_received,
+                    since: received,
                     reply,
                 });
                 self.status_dirty = true;
@@ -5526,7 +5543,13 @@ impl Daemon {
     /// or of every configured uplink and every reserved id, each family's
     /// translation (a reserved id's, or a family no longer enabled, from the
     /// manifest's `nat` history), the router's addresses and the downlinks.
-    fn start_reset(&mut self, uplink: Option<String>, dry_run: bool, reply: oneshot::Sender<Answer>) {
+    fn start_reset(
+        &mut self,
+        uplink: Option<String>,
+        dry_run: bool,
+        reply: oneshot::Sender<Answer>,
+        received: Instant,
+    ) {
         let refusal = if !self.cfg.udp_recovery_on() {
             Some((
                 ErrorCode::UdpRecoveryOff,
@@ -5580,7 +5603,7 @@ impl Daemon {
                 );
                 self.resetting = Some(Resetting {
                     seq,
-                    since: self.command_received,
+                    since: received,
                     reply: Some(reply),
                     uplink,
                     dry_run,
@@ -6165,6 +6188,7 @@ impl Daemon {
             force,
             left,
             reply,
+            received,
             ..
         }) = self
             .command
@@ -6194,7 +6218,7 @@ impl Daemon {
         self.dirty = true;
         self.command = Some(Active::Applying {
             target: None,
-            since: self.command_received,
+            since: received,
             answer: Pending::Drain {
                 uplink: name.clone(),
                 drained: drain,
@@ -10932,7 +10956,7 @@ impl Daemon {
         ));
         // Committed: the API's reload completes when applied.
         if !self.reload_again
-            && let Some(Active::Reloading { reply, .. }) =
+            && let Some(Active::Reloading { reply, received, .. }) =
                 self.command.take_if(|c| matches!(c, Active::Reloading { .. }))
         {
             let findings = checked
@@ -10942,7 +10966,7 @@ impl Daemon {
                 .collect();
             self.command = Some(Active::Applying {
                 target: None,
-                since: self.command_received,
+                since: received,
                 answer: Pending::Reload {
                     digest: checked.digest,
                     findings,
