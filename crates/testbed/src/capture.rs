@@ -111,7 +111,9 @@ pub struct Quoted {
 /// One captured frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Packet {
-    /// Milliseconds since the capture started.
+    /// Milliseconds from the harness's capture epoch ([`epoch_ns`]) to the
+    /// kernel's receive timestamp: one clock for every capture of the
+    /// process, so that times of different captures compare.
     pub ms: u64,
     pub iface: String,
     /// The interface's index, which a rename keeps (the name is the one
@@ -426,9 +428,32 @@ const MARKER: &str = "polywan-testbed sync ";
 /// The loopback device's index in every network namespace.
 const LOOPBACK_INDEX: u32 = 1;
 
+/// The capture epoch of this process (CLOCK_REALTIME nanoseconds, taken
+/// at its first capture), which every capture's [`Packet::ms`] counts from.
+///
+/// Frames are stamped by the kernel (`SO_TIMESTAMPNS`) on CLOCK_REALTIME,
+/// which network namespaces share: times of two captures compare to well
+/// under a millisecond. Each agent counting from its own start did not:
+/// the captures start one after the other, 6 to 11 ms apart in six runs
+/// measured and 54 ms in one that failed AS-80's check (two rounds the
+/// daemon starts together), while user-space receipt lagged the kernel's
+/// stamp by under 0.5 ms. A step of the system clock during a test would
+/// shift later frames.
+pub fn epoch_ns() -> u64 {
+    static EPOCH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(realtime_ns)
+}
+
+fn realtime_ns() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
 /// The `capture` agent: frames of `ifaces` (every interface but `lo` when
 /// empty) in `direction`, appended to `out` as JSON lines, until standard
-/// input closes. Prints [`crate::agent::READY`] once the socket listens.
+/// input closes; each frame's time counts from `epoch_ns` (CLOCK_REALTIME).
+/// Prints [`crate::agent::READY`] once the socket listens.
 ///
 /// Interfaces are followed by index: the names are resolved when the agent
 /// starts and again whenever a frame comes from an unknown index (a device
@@ -441,7 +466,7 @@ const LOOPBACK_INDEX: u32 = 1;
 /// interfaces, so every frame delivered before it has been written. DROPS
 /// is the socket's drop counter (`SO_RXQ_OVFL`), cumulative: any value but
 /// 0 means frames were lost and absence checks are void.
-pub fn agent(out: &Path, ifaces: &[String], direction: Direction) -> Result<()> {
+pub fn agent(out: &Path, ifaces: &[String], direction: Direction, epoch_ns: u64) -> Result<()> {
     use std::io::IoSliceMut;
 
     use nix::sys::socket::{
@@ -459,6 +484,8 @@ pub fn agent(out: &Path, ifaces: &[String], direction: Direction) -> Result<()> 
     // Room for bursts while the agent writes; losses are counted anyway.
     setsockopt(&fd, sockopt::RcvBufForce, &(16 << 20)).context("SO_RCVBUFFORCE")?;
     setsockopt(&fd, sockopt::RxqOvfl, &1).context("SO_RXQ_OVFL")?;
+    // The kernel's receive time of every frame (see [`epoch_ns`]).
+    setsockopt(&fd, sockopt::ReceiveTimestampns, &true).context("SO_TIMESTAMPNS")?;
     let sock = socket2::Socket::from(fd);
     // Wakes an idle loop to flush the file and notice the end of standard input.
     sock.set_read_timeout(Some(Duration::from_millis(50)))?;
@@ -471,7 +498,6 @@ pub fn agent(out: &Path, ifaces: &[String], direction: Direction) -> Result<()> 
             .open(out)
             .with_context(|| format!("opening {}", out.display()))?,
     );
-    let start = Instant::now();
     let mut names = interfaces();
     let wanted = |names: &HashMap<u32, String>| -> Vec<u32> {
         names
@@ -506,20 +532,25 @@ pub fn agent(out: &Path, ifaces: &[String], direction: Direction) -> Result<()> 
     println!("{}", crate::agent::READY);
     std::io::stdout().flush()?;
     let mut buf = vec![0u8; 256 * 1024];
-    let mut cmsg = nix::cmsg_space!(u32);
+    let mut cmsg = nix::cmsg_space!(u32, nix::libc::timespec);
     let mut drops: u32 = 0;
     loop {
         if matches!(ended.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
             file.flush()?;
             return Ok(());
         }
+        let mut kernel_ns = 0u64;
         let (n, addr, truncated) = {
             let mut iov = [IoSliceMut::new(&mut buf)];
             match recvmsg::<LinkAddr>(sock.as_raw_fd(), &mut iov, Some(&mut cmsg), MsgFlags::empty()) {
                 Ok(msg) => {
                     for c in msg.cmsgs()? {
-                        if let ControlMessageOwned::RxqOvfl(d) = c {
-                            drops = drops.max(d);
+                        match c {
+                            ControlMessageOwned::RxqOvfl(d) => drops = drops.max(d),
+                            ControlMessageOwned::ScmTimestampns(ts) => {
+                                kernel_ns = ts.tv_sec() as u64 * 1_000_000_000 + ts.tv_nsec() as u64;
+                            }
+                            _ => {}
                         }
                     }
                     (msg.bytes, msg.address, msg.flags.contains(MsgFlags::MSG_TRUNC))
@@ -558,7 +589,10 @@ pub fn agent(out: &Path, ifaces: &[String], direction: Direction) -> Result<()> 
             continue;
         }
         let mut p = decode(u16::from_be(addr.protocol()), frame);
-        p.ms = start.elapsed().as_millis() as u64;
+        // A frame without the kernel's stamp (never seen) gets the time of
+        // its receipt.
+        let at = if kernel_ns == 0 { realtime_ns() } else { kernel_ns };
+        p.ms = at.saturating_sub(epoch_ns) / 1_000_000;
         p.iface = names.get(&index).cloned().unwrap_or_default();
         p.ifindex = index;
         p.out = outgoing;
@@ -761,7 +795,8 @@ impl Topology {
         let mut cmd = self.ns(node).command(self.agent_bin());
         cmd.args(["agent", "capture", "--out"])
             .arg(&file)
-            .args(["--direction", &direction.to_string()]);
+            .args(["--direction", &direction.to_string()])
+            .args(["--epoch-ns", &epoch_ns().to_string()]);
         for i in ifaces {
             cmd.args(["--iface", i]);
         }

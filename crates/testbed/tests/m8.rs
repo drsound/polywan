@@ -1226,11 +1226,12 @@ fn as80_standby_cadence_suspicion_and_failover() -> Result<()> {
     // round 2 s after it (F = 2 s), then `down`.
     let first = *a.first().context("A's rounds after the failure")?;
     let immediate = *b.first().context("B's rounds after the failure")?;
-    // Each provider's capture counts from its own start: a few
-    // milliseconds apart.
+    // Both captures on the kernel's clock (measured 4 to 5 ms after the
+    // round's 2 s from its first frame); the round's timer starts a little
+    // before that frame leaves.
     let after = immediate as i64 - (first as i64 + 2_000);
     anyhow::ensure!(
-        (-50..=150).contains(&after),
+        (-20..=100).contains(&after),
         "B's immediate round {immediate} ms, A's failed round from {first} ms: {a:?} {b:?}"
     );
     // Then at the normal cadence: the round A's `down` started, and 5 s

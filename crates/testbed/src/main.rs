@@ -237,6 +237,9 @@ enum AgentCommand {
         ifaces: Vec<String>,
         #[arg(long, default_value = "in")]
         direction: testbed::capture::Direction,
+        /// What frame times count from (CLOCK_REALTIME nanoseconds).
+        #[arg(long)]
+        epoch_ns: u64,
     },
     UdpSend {
         #[arg(long)]
@@ -416,7 +419,12 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{code}\n{text}");
             }
             AgentCommand::Smtp { dir } => testbed::smtp::serve(&dir)?,
-            AgentCommand::Capture { out, ifaces, direction } => testbed::capture::agent(&out, &ifaces, direction)?,
+            AgentCommand::Capture {
+                out,
+                ifaces,
+                direction,
+                epoch_ns,
+            } => testbed::capture::agent(&out, &ifaces, direction, epoch_ns)?,
             AgentCommand::UdpSend {
                 src,
                 src_port,
