@@ -2664,6 +2664,7 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     faults.disarm()?;
     f.start(&t)?;
     t.wait_for("the resumed rewrite", Duration::from_secs(30), || {
+        f.ensure_running()?;
         Ok(!polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1468:")))
     })?;
     assert!(

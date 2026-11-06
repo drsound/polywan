@@ -421,6 +421,15 @@ impl Polywan {
         Ok(serde_json::from_str(&body)?)
     }
 
+    /// An error with the daemon's [`Polywan::exit_report`] once a started
+    /// daemon has exited, for waits on other things than its status or log.
+    pub fn ensure_running(&self) -> Result<()> {
+        if self.daemon.as_ref().is_some_and(Daemon::exited) {
+            anyhow::bail!("the daemon exited:\n{}", self.exit_report());
+        }
+        Ok(())
+    }
+
     /// Waits until `/v1/status` satisfies `cond`; fails if the daemon exits.
     /// Before the daemon serves its status socket, nothing satisfies it.
     pub fn wait_status(
@@ -431,9 +440,7 @@ impl Polywan {
         mut cond: impl FnMut(&serde_json::Value) -> bool,
     ) -> Result<Duration> {
         t.wait_for(what, timeout, || {
-            if self.daemon.as_ref().is_some_and(Daemon::exited) {
-                anyhow::bail!("the daemon exited:\n{}", self.exit_report());
-            }
+            self.ensure_running()?;
             Ok(self.get("/v1/status").is_ok_and(|s| cond(&s)))
         })
     }
@@ -677,9 +684,7 @@ impl Polywan {
     /// Waits until the log contains `needle` `count` times or more.
     pub fn wait_log(&self, t: &Topology, needle: &str, count: usize, timeout: Duration) -> Result<Duration> {
         t.wait_for(&format!("{count}× {needle:?} in the daemon log"), timeout, || {
-            if self.daemon.as_ref().is_some_and(Daemon::exited) {
-                anyhow::bail!("the daemon exited:\n{}", self.exit_report());
-            }
+            self.ensure_running()?;
             Ok(self.log().matches(needle).count() >= count)
         })
     }
