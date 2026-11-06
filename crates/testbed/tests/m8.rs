@@ -1526,7 +1526,8 @@ fn as81_short_carrier_losses_return_at_once(fam: Family) -> Result<()> {
     let mut returned = Instant::now();
     for gap in [Duration::from_millis(300), Duration::from_secs(3)] {
         if gap >= Duration::from_secs(1) {
-            // Within the minute: no hold.
+            // Within the minute, 5 s after the return: no hold.
+            std::thread::sleep(Duration::from_secs(5).saturating_sub(returned.elapsed()));
             let cursor = carrier_loss(&t, &f, gap, || Ok(()))?;
             wait_risen(&f, fam, cursor, "within a minute of the last return")?;
             assert!(

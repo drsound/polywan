@@ -22,10 +22,11 @@ use crate::plan::ReadyPath;
 /// so that a suspend never looks short. A fixed value, not a key.
 pub const HOLD_MS: u64 = 5_000;
 
-/// How long a path must stay `up` after a return through the hold before a
-/// loss of carrier is held again (FR-HEALTH-3, owner's decision 30): a
-/// link that drops its carrier over and over is held once, then needs the
-/// ordinary `rise`. On `CLOCK_BOOTTIME`, a fixed value.
+/// How long after a return through the hold a loss of carrier can be held
+/// again (FR-HEALTH-3, owner's decision 30), whatever followed the return
+/// (a deciding round that failed, a later `rise`), within the daemon's
+/// current run: a link that drops its carrier over and over is held once,
+/// then needs the ordinary `rise`. On `CLOCK_BOOTTIME`, a fixed value.
 pub const REPEAT_MS: u64 = 60_000;
 
 /// Whether a loss of carrier at `boottime_ms` comes too soon after the
