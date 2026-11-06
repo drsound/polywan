@@ -267,6 +267,18 @@ fn hold_line(t: &Topology, fam: Family) -> Result<()> {
     }
 }
 
+/// After a wait of a minute (owner's decision 30), A's paused DHCPv4 client
+/// renews its lease and stops again: the 2 minutes the pause leaves the
+/// address would end during the next loss. Settled before it.
+fn renew_paused(t: &Topology, fam: Family) -> Result<()> {
+    if fam == Family::V4 {
+        t.dhcp_resume(Uplink::A)?;
+        t.dhcp_pause(Uplink::A)?;
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
 /// Checks the steps' effect on A: never down since `after`, its routes in
 /// table T + 1 never deleted (`mon`), retention edges as expected.
 fn never_withdrawn(f: &Polywan, fam: Family, after: u64, mon: &testbed::netns::Monitor, what: &str) -> Result<()> {
@@ -1510,9 +1522,10 @@ per_family!(as81_short_carrier_losses_return_at_once);
 /// addresses and gateway untouched: A's routes withdrawn within 1 s of the
 /// loss, A `up` at once with `carrier_restored` and back among the
 /// balancing members within 1 s; its immediate round passes and keeps it.
-/// A loss less than a minute after a return through the hold needs `rise`
-/// (owner's decision 30): the 3 s loss runs first 5 s after the 0.3 s one's
-/// return, then once the minute has passed.
+/// Once A has returned through the hold, a loss before A has been `up` a
+/// minute without interruption needs `rise` (owner's decision 30): the 3 s
+/// loss runs first 5 s after the 0.3 s one's return, then once A has been
+/// `up` a minute since its `rise`.
 fn as81_short_carrier_losses_return_at_once(fam: Family) -> Result<()> {
     let t = topology();
     if fam == Family::V4 {
@@ -1532,11 +1545,13 @@ fn as81_short_carrier_losses_return_at_once(fam: Family) -> Result<()> {
             wait_risen(&f, fam, cursor, "within a minute of the last return")?;
             assert!(
                 f.log()
-                    .contains("less than a minute after a return through the roaming hold")
+                    .contains("after less than a minute up since the line last came back")
             );
-            // The minute from the last return, on the safe side: `returned`
-            // was taken once the return was seen.
-            std::thread::sleep(Duration::from_secs(61).saturating_sub(returned.elapsed()));
+            // A minute `up` since the `rise`, on the safe side: taken once
+            // the change was seen.
+            let risen = Instant::now();
+            std::thread::sleep(Duration::from_secs(60).saturating_sub(risen.elapsed()));
+            renew_paused(&t, fam)?;
         }
         let cursor = carrier_loss(&t, &f, gap, || {
             if gap >= Duration::from_secs(1) {
@@ -1570,7 +1585,9 @@ per_family!(as81_the_deciding_round_fails);
 /// (`probe_failed`, without `fall`); with the echoes to one of A's targets
 /// dropped instead, a round that passes reachability but violates
 /// `max_loss` (RTT needs more replies than a round gives):
-/// `quality_degraded`.
+/// `quality_degraded`. Between the two, owner's decision 30 with A back by
+/// `rise` after its held return: a loss over a minute after that return
+/// but less than a minute after the `rise` needs `rise`.
 fn as81_the_deciding_round_fails(fam: Family) -> Result<()> {
     let t = topology();
     if fam == Family::V4 {
@@ -1589,11 +1606,23 @@ fn as81_the_deciding_round_fails(fam: Family) -> Result<()> {
     // One round (two attempts of 300 ms), not `fall` rounds.
     let took = restored.elapsed();
     assert!(took <= Duration::from_millis(1_500), "{fam}: down after {took:?}");
+    // A `down` long enough that its `rise` ends well after the return.
+    std::thread::sleep(Duration::from_secs(20).saturating_sub(restored.elapsed()));
     t.upstream_up(Uplink::A)?;
     // The window of lost samples clears, then `rise`.
     f.wait_path_where(&t, "a", fam, "up", Duration::from_secs(30), |p| p["state"] == "up")?;
-    // A minute from the return, for the next hold (owner's decision 30).
+    let risen = Instant::now();
+    // Over a minute since the held return, under one since the `rise`.
     std::thread::sleep(Duration::from_secs(61).saturating_sub(restored.elapsed()));
+    renew_paused(&t, fam)?;
+    let up = risen.elapsed();
+    anyhow::ensure!(up <= Duration::from_secs(50), "{fam}: A up {up:?} already");
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || Ok(()))?;
+    wait_risen(&f, fam, cursor, "up less than a minute since its rise")?;
+    // A minute `up` since this `rise`, for the next hold.
+    let risen = Instant::now();
+    std::thread::sleep(Duration::from_secs(60).saturating_sub(risen.elapsed()));
+    renew_paused(&t, fam)?;
     // The echoes to one target dropped during the loss.
     let drop = format!(
         "{} daddr {} {} type echo-request drop",

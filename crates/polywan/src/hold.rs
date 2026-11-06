@@ -22,17 +22,19 @@ use crate::plan::ReadyPath;
 /// so that a suspend never looks short. A fixed value, not a key.
 pub const HOLD_MS: u64 = 5_000;
 
-/// How long after a return through the hold a loss of carrier can be held
-/// again (FR-HEALTH-3, owner's decision 30), whatever followed the return
-/// (a deciding round that failed, a later `rise`), within the daemon's
-/// current run: a link that drops its carrier over and over is held once,
-/// then needs the ordinary `rise`. On `CLOCK_BOOTTIME`, a fixed value.
+/// How long a path that has returned through the hold in the daemon's
+/// current run must have been `up` without interruption before a loss of
+/// carrier is held again (FR-HEALTH-3, owner's decision 30): a link that
+/// drops its carrier over and over is held once, then needs the ordinary
+/// `rise`; so does one that went `down` for another reason and came back
+/// less than a minute before the loss. On `CLOCK_BOOTTIME`, a fixed value.
 pub const REPEAT_MS: u64 = 60_000;
 
-/// Whether a loss of carrier at `boottime_ms` comes too soon after the
-/// path's last return through the hold (`returned_ms`) to be held.
-pub fn too_soon(returned_ms: Option<u64>, boottime_ms: u64) -> bool {
-    returned_ms.is_some_and(|r| boottime_ms.saturating_sub(r) < REPEAT_MS)
+/// Whether a loss of carrier at `boottime_ms` comes too soon to be held:
+/// the path has returned through the hold in this run (`returned`) and has
+/// been `up` since `up_since_ms` for less than [`REPEAT_MS`].
+pub fn too_soon(returned: bool, up_since_ms: u64, boottime_ms: u64) -> bool {
+    returned && boottime_ms.saturating_sub(up_since_ms) < REPEAT_MS
 }
 
 /// A path's roaming hold, from its loss of carrier.
@@ -356,10 +358,14 @@ mod tests {
     }
 
     #[test]
-    fn a_loss_within_a_minute_of_a_held_return_is_not_held() {
-        assert!(!too_soon(None, 0), "never returned through the hold");
-        assert!(too_soon(Some(10_000), 12_000), "a link flapping every 2 s");
-        assert!(too_soon(Some(10_000), 69_999));
-        assert!(!too_soon(Some(10_000), 70_000), "a minute exactly");
+    fn after_a_held_return_a_loss_is_held_only_once_up_a_minute() {
+        assert!(!too_soon(false, 10_000, 12_000), "never returned through the hold");
+        assert!(too_soon(true, 10_000, 12_000), "a link flapping every 2 s");
+        assert!(too_soon(true, 10_000, 69_999));
+        assert!(!too_soon(true, 10_000, 70_000), "up a minute exactly");
+        // Back `up` by `rise` 40 s after a held return at 10 s (down in
+        // between for another reason): the minute counts from 50 s.
+        assert!(too_soon(true, 50_000, 80_000), "up 30 s only");
+        assert!(!too_soon(true, 50_000, 110_000));
     }
 }

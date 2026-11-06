@@ -2984,7 +2984,7 @@ fn vm_wifi_roams_and_survives_a_carrier_loss() {
                 // whether NetworkManager keeps the addresses and the
                 // routes, without removing and adding them again, is its
                 // own; the hold's rules are the namespace scenarios'; a
-                // loss within a minute of a held return is not held).
+                // loss less than a minute after a held return is not held).
                 let (changes, last) = state_events(m, "wifi", seen)?;
                 eprintln!("{}: PolyWAN during the carrier loss of {ms} ms: {changes:?}", m.name());
                 seen = last;
