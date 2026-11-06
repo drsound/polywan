@@ -37,6 +37,15 @@ impl Batch {
         }
     }
 
+    /// A path `down` without an episode (warm-started `down`, or not ready
+    /// at startup and then ready but `down`): one starts at `now`, for want
+    /// of the moment it went `down` (Codex PK12B-C13).
+    pub fn ensure_down(&mut self, now: Instant) {
+        if self.next.is_none() {
+            *self = Batch::down(now);
+        }
+    }
+
     /// A new probing generation: its rounds start the count again and an
     /// earlier result no longer holds (the finding clears); the schedule
     /// of the episode is kept.
@@ -118,6 +127,14 @@ mod tests {
         b.round(Some(true));
         assert_eq!(b.due(), None, "for the whole episode");
         assert_eq!(Batch::default().due(), None, "up");
+        // A path down from the start gets an episode once, never a later
+        // start that would postpone it.
+        let mut b = Batch::default();
+        b.ensure_down(t0);
+        b.round(Some(true));
+        assert_eq!(b.due(), Some(t0 + FIRST));
+        b.ensure_down(t0 + EVERY);
+        assert_eq!(b.due(), Some(t0 + FIRST));
     }
 
     #[test]

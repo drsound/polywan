@@ -219,6 +219,12 @@ fn values_without_the_carrier() {
     let d = &run(&cfg, &s)[&key(1)];
     assert_eq!((d.ready, d.carrier_only), (Err(Reason::CarrierLost), Some(ready)));
     assert_eq!(d.route, None, "no route is learnt without the carrier");
+    let support = Some(Support::Default {
+        table: 200,
+        metric: 100,
+    });
+    assert_eq!((d.support, d.carrier_alone), (support, true), "the route it rests on");
+    assert_eq!(run(&cfg, &system())[&key(1)].support, support, "the same when ready");
     let p = &run(&cfg, &s)[&key(2)];
     assert_eq!(p.carrier_only, None, "ppp0 has its carrier");
     // The carrier back, the flags not re-read yet: still the carrier loss,
@@ -232,7 +238,10 @@ fn values_without_the_carrier() {
     let mut down = s.clone();
     down.links.get_mut(&5).unwrap().up = false;
     let d = &run(&cfg, &down)[&key(1)];
-    assert_eq!((d.ready, d.carrier_only), (Err(Reason::CarrierLost), None));
+    assert_eq!(
+        (d.ready, d.carrier_only, d.carrier_alone),
+        (Err(Reason::CarrierLost), None, false)
+    );
     // The default routes gone, or the addresses.
     let mut gone = s.clone();
     gone.routes.retain(|_, r| !r.is_default());

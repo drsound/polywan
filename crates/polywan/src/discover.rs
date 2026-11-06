@@ -57,6 +57,24 @@ pub struct Discovered {
     /// loss of carrier until its re-read). `None` otherwise: a ready path,
     /// a link set down, another condition failing.
     pub carrier_only: Option<ReadyPath>,
+    /// What the gateway of the path's values (ready, or `carrier_only`)
+    /// rests on, as discovery found it: FR-HEALTH-3's continuity follows
+    /// this route, not only the gateway's address.
+    pub support: Option<Support>,
+    /// The link is set up and only its carrier is missing (or its return
+    /// not re-read yet): the one readiness failure a roaming hold or a
+    /// retained gateway's values without the carrier may rest on.
+    pub carrier_alone: bool,
+}
+
+/// The route a path's gateway rests on (FR-HEALTH-3): the default route it
+/// was found in, by table and metric, or a static gateway's covering
+/// connected route; none for an on-link static gateway, a point-to-point
+/// line or a retained gateway (whose basis retention checks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    Default { table: u32, metric: u32 },
+    Connected { network: IpAddr, len: u8 },
 }
 
 /// What [`last_gateway`] reads of the default route discovery chose.
@@ -136,6 +154,8 @@ fn discover_path(
             retained: None,
             route: None,
             carrier_only: None,
+            support: None,
+            carrier_alone: false,
         };
     };
     let ifindex = link.index;
@@ -155,14 +175,21 @@ fn discover_path(
     } else {
         None
     };
-    let auto_hop = chosen.map(|(gw, onlink, _)| (Some(gw), onlink));
+    let found = |(gw, onlink, r): (IpAddr, bool, &ObservedRoute)| {
+        let support = Support::Default {
+            table: r.table,
+            metric: r.metric,
+        };
+        (Some(gw), onlink, Some(support))
+    };
+    let auto_hop = chosen.map(found);
     // The flags a carrier loss sets on the routes through the interface
     // (`linkdown`, `dead`) are the carrier loss itself, not a loss of the
     // gateway (PK12-D17): ignored for the values without the carrier.
     let relaxed_hop = (automatic && link.up && chosen.is_none())
         .then(|| best_default(config, system, own_protocol, family, ifindex, true))
         .flatten()
-        .map(|(gw, onlink, _)| (Some(gw), onlink));
+        .map(found);
     // The carrier back, its routes still flagged: the kernel clears the
     // flags without a notification, and the view holds them until the
     // re-read its link notification asked for. The carrier's return is not
@@ -185,6 +212,8 @@ fn discover_path(
             expires_at: r.expires_at,
         }),
         carrier_only: None,
+        support: None,
+        carrier_alone: carrier_lost || stale,
     };
 
     let source = match p.source {
@@ -218,29 +247,33 @@ fn discover_path(
         };
         return discovered(Err(reason), prefix);
     };
-    let hop = |auto: Option<(Option<IpAddr>, bool)>| {
+    let hop = |auto: Option<(Option<IpAddr>, bool, Option<Support>)>| {
         match p.gateway {
-            AutoOr::Static(gw) => {
-                let reachable = p.gateway_onlink || connected(system, family, ifindex, gw);
-                reachable.then_some((Some(gw), p.gateway_onlink))
-            }
-            AutoOr::Auto if family == Family::V4 && link.point_to_point => Some((None, false)),
+            AutoOr::Static(gw) if p.gateway_onlink => Some((Some(gw), true, None)),
+            AutoOr::Static(gw) => connected_prefix(system, family, ifindex, gw)
+                .map(|(network, len)| (Some(gw), false, Some(Support::Connected { network, len }))),
+            AutoOr::Auto if family == Family::V4 && link.point_to_point => Some((None, false, None)),
             AutoOr::Auto => auto,
         }
-        .map(|(gateway, onlink)| ReadyPath {
-            ifindex,
-            gateway,
-            onlink,
-            source,
+        .map(|(gateway, onlink, support)| {
+            let r = ReadyPath {
+                ifindex,
+                gateway,
+                onlink,
+                source,
+            };
+            (r, support)
         })
     };
-    let ready = if carrier_lost || stale {
-        Err(Reason::CarrierLost)
+    let (ready, values) = if carrier_lost || stale {
+        (Err(Reason::CarrierLost), hop(relaxed_hop))
     } else {
-        hop(auto_hop).ok_or(Reason::GatewayLost)
+        let h = hop(auto_hop);
+        (h.map(|(r, _)| r).ok_or(Reason::GatewayLost), h)
     };
     Discovered {
-        carrier_only: (ready == Err(Reason::CarrierLost)).then(|| hop(relaxed_hop)).flatten(),
+        carrier_only: values.filter(|_| ready.is_err()).map(|(r, _)| r),
+        support: values.and_then(|(_, s)| s),
         ..discovered(ready, with_prefix)
     }
 }
@@ -286,12 +319,6 @@ fn on_network(system: &System, family: Family, ifindex: u32, a: IpAddr) -> bool 
             .routes_to(family, TABLE_MAIN, (network(a, len), len))
             .any(|r| r.nexthops.iter().any(|h| h.ifindex == ifindex && h.gateway.is_none()))
     })
-}
-
-/// FR-DISC-4: the gateway is covered by a connected route of the interface
-/// in the main table.
-fn connected(system: &System, family: Family, ifindex: u32, gw: IpAddr) -> bool {
-    connected_prefix(system, family, ifindex, gw).is_some()
 }
 
 /// The longest connected route of the interface in the main table that

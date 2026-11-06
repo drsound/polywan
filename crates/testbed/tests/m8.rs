@@ -1644,6 +1644,14 @@ fn as81_losses_that_need_rise(fam: Family) -> Result<()> {
         Ok(())
     })?;
     wait_risen(&f, fam, cursor, "default route removed and added again")?;
+    // The same at once after the loss, before any pass can run (Fable
+    // PK12B-F3: the hold starts at the loss's notification).
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || {
+        steps.ip(&t, &format!("route del default via {} dev wana", steps.gw))?;
+        steps.ip(&t, &format!("route append default via {} dev wana", steps.gw))?;
+        Ok(())
+    })?;
+    wait_risen(&f, fam, cursor, "default route removed and added again at once")?;
     // A suspend of 10 s during a loss of 1 s on the monotonic clock.
     let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || {
         std::thread::sleep(Duration::from_millis(300));

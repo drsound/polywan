@@ -4766,7 +4766,7 @@ impl Daemon {
             p.hold = None;
         }
         if changed {
-            self.check_holds();
+            self.check_holds(false);
         }
         // The kernel refreshes an advertised route's lifetime in place,
         // without a notification: the defaults and, with the kill switch,
@@ -7109,6 +7109,11 @@ impl Daemon {
             // overrides above, which hold for a moment on every new path
             // (PK10-F10).
             let first = raw.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
+            let unconfirmed = self
+                .paths
+                .get(&key)
+                .and_then(|p| p.hold.as_ref())
+                .is_some_and(|h| self.expiry_unconfirmed(h.path().ifindex));
             let p = self
                 .paths
                 .entry(key)
@@ -7162,14 +7167,19 @@ impl Daemon {
                 self.status_dirty = true;
             }
             let reason = d.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
-            // FR-HEALTH-3's roaming hold: decided before the readiness
-            // change, started by the loss of an `up` path.
+            // FR-HEALTH-3's roaming hold (started by the continuity check
+            // at the loss): decided before the readiness change; a failure
+            // that is only an unconfirmed expiry waits for its re-read.
             let boottime_ms = now_ms();
             let decision = p
                 .hold
                 .as_ref()
-                .map(|h| h.decide(&raw, d.ready.as_ref().ok(), boottime_ms));
-            let was_up = p.machine.is_ready() && p.machine.is_up();
+                .map(|h| match h.decide(&raw, d.ready.as_ref().ok(), boottime_ms) {
+                    crate::hold::Decision::Ended if !h.expired(boottime_ms) && unconfirmed => {
+                        crate::hold::Decision::Held
+                    }
+                    other => other,
+                });
             let transition = match decision {
                 Some(crate::hold::Decision::Restored) => {
                     p.hold = None;
@@ -7185,14 +7195,6 @@ impl Daemon {
                 // Held: the path is not ready, and stays so.
                 Some(crate::hold::Decision::Held) | None => p.machine.set_ready(d.ready.is_ok(), reason),
             };
-            // A path with a hold is not ready: `was_up` implies none.
-            if was_up
-                && let Some(prev) = &p.discovered
-                && let Some(h) = crate::hold::Hold::start(prev, &raw, boottime_ms)
-            {
-                info!(uplink = key.uplink.get(), family = %key.family, "carrier lost: roaming hold for up to 5 s");
-                p.hold = Some(h);
-            }
             let _ = p.note_cause();
             p.discovered = Some(raw);
             input.paths.insert(
@@ -7606,6 +7608,10 @@ impl Daemon {
             p.violating = false;
             if let Some(mut spec) = wanted {
                 spec.generation = p.generation;
+                // FR-PROBE-6: a path probed while `down` has an episode.
+                if !p.machine.is_up() {
+                    p.batch.ensure_down(std::time::Instant::now());
+                }
                 let schedule = Schedule::new(periods(u), Cadence::Standby);
                 p.prober = Some((probe::spawn(spec, self.probe_tx.clone()), schedule));
             }
@@ -7856,13 +7862,34 @@ impl Daemon {
         raw
     }
 
-    /// The roaming holds' continuity (FR-HEALTH-3, PK12-D17), after every
-    /// change of the view: a hold ends as soon as the view breaks one of
-    /// its conditions, so that a value removed and added again ends it
-    /// although the end state looks the same. A hold past its time ends
-    /// here too, so that the check stays bounded by it; nothing is computed
-    /// while no path holds.
-    fn check_holds(&mut self) {
+    /// The roaming holds (FR-HEALTH-3, PK12-D17) after every change of the
+    /// view. `start`, after a routing notification: a path `up` whose device
+    /// has just lost its carrier starts its hold here, at the loss, so that
+    /// nothing the view does before the next pass escapes it (Fable
+    /// PK12B-F3); the pass never starts one. Then every hold ends as soon as
+    /// the view breaks one of its conditions, so that a value removed and
+    /// added again ends it although the end state looks the same, unless
+    /// the failure is an observed expiry its re-read has not confirmed yet
+    /// (PK12-D17, Fable PK12B-F4); a hold past its time ends here too. No
+    /// clock read and no discovery while no path holds or loses its carrier.
+    fn check_holds(&mut self, start: bool) {
+        let starting: BTreeSet<PathKey> = self
+            .paths
+            .iter()
+            .filter(|_| start)
+            .filter(|(_, p)| p.hold.is_none() && p.machine.is_ready() && p.machine.is_up())
+            .filter(|(_, p)| {
+                p.discovered
+                    .as_ref()
+                    .and_then(|d| d.ready.as_ref().ok())
+                    .and_then(|r| self.system.links.get(&r.ifindex))
+                    .is_some_and(|l| l.up && !l.lower_up)
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        if starting.is_empty() && self.paths.values().all(|p| p.hold.is_none()) {
+            return;
+        }
         let boottime_ms = now_ms();
         for (key, p) in &mut self.paths {
             if p.hold.as_ref().is_some_and(|h| h.expired(boottime_ms)) {
@@ -7870,24 +7897,50 @@ impl Daemon {
                 p.hold = None;
             }
         }
-        let held: BTreeSet<PathKey> = self
+        let wanted: BTreeSet<PathKey> = self
             .paths
             .iter()
-            .filter(|(_, p)| p.hold.is_some())
+            .filter(|(k, p)| p.hold.is_some() || starting.contains(k))
             .map(|(k, _)| *k)
             .collect();
-        if held.is_empty() {
+        if wanted.is_empty() {
             return;
         }
-        let raw = self.discover_on_copies(|k| held.contains(k));
+        let raw = self.discover_on_copies(|k| wanted.contains(k));
+        let unconfirmed: BTreeSet<u32> = self
+            .paths
+            .values()
+            .filter_map(|p| p.hold.as_ref().map(|h| h.path().ifindex))
+            .filter(|i| self.expiry_unconfirmed(*i))
+            .collect();
         for (key, p) in &mut self.paths {
-            if let Some(h) = &p.hold
-                && !raw.get(key).is_some_and(|d| h.continues(d))
+            let Some(d) = raw.get(key) else { continue };
+            if starting.contains(key) {
+                if let Some(prev) = &p.discovered {
+                    p.hold = crate::hold::Hold::start(prev, d, boottime_ms);
+                }
+                if p.hold.is_some() {
+                    info!(uplink = key.uplink.get(), family = %key.family, "carrier lost: roaming hold for up to 5 s");
+                }
+            } else if let Some(h) = &p.hold
+                && !h.continues(d)
+                && !unconfirmed.contains(&h.path().ifindex)
             {
                 info!(uplink = key.uplink.get(), family = %key.family, "roaming hold ended: a condition failed during the carrier loss");
                 p.hold = None;
             }
         }
+    }
+
+    /// A route through the device `ifindex` whose observed expiry has
+    /// passed while its table's re-read is still owed or in flight: the
+    /// expiry is not confirmed yet (PK12-D17).
+    fn expiry_unconfirmed(&self, ifindex: u32) -> bool {
+        let now = std::time::Instant::now();
+        let pending =
+            |t: &(Family, u32)| self.reread.contains(t) || self.reread_flight.as_ref().is_some_and(|f| f.contains(t));
+        self.expiring()
+            .any(|r| r.expired(now) && r.nexthops.iter().any(|h| h.ifindex == ifindex) && pending(&(r.family, r.table)))
     }
 
     /// The history of the view is lost (an overrun): no hold can show its
@@ -10270,9 +10323,9 @@ impl Daemon {
                         Notification::Message { message, port, flags } => {
                             self.notification(message, port, flags);
                             // After every message, so that a removal
-                            // followed by its re-addition is seen
-                            // (FR-HEALTH-3).
-                            self.check_holds();
+                            // followed by its re-addition is seen, and a
+                            // hold starts at the loss (FR-HEALTH-3).
+                            self.check_holds(true);
                         }
                         Notification::Overrun => {
                             warn!("netlink notifications were lost (ENOBUFS): full resynchronisation");
@@ -10354,7 +10407,7 @@ impl Daemon {
                         self.scope.resolve(&self.system.links);
                         self.resync_due |= v.interrupted;
                         // Removals the dump confirms (PK12-D10).
-                        self.check_holds();
+                        self.check_holds(false);
                     }
                     Err(e) => warn!("full reconciliation dump failed: {e}"),
                 }
@@ -10380,7 +10433,7 @@ impl Daemon {
                             self.offload_event(Cause::ForeignRouting);
                         }
                         // Removals the re-read confirms (PK12-D10).
-                        self.check_holds();
+                        self.check_holds(false);
                         // Confirmed, unless asked again since it was sent.
                         self.confirm.retain(|t| !sent.contains(t) || self.reread.contains(t));
                         self.backoffs.remove(CONFIRM_ATTEMPT);

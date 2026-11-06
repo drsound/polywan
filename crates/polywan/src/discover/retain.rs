@@ -264,8 +264,9 @@ impl Memory {
                     self.retained = was.clone();
                 }
                 // A retained gateway whose conditions hold is the path's
-                // value without the carrier (FR-HEALTH-3).
-                if self.retained.is_some() && d.carrier_only.is_none() {
+                // value without the carrier (FR-HEALTH-3), only while the
+                // carrier is all that is missing (Codex PK12B-C15).
+                if self.retained.is_some() && d.carrier_only.is_none() && d.carrier_alone {
                     d.carrier_only = self.last.as_ref().map(Learnt::hop);
                 }
             }

@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 
-use crate::discover::Discovered;
+use crate::discover::{Discovered, Support};
 use crate::health::Reason;
 use crate::plan::ReadyPath;
 
@@ -32,6 +32,9 @@ pub struct Hold {
     path: ReadyPath,
     /// Its gateway was a retained one (FR-DISC-3): the basis it must keep.
     retained: bool,
+    /// The route its gateway rests on, which must not go (Codex
+    /// PK12B-C11): another route giving the same gateway is no continuity.
+    support: Option<Support>,
     /// Its local addresses, none of which may go.
     local: BTreeSet<IpAddr>,
 }
@@ -45,22 +48,24 @@ impl Hold {
             since_ms: boottime_ms,
             path: *was.ready.as_ref().ok()?,
             retained: was.retained.is_some(),
+            support: was.support,
             local: was.local_addresses.clone(),
         };
         (now.ready == Err(Reason::CarrierLost) && hold.continues(now)).then_some(hold)
     }
 
-    /// The path keeps the hold's values on the same basis, with the
-    /// carrier lost alone or ready again, and none of its local addresses
-    /// gone.
+    /// The path keeps the hold's values on the same basis and route, with
+    /// the carrier lost alone or ready again, and none of its local
+    /// addresses gone.
     pub fn continues(&self, d: &Discovered) -> bool {
         let values = match &d.ready {
             Ok(r) => Some(r),
-            Err(Reason::CarrierLost) => d.carrier_only.as_ref(),
+            Err(Reason::CarrierLost) if d.carrier_alone => d.carrier_only.as_ref(),
             Err(_) => None,
         };
         values == Some(&self.path)
             && d.retained.is_some() == self.retained
+            && d.support == self.support
             && d.local_addresses.is_superset(&self.local)
     }
 
@@ -133,6 +138,8 @@ mod tests {
             retained: None,
             route: None,
             carrier_only: None,
+            support: Some(Support::Default { table: 254, metric: 0 }),
+            carrier_alone: false,
         }
     }
 
@@ -140,6 +147,7 @@ mod tests {
         Discovered {
             ready: Err(Reason::CarrierLost),
             carrier_only: Some(path()),
+            carrier_alone: true,
             ..ready()
         }
     }
@@ -197,6 +205,20 @@ mod tests {
         };
         assert_eq!(Hold::start(&ready(), &retained, 0), None, "another basis");
         assert_eq!(Hold::start(&lost(), &lost(), 0), None, "not ready before");
+        let other_route = Discovered {
+            support: Some(Support::Default { table: 200, metric: 0 }),
+            ..lost()
+        };
+        assert_eq!(
+            Hold::start(&ready(), &other_route, 0),
+            None,
+            "another route, same gateway"
+        );
+        let set_down = Discovered {
+            carrier_alone: false,
+            ..lost()
+        };
+        assert_eq!(Hold::start(&ready(), &set_down, 0), None, "the link set down");
     }
 
     #[test]
@@ -255,6 +277,7 @@ mod tests {
         let now = Discovered {
             ready: Err(Reason::CarrierLost),
             carrier_only: Some(p),
+            carrier_alone: true,
             ..was.clone()
         };
         let h = Hold::start(&was, &now, 0).unwrap();
