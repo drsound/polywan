@@ -1559,6 +1559,7 @@ dependencies = [
  "anyhow",
  "base64",
  "clap",
+ "ipnet",
  "nix",
  "polywan",
  "rcgen",
