@@ -433,14 +433,17 @@ const LOOPBACK_INDEX: u32 = 1;
 /// at its first capture), which every capture's [`Packet::ms`] counts from.
 ///
 /// Frames are stamped by the kernel (`SO_TIMESTAMPNS`, CLOCK_REALTIME) and
-/// the agent moves the stamp to CLOCK_MONOTONIC at receipt (the two
-/// clocks' difference read then: a step of the system clock moves both
-/// alike, Codex PK12B-C28). Network namespaces share both clocks, so times
-/// of two captures compare to well under a millisecond. Each agent
-/// counting from its own start did not: the captures start one after the
-/// other, 6 to 11 ms apart in six runs measured and 54 ms in one that
-/// failed AS-80's check (two rounds the daemon starts together), while
-/// user-space receipt lagged the kernel's stamp by under 0.5 ms.
+/// the agent moves the stamp to CLOCK_MONOTONIC at receipt, with the two
+/// clocks' difference read then: a step of the system clock before the
+/// frame arrived changes nothing (Codex PK12B-C28); one while the frame
+/// waits in the socket's queue (under 0.5 ms, measured) would shift it by
+/// the step (C29, a documented limit: the test VMs' clocks step only at
+/// boot, then slew). Network namespaces share both clocks, so times of two
+/// captures compare to well under a millisecond. Each agent counting from
+/// its own start did not: the captures start one after the other, 6 to
+/// 11 ms apart in six runs measured and 54 ms in one that failed AS-80's
+/// check (two rounds the daemon starts together), while user-space receipt
+/// lagged the kernel's stamp by under 0.5 ms.
 pub fn epoch_ns() -> u64 {
     static EPOCH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *EPOCH.get_or_init(|| clock_ns(ClockId::CLOCK_MONOTONIC))

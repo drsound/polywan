@@ -432,7 +432,7 @@ impl Polywan {
     ) -> Result<Duration> {
         t.wait_for(what, timeout, || {
             if self.daemon.as_ref().is_some_and(Daemon::exited) {
-                anyhow::bail!("the daemon exited:\n{}", self.log());
+                anyhow::bail!("the daemon exited:\n{}", self.exit_report());
             }
             Ok(self.get("/v1/status").is_ok_and(|s| cond(&s)))
         })
@@ -607,6 +607,60 @@ impl Polywan {
         self.cli(&v)
     }
 
+    /// The log of a daemon that exited; when its instance lock was held,
+    /// the holder from `/proc/locks` too (intermittent in full gates under
+    /// three parallel masks, AS-46 and AS-76 after a crash and a restart:
+    /// the process that kept the lock was never seen).
+    fn exit_report(&self) -> String {
+        let log = self.log();
+        if !log.contains("is held by another instance") {
+            return log;
+        }
+        // `/proc/locks`: "ID: FLOCK ADVISORY WRITE PID MAJ:MIN:INODE START END".
+        use std::os::unix::fs::MetadataExt;
+        let holders: Vec<String> = fs::metadata(&self.lock)
+            .map(|m| m.ino())
+            .ok()
+            .and_then(|ino| {
+                let locks = fs::read_to_string("/proc/locks").ok()?;
+                Some(
+                    locks
+                        .lines()
+                        .filter_map(|l| {
+                            let f: Vec<&str> = l.split_whitespace().collect();
+                            let i = f.iter().position(|w| *w == "FLOCK")?;
+                            let pid = f.get(i + 3)?;
+                            let inode = f.get(i + 4)?.rsplit(':').next()?;
+                            (inode.parse() == Ok(ino)).then(|| (*pid).to_owned())
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        let read = |pid: &str, f: &str| {
+            fs::read(format!("/proc/{pid}/{f}")).map_or_else(
+                |_| "gone".to_owned(),
+                |b| String::from_utf8_lossy(&b).replace('\0', " ").trim().to_owned(),
+            )
+        };
+        let holder = if holders.is_empty() {
+            "none any more".to_owned()
+        } else {
+            holders
+                .iter()
+                .map(|pid| {
+                    format!(
+                        "process {pid}: stat {:?}, command {:?}",
+                        read(pid, "stat"),
+                        read(pid, "cmdline")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        format!("{log}\nthe lock's holder now: {holder}")
+    }
+
     /// The log of the daemon since its last start.
     pub fn log(&self) -> String {
         let all = fs::read(&self.log).unwrap_or_default();
@@ -617,7 +671,7 @@ impl Polywan {
     pub fn wait_log(&self, t: &Topology, needle: &str, count: usize, timeout: Duration) -> Result<Duration> {
         t.wait_for(&format!("{count}× {needle:?} in the daemon log"), timeout, || {
             if self.daemon.as_ref().is_some_and(Daemon::exited) {
-                anyhow::bail!("the daemon exited:\n{}", self.log());
+                anyhow::bail!("the daemon exited:\n{}", self.exit_report());
             }
             Ok(self.log().matches(needle).count() >= count)
         })
