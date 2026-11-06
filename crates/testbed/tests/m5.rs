@@ -2164,13 +2164,13 @@ fn vpn_default(s: &serde_json::Value, fam: Family) -> &serde_json::Value {
     &s["vpn_default"][fam.to_string().as_str()]
 }
 
-/// [`copies`] once `done` holds, within 2 s: the status shows the VPN
-/// default's choice as evaluated, and the copy follows when that pass is
-/// applied (measured under load: a copy still there when the status had
-/// changed, gone at the next read, milliseconds later).
+/// [`copies`] once `done` holds, within FR-ROUTE-9's second: the status
+/// shows the VPN default's choice as evaluated, and the copy follows when
+/// that pass is applied (measured under load: a copy still there when the
+/// status had changed, gone at the next read, milliseconds later).
 fn copies_when(t: &Topology, fam: Family, what: &str, done: impl Fn(&[String]) -> bool) -> Result<Vec<String>> {
     let mut last = Vec::new();
-    t.wait_for(what, Duration::from_secs(2), || {
+    t.wait_for(what, Duration::from_secs(1), || {
         last = copies(t, fam)?;
         Ok(done(&last))
     })
@@ -2510,6 +2510,9 @@ fn as65_the_main_tables_choice_decides_the_copy() -> Result<()> {
     let took = start.elapsed();
     assert!(took < Duration::from_secs(1), "not chosen after {took:?}");
     copies_when(&t, v4, "nothing copied when not chosen", <[String]>::is_empty)?;
+    // The copy's withdrawal within the same second (FR-ROUTE-9).
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(1), "the copy withdrawn after {took:?}");
     assert!(not_used_for(&f.status()?, v4, Code::VpnDefaultNotChosen));
     let start = Instant::now();
     r.ip("route del default dev vpn0 metric 500")?;

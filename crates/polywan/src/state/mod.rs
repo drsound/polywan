@@ -274,7 +274,9 @@ impl InstanceLock {
                 Err(fs::TryLockError::WouldBlock) => {}
                 Err(fs::TryLockError::Error(e)) => return Err(e),
             }
-            let gone = holder_of(m.dev(), m.ino())?.is_some_and(ended);
+            // No holder listed any more: released since the try, tried
+            // again. A listing that cannot be read keeps the refusal.
+            let gone = holder_of(m.dev(), m.ino()).is_ok_and(|h| h.is_none_or(ended));
             if !gone || Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
