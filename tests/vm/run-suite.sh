@@ -90,16 +90,15 @@ fi
 scenarios="m1 m2 m3 m4 m5 m6 m7 m8"
 # The timing phase's scenarios: BINARY TEST, where TEST matches the test's
 # name as libtest's filters do (a substring: both families of a scenario).
+# Only scenarios whose failures under load were their bounds: one that
+# failed otherwise stays under load until that failure is explained.
 timing="
 m1 as10_lease_change_updates_artifacts_within_a_second
-m1 as17_third_party_deletions_are_repaired
 m1 as17_tables_trials_and_settings_are_repaired
 m1 as27_an_added_uplink_gets_its_settings_during_another_backoff
 m1 as27_disabling_sysctl_management_drops_the_backoffs
-m2 fr_disc_5_advertisement_flood
 m5 as64_a_wireguard_overlay_takes_the_default_stage
 m5 as69_the_kill_switch_lifecycle_under_traffic
-m7 kernel_a_deleted_flowtable_ends_closing_connections_before_6_14
 m8 as83_router_advertisements_refresh_shorten_revoke_and_expire
 "
 # timing_args BINARY [OPTION]: BINARY's timing tests, each after OPTION.
