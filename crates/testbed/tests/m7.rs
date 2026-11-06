@@ -1075,24 +1075,24 @@ fn kernel_a_deleted_flowtable_ends_closing_connections_before_6_14() -> Result<(
     // Four rounds deleting soon: a collection between the closing and the
     // deletion saves that round's entries (inconclusive, not a failure).
     let servers = |first: u8| -> Vec<IpAddr> { (first..first + 3).map(|n| plan::server(fam, n)).collect() };
-    let soon = [1, 4, 7, 10]
+    let (soon, soon_ms): (Vec<usize>, Vec<u128>) = [1, 4, 7, 10]
         .into_iter()
         .map(|first| round(&servers(first), Duration::from_millis(50)))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
     let (late, late_ms) = round(&servers(13), Duration::from_millis(2500))?;
     let seen = format!(
-        "kernel {version:?}: entries left of 3, flowtable deleted 50 ms after the closing {:?}, 2.5 s after {late}; milliseconds from the closing's start to the deletion {:?}, {late_ms}",
-        soon.iter().map(|r| r.0).collect::<Vec<_>>(),
-        soon.iter().map(|r| r.1).collect::<Vec<_>>(),
+        "kernel {version:?}: entries left of 3, flowtable deleted 50 ms after the closing {soon:?}, 2.5 s after {late}; milliseconds from the closing's start to the deletion {soon_ms:?}, {late_ms}"
     );
     eprintln!("{seen}");
     assert_eq!(late, 3, "{seen}");
     match version {
         Some(v) if v < (6, 6, 0) => assert!(
-            soon.iter().any(|r| r.0 < 3),
+            soon.iter().any(|l| *l < 3),
             "no closing connection lost its entry: {seen}"
         ),
-        Some(v) if v >= (6, 14, 0) => assert!(soon.iter().all(|r| r.0 == 3), "{seen}"),
+        Some(v) if v >= (6, 14, 0) => assert!(soon.iter().all(|l| *l == 3), "{seen}"),
         _ => {}
     }
     Ok(())

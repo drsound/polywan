@@ -1692,7 +1692,7 @@ fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
         Duration::from_secs(10),
     )?;
     let closed = now_ms();
-    let element = window_left(&t)?;
+    let element = window_left(&t).ok().flatten();
     std::fs::write(&flag, "")?;
     let flagged = now_ms();
     let code = tcp.wait()?.code();
@@ -1817,14 +1817,8 @@ fn as69_tailscale_beside_wireguard_resolves_its_control_server_through_it() -> R
     .with_context(|| {
         // Where tailscaled stopped: its state, its log's end, PolyWAN's log.
         let log = std::fs::read_to_string(&ts.daemon.log).unwrap_or_default();
-        let tail: Vec<&str> = log
-            .lines()
-            .rev()
-            .take(40)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
+        let lines: Vec<&str> = log.lines().collect();
+        let tail = &lines[lines.len().saturating_sub(40)..];
         format!(
             "backend state {:?}; tailscaled's log, last lines:\n{}\nPolyWAN's log:\n{}",
             backend_state(&t, &ts),

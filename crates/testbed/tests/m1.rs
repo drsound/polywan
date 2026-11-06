@@ -1030,22 +1030,10 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
         "route repaired after {:?}",
         start.elapsed()
     );
-    let table = || -> Result<String> {
-        let out = r.output("nft", ["list", "table", "inet", "polywan"])?;
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    };
+    let table = || polywan_table(&t);
     // The repairs above retire offload in two transactions: the table is
-    // taken with its objects, between retirements, as two equal listings
-    // in a row. nft lists a table that a transaction changes meanwhile
-    // with chains repeated, without an error (measured without PolyWAN on
-    // 1.0.6 and 1.1.7: a few listings in a hundred while another process
-    // replaces chains of that table; none while it changes another table).
-    let mut installed = String::new();
-    t.wait_for("the table with offload's objects", Duration::from_secs(5), || {
-        let first = table()?;
-        installed = table()?;
-        Ok(installed.contains("flowtable ofl_ft") && installed == first)
-    })?;
+    // taken with its objects, between retirements, settled.
+    let installed = settled_polywan_table(&t, Duration::from_secs(5), |l| l.contains("flowtable ofl_ft"))?;
     assert!(installed.contains("chain"), "{installed}");
     r.run("nft", ["delete", "table", "inet", "polywan"])?;
     t.wait_for("the same nftables table back", Duration::from_secs(13), || {
@@ -1167,11 +1155,8 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     let r = t.router();
-    let table = || -> Result<String> {
-        let out = r.output("nft", ["list", "table", "inet", "polywan"])?;
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    };
-    let installed = table()?;
+    let table = || polywan_table(&t);
+    let installed = settled_polywan_table(&t, Duration::from_secs(5), |_| true)?;
     for change in ["delete table inet polywan", "flush chain inet polywan postrouting"] {
         // From the notification, as a subscriber (`nft monitor`) receives
         // it, to the repaired table seen by the check, whose polling adds up
@@ -3720,19 +3705,14 @@ fn as36_strategy_table_updates_under_new_connections(fam: Family) -> Result<()> 
                 testbed::plan::server(fam, 32 * 5 + 1),
                 testbed::plan::server(fam, 32 * 5 + 10),
             );
-            let frames: Vec<String> = left
+            let frames: Vec<_> = left
                 .packets()?
-                .iter()
+                .into_iter()
                 .filter(|p| p.dport == Some(TCP_PORT) && p.dst.is_some_and(|d| d >= first && d <= last))
-                .map(|p| {
-                    format!(
-                        "{} ms {} {:?}:{:?} -> {:?}:{:?} flags {:?}",
-                        p.ms, p.iface, p.src, p.sport, p.dst, p.dport, p.tcp_flags
-                    )
-                })
                 .collect();
             anyhow::bail!(
-                "terminal: {n} SYN(s) left; counter at {counted} ms, failure injected at {injected} ms, connections tried until {tried} ms; frames: {frames:#?}\n{}",
+                "terminal: {n} SYN(s) left; counter at {counted} ms, failure injected at {injected} ms, connections tried until {tried} ms; frames:{}\n{}",
+                testbed::capture::listing(&frames),
                 f.log()
             );
         }

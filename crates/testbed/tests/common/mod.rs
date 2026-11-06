@@ -360,6 +360,31 @@ pub fn servers(f: Family, first: u8, count: u8, port: u16) -> Vec<String> {
 
 /// A counter in the router namespace (table `inet t_<name>`, postrouting
 /// priority 300) counting packets that match `selector`.
+/// PolyWAN's nftables table as `nft list table` prints it (empty when it
+/// does not exist).
+pub fn polywan_table(t: &Topology) -> Result<String> {
+    let out = t.router().output("nft", ["list", "table", "inet", "polywan"])?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// PolyWAN's table once two listings in a row are equal and `done` holds,
+/// within `timeout`: nft lists a table that a transaction changes meanwhile
+/// with chains repeated, without an error (measured without PolyWAN on
+/// 1.0.6 and 1.1.7: a few listings in a hundred while another process
+/// replaces chains of that table; none while it changes another table),
+/// and the daemon may still be committing (its offload's transactions).
+pub fn settled_polywan_table(t: &Topology, timeout: Duration, done: impl Fn(&str) -> bool) -> Result<String> {
+    let mut previous = String::new();
+    let mut last = String::new();
+    t.wait_for("PolyWAN's table, the same twice in a row", timeout, || {
+        last = polywan_table(t)?;
+        let settled = last == previous && done(&last);
+        previous.clone_from(&last);
+        Ok(settled)
+    })?;
+    Ok(last)
+}
+
 pub fn counter(t: &Topology, name: &str, selector: &str) -> Result<()> {
     t.router().nft(&format!(
         "table inet t_{name} {{\n  counter c {{}}\n  chain post {{\n    type filter hook postrouting priority 300; policy accept;\n    {selector} counter name c\n  }}\n}}\n"
