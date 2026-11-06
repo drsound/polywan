@@ -34,8 +34,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use testbed::plan::{self, Family, Node, TCP_PORT, Uplink};
 use testbed::polywan::{self, HealthSpec, Polywan, UplinkSpec};
+use testbed::traffic::tally;
 use testbed::vpn::{OvpnClient, OvpnPki, OvpnRoutes, OvpnServer, OvpnTunnel};
-use testbed::{Options, Topology};
+use testbed::{Options, Outcome, Topology};
 
 #[macro_use]
 mod common;
@@ -1874,6 +1875,64 @@ fn as81_beside_a_vpn_default_candidate(fam: Family) -> Result<()> {
     wait_restored(&t, &f, fam, cursor)?;
     let e = edges(&f, fam, cursor)?;
     assert!(e.is_empty(), "{fam}: no retention: {e:?}");
+    if fam == Family::V4 {
+        t.dhcp_resume(Uplink::A)?;
+    }
+    Ok(())
+}
+
+per_family!(as81_a_single_line_carries_traffic_without_the_hold);
+
+/// AS-81 with A the only line (a laptop on Wi-Fi), under the default
+/// `all_down_policy = "ready"`: a loss refused the hold (A `up` less than a
+/// minute since its held return, owner's decision 30) leaves A `down`, yet
+/// A is back among the balancing members within 1 s of its carrier's
+/// return and carries new connections long before its `rise` (10 rounds
+/// here) brings it `up`: the refusal costs a single line no traffic.
+fn as81_a_single_line_carries_traffic_without_the_hold(fam: Family) -> Result<()> {
+    let t = topology();
+    if fam == Family::V4 {
+        t.dhcp_pause(Uplink::A)?;
+    }
+    let only_a = [UplinkSpec::new(Uplink::A)];
+    let health = HealthSpec::fast().with("rise = 10\n");
+    let f = t.start_polywan(&polywan::config(&only_a, &[fam], &health, "", ""))?;
+    f.wait_installed(&t)?;
+    wait_up(&t, &f, fam)?;
+    wait_members(&t, fam, &["wana"], Duration::from_secs(10))?;
+    let cursor = carrier_loss(&t, &f, Duration::from_millis(300), || Ok(()))?;
+    wait_a(&f, fam, cursor, "down -> up (carrier_restored)", Duration::from_secs(3))
+        .with_context(|| hold_report(&f, fam, cursor))?;
+    std::thread::sleep(Duration::from_secs(5));
+    // Withdrawn during the loss, so that its return is seen.
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(2), || {
+        wait_members(&t, fam, &[], Duration::from_secs(1))?;
+        Ok(())
+    })?;
+    let back = Instant::now();
+    wait_members(&t, fam, &["wana"], Duration::from_secs(1)).with_context(|| hold_report(&f, fam, cursor))?;
+    let r = t.connect_many(Node::Client, fam, 5, 10, false)?;
+    let took = back.elapsed();
+    assert!(
+        r.iter()
+            .all(|c| c.outcome == Outcome::Ok && c.uplink() == Some(Uplink::A)),
+        "{fam}: {:?}",
+        tally(&r)
+    );
+    assert_eq!(
+        a_path(&f.status()?, fam)["state"],
+        "down",
+        "{fam}: still down after {took:?}"
+    );
+    assert_eq!(a_changes(&f, fam, cursor)?, ["up -> down (carrier_lost)"], "{fam}");
+    wait_a(
+        &f,
+        fam,
+        cursor,
+        "down -> up (probes_recovered)",
+        Duration::from_secs(20),
+    )
+    .with_context(|| hold_report(&f, fam, cursor))?;
     if fam == Family::V4 {
         t.dhcp_resume(Uplink::A)?;
     }
