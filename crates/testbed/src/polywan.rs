@@ -608,9 +608,9 @@ impl Polywan {
     }
 
     /// The log of a daemon that exited; when its instance lock was held,
-    /// the holder from `/proc/locks` too (intermittent in full gates under
-    /// three parallel masks, AS-46 and AS-76 after a crash and a restart:
-    /// the process that kept the lock was never seen).
+    /// the holder from `/proc/locks` too (by device and inode). Under the
+    /// unit it was the earlier unit's `ExecStopPost=`, which a restart now
+    /// waits for ([`crate::unit::Unit::exited`]).
     fn exit_report(&self) -> String {
         let log = self.log();
         if !log.contains("is held by another instance") {
@@ -619,9 +619,17 @@ impl Polywan {
         // `/proc/locks`: "ID: FLOCK ADVISORY WRITE PID MAJ:MIN:INODE START END".
         use std::os::unix::fs::MetadataExt;
         let holders: Vec<String> = fs::metadata(&self.lock)
-            .map(|m| m.ino())
+            .map(|m| {
+                let dev = m.dev();
+                format!(
+                    "{:02x}:{:02x}:{}",
+                    nix::libc::major(dev),
+                    nix::libc::minor(dev),
+                    m.ino()
+                )
+            })
             .ok()
-            .and_then(|ino| {
+            .and_then(|wanted| {
                 let locks = fs::read_to_string("/proc/locks").ok()?;
                 Some(
                     locks
@@ -630,8 +638,7 @@ impl Polywan {
                             let f: Vec<&str> = l.split_whitespace().collect();
                             let i = f.iter().position(|w| *w == "FLOCK")?;
                             let pid = f.get(i + 3)?;
-                            let inode = f.get(i + 4)?.rsplit(':').next()?;
-                            (inode.parse() == Ok(ino)).then(|| (*pid).to_owned())
+                            (*f.get(i + 4)? == wanted).then(|| (*pid).to_owned())
                         })
                         .collect(),
                 )
