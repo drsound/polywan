@@ -3625,6 +3625,11 @@ fn as36_strategy_table_updates_under_new_connections(fam: Family) -> Result<()> 
             testbed::plan::server(fam, 32 * 5 + 10)
         );
         counter(&t, "terminal_left", &lines)?;
+        // What the counter counts, with the steps' times (it counted one
+        // packet once, u2604, mask 0x000000ff, also alone).
+        use testbed::capture::{Direction, now_ms};
+        let mut left = t.capture(Node::Router, &["wana", "wanb"], Direction::Out)?;
+        let counted = now_ms();
         // A back; the terminal strategy's replacement fails after its first
         // insertion: its table is empty.
         let applied = f.log().matches("desired state fully applied").count();
@@ -3635,14 +3640,38 @@ fn as36_strategy_table_updates_under_new_connections(fam: Family) -> Result<()> 
             Duration::from_secs(15),
             || Ok(faults.injected()),
         )?;
+        let injected = now_ms();
         assert!(table_members(&t, fam, terminal)?.is_empty(), "the old route is gone");
         let r = on(5, 10)?;
+        let tried = now_ms();
         assert!(
             r.iter().all(|c| c.outcome != Outcome::Ok),
             "terminal: rejected: {:?}",
             tally(&r)
         );
-        assert_eq!(counter_value(&t, "terminal_left")?, 0, "terminal: nothing leaves");
+        let n = counter_value(&t, "terminal_left")?;
+        if n != 0 {
+            let (first, last) = (
+                testbed::plan::server(fam, 32 * 5 + 1),
+                testbed::plan::server(fam, 32 * 5 + 10),
+            );
+            let frames: Vec<String> = left
+                .packets()?
+                .iter()
+                .filter(|p| p.dport == Some(TCP_PORT) && p.dst.is_some_and(|d| d >= first && d <= last))
+                .map(|p| {
+                    format!(
+                        "{} ms {} {:?}:{:?} -> {:?}:{:?} flags {:?}",
+                        p.ms, p.iface, p.src, p.sport, p.dst, p.dport, p.tcp_flags
+                    )
+                })
+                .collect();
+            anyhow::bail!(
+                "terminal: {n} packet(s) left; counter at {counted} ms, failure injected at {injected} ms, connections tried until {tried} ms; frames: {frames:#?}\n{}",
+                f.log()
+            );
+        }
+        drop(left);
         faults.disarm()?;
         f.wait_log(&t, "desired state fully applied", applied + 1, Duration::from_secs(70))?;
         members(terminal, &["wana", "wanb"])?;
