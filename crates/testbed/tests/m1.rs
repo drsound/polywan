@@ -1025,14 +1025,19 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
         // Equal sets of lines: the order or a repeated line differs.
         let (before, after): (Vec<&str>, Vec<&str>) = (installed.lines().collect(), now.lines().collect());
         let first = before.iter().zip(&after).position(|(b, a)| b != a);
+        // From the first difference on, each listing's lines (a repeated
+        // block shows whole).
+        let from = |v: &[&str]| first.map_or_else(String::new, |i| v.get(i.saturating_sub(5)..).unwrap_or_default().join("\n"));
         format!(
-            "only before:\n{}\nonly now:\n{}\n{} lines before, {} now; first difference at line {first:?}: before {:?}, now {:?}",
+            "only before:\n{}\nonly now:\n{}\n{} lines before, {} now; first difference at line {first:?}: before {:?}, now {:?}\nbefore, from 5 lines earlier:\n{}\nnow, from 5 lines earlier:\n{}",
             was.difference(&is).cloned().collect::<Vec<_>>().join("\n"),
             is.difference(&was).cloned().collect::<Vec<_>>().join("\n"),
             before.len(),
             after.len(),
             first.map(|i| before[i]),
             first.map(|i| after[i]),
+            from(&before),
+            from(&after),
         )
     })?;
     // A `nop` landing (B + 578, the default stage's): back within 1 s; while
@@ -1070,12 +1075,18 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
         }
     }
     f.wait_log(&t, "ownership_conflict", 1, Duration::from_secs(3))?;
+    let seen = std::time::SystemTime::now();
     std::thread::sleep(Duration::from_millis(1500));
-    assert_ne!(
-        polywan_rules(&t, fam)?,
-        rules,
-        "no immediate repair during the conflict"
-    );
+    if polywan_rules(&t, fam)? == rules {
+        // A repair in the window is immediate (a defect) unless a full
+        // reconciliation (every 10 s from the start, its repairs logged as
+        // applied operations) fell in it: the log's times tell.
+        anyhow::bail!(
+            "no immediate repair during the conflict: the final guard back within 1.5 s of the conflict seen at {:?} (UTC, since the epoch)\n{}",
+            seen.duration_since(std::time::UNIX_EPOCH).unwrap_or_default(),
+            f.log()
+        );
+    }
     t.wait_for(
         "the final guard back at a full reconciliation",
         Duration::from_secs(12),
@@ -1264,16 +1275,22 @@ fn as18_crash_and_restart_keep_state_and_connections(fam: Family) -> Result<()> 
         Ok(v)
     };
     let rules = all_rules()?;
+    let killed = std::fs::read_to_string(f.dir.join("state/health.json")).unwrap_or_default();
     f.kill()?;
     f.start(&t)?;
     f.wait_log(&t, "warm=true", 2 * stack_families(fam).len(), Duration::from_secs(10))?;
     let deadline = Instant::now() + Duration::from_secs(4);
     while Instant::now() < deadline {
-        assert_eq!(
-            balancing_members(&t, fam)?,
-            ["wanb"],
-            "A never re-enters the active set"
-        );
+        let members = balancing_members(&t, fam)?;
+        if members != ["wanb"] {
+            // The checkpoint the restart read, and the daemons' logs: a
+            // stale checkpoint tells from a warm start that misread it.
+            let checkpoint = std::fs::read_to_string(f.dir.join("state/health.json")).unwrap_or_default();
+            anyhow::bail!(
+                "A never re-enters the active set: {members:?}; checkpoint at the kill: {killed}; now: {checkpoint}\nlog:\n{}",
+                std::fs::read_to_string(&f.log).unwrap_or_default()
+            );
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(all_rules()?, rules, "no duplicate or missing rule");

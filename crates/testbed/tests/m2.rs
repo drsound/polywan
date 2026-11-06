@@ -437,8 +437,13 @@ fn fr_disc_5_advertisement_flood() -> Result<()> {
         &t.dir().join("flood.log"),
     )?;
     std::thread::sleep(Duration::from_secs(1));
+    let down = std::time::Instant::now();
     t.carrier_down(Uplink::B)?;
-    wait_members(&t, Family::V6, &["wana"], Duration::from_secs(1))?;
+    if let Err(e) = wait_members(&t, Family::V6, &["wana"], Duration::from_secs(1)) {
+        // How late: a bound exceeded under load, or B never withdrawn.
+        let later = wait_members(&t, Family::V6, &["wana"], Duration::from_secs(10));
+        anyhow::bail!("{e}; then {later:?}, {:?} after the carrier loss", down.elapsed());
+    }
     assert!(flood.wait()?.success(), "the flood was sent");
     let lasted = started.elapsed();
     let n = rereads() - before;

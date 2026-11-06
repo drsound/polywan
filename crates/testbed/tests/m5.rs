@@ -1670,6 +1670,10 @@ fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
         "exec 3<>/dev/tcp/{dns}/53 || exit 3; while [ ! -e {f} ]; do sleep 0.1; done; printf '\\000\\034' >&3 || exit 4; sleep 1; printf 'x' >&3 || exit 5; sleep 1; printf 'x' >&3 || exit 6; exit 0",
         f = flag.display()
     );
+    // The connection's frames on every interface, for the report.
+    use testbed::capture::{Direction, now_ms};
+    let mut frames = t.capture(Node::Router, &[], Direction::Both)?;
+    let mut local = t.capture(Node::Router, &["lo"], Direction::Both)?;
     let mut tcp = t.router().spawn("bash", ["-c", &script], &log)?;
     std::thread::sleep(Duration::from_millis(500));
     assert!(
@@ -1687,12 +1691,32 @@ fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
         1,
         Duration::from_secs(10),
     )?;
+    let closed = now_ms();
+    let element = window_left(&t)?;
     std::fs::write(&flag, "")?;
+    let flagged = now_ms();
     let code = tcp.wait()?.code();
-    assert!(
-        matches!(code, Some(4..=6)),
-        "the connection reset after the closing: {code:?}"
-    );
+    if !matches!(code, Some(4..=6)) {
+        // Whether the writes after the closing left and were answered
+        // (the exception still in place) or went unanswered without a
+        // reset, against the event's and the flag's times.
+        let mut dns53: Vec<_> = frames.packets()?;
+        dns53.extend(local.packets()?);
+        dns53.retain(|p| {
+            [p.sport, p.dport].contains(&Some(53))
+                || p.quoted
+                    .as_ref()
+                    .is_some_and(|q| [q.sport, q.dport].contains(&Some(53)))
+        });
+        dns53.sort_by_key(|p| p.ms);
+        anyhow::bail!(
+            "the connection reset after the closing: {code:?}; closing seen at {closed} ms (window element then: {element:?}), flag at {flagged} ms, ended at {} ms; frames:{}\n{}",
+            now_ms(),
+            testbed::capture::listing(&dns53),
+            f.log()
+        );
+    }
+    drop((frames, local));
     // A restart within 10 minutes: no window.
     f.stop()?;
     t.router().ip("link del wg0")?;
@@ -1789,6 +1813,24 @@ fn as69_tailscale_beside_wireguard_resolves_its_control_server_through_it() -> R
     let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
     t.wait_for("tailscaled running again", Duration::from_secs(30), || {
         Ok(backend_state(&t, &ts).is_ok_and(|s| s == "Running"))
+    })
+    .with_context(|| {
+        // Where tailscaled stopped: its state, its log's end, PolyWAN's log.
+        let log = std::fs::read_to_string(&ts.daemon.log).unwrap_or_default();
+        let tail: Vec<&str> = log
+            .lines()
+            .rev()
+            .take(40)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!(
+            "backend state {:?}; tailscaled's log, last lines:\n{}\nPolyWAN's log:\n{}",
+            backend_state(&t, &ts),
+            tail.join("\n"),
+            f.log()
+        )
     })?;
     no_server_traffic(&egress.since(&mark)?, "the mixed bootstrap");
     assert!(

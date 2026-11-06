@@ -4,7 +4,7 @@
 mod common;
 
 use std::net::IpAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use testbed::plan::{self, Family, Node, Uplink};
@@ -1025,8 +1025,10 @@ fn kernel_a_deleted_flowtable_ends_closing_connections_before_6_14() -> Result<(
         plan::TCP_PORT
     );
     // The flows to `dsts` closed, the flowtable deleted `after` that:
-    // how many of their entries remain 200 ms later.
-    let round = |dsts: &[IpAddr], after: Duration| -> Result<usize> {
+    // how many of their entries remain 200 ms later, and the milliseconds
+    // from the closing's start to the deletion (the collection that saves
+    // the entries runs about once a second).
+    let round = |dsts: &[IpAddr], after: Duration| -> Result<(usize, u128)> {
         r.nft(&table)?;
         let flows = dsts
             .iter()
@@ -1044,6 +1046,7 @@ fn kernel_a_deleted_flowtable_ends_closing_connections_before_6_14() -> Result<(
         client.nft(&drop_acks)?;
         // All closed at once: the collection that unlinks their flows runs
         // about once a second.
+        let closing = Instant::now();
         std::thread::scope(|s| {
             let stops: Vec<_> = flows.into_iter().map(|f| s.spawn(move || f.stop())).collect();
             stops.into_iter().try_for_each(|h| {
@@ -1062,11 +1065,12 @@ fn kernel_a_deleted_flowtable_ends_closing_connections_before_6_14() -> Result<(
         })?;
         std::thread::sleep(after);
         r.nft("delete table inet m7k\n")?;
+        let deleted = closing.elapsed().as_millis();
         std::thread::sleep(Duration::from_millis(200));
         let left = entries()?;
         client.nft("delete table inet m7kd\n")?;
         anyhow::ensure!(left.iter().all(|e| !e.offloaded()), "an entry kept its flag: {left:?}");
-        Ok(left.len())
+        Ok((left.len(), deleted))
     };
     // Four rounds deleting soon: a collection between the closing and the
     // deletion saves that round's entries (inconclusive, not a failure).
@@ -1075,18 +1079,20 @@ fn kernel_a_deleted_flowtable_ends_closing_connections_before_6_14() -> Result<(
         .into_iter()
         .map(|first| round(&servers(first), Duration::from_millis(50)))
         .collect::<Result<Vec<_>>>()?;
-    let late = round(&servers(13), Duration::from_millis(2500))?;
+    let (late, late_ms) = round(&servers(13), Duration::from_millis(2500))?;
     let seen = format!(
-        "kernel {version:?}: entries left of 3, flowtable deleted 50 ms after the closing {soon:?}, 2.5 s after {late}"
+        "kernel {version:?}: entries left of 3, flowtable deleted 50 ms after the closing {:?}, 2.5 s after {late}; milliseconds from the closing's start to the deletion {:?}, {late_ms}",
+        soon.iter().map(|r| r.0).collect::<Vec<_>>(),
+        soon.iter().map(|r| r.1).collect::<Vec<_>>(),
     );
     eprintln!("{seen}");
     assert_eq!(late, 3, "{seen}");
     match version {
         Some(v) if v < (6, 6, 0) => assert!(
-            soon.iter().any(|l| *l < 3),
+            soon.iter().any(|r| r.0 < 3),
             "no closing connection lost its entry: {seen}"
         ),
-        Some(v) if v >= (6, 14, 0) => assert!(soon.iter().all(|l| *l == 3), "{seen}"),
+        Some(v) if v >= (6, 14, 0) => assert!(soon.iter().all(|r| r.0 == 3), "{seen}"),
         _ => {}
     }
     Ok(())
