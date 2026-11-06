@@ -68,13 +68,21 @@ pub struct Discovered {
 }
 
 /// The route a path's gateway rests on (FR-HEALTH-3): the default route it
-/// was found in, by table and metric, or a static gateway's covering
+/// was found in, by table, metric and nexthop object (Codex PK12B-C19:
+/// two objects can give the same gateway), or a static gateway's covering
 /// connected route; none for an on-link static gateway, a point-to-point
 /// line or a retained gateway (whose basis retention checks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Support {
-    Default { table: u32, metric: u32 },
-    Connected { network: IpAddr, len: u8 },
+    Default {
+        table: u32,
+        metric: u32,
+        nexthop: Option<u32>,
+    },
+    Connected {
+        network: IpAddr,
+        len: u8,
+    },
 }
 
 /// What [`last_gateway`] reads of the default route discovery chose.
@@ -179,6 +187,7 @@ fn discover_path(
         let support = Support::Default {
             table: r.table,
             metric: r.metric,
+            nexthop: r.nexthop_id,
         };
         (Some(gw), onlink, Some(support))
     };

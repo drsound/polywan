@@ -1636,6 +1636,14 @@ fn as81_losses_that_need_rise(fam: Family) -> Result<()> {
         Ok(())
     })?;
     wait_risen(&f, fam, cursor, "address removed and added again")?;
+    // The same at once after the loss: one episode, no second hold (Codex
+    // PK12B-C16).
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || {
+        steps.ip(&t, &format!("addr del {extra} dev wana"))?;
+        steps.ip(&t, &format!("addr add {extra} dev wana{nodad}"))?;
+        Ok(())
+    })?;
+    wait_risen(&f, fam, cursor, "address removed and added again at once")?;
     // The default route removed and added again.
     let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || {
         std::thread::sleep(Duration::from_millis(200));

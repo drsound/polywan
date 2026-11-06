@@ -108,6 +108,10 @@ struct PathRuntime {
     failing_since: Option<Instant>,
     /// The roaming hold since a loss of carrier (FR-HEALTH-3).
     hold: Option<crate::hold::Hold>,
+    /// The current loss of carrier was already judged (a hold started,
+    /// refused or ended, or the history lost): no hold until the carrier
+    /// is back (Codex PK12B-C16).
+    episode: bool,
     /// The diagnostic batch of the current `down` episode (FR-PROBE-6).
     batch: crate::batch::Batch,
 }
@@ -130,6 +134,7 @@ impl PathRuntime {
             gateway_wait: None,
             failing_since: machine.failing().then(Instant::now),
             hold: None,
+            episode: false,
             batch: crate::batch::Batch::default(),
             machine,
         }
@@ -7109,11 +7114,9 @@ impl Daemon {
             // overrides above, which hold for a moment on every new path
             // (PK10-F10).
             let first = raw.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
-            let unconfirmed = self
-                .paths
-                .get(&key)
-                .and_then(|p| p.hold.as_ref())
-                .is_some_and(|h| self.expiry_unconfirmed(h.path().ifindex));
+            let held = self.paths.get(&key).and_then(|p| p.hold.clone());
+            let unconfirmed = held
+                .is_some_and(|h| !h.continues(&raw) && h.waits_for_route(&raw) && self.defer_expiry(key.family, &h));
             let p = self
                 .paths
                 .entry(key)
@@ -7873,11 +7876,23 @@ impl Daemon {
     /// (PK12-D17, Fable PK12B-F4); a hold past its time ends here too. No
     /// clock read and no discovery while no path holds or loses its carrier.
     fn check_holds(&mut self, start: bool) {
+        // A carrier back ends the episode.
+        for p in self.paths.values_mut() {
+            if p.episode
+                && p.discovered
+                    .as_ref()
+                    .and_then(|d| d.ifindex)
+                    .and_then(|i| self.system.links.get(&i))
+                    .is_some_and(|l| l.lower_up)
+            {
+                p.episode = false;
+            }
+        }
         let starting: BTreeSet<PathKey> = self
             .paths
             .iter()
             .filter(|_| start)
-            .filter(|(_, p)| p.hold.is_none() && p.machine.is_ready() && p.machine.is_up())
+            .filter(|(_, p)| !p.episode && p.hold.is_none() && p.machine.is_ready() && p.machine.is_up())
             .filter(|(_, p)| {
                 p.discovered
                     .as_ref()
@@ -7907,15 +7922,11 @@ impl Daemon {
             return;
         }
         let raw = self.discover_on_copies(|k| wanted.contains(k));
-        let unconfirmed: BTreeSet<u32> = self
-            .paths
-            .values()
-            .filter_map(|p| p.hold.as_ref().map(|h| h.path().ifindex))
-            .filter(|i| self.expiry_unconfirmed(*i))
-            .collect();
+        let mut failing = Vec::new();
         for (key, p) in &mut self.paths {
             let Some(d) = raw.get(key) else { continue };
             if starting.contains(key) {
+                p.episode = true;
                 if let Some(prev) = &p.discovered {
                     p.hold = crate::hold::Hold::start(prev, d, boottime_ms);
                 }
@@ -7924,29 +7935,59 @@ impl Daemon {
                 }
             } else if let Some(h) = &p.hold
                 && !h.continues(d)
-                && !unconfirmed.contains(&h.path().ifindex)
             {
-                info!(uplink = key.uplink.get(), family = %key.family, "roaming hold ended: a condition failed during the carrier loss");
+                failing.push((*key, h.clone(), h.waits_for_route(d)));
+            }
+        }
+        for (key, h, route_only) in failing {
+            if route_only && self.defer_expiry(key.family, &h) {
+                continue;
+            }
+            info!(uplink = key.uplink.get(), family = %key.family, "roaming hold ended: a condition failed during the carrier loss");
+            if let Some(p) = self.paths.get_mut(&key) {
                 p.hold = None;
             }
         }
     }
 
-    /// A route through the device `ifindex` whose observed expiry has
-    /// passed while its table's re-read is still owed or in flight: the
-    /// expiry is not confirmed yet (PK12-D17).
-    fn expiry_unconfirmed(&self, ifindex: u32) -> bool {
+    /// The hold's default route is in the view, through its device, with an
+    /// observed expiry already passed: not confirmed until its table is read
+    /// again (PK12-D17, FR-DISC-5). The re-read is queued here if the pass
+    /// has not queued it yet (Codex PK12B-C18); its arm checks the hold
+    /// again on the table as read.
+    fn defer_expiry(&mut self, family: Family, h: &crate::hold::Hold) -> bool {
+        let Some(discover::Support::Default { table, metric, nexthop }) = h.support() else {
+            return false;
+        };
         let now = std::time::Instant::now();
-        let pending =
-            |t: &(Family, u32)| self.reread.contains(t) || self.reread_flight.as_ref().is_some_and(|f| f.contains(t));
-        self.expiring()
-            .any(|r| r.expired(now) && r.nexthops.iter().any(|h| h.ifindex == ifindex) && pending(&(r.family, r.table)))
+        let ifindex = h.path().ifindex;
+        let expired = self
+            .system
+            .routes_in(family, table)
+            .take_while(|r| r.is_default())
+            .any(|r| {
+                r.metric == metric
+                    && r.nexthop_id == nexthop
+                    && r.expired(now)
+                    && r.nexthops.iter().any(|n| n.ifindex == ifindex)
+            });
+        if !expired {
+            return false;
+        }
+        let t = (family, table);
+        if !self.reread.contains(&t) && !self.reread_flight.as_ref().is_some_and(|f| f.contains(&t)) {
+            self.reread.insert(t);
+            self.dirty = true;
+        }
+        true
     }
 
     /// The history of the view is lost (an overrun): no hold can show its
     /// continuity (PK12-D10).
     fn end_holds(&mut self) {
         for (key, p) in &mut self.paths {
+            // Until the carrier is back: what happened meanwhile is unknown.
+            p.episode = true;
             if p.hold.take().is_some() {
                 info!(uplink = key.uplink.get(), family = %key.family, "roaming hold ended: notifications were lost");
             }

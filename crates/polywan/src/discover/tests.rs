@@ -222,6 +222,7 @@ fn values_without_the_carrier() {
     let support = Some(Support::Default {
         table: 200,
         metric: 100,
+        nexthop: None,
     });
     assert_eq!((d.support, d.carrier_alone), (support, true), "the route it rests on");
     assert_eq!(run(&cfg, &system())[&key(1)].support, support, "the same when ready");

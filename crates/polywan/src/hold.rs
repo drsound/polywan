@@ -74,6 +74,28 @@ impl Hold {
         &self.path
     }
 
+    /// The route its gateway rests on.
+    pub fn support(&self) -> Option<Support> {
+        self.support
+    }
+
+    /// The view breaks the hold only by the absence of its gateway's
+    /// route: the same device, basis and addresses, no other failure. An
+    /// expiry of that route the view shows but its re-read has not
+    /// confirmed waits for the re-read (PK12-D17, Codex PK12B-C17); any
+    /// other failure ends the hold at once.
+    pub fn waits_for_route(&self, d: &Discovered) -> bool {
+        let route_only = match d.ready {
+            Err(Reason::CarrierLost) => d.carrier_alone && d.carrier_only.is_none(),
+            Err(Reason::GatewayLost) => true,
+            _ => false,
+        };
+        route_only
+            && d.ifindex == Some(self.path.ifindex)
+            && d.retained.is_some() == self.retained
+            && d.local_addresses.is_superset(&self.local)
+    }
+
     /// Whether the hold's time has passed at `boottime_ms`.
     pub fn expired(&self, boottime_ms: u64) -> bool {
         boottime_ms.saturating_sub(self.since_ms) > HOLD_MS
@@ -138,7 +160,11 @@ mod tests {
             retained: None,
             route: None,
             carrier_only: None,
-            support: Some(Support::Default { table: 254, metric: 0 }),
+            support: Some(Support::Default {
+                table: 254,
+                metric: 0,
+                nexthop: None,
+            }),
             carrier_alone: false,
         }
     }
@@ -169,6 +195,22 @@ mod tests {
             ..lost()
         };
         assert_eq!(h.decide(&gone, None, 3_000), Decision::Ended, "the gateway lost");
+        assert!(h.waits_for_route(&gone), "only the route missing");
+        let without_route = Discovered {
+            carrier_only: None,
+            ..lost()
+        };
+        assert!(h.waits_for_route(&without_route));
+        let fewer = Discovered {
+            local_addresses: [a(10)].into(),
+            ..without_route.clone()
+        };
+        assert!(!h.waits_for_route(&fewer), "an address gone as well");
+        let set_down = Discovered {
+            carrier_alone: false,
+            ..without_route
+        };
+        assert!(!h.waits_for_route(&set_down));
     }
 
     #[test]
@@ -206,7 +248,11 @@ mod tests {
         assert_eq!(Hold::start(&ready(), &retained, 0), None, "another basis");
         assert_eq!(Hold::start(&lost(), &lost(), 0), None, "not ready before");
         let other_route = Discovered {
-            support: Some(Support::Default { table: 200, metric: 0 }),
+            support: Some(Support::Default {
+                table: 200,
+                metric: 0,
+                nexthop: None,
+            }),
             ..lost()
         };
         assert_eq!(
