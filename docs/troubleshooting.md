@@ -64,7 +64,7 @@ Traffic bound to an interface instead of an address (`ping -I wan0`, `SO_BINDTOD
 
 The path is `down` with reason `probe_failed` (fewer than `required_reachable` targets answered in `fall` rounds in a row) or `degraded` (a quality gate was violated). Look at its statistics in `polywan status`, and at `polywan_probe_samples_total` by target if metrics are enabled.
 
-- The provider filters ICMP, or the targets drop it from your addresses: use TCP targets, such as `tcp:1.1.1.1:443`.
+- The provider filters ICMP, or the targets drop it from your addresses: use TCP targets, such as `tcp:1.1.1.1:443`. When every ping of a path that is down goes unanswered, PolyWAN tries TCP connections to port 443 of the same targets, 30 seconds after the path went down and every 10 minutes after that, without changing its health; if enough of them succeed, the status shows `ping_unanswered` (info) with the TCP targets to configure. A network with a login page can also answer TCP connections to any address, which is why the default targets stay ICMP: run `polywan portal-login` with the line's name in that case instead.
 - One target is unreachable through this provider: replace it, or keep more targets than `required_reachable`.
 - High-latency links (satellite, some 5G and LTE): raise `timeout`, keeping `timeout × attempts` below `interval`.
 - `max_loss`, `max_rtt` or `max_jitter` are too strict for the link.

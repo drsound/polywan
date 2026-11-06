@@ -159,8 +159,25 @@ pub enum Command {
 /// Commands waiting for the prober: a start and a cancellation at most.
 const COMMANDS: usize = 8;
 
+/// A diagnostic batch's result (FR-PROBE-6): never a round's outcome.
+#[derive(Clone, Debug)]
+pub struct BatchReport {
+    pub path: PathKey,
+    pub generation: u64,
+    /// The batch's number, as the State commanded it.
+    pub batch: u64,
+    /// The `icmp` targets that completed a TCP handshake on port 443.
+    pub reached: usize,
+    /// At least `required_reachable` of them.
+    pub succeeded: bool,
+}
+
+/// The port of the diagnostic batch's connections (FR-PROBE-6).
+pub const BATCH_PORT: u16 = 443;
+
 pub enum Report {
     Round(RoundReport),
+    Batch(BatchReport),
     Failed(StartError),
     /// The prober of this path and generation ended unexpectedly (a panic):
     /// FR-REC-7 ends the daemon.
@@ -176,6 +193,9 @@ pub struct Prober {
     name: Arc<Name>,
     commands: mpsc::Sender<Command>,
     _task: AbortOnDrop,
+    /// The diagnostic batch running, apart from the rounds (PK12-D8): one
+    /// at a time, aborted with the prober.
+    batch: Option<AbortOnDrop>,
 }
 
 impl Prober {
@@ -193,6 +213,50 @@ impl Prober {
     /// has room).
     pub fn takes_commands(&self) -> bool {
         !self.commands.is_closed() && self.commands.capacity() > 0
+    }
+
+    /// Starts FR-PROBE-6's diagnostic batch `n`, unless one runs: one TCP
+    /// connection to port 443 of each `icmp` target, in parallel, sent like
+    /// a probe (bound, marked, from the path's source), each with the
+    /// path's `timeout`; a SYN-ACK is a success, a reset or a timeout is
+    /// not. It never touches a round's sockets. Returns whether it started.
+    pub fn batch<T: From<Report> + Send + 'static>(&mut self, n: u64, tx: mpsc::Sender<T>) -> bool {
+        if self.batch.as_ref().is_some_and(|b| !b.0.is_finished()) {
+            return false;
+        }
+        let targets: Vec<SocketAddr> = self
+            .spec
+            .targets
+            .iter()
+            .filter_map(|t| match t {
+                Target::Icmp(a) => Some(SocketAddr::new(*a, BATCH_PORT)),
+                Target::Tcp(_) => None,
+            })
+            .collect();
+        let (spec, name) = (self.spec.clone(), Arc::clone(&self.name));
+        self.batch = Some(AbortOnDrop(tokio::spawn(async move {
+            let deadline = Instant::now() + spec.timeout;
+            let mut attempts: FuturesUnordered<_> =
+                targets.iter().map(|t| syn_ack(&spec, &name, *t, deadline)).collect();
+            let mut reached = 0;
+            while let Some(ok) = attempts.next().await {
+                reached += usize::from(ok);
+            }
+            let report = BatchReport {
+                path: spec.path,
+                generation: spec.generation,
+                batch: n,
+                reached,
+                succeeded: reached >= usize::from(spec.required_reachable),
+            };
+            let _ = tx.send(T::from(Report::Batch(report))).await;
+        })));
+        true
+    }
+
+    /// Cancels the batch running, if any.
+    pub fn cancel_batch(&mut self) {
+        self.batch = None;
     }
 
     /// A rename of the same device (FR-DISC-1): the sockets opened from now
@@ -238,6 +302,7 @@ pub fn spawn<T: From<Report> + Send + 'static>(spec: Spec, tx: mpsc::Sender<T>) 
         name,
         commands,
         _task: AbortOnDrop(task),
+        batch: None,
     }
 }
 
@@ -431,6 +496,30 @@ async fn tcp_attempt(spec: &Spec, name: &Name, target: SocketAddr, deadline: Ins
         Ok(Some(e)) if e.kind() == io::ErrorKind::ConnectionRefused => Some(rtt),
         _ => None,
     }
+}
+
+/// A diagnostic batch's connection (FR-PROBE-6): only a SYN-ACK counts; a
+/// reset (a rejecting firewall, a portal) or a timeout does not.
+async fn syn_ack(spec: &Spec, name: &Name, target: SocketAddr, deadline: Instant) -> bool {
+    let Ok(s) = probe_socket(spec, name, Type::STREAM, Protocol::TCP) else {
+        return false;
+    };
+    let _ = s.set_linger(Some(Duration::ZERO));
+    match s.connect(&SockAddr::from(target)) {
+        Ok(()) => return true,
+        Err(e) if e.raw_os_error() == Some(EINPROGRESS) => {}
+        Err(_) => return false,
+    }
+    // Owned for its whole life, as in `tcp_attempt` (RUSTSEC-2026-0386).
+    #[allow(deprecated)]
+    let Ok(fd) = AsyncFd::with_interest(s, Interest::WRITABLE) else {
+        return false;
+    };
+    let Ok(Ok(mut guard)) = timeout_at(deadline, fd.writable()).await else {
+        return false;
+    };
+    guard.clear_ready();
+    matches!(fd.get_ref().take_error(), Ok(None)) && fd.get_ref().peer_addr().is_ok()
 }
 
 struct Waiter {

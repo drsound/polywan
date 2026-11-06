@@ -108,6 +108,8 @@ struct PathRuntime {
     failing_since: Option<Instant>,
     /// The roaming hold since a loss of carrier (FR-HEALTH-3).
     hold: Option<crate::hold::Hold>,
+    /// The diagnostic batch of the current `down` episode (FR-PROBE-6).
+    batch: crate::batch::Batch,
 }
 
 impl PathRuntime {
@@ -128,6 +130,7 @@ impl PathRuntime {
             gateway_wait: None,
             failing_since: machine.failing().then(Instant::now),
             hold: None,
+            batch: crate::batch::Batch::default(),
             machine,
         }
     }
@@ -1106,6 +1109,8 @@ struct Daemon {
     /// The last prober generation: unique across paths, so that a round of
     /// a removed and re-added uplink's old prober is never taken as current.
     probe_generation: u64,
+    /// The diagnostic batches started (FR-PROBE-6), numbering them.
+    batches: u64,
     probe_tx: mpsc::Sender<Item>,
     boot_id: String,
     dirty: bool,
@@ -1825,6 +1830,7 @@ pub async fn run(opts: Options) -> Result<()> {
         sysctls_failed: BTreeMap::new(),
         sysctl_retries: BTreeMap::new(),
         probe_generation: 0,
+        batches: 0,
         probe_tx: inbox_tx.clone(),
         boot_id: state::boot_id().unwrap_or_default(),
         dirty: true,
@@ -4900,6 +4906,16 @@ impl Daemon {
                     ));
                 }
             }
+            probe::Report::Batch(b) => {
+                let Some(p) = self.paths.get_mut(&b.path).filter(|p| p.generation == b.generation) else {
+                    return;
+                };
+                if p.batch.finished(b.batch, b.succeeded) {
+                    info!(uplink = b.path.uplink.get(), family = %b.path.family, reached = b.reached, succeeded = b.succeeded, "diagnostic batch");
+                    self.observe_detections();
+                    self.status_dirty = true;
+                }
+            }
             probe::Report::Round(r) => {
                 // Rounds already queued when their prober was replaced, or
                 // when a reload removed the uplink and its paths.
@@ -4937,6 +4953,14 @@ impl Daemon {
                         crate::metrics::Totals::count(&mut totals.probe_samples, key);
                     }
                 }
+                // FR-PROBE-6: whether each `icmp` attempt of the round was
+                // lost.
+                let icmp_lost: Vec<bool> = r
+                    .samples
+                    .iter()
+                    .filter(|s| matches!(s.target, crate::config::Target::Icmp(_)))
+                    .map(|s| s.rtt.is_none())
+                    .collect();
                 let p = self.paths.get_mut(&r.path).expect("checked above");
                 p.window.push(r.samples, usize::from(health.quality_window));
                 p.stats = p.window.stats();
@@ -4977,6 +5001,12 @@ impl Daemon {
                     self.transitioned(r.path, t);
                     self.dirty = true;
                     self.write_checkpoint();
+                }
+                // FR-PROBE-6: the `icmp` attempts of a `down` path's rounds,
+                // the one that took it `down` included.
+                let p = self.paths.get_mut(&r.path).expect("checked above");
+                if !p.machine.is_up() {
+                    p.batch.round(icmp_lost);
                 }
                 // The first failed round changes the schedule even without
                 // a transition (PK12-D7).
@@ -6184,6 +6214,15 @@ impl Daemon {
         if let Some(p) = self.paths.get_mut(&key) {
             p.since_ms = now_ms();
             in_use = p.role == Some(Role::InUse);
+            // FR-PROBE-6: a new `down` episode, or none while `up`; a batch
+            // running is cancelled with the finding it would give.
+            p.batch = match t.to {
+                health::State::Down => crate::batch::Batch::down(std::time::Instant::now()),
+                health::State::Up => crate::batch::Batch::default(),
+            };
+            if let Some((prober, _)) = &mut p.prober {
+                prober.cancel_batch();
+            }
         }
         // FR-PROBE-4: a path in use going `down` (failed rounds, a loss of
         // carrier, interface or readiness) probes the standby paths of its
@@ -7288,7 +7327,43 @@ impl Daemon {
                 .is_some_and(|p| p.machine.is_ready() && p.machine.is_up())
         }));
         found.extend(d::family_detections(cfg, id, system));
+        found.extend(self.ping_unanswered());
         found
+    }
+
+    /// FR-PROBE-6's `ping_unanswered`: a ready path `down` whose last
+    /// diagnostic batch succeeded. NetworkManager's portal state joins in
+    /// package 12c (unknown counts as no portal); the login remedy first
+    /// while the kill switch is on and `overlay_not_connecting` names the
+    /// line.
+    fn ping_unanswered(&self) -> Vec<detect::Detection> {
+        self.paths
+            .iter()
+            .filter(|(_, p)| p.batch.succeeded() && p.machine.is_ready() && !p.machine.is_up())
+            .filter_map(|(key, _)| {
+                let u = self.cfg.uplink(key.uplink)?;
+                let targets: Vec<std::net::IpAddr> = u
+                    .health
+                    .targets(key.family)
+                    .iter()
+                    .filter_map(|t| match t {
+                        crate::config::Target::Icmp(a) => Some(*a),
+                        crate::config::Target::Tcp(_) => None,
+                    })
+                    .collect();
+                let login_first = self.cfg.routing.overlay_kill_switch
+                    && self
+                        .transport_lines
+                        .values()
+                        .any(|c| c.line.as_deref() == Some(u.name.as_str()));
+                Some(detect::discovery::ping_unanswered(
+                    &u.name,
+                    key.family,
+                    &targets,
+                    login_first,
+                ))
+            })
+            .collect()
     }
 
     /// FR-OFL-7's routing causes over the view, at every pass: the
@@ -7504,9 +7579,10 @@ impl Daemon {
                 }
                 _ => {}
             }
-            // Dropping the prober aborts it.
+            // Dropping the prober aborts it, its batch with it.
             p.prober = None;
             p.fast = false;
+            p.batch.generation();
             self.probe_generation += 1;
             p.generation = self.probe_generation;
             // FR-PROBE-5: a new probing generation, or a path no longer
@@ -7601,6 +7677,19 @@ impl Daemon {
             let Some((prober, schedule)) = &mut p.prober else {
                 continue;
             };
+            // FR-PROBE-6's diagnostic batch, apart from the rounds.
+            if !self.resume_pending.contains(key)
+                && p.machine.is_ready()
+                && !p.machine.is_up()
+                && p.batch.due().is_some_and(|d| d <= now)
+            {
+                let n = self.batches + 1;
+                if prober.batch(n, self.probe_tx.clone()) {
+                    debug!(uplink = key.uplink.get(), family = %key.family, batch = n, "diagnostic batch started");
+                    self.batches = n;
+                    p.batch.started(n, now);
+                }
+            }
             if self.resume_pending.contains(key) || schedule.due(now).is_none_or(|d| d > now) {
                 continue;
             }
@@ -7632,14 +7721,22 @@ impl Daemon {
             return None;
         }
         let now = Instant::now().into_std();
-        self.paths
+        let rounds = self
+            .paths
             .iter()
             .filter(|(k, _)| !self.resume_pending.contains(k))
             .filter_map(|(_, p)| p.prober.as_ref())
             .filter(|(prober, _)| prober.takes_commands())
-            .filter_map(|(_, s)| s.due(now))
-            .min()
-            .map(Instant::from_std)
+            .filter_map(|(_, s)| s.due(now));
+        // The diagnostic batches due (FR-PROBE-6).
+        let batches = self
+            .paths
+            .iter()
+            .filter(|(k, p)| {
+                !self.resume_pending.contains(k) && p.prober.is_some() && p.machine.is_ready() && !p.machine.is_up()
+            })
+            .filter_map(|(_, p)| p.batch.due());
+        rounds.chain(batches).min().map(Instant::from_std)
     }
 
     /// Compares the suspend offset with the last one accepted: an advance of

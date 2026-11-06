@@ -1740,3 +1740,69 @@ fn as81_static_gateways(fam: Family) -> Result<()> {
     }
     Ok(())
 }
+
+per_family!(as98_ping_unanswered);
+
+/// AS-98's `ping_unanswered` (FR-PROBE-6): provider A drops ICMP echo but
+/// completes TCP handshakes on port 443 (the internet node serves it on the
+/// probe targets): A goes `down` and stays so; the diagnostic batch 30 s
+/// after the `down` succeeds and the finding appears with the remedy first
+/// and the family in its example; ICMP back, A `up` and the finding gone.
+/// NetworkManager's portal case runs in package 12c.
+fn as98_ping_unanswered(fam: Family) -> Result<()> {
+    let t = topology();
+    let f = t.start_polywan(&config(fam, &ab(), ""))?;
+    f.wait_installed(&t)?;
+    wait_up(&t, &f, fam)?;
+    let cursor = f.latest_event()?;
+    let echo = match fam {
+        Family::V4 => "icmp type echo-request drop",
+        Family::V6 => "icmpv6 type echo-request drop",
+    };
+    t.provider_rules(Uplink::A, &[echo.to_owned()])?;
+    f.wait_event(
+        cursor,
+        "path_state_changed",
+        &format!("uplink a {fam}: up -> down (probe_failed)"),
+        1,
+        Duration::from_secs(10),
+    )?;
+    let down = Instant::now();
+    let shown = |s: &serde_json::Value| of_family(s, Code::PingUnanswered, &a_object(fam), fam);
+    f.wait_status(&t, "ping_unanswered for a", Duration::from_secs(35), shown)
+        .with_context(|| {
+            let s = f.status().unwrap_or_default();
+            let codes: Vec<&serde_json::Value> = s["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| &x["code"])
+                .collect();
+            let log: Vec<String> = f
+                .log()
+                .lines()
+                .filter(|l| l.contains("batch") || l.contains("state changed"))
+                .map(str::to_owned)
+                .collect();
+            format!("findings {codes:?}, a: {}\n{}", a_path(&s, fam), log.join("\n"))
+        })?;
+    let took = down.elapsed();
+    assert!(
+        took >= Duration::from_secs(29) && took <= Duration::from_secs(32),
+        "{fam}: the first batch 30 s after down: {took:?}"
+    );
+    let s = f.status()?;
+    let detail = finding(&s, Code::PingUnanswered)
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let example = format!(
+        "If a works for you, check it with TCP connections: add tcp: targets for a (for example [uplink.health.{fam}] targets = [\"tcp:"
+    );
+    assert!(detail.starts_with(&example), "{fam}: {detail}");
+    assert_eq!(a_path(&s, fam)["state"], "down", "{fam}: health unchanged");
+    t.provider_rules(Uplink::A, &[])?;
+    wait_up(&t, &f, fam)?;
+    f.wait_status(&t, "ping_unanswered cleared", Duration::from_secs(2), |s| !shown(s))?;
+    Ok(())
+}

@@ -46,11 +46,42 @@ impl Peer {
     }
 }
 
+impl Peer {
+    /// A TCP listener on `address` port 443 in the peer, which completes
+    /// handshakes from its backlog, until the value is dropped.
+    fn listen_443(&self, address: &str) -> Listener {
+        let script = format!(
+            "import socket,time\ns=socket.socket(socket.AF_INET6 if ':' in '{address}' else socket.AF_INET)\ns.bind(('{address}',443))\ns.listen(16)\ntime.sleep(60)"
+        );
+        let child = Command::new("nsenter")
+            .args(["-t", &self.0.id().to_string(), "-n", "python3", "-c", &script])
+            .spawn()
+            .expect("python3 in the peer");
+        // Listening before the batch connects.
+        std::thread::sleep(Duration::from_millis(500));
+        Listener(child)
+    }
+}
+
+struct Listener(Child);
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 impl Drop for Peer {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
         let _ = Command::new("ip").args(["rule", "del", "priority", "1001"]).status();
+        let _ = Command::new("ip").args(["rule", "del", "priority", "1501"]).status();
+        let _ = Command::new("ip").args(["route", "flush", "table", "1001"]).status();
+        let _ = Command::new("ip")
+            .args(["-6", "route", "flush", "table", "1001"])
+            .status();
         let _ = Command::new("ip")
             .args(["-6", "rule", "del", "priority", "1001"])
             .status();
@@ -110,8 +141,25 @@ async fn round_cancelled(s: Spec, cancel_after: Option<Duration>) -> probe::Roun
     drop(prober);
     match r {
         Report::Round(r) => r,
+        Report::Batch(_) => panic!("a batch, not a round"),
         Report::Failed(e) => panic!("prober failed: {:?}", e.error),
         Report::Ended(..) => panic!("prober ended"),
+    }
+}
+
+/// Diagnostic batch 1 of a new prober (FR-PROBE-6).
+async fn one_batch(s: Spec) -> probe::BatchReport {
+    let (tx, mut rx) = mpsc::channel::<Report>(4);
+    let mut prober = probe::spawn(s, tx.clone());
+    assert!(prober.batch(1, tx));
+    let r = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("a batch")
+        .expect("a report");
+    drop(prober);
+    match r {
+        Report::Batch(b) => b,
+        _ => panic!("not a batch"),
     }
 }
 
@@ -154,5 +202,35 @@ async fn rounds_validate_replies_and_cancel_open_attempts() {
         let r = round_cancelled(spec(family, &[up, down], true), Some(Duration::from_millis(100))).await;
         assert!(r.cancelled && !r.passed, "{family}: {r:?}");
         assert!(r.samples.is_empty() && r.canceled >= 1, "{family}: {r:?}");
+    }
+}
+
+/// FR-PROBE-6: the diagnostic batch connects to port 443 of each `icmp`
+/// target, from the path's source and marked like a probe; only a SYN-ACK
+/// counts (a reset or a timeout does not), and it succeeds with
+/// `required_reachable` of them.
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn the_diagnostic_batch_counts_syn_acks_only() {
+    private_netns();
+    let peer = Peer::start();
+    // A TCP target is no part of the batch.
+    for (family, listening, absent, tcp) in [
+        (Family::V4, "198.18.0.1", "198.18.0.2", "tcp:198.18.0.1:9"),
+        (Family::V6, "2001:db8:ff::1", "2001:db8:ff::2", "tcp:[2001:db8:ff::1]:9"),
+    ] {
+        let targets = [format!("icmp:{listening}"), format!("icmp:{absent}"), tcp.to_owned()];
+        let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+        let mut s = spec(family, &targets, false);
+        s.required_reachable = 1;
+        // Nothing listens: the peer resets, the other target is silent.
+        let b = one_batch(s.clone()).await;
+        assert_eq!((b.batch, b.reached, b.succeeded), (1, 0, false), "{family}: {b:?}");
+        let _l = peer.listen_443(listening);
+        let b = one_batch(s.clone()).await;
+        assert_eq!((b.reached, b.succeeded), (1, true), "{family}: {b:?}");
+        s.required_reachable = 2;
+        let b = one_batch(s).await;
+        assert_eq!((b.reached, b.succeeded), (1, false), "{family}: {b:?}");
     }
 }

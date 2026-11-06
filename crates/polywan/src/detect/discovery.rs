@@ -363,3 +363,76 @@ pub fn family_detections(config: &Resolved, identification: &Identification, sys
         })
         .collect()
 }
+
+/// FR-PROBE-6's `ping_unanswered` for `uplink`'s path of `family`: its ping
+/// checks get no replies while TCP connections to its `icmp` targets
+/// succeed. The example lists those targets as TCP ones; the login remedy
+/// comes first when `login_first` (the kill switch on and
+/// `overlay_not_connecting` naming the line).
+pub fn ping_unanswered(uplink: &str, family: Family, targets: &[IpAddr], login_first: bool) -> Detection {
+    let list: Vec<String> = targets
+        .iter()
+        .map(|a| {
+            format!(
+                "\"{}\"",
+                Target::Tcp(std::net::SocketAddr::new(*a, crate::probe::BATCH_PORT))
+            )
+        })
+        .collect();
+    let tcp = format!(
+        "add tcp: targets for {uplink} (for example [uplink.health.{}] targets = [{}])",
+        family.key(),
+        list.join(", ")
+    );
+    let login = format!("run polywan portal-login {uplink}");
+    let remedy = if login_first {
+        format!(
+            "If {uplink} needs a login page, {login}. If {uplink} works for you, check it with TCP connections instead: {tcp}."
+        )
+    } else {
+        format!(
+            "If {uplink} works for you, check it with TCP connections: {tcp}. If {uplink} needs a login page, {login} instead."
+        )
+    };
+    Detection {
+        code: Code::PingUnanswered,
+        object: Object::path(uplink, family),
+        summary: format!("{uplink} ({family}): no replies to ping checks, TCP connections succeed"),
+        detail: format!(
+            "{remedy} Why: {uplink}'s ping checks receive no replies, while test TCP connections through {uplink} succeed."
+        ),
+    }
+}
+
+#[cfg(test)]
+mod ping_tests {
+    use super::*;
+
+    #[test]
+    fn ping_unanswered_gives_the_remedy_first_with_the_family_in_the_example() {
+        let t: Vec<IpAddr> = ["1.1.1.1", "8.8.8.8", "9.9.9.9"]
+            .iter()
+            .map(|a| a.parse().unwrap())
+            .collect();
+        let d = ping_unanswered("wifi", Family::V4, &t, false);
+        assert_eq!(
+            d.detail,
+            "If wifi works for you, check it with TCP connections: add tcp: targets for wifi (for example [uplink.health.ipv4] targets = [\"tcp:1.1.1.1:443\", \"tcp:8.8.8.8:443\", \"tcp:9.9.9.9:443\"]). If wifi needs a login page, run polywan portal-login wifi instead. Why: wifi's ping checks receive no replies, while test TCP connections through wifi succeed."
+        );
+        assert!(d.finding("now").is_some(), "a runtime finding");
+        let v6: Vec<IpAddr> = vec!["2606:4700:4700::1111".parse().unwrap()];
+        let d = ping_unanswered("wifi", Family::V6, &v6, true);
+        assert!(
+            d.detail
+                .starts_with("If wifi needs a login page, run polywan portal-login wifi. "),
+            "{}",
+            d.detail
+        );
+        assert!(
+            d.detail
+                .contains("[uplink.health.ipv6] targets = [\"tcp:[2606:4700:4700::1111]:443\"]"),
+            "{}",
+            d.detail
+        );
+    }
+}
