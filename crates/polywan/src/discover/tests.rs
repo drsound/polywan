@@ -221,12 +221,13 @@ fn values_without_the_carrier() {
     assert_eq!(d.route, None, "no route is learnt without the carrier");
     let p = &run(&cfg, &s)[&key(2)];
     assert_eq!(p.carrier_only, None, "ppp0 has its carrier");
-    // The carrier back, the flags not re-read yet: the gateway lost to
-    // them alone.
+    // The carrier back, the flags not re-read yet: still the carrier loss,
+    // no gateway missing.
     let mut back = s.clone();
     back.links.get_mut(&5).unwrap().lower_up = true;
     let d = &run(&cfg, &back)[&key(1)];
-    assert_eq!((d.ready, d.carrier_only), (Err(Reason::GatewayLost), Some(ready)));
+    assert_eq!((d.ready, d.carrier_only), (Err(Reason::CarrierLost), Some(ready)));
+    assert!(!d.gateway_missing);
     // Set down: not a carrier loss alone.
     let mut down = s.clone();
     down.links.get_mut(&5).unwrap().up = false;

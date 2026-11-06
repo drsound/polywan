@@ -47,10 +47,10 @@ impl Batch {
         };
     }
 
-    /// A completed round of the `down` path: whether each of its `icmp`
-    /// attempts was lost.
-    pub fn round(&mut self, icmp_lost: impl IntoIterator<Item = bool>) {
-        for lost in icmp_lost {
+    /// A completed round of the path: whether every one of its `icmp`
+    /// attempts was lost, `None` without any.
+    pub fn round(&mut self, all_lost: Option<bool>) {
+        if let Some(lost) = all_lost {
             self.silent = Some(self.silent.unwrap_or(true) && lost);
         }
     }
@@ -83,11 +83,6 @@ impl Batch {
     pub fn succeeded(&self) -> bool {
         self.succeeded
     }
-
-    /// The batch running, to cancel it.
-    pub fn running(&self) -> Option<u64> {
-        self.running
-    }
 }
 
 #[cfg(test)]
@@ -100,7 +95,7 @@ mod tests {
         let mut b = Batch::down(t0);
         assert_eq!(b.due(), None, "no icmp attempt yet");
         // The round that took it down, every attempt lost.
-        b.round([true, true, true]);
+        b.round(Some(true));
         assert_eq!(b.due(), Some(t0 + FIRST));
         let t1 = t0 + FIRST;
         b.started(1, t1);
@@ -118,9 +113,9 @@ mod tests {
     fn an_answered_echo_or_an_up_path_stops_the_batches() {
         let t0 = Instant::now();
         let mut b = Batch::down(t0);
-        b.round([true, false]);
+        b.round(Some(false));
         assert_eq!(b.due(), None, "one echo answered since down");
-        b.round([true]);
+        b.round(Some(true));
         assert_eq!(b.due(), None, "for the whole episode");
         assert_eq!(Batch::default().due(), None, "up");
     }
@@ -129,17 +124,17 @@ mod tests {
     fn a_new_generation_counts_again_and_drops_the_result() {
         let t0 = Instant::now();
         let mut b = Batch::down(t0);
-        b.round([true]);
+        b.round(Some(true));
         b.started(1, t0 + FIRST);
         b.finished(1, true);
         b.generation();
         assert!(!b.succeeded());
         assert_eq!(b.due(), None, "no round of the new generation yet");
-        b.round([true]);
+        b.round(Some(true));
         assert_eq!(b.due(), Some(t0 + FIRST + EVERY), "the episode's schedule kept");
         // A batch of the old generation running is no longer awaited.
         let mut b = Batch::down(t0);
-        b.round([true]);
+        b.round(Some(true));
         b.started(1, t0);
         b.generation();
         assert!(!b.finished(1, true));

@@ -52,13 +52,11 @@ impl Hold {
 
     /// The path keeps the hold's values on the same basis, with the
     /// carrier lost alone or ready again, and none of its local addresses
-    /// gone. A gateway lost only to the flags of the carrier loss, which
-    /// the view keeps until its re-read after the carrier's return, is the
-    /// carrier loss itself (PK12-D17).
+    /// gone.
     pub fn continues(&self, d: &Discovered) -> bool {
         let values = match &d.ready {
             Ok(r) => Some(r),
-            Err(Reason::CarrierLost | Reason::GatewayLost) => d.carrier_only.as_ref(),
+            Err(Reason::CarrierLost) => d.carrier_only.as_ref(),
             Err(_) => None,
         };
         values == Some(&self.path)
@@ -85,7 +83,7 @@ impl Hold {
         }
         match (&raw.ready, ready) {
             (Ok(_), Some(r)) if *r == self.path => Decision::Restored,
-            (Err(Reason::CarrierLost | Reason::GatewayLost), _) => Decision::Held,
+            (Err(Reason::CarrierLost), _) => Decision::Held,
             // Ready by discovery but a prerequisite fails (a setting's
             // re-application, the route's installation): any other
             // readiness failure ends the hold.
@@ -157,17 +155,12 @@ mod tests {
         );
         assert_eq!(h.decide(&ready(), Some(&path()), 6_001), Decision::Ended, "past 5 s");
         assert_eq!(h.decide(&lost(), None, 6_001), Decision::Ended);
-        // Back, the routes' flags not re-read yet: still held.
-        let stale = Discovered {
+        let gone = Discovered {
             ready: Err(Reason::GatewayLost),
+            carrier_only: None,
             ..lost()
         };
-        assert_eq!(h.decide(&stale, None, 3_000), Decision::Held);
-        let gone = Discovered {
-            carrier_only: None,
-            ..stale
-        };
-        assert_eq!(h.decide(&gone, None, 3_000), Decision::Ended, "the gateway really lost");
+        assert_eq!(h.decide(&gone, None, 3_000), Decision::Ended, "the gateway lost");
     }
 
     #[test]

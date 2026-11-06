@@ -271,6 +271,14 @@ impl Target {
             Target::Tcp(s) => s.ip(),
         }
     }
+
+    /// An `icmp` target's address (the diagnostic batch's, FR-PROBE-6).
+    pub fn icmp(&self) -> Option<IpAddr> {
+        match self {
+            Target::Icmp(a) => Some(*a),
+            Target::Tcp(_) => None,
+        }
+    }
 }
 
 impl fmt::Display for Target {

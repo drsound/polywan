@@ -105,17 +105,16 @@ pub struct Machine {
     reason: Reason,
     passes: u8,
     failures: u8,
-    /// Cold start: the first completed round sets the state directly.
-    optimistic: bool,
+    /// The next completed round sets the state directly: the first round of
+    /// a cold start, or the deciding round after the roaming hold's return
+    /// (FR-HEALTH-3), a failure taking the path `down` at once.
+    first_round_decides: bool,
     ready: bool,
     /// UDP recovery's cause (FR-UDP-1, design note 10 O1): since the path
     /// went `down`, a reachability check failed or readiness was lost; a
     /// quality gate alone never sets it, later passed rounds keep it, and
     /// only `up` ends it.
     failing: bool,
-    /// Back `up` by the roaming hold (FR-HEALTH-3): the next completed
-    /// round decides, a failure taking the path `down` at once.
-    deciding: bool,
 }
 
 impl Machine {
@@ -129,33 +128,30 @@ impl Machine {
                 reason: not_ready_reason,
                 passes: 0,
                 failures: 0,
-                optimistic: false,
+                first_round_decides: false,
                 ready: false,
                 // A path not yet discovered is no failure.
                 failing: not_ready_reason != Reason::Startup,
-                deciding: false,
             },
             (true, Some(s)) => Machine {
                 state: s.state,
                 reason: Reason::Startup,
                 passes: s.passes,
                 failures: s.failures,
-                optimistic: false,
+                first_round_decides: false,
                 ready: true,
                 // A checkpoint does not record the cause: the next failed
                 // check while `down` gives it.
                 failing: false,
-                deciding: false,
             },
             (true, None) => Machine {
                 state: State::Up,
                 reason: Reason::Startup,
                 passes: 0,
                 failures: 0,
-                optimistic: true,
+                first_round_decides: true,
                 ready: true,
                 failing: false,
-                deciding: false,
             },
         }
     }
@@ -185,11 +181,6 @@ impl Machine {
     /// Consecutive passed rounds towards `rise`.
     pub fn passes(&self) -> u8 {
         self.passes
-    }
-
-    /// Back `up` by the roaming hold, its deciding round still to come.
-    pub fn deciding(&self) -> bool {
-        self.deciding
     }
 
     /// Whether UDP recovery's cause holds (FR-UDP-1).
@@ -225,8 +216,7 @@ impl Machine {
         self.ready = ready;
         self.passes = 0;
         self.failures = 0;
-        self.optimistic = false;
-        self.deciding = false;
+        self.first_round_decides = false;
         if ready {
             return None;
         }
@@ -242,11 +232,8 @@ impl Machine {
         if self.ready {
             return None;
         }
-        self.ready = true;
-        self.passes = 0;
-        self.failures = 0;
-        self.optimistic = false;
-        self.deciding = true;
+        let _ = self.set_ready(true, Reason::CarrierRestored);
+        self.first_round_decides = true;
         self.go(State::Up, Reason::CarrierRestored)
     }
 
@@ -263,11 +250,8 @@ impl Machine {
                 Reason::ProbeFailed
             }
         };
-        if self.optimistic || self.deciding {
-            // Cold start's first round, or the roaming hold's deciding one:
-            // it sets the state directly.
-            self.optimistic = false;
-            self.deciding = false;
+        if self.first_round_decides {
+            self.first_round_decides = false;
             return match round {
                 Round::Passed => {
                     self.passes = 1;
@@ -443,10 +427,10 @@ mod tests {
                 (t.from, t.to, t.reason),
                 (State::Down, State::Up, Reason::CarrierRestored)
             );
-            assert!(m.deciding() && m.is_ready() && !m.failing());
+            assert!(m.first_round_decides && m.is_ready() && !m.failing());
             let t = m.round(round, H);
             assert_eq!(t.map(|t| t.reason), down, "{round:?}");
-            assert!(!m.deciding());
+            assert!(!m.first_round_decides);
             // Then the ordinary hysteresis.
             if down.is_none() {
                 assert_eq!(m.round(Round::Failed, H), None, "fall applies again");
@@ -457,7 +441,7 @@ mod tests {
         m.set_ready(false, Reason::CarrierLost);
         m.restore();
         m.set_ready(false, Reason::CarrierLost);
-        assert!(!m.deciding());
+        assert!(!m.first_round_decides);
         assert_eq!(m.restore().map(|t| t.reason), Some(Reason::CarrierRestored));
         assert_eq!(m.restore(), None, "already ready");
     }

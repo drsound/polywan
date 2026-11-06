@@ -135,6 +135,16 @@ impl PathRuntime {
         }
     }
 
+    /// Ready and `down`: the diagnostic batch's paths (FR-PROBE-6).
+    fn ready_down(&self) -> bool {
+        self.machine.is_ready() && !self.machine.is_up()
+    }
+
+    /// When this path's diagnostic batch is due: ready, `down`, probed.
+    fn batch_due(&self) -> Option<std::time::Instant> {
+        self.batch.due().filter(|_| self.prober.is_some() && self.ready_down())
+    }
+
     /// After a change of the machine: the cause's start, kept while it
     /// holds (FR-UDP-1). Returns whether it started.
     fn note_cause(&mut self) -> bool {
@@ -4728,8 +4738,9 @@ impl Daemon {
             uplink,
             family: Family::V6,
         };
+        let mut changed = false;
         if let Some(g) = self.gateways.get_mut(&key) {
-            let changed = if a.overflow {
+            changed = if a.overflow {
                 g.overflow(i, a.received_ms)
             } else {
                 g.advertisement(i, a.router, a.lifetime_s, a.received_ms, a.revoked)
@@ -4741,7 +4752,7 @@ impl Daemon {
         }
         // A zero lifetime from the gateway of a path in its roaming hold
         // ends the hold, whatever the kernel does with the route (PK12-D6);
-        // a retained gateway's ended validity too.
+        // a retained gateway's ended validity is the continuity check's.
         if let Some(p) = self.paths.get_mut(&key)
             && let Some(h) = &p.hold
             && (a.overflow || a.revoked || a.lifetime_s == 0)
@@ -4754,7 +4765,9 @@ impl Daemon {
             );
             p.hold = None;
         }
-        self.check_holds();
+        if changed {
+            self.check_holds();
+        }
         // The kernel refreshes an advertised route's lifetime in place,
         // without a notification: the defaults and, with the kill switch,
         // the local networks' on-link prefixes are re-read (PK9-F44).
@@ -4907,10 +4920,13 @@ impl Daemon {
                 }
             }
             probe::Report::Batch(b) => {
-                let Some(p) = self.paths.get_mut(&b.path).filter(|p| p.generation == b.generation) else {
-                    return;
-                };
-                if p.batch.finished(b.batch, b.succeeded) {
+                // Batch numbers are the daemon's: an older episode's or
+                // generation's is not the one running.
+                if self
+                    .paths
+                    .get_mut(&b.path)
+                    .is_some_and(|p| p.batch.finished(b.batch, b.succeeded))
+                {
                     info!(uplink = b.path.uplink.get(), family = %b.path.family, reached = b.reached, succeeded = b.succeeded, "diagnostic batch");
                     self.observe_detections();
                     self.status_dirty = true;
@@ -4953,14 +4969,14 @@ impl Daemon {
                         crate::metrics::Totals::count(&mut totals.probe_samples, key);
                     }
                 }
-                // FR-PROBE-6: whether each `icmp` attempt of the round was
-                // lost.
-                let icmp_lost: Vec<bool> = r
+                // FR-PROBE-6: whether every `icmp` attempt of the round was
+                // lost (`None` without one).
+                let icmp_lost = r
                     .samples
                     .iter()
-                    .filter(|s| matches!(s.target, crate::config::Target::Icmp(_)))
+                    .filter(|s| s.target.icmp().is_some())
                     .map(|s| s.rtt.is_none())
-                    .collect();
+                    .reduce(|a, b| a && b);
                 let p = self.paths.get_mut(&r.path).expect("checked above");
                 p.window.push(r.samples, usize::from(health.quality_window));
                 p.stats = p.window.stats();
@@ -5003,11 +5019,13 @@ impl Daemon {
                     self.write_checkpoint();
                 }
                 // FR-PROBE-6: the `icmp` attempts of a `down` path's rounds,
-                // the one that took it `down` included.
-                let p = self.paths.get_mut(&r.path).expect("checked above");
-                if !p.machine.is_up() {
-                    p.batch.round(icmp_lost);
-                }
+                // the one that took it `down` included (what an `up` path's
+                // gather, the next `down` transition starts again).
+                self.paths
+                    .get_mut(&r.path)
+                    .expect("checked above")
+                    .batch
+                    .round(icmp_lost);
                 // The first failed round changes the schedule even without
                 // a transition (PK12-D7).
                 self.reschedule();
@@ -7159,17 +7177,16 @@ impl Daemon {
                     restored.push(key);
                     p.machine.restore()
                 }
-                Some(crate::hold::Decision::Held) => None,
                 Some(crate::hold::Decision::Ended) => {
                     info!(uplink = key.uplink.get(), family = %key.family, "roaming hold ended");
                     p.hold = None;
                     p.machine.set_ready(d.ready.is_ok(), reason)
                 }
-                None => p.machine.set_ready(d.ready.is_ok(), reason),
+                // Held: the path is not ready, and stays so.
+                Some(crate::hold::Decision::Held) | None => p.machine.set_ready(d.ready.is_ok(), reason),
             };
+            // A path with a hold is not ready: `was_up` implies none.
             if was_up
-                && p.hold.is_none()
-                && d.ready.is_err()
                 && let Some(prev) = &p.discovered
                 && let Some(h) = crate::hold::Hold::start(prev, &raw, boottime_ms)
             {
@@ -7339,17 +7356,14 @@ impl Daemon {
     fn ping_unanswered(&self) -> Vec<detect::Detection> {
         self.paths
             .iter()
-            .filter(|(_, p)| p.batch.succeeded() && p.machine.is_ready() && !p.machine.is_up())
+            .filter(|(_, p)| p.batch.succeeded() && p.ready_down())
             .filter_map(|(key, _)| {
                 let u = self.cfg.uplink(key.uplink)?;
                 let targets: Vec<std::net::IpAddr> = u
                     .health
                     .targets(key.family)
                     .iter()
-                    .filter_map(|t| match t {
-                        crate::config::Target::Icmp(a) => Some(*a),
-                        crate::config::Target::Tcp(_) => None,
-                    })
+                    .filter_map(crate::config::Target::icmp)
                     .collect();
                 let login_first = self.cfg.routing.overlay_kill_switch
                     && self
@@ -7674,23 +7688,22 @@ impl Daemon {
         // is at most this (Fable PK12B-F2, Codex PK12B-C8).
         let offset = self.suspend_checked;
         for (key, p) in &mut self.paths {
+            if self.resume_pending.contains(key) {
+                continue;
+            }
+            // FR-PROBE-6's diagnostic batch, apart from the rounds.
+            if p.batch_due().is_some_and(|d| d <= now)
+                && let Some((prober, _)) = &mut p.prober
+            {
+                self.batches += 1;
+                debug!(uplink = key.uplink.get(), family = %key.family, batch = self.batches, "diagnostic batch started");
+                prober.batch(self.batches, self.probe_tx.clone());
+                p.batch.started(self.batches, now);
+            }
             let Some((prober, schedule)) = &mut p.prober else {
                 continue;
             };
-            // FR-PROBE-6's diagnostic batch, apart from the rounds.
-            if !self.resume_pending.contains(key)
-                && p.machine.is_ready()
-                && !p.machine.is_up()
-                && p.batch.due().is_some_and(|d| d <= now)
-            {
-                let n = self.batches + 1;
-                if prober.batch(n, self.probe_tx.clone()) {
-                    debug!(uplink = key.uplink.get(), family = %key.family, batch = n, "diagnostic batch started");
-                    self.batches = n;
-                    p.batch.started(n, now);
-                }
-            }
-            if self.resume_pending.contains(key) || schedule.due(now).is_none_or(|d| d > now) {
+            if schedule.due(now).is_none_or(|d| d > now) {
                 continue;
             }
             let round = schedule.next_round();
@@ -7721,22 +7734,21 @@ impl Daemon {
             return None;
         }
         let now = Instant::now().into_std();
-        let rounds = self
-            .paths
+        // The rounds and the diagnostic batches due (FR-PROBE-6).
+        self.paths
             .iter()
             .filter(|(k, _)| !self.resume_pending.contains(k))
-            .filter_map(|(_, p)| p.prober.as_ref())
-            .filter(|(prober, _)| prober.takes_commands())
-            .filter_map(|(_, s)| s.due(now));
-        // The diagnostic batches due (FR-PROBE-6).
-        let batches = self
-            .paths
-            .iter()
-            .filter(|(k, p)| {
-                !self.resume_pending.contains(k) && p.prober.is_some() && p.machine.is_ready() && !p.machine.is_up()
+            .flat_map(|(_, p)| {
+                let round = p
+                    .prober
+                    .as_ref()
+                    .filter(|(prober, _)| prober.takes_commands())
+                    .and_then(|(_, s)| s.due(now));
+                [round, p.batch_due()]
             })
-            .filter_map(|(_, p)| p.batch.due());
-        rounds.chain(batches).min().map(Instant::from_std)
+            .flatten()
+            .min()
+            .map(Instant::from_std)
     }
 
     /// Compares the suspend offset with the last one accepted: an advance of
@@ -7796,7 +7808,7 @@ impl Daemon {
             return;
         }
         self.resume = None;
-        let raw = self.discover_on_copies();
+        let raw = self.discover_on_copies(|_| true);
         self.resume_pending.clear();
         for (key, p) in &mut self.paths {
             let Some((prober, schedule)) = &mut p.prober else {
@@ -7818,17 +7830,21 @@ impl Daemon {
     /// Discovery on the current view with each path's retention applied to
     /// a copy of its memory: what the pass would find, a retained gateway
     /// included (Codex PK12B-C7), without changing the pass's own state.
-    fn discover_on_copies(&self) -> BTreeMap<PathKey, Discovered> {
+    /// Retention is applied to the paths `wanted` selects (discovery itself
+    /// stays global: FR-DISC-2 compares paths).
+    fn discover_on_copies(&self, wanted: impl Fn(&PathKey) -> bool) -> BTreeMap<PathKey, Discovered> {
         let mut raw = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
         let now = std::time::Instant::now();
         let boottime_ms = now_ms();
-        for (key, d) in &mut raw {
+        let [v4, v6] =
+            Family::ALL.map(|f| crate::vpn::candidate(&self.cfg, &self.identification, &self.system, f, now));
+        for (key, d) in raw.iter_mut().filter(|(k, _)| wanted(k)) {
             let learnt = discover::last_gateway(&self.system, key.family, d, boottime_ms);
             let cx = discover::retain::Context {
                 system: &self.system,
                 now,
                 boottime_ms,
-                vpn: crate::vpn::candidate(&self.cfg, &self.identification, &self.system, key.family, now),
+                vpn: if key.family == Family::V4 { v4 } else { v6 },
             };
             let _ = self
                 .gateways
@@ -7843,13 +7859,27 @@ impl Daemon {
     /// The roaming holds' continuity (FR-HEALTH-3, PK12-D17), after every
     /// change of the view: a hold ends as soon as the view breaks one of
     /// its conditions, so that a value removed and added again ends it
-    /// although the end state looks the same. Nothing is computed while no
-    /// path holds.
+    /// although the end state looks the same. A hold past its time ends
+    /// here too, so that the check stays bounded by it; nothing is computed
+    /// while no path holds.
     fn check_holds(&mut self) {
-        if self.paths.values().all(|p| p.hold.is_none()) {
+        let boottime_ms = now_ms();
+        for (key, p) in &mut self.paths {
+            if p.hold.as_ref().is_some_and(|h| h.expired(boottime_ms)) {
+                info!(uplink = key.uplink.get(), family = %key.family, "roaming hold ended: the carrier stayed lost");
+                p.hold = None;
+            }
+        }
+        let held: BTreeSet<PathKey> = self
+            .paths
+            .iter()
+            .filter(|(_, p)| p.hold.is_some())
+            .map(|(k, _)| *k)
+            .collect();
+        if held.is_empty() {
             return;
         }
-        let raw = self.discover_on_copies();
+        let raw = self.discover_on_copies(|k| held.contains(k));
         for (key, p) in &mut self.paths {
             if let Some(h) = &p.hold
                 && !raw.get(key).is_some_and(|d| h.continues(d))

@@ -52,11 +52,10 @@ pub struct Discovered {
     /// With the carrier lost and nothing else failing (FR-HEALTH-3's
     /// roaming hold): the path's values as discovery finds them when the
     /// flags the carrier loss sets on its routes (`linkdown`, `dead`) are
-    /// ignored, or a retained gateway's ([`retain::Memory::apply`]). Also
-    /// on a usable link whose only failure is such a flag, which the view
-    /// keeps until a re-read after the carrier's return (the kernel clears
-    /// it without a notification). `None` otherwise: a ready path, a link
-    /// set down, another condition failing.
+    /// ignored, or a retained gateway's ([`retain::Memory::apply`]); also
+    /// once the carrier is back while the view still holds the flags (a
+    /// loss of carrier until its re-read). `None` otherwise: a ready path,
+    /// a link set down, another condition failing.
     pub carrier_only: Option<ReadyPath>,
 }
 
@@ -159,14 +158,18 @@ fn discover_path(
     let auto_hop = chosen.map(|(gw, onlink, _)| (Some(gw), onlink));
     // The flags a carrier loss sets on the routes through the interface
     // (`linkdown`, `dead`) are the carrier loss itself, not a loss of the
-    // gateway (PK12-D17): ignored for the values without the carrier, also
-    // once the carrier is back, until the re-read that the kernel's silent
-    // clearing of the flags needs has arrived.
+    // gateway (PK12-D17): ignored for the values without the carrier.
     let relaxed_hop = (automatic && link.up && chosen.is_none())
         .then(|| best_default(config, system, own_protocol, family, ifindex, true))
         .flatten()
         .map(|(gw, onlink, _)| (Some(gw), onlink));
-    let gateway_missing = automatic && link.usable() && auto_hop.is_none();
+    // The carrier back, its routes still flagged: the kernel clears the
+    // flags without a notification, and the view holds them until the
+    // re-read its link notification asked for. The carrier's return is not
+    // in the view yet: still a loss of carrier, never a lost gateway, so
+    // that retention neither starts nor ends on it.
+    let stale = link.usable() && auto_hop.is_none() && relaxed_hop.is_some();
+    let gateway_missing = automatic && link.usable() && auto_hop.is_none() && !stale;
     let group_only = gateway_missing && group_routes(config, system, own_protocol, family, ifindex);
     let discovered = |ready, source| Discovered {
         ifindex: Some(ifindex),
@@ -177,7 +180,7 @@ fn discover_path(
         automatic,
         source,
         retained: None,
-        route: chosen.filter(|_| link.usable()).map(|(_, _, r)| ChosenRoute {
+        route: chosen.map(|(_, _, r)| ChosenRoute {
             advertised: advertised(r),
             expires_at: r.expires_at,
         }),
@@ -208,12 +211,11 @@ fn discover_path(
             })
     });
     let Some(source) = source.filter(|_| link.usable() || carrier_lost) else {
-        let reason = if link.usable() {
-            Reason::AddressLost
+        let (reason, prefix) = if link.usable() {
+            (Reason::AddressLost, None)
         } else {
-            Reason::CarrierLost
+            (Reason::CarrierLost, with_prefix)
         };
-        let prefix = if link.usable() { None } else { with_prefix };
         return discovered(Err(reason), prefix);
     };
     let hop = |auto: Option<(Option<IpAddr>, bool)>| {
@@ -232,19 +234,14 @@ fn discover_path(
             source,
         })
     };
-    let relaxed = || hop(relaxed_hop.or(auto_hop));
-    if carrier_lost {
-        return Discovered {
-            carrier_only: relaxed(),
-            ..discovered(Err(Reason::CarrierLost), with_prefix)
-        };
-    }
-    match hop(auto_hop) {
-        Some(r) => discovered(Ok(r), with_prefix),
-        None => Discovered {
-            carrier_only: relaxed(),
-            ..discovered(Err(Reason::GatewayLost), with_prefix)
-        },
+    let ready = if carrier_lost || stale {
+        Err(Reason::CarrierLost)
+    } else {
+        hop(auto_hop).ok_or(Reason::GatewayLost)
+    };
+    Discovered {
+        carrier_only: (ready == Err(Reason::CarrierLost)).then(|| hop(relaxed_hop)).flatten(),
+        ..discovered(ready, with_prefix)
     }
 }
 

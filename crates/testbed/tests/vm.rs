@@ -212,6 +212,11 @@ fn fixture_spec(c: &Capabilities) -> Spec {
 /// in host mode without the downlink and without IPv6 translation (a host
 /// translates nothing, FR-CFG-11).
 fn polywan_config(uplinks: &[Uplink], host: bool) -> String {
+    polywan_config_with(uplinks, host, &HealthSpec::fast())
+}
+
+/// [`polywan_config`] with the health settings `health`.
+fn polywan_config_with(uplinks: &[Uplink], host: bool, health: &HealthSpec) -> String {
     let uplinks: Vec<UplinkSpec> = uplinks
         .iter()
         .map(|&u| {
@@ -219,7 +224,7 @@ fn polywan_config(uplinks: &[Uplink], host: bool) -> String {
             if host { s.ipv6_nat(None) } else { s }
         })
         .collect();
-    let c = testbed::polywan::config(&uplinks, &Family::ALL, &HealthSpec::fast(), "", "");
+    let c = testbed::polywan::config(&uplinks, &Family::ALL, health, "", "");
     if host {
         c.replace("[[downlink]]\ninterface = \"lan\"\n", "")
     } else {
@@ -779,6 +784,97 @@ fn vm_suspend_and_resume() {
                 after.main_pid.is_some() && after.main_pid == service.main_pid && after.restarts == service.restarts,
                 "PolyWAN did not survive the suspend: before {service:?}, after {after:?}"
             );
+            Ok(())
+        },
+    );
+}
+
+/// PolyWAN's daemon log since `since` (`date +%s` in the guest).
+fn daemon_log(m: &Machine, since: &str) -> Result<String> {
+    m.sh(&format!(
+        "journalctl -u {} --since @{since} --no-pager -o cat",
+        testbed::installed::UNIT
+    ))
+}
+
+/// PolyWAN's `path_state_changed` events of `uplink`'s paths after
+/// `after`, as `name: old -> new (reason)`, and the cursor after them.
+fn state_events(m: &Machine, uplink: &str, after: u64) -> Result<(Vec<String>, u64)> {
+    let (events, last) = guest_events(m, "path_state_changed", after)?;
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+    let changes = events
+        .iter()
+        .filter(|e| text(&e["object"]["name"]).starts_with(&format!("{uplink}/")))
+        .map(|e| {
+            format!(
+                "{}: {} -> {} ({})",
+                text(&e["object"]["name"]),
+                text(&e["old"]),
+                text(&e["new"]),
+                text(&e["reason"])
+            )
+        })
+        .collect();
+    Ok((changes, last))
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_suspend_cancels_rounds_and_probes_at_resume() {
+    // AS-80's suspend (FR-PROBE-4, PK12-D9, D16), the release build without
+    // test hooks: PolyWAN installed with lines A and B, rounds running 4 s
+    // of every 5 (quality gates make them run to completion, one target
+    // never answers). A real 10 s suspend to RAM is seen as a resume from
+    // CLOCK_BOOTTIME - CLOCK_MONOTONIC; a round across it is cancelled, not
+    // counted; once the view is resynchronised every ready path is probed
+    // (none waits for `evaluate`: the view is the same); no path goes
+    // `down` for it, and PolyWAN balances over both lines again.
+    each_where(
+        "vm_suspend_cancels_rounds_and_probes_at_resume",
+        |c| c.suspend,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            let health = HealthSpec::defaults().with(
+                "timeout = \"2s\"\nattempts = 2\n[health.ipv4]\ntargets = [\"icmp:1.1.1.1\", \"icmp:8.8.8.8\", \"icmp:9.9.9.9\", \"icmp:4.2.2.2\"]\n\
+                 [health.ipv6]\ntargets = [\"icmp:2606:4700:4700::1111\", \"icmp:2001:4860:4860::8888\", \"icmp:2620:fe::fe\", \"icmp:2001:4860:4860::8844\"]\n\
+                 [health.quality]\nmax_rtt = \"5s\"\n",
+            );
+            let config = polywan_config_with(&[Uplink::A, Uplink::B], spec.host, &health);
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            balancing(m, &["wana", "wanb"], "with the long rounds")?;
+            m.sleep(Duration::from_secs(12));
+            let since = m.sh("date +%s")?.trim().to_owned();
+            let (_, cursor) = guest_events(m, "path_state_changed", 0)?;
+            let s = m.suspend(Duration::from_secs(10))?;
+            ensure!(s.slept_s >= 9.0, "slept {:.1} s", s.slept_s);
+            let log = m.wait_for(
+                "PolyWAN's resume probing",
+                Duration::from_secs(20),
+                Duration::from_secs(1),
+                || {
+                    let log = daemon_log(m, &since)?;
+                    Ok(log.contains("resume: ready paths probed").then_some(log))
+                },
+            )?;
+            let resumed = log.lines().filter(|l| l.contains("resumed from a suspend")).count();
+            let cancelled = log.lines().filter(|l| l.contains("probe round cancelled")).count();
+            eprintln!(
+                "{}: slept {:.1} s; resumes seen {resumed}, rounds cancelled {cancelled}; {}",
+                m.name(),
+                s.slept_s,
+                log.lines()
+                    .find(|l| l.contains("resume: ready paths probed"))
+                    .unwrap_or_default()
+            );
+            ensure!(resumed == 1, "one resume: {log}");
+            ensure!(
+                log.contains("resume: ready paths probed waiting=0"),
+                "every path probed at once: {log}"
+            );
+            ensure!(!log.contains("prober failed"), "{log}");
+            balancing(m, &["wana", "wanb"], "after the resume")?;
+            let (changes, _) = guest_events(m, "path_state_changed", cursor)?;
+            ensure!(changes.is_empty(), "no change of state for the suspend: {changes:?}");
             Ok(())
         },
     );
@@ -2856,6 +2952,7 @@ fn vm_wifi_roams_and_survives_a_carrier_loss() {
             wifi_flows_survived("the roam", &roam.flows)?;
             balancing(m, &devices, "after the roam")?;
 
+            let (_, mut seen) = guest_events(m, "path_state_changed", 0)?;
             for ms in [300, 3000] {
                 let loss: wifi::LossReport = m.op("wifi.carrier_loss", &wifi::Loss { ms, timeout_s: 60 })?;
                 eprintln!(
@@ -2882,6 +2979,14 @@ fn vm_wifi_roams_and_survives_a_carrier_loss() {
                 );
                 wifi_flows_survived(&format!("the carrier loss of {ms} ms"), &loss.flows)?;
                 balancing(m, &devices, &format!("after the carrier loss of {ms} ms"))?;
+                // FR-HEALTH-3's roaming hold on a real NetworkManager: the
+                // Wi-Fi paths' changes of state during the loss (reported:
+                // whether NetworkManager keeps the addresses and the
+                // routes, without removing and adding them again, is its
+                // own; the hold's rules are the namespace scenarios').
+                let (changes, last) = state_events(m, "wifi", seen)?;
+                eprintln!("{}: PolyWAN during the carrier loss of {ms} ms: {changes:?}", m.name());
+                seen = last;
             }
 
             teardown_clean(m)?;

@@ -1433,12 +1433,24 @@ fn as80_drain_undrain_and_every_candidate_down() -> Result<()> {
 
 /// A's path changes of state after `after`, as `from -> to (reason)`.
 fn a_changes(f: &Polywan, fam: Family, after: u64) -> Result<Vec<String>> {
-    let prefix = format!("uplink a {fam}: ");
-    Ok(f.events()?
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+    Ok(f.events_json(after)?
         .into_iter()
-        .filter(|(seq, kind, _)| *seq > after && kind == "path_state_changed")
-        .filter_map(|(_, _, m)| m.find(&prefix).map(|i| m[i + prefix.len()..].to_owned()))
+        .filter(|e| e["type"] == "path_state_changed" && e["object"]["name"] == a_object(fam).as_str())
+        .map(|e| format!("{} -> {} ({})", text(&e["old"]), text(&e["new"]), text(&e["reason"])))
         .collect())
+}
+
+/// Waits for A's change of state `change` (`from -> to (reason)`) after
+/// `cursor`.
+fn wait_a(f: &Polywan, fam: Family, cursor: u64, change: &str, timeout: Duration) -> Result<Duration> {
+    f.wait_event(
+        cursor,
+        "path_state_changed",
+        &format!("uplink a {fam}: {change}"),
+        1,
+        timeout,
+    )
 }
 
 /// A's changes of state and the daemon's lines about readiness and the
@@ -1453,11 +1465,7 @@ fn hold_report(f: &Polywan, fam: Family, cursor: u64) -> String {
     format!(
         "{fam}: changes {:?}\nevents {:?}\nlog:\n{}",
         a_changes(f, fam, cursor).unwrap_or_default(),
-        f.events()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| e.0 > cursor)
-            .collect::<Vec<_>>(),
+        f.events_json(cursor).unwrap_or_default(),
         log.join("\n")
     )
 }
@@ -1477,14 +1485,8 @@ fn carrier_loss(t: &Topology, f: &Polywan, gap: Duration, during: impl FnOnce() 
 /// Waits for A's return `up` by the roaming hold after `cursor`, A back
 /// among the balancing members within 1 s of it (FR-DISC-5).
 fn wait_restored(t: &Topology, f: &Polywan, fam: Family, cursor: u64) -> Result<()> {
-    f.wait_event(
-        cursor,
-        "path_state_changed",
-        &format!("uplink a {fam}: down -> up (carrier_restored)"),
-        1,
-        Duration::from_secs(3),
-    )
-    .with_context(|| hold_report(f, fam, cursor))?;
+    wait_a(f, fam, cursor, "down -> up (carrier_restored)", Duration::from_secs(3))
+        .with_context(|| hold_report(f, fam, cursor))?;
     wait_members(t, fam, &["wana", "wanb"], Duration::from_secs(1))?;
     Ok(())
 }
@@ -1492,14 +1494,8 @@ fn wait_restored(t: &Topology, f: &Polywan, fam: Family, cursor: u64) -> Result<
 /// Waits for A `up` again by `rise` passed rounds after `cursor`, never by
 /// the roaming hold.
 fn wait_risen(f: &Polywan, fam: Family, cursor: u64, what: &str) -> Result<()> {
-    f.wait_event(
-        cursor,
-        "path_state_changed",
-        &format!("uplink a {fam}: down -> up (probes_recovered)"),
-        1,
-        Duration::from_secs(15),
-    )
-    .with_context(|| format!("{what}: {}", hold_report(f, fam, cursor)))?;
+    wait_a(f, fam, cursor, "down -> up (probes_recovered)", Duration::from_secs(15))
+        .with_context(|| format!("{what}: {}", hold_report(f, fam, cursor)))?;
     let changes = a_changes(f, fam, cursor)?;
     assert!(
         !changes.iter().any(|c| c.contains("carrier_restored")),
@@ -1571,13 +1567,7 @@ fn as81_the_deciding_round_fails(fam: Family) -> Result<()> {
     let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || t.upstream_down(Uplink::A))?;
     wait_restored(&t, &f, fam, cursor)?;
     let restored = Instant::now();
-    f.wait_event(
-        cursor,
-        "path_state_changed",
-        &format!("uplink a {fam}: up -> down (probe_failed)"),
-        1,
-        Duration::from_secs(3),
-    )?;
+    wait_a(&f, fam, cursor, "up -> down (probe_failed)", Duration::from_secs(3))?;
     // One round (two attempts of 300 ms), not `fall` rounds.
     let took = restored.elapsed();
     assert!(took <= Duration::from_millis(1_500), "{fam}: down after {took:?}");
@@ -1585,20 +1575,15 @@ fn as81_the_deciding_round_fails(fam: Family) -> Result<()> {
     // The window of lost samples clears, then `rise`.
     f.wait_path_where(&t, "a", fam, "up", Duration::from_secs(30), |p| p["state"] == "up")?;
     // The echoes to one target dropped during the loss.
-    let drop = match fam {
-        Family::V4 => format!("ip daddr {} icmp type echo-request drop", plan::PROBE_TARGETS_V4[0]),
-        Family::V6 => format!("ip6 daddr {} icmpv6 type echo-request drop", plan::PROBE_TARGETS_V6[0]),
-    };
+    let drop = format!(
+        "{} daddr {} {} type echo-request drop",
+        ip(fam),
+        plan::probe_targets(fam)[0],
+        icmp(fam)
+    );
     let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || t.provider_rules(Uplink::A, &[drop]))?;
     wait_restored(&t, &f, fam, cursor)?;
-    f.wait_event(
-        cursor,
-        "path_state_changed",
-        &format!("uplink a {fam}: up -> down (quality_degraded)"),
-        1,
-        Duration::from_secs(3),
-    )
-    .with_context(|| {
+    wait_a(&f, fam, cursor, "up -> down (quality_degraded)", Duration::from_secs(3)).with_context(|| {
         format!(
             "{}\n{}",
             hold_report(&f, fam, cursor),
@@ -1755,18 +1740,8 @@ fn as98_ping_unanswered(fam: Family) -> Result<()> {
     f.wait_installed(&t)?;
     wait_up(&t, &f, fam)?;
     let cursor = f.latest_event()?;
-    let echo = match fam {
-        Family::V4 => "icmp type echo-request drop",
-        Family::V6 => "icmpv6 type echo-request drop",
-    };
-    t.provider_rules(Uplink::A, &[echo.to_owned()])?;
-    f.wait_event(
-        cursor,
-        "path_state_changed",
-        &format!("uplink a {fam}: up -> down (probe_failed)"),
-        1,
-        Duration::from_secs(10),
-    )?;
+    t.provider_rules(Uplink::A, &[format!("{} type echo-request drop", icmp(fam))])?;
+    wait_a(&f, fam, cursor, "up -> down (probe_failed)", Duration::from_secs(10))?;
     let down = Instant::now();
     let shown = |s: &serde_json::Value| of_family(s, Code::PingUnanswered, &a_object(fam), fam);
     f.wait_status(&t, "ping_unanswered for a", Duration::from_secs(35), shown)
@@ -1804,5 +1779,38 @@ fn as98_ping_unanswered(fam: Family) -> Result<()> {
     t.provider_rules(Uplink::A, &[])?;
     wait_up(&t, &f, fam)?;
     f.wait_status(&t, "ping_unanswered cleared", Duration::from_secs(2), |s| !shown(s))?;
+    Ok(())
+}
+
+per_family!(as81_beside_a_vpn_default_candidate);
+
+/// AS-81 with a VPN-default candidate in main (FR-DISC-3's retention
+/// condition) while A's own default is discovered: the carrier's return,
+/// seen before the re-read that clears its routes' flags, neither starts a
+/// retention nor ends the hold.
+fn as81_beside_a_vpn_default_candidate(fam: Family) -> Result<()> {
+    let t = topology();
+    if fam == Family::V4 {
+        t.dhcp_pause(Uplink::A)?;
+    }
+    let pki = OvpnPki::new()?;
+    let (_server, _client) = openvpn(&t, &pki, fam, OvpnRoutes::None, false)?;
+    // A candidate, not main's choice: a higher metric than A's default.
+    let vpn = match fam {
+        Family::V4 => format!("default via {} dev {VPN} metric 2000", plan::ovpn_server_addr(1, fam)),
+        Family::V6 => format!("default dev {VPN} metric 2000"),
+    };
+    t.router().ip(&format!("{} route add {vpn}", fam.flag()))?;
+    let f = t.start_polywan(&config(fam, &ab(), ""))?;
+    f.wait_installed(&t)?;
+    wait_up(&t, &f, fam)?;
+    wait_ready(&t, &f, fam, "discovered", Duration::from_secs(5))?;
+    let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || Ok(()))?;
+    wait_restored(&t, &f, fam, cursor)?;
+    let e = edges(&f, fam, cursor)?;
+    assert!(e.is_empty(), "{fam}: no retention: {e:?}");
+    if fam == Family::V4 {
+        t.dhcp_resume(Uplink::A)?;
+    }
     Ok(())
 }

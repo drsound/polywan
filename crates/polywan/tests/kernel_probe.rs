@@ -44,9 +44,7 @@ impl Peer {
         sh("ip -6 route add default via 2001:db8::1 dev p0 table 1001");
         Peer(child)
     }
-}
 
-impl Peer {
     /// A TCP listener on `address` port 443 in the peer, which completes
     /// handshakes from its backlog, until the value is dropped.
     fn listen_443(&self, address: &str) -> Listener {
@@ -151,7 +149,7 @@ async fn round_cancelled(s: Spec, cancel_after: Option<Duration>) -> probe::Roun
 async fn one_batch(s: Spec) -> probe::BatchReport {
     let (tx, mut rx) = mpsc::channel::<Report>(4);
     let mut prober = probe::spawn(s, tx.clone());
-    assert!(prober.batch(1, tx));
+    prober.batch(1, tx);
     let r = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("a batch")

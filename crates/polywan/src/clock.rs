@@ -10,7 +10,11 @@ pub const RESUME_MS: i64 = 1000;
 fn ms(clock: ClockId) -> i64 {
     // These clocks exist on every Linux PolyWAN supports; a failure reads
     // as no advance.
-    clock_gettime(clock).map_or(0, |t| t.tv_sec() * 1000 + t.tv_nsec() / 1_000_000)
+    // Through `Duration`, whatever the width of `time_t` (32 bits on
+    // armv7, where seconds times 1000 would overflow).
+    clock_gettime(clock).map_or(0, |t| {
+        i64::try_from(std::time::Duration::from(t).as_millis()).unwrap_or(i64::MAX)
+    })
 }
 
 /// The offset now, in milliseconds, with the tests' injected suspend.

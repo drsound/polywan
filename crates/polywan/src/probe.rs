@@ -163,8 +163,7 @@ const COMMANDS: usize = 8;
 #[derive(Clone, Debug)]
 pub struct BatchReport {
     pub path: PathKey,
-    pub generation: u64,
-    /// The batch's number, as the State commanded it.
+    /// The batch's number, unique in the daemon, as the State commanded it.
     pub batch: u64,
     /// The `icmp` targets that completed a TCP handshake on port 443.
     pub reached: usize,
@@ -215,23 +214,19 @@ impl Prober {
         !self.commands.is_closed() && self.commands.capacity() > 0
     }
 
-    /// Starts FR-PROBE-6's diagnostic batch `n`, unless one runs: one TCP
-    /// connection to port 443 of each `icmp` target, in parallel, sent like
-    /// a probe (bound, marked, from the path's source), each with the
-    /// path's `timeout`; a SYN-ACK is a success, a reset or a timeout is
-    /// not. It never touches a round's sockets. Returns whether it started.
-    pub fn batch<T: From<Report> + Send + 'static>(&mut self, n: u64, tx: mpsc::Sender<T>) -> bool {
-        if self.batch.as_ref().is_some_and(|b| !b.0.is_finished()) {
-            return false;
-        }
+    /// Starts FR-PROBE-6's diagnostic batch `n` (the State runs one at a
+    /// time; one still running is aborted): one TCP connection to port 443
+    /// of each `icmp` target, in parallel, sent like a probe (bound,
+    /// marked, from the path's source), each with the path's `timeout`; a
+    /// SYN-ACK is a success, a reset or a timeout is not. It never touches
+    /// a round's sockets.
+    pub fn batch<T: From<Report> + Send + 'static>(&mut self, n: u64, tx: mpsc::Sender<T>) {
         let targets: Vec<SocketAddr> = self
             .spec
             .targets
             .iter()
-            .filter_map(|t| match t {
-                Target::Icmp(a) => Some(SocketAddr::new(*a, BATCH_PORT)),
-                Target::Tcp(_) => None,
-            })
+            .filter_map(Target::icmp)
+            .map(|a| SocketAddr::new(a, BATCH_PORT))
             .collect();
         let (spec, name) = (self.spec.clone(), Arc::clone(&self.name));
         self.batch = Some(AbortOnDrop(tokio::spawn(async move {
@@ -244,14 +239,12 @@ impl Prober {
             }
             let report = BatchReport {
                 path: spec.path,
-                generation: spec.generation,
                 batch: n,
                 reached,
                 succeeded: reached >= usize::from(spec.required_reachable),
             };
             let _ = tx.send(T::from(Report::Batch(report))).await;
         })));
-        true
     }
 
     /// Cancels the batch running, if any.
@@ -471,55 +464,61 @@ fn probe_socket(spec: &Spec, name: &Name, ty: Type, protocol: Protocol) -> io::R
     Ok(s)
 }
 
-/// TCP attempt: a SYN-ACK or a RST on the attempt's own socket is a reply;
-/// anything else, including local errors, is a loss (FR-PROBE-2, 3).
-async fn tcp_attempt(spec: &Spec, name: &Name, target: SocketAddr, deadline: Instant) -> Option<Duration> {
+/// How a TCP connection attempt ended.
+enum Tcp {
+    /// A SYN-ACK, after this long.
+    Accepted(Duration),
+    /// A reset, after this long.
+    Refused(Duration),
+    /// A timeout or a local error.
+    Lost,
+}
+
+/// One TCP connection from a socket bound and marked like a probe's, closed
+/// with a RST (no TIME_WAIT on the router).
+async fn tcp_connect(spec: &Spec, name: &Name, target: SocketAddr, deadline: Instant) -> Tcp {
     let start = Instant::now();
-    let s = probe_socket(spec, name, Type::STREAM, Protocol::TCP).ok()?;
-    // Close with a RST: no TIME_WAIT on the router.
+    let Ok(s) = probe_socket(spec, name, Type::STREAM, Protocol::TCP) else {
+        return Tcp::Lost;
+    };
     let _ = s.set_linger(Some(Duration::ZERO));
     match s.connect(&SockAddr::from(target)) {
-        Ok(()) => return Some(start.elapsed()),
+        Ok(()) => return Tcp::Accepted(start.elapsed()),
         Err(e) if e.raw_os_error() == Some(EINPROGRESS) => {}
-        Err(_) => return None,
+        Err(_) => return Tcp::Lost,
     }
     // Tokio 1.53.3 deprecates the safe constructors (RUSTSEC-2026-0386: an
     // `AsyncFd` over a borrowed or closed descriptor); this one owns its
     // socket for its whole life, and `register` would need unsafe code.
     #[allow(deprecated)]
-    let fd = AsyncFd::with_interest(s, Interest::WRITABLE).ok()?;
-    let mut guard = timeout_at(deadline, fd.writable()).await.ok()?.ok()?;
+    let Ok(fd) = AsyncFd::with_interest(s, Interest::WRITABLE) else {
+        return Tcp::Lost;
+    };
+    let Ok(Ok(mut guard)) = timeout_at(deadline, fd.writable()).await else {
+        return Tcp::Lost;
+    };
     let rtt = start.elapsed();
     guard.clear_ready();
     match fd.get_ref().take_error() {
-        Ok(None) if fd.get_ref().peer_addr().is_ok() => Some(rtt),
-        Ok(Some(e)) if e.kind() == io::ErrorKind::ConnectionRefused => Some(rtt),
-        _ => None,
+        Ok(None) if fd.get_ref().peer_addr().is_ok() => Tcp::Accepted(rtt),
+        Ok(Some(e)) if e.kind() == io::ErrorKind::ConnectionRefused => Tcp::Refused(rtt),
+        _ => Tcp::Lost,
+    }
+}
+
+/// TCP attempt: a SYN-ACK or a RST on the attempt's own socket is a reply;
+/// anything else, including local errors, is a loss (FR-PROBE-2, 3).
+async fn tcp_attempt(spec: &Spec, name: &Name, target: SocketAddr, deadline: Instant) -> Option<Duration> {
+    match tcp_connect(spec, name, target, deadline).await {
+        Tcp::Accepted(rtt) | Tcp::Refused(rtt) => Some(rtt),
+        Tcp::Lost => None,
     }
 }
 
 /// A diagnostic batch's connection (FR-PROBE-6): only a SYN-ACK counts; a
 /// reset (a rejecting firewall, a portal) or a timeout does not.
 async fn syn_ack(spec: &Spec, name: &Name, target: SocketAddr, deadline: Instant) -> bool {
-    let Ok(s) = probe_socket(spec, name, Type::STREAM, Protocol::TCP) else {
-        return false;
-    };
-    let _ = s.set_linger(Some(Duration::ZERO));
-    match s.connect(&SockAddr::from(target)) {
-        Ok(()) => return true,
-        Err(e) if e.raw_os_error() == Some(EINPROGRESS) => {}
-        Err(_) => return false,
-    }
-    // Owned for its whole life, as in `tcp_attempt` (RUSTSEC-2026-0386).
-    #[allow(deprecated)]
-    let Ok(fd) = AsyncFd::with_interest(s, Interest::WRITABLE) else {
-        return false;
-    };
-    let Ok(Ok(mut guard)) = timeout_at(deadline, fd.writable()).await else {
-        return false;
-    };
-    guard.clear_ready();
-    matches!(fd.get_ref().take_error(), Ok(None)) && fd.get_ref().peer_addr().is_ok()
+    matches!(tcp_connect(spec, name, target, deadline).await, Tcp::Accepted(_))
 }
 
 struct Waiter {
