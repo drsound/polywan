@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 
@@ -55,6 +55,8 @@ pub struct Unit {
     live: bool,
     /// The mount point of the binary, created by systemd.
     bound: PathBuf,
+    /// [`Unit::exited`] saw the main process gone while the unit stopped.
+    saw_stop: AtomicBool,
 }
 
 impl Topology {
@@ -98,6 +100,7 @@ impl Topology {
             pid: AtomicU32::new(0),
             live: options.restart || options.no_block,
             bound,
+            saw_stop: AtomicBool::new(false),
         };
         unit.pid.store(unit.main_pid()?.unwrap_or(0), Ordering::Relaxed);
         let mut record = format!("== {}\n{dropin}", unit.name);
@@ -204,9 +207,24 @@ impl Unit {
         main_pid(&self.name)
     }
 
-    /// Whether its main process has ended.
+    /// Whether its main process has ended and the unit's stop has
+    /// finished: `ExecStopPost=` (`remove-offload`) takes the instance lock
+    /// once the main process is gone, so a daemon started meanwhile, in a
+    /// new unit, found it held (AS-19, AS-46 and AS-76 in full gates, on
+    /// the VMs that run the suite with the unit: the refused daemon's log
+    /// shows the earlier unit's removal right after the refusal). systemd
+    /// itself restarts a unit after its stop. The first time a wait covers
+    /// a stop still running, a line on standard error says so.
     pub fn exited(&self) -> bool {
-        self.pid().is_none_or(netns::exited)
+        if !self.pid().is_none_or(netns::exited) {
+            return false;
+        }
+        let state = active_state(&self.name).unwrap_or_default();
+        let stopping = state.starts_with("deactivating/");
+        if stopping && !self.saw_stop.swap(true, Ordering::Relaxed) {
+            eprintln!("{}: main process ended, the unit still stopping ({state})", self.name);
+        }
+        !stopping
     }
 
     /// `systemctl VERB... NAME`, for example `reload` or `restart`; the
