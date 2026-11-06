@@ -242,7 +242,11 @@ fn as13_all_probes_failing_keeps_the_best_group(fam: Family) -> Result<()> {
         t.upstream_up(u)?;
     }
     f.wait_log(&t, "reason=probes_recovered", 3, Duration::from_secs(20))?;
-    assert_eq!(balancing_members(&t, fam)?, ["wana", "wanb"]);
+    // The third line is logged when its path changes state, before the
+    // pass that installs the route: measured under load, the members were
+    // still ["wana"] at B's line, the third, in about one run in ten, and
+    // both were installed some 30 ms later.
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(5))?;
     Ok(())
 }
 
