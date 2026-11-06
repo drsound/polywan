@@ -219,6 +219,9 @@ pub struct Polywan {
     /// or `None` to start it as a child of the test.
     unit: Option<PathBuf>,
     unit_options: crate::unit::UnitOptions,
+    /// The main processes of this run's earlier starts, for
+    /// [`Polywan::exit_report`].
+    started: Vec<u32>,
 }
 
 impl Topology {
@@ -254,6 +257,7 @@ impl Topology {
             env: Vec::new(),
             unit: crate::unit::shipped_unit(),
             unit_options: Default::default(),
+            started: Vec::new(),
         };
         f.write_config(config)?;
         Ok(f)
@@ -317,6 +321,7 @@ impl Polywan {
             }
             None => t.start_daemon(&self.bin, &args, &self.env)?,
         });
+        self.started.extend(self.pid());
         Ok(())
     }
 
@@ -623,34 +628,7 @@ impl Polywan {
         if !log.contains("is held by another instance") {
             return log;
         }
-        // `/proc/locks`: "ID: FLOCK ADVISORY WRITE PID MAJ:MIN:INODE START END".
-        use std::os::unix::fs::MetadataExt;
-        let holders: Vec<String> = fs::metadata(&self.lock)
-            .map(|m| {
-                let dev = m.dev();
-                format!(
-                    "{:02x}:{:02x}:{}",
-                    nix::libc::major(dev),
-                    nix::libc::minor(dev),
-                    m.ino()
-                )
-            })
-            .ok()
-            .and_then(|wanted| {
-                let locks = fs::read_to_string("/proc/locks").ok()?;
-                Some(
-                    locks
-                        .lines()
-                        .filter_map(|l| {
-                            let f: Vec<&str> = l.split_whitespace().collect();
-                            let i = f.iter().position(|w| *w == "FLOCK")?;
-                            let pid = f.get(i + 3)?;
-                            (*f.get(i + 4)? == wanted).then(|| (*pid).to_owned())
-                        })
-                        .collect(),
-                )
-            })
-            .unwrap_or_default();
+        let holders = lock_holders(&self.lock).unwrap_or_default();
         let read = |pid: &str, f: &str| {
             fs::read(format!("/proc/{pid}/{f}")).map_or_else(
                 |_| "gone".to_owned(),
@@ -672,7 +650,28 @@ impl Polywan {
                 .collect::<Vec<_>>()
                 .join("; ")
         };
-        format!("{log}\nthe lock's holder now: {holder}")
+        // A lock listed for a process that is gone: its open file outlived
+        // it (min, AS-47 after a SIGKILL and a reaped daemon, once): who
+        // has it open now.
+        let open: Vec<String> = processes_with_open(&self.lock)
+            .iter()
+            .map(|pid| {
+                format!(
+                    "process {pid}: stat {:?}, command {:?}",
+                    read(pid, "stat"),
+                    read(pid, "cmdline")
+                )
+            })
+            .collect();
+        format!(
+            "{log}\nthe lock's holder now: {holder}\nprocesses with the lock open: {}\nthis run's earlier daemons: {:?}",
+            if open.is_empty() {
+                "none".to_owned()
+            } else {
+                open.join("; ")
+            },
+            self.started
+        )
     }
 
     /// The log of the daemon since its last start.
@@ -788,6 +787,51 @@ impl Drop for Polywan {
         drop(self.daemon.take());
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The processes of the granted `flock`s on `lock` in `/proc/locks`:
+/// lines such as `1: FLOCK  ADVISORY  WRITE 1234 fd:01:5678 0 EOF` (the
+/// process, then the device as hexadecimal major and minor); waiters
+/// (`->`) hold nothing. The daemon's `InstanceLock::holder` reads the same.
+fn lock_holders(lock: &Path) -> Option<Vec<String>> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(lock).ok()?;
+    let wanted = format!(
+        "{:02x}:{:02x}:{}",
+        nix::libc::major(m.dev()),
+        nix::libc::minor(m.dev()),
+        m.ino()
+    );
+    let locks = fs::read_to_string("/proc/locks").ok()?;
+    Some(
+        locks
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                (f.get(1) == Some(&"FLOCK") && f.get(5) == Some(&wanted.as_str()))
+                    .then(|| f.get(4).map(|p| (*p).to_owned()))
+                    .flatten()
+            })
+            .collect(),
+    )
+}
+
+/// The processes with a descriptor open on `path` (`/proc/*/fd`).
+fn processes_with_open(path: &Path) -> Vec<String> {
+    let Ok(dir) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    dir.flatten()
+        .filter_map(|e| {
+            let pid = e.file_name().into_string().ok()?;
+            pid.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
+            fs::read_dir(e.path().join("fd"))
+                .ok()?
+                .flatten()
+                .any(|fd| fs::read_link(fd.path()).is_ok_and(|t| t == path))
+                .then_some(pid)
+        })
+        .collect()
 }
 
 /// Standard error then standard output of a command, as text.
