@@ -92,6 +92,7 @@ impl Hold {
         };
         route_only
             && d.ifindex == Some(self.path.ifindex)
+            && d.source.map(|s| s.address) == Some(self.path.source)
             && d.retained.is_some() == self.retained
             && d.local_addresses.is_superset(&self.local)
     }
@@ -156,7 +157,10 @@ mod tests {
             gateway_missing: false,
             group_only: false,
             automatic: true,
-            source: None,
+            source: Some(crate::state::Prefix {
+                address: a(10),
+                len: 24,
+            }),
             retained: None,
             route: None,
             carrier_only: None,
@@ -206,6 +210,14 @@ mod tests {
             ..without_route.clone()
         };
         assert!(!h.waits_for_route(&fewer), "an address gone as well");
+        let other_source = Discovered {
+            source: Some(crate::state::Prefix {
+                address: a(11),
+                len: 24,
+            }),
+            ..without_route.clone()
+        };
+        assert!(!h.waits_for_route(&other_source), "another source (Codex PK12B-C21)");
         let set_down = Discovered {
             carrier_alone: false,
             ..without_route

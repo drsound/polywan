@@ -112,6 +112,10 @@ struct PathRuntime {
     /// refused or ended, or the history lost): no hold until the carrier
     /// is back (Codex PK12B-C16).
     episode: bool,
+    /// The hold waited for a re-read of its default's table: once that
+    /// table is no longer pending, an expiry the view still shows is
+    /// confirmed (Codex PK12B-C20, Fable F8).
+    hold_reread: bool,
     /// The diagnostic batch of the current `down` episode (FR-PROBE-6).
     batch: crate::batch::Batch,
 }
@@ -135,6 +139,7 @@ impl PathRuntime {
             failing_since: machine.failing().then(Instant::now),
             hold: None,
             episode: false,
+            hold_reread: false,
             batch: crate::batch::Batch::default(),
             machine,
         }
@@ -7115,8 +7120,8 @@ impl Daemon {
             // (PK10-F10).
             let first = raw.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
             let held = self.paths.get(&key).and_then(|p| p.hold.clone());
-            let unconfirmed = held
-                .is_some_and(|h| !h.continues(&raw) && h.waits_for_route(&raw) && self.defer_expiry(key.family, &h));
+            let unconfirmed =
+                held.is_some_and(|h| !h.continues(&raw) && h.waits_for_route(&raw)) && self.defer_expiry(key);
             let p = self
                 .paths
                 .entry(key)
@@ -7930,17 +7935,20 @@ impl Daemon {
                 if let Some(prev) = &p.discovered {
                     p.hold = crate::hold::Hold::start(prev, d, boottime_ms);
                 }
+                p.hold_reread = false;
                 if p.hold.is_some() {
                     info!(uplink = key.uplink.get(), family = %key.family, "carrier lost: roaming hold for up to 5 s");
                 }
-            } else if let Some(h) = &p.hold
-                && !h.continues(d)
-            {
-                failing.push((*key, h.clone(), h.waits_for_route(d)));
+            } else if let Some(h) = &p.hold {
+                if h.continues(d) {
+                    p.hold_reread = false;
+                } else {
+                    failing.push((*key, h.waits_for_route(d)));
+                }
             }
         }
-        for (key, h, route_only) in failing {
-            if route_only && self.defer_expiry(key.family, &h) {
+        for (key, route_only) in failing {
+            if route_only && self.defer_expiry(key) {
                 continue;
             }
             info!(uplink = key.uplink.get(), family = %key.family, "roaming hold ended: a condition failed during the carrier loss");
@@ -7950,12 +7958,17 @@ impl Daemon {
         }
     }
 
-    /// The hold's default route is in the view, through its device, with an
-    /// observed expiry already passed: not confirmed until its table is read
-    /// again (PK12-D17, FR-DISC-5). The re-read is queued here if the pass
-    /// has not queued it yet (Codex PK12B-C18); its arm checks the hold
-    /// again on the table as read.
-    fn defer_expiry(&mut self, family: Family, h: &crate::hold::Hold) -> bool {
+    /// The hold of `key` has its default route in the view, through its
+    /// device, with an observed expiry already passed: not confirmed until
+    /// its table is read again (PK12-D17, FR-DISC-5). The re-read is
+    /// queued here if the pass has not queued it yet (Codex PK12B-C18); its
+    /// arm checks the hold again on the table as read, where a route still
+    /// past its expiry is confirmed and ends the hold (C20, Fable F8).
+    fn defer_expiry(&mut self, key: PathKey) -> bool {
+        let family = key.family;
+        let Some(p) = self.paths.get(&key) else { return false };
+        let Some(h) = &p.hold else { return false };
+        let asked = p.hold_reread;
         let Some(discover::Support::Default { table, metric, nexthop }) = h.support() else {
             return false;
         };
@@ -7975,9 +7988,17 @@ impl Daemon {
             return false;
         }
         let t = (family, table);
-        if !self.reread.contains(&t) && !self.reread_flight.as_ref().is_some_and(|f| f.contains(&t)) {
+        let pending = self.reread.contains(&t) || self.reread_flight.as_ref().is_some_and(|f| f.contains(&t));
+        if !pending {
+            if asked {
+                // Read again since: confirmed.
+                return false;
+            }
             self.reread.insert(t);
             self.dirty = true;
+        }
+        if let Some(p) = self.paths.get_mut(&key) {
+            p.hold_reread = true;
         }
         true
     }
