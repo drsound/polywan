@@ -1018,10 +1018,17 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
         let now = table().unwrap_or_default();
         let lines = |s: &str| s.lines().map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
         let (was, is) = (lines(&installed), lines(&now));
+        // Equal sets of lines: the order or a repeated line differs.
+        let (before, after): (Vec<&str>, Vec<&str>) = (installed.lines().collect(), now.lines().collect());
+        let first = before.iter().zip(&after).position(|(b, a)| b != a);
         format!(
-            "only before:\n{}\nonly now:\n{}",
+            "only before:\n{}\nonly now:\n{}\n{} lines before, {} now; first difference at line {first:?}: before {:?}, now {:?}",
             was.difference(&is).cloned().collect::<Vec<_>>().join("\n"),
-            is.difference(&was).cloned().collect::<Vec<_>>().join("\n")
+            is.difference(&was).cloned().collect::<Vec<_>>().join("\n"),
+            before.len(),
+            after.len(),
+            first.map(|i| before[i]),
+            first.map(|i| after[i]),
         )
     })?;
     // A `nop` landing (B + 578, the default stage's): back within 1 s; while
