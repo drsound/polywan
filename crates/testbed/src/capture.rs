@@ -36,6 +36,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use nix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 
 use crate::plan::{Family, Node, Prefix, Uplink};
@@ -428,31 +429,30 @@ const MARKER: &str = "polywan-testbed sync ";
 /// The loopback device's index in every network namespace.
 const LOOPBACK_INDEX: u32 = 1;
 
-/// The capture epoch of this process (CLOCK_REALTIME nanoseconds, taken
+/// The capture epoch of this process (CLOCK_MONOTONIC nanoseconds, taken
 /// at its first capture), which every capture's [`Packet::ms`] counts from.
 ///
-/// Frames are stamped by the kernel (`SO_TIMESTAMPNS`) on CLOCK_REALTIME,
-/// which network namespaces share: times of two captures compare to well
-/// under a millisecond. Each agent counting from its own start did not:
-/// the captures start one after the other, 6 to 11 ms apart in six runs
-/// measured and 54 ms in one that failed AS-80's check (two rounds the
-/// daemon starts together), while user-space receipt lagged the kernel's
-/// stamp by under 0.5 ms. A step of the system clock during a test would
-/// shift later frames.
+/// Frames are stamped by the kernel (`SO_TIMESTAMPNS`, CLOCK_REALTIME) and
+/// the agent moves the stamp to CLOCK_MONOTONIC at receipt (the two
+/// clocks' difference read then: a step of the system clock moves both
+/// alike, Codex PK12B-C28). Network namespaces share both clocks, so times
+/// of two captures compare to well under a millisecond. Each agent
+/// counting from its own start did not: the captures start one after the
+/// other, 6 to 11 ms apart in six runs measured and 54 ms in one that
+/// failed AS-80's check (two rounds the daemon starts together), while
+/// user-space receipt lagged the kernel's stamp by under 0.5 ms.
 pub fn epoch_ns() -> u64 {
     static EPOCH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *EPOCH.get_or_init(realtime_ns)
+    *EPOCH.get_or_init(|| clock_ns(ClockId::CLOCK_MONOTONIC))
 }
 
-fn realtime_ns() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64)
+fn clock_ns(clock: ClockId) -> u64 {
+    clock_gettime(clock).map_or(0, |t| t.tv_sec() as u64 * 1_000_000_000 + t.tv_nsec() as u64)
 }
 
 /// The `capture` agent: frames of `ifaces` (every interface but `lo` when
 /// empty) in `direction`, appended to `out` as JSON lines, until standard
-/// input closes; each frame's time counts from `epoch_ns` (CLOCK_REALTIME).
+/// input closes; each frame's time counts from `epoch_ns` (CLOCK_MONOTONIC).
 /// Prints [`crate::agent::READY`] once the socket listens.
 ///
 /// Interfaces are followed by index: the names are resolved when the agent
@@ -589,9 +589,15 @@ pub fn agent(out: &Path, ifaces: &[String], direction: Direction, epoch_ns: u64)
             continue;
         }
         let mut p = decode(u16::from_be(addr.protocol()), frame);
-        // A frame without the kernel's stamp (never seen) gets the time of
-        // its receipt.
-        let at = if kernel_ns == 0 { realtime_ns() } else { kernel_ns };
+        // The kernel's stamp on CLOCK_MONOTONIC (see [`epoch_ns`]); a frame
+        // without it (never seen) gets the time of its receipt.
+        let (real, mono) = (clock_ns(ClockId::CLOCK_REALTIME), clock_ns(ClockId::CLOCK_MONOTONIC));
+        let at = if kernel_ns == 0 {
+            mono
+        } else {
+            // Its age, on the clock that stamped it.
+            mono.saturating_sub(real.saturating_sub(kernel_ns))
+        };
         p.ms = at.saturating_sub(epoch_ns) / 1_000_000;
         p.iface = names.get(&index).cloned().unwrap_or_default();
         p.ifindex = index;

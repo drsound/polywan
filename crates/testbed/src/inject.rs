@@ -233,11 +233,15 @@ impl Topology {
     /// after the renewal; resumed, the client renews again a minute after
     /// it ([`Topology::dhcp_renew`] for sooner).
     ///
-    /// The stop waits for the renewal's script to finish (the line it
-    /// appends last): SIGSTOP stops `udhcpc`, not the script it runs, and a
-    /// script still running replaced the address and default route the
-    /// scenario had just removed (measured, AS-98). A lease's remaining
-    /// time cannot tell: a lease bound seconds earlier already has it.
+    /// SIGSTOP stops `udhcpc`, not a script it runs, and a script still
+    /// running replaced the address and default route the scenario had
+    /// just removed (measured, AS-98). So the stop comes once the renewal
+    /// requested is applied (the line the harness's script appends last; a
+    /// lease's remaining time cannot tell, a lease bound seconds earlier
+    /// already has it), and the pause returns once the client is stopped
+    /// with no script left running: a renewal of its own that was due at a
+    /// resume can apply first, the one requested then starting a script
+    /// just before the stop (Codex PK12B-C27).
     pub fn dhcp_pause(&self, uplink: Uplink) -> Result<()> {
         let pid = self.udhcpc_pid(uplink)?;
         let done = self.dir().join(format!("udhcpc-{}.done", uplink.carrier_iface()));
@@ -248,6 +252,11 @@ impl Topology {
             Ok(count() > before)
         })?;
         netns::host("kill", ["-STOP", &pid])?;
+        self.wait_for(
+            &format!("{uplink}'s udhcpc stopped with no script running"),
+            Duration::from_secs(10),
+            || stopped_and_idle(&pid),
+        )?;
         Ok(())
     }
 
@@ -381,4 +390,32 @@ impl Drop for Daemon {
             let _ = c.wait();
         }
     }
+}
+
+/// Process `pid` is stopped (state `T`) and none of its children is alive
+/// (a zombie is not).
+fn stopped_and_idle(pid: &str) -> Result<bool> {
+    // The fields after the command name: state, then the parent's pid.
+    fn fields(stat: &str) -> Option<(String, String)> {
+        let mut f = stat.rsplit_once(')')?.1.split_whitespace();
+        Some((f.next()?.to_owned(), f.next()?.to_owned()))
+    }
+    let own = std::fs::read_to_string(format!("/proc/{pid}/stat")).with_context(|| format!("process {pid}"))?;
+    if fields(&own).is_none_or(|(state, _)| state != "T") {
+        return Ok(false);
+    }
+    for e in std::fs::read_dir("/proc")? {
+        let name = e?.file_name();
+        let Some(n) = name.to_str().filter(|n| n.bytes().all(|b| b.is_ascii_digit())) else {
+            continue;
+        };
+        // A process gone meanwhile has no stat.
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{n}/stat")) else {
+            continue;
+        };
+        if fields(&stat).is_some_and(|(state, parent)| parent == pid && state != "Z") {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

@@ -237,7 +237,7 @@ enum AgentCommand {
         ifaces: Vec<String>,
         #[arg(long, default_value = "in")]
         direction: testbed::capture::Direction,
-        /// What frame times count from (CLOCK_REALTIME nanoseconds).
+        /// What frame times count from (CLOCK_MONOTONIC nanoseconds).
         #[arg(long)]
         epoch_ns: u64,
     },
