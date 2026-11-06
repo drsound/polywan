@@ -2128,6 +2128,20 @@ fn vpn_default(s: &serde_json::Value, fam: Family) -> &serde_json::Value {
     &s["vpn_default"][fam.to_string().as_str()]
 }
 
+/// [`copies`] once `done` holds, within 2 s: the status shows the VPN
+/// default's choice as evaluated, and the copy follows when that pass is
+/// applied (measured under load: a copy still there when the status had
+/// changed, gone at the next read, milliseconds later).
+fn copies_when(t: &Topology, fam: Family, what: &str, done: impl Fn(&[String]) -> bool) -> Result<Vec<String>> {
+    let mut last = Vec::new();
+    t.wait_for(what, Duration::from_secs(2), || {
+        last = copies(t, fam)?;
+        Ok(done(&last))
+    })
+    .with_context(|| format!("copies: {last:?}"))?;
+    Ok(last)
+}
+
 /// The routes of table T + 97 of `fam`, as `ip route` lists them.
 fn copies(t: &Topology, fam: Family) -> Result<Vec<String>> {
     Ok(t.router()
@@ -2260,7 +2274,9 @@ fn as65_an_openvpn_full_tunnel_is_the_vpn_default(fam: Family) -> Result<()> {
         .collect();
     assert_eq!(prefixes, split, "{fam}: copied together");
     expect_code(&s, Code::VpnDefaultInUse);
-    let table = copies(&t, fam)?;
+    let table = copies_when(&t, fam, "the split routes copied", |c| {
+        split.iter().all(|p| c.iter().any(|l| l.starts_with(p.as_str())))
+    })?;
     for p in &split {
         assert!(
             table
@@ -2343,7 +2359,7 @@ fn as65_an_openvpn_full_tunnel_is_the_vpn_default(fam: Family) -> Result<()> {
     f.wait_status(&t, "no VPN default", Duration::from_secs(3), |s| {
         vpn_default(s, fam)["state"] != "in_use"
     })?;
-    assert!(copies(&t, fam)?.is_empty(), "{fam}: {:?}", copies(&t, fam)?);
+    copies_when(&t, fam, "nothing copied once vpn0 is down", <[String]>::is_empty)?;
     let rr = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
     assert!(
         rr.iter()
@@ -2436,7 +2452,7 @@ fn as65_the_main_tables_choice_decides_the_copy() -> Result<()> {
     f.wait_installed(&t)?;
     let in_use = |s: &serde_json::Value| vpn_default(s, v4)["state"] == "in_use";
     f.wait_status(&t, "vpn0's default in use", Duration::from_secs(5), in_use)?;
-    let table = copies(&t, v4)?;
+    let table = copies_when(&t, v4, "vpn0's default copied", |c| !c.is_empty())?;
     assert!(
         matches!(table.as_slice(), [l] if l.starts_with("default dev vpn0") && l.contains("metric 100")),
         "{table:?}"
@@ -2457,7 +2473,7 @@ fn as65_the_main_tables_choice_decides_the_copy() -> Result<()> {
     })?;
     let took = start.elapsed();
     assert!(took < Duration::from_secs(1), "not chosen after {took:?}");
-    assert!(copies(&t, v4)?.is_empty());
+    copies_when(&t, v4, "nothing copied when not chosen", <[String]>::is_empty)?;
     assert!(not_used_for(&f.status()?, v4, Code::VpnDefaultNotChosen));
     let start = Instant::now();
     r.ip("route del default dev vpn0 metric 500")?;
@@ -2490,7 +2506,7 @@ fn as65_the_main_tables_choice_decides_the_copy() -> Result<()> {
             .unwrap_or_default()
             .to_owned();
         assert!(summary.ends_with(&format!("({reason})")), "{summary}");
-        assert!(copies(&t, fam)?.is_empty(), "{reason}: {:?}", copies(&t, fam)?);
+        copies_when(&t, fam, &format!("nothing copied: {reason}"), <[String]>::is_empty)?;
         for c in undo {
             r.ip(c)?;
         }
@@ -2602,7 +2618,7 @@ fn as65_the_main_tables_choice_decides_the_copy() -> Result<()> {
         has(s, Code::UnusedDefaultRoute, "ipv4 default dev br9 metric 10")
             && not_used_for(s, v4, Code::VpnDefaultNotChosen)
     })?;
-    assert!(copies(&t, v4)?.is_empty(), "nothing copied for a bridge");
+    copies_when(&t, v4, "nothing copied for a bridge", <[String]>::is_empty)?;
     // Never deleted nor adopted; cleared once removed.
     let main = r.ip("route show table main")?;
     assert!(
@@ -2681,7 +2697,7 @@ fn as65_an_overlay_precedes_it_and_the_kill_switch_blocks_it() -> Result<()> {
     f.wait_status(&t, "blocked", Duration::from_secs(3), |s| {
         not_used_for(s, fam, Code::VpnDefaultBlocked)
     })?;
-    assert!(copies(&t, fam)?.is_empty());
+    copies_when(&t, fam, "nothing copied while blocked", <[String]>::is_empty)?;
     let s = f.status()?;
     let detail = finding(&s, Code::VpnDefaultBlocked)
         .and_then(|x| x["detail"].as_str())
