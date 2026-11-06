@@ -248,6 +248,10 @@ pub fn status_of(code: ErrorCode) -> StatusCode {
 pub struct Order {
     pub action: Action,
     pub reply: oneshot::Sender<Answer>,
+    /// When the API queued it: its answer's wait starts here, so the State
+    /// counts its own wait for the application from here too, whatever the
+    /// queue, the validation or the persistence took first.
+    pub received: Instant,
 }
 
 /// Commands waiting for the State task (FR-API-4: bounded, a full queue is
@@ -832,7 +836,12 @@ async fn command(action: Action, shared: &Shared) -> Reply {
 /// [`command`] waiting `wait` for the answer.
 async fn command_within(action: Action, shared: &Shared, wait: Duration) -> Reply {
     let (tx, answer) = oneshot::channel();
-    if shared.orders.try_send(Order { action, reply: tx }).is_err() {
+    let order = Order {
+        action,
+        reply: tx,
+        received: Instant::now(),
+    };
+    if shared.orders.try_send(order).is_err() {
         return error(ErrorCode::Busy, "too many commands in progress; not taken");
     }
     // The State task answers within the deadline; the margin leaves time

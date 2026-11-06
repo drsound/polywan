@@ -902,6 +902,9 @@ struct Daemon {
     /// it receives.
     mail: Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>,
     command: Option<Active>,
+    /// When the API queued the command in progress ([`Order::received`]):
+    /// the start of its wait for the application ([`COMMAND_WAIT`]).
+    command_received: Instant,
     clearing: Option<Clearing>,
     /// Keys whose clear did not complete: retried at the next full
     /// reconciliation or by a repeated `forget uplink` (FR-MARK-4).
@@ -1747,6 +1750,7 @@ pub async fn run(opts: Options) -> Result<()> {
         notify_config: watch::channel(Arc::new(cfg.notify.clone())).0,
         mail: None,
         command: None,
+        command_received: Instant::now(),
         clearing: None,
         clear_failed: BTreeSet::new(),
         receipts: VecDeque::new(),
@@ -5118,13 +5122,21 @@ impl Daemon {
     /// A command of the control socket. The event loop takes one only
     /// while no other command and no reload is in progress: the API's
     /// bounded queue is the only one (FR-API-4).
-    fn start_order(&mut self, Order { action, reply }: Order) {
+    fn start_order(
+        &mut self,
+        Order {
+            action,
+            reply,
+            received,
+        }: Order,
+    ) {
         // Its client gave up waiting (it was told the command may still
         // complete): a stale change is not applied.
         if reply.is_closed() {
             info!(?action, "a command whose client stopped waiting is dropped");
             return;
         }
+        self.command_received = received;
         match action {
             Action::Drain { uplink, force } => self.start_drain(&uplink, true, force, reply),
             Action::Undrain { uplink } => self.start_drain(&uplink, false, false, reply),
@@ -5305,7 +5317,7 @@ impl Daemon {
                 self.command = Some(Active::Clearing {
                     key: a.name,
                     number: u8::try_from(a.number).unwrap_or_default(),
-                    since: Instant::now(),
+                    since: self.command_received,
                     reply,
                 });
                 self.status_dirty = true;
@@ -5568,7 +5580,7 @@ impl Daemon {
                 );
                 self.resetting = Some(Resetting {
                     seq,
-                    since: Instant::now(),
+                    since: self.command_received,
                     reply: Some(reply),
                     uplink,
                     dry_run,
@@ -6182,7 +6194,7 @@ impl Daemon {
         self.dirty = true;
         self.command = Some(Active::Applying {
             target: None,
-            since: Instant::now(),
+            since: self.command_received,
             answer: Pending::Drain {
                 uplink: name.clone(),
                 drained: drain,
@@ -10930,7 +10942,7 @@ impl Daemon {
                 .collect();
             self.command = Some(Active::Applying {
                 target: None,
-                since: Instant::now(),
+                since: self.command_received,
                 answer: Pending::Reload {
                     digest: checked.digest,
                     findings,
