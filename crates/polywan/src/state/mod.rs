@@ -5,6 +5,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub mod data;
 pub mod file;
@@ -222,6 +223,10 @@ pub fn uptime_ms() -> io::Result<u64> {
     Ok(int * 1000 + frac)
 }
 
+/// How long [`InstanceLock::acquire`] waits for a lock whose holder has
+/// ended, which a process it forked keeps until its exec.
+const LOCK_WAIT: Duration = Duration::from_secs(1);
+
 /// The exclusive instance lock (IMPL-6), held while the value lives.
 pub struct InstanceLock {
     _file: File,
@@ -255,16 +260,31 @@ impl InstanceLock {
                 path.display()
             )));
         }
-        match file.try_lock() {
-            Ok(()) => Ok(InstanceLock { _file: file }),
-            Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                format!(
-                    "{} is held by another instance (daemon, cleanup or offline forget)",
-                    path.display()
-                ),
-            )),
-            Err(fs::TryLockError::Error(e)) => Err(e),
+        // A process that an instance forked shares the lock's open file
+        // until its exec closes it (close-on-exec): an instance that has
+        // just ended can leave the lock held, under the name of its gone
+        // process, for tens of milliseconds under load (measured on 6.1:
+        // up to 40 ms after the reap of a killed process that spawned
+        // programs). While the holder is gone, the lock is waited for, up
+        // to LOCK_WAIT; a live holder is refused at once.
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(InstanceLock { _file: file }),
+                Err(fs::TryLockError::WouldBlock) => {}
+                Err(fs::TryLockError::Error(e)) => return Err(e),
+            }
+            let gone = holder_of(m.dev(), m.ino())?.is_some_and(ended);
+            if !gone || Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    format!(
+                        "{} is held by another instance (daemon, cleanup or offline forget)",
+                        path.display()
+                    ),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -279,8 +299,18 @@ impl InstanceLock {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        Ok(flock_holder(&fs::read_to_string("/proc/locks")?, m.dev(), m.ino()))
+        holder_of(m.dev(), m.ino())
     }
+}
+
+/// The process of a granted `flock` on the inode, from `/proc/locks`.
+fn holder_of(dev: u64, ino: u64) -> io::Result<Option<u32>> {
+    Ok(flock_holder(&fs::read_to_string("/proc/locks")?, dev, ino))
+}
+
+/// Whether process `pid` has ended (and been reaped).
+fn ended(pid: u32) -> bool {
+    !Path::new(&format!("/proc/{pid}")).exists()
 }
 
 /// The process of a granted `flock` on the inode in `/proc/locks`: lines
@@ -446,6 +476,34 @@ interface = "wanb"
                 pid: std::process::id(),
             })
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A holder that has ended while a process it forked keeps the lock's
+    /// open file (the daemon's child until its exec; here `sleep` until it
+    /// exits): the lock is taken once that process lets it go, within
+    /// LOCK_WAIT. A live holder is refused at once (below).
+    #[test]
+    fn a_lock_left_by_an_ended_holder_is_waited_for() {
+        let dir = tempdir();
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("lock");
+        drop(InstanceLock::acquire(&p).unwrap());
+        // flock(1) locks the shell's descriptor and exits; the shell leaves
+        // it to `sleep` and exits.
+        let script = format!("exec 9>>'{}'; flock -x 9; sleep 0.3 & exit 0", p.display());
+        let status = std::process::Command::new("sh").args(["-c", &script]).status().unwrap();
+        assert!(status.success());
+        let holder = InstanceLock::holder(&p).unwrap().expect("held");
+        assert!(ended(holder), "the holder has ended");
+        let start = std::time::Instant::now();
+        let lock = InstanceLock::acquire(&p).expect("taken once released");
+        assert!(
+            start.elapsed() >= std::time::Duration::from_millis(100),
+            "{:?}",
+            start.elapsed()
+        );
+        drop(lock);
         fs::remove_dir_all(&dir).unwrap();
     }
 

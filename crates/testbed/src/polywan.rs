@@ -628,48 +628,45 @@ impl Polywan {
         if !log.contains("is held by another instance") {
             return log;
         }
-        let holders = lock_holders(&self.lock).unwrap_or_default();
         let read = |pid: &str, f: &str| {
             fs::read(format!("/proc/{pid}/{f}")).map_or_else(
                 |_| "gone".to_owned(),
                 |b| String::from_utf8_lossy(&b).replace('\0', " ").trim().to_owned(),
             )
         };
+        let describe = |pid: &str| {
+            format!(
+                "process {pid}: stat {:?}, command {:?}",
+                read(pid, "stat"),
+                read(pid, "cmdline")
+            )
+        };
+        let holders = lock_holders(&self.lock).unwrap_or_default();
         let holder = if holders.is_empty() {
             "none any more".to_owned()
         } else {
-            holders
-                .iter()
-                .map(|pid| {
-                    format!(
-                        "process {pid}: stat {:?}, command {:?}",
-                        read(pid, "stat"),
-                        read(pid, "cmdline")
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("; ")
+            holders.iter().map(|pid| describe(pid)).collect::<Vec<_>>().join("; ")
         };
-        // A lock listed for a process that is gone: its open file outlived
-        // it (min, AS-47 after a SIGKILL and a reaped daemon, once): who
-        // has it open now.
-        let open: Vec<String> = processes_with_open(&self.lock)
-            .iter()
-            .map(|pid| {
-                format!(
-                    "process {pid}: stat {:?}, command {:?}",
-                    read(pid, "stat"),
-                    read(pid, "cmdline")
-                )
-            })
-            .collect();
+        // Then, every 10 ms for up to 3 s: when the lock goes, and what had
+        // it open meanwhile. A process the earlier daemon was spawning
+        // shares the descriptor until its exec closes it, and keeps the lock
+        // after that daemon's reap (measured: up to 40 ms under load); the
+        // daemon waits a second for such a release
+        // (`InstanceLock::acquire`), so a refusal here is a holder that
+        // stayed.
+        let watched = std::time::Instant::now();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut released = None;
+        while watched.elapsed() < Duration::from_secs(3) {
+            seen.extend(processes_with_open(&self.lock).iter().map(|pid| describe(pid)));
+            if lock_holders(&self.lock).unwrap_or_default().is_empty() {
+                released = Some(watched.elapsed());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         format!(
-            "{log}\nthe lock's holder now: {holder}\nprocesses with the lock open: {}\nthis run's earlier daemons: {:?}",
-            if open.is_empty() {
-                "none".to_owned()
-            } else {
-                open.join("; ")
-            },
+            "{log}\nthe lock's holder now: {holder}\nthis run's earlier daemons: {:?}\nthe lock released after a further {released:?}; processes seen with it open meanwhile: {seen:?}",
             self.started
         )
     }
