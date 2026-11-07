@@ -209,8 +209,13 @@ impl Machine {
 
     /// Readiness change (FR-HEALTH-3): losing readiness is immediate; a path
     /// that becomes ready again starts `down` and needs `rise` passed rounds.
+    /// A path that stays not ready takes the current cause as its reason,
+    /// with no transition (FR-API-6, owner's decision 33).
     pub fn set_ready(&mut self, ready: bool, reason: Reason) -> Option<Transition> {
         if ready == self.ready {
+            if !ready {
+                self.reason = reason;
+            }
             return None;
         }
         self.ready = ready;
@@ -291,6 +296,24 @@ mod tests {
     use super::*;
 
     const H: Hysteresis = Hysteresis { fall: 2, rise: 3 };
+
+    /// Owner's decision 33 (FR-API-6): a path that stays not ready shows
+    /// the current cause, with no transition; a ready path keeps the reason
+    /// of its last transition.
+    #[test]
+    fn a_path_that_stays_not_ready_follows_its_cause() {
+        let mut m = Machine::new(true, Reason::Startup, None);
+        let t = m.set_ready(false, Reason::CarrierLost).unwrap();
+        assert_eq!((t.to, t.reason), (State::Down, Reason::CarrierLost));
+        assert_eq!(m.set_ready(false, Reason::InterfaceRemoved), None);
+        assert_eq!(m.reason(), Reason::InterfaceRemoved);
+        assert_eq!(m.set_ready(false, Reason::IdentityConflict), None);
+        assert_eq!(m.reason(), Reason::IdentityConflict);
+        assert_eq!(m.set_ready(true, Reason::Startup), None);
+        assert_eq!(m.reason(), Reason::IdentityConflict, "until its next transition");
+        assert_eq!(m.set_ready(true, Reason::InterfaceRemoved), None);
+        assert_eq!(m.reason(), Reason::IdentityConflict, "a ready path keeps it");
+    }
 
     #[test]
     fn cold_start_is_optimistic_and_the_first_round_decides() {

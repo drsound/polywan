@@ -3861,13 +3861,13 @@ fn vm_permanent_mac_uplink_plugged_cloned_and_replaced() {
             );
             m.unplug(&slots[1])?;
             balancing(m, &[n1.as_str(), "wanb"], "with the clone unplugged")?;
-            // Unplugged, then into the other slot. The paths' `reason` is
-            // their last transition's: the carrier's loss, which the kernel
-            // reports before the device goes.
+            // Unplugged, then into the other slot. The paths' `reason`
+            // follows the current cause once the device is gone, after the
+            // carrier's loss the kernel reports first (owner's decision 33).
             m.unplug(&slots[0])?;
             let s = status_where(m, "a without a device, seen", Duration::from_secs(10), |s| {
                 let a = uplink_entry(s, "a");
-                a["unmatched"] == "no_device" && a["seen"] == true && none_ready(s, "a")
+                a["unmatched"] == "no_device" && a["seen"] == true && not_ready_with(s, "a", "interface_removed")
             })?;
             eprintln!("{}: unplugged: a's paths {:?}", m.name(), paths_of(&s, "a"));
             ensure!(m.plug(&slots[1], &adapter)? == n2, "the adapter's name in {}", slots[1]);
@@ -3972,7 +3972,8 @@ fn vm_identity_hints_and_one_device_named_twice() {
                 },
             )?;
             // At startup the paths' first reason is the conflict; later the
-            // `reason` stays their last transition's.
+            // `reason` of a path that stays not ready follows the current
+            // cause (owner's decision 33).
             status_where(
                 m,
                 "a and c in conflict over wana at startup",
@@ -4009,7 +4010,8 @@ fn vm_identity_hints_and_one_device_named_twice() {
                 m,
                 "a and c in conflict over wanz after the rename",
                 Duration::from_secs(10),
-                |s| conflict(s, "wanz"),
+                // a, without a device until then, now shows the conflict.
+                |s| conflict(s, "wanz") && not_ready_with(s, "a", "identity_conflict"),
             )?;
             m.sh("ip link set wanz down && ip link set wanz name wana && ip link set wana up")?;
             status_where(m, "c matches wana again", Duration::from_secs(10), |s| {
@@ -4073,6 +4075,21 @@ fn nft_wrapper(m: &Machine) -> Result<()> {
     Ok(())
 }
 
+/// PolyWAN's flowtable as `nft list` prints it, empty without one.
+fn polywan_flowtable(m: &Machine) -> Result<String> {
+    m.sh("nft list flowtable inet polywan ofl_ft 2>/dev/null || true")
+}
+
+/// What the daemon's log since `since` says about its table being changed
+/// by a third party or the kill switch compromised (AS-82's takeover).
+fn takeover_reports(m: &Machine, since: &str) -> Result<Vec<String>> {
+    Ok(daemon_log(m, since)?
+        .lines()
+        .filter(|l| l.contains("third party") || l.contains("compromised"))
+        .map(str::to_owned)
+        .collect())
+}
+
 /// What [`take_over_wana`] leaves: the hot-plug slots, A's IPv4 line, the
 /// adapter that took the name and the time of the renames (seconds since
 /// the epoch).
@@ -4109,10 +4126,9 @@ fn take_over_wana(m: &mut Machine, c: &Capabilities, fail: bool) -> Result<Takeo
         vlan: 11,
     };
     let plugged = m.plug(&slots[0], &adapter)?;
-    let offloaded = m
-        .sh("nft list flowtable inet polywan ofl_ft 2>/dev/null | grep -c '\\bwana\\b' || true")?
-        .trim()
-        != "0";
+    let offloaded = polywan_flowtable(m)?
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == "wana");
     if fail {
         m.sh("touch /run/polywan-test-nft-fail")?;
     }
@@ -4173,11 +4189,7 @@ fn vm_identity_of_a_name_taken_over_and_a_plugged_downlink() {
                 a["device"]["permanent_address"] == adapter.mac_lower().as_str(),
                 "a on the adapter: {a}"
             );
-            let log = daemon_log(m, &since)?;
-            let reported: Vec<&str> = log
-                .lines()
-                .filter(|l| l.contains("third party") || l.contains("compromised"))
-                .collect();
+            let reported = takeover_reports(m, &since)?;
             eprintln!("MEASURE {}: a takeover reported {reported:?}", m.name());
             // A back on its own adapter.
             m.unplug(&slots[0])?;
@@ -4425,7 +4437,7 @@ fn vm_name_taken_over_while_applications_fail() {
                     Duration::from_secs(150),
                     Duration::from_secs(1),
                     || {
-                        let out = m.sh("nft list flowtable inet polywan ofl_ft 2>/dev/null || true")?;
+                        let out = polywan_flowtable(m)?;
                         Ok(out.contains("devices").then_some(out))
                     },
                 )?;
@@ -4442,11 +4454,7 @@ fn vm_name_taken_over_while_applications_fail() {
                 a["device"]["permanent_address"] == adapter.mac_lower().as_str(),
                 "a on the adapter: {a}"
             );
-            let log = daemon_log(m, &since)?;
-            let reported: Vec<&str> = log
-                .lines()
-                .filter(|l| l.contains("third party") || l.contains("compromised"))
-                .collect();
+            let reported = takeover_reports(m, &since)?;
             ensure!(reported.is_empty(), "the takeover reported {reported:?}");
             Ok(())
         },

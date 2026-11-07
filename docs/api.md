@@ -68,7 +68,7 @@ uplink fwa5g (id 2, wan1)
   ipv6: down (probe_failed) since 2026-10-06T09:41:55.230Z, ready, not active, source 2001:db8:20::5 via fe80::1, rtt 35.2 ms, jitter 3.1 ms, loss 58%
 ```
 
-For every path: its health and the reason of its last transition, since when, whether it is ready and whether it is in the active set, its source and gateway, and the statistics of the last rounds; for every uplink, whether it is drained. `--json` prints the API's answer. The command succeeds whenever it retrieved the status, also while the daemon is degraded: for monitoring, check the `status` field of `--json`, or the metric `polywan_status_degraded`.
+For every path: its health and the reason of its last transition (for a path that stays not ready, the current cause: an unplugged adapter shows `interface_removed` once the device is gone), since when, whether it is ready and whether it is in the active set, its source and gateway, and the statistics of the last rounds; for every uplink, whether it is drained. `--json` prints the API's answer. The command succeeds whenever it retrieved the status, also while the daemon is degraded: for monitoring, check the `status` field of `--json`, or the metric `polywan_status_degraded`.
 
 ### events
 
