@@ -899,12 +899,24 @@ fn as41_a_downlink_prefix_at_runtime(fam: Family) -> Result<()> {
     t.router().ip("link set lan down")?;
     std::thread::sleep(Duration::from_millis(1500));
     assert!(!shown(&f.status()?, code, "lan"), "a downlink down is not warned about");
+    let up = f.log().len();
     t.router().ip("link set lan up")?;
     std::thread::sleep(Duration::from_secs(2));
+    // The report tells a transient finding (raised, then ended: the link
+    // seen up with its address before its connected route) from a lasting
+    // one: the events with their times, and the daemon's lines since the
+    // link came up (intermittent-failures register, G6 min).
+    let events: Vec<String> = f
+        .events_json(cursor)?
+        .into_iter()
+        .filter(|e| e["type"] == "detection_changed" && e["code"] == code.as_str())
+        .map(|e| format!("{} {}", e["time"], e["new"]))
+        .collect();
     assert!(
         detection_states(&f, code, "lan", cursor)?.is_empty() && !shown(&f.status()?, code, "lan"),
-        "{fam}: lan appearing with its prefix raised the warning: {}",
-        f.status()?
+        "{fam}: lan appearing with its prefix raised the warning: events {events:?}; findings {}; log since the link came up:\n{}",
+        f.status()?["findings"],
+        f.log().get(up..).unwrap_or_default()
     );
     // Appearing without it (noprefixroute), then the address as before.
     t.router().ip("link set lan down")?;

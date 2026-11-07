@@ -3508,9 +3508,22 @@ fn vm_permanent_mac_uplink_follows_a_rename() {
                 .trim()
                 .to_owned();
             ensure!(!gateway.is_empty(), "A's IPv4 gateway");
+            let address = m
+                .sh("ip -4 -o addr show dev wana scope global | awk '{print $4; exit}'")?
+                .trim()
+                .to_owned();
+            ensure!(!address.is_empty(), "A's IPv4 address");
             let renamed = Instant::now();
             m.sh("ip link set wana down && ip link set wana name wanx && ip link set wanx up")?;
-            m.sh(&format!("ip route replace default via {gateway} dev wanx metric 100"))?;
+            // The DHCP client ifupdown started for the old name may have
+            // deconfigured the line at the link's loss: the address and the
+            // default as it had them, once the carrier is back.
+            m.wait_for("A's carrier", Duration::from_secs(10), Duration::from_millis(200), || {
+                Ok((m.sh("cat /sys/class/net/wanx/carrier")?.trim() == "1").then_some(()))
+            })?;
+            m.sh(&format!(
+                "ip addr replace {address} dev wanx && ip route replace default via {gateway} dev wanx metric 100"
+            ))?;
             let s = m.wait_for(
                 "the uplink follows its device's new name",
                 Duration::from_secs(30),
