@@ -1888,7 +1888,15 @@ fn as11_ppp_reconnection_with_a_new_ifindex() -> Result<()> {
         Ok(route.contains("dev ppp0") && route.contains(&format!("src {addr}")))
     })?;
     let took = start.elapsed();
-    assert!(took <= Duration::from_secs(1), "updated after {took:?}");
+    // The daemon's log since the renumbering explains a late update (an
+    // offload objects' change or a retirement before the route, load):
+    // gate at 5df5a01, 1.3 s on min under three masks, not reproduced in 30
+    // runs under load before or after the takeover barrier.
+    assert!(
+        took <= Duration::from_secs(1),
+        "updated after {took:?}\n{}",
+        tail(&f.log(), 80)
+    );
     t.wait_for("the source rules of the new address", Duration::from_secs(1), || {
         let rules = polywan_rules(&t, Family::V4)?.join("\n");
         Ok(rules.contains(&format!("from {addr} ")) && !rules.contains(&format!("from {old} ")))
@@ -2129,6 +2137,15 @@ fn as37_removed_uplink_connections_are_rejected_not_moved(fam: Family) -> Result
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(5))?;
     t.wait_for("C's path route withdrawn", Duration::from_secs(5), || {
         Ok(path_route(&t, fam, 1001)?.is_empty())
+    })
+    // Seen once on min under three masks (gate at 5df5a01), not reproduced
+    // in 30 runs under load: what the table and the daemon show.
+    .with_context(|| {
+        format!(
+            "table 1001: {}\n{}",
+            path_route(&t, fam, 1001).unwrap_or_default(),
+            tail(&f.log(), 80)
+        )
     })?;
     // The connection keeps trying (retransmissions arrive from the LAN), and
     // none of its packets leaves, not even through C.
@@ -4009,4 +4026,10 @@ fn as78_a_start_ends_a_leftover_window() -> Result<()> {
     assert!(ended < started, "before any other mutation: {log}");
     f.stop()?;
     Ok(())
+}
+
+/// The last `n` lines of a daemon log, for a failure's context.
+fn tail(log: &str, n: usize) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    format!("log tail:\n{}", lines[lines.len().saturating_sub(n)..].join("\n"))
 }

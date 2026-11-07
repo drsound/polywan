@@ -1462,7 +1462,20 @@ fn as72_a_vlan_filtering_bridge_is_accelerated_and_its_vlan_changes_retire() -> 
     for d in [d1, d2] {
         flows.wait(&t, d, !held, Duration::from_secs(10))?;
     }
-    let link = || f.log().matches("offload retirement completed: cause link").count();
+    // A link event since `from` (a log offset) retired: a retirement begun
+    // after it completed. Not by its batch's cause, which is the batch's
+    // first event's: a neighbour's just before makes it `neighbour` (seen
+    // under load, gate at 5df5a01).
+    let link = || f.log().len();
+    let retired_link = |from: usize| {
+        let log = f.log();
+        let tail = log.get(from..).unwrap_or_default();
+        tail.find("offload retirement event: cause link").is_some_and(|i| {
+            tail[i..]
+                .find("offload retirement begins")
+                .is_some_and(|b| tail[i + b..].contains("offload retirement completed"))
+        })
+    };
     // The container's port untagged on VLAN 10, the container's address
     // moved from its VLAN device to eth0.
     let before = link();
@@ -1478,7 +1491,7 @@ fn as72_a_vlan_filtering_bridge_is_accelerated_and_its_vlan_changes_retire() -> 
         .with_context(|| format!("{:#}", lan().unwrap_or_default()))?;
     } else {
         t.wait_for("a retirement for the port's VLANs", Duration::from_secs(3), || {
-            Ok(link() > before)
+            Ok(retired_link(before))
         })
         .with_context(|| log_tail(&f))?;
     }
@@ -1495,7 +1508,7 @@ fn as72_a_vlan_filtering_bridge_is_accelerated_and_its_vlan_changes_retire() -> 
     let before = link();
     t.router().sh("ip link set lan type bridge vlan_default_pvid 30")?;
     t.wait_for("a retirement for the default VLAN", Duration::from_secs(3), || {
-        Ok(link() > before)
+        Ok(retired_link(before))
     })
     .with_context(|| log_tail(&f))?;
     for d in [d1, d2] {
@@ -1548,11 +1561,24 @@ fn as72_a_bridges_vlan_notifications_retire_and_move_its_pvid() -> Result<()> {
     };
     let running = t.start_flow(Node::Client, d1, Duration::from_millis(100))?;
     flows.wait(&t, d1, true, Duration::from_secs(10))?;
-    let link = || f.log().matches("offload retirement completed: cause link").count();
+    // A link event since `from` (a log offset) retired: a retirement begun
+    // after it completed. Not by its batch's cause, which is the batch's
+    // first event's: a neighbour's just before makes it `neighbour` (seen
+    // under load, gate at 5df5a01).
+    let link = || f.log().len();
+    let retired_link = |from: usize| {
+        let log = f.log();
+        let tail = log.get(from..).unwrap_or_default();
+        tail.find("offload retirement event: cause link").is_some_and(|i| {
+            tail[i..]
+                .find("offload retirement begins")
+                .is_some_and(|b| tail[i + b..].contains("offload retirement completed"))
+        })
+    };
     let before = link();
     t.router().sh("bridge vlan set dev lan-client vid 1 state blocking")?;
     t.wait_for("a retirement for the blocked VLAN", Duration::from_secs(3), || {
-        Ok(link() > before)
+        Ok(retired_link(before))
     })
     .with_context(|| log_tail(&f))?;
     std::thread::sleep(Duration::from_secs(1));
@@ -1571,7 +1597,7 @@ fn as72_a_bridges_vlan_notifications_retire_and_move_its_pvid() -> Result<()> {
     t.wait_for(
         "a retirement for the VLAN forwarding again",
         Duration::from_secs(3),
-        || Ok(link() > before),
+        || Ok(retired_link(before)),
     )
     .with_context(|| log_tail(&f))?;
     flows
