@@ -1408,4 +1408,10 @@ fn an_incarnation_changes_the_objects_not_the_structure() {
         Change::retirement(Some(&before), &after, false),
         Some(Change::Retire(_))
     ));
+    // Never an elements transaction, which would record the new device as
+    // hooked without re-creating the flowtable (Codex PK12T-C5).
+    assert!(matches!(
+        Change::between(Some(&before), &after, false),
+        Change::Replace(_)
+    ));
 }

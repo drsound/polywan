@@ -670,7 +670,11 @@ impl Change {
     /// altered, or its notifications lost).
     pub fn between(applied: Option<&Table>, desired: &Arc<Table>, repair: bool) -> Change {
         match applied {
-            Some(t) if !repair && t.same_structure(desired) => {
+            // The incarnations are no part of the structure, but an
+            // elements transaction never re-creates the flowtable: one that
+            // must hook another device is not an elements change (Codex
+            // PK12T-C5).
+            Some(t) if !repair && t.same_structure(desired) && t.flowtable == desired.flowtable => {
                 let sets = t.drifted_sets(desired);
                 if sets.is_empty() {
                     Change::Replace(Arc::clone(desired))

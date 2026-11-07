@@ -561,17 +561,28 @@ pub fn lists_flowtable(listing: &Value) -> bool {
 /// same names (a rename away and back inside it), which [`devices_followed`]
 /// then attributes conservatively (Codex PK12T-C4).
 pub async fn bracketed_names<T>(read: impl std::future::Future<Output = T>) -> (T, Option<BTreeMap<u32, String>>) {
-    let names = || -> Option<BTreeMap<u32, String>> {
-        let list = nix::net::if_::if_nameindex().ok()?;
-        Some(
-            list.iter()
-                .map(|i| (i.index(), i.name().to_string_lossy().into_owned()))
-                .collect(),
-        )
-    };
-    let before = names();
+    // A blocking netlink dump, off the lanes' runtime (Codex PK12T-C6).
+    async fn names() -> Option<BTreeMap<u32, String>> {
+        tokio::task::spawn_blocking(|| {
+            let list = nix::net::if_::if_nameindex().ok()?;
+            Some(
+                list.iter()
+                    .map(|i| (i.index(), i.name().to_string_lossy().into_owned()))
+                    .collect(),
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+    let before = names().await;
     let out = read.await;
-    let after = names();
+    let after = names().await;
+    if before.is_some() && before != after {
+        tracing::debug!(
+            "interface names changed during the table's listing: its flowtable's devices are judged as any change"
+        );
+    }
     (out, before.filter(|b| after.as_ref() == Some(b)))
 }
 

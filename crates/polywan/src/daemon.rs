@@ -2204,9 +2204,6 @@ async fn end_windows(cfg: &Resolved, layout: Layout, system: &System, client: &C
     }
 }
 
-/// The table of a configuration on the system as observed (FR-FW-5): the
-/// configured names until package 12 follows `permanent_mac`, the runtime
-/// sets' elements from package 9.
 /// Whether the offload objects the kernel may hold keep another device
 /// hooked under `dev`'s name (FR-DISC-1, AS-82): the flowtable applied
 /// lists the name with the index of a device that still exists, which Linux
@@ -2214,7 +2211,10 @@ async fn end_windows(cfg: &Resolved, layout: Layout, system: &System, client: &C
 /// no longer present hooks nothing, and Linux 7.0 and later follow the
 /// name: there the hold lasts one change of the objects, at a rare event.
 /// A recreated device whose predecessor is gone (a PPP reconnect) never
-/// waits (Fable PK12T-F3).
+/// waits (Fable PK12T-F3). The hold lasts until the objects' change for the
+/// new device commits or they are removed (FR-OFL-9): the old device's
+/// index reused by another device (rare) holds until then too, a liveness cost
+/// only, the path being held on the closed side (security review, Low).
 fn hooked_elsewhere(
     flowtable: Option<&nft::Flowtable>,
     may_hold: bool,
@@ -3226,9 +3226,15 @@ impl Daemon {
                         // note 12, "The takeover barrier").
                         let followed = || {
                             let incarnations = applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref());
-                            names.zip(incarnations).is_some_and(|(n, f)| {
+                            let followed = names.zip(incarnations).is_some_and(|(n, f)| {
                                 nftctl::devices_followed(&l.structure, &recorded.structure, &f.incarnations, n)
-                            })
+                            });
+                            if followed {
+                                debug!(
+                                    "the flowtable lists the devices it hooked under their current names: the kernel's doing"
+                                );
+                            }
+                            followed
                         };
                         (l.structure != recorded.structure && !followed())
                             || applied
@@ -9366,7 +9372,10 @@ impl Daemon {
             let (a, t) = (applied.without_offload(), table.without_offload());
             let core_same = a.same_structure(&t);
             let except = core_same && a.drifted_sets(&t).is_empty();
-            if !except && core_same && !applied.same_structure(&table) {
+            // The objects differ in structure or in the devices they hook
+            // (Codex PK12T-C5): the elements first, as applied's objects.
+            let objects_differ = !applied.same_structure(&table) || applied.flowtable != table.flowtable;
+            if !except && core_same && objects_differ {
                 let core = Arc::new(applied.with_elements_of(&table));
                 if let c @ nft::Change::Elements(..) = nft::Change::between(Some(applied), &core, false) {
                     debug!("the core's elements and the offload objects changed: the elements first");
