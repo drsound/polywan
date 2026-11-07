@@ -8,17 +8,26 @@
 //! real watchdog (SIGABRT, the restart, the core dump) runs under the
 //! packaged unit (`unit.rs`).
 //!
+//! It also holds AS-85's email cases (FR-MAIL-3, FR-MAIL-5): retries until
+//! accepted, the one backlog, the outage summary, the email state across
+//! a crash, a stop and a restart, and the outages at startup, with a
+//! recording sendmail stub (`testbed::sendmail`) and the daemon's test time
+//! scale (`POLYWAN_TEST_MAIL_TIMES`: a "minute" of retries is 200 ms, or
+//! 1 s where a case needs a long window between two retries).
+//!
 //! They need root and the harness tools: `tests/vm/run-suite.sh`.
 
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
+use testbed::Topology;
 use testbed::plan::{Family, Uplink};
-use testbed::polywan::{self, HealthSpec, Polywan};
+use testbed::polywan::{self, HealthSpec, Polywan, succeeded};
+use testbed::sendmail::{Call, Mode, Stub};
 
 #[macro_use]
 mod common;
@@ -283,5 +292,942 @@ fn as86_no_keepalives_without_the_watchdog_or_for_another_process() -> Result<()
     })?;
     std::thread::sleep(Duration::from_secs(3));
     assert!(r.keepalives().is_empty(), "WATCHDOG_PID of another process");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// AS-85: email retries and outages (FR-MAIL-3, FR-MAIL-5)
+// ---------------------------------------------------------------------
+
+/// The email coalescing window of these cases.
+const COALESCE: Duration = Duration::from_secs(1);
+
+/// Tolerance of a retry's lateness against its scaled point.
+const LATE: Duration = Duration::from_millis(1500);
+
+/// A daemon with email through `stub` (`coalesce = "1s"`), the retries'
+/// minute `minute_ms` long and the sendmail deadline 2 s, with `email` more
+/// keys of `[notify.email]` and `extra` more tables; started, installed,
+/// with both uplinks in and every startup email accepted.
+fn mail_polywan(t: &Topology, stub: &Stub, minute_ms: u64, email: &str, extra: &str) -> Result<Polywan> {
+    let to = ["admin@example.com", "noc@example.org"];
+    let config = with(&format!(
+        "{}{extra}",
+        notify_email(&stub.path, "coalesce = \"1s\"\n", &to, email)
+    ));
+    let mut f = t.prepare_polywan(&config)?;
+    f.set_env("POLYWAN_TEST_MAIL_TIMES", &format!("{minute_ms},2000"));
+    f.start(t)?;
+    mail_ready(t, &f, stub)?;
+    Ok(f)
+}
+
+/// The daemon installed, both uplinks in, every event so far mailed.
+fn mail_ready(t: &Topology, f: &Polywan, stub: &Stub) -> Result<()> {
+    f.wait_installed(t)?;
+    wait_members(t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
+    wait_mailed(t, f, stub, 0, &MAILED)
+}
+
+/// A short description of calls, for a failure to explain itself: offset
+/// from the first call, mode, Subject, Message-ID and the start of the body.
+fn describe(calls: &[Call]) -> String {
+    let first = calls.first().map(|c| c.at);
+    calls
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let at = first.and_then(|f| c.at.duration_since(f).ok()).unwrap_or_default();
+            let body = c.message.as_ref().map_or("", |m| m.body.as_str());
+            format!(
+                "#{i} +{at:.3?} {} subject={:?} id={:?} body={:?}",
+                c.mode,
+                c.header("Subject").unwrap_or(""),
+                c.header("Message-ID").unwrap_or(""),
+                body.chars().take(500).collect::<String>()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The lines of the daemon's log about email, outages and problems.
+fn excerpt(f: &Polywan) -> String {
+    f.log()
+        .lines()
+        .filter(|l| ["email", "outage", "WARN", "ERROR"].iter().any(|k| l.contains(k)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What a failed case prints: the stub's calls and the log's excerpt.
+fn evidence(stub: &Stub, f: &Polywan) -> String {
+    format!(
+        "stub calls:\n{}\nlog excerpt:\n{}",
+        describe(&stub.calls().unwrap_or_default()),
+        excerpt(f)
+    )
+}
+
+/// The times of the log lines containing `needle` (tracing's
+/// `2026-11-07T12:34:56.123456Z` stamps, to the millisecond).
+fn log_times(log: &str, needle: &str) -> Vec<SystemTime> {
+    log.lines()
+        .filter(|l| l.contains(needle))
+        .filter_map(|l| ::polywan::events::parse_rfc3339(&format!("{}Z", l.trim_start().get(..23)?)))
+        .collect()
+}
+
+/// When the first submission failed since the daemon's start.
+fn first_failure(f: &Polywan) -> Result<SystemTime> {
+    log_times(&f.log(), "email submission failed")
+        .first()
+        .copied()
+        .context("no failed submission in the log")
+}
+
+/// `later` minus `earlier`, zero when it is before.
+fn after(later: SystemTime, earlier: SystemTime) -> Duration {
+    later.duration_since(earlier).unwrap_or_default()
+}
+
+fn subject(c: &Call) -> &str {
+    c.header("Subject").unwrap_or("")
+}
+
+fn body(c: &Call) -> &str {
+    c.message.as_ref().map_or("", |m| m.body.as_str())
+}
+
+fn accepted(c: &Call) -> bool {
+    c.mode == "accept"
+}
+
+/// Waits until an accepted call after the first `mark` calls satisfies
+/// `want`, and returns it.
+fn wait_accepted(
+    t: &Topology,
+    stub: &Stub,
+    mark: usize,
+    what: &str,
+    timeout: Duration,
+    want: impl Fn(&Call) -> bool,
+) -> Result<Call> {
+    let mut found = None;
+    t.wait_for(what, timeout, || {
+        found = stub.calls()?.into_iter().skip(mark).find(|c| accepted(c) && want(c));
+        Ok(found.is_some())
+    })?;
+    found.context(what.to_owned())
+}
+
+/// The status section `notifications` of `f`.
+fn has_finding(s: &serde_json::Value, code: &str) -> bool {
+    s["findings"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|f| f["code"] == code))
+}
+
+/// Email failing as the status shows it: `delayed` messages, since when,
+/// the last attempt failed, and the finding `email_failing`.
+fn failing_shown(s: &serde_json::Value, delayed: u64) -> bool {
+    let e = &s["notifications"]["email"];
+    e["delayed"] == delayed
+        && e["failing_since"].is_string()
+        && e["last_attempt_failed"] == true
+        && has_finding(s, "email_failing")
+}
+
+/// Email not failing as the status shows it.
+fn not_failing_shown(s: &serde_json::Value) -> bool {
+    let e = &s["notifications"]["email"];
+    e["delayed"] == 0
+        && e["failing_since"].is_null()
+        && e["last_attempt_failed"] == false
+        && !has_finding(s, "email_failing")
+}
+
+/// Whether the metrics at `addr` (`tcp:HOST:PORT`) have the line.
+fn metric(t: &Topology, addr: &str, line: &str) -> Result<bool> {
+    let (code, text) = t.http(Path::new(addr), "GET", "/metrics")?;
+    anyhow::ensure!(code == 200, "metrics: {code} {text}");
+    Ok(text.lines().any(|l| l == line))
+}
+
+fn wait_metric(t: &Topology, addr: &str, line: &str, timeout: Duration) -> Result<()> {
+    t.wait_for(&format!("metrics line {line:?}"), timeout, || metric(t, addr, line))
+        .map(|_| ())
+}
+
+/// The first event of `kind` after sequence number `after` whose message
+/// contains `needle`.
+fn event_of(f: &Polywan, after: u64, kind: &str, needle: &str) -> Result<serde_json::Value> {
+    f.events_json(after)?
+        .into_iter()
+        .find(|e| e["type"] == kind && e["message"].as_str().is_some_and(|m| m.contains(needle)))
+        .with_context(|| format!("no {kind} event with {needle:?} after #{after}"))
+}
+
+fn event_time(e: &serde_json::Value) -> Result<SystemTime> {
+    e["time"]
+        .as_str()
+        .and_then(::polywan::events::parse_rfc3339)
+        .with_context(|| format!("no time in {e}"))
+}
+
+/// Every path of every uplink loses its upstream: the outage starts.
+/// Returns the cursor from before it.
+fn lose_everything(t: &Topology, f: &Polywan) -> Result<u64> {
+    let cursor = f.latest_event()?;
+    t.upstream_down(Uplink::A)?;
+    t.upstream_down(Uplink::B)?;
+    f.wait_event(cursor, "outage_started", "", 1, Duration::from_secs(20))?;
+    Ok(cursor)
+}
+
+/// Every upstream is back.
+fn restore_everything(t: &Topology) -> Result<()> {
+    t.upstream_up(Uplink::A)?;
+    t.upstream_up(Uplink::B)
+}
+
+/// The start of the outage in progress, as the status shows it.
+fn outage_start(f: &Polywan) -> Result<String> {
+    f.status()?["notifications"]["outage"]["start"]
+        .as_str()
+        .map(str::to_owned)
+        .context("no outage in the status")
+}
+
+/// AS-85, retries until accepted (FR-MAIL-3), with the minute shortened to
+/// 200 ms: a submission that hangs to its deadline (2 s) while another
+/// message is admitted, then five failures, then acceptance. Every message
+/// waiting is one backlog, retried 1, 5, 15, 30 and 45 minutes after the
+/// first failure (0.2, 1, 3, 6, 9 s) and then every 15 (3 s), always as
+/// `PolyWAN delayed notifications` with both changes, oldest first, under
+/// the same Message-ID since the contents did not change, a new one against
+/// the hung message's; the status shows the two delayed messages, since
+/// when, that the last attempt failed and the finding `email_failing`, and
+/// the metrics `polywan_notifications_delayed`; the acceptance ends them all
+/// and no retry follows.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as85_failures_are_retried_until_accepted_as_one_backlog() -> Result<()> {
+    let t = build();
+    let stub = Stub::new(&t, "sendmail")?;
+    let addr = "tcp:127.0.0.1:9760";
+    let f = mail_polywan(&t, &stub, 200, "", "[metrics]\nlisten = \"127.0.0.1:9760\"\n")?;
+    let before = stub.calls()?.len();
+    let mut modes = vec![Mode::Hang];
+    modes.extend([Mode::Exit(75); 5]);
+    stub.script(&modes)?;
+    succeeded(f.drain("a", true, false)?)?;
+    // The hung call holds the sendmail turn until its deadline: the
+    // undrain's batch closes and waits meanwhile.
+    stub.wait_calls(&t, before + 1, Duration::from_secs(10))
+        .with_context(|| evidence(&stub, &f))?;
+    succeeded(f.drain("a", false, false)?)?;
+    f.wait_status(&t, "email failing in the status", Duration::from_secs(8), |s| {
+        failing_shown(s, 2)
+    })
+    .with_context(|| {
+        format!(
+            "{}\n{}",
+            f.status().map(|s| s["notifications"].to_string()).unwrap_or_default(),
+            evidence(&stub, &f)
+        )
+    })?;
+    wait_metric(&t, addr, "polywan_notifications_delayed 2", Duration::from_secs(3))
+        .with_context(|| evidence(&stub, &f))?;
+    let calls = stub
+        .wait_calls(&t, before + 7, Duration::from_secs(40))
+        .with_context(|| evidence(&stub, &f))?;
+    let first = first_failure(&f)?;
+    let hung = &calls[before];
+    let retries = &calls[before + 1..before + 7];
+    let ctx = || evidence(&stub, &f);
+    assert_eq!(hung.mode, "hang", "{}", ctx());
+    let id = retries[0].header("Message-ID").context("Message-ID")?;
+    assert_ne!(Some(id), hung.header("Message-ID"), "a new Message-ID\n{}", ctx());
+    for (i, c) in retries.iter().enumerate() {
+        assert!(
+            subject(c).starts_with("PolyWAN delayed notifications"),
+            "retry {i}\n{}",
+            ctx()
+        );
+        assert_eq!(
+            c.header("Message-ID"),
+            Some(id),
+            "the same Message-ID, retry {i}\n{}",
+            ctx()
+        );
+        let (drained, undrained) = (body(c).find(" uplink_drained a"), body(c).find(" uplink_undrained a"));
+        assert!(
+            matches!((drained, undrained), (Some(d), Some(u)) if d < u),
+            "both changes, oldest first, retry {i}\n{}",
+            ctx()
+        );
+    }
+    // Retries 1 to 5 failed, the sixth (12 s after the first failure, the
+    // fifth point of the schedule plus one more 15 min) was accepted.
+    for (i, c) in retries[..5].iter().enumerate() {
+        assert_eq!(c.mode, "exit-75", "retry {i}\n{}", ctx());
+    }
+    assert!(accepted(&retries[5]), "the seventh call\n{}", ctx());
+    for (i, (c, point)) in retries.iter().zip([0.2, 1.0, 3.0, 6.0, 9.0, 12.0]).enumerate() {
+        let (since, point) = (after(c.at, first), Duration::from_secs_f64(point));
+        assert!(
+            since >= point && since < point + LATE,
+            "retry {i}: {since:?} after the first failure, expected {point:?}\n{}",
+            ctx()
+        );
+    }
+    // After the acceptance: the status is clean, the metric 0, no retry.
+    f.wait_status(
+        &t,
+        "email not failing in the status",
+        Duration::from_secs(2),
+        not_failing_shown,
+    )
+    .with_context(|| {
+        format!(
+            "{}\n{}",
+            f.status().map(|s| s["notifications"].to_string()).unwrap_or_default(),
+            ctx()
+        )
+    })?;
+    wait_metric(&t, addr, "polywan_notifications_delayed 0", Duration::from_secs(2))?;
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        stub.calls()?.len(),
+        before + 7,
+        "no retry after the acceptance\n{}",
+        ctx()
+    );
+    Ok(())
+}
+
+/// AS-85, a line coming back (FR-MAIL-3): while messages wait for a retry
+/// that is 10 s away (the minute is 1 s: retries 1, 5, 15 s after the first
+/// failure), B loses its upstream and gets it back; the transition to `up`,
+/// decided by a passed round, starts the next retry at once, which the
+/// stub accepts within 1 s of the event and before the schedule.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as85_a_line_back_retries_at_once() -> Result<()> {
+    let t = build();
+    let stub = Stub::new(&t, "sendmail")?;
+    let f = mail_polywan(&t, &stub, 1000, "", "")?;
+    stub.script(&[Mode::Exit(75); 40])?;
+    succeeded(f.drain("a", true, false)?)?;
+    // The first failure and the retries at 1 and 5 s.
+    f.wait_log(&t, "email submission failed", 3, Duration::from_secs(30))
+        .with_context(|| evidence(&stub, &f))?;
+    let first = first_failure(&f)?;
+    let scheduled = first + Duration::from_secs(15);
+    let cursor = f.latest_event()?;
+    t.upstream_down(Uplink::B)?;
+    f.wait_event(
+        cursor,
+        "path_state_changed",
+        "uplink b ipv4: up -> down",
+        1,
+        Duration::from_secs(15),
+    )?;
+    let mark = stub.calls()?.len();
+    stub.script(&[])?;
+    t.upstream_up(Uplink::B)?;
+    f.wait_event(
+        cursor,
+        "path_state_changed",
+        "uplink b ipv4: down -> up (probes_recovered)",
+        1,
+        Duration::from_secs(20),
+    )
+    .with_context(|| evidence(&stub, &f))?;
+    let up = event_time(&event_of(
+        &f,
+        cursor,
+        "path_state_changed",
+        "uplink b ipv4: down -> up",
+    )?)?;
+    let call = wait_accepted(&t, &stub, mark, "the accepted retry", Duration::from_secs(5), |_| true)
+        .with_context(|| evidence(&stub, &f))?;
+    assert!(
+        subject(&call).starts_with("PolyWAN delayed notifications") && body(&call).contains(" uplink_drained a"),
+        "{}",
+        evidence(&stub, &f)
+    );
+    assert!(
+        call.at <= up + Duration::from_secs(1),
+        "the retry came {:?} after the line\n{}",
+        after(call.at, up),
+        evidence(&stub, &f)
+    );
+    assert!(
+        call.at < scheduled - Duration::from_millis(500),
+        "the retry was the scheduled one: {:?} after the first failure\n{}",
+        after(call.at, first),
+        evidence(&stub, &f)
+    );
+    Ok(())
+}
+
+/// The body of the one accepted summary among the calls after `mark`,
+/// checked as AS-85 asks: first line, the start of the outage, the lines
+/// back, and every needle.
+fn check_summary(c: &Call, needles: &[&str], ctx: &str) {
+    let text = body(c);
+    assert!(
+        text.starts_with("PolyWAN") && text.lines().next().is_some_and(|l| l.ends_with("outage summary")),
+        "the first line\n{ctx}"
+    );
+    for needle in ["Connectivity was lost at", "Lines back, in order:"]
+        .iter()
+        .chain(needles)
+    {
+        assert!(text.contains(needle), "{needle:?} missing\n{ctx}");
+    }
+}
+
+/// AS-85, a total outage with the stub failing (FR-MAIL-5): every path
+/// down starts the outage (event, status with the paths down, the metric);
+/// messages are delayed meanwhile (the minute is 1 s, so that the stub, set
+/// to accept just before the lines return, meets no retry of its own); when
+/// the lines come back the end is an event with its duration and paths, and
+/// within the coalescing window plus 2 s one message is accepted, the
+/// `PolyWAN outage summary`, with the delayed changes and the `outage_ended`
+/// line, and nothing else is sent separately.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as85_a_total_outage_gives_one_summary() -> Result<()> {
+    let t = build();
+    let stub = Stub::new(&t, "sendmail")?;
+    let addr = "tcp:127.0.0.1:9761";
+    let f = mail_polywan(&t, &stub, 1000, "", "[metrics]\nlisten = \"127.0.0.1:9761\"\n")?;
+    stub.script(&[Mode::Exit(75); 50])?;
+    succeeded(f.drain("a", true, false)?)?;
+    f.wait_log(&t, "email submission failed", 1, Duration::from_secs(15))
+        .with_context(|| evidence(&stub, &f))?;
+    let first = first_failure(&f)?;
+    let cursor = lose_everything(&t, &f).with_context(|| evidence(&stub, &f))?;
+    f.wait_status(&t, "the outage in the status", Duration::from_secs(5), |s| {
+        let o = &s["notifications"]["outage"];
+        o["start"].is_string()
+            && ["a ipv4", "b ipv4"]
+                .iter()
+                .all(|p| o["down"].as_array().is_some_and(|d| d.iter().any(|x| x == p)))
+    })
+    .with_context(|| f.status().map(|s| s["notifications"].to_string()).unwrap_or_default())?;
+    wait_metric(&t, addr, "polywan_outage_active 1", Duration::from_secs(3))?;
+    // A second message, during the outage.
+    succeeded(f.drain("a", false, false)?)?;
+    // Retries at 1 and 5 s have failed: the next is 10 s away.
+    f.wait_log(&t, "email submission failed", 3, Duration::from_secs(20))
+        .with_context(|| evidence(&stub, &f))?;
+    assert!(
+        first.elapsed()? < Duration::from_secs(12),
+        "the setup took too long for the schedule: {:?}",
+        first.elapsed()
+    );
+    let mark = stub.calls()?.len();
+    stub.script(&[])?;
+    restore_everything(&t)?;
+    f.wait_event(cursor, "outage_ended", "", 1, Duration::from_secs(20))
+        .with_context(|| evidence(&stub, &f))?;
+    let seen = SystemTime::now();
+    let ended = f
+        .events_json(cursor)?
+        .into_iter()
+        .find(|e| e["type"] == "outage_ended")
+        .context("outage_ended")?;
+    assert!(ended["duration_seconds"].is_number(), "{ended}");
+    assert!(ended["paths"].as_array().is_some_and(|p| !p.is_empty()), "{ended}");
+    let ctx = || evidence(&stub, &f);
+    let summary = wait_accepted(&t, &stub, mark, "the outage summary", Duration::from_secs(8), |c| {
+        subject(c).starts_with("PolyWAN outage summary")
+    })
+    .with_context(ctx)?;
+    assert!(
+        after(summary.at, seen) <= COALESCE + Duration::from_secs(2),
+        "the summary came {:?} after the end\n{}",
+        after(summary.at, seen),
+        ctx()
+    );
+    check_summary(
+        &summary,
+        &[" uplink_drained a", " uplink_undrained a", " outage_ended"],
+        &ctx(),
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let calls = stub.calls()?;
+    let later = &calls[mark..];
+    let window: Vec<&Call> = later
+        .iter()
+        .filter(|c| after(c.at, seen) <= COALESCE + Duration::from_secs(2))
+        .collect();
+    assert!(
+        window.iter().all(|c| accepted(c)) && window.iter().filter(|c| accepted(c)).count() == 1,
+        "exactly one accepted message after the end\n{}",
+        ctx()
+    );
+    assert!(
+        !later
+            .iter()
+            .any(|c| accepted(c) && subject(c).starts_with("PolyWAN delayed notifications")),
+        "no delayed notifications sent separately\n{}",
+        ctx()
+    );
+    f.wait_status(&t, "no outage in the status", Duration::from_secs(5), |s| {
+        s["notifications"]["outage"].is_null()
+    })?;
+    wait_metric(&t, addr, "polywan_outage_active 0", Duration::from_secs(3))?;
+    Ok(())
+}
+
+/// AS-85, a mail system that works during the outage (FR-MAIL-5): the
+/// stub accepts, so the events of the outage (its start, a drain made
+/// meanwhile) go out as ordinary `PolyWAN notification` messages while it
+/// lasts; after the end one `PolyWAN outage summary` carries `outage_ended`,
+/// which no other message holds.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as85_a_mail_system_reachable_during_the_outage() -> Result<()> {
+    let t = build();
+    let stub = Stub::new(&t, "sendmail")?;
+    let f = mail_polywan(&t, &stub, 200, "", "")?;
+    let mark = stub.calls()?.len();
+    let cursor = lose_everything(&t, &f).with_context(|| evidence(&stub, &f))?;
+    // No other line to carry on: forced.
+    succeeded(f.drain("a", true, true)?)?;
+    let ordinary = wait_accepted(
+        &t,
+        &stub,
+        mark,
+        "the drain's ordinary message",
+        Duration::from_secs(10),
+        |c| body(c).contains(" uplink_drained a"),
+    )
+    .with_context(|| evidence(&stub, &f))?;
+    assert!(
+        subject(&ordinary).starts_with("PolyWAN notification"),
+        "{}",
+        evidence(&stub, &f)
+    );
+    assert!(
+        !f.events_json(cursor)?.iter().any(|e| e["type"] == "outage_ended"),
+        "the outage is still on"
+    );
+    restore_everything(&t)?;
+    f.wait_event(cursor, "outage_ended", "", 1, Duration::from_secs(20))
+        .with_context(|| evidence(&stub, &f))?;
+    let seen = SystemTime::now();
+    let ctx = || evidence(&stub, &f);
+    let summary = wait_accepted(&t, &stub, mark, "the outage summary", Duration::from_secs(8), |c| {
+        subject(c).starts_with("PolyWAN outage summary")
+    })
+    .with_context(ctx)?;
+    assert!(
+        after(summary.at, seen) <= COALESCE + Duration::from_secs(2),
+        "the summary came {:?} after the end\n{}",
+        after(summary.at, seen),
+        ctx()
+    );
+    check_summary(&summary, &[" outage_ended"], &ctx());
+    std::thread::sleep(Duration::from_secs(2));
+    let calls = stub.calls()?;
+    let holding: Vec<&Call> = calls[mark..]
+        .iter()
+        .filter(|c| accepted(c) && body(c).contains(" outage_ended"))
+        .collect();
+    assert_eq!(holding.len(), 1, "outage_ended in one message only\n{}", ctx());
+    assert!(
+        !calls[mark..]
+            .iter()
+            .any(|c| subject(c).starts_with("PolyWAN delayed notifications")),
+        "nothing was delayed\n{}",
+        ctx()
+    );
+    Ok(())
+}
+
+/// AS-85, without `outage_ended` selected (FR-MAIL-2, FR-MAIL-5): a total
+/// outage with the stub failing and a change delayed; after the end, with
+/// the stub accepting, the delayed changes arrive as `PolyWAN delayed
+/// notifications`, and no summary is ever composed.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as85_without_outage_ended_no_summary() -> Result<()> {
+    let t = build();
+    let stub = Stub::new(&t, "sendmail")?;
+    let events = r#"events = ["daemon_started", "daemon_stopping", "config_reloaded", "reload_failed", "path_state_changed", "active_set_changed", "uplink_drained", "uplink_undrained", "status_degraded", "status_recovered", "outage_started"]
+"#;
+    let f = mail_polywan(&t, &stub, 200, events, "")?;
+    stub.script(&[Mode::Exit(75); 60])?;
+    succeeded(f.drain("a", true, false)?)?;
+    f.wait_log(&t, "email submission failed", 1, Duration::from_secs(15))
+        .with_context(|| evidence(&stub, &f))?;
+    let cursor = lose_everything(&t, &f).with_context(|| evidence(&stub, &f))?;
+    restore_everything(&t)?;
+    f.wait_event(cursor, "outage_ended", "", 1, Duration::from_secs(20))
+        .with_context(|| evidence(&stub, &f))?;
+    let mark = stub.calls()?.len();
+    stub.script(&[])?;
+    let ctx = || evidence(&stub, &f);
+    let delayed = wait_accepted(
+        &t,
+        &stub,
+        mark,
+        "the delayed notifications",
+        Duration::from_secs(10),
+        |c| subject(c).starts_with("PolyWAN delayed notifications"),
+    )
+    .with_context(ctx)?;
+    assert!(body(&delayed).contains(" uplink_drained a"), "{}", ctx());
+    assert!(body(&delayed).contains(" outage_started"), "{}", ctx());
+    std::thread::sleep(Duration::from_secs(2));
+    let calls = stub.calls()?;
+    assert!(
+        !calls
+            .iter()
+            .any(|c| subject(c).contains("outage summary") || body(c).contains(" outage_ended")),
+        "no summary and no outage_ended line\n{}",
+        ctx()
+    );
+    Ok(())
+}
+
+/// AS-85, a crash during a submission (FR-MAIL-5): the daemon is killed
+/// while the stub holds the submission of a drain's message; the email
+/// state, readable while the daemon is stopped, records it in progress, and
+/// the next start submits it again with the same Message-ID, which the stub
+/// now accepts.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as85_a_crash_during_a_submission_resends_it_with_its_message_id() -> Result<()> {
+    let t = build();
+    let stub = Stub::new(&t, "sendmail")?;
+    let mut f = mail_polywan(&t, &stub, 200, "", "")?;
+    let before = stub.calls()?.len();
+    stub.script(&[Mode::Hang])?;
+    succeeded(f.drain("a", true, false)?)?;
+    let calls = stub
+        .wait_calls(&t, before + 1, Duration::from_secs(10))
+        .with_context(|| evidence(&stub, &f))?;
+    let hung = &calls[before];
+    let id = hung
+        .header("Message-ID")
+        .context("Message-ID of the hung call")?
+        .to_owned();
+    assert!(body(hung).contains(" uplink_drained a"), "{}", evidence(&stub, &f));
+    f.kill()?;
+    let state = state_body(&f.state.join("email"), "email")?;
+    assert!(
+        !state["in_flight"].is_null(),
+        "the submission in progress is recorded: {state}"
+    );
+    stub.script(&[])?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_members(&t, Family::V4, &["wanb"], Duration::from_secs(10))?;
+    let call = wait_accepted(
+        &t,
+        &stub,
+        before + 1,
+        "the submission again",
+        Duration::from_secs(5),
+        |c| c.header("Message-ID") == Some(id.as_str()),
+    )
+    .with_context(|| format!("Message-ID {id}\n{}", evidence(&stub, &f)))?;
+    assert!(body(&call).contains(" uplink_drained a"), "{}", evidence(&stub, &f));
+    Ok(())
+}
+
+/// AS-85, the shutdown flush failing (FR-MAIL-3, FR-MAIL-5): with the stub
+/// failing and a backlog, the stop makes exactly one attempt, the backlog
+/// once with the stop's `daemon_stopping` in it, and the email state (a 0600
+/// file, format 1) keeps the backlog; the next start, with the stub
+/// accepting, sends it soon after the first passed round.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as85_the_shutdown_flush_fails_and_the_state_survives_a_restart() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let t = build();
+    let stub = Stub::new(&t, "sendmail")?;
+    let mut f = mail_polywan(&t, &stub, 1000, "", "")?;
+    stub.script(&[Mode::Exit(75); 40])?;
+    succeeded(f.drain("a", true, false)?)?;
+    // The first failure and the retry at 1 s: the next is 4 s away.
+    f.wait_log(&t, "email submission failed", 2, Duration::from_secs(15))
+        .with_context(|| evidence(&stub, &f))?;
+    let before = stub.calls()?.len();
+    let status = f.stop()?;
+    assert!(status.success(), "{status:?}\n{}", evidence(&stub, &f));
+    let calls = stub.calls()?;
+    assert_eq!(
+        calls.len(),
+        before + 1,
+        "exactly one attempt during the stop\n{}",
+        evidence(&stub, &f)
+    );
+    let attempt = &calls[before];
+    assert!(
+        subject(attempt).starts_with("PolyWAN delayed notifications")
+            && body(attempt).contains(" daemon_stopping")
+            && body(attempt).contains(" uplink_drained a"),
+        "the backlog once, with the stop's change\n{}",
+        evidence(&stub, &f)
+    );
+    let file = f.state.join("email");
+    let meta = std::fs::metadata(&file)?;
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let text = std::fs::read_to_string(&file)?;
+    assert_eq!(text.lines().next(), Some("polywan email 2 1"));
+    assert!(!state_body(&file, "email")?["backlog"].is_null(), "{text}");
+    stub.script(&[])?;
+    f.start(&t)?;
+    f.wait_status(&t, "the status socket", Duration::from_secs(30), |_| true)?;
+    f.wait_event(0, "daemon_started", "", 1, Duration::from_secs(30))?;
+    let sent = wait_accepted(
+        &t,
+        &stub,
+        calls.len(),
+        "the backlog after the restart",
+        Duration::from_secs(5),
+        |c| body(c).contains(" uplink_drained a") && body(c).contains(" daemon_stopping"),
+    )
+    .with_context(|| evidence(&stub, &f))?;
+    assert!(
+        subject(&sent).starts_with("PolyWAN delayed notifications"),
+        "{}",
+        evidence(&stub, &f)
+    );
+    Ok(())
+}
+
+/// AS-85, the email state file unwritable, then unreadable (FR-MAIL-5): a
+/// directory in the file's place makes the write fail, which the status and
+/// the finding `email_state_not_persisted` show within seconds while the
+/// drain is applied and its email accepted; removing it, the next write
+/// clears both. A file that does not decode, found at the next start, is
+/// ignored with the finding and the log line `email_state_unreadable`, and
+/// email works.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as85_state_file_unwritable_then_unreadable() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let t = build();
+    let stub = Stub::new(&t, "sendmail")?;
+    let mut f = mail_polywan(&t, &stub, 200, "", "")?;
+    let file = f.state.join("email");
+    let mark = stub.calls()?.len();
+    // A directory in its place; a write between the two steps would make
+    // the directory fail, so try again.
+    let mut made = false;
+    for _ in 0..20 {
+        let _ = std::fs::remove_file(&file);
+        if std::fs::create_dir(&file).is_ok() {
+            made = true;
+            break;
+        }
+    }
+    assert!(made, "could not put a directory in the email state's place");
+    succeeded(f.drain("a", true, false)?)?;
+    f.wait_status(&t, "the state not persisted", Duration::from_secs(3), |s| {
+        s["notifications"]["email"]["state_persisted"] == false && has_finding(s, "email_state_not_persisted")
+    })
+    .with_context(|| {
+        format!(
+            "{}\n{}",
+            f.status().map(|s| s.to_string()).unwrap_or_default(),
+            excerpt(&f)
+        )
+    })?;
+    wait_members(&t, Family::V4, &["wanb"], Duration::from_secs(10))?;
+    wait_accepted(&t, &stub, mark, "the drain's email", Duration::from_secs(10), |c| {
+        body(c).contains(" uplink_drained a")
+    })
+    .with_context(|| evidence(&stub, &f))?;
+    std::fs::remove_dir(&file)?;
+    f.wait_status(&t, "the state persisted again", Duration::from_secs(8), |s| {
+        s["notifications"]["email"]["state_persisted"] == true && !has_finding(s, "email_state_not_persisted")
+    })
+    .with_context(|| {
+        format!(
+            "{}\n{}",
+            f.status().map(|s| s.to_string()).unwrap_or_default(),
+            excerpt(&f)
+        )
+    })?;
+    // Unreadable at the next start.
+    f.stop()?;
+    let _ = std::fs::remove_file(&file);
+    std::fs::write(&file, "polywan email 2 1\n{not json")?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+    let mark = stub.calls()?.len();
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "the state unreadable", Duration::from_secs(5), |s| {
+        has_finding(s, "email_state_unreadable")
+    })
+    .with_context(|| {
+        format!(
+            "{}\n{}",
+            f.status().map(|s| s.to_string()).unwrap_or_default(),
+            excerpt(&f)
+        )
+    })?;
+    assert!(f.log().contains("email_state_unreadable"), "{}", f.log());
+    // A is still drained: the undrain's email goes out.
+    wait_members(&t, Family::V4, &["wanb"], Duration::from_secs(10))?;
+    succeeded(f.drain("a", false, false)?)?;
+    wait_accepted(&t, &stub, mark, "the undrain's email", Duration::from_secs(10), |c| {
+        body(c).contains(" uplink_undrained a")
+    })
+    .with_context(|| evidence(&stub, &f))?;
+    Ok(())
+}
+
+/// AS-85, `cleanup` with messages waiting (FR-MAIL-5, IMPL-5): after a stop
+/// with a backlog, `cleanup` leaves the email state (the same bytes) and the
+/// drain state, and removes the health checkpoint.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as85_cleanup_keeps_the_email_state() -> Result<()> {
+    let t = build();
+    let stub = Stub::new(&t, "sendmail")?;
+    let mut f = mail_polywan(&t, &stub, 1000, "", "")?;
+    stub.script(&[Mode::Exit(75); 40])?;
+    succeeded(f.drain("a", true, false)?)?;
+    f.wait_log(&t, "email submission failed", 1, Duration::from_secs(15))
+        .with_context(|| evidence(&stub, &f))?;
+    f.stop()?;
+    let (email, drain, health) = (
+        f.state.join("email"),
+        f.state.join("drain.json"),
+        f.state.join("health.json"),
+    );
+    for p in [&email, &drain, &health] {
+        assert!(p.exists(), "{} exists after the stop", p.display());
+    }
+    assert!(!state_body(&email, "email")?["backlog"].is_null());
+    let bytes = std::fs::read(&email)?;
+    let out = f.cli_config(&["cleanup"])?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    assert_eq!(std::fs::read(&email)?, bytes, "the email state is unchanged");
+    assert!(drain.exists(), "the drain state stays");
+    assert!(!health.exists(), "the checkpoint is removed");
+    Ok(())
+}
+
+/// AS-85, outages at startup (FR-MAIL-5). Every uplink's interface down at
+/// the start: `outage_started` follows `daemon_started`, and the outage
+/// ends only once the links are back and a round has passed. Then, with
+/// every upstream down and the outage open, a warm restart (the checkpoint
+/// kept) and a cold one (the checkpoint removed) leave the outage open, with
+/// its start unchanged and no second `outage_started`, however optimistic
+/// the paths start; it ends after a passed round, `outage_ended` carrying
+/// the first run's start.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as85_startup_outages() -> Result<()> {
+    let t = build();
+    let stub = Stub::new(&t, "sendmail")?;
+    let to = ["admin@example.com", "noc@example.org"];
+    let config = with(&notify_email(&stub.path, "coalesce = \"1s\"\n", &to, ""));
+    let mut f = t.prepare_polywan(&config)?;
+    f.set_env("POLYWAN_TEST_MAIL_TIMES", "200,2000");
+    // (a) Both links down before the start.
+    t.router_link(Uplink::A, false)?;
+    t.router_link(Uplink::B, false)?;
+    f.start(&t)?;
+    f.wait_status(&t, "the status socket", Duration::from_secs(30), |_| true)
+        .with_context(|| f.log())?;
+    f.wait_event(0, "daemon_started", "", 1, Duration::from_secs(30))
+        .with_context(|| f.log())?;
+    f.wait_event(0, "outage_started", "", 1, Duration::from_secs(30))
+        .with_context(|| format!("{:?}\n{}", f.events(), f.log()))?;
+    let events = f.events()?;
+    let seq = |kind: &str| events.iter().find(|(_, k, _)| k == kind).map(|e| e.0);
+    assert!(
+        seq("outage_started") > seq("daemon_started"),
+        "outage_started after daemon_started: {events:?}"
+    );
+    assert!(outage_start(&f).is_ok(), "the outage in the status");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        !f.events()?.iter().any(|(_, k, _)| k == "outage_ended"),
+        "no end while the links are down: {:?}",
+        f.events()
+    );
+    let restored = SystemTime::now();
+    t.router_link(Uplink::A, true)?;
+    t.router_link(Uplink::B, true)?;
+    // The link's return deleted the gateways: DHCP gives them back.
+    t.dhcp_renew(Uplink::A)?;
+    t.dhcp_renew(Uplink::B)?;
+    f.wait_event(0, "outage_ended", "", 1, Duration::from_secs(30))
+        .with_context(|| format!("{:?}\n{}", f.events(), f.log()))?;
+    let ended = f
+        .events_json(0)?
+        .into_iter()
+        .find(|e| e["type"] == "outage_ended")
+        .context("outage_ended")?;
+    assert!(event_time(&ended)? >= restored, "the end came after the links: {ended}");
+    assert!(ended["paths"].as_array().is_some_and(|p| !p.is_empty()), "{ended}");
+    f.wait_status(&t, "no outage in the status", Duration::from_secs(5), |s| {
+        s["notifications"]["outage"].is_null()
+    })?;
+    f.wait_installed(&t)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(15))?;
+    // (b) and (c): the outage open across a restart, warm and cold.
+    for cold in [false, true] {
+        let what = if cold { "cold" } else { "warm" };
+        let cursor = f.latest_event()?;
+        t.upstream_down(Uplink::A)?;
+        t.upstream_down(Uplink::B)?;
+        f.wait_event(cursor, "outage_started", "", 1, Duration::from_secs(20))
+            .with_context(|| format!("{what}: {}", excerpt(&f)))?;
+        let start = outage_start(&f)?;
+        f.stop()?;
+        if cold {
+            std::fs::remove_file(f.state.join("health.json"))?;
+        } else {
+            assert!(f.state.join("health.json").exists(), "the checkpoint is kept");
+        }
+        f.start(&t)?;
+        f.wait_status(&t, "the status socket", Duration::from_secs(30), |_| true)
+            .with_context(|| f.log())?;
+        f.wait_event(0, "daemon_started", "", 1, Duration::from_secs(30))
+            .with_context(|| f.log())?;
+        assert_eq!(
+            outage_start(&f)?,
+            start,
+            "{what}: the outage stays open from the first run"
+        );
+        std::thread::sleep(Duration::from_secs(4));
+        let events = f.events()?;
+        assert!(
+            !events
+                .iter()
+                .any(|(_, k, _)| k == "outage_started" || k == "outage_ended"),
+            "{what}: no second start and no end by optimism or checkpoint: {events:?}\n{}",
+            excerpt(&f)
+        );
+        assert_eq!(outage_start(&f)?, start, "{what}: still the first run's start");
+        restore_everything(&t)?;
+        f.wait_event(0, "outage_ended", "", 1, Duration::from_secs(30))
+            .with_context(|| format!("{what}: {:?}\n{}", f.events(), excerpt(&f)))?;
+        let ended = f
+            .events_json(0)?
+            .into_iter()
+            .find(|e| e["type"] == "outage_ended")
+            .context("outage_ended")?;
+        assert_eq!(ended["start"], start.as_str(), "{what}: the first run's start: {ended}");
+        f.wait_status(&t, "no outage in the status", Duration::from_secs(5), |s| {
+            s["notifications"]["outage"].is_null()
+        })?;
+        wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(15))?;
+    }
     Ok(())
 }

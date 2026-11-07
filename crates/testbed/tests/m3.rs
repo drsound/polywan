@@ -21,25 +21,6 @@ use testbed::{Outcome, Topology};
 mod common;
 use common::*;
 
-/// An IPv4 configuration over A and B with `extra` appended.
-fn with(extra: &str) -> String {
-    polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", extra)
-}
-
-/// A `[notify.email]` table from `from` to `to`, with `more` keys.
-fn email(from: &str, to: &[&str], more: &str) -> String {
-    let to: Vec<String> = to.iter().map(|a| format!("\"{a}\"")).collect();
-    format!("[notify.email]\nfrom = \"{from}\"\nto = [{}]\n{more}", to.join(", "))
-}
-
-/// `[notify]` with the `notify` keys, and email from router@example.com to
-/// `to` through `sendmail` with `more` (keys of `[notify.email]`, then
-/// other tables).
-fn notify_email(sendmail: &std::path::Path, notify: &str, to: &[&str], more: &str) -> String {
-    let more = format!("sendmail = \"{}\"\n{more}", sendmail.display());
-    format!("[notify]\n{notify}{}", email("router@example.com", to, &more))
-}
-
 /// AS-20, email variants: the SMTP keys of earlier drafts, malformed
 /// addresses and header injection attempts are refused by offline
 /// `check-config`, on reload (the running configuration stays) and at
@@ -1611,64 +1592,6 @@ fn as25_hooks_run_bounded_and_detached() -> Result<()> {
     f.wait_log(&t, "hook failed", 1, Duration::from_secs(5))?;
     assert!(f.log().contains("end=timed out"), "{}", f.log());
     t.carrier_up(Uplink::B)?;
-    Ok(())
-}
-
-/// The event types that email selects by default (FR-MAIL-2).
-const MAILED: [&str; 12] = [
-    "daemon_started",
-    "daemon_stopping",
-    "config_reloaded",
-    "reload_failed",
-    "path_state_changed",
-    "active_set_changed",
-    "uplink_drained",
-    "uplink_undrained",
-    "status_degraded",
-    "status_recovered",
-    "outage_started",
-    "outage_ended",
-];
-
-/// Waits until every event after sequence number `after` of the types
-/// `kinds` is in a message that the stub accepted: none waits in a batch
-/// or for a retry.
-fn wait_mailed(t: &Topology, f: &polywan::Polywan, stub: &Stub, after: u64, kinds: &[&str]) -> Result<()> {
-    t.wait_for("the emails of the events", Duration::from_secs(20), || {
-        let bodies: String = stub
-            .calls()?
-            .into_iter()
-            .filter(|c| c.mode == "accept")
-            .filter_map(|c| Some(c.message?.body))
-            .collect();
-        Ok(f.events()?
-            .iter()
-            .filter(|(seq, kind, _)| *seq > after && kinds.contains(&kind.as_str()))
-            .all(|(_, kind, l)| bodies.contains(&format!("{} {kind}", l.split(' ').next().unwrap_or("")))))
-    })
-    .map(|_| ())
-}
-
-/// Every event after `after` of the types `kinds` is in exactly one
-/// message the stub accepted: none sent twice (package 13b measured that
-/// a slow start can split the startup's events across two batches, each
-/// event once: FR-MAIL-2's coalescing, with these cases' 1 s window).
-fn assert_mailed_once(f: &polywan::Polywan, stub: &Stub, after: u64, kinds: &[&str]) -> Result<()> {
-    let bodies: Vec<String> = stub
-        .calls()?
-        .into_iter()
-        .filter(|c| c.mode == "accept")
-        .filter_map(|c| Some(c.message?.body))
-        .collect();
-    for (_, kind, l) in f
-        .events()?
-        .iter()
-        .filter(|(seq, kind, _)| *seq > after && kinds.contains(&kind.as_str()))
-    {
-        let line = format!("{} {kind}", l.split(' ').next().unwrap_or(""));
-        let n = bodies.iter().filter(|b| b.contains(&line)).count();
-        anyhow::ensure!(n == 1, "{line} in {n} accepted messages: {bodies:?}");
-    }
     Ok(())
 }
 
