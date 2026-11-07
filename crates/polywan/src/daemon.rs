@@ -8683,7 +8683,7 @@ impl Daemon {
             identified: self.table_names(),
             transports,
             local,
-            windows: self.windows.windows(),
+            windows: self.table_windows(),
             offload: self.nft_inputs.offload.clone(),
         };
         if inputs != self.nft_inputs {
@@ -8766,6 +8766,7 @@ impl Daemon {
         }
         self.planned = true;
         let before = (!new_paths.is_empty()).then(|| plan::plan(&self.cfg, &plan::without(&input, &new_paths)));
+        let before = self.portal_before(before, &desired);
         let families: Vec<Family> = Family::ALL.into_iter().filter(|f| self.cfg.manages(*f)).collect();
         // The transport selectors whose elements the applied table holds
         // (FR-REC-2): none while it is missing (design note 7 D5).
@@ -8949,6 +8950,23 @@ impl Daemon {
             Err(mpsc::error::TrySendError::Full(_)) => self.dirty = true,
             Err(mpsc::error::TrySendError::Closed(_)) => self.lost(),
         }
+    }
+
+    /// FR-KS-4 (Fable PK12-F8): with the kill switch on in managed mode,
+    /// the portal-login window's route (T + 96) follows its authorisation:
+    /// it is left out of the state before the nftables step until the
+    /// installed table holds the window's element, unexpired, so that the
+    /// diff installs it after the table; a valid authorisation lets an
+    /// extension keep it, and withdrawals stay early.
+    fn portal_before(&self, before: Option<plan::Desired>, desired: &plan::Desired) -> Option<plan::Desired> {
+        let id = self.portal.uplink()?;
+        if self.portal_authorised(id) != Some(false) {
+            return before;
+        }
+        let mut b = before.unwrap_or_else(|| desired.clone());
+        let table = self.layout.portal_table();
+        b.routes.retain(|k, _| k.1 != table);
+        Some(b)
     }
 
     /// FR-KS-12's local networks from the view (design note 9 D12), which
@@ -11409,6 +11427,8 @@ impl Daemon {
         // (design note 11 D8), after the table's installation if in flight.
         self.inspect_nft(false);
         loop {
+            // FR-PORTAL-2: a window at its end ends before the pass.
+            self.check_portal();
             // FR-PROBE-4: due rounds start before the pass, and again after
             // it for the triggers it found (PK12-D19).
             self.dispatch_rounds();
@@ -11486,6 +11506,8 @@ impl Daemon {
                 .chain(
                     self.windows
                         .next_deadline()
+                        .into_iter()
+                        .chain(self.portal.next_deadline())
                         .map(|d| Instant::now() + Duration::from_millis(d.saturating_sub(now_ms()))),
                 )
                 .chain(
@@ -11622,6 +11644,7 @@ impl Daemon {
         }
         let closed = self.windows.stop();
         self.pending_events.extend(closed);
+        self.pending_events.extend(self.portal.end(PortalEndReason::Stopped));
         info!("daemon_stopping");
         self.pending_events
             .push(NewEvent::new(EventBody::daemon_stopping(), "polywan is stopping"));
