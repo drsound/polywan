@@ -10743,6 +10743,8 @@ impl Daemon {
     /// requested from the Observer, the inspection of the nftables table,
     /// the repair of whatever both show missing.
     fn full_reconciliation(&mut self) {
+        // The scenarios tell a held repair made here from an immediate one.
+        debug!("full reconciliation started");
         if self.reload.is_none() && !std::mem::replace(&mut self.file_check, true) {
             let default = PathBuf::from(config::DEFAULT_PATH);
             self.lanes.check_config_file(

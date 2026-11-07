@@ -996,13 +996,17 @@ per_family!(as17_third_party_deletions_are_repaired);
 /// lead to `ownership_conflict` and later recovery (FR-COEX-3, FR-COEX-4).
 fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
     let t = build();
-    let f = t.start_polywan(&polywan::config(
+    let mut f = t.prepare_polywan(&polywan::config(
         &ab(),
         stack_families(fam),
         &HealthSpec::fast(),
         "reconcile_interval = \"10s\"",
         "",
     ))?;
+    // The conflict's report reads the held repairs and the full
+    // reconciliations, logged at debug level.
+    f.set_env("POLYWAN_LOG", "debug");
+    f.start(&t)?;
     f.wait_installed(&t)?;
     let rules = polywan_rules(&t, fam)?;
     // In the dual-stack variant, IPv4's rules are left alone.
@@ -1086,7 +1090,11 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
     assert_eq!(t.leaks(fam)?, 0, "no leak while the landing was missing");
     // Repeated deletions: after the fourth rule removal in five minutes (the
     // balancing rule and the landing above count) immediate repairs stop
-    // until a full reconciliation.
+    // until a full reconciliation. They start just after one, so that the
+    // next (10 s later) falls outside the window checked below.
+    let full = "full reconciliation started";
+    let logged = f.log().matches(full).count();
+    f.wait_log(&t, full, logged + 1, Duration::from_secs(12))?;
     for n in 1..=2 {
         r.ip(&format!("{flag} rule del pref 1699"))?;
         if n < 2 {
@@ -1097,16 +1105,33 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
     }
     f.wait_log(&t, "ownership_conflict", 1, Duration::from_secs(3))?;
     let seen = std::time::SystemTime::now();
-    std::thread::sleep(Duration::from_millis(1500));
-    if polywan_rules(&t, fam)? == rules {
-        // A repair in the window is immediate (a defect) unless a full
-        // reconciliation (every 10 s from the start, its repairs logged as
-        // applied operations) fell in it: the log's times tell.
-        anyhow::bail!(
-            "no immediate repair during the conflict: the final guard back within 1.5 s of the conflict seen at {:?} (UTC, since the epoch)\n{}",
+    // The guard watched for 1.5 s. A repair in the window is immediate (a
+    // defect, or a repair planned before the fourth removal was seen)
+    // unless a full reconciliation (the periodic one, or one after lost
+    // notifications) made it: the daemon logs one before its pass, and the
+    // log is read before each look at the rules (register G2, G6 min).
+    let window = Instant::now();
+    let mut back = None;
+    while window.elapsed() < Duration::from_millis(1500) {
+        let log = f.log();
+        if polywan_rules(&t, fam)? == rules {
+            back = Some((window.elapsed(), log));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if let Some((after, log)) = back {
+        let conflict = log
+            .find("immediate repairs stop")
+            .context("the conflict in the daemon's log")?;
+        let reconciled = log[conflict..].contains(full);
+        anyhow::ensure!(
+            reconciled,
+            "no immediate repair during the conflict: the final guard back {after:?} after the conflict seen at {:?} (UTC, since the epoch), with no full reconciliation logged since the conflict\n{}",
             seen.duration_since(std::time::UNIX_EPOCH).unwrap_or_default(),
             f.log()
         );
+        eprintln!("MEASURE as17 conflict: the guard back {after:?} after the conflict, made by a full reconciliation");
     }
     t.wait_for(
         "the final guard back at a full reconciliation",
