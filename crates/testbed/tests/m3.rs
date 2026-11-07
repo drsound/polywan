@@ -839,10 +839,12 @@ fn api_status_and_events_through_the_sockets() -> Result<()> {
             .all(|p| p["state"] == "up" && p["ready"] == true && p["source"].is_string()),
         "{s}"
     );
+    // FR-EV-1: `daemon_started` comes with readiness, after the events of
+    // the initial reconciliation (package 13, Codex PK13-D7), and once.
     let events = f.events()?;
     assert_eq!(
-        events.first().map(|e| e.1.as_str()),
-        Some("daemon_started"),
+        events.iter().filter(|e| e.1 == "daemon_started").count(),
+        1,
         "{events:?}"
     );
     assert!(
@@ -1665,9 +1667,18 @@ fn as25_sendmail_failures_are_bounded_and_retried() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
-    // The startup batch.
-    let calls = stub.wait_calls(&t, 1, Duration::from_secs(10))?;
-    let first = &calls[0];
+    // The startup's email: `daemon_started` comes with readiness, possibly
+    // after a first batch of the initial reconciliation's events (FR-EV-1).
+    wait_mailed(&t, &f, &stub, 0, &MAILED)?;
+    let calls = stub.calls()?;
+    let first = calls
+        .iter()
+        .find(|c| {
+            c.message
+                .as_ref()
+                .is_some_and(|m| m.body.contains(" daemon_started: polywan "))
+        })
+        .context("the startup message")?;
     assert_eq!(
         first.args,
         ["-i", "-f", "router@example.com", "admin@example.com", "noc@example.org"]
@@ -1795,13 +1806,15 @@ fn as25_sendmail_retries_follow_reloads() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
-    old.wait_calls(&t, 1, Duration::from_secs(10))?;
+    // Every startup email out, so that the hang goes to the drain's.
+    wait_mailed(&t, &f, &old, 0, &MAILED)?;
     old.script(&[Mode::Hang])?;
+    let startup = old.calls()?.len();
     succeeded(f.drain("a", true, false)?)?;
     // Its message read (it hangs after reading).
-    let calls = old.wait_calls(&t, 2, Duration::from_secs(10))?;
-    let pid = calls[1].pid;
-    let id = calls[1].header("Message-ID").context("Message-ID")?;
+    let calls = old.wait_calls(&t, startup + 1, Duration::from_secs(10))?;
+    let pid = calls[startup].pid;
+    let id = calls[startup].header("Message-ID").context("Message-ID")?;
     // While it runs, the path and the recipients change.
     f.reload_with(&email(&new, &["ops@example.net"]))?;
     // It ends at its deadline, with the old path; the retry takes the new
@@ -1817,7 +1830,7 @@ fn as25_sendmail_retries_follow_reloads() -> Result<()> {
     let m = retry.message.as_ref().context("message")?;
     assert_eq!(m.header("To"), Some("ops@example.net"));
     assert!(m.body.contains(" uplink_drained a: "), "{}", m.body);
-    assert_eq!(old.calls()?.len(), 2, "nothing more through the old path");
+    assert_eq!(old.calls()?.len(), startup + 1, "nothing more through the old path");
     // A failing submission, then email removed: the retry is discarded.
     new.script(&[Mode::Exit(75)])?;
     let before = new.calls()?.len();
@@ -1865,7 +1878,7 @@ fn as25_notification_tests() -> Result<()> {
     f.set_env("POLYWAN_TEST_MAIL_TIMES", "500,5000");
     f.start(&t)?;
     f.wait_installed(&t)?;
-    stub.wait_calls(&t, 1, Duration::from_secs(10))?;
+    wait_mailed(&t, &f, &stub, 0, &MAILED)?;
     // A test outlasting the ordinary deadline, and a second one meanwhile:
     // once the first runs its hooks.
     let started = Instant::now();
@@ -1958,7 +1971,7 @@ fn as07_flapping_coalescing_and_the_hourly_limit() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
-    stub.wait_calls(&t, 1, Duration::from_secs(10))?;
+    wait_mailed(&t, &f, &stub, 0, &MAILED)?;
     let start = f.latest_event()?;
     for i in 0..15 {
         t.carrier_down(Uplink::B)?;
