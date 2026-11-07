@@ -60,6 +60,14 @@ pub fn tailscale_socket(default: &str) -> std::path::PathBuf {
     std::env::var_os("POLYWAN_TEST_TAILSCALE_SOCKET").map_or_else(|| default.into(), Into::into)
 }
 
+/// `POLYWAN_TEST_MANAGERS`: a control file holding the managers' view as
+/// JSON, which the managers' reader reads instead of the system bus
+/// (design note 12 D11, Fable PK12-F11): namespace scenarios run no bus.
+#[cfg(feature = "test-hooks")]
+pub fn managers_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("POLYWAN_TEST_MANAGERS").map(Into::into)
+}
+
 /// `POLYWAN_TEST_GATEWAY_WARNING_MS`: the delay of the FR-SYS-3 warning about a
 /// missing IPv6 gateway, in milliseconds, instead of `default`, so that a
 /// scenario need not wait for it.
@@ -367,6 +375,11 @@ pub fn boottime_shift_ms() -> u64 {
 #[cfg(not(feature = "test-hooks"))]
 pub fn suspended_ms() -> u64 {
     0
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn managers_file() -> Option<std::path::PathBuf> {
+    None
 }
 
 #[cfg(not(feature = "test-hooks"))]
