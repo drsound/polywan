@@ -2204,7 +2204,7 @@ async fn end_windows(cfg: &Resolved, layout: Layout, system: &System, client: &C
     }
 }
 
-/// Whether the offload objects the kernel may hold keep another device
+/// Whether `held`, the flowtable the kernel may hold, keeps another device
 /// hooked under `dev`'s name (FR-DISC-1, AS-82): the flowtable applied
 /// lists the name with the index of a device that still exists, which Linux
 /// 6.1 and 6.12 keep hooked when it is renamed away (measured). An index
@@ -2216,15 +2216,12 @@ async fn end_windows(cfg: &Resolved, layout: Layout, system: &System, client: &C
 /// index reused by another device (rare) holds until then too, a liveness cost
 /// only, the path being held on the closed side (security review, Low).
 fn hooked_elsewhere(
-    flowtable: Option<&nft::Flowtable>,
-    may_hold: bool,
+    held: Option<&nft::Flowtable>,
     dev: &crate::identify::Device,
     links: &BTreeMap<u32, crate::netlink::msg::ObservedLink>,
 ) -> bool {
-    may_hold
-        && flowtable
-            .and_then(|f| f.incarnation(&dev.name))
-            .is_some_and(|i| i != dev.index && links.contains_key(&i))
+    held.and_then(|f| f.incarnations.get(&dev.name))
+        .is_some_and(|i| *i != dev.index && links.contains_key(i))
 }
 
 /// Whether two tables are equal; the same allocation first, since the
@@ -7487,6 +7484,13 @@ impl Daemon {
             (Some((_, a)), None) => a.clone(),
             (None, _) => BTreeSet::new(),
         };
+        // The table whose flowtable the kernel may hold, for the identity
+        // barrier.
+        let held = self
+            .nft_applied
+            .as_ref()
+            .filter(|_| self.offload.may_hold)
+            .map(|(t, _)| Arc::clone(t));
         let mut restored = Vec::new();
         for (key, raw) in discovered {
             let previous = self.paths.get(&key).and_then(|p| p.discovered.as_ref());
@@ -7511,11 +7515,17 @@ impl Daemon {
                 // A device that took a name the table held: the offload
                 // objects re-created for it (FR-DISC-1, AS-82; design note
                 // 12, "The takeover barrier").
-                let flowtable = self.nft_applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref());
-                let hooked = self
-                    .identification
-                    .device(crate::identify::Block::Uplink(key.uplink))
-                    .is_some_and(|dev| hooked_elsewhere(flowtable, self.offload.may_hold, dev, &self.system.links));
+                let hooked = named
+                    && self
+                        .identification
+                        .device(crate::identify::Block::Uplink(key.uplink))
+                        .is_some_and(|dev| {
+                            hooked_elsewhere(
+                                held.as_ref().and_then(|t| t.flowtable.as_ref()),
+                                dev,
+                                &self.system.links,
+                            )
+                        });
                 if named && !hooked {
                     self.identity_pending.remove(&key);
                 } else if d.ready.is_ok() {
@@ -8809,7 +8819,7 @@ impl Daemon {
         let repair = managed
             && self.cfg.routing.overlay_kill_switch
             && (self.nft_missing || overrun_ready)
-            && self.nft_applied.as_ref().is_some_and(|(t, _)| t.same_structure(&table))
+            && self.nft_applied.as_ref().is_some_and(|(t, _)| t.same_listing(&table))
             && !self.backing_off(NFT_ATTEMPT);
         if !self.confirm.is_empty() || self.rules_reread.is_some() || self.rules_flight.is_some() {
             debug!(tables = ?self.confirm, rules = self.rules_reread.is_some() || self.rules_flight.is_some(), "pass waits for a confirming read");
@@ -9372,10 +9382,7 @@ impl Daemon {
             let (a, t) = (applied.without_offload(), table.without_offload());
             let core_same = a.same_structure(&t);
             let except = core_same && a.drifted_sets(&t).is_empty();
-            // The objects differ in structure or in the devices they hook
-            // (Codex PK12T-C5): the elements first, as applied's objects.
-            let objects_differ = !applied.same_structure(&table) || applied.flowtable != table.flowtable;
-            if !except && core_same && objects_differ {
+            if !except && core_same && !applied.same_structure(&table) {
                 let core = Arc::new(applied.with_elements_of(&table));
                 if let c @ nft::Change::Elements(..) = nft::Change::between(Some(applied), &core, false) {
                     debug!("the core's elements and the offload objects changed: the elements first");
@@ -12022,26 +12029,25 @@ mod tests {
         };
         let swapped: BTreeMap<u32, _> = [(2, link(2, "lan")), (5, link(5, "wanq")), (9, link(9, "wana"))].into();
         let recreated: BTreeMap<u32, _> = [(2, link(2, "lan")), (9, link(9, "wana"))].into();
-        assert!(hooked_elsewhere(Some(&flowtable(5)), true, &dev, &swapped));
+        assert!(hooked_elsewhere(Some(&flowtable(5)), &dev, &swapped));
         assert!(
-            !hooked_elsewhere(Some(&flowtable(5)), true, &dev, &recreated),
+            !hooked_elsewhere(Some(&flowtable(5)), &dev, &recreated),
             "the old device is gone"
         );
         assert!(
-            !hooked_elsewhere(Some(&flowtable(5)), false, &dev, &swapped),
-            "no flowtable held"
-        );
-        assert!(
-            !hooked_elsewhere(Some(&flowtable(9)), true, &dev, &swapped),
+            !hooked_elsewhere(Some(&flowtable(9)), &dev, &swapped),
             "re-created for it"
         );
-        assert!(!hooked_elsewhere(None, true, &dev, &swapped), "no flowtable applied");
+        assert!(
+            !hooked_elsewhere(None, &dev, &swapped),
+            "no flowtable the kernel may hold"
+        );
         let other = crate::identify::Device {
             name: "wanb".into(),
             ..dev
         };
         assert!(
-            !hooked_elsewhere(Some(&flowtable(5)), true, &other, &swapped),
+            !hooked_elsewhere(Some(&flowtable(5)), &other, &swapped),
             "a name not listed"
         );
     }

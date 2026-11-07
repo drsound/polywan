@@ -5047,12 +5047,7 @@ fn table_handle(t: &Topology) -> Result<String> {
 
 /// Whether a's IPv4 path is ready (FR-DISC-1's barrier).
 fn a4_ready(f: &Polywan) -> Result<bool> {
-    let s = f.status()?;
-    Ok(s["paths"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|p| p["uplink"] == "a" && p["family"] == "ipv4" && p["ready"] == true))
+    Ok(polywan::path(&f.status()?, "a", Family::V4)["ready"] == true)
 }
 
 /// AS-82's "an uplink identified by `interface` whose device is renamed

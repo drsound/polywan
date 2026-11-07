@@ -173,13 +173,15 @@ pub fn plan(
             };
             plan.ends.insert(i.name.clone(), end);
         }
-        plan.incarnations = inputs
-            .links
-            .values()
-            .filter(|l| plan.devices.contains(&l.name))
-            .map(|l| (l.name.clone(), l.index))
-            .collect();
-        (!plan.pairs().is_empty()).then_some(plan)
+        (!plan.pairs().is_empty()).then(|| {
+            plan.incarnations = inputs
+                .links
+                .values()
+                .filter(|l| plan.devices.contains(&l.name))
+                .map(|l| (l.name.clone(), l.index))
+                .collect();
+            plan
+        })
     };
     Plan {
         inactive,

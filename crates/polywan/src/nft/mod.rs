@@ -198,9 +198,23 @@ impl Table {
     /// transaction (design note 7 D3, CG-R7). A generated record or
     /// evidence set has no elements (the ruleset writes them).
     pub fn same_structure(&self, other: &Table) -> bool {
+        self.flowtable == other.flowtable && self.same_besides_flowtable(other)
+    }
+
+    /// [`Table::same_structure`] as the kernel lists it: the flowtable's
+    /// incarnations aside (the devices its names hooked when planned,
+    /// FR-DISC-1), which a change of the objects alone follows. For the
+    /// decisions that only what the kernel shows matters to (the kill
+    /// switch's repair priority, a retirement of the installed objects;
+    /// Fable PK12T-F1), never for an elements transaction (Codex PK12T-C5).
+    pub fn same_listing(&self, other: &Table) -> bool {
+        self.flowtable.as_ref().map(Flowtable::listed) == other.flowtable.as_ref().map(Flowtable::listed)
+            && self.same_besides_flowtable(other)
+    }
+
+    fn same_besides_flowtable(&self, other: &Table) -> bool {
         self.mask == other.mask
             && self.counters == other.counters
-            && self.flowtable.as_ref().map(Flowtable::listed) == other.flowtable.as_ref().map(Flowtable::listed)
             && self.chains == other.chains
             && self.sets.len() == other.sets.len()
             && self.sets.iter().zip(&other.sets).all(|(a, b)| {
@@ -670,11 +684,7 @@ impl Change {
     /// altered, or its notifications lost).
     pub fn between(applied: Option<&Table>, desired: &Arc<Table>, repair: bool) -> Change {
         match applied {
-            // The incarnations are no part of the structure, but an
-            // elements transaction never re-creates the flowtable: one that
-            // must hook another device is not an elements change (Codex
-            // PK12T-C5).
-            Some(t) if !repair && t.same_structure(desired) && t.flowtable == desired.flowtable => {
+            Some(t) if !repair && t.same_structure(desired) => {
                 let sets = t.drifted_sets(desired);
                 if sets.is_empty() {
                     Change::Replace(Arc::clone(desired))
@@ -704,7 +714,7 @@ impl Change {
         let installed = !repair
             && applied.is_some_and(|t| {
                 std::ptr::eq(t, &**desired)
-                    || (t.same_structure(desired)
+                    || (t.same_listing(desired)
                         && t.sets
                             .iter()
                             .zip(&desired.sets)

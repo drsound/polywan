@@ -548,11 +548,24 @@ pub fn lists_flowtable(listing: &Value) -> bool {
         .into_iter()
         .flatten()
         .filter_map(|o| o.get("flowtable"))
-        .any(|f| {
-            f.get("family").and_then(Value::as_str) == Some("inet")
-                && f.get("table").and_then(Value::as_str) == Some(nft::TABLE)
-                && f.get("name").and_then(Value::as_str) == Some(nft::FLOWTABLE)
-        })
+        .any(ours)
+}
+
+/// Whether a listed flowtable object is PolyWAN's.
+fn ours(f: &Value) -> bool {
+    f.get("family").and_then(Value::as_str) == Some("inet")
+        && f.get("table").and_then(Value::as_str) == Some(nft::TABLE)
+        && f.get("name").and_then(Value::as_str) == Some(nft::FLOWTABLE)
+}
+
+/// A listed flowtable's devices: a single device is a string in the JSON
+/// listing, several are an array (S2 F14).
+fn devices_of(dev: Option<&Value>) -> Vec<String> {
+    match dev {
+        Some(Value::String(d)) => vec![d.clone()],
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The kernel's interfaces by index, read twice around `read`: `None`
@@ -599,22 +612,15 @@ pub fn devices_followed(
     incarnations: &BTreeMap<String, u32>,
     names: &BTreeMap<u32, String>,
 ) -> bool {
+    // The listing with PolyWAN's flowtable's devices taken out, and them.
     fn masked(v: &Value) -> Option<(Value, BTreeSet<String>)> {
         let mut v = v.clone();
         let mut devices = None;
         for o in v.get_mut("nftables")?.as_array_mut()? {
-            let Some(Value::Object(f)) = o.get_mut("flowtable") else {
-                continue;
-            };
-            let ours = f.get("family").and_then(Value::as_str) == Some("inet")
-                && f.get("table").and_then(Value::as_str) == Some(nft::TABLE)
-                && f.get("name").and_then(Value::as_str) == Some(nft::FLOWTABLE);
-            if ours {
-                devices = Some(match f.remove("dev") {
-                    Some(Value::String(d)) => BTreeSet::from([d]),
-                    Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
-                    _ => BTreeSet::new(),
-                });
+            if o.get("flowtable").is_some_and(ours)
+                && let Some(Value::Object(f)) = o.get_mut("flowtable")
+            {
+                devices = Some(devices_of(f.remove("dev").as_ref()).into_iter().collect());
             }
         }
         Some((v, devices?))
@@ -1137,11 +1143,7 @@ pub fn flowtable_devices(ruleset: &Value) -> Vec<(String, String)> {
             ft.get("table").and_then(Value::as_str).unwrap_or("?"),
             ft.get("name").and_then(Value::as_str).unwrap_or("?")
         );
-        match ft.get("dev") {
-            Some(Value::String(d)) => v.push((name, d.clone())),
-            Some(Value::Array(a)) => v.extend(a.iter().filter_map(Value::as_str).map(|d| (name.clone(), d.to_owned()))),
-            _ => {}
-        }
+        v.extend(devices_of(ft.get("dev")).into_iter().map(|d| (name.clone(), d)));
     }
     v
 }

@@ -1387,10 +1387,10 @@ fn a_downlink_without_its_device_matches_nothing() {
 }
 
 /// FR-DISC-1, AS-82: another device under a listed name changes the
-/// objects' incarnations only: the table differs (the objects alone are
-/// re-created) while its structure, what the kernel lists, does not (the
-/// kill switch's repair priority and the retirement see none, Fable
-/// PK12T-F1).
+/// objects' incarnations only: the structure differs (the objects alone are
+/// re-created, never by an elements transaction, Codex PK12T-C5) while
+/// what the kernel lists does not (the kill switch's repair priority and
+/// the retirement see none, Fable PK12T-F1).
 #[test]
 fn an_incarnation_changes_the_objects_not_the_structure() {
     let (cfg, mut snap) = offload_golden();
@@ -1400,10 +1400,14 @@ fn an_incarnation_changes_the_objects_not_the_structure() {
     snap.offload.as_mut().unwrap().incarnations.insert("wana".into(), 99);
     let after = Arc::new(generate(&cfg, &snap));
     assert_ne!(*before, *after);
-    assert!(before.same_structure(&after));
+    assert!(
+        !before.same_structure(&after),
+        "an elements transaction cannot follow it"
+    );
+    assert!(before.same_listing(&after), "what the kernel lists is the same");
     assert!(before.same_except_offload(&after));
     assert_eq!(before.render(0), after.render(0));
-    assert_eq!(after.flowtable.as_ref().unwrap().incarnation("wana"), Some(99));
+    assert_eq!(after.flowtable.as_ref().unwrap().incarnations.get("wana"), Some(&99));
     assert!(matches!(
         Change::retirement(Some(&before), &after, false),
         Some(Change::Retire(_))

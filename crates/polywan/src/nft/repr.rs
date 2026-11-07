@@ -69,9 +69,9 @@ pub struct Flowtable {
     /// The managed families, whose connections are admitted; not rendered.
     pub families: Vec<Family>,
     /// The ifindex of each listed device when planned
-    /// ([`super::OffloadPlan::incarnations`]); not rendered, and no part
-    /// of the structure ([`Table::same_structure`]): only of the table's
-    /// equality, which makes the objects alone change.
+    /// ([`super::OffloadPlan::incarnations`]); not rendered, nor listed
+    /// ([`Table::same_listing`]), but part of the structure: another device
+    /// under a listed name re-creates the objects.
     pub incarnations: BTreeMap<String, u32>,
 }
 
@@ -788,11 +788,6 @@ impl Flowtable {
     /// flowtable, without the incarnations.
     pub fn listed(&self) -> (&[String], &[String], &[Family]) {
         (&self.devices, &self.inputs, &self.families)
-    }
-
-    /// The ifindex `name` was listed with, if it is listed.
-    pub fn incarnation(&self, name: &str) -> Option<u32> {
-        self.incarnations.get(name).copied()
     }
 
     fn render(&self) -> String {
