@@ -3472,3 +3472,62 @@ fn vm_portal_window_across_a_suspend() {
         },
     );
 }
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_permanent_mac_uplink_follows_a_rename() {
+    // AS-82's rename and AS-79's (FR-DISC-1, FR-FW-5, FR-REC-2), the release
+    // build: line A identified by its NIC's permanent address
+    // (`permanent_mac`), with the kill switch on (an absent overlay
+    // declared) and offload as configured by default. A's NIC is renamed
+    // (down, a new name, up, as a device plugged into another port comes
+    // back): the uplink follows the device under its new name, the table
+    // names it, and once the line's IPv4 default is back (the test adds it,
+    // standing for the DHCP client, which ifupdown bound to the old name;
+    // IPv6's comes from the Router Advertisements) A is balanced again
+    // under the new name; the status shows the matched device.
+    each_where(
+        "vm_permanent_mac_uplink_follows_a_rename",
+        |c| c.mode == Mode::Router && c.lines == Manager::Ifupdown,
+        |m, c| {
+            install_polywan(m, c)?;
+            let mac = Nic::router(11).mac_lower();
+            let config = testbed::polywan::config(
+                &[UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B)],
+                &Family::ALL,
+                &HealthSpec::fast(),
+                "overlay_kill_switch = true",
+                "[[overlay]]\ninterface = \"wg9\"\n",
+            )
+            .replace("interface = \"wana\"", &format!("permanent_mac = \"{mac}\""));
+            ensure!(config.contains("permanent_mac"), "{config}");
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            balancing(m, &["wana", "wanb"], "identified by its permanent address")?;
+            let gateway = m.sh("ip -4 route show default dev wana | awk '{print $3; exit}'")?.trim().to_owned();
+            ensure!(!gateway.is_empty(), "A's IPv4 gateway");
+            let renamed = Instant::now();
+            m.sh("ip link set wana down && ip link set wana name wanx && ip link set wanx up")?;
+            m.sh(&format!("ip route replace default via {gateway} dev wanx metric 100"))?;
+            let s = m.wait_for(
+                "the uplink follows its device's new name",
+                Duration::from_secs(30),
+                Duration::from_millis(500),
+                || {
+                    let s = guest_status(m)?;
+                    let a = s["uplinks"].as_array().into_iter().flatten().find(|u| u["name"] == "a").cloned();
+                    Ok(a.filter(|a| a["interface"] == "wanx").map(|_| s))
+                },
+            )?;
+            eprintln!(
+                "{}: followed in {:?}: {}",
+                m.name(),
+                renamed.elapsed(),
+                s["uplinks"].as_array().into_iter().flatten().find(|u| u["name"] == "a").map(ToString::to_string).unwrap_or_default()
+            );
+            balancing(m, &["wanb", "wanx"], "after the rename")?;
+            let table = m.sh("nft list table inet polywan")?;
+            ensure!(table.contains("\"wanx\"") && !table.contains("\"wana\""), "the table names the new name only");
+            Ok(())
+        },
+    );
+}
