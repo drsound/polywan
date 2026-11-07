@@ -1231,3 +1231,241 @@ fn as85_startup_outages() -> Result<()> {
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------
+// Hooks (package 13c: FR-HOOK-2, FR-HOOK-3).
+
+/// AS-93 (FR-HOOK-2, hook part): one recording hook for every type gets an
+/// event with an uplink and a family and no code (a path going down) and an
+/// event with a code (`detection_changed` of a foreign rule before
+/// PolyWAN's range): `POLYWAN_OBJECT` is `KIND:NAME` of the event's object,
+/// `POLYWAN_UPLINK` and `POLYWAN_FAMILY` are set exactly when the object
+/// has them, `POLYWAN_CODE` exactly when the event has `code`,
+/// `POLYWAN_REASON` exactly when it has `reason`, no other `POLYWAN_*`
+/// variable, `PATH` as specified and nothing else in the environment (but
+/// what the shell running the hook adds, as in AS-25), and the input is the
+/// ring's event: checked for every run the hook had.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as93_hooks_get_the_object_and_the_code() -> Result<()> {
+    let t = build();
+    let hook = RecordingHook::new(&t, "hook")?;
+    let f = t.start_polywan(&with(&hook.table(None)))?;
+    f.wait_installed(&t)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
+    let cursor = f.latest_event()?;
+    t.carrier_down(Uplink::B)?;
+    f.wait_event(cursor, "path_state_changed", "", 1, Duration::from_secs(10))?;
+    t.carrier_up(Uplink::B)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(15))?;
+    t.router().sh("ip rule add priority 50 lookup 1234")?;
+    f.wait_event(cursor, "detection_changed", "", 1, Duration::from_secs(10))?;
+    t.router().sh("ip rule del priority 50")?;
+    let code = ::polywan::doc::Code::ForeignRuleBeforeRange;
+    let mut records = Vec::new();
+    t.wait_for("the hook's runs", Duration::from_secs(15), || {
+        records = hook.records()?;
+        Ok(records
+            .iter()
+            .any(|r| r.event["type"] == "path_state_changed" && r.event["new"] == "down")
+            && records
+                .iter()
+                .any(|r| r.event["type"] == "detection_changed" && r.event["code"] == code.as_str()))
+    })?;
+    // The same event as the ring's (FR-HOOK-2: FR-EV-2's JSON on stdin).
+    let ring = f.events_json(0)?;
+    for r in &records {
+        assert_hook_environment(r).with_context(|| format!("{:#}", r.event))?;
+        let e = ring
+            .iter()
+            .find(|e| e["seq"] == r.event["seq"])
+            .with_context(|| format!("no event of the ring for {:#}", r.event))?;
+        assert_eq!(e, &r.event, "the hook's input is the ring's event");
+    }
+    let down = records
+        .iter()
+        .find(|r| r.event["type"] == "path_state_changed" && r.event["new"] == "down")
+        .context("the path event")?;
+    let object = &down.event["object"];
+    assert_eq!(object["uplink"], "b", "{down:#?}");
+    assert_eq!(down.env.get("POLYWAN_UPLINK").map(String::as_str), Some("b"));
+    assert_eq!(down.env.get("POLYWAN_FAMILY").map(String::as_str), Some("ipv4"));
+    assert!(!down.env.contains_key("POLYWAN_CODE"), "{down:#?}");
+    let found = records
+        .iter()
+        .find(|r| r.event["type"] == "detection_changed" && r.event["code"] == code.as_str())
+        .context("the detection event")?;
+    assert_eq!(
+        found.env.get("POLYWAN_CODE").map(String::as_str),
+        Some(code.as_str()),
+        "{found:#?}"
+    );
+    assert_eq!(found.env.get("POLYWAN_NEW").map(String::as_str), Some("active"));
+    Ok(())
+}
+
+/// Removes the router's `/etc/netns` directory, also when the case fails.
+struct EtcGuard(PathBuf);
+
+impl Drop for EtcGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Replaces the content of `path` in place (truncating the same inode: a
+/// rename would not reach a bind mount of it).
+fn rewrite(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
+    file.write_all(text.as_bytes())?;
+    Ok(())
+}
+
+/// FR-HOOK-3, at run time: the hook user's account turns privileged while
+/// the daemon runs. The daemon is a child of the test through
+/// `ip netns exec`, which bind-mounts the files of the router's
+/// `/etc/netns/<namespace>/` over `/etc` for the processes it starts (the
+/// testbed's `Ns::command`), so `passwd` and `group` there are the daemon's
+/// own (the suite's unit bind-mounts them likewise), rewritten in place:
+/// the host's accounts are never touched. With UID 0, then with GID 0: no hook runs, the
+/// status shows `hook_user_invalid` for `notify.hook_user`, the log has the
+/// damped event's line (and no "hooks not run" line), `notify-test` reports
+/// the refusal and a reload of the same configuration is refused while the
+/// running one is kept; with the account right again hooks run and the
+/// finding clears; with the account gone no hook runs, no finding, and the
+/// log says the user was not found at each event.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn fr_hook_3_hook_user_turned_privileged_at_run_time() -> Result<()> {
+    use ::polywan::doc::Code;
+    use ::polywan::doc::testing::{expect_code, expect_code_in_log};
+    let t = build();
+    let etc = t.netns_etc(testbed::plan::Node::Router);
+    std::fs::create_dir_all(&etc)?;
+    let _guard = EtcGuard(etc.clone());
+    let (passwd, group) = (etc.join("passwd"), etc.join("group"));
+    let host_passwd = std::fs::read_to_string("/etc/passwd")?;
+    let host_group = std::fs::read_to_string("/etc/group")?;
+    let accounts = |uid: u32, gid: u32| format!("{host_passwd}pwhook:x:{uid}:{gid}::/nonexistent:/usr/sbin/nologin\n");
+    let groups = format!("{host_group}pwhook:x:60123:\n");
+    std::fs::write(&passwd, accounts(60123, 60123))?;
+    std::fs::write(&group, &groups)?;
+    let hook = RecordingHook::new(&t, "hook")?;
+    let hooks = format!(
+        "[notify]\nhook_user = \"pwhook\"\n{}",
+        hook.table(Some(&["uplink_drained", "uplink_undrained"]))
+    );
+    let f = t.start_polywan(&with(&hooks))?;
+    f.wait_installed(&t)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
+
+    // Drains and undrains b in turn; the kind of event it gave.
+    let mut drained = false;
+    let mut flip = |f: &Polywan| -> Result<&'static str> {
+        let kind = if drained { "uplink_undrained" } else { "uplink_drained" };
+        let cursor = f.latest_event()?;
+        succeeded(f.drain("b", !drained, false)?)?;
+        drained = !drained;
+        f.wait_event(cursor, kind, "", 1, Duration::from_secs(5))?;
+        // Time for a hook to run, if one is going to.
+        std::thread::sleep(Duration::from_millis(1500));
+        Ok(kind)
+    };
+    let runs = |kind: &str| -> Result<usize> { Ok(hook.of(kind)?.len()) };
+    let invalid = |s: &serde_json::Value| {
+        s["findings"]
+            .as_array()
+            .and_then(|a| a.iter().find(|x| x["code"] == Code::HookUserInvalid.as_str()).cloned())
+    };
+
+    // The account is right: a hook runs for each.
+    let kind = flip(&f)?;
+    assert_eq!(runs(kind)?, 1, "{}", f.log());
+    let kind = flip(&f)?;
+    assert_eq!(runs(kind)?, 1, "{}", f.log());
+    assert!(invalid(&f.status()?).is_none());
+
+    // UID 0, then GID 0 with a non-zero UID.
+    for (what, text, reason) in [
+        ("UID 0", accounts(0, 60123), "has UID 0"),
+        ("GID 0", accounts(60123, 0), "has GID 0"),
+    ] {
+        rewrite(&passwd, &text)?;
+        let before = (runs("uplink_drained")?, runs("uplink_undrained")?);
+        flip(&f)?;
+        assert_eq!(
+            (runs("uplink_drained")?, runs("uplink_undrained")?),
+            before,
+            "{what}: a hook ran\n{}",
+            f.log()
+        );
+        let s = f.status()?;
+        let finding = invalid(&s).with_context(|| format!("{what}: no hook_user_invalid: {:#}", s["findings"]))?;
+        expect_code(&s["findings"], Code::HookUserInvalid);
+        assert_eq!(
+            (&finding["object"]["kind"], &finding["object"]["name"]),
+            (&serde_json::json!("setting"), &serde_json::json!("notify.hook_user")),
+            "{what}: {finding:#}"
+        );
+        assert!(
+            finding["summary"].as_str().is_some_and(|x| x.contains(reason)),
+            "{what}: {finding:#}"
+        );
+        let log = f.log();
+        expect_code_in_log(&log, Code::HookUserInvalid);
+        assert_eq!(
+            log.matches("hook_user_invalid detected").count(),
+            1,
+            "{what}: the damped event's line, once\n{log}"
+        );
+        assert!(!log.contains("hooks not run"), "{what}: {log}");
+        // The notification test reports the refusal.
+        let text = polywan::output_text(&f.notify_test()?);
+        assert!(text.contains(reason), "{what}: notify-test\n{text}");
+        // A reload of the same configuration is refused, the running one kept.
+        let out = f.reload_cli()?;
+        assert!(
+            !out.status.success() && polywan::output_text(&out).contains(reason),
+            "{what}: reload\n{}",
+            polywan::output_text(&out)
+        );
+        f.ensure_running()?;
+        assert!(
+            invalid(&f.status()?).is_some(),
+            "{what}: the running configuration kept"
+        );
+    }
+
+    // The account right again: hooks run, the finding clears.
+    rewrite(&passwd, &accounts(60123, 60123))?;
+    let kind = flip(&f)?;
+    t.wait_for("a hook run", Duration::from_secs(5), || Ok(runs(kind)? == 2))
+        .with_context(|| f.log())?;
+    f.wait_status(&t, "the finding cleared", Duration::from_secs(3), |s| {
+        invalid(s).is_none()
+    })?;
+    f.wait_log(&t, "hook_user_invalid cleared", 1, Duration::from_secs(12))?;
+    let out = f.notify_test()?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+
+    // The account gone: no hook, no finding, "not found" at each event.
+    rewrite(&passwd, &host_passwd)?;
+    rewrite(&group, &host_group)?;
+    let before = (runs("uplink_drained")?, runs("uplink_undrained")?);
+    flip(&f)?;
+    flip(&f)?;
+    assert_eq!(
+        (runs("uplink_drained")?, runs("uplink_undrained")?),
+        before,
+        "{}",
+        f.log()
+    );
+    assert!(invalid(&f.status()?).is_none(), "{:#}", f.status()?["findings"]);
+    let log = f.log();
+    assert!(
+        log.matches("hooks not run: hook user \"pwhook\" not found").count() >= 2,
+        "at each event\n{log}"
+    );
+    Ok(())
+}

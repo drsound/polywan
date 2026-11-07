@@ -7,7 +7,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use testbed::plan::{Family, Node, Uplink};
 use testbed::polywan::{self, HealthSpec, UplinkSpec};
 use testbed::sendmail::Stub;
@@ -874,4 +874,321 @@ pub fn assert_mailed_once(f: &polywan::Polywan, stub: &Stub, after: u64, kinds: 
         anyhow::ensure!(n == 1, "{line} in {n} accepted messages: {bodies:?}");
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Recording hooks and rapid toggling (FR-EV-4, FR-HOOK-2: AS-87, AS-93).
+
+/// A hook that records each run: the event's JSON from its standard input
+/// and its whole environment, one pair of files per run (`PID.json`, then
+/// `PID.done`, the environment, renamed into place once complete). It runs
+/// as the configured hook user, so the directory is open to everyone.
+pub struct RecordingHook {
+    dir: PathBuf,
+}
+
+/// One run of a [`RecordingHook`].
+#[derive(Debug, Clone)]
+pub struct Record {
+    /// The event as the hook read it on standard input.
+    pub event: serde_json::Value,
+    /// The hook's environment.
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+impl RecordingHook {
+    /// A hook recording into a new directory `name` of the run's directory.
+    pub fn new(t: &Topology, name: &str) -> Result<RecordingHook> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = t.exec_dir()?.join(name);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777))?;
+        Ok(RecordingHook { dir })
+    }
+
+    /// The `[[notify.hook]]` table, for the event types `events` (every
+    /// type when `None`).
+    pub fn table(&self, events: Option<&[&str]>) -> String {
+        let script = format!(
+            "f={}/$$; cat > $f.json; env -0 > $f.tmp; mv $f.tmp $f.done",
+            self.dir.display()
+        );
+        let mut table = format!("[[notify.hook]]\ncommand = [\"/bin/sh\", \"-c\", {script:?}]\n");
+        if let Some(events) = events {
+            let list: Vec<String> = events.iter().map(|e| format!("{e:?}")).collect();
+            table += &format!("events = [{}]\n", list.join(", "));
+        }
+        table
+    }
+
+    /// The runs completed so far, in the order of their events.
+    pub fn records(&self) -> Result<Vec<Record>> {
+        let mut records = Vec::new();
+        for entry in std::fs::read_dir(&self.dir)?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(base) = name.strip_suffix(".done") else {
+                continue;
+            };
+            let env = std::fs::read(entry.path())?;
+            let env = String::from_utf8_lossy(&env)
+                .split('\0')
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect();
+            let json = std::fs::read_to_string(self.dir.join(format!("{base}.json")))?;
+            records.push(Record {
+                event: serde_json::from_str(&json).with_context(|| format!("hook input {json:?}"))?,
+                env,
+            });
+        }
+        records.sort_by_key(|r| r.event["seq"].as_u64());
+        Ok(records)
+    }
+
+    /// The runs for events of `kind`.
+    pub fn of(&self, kind: &str) -> Result<Vec<Record>> {
+        Ok(self
+            .records()?
+            .into_iter()
+            .filter(|r| r.event["type"] == kind)
+            .collect())
+    }
+}
+
+/// A shell loop in the router namespace that runs `add`, waits 50 ms, runs
+/// `remove` and waits 50 ms again, for `secs` seconds, the last command
+/// being a removal.
+pub struct Toggle {
+    child: std::process::Child,
+    started: std::time::Instant,
+    secs: u64,
+}
+
+impl Toggle {
+    pub fn start(t: &Topology, add: &str, remove: &str, secs: u64) -> Result<Toggle> {
+        let script = format!(
+            "end=$(( $(date +%s) + {secs} )); while [ $(date +%s) -lt $end ]; do {add}; sleep 0.05; {remove}; sleep 0.05; done"
+        );
+        let log = t.dir().join("toggle.log");
+        let started = std::time::Instant::now();
+        let child = t.router().spawn("sh", ["-c", script.as_str()], &log)?;
+        Ok(Toggle { child, started, secs })
+    }
+
+    /// When the loop began.
+    pub fn started(&self) -> std::time::Instant {
+        self.started
+    }
+
+    /// Whether the loop has ended (a failure of one of its commands is
+    /// not detected: the cases check what the loop is for).
+    pub fn finished(&mut self) -> Result<bool> {
+        Ok(self.child.try_wait()?.is_some())
+    }
+
+    /// Waits for the loop to end.
+    pub fn wait(&mut self) -> Result<()> {
+        let status = self.child.wait()?;
+        anyhow::ensure!(
+            status.success(),
+            "the toggling loop ({} s) ended with {status}",
+            self.secs
+        );
+        Ok(())
+    }
+}
+
+impl Drop for Toggle {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The time of an event of the ring (millisecond precision).
+pub fn event_time(e: &serde_json::Value) -> Result<std::time::SystemTime> {
+    e["time"]
+        .as_str()
+        .and_then(::polywan::events::parse_rfc3339)
+        .with_context(|| format!("no time in {e}"))
+}
+
+/// FR-EV-4 on the damped events of one object, in order: each with its
+/// previous and current states and a count of at least 1, the first with
+/// 1, and consecutive ones at least 10 s apart (50 ms for the milliseconds
+/// of the timestamps).
+pub fn assert_damped(events: &[serde_json::Value], what: &str) -> Result<()> {
+    for e in events {
+        anyhow::ensure!(
+            !e["old"].is_null() && !e["new"].is_null() && e["changes"].as_u64().is_some_and(|c| c >= 1),
+            "{what}: an event without old, new or changes: {e}"
+        );
+    }
+    if let Some(first) = events.first() {
+        anyhow::ensure!(first["changes"] == 1, "{what}: the first event's changes: {first}");
+    }
+    for pair in events.windows(2) {
+        let gap = event_time(&pair[1])?.duration_since(event_time(&pair[0])?)?;
+        anyhow::ensure!(
+            gap >= Duration::from_millis(9950),
+            "{what}: events {gap:?} apart (< 10 s): {} then {}",
+            pair[0],
+            pair[1]
+        );
+    }
+    Ok(())
+}
+
+/// The log's lines (since `from`, a byte offset) of the damped event type
+/// `kind`: the lines the daemon writes for emitted events.
+pub fn damped_log_lines(f: &polywan::Polywan, from: usize, kind: &str) -> Vec<String> {
+    let log = f.log();
+    log.get(from..)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains(&format!("{kind}: ")) && !l.contains("DEBUG"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The log lines, the ring's events and the hook's runs of one damped
+/// object are the same events: one line per event with its message, the
+/// hook's records of the same `seq`, `old`, `new` and `changes`, with
+/// `POLYWAN_EVENT` and without `POLYWAN_CODE` for an event with no `code`.
+pub fn assert_same_everywhere(
+    ring: &[serde_json::Value],
+    lines: &[String],
+    records: &[Record],
+    what: &str,
+) -> Result<()> {
+    anyhow::ensure!(
+        lines.len() == ring.len(),
+        "{what}: {} log lines for {} events:\n{}\n{ring:#?}",
+        lines.len(),
+        ring.len(),
+        lines.join("\n")
+    );
+    // In order: two events can have the same message (a count repeated).
+    for (e, line) in ring.iter().zip(lines) {
+        let message = e["message"].as_str().context("message")?;
+        anyhow::ensure!(
+            line.contains(&format!("{message} object=")),
+            "{what}: the log line {line:?} is not the event's {message:?}"
+        );
+    }
+    anyhow::ensure!(
+        records.len() == ring.len(),
+        "{what}: {} hook runs for {} events",
+        records.len(),
+        ring.len()
+    );
+    for (e, r) in ring.iter().zip(records) {
+        for field in ["seq", "type", "old", "new", "changes", "message"] {
+            anyhow::ensure!(
+                e[field] == r.event[field],
+                "{what}: {field} differs: {e} vs {}",
+                r.event
+            );
+        }
+        anyhow::ensure!(
+            r.env.get("POLYWAN_EVENT").map(String::as_str) == e["type"].as_str(),
+            "{what}: POLYWAN_EVENT {:?}",
+            r.env
+        );
+        anyhow::ensure!(
+            r.env.contains_key("POLYWAN_CODE") == e.get("code").is_some(),
+            "{what}: POLYWAN_CODE {:?} for {e}",
+            r.env
+        );
+    }
+    Ok(())
+}
+
+/// FR-HOOK-2 on one run of a recording hook: `POLYWAN_OBJECT` is
+/// `KIND:NAME` of the event's object, `POLYWAN_UPLINK` and `POLYWAN_FAMILY`
+/// are set exactly when the object has them, `POLYWAN_CODE` exactly when the
+/// event has `code`, `POLYWAN_REASON`, `POLYWAN_OLD` and `POLYWAN_NEW`
+/// exactly when it has the field (a string as it is, another value as
+/// JSON), no other
+/// `POLYWAN_*` variable, `PATH` as specified and nothing else but what the
+/// shell running the hook adds (`PWD`, `OLDPWD`, `SHLVL`, `_`).
+pub fn assert_hook_environment(r: &Record) -> Result<()> {
+    let (e, env) = (&r.event, &r.env);
+    let var = |k: &str| env.get(k).map(String::as_str);
+    anyhow::ensure!(var("POLYWAN_EVENT") == e["type"].as_str(), "event: {env:?} for {e}");
+    let object = e["object"].as_object().map(|o| {
+        format!(
+            "{}:{}",
+            o.get("kind").and_then(|v| v.as_str()).unwrap_or(""),
+            o.get("name").and_then(|v| v.as_str()).unwrap_or("")
+        )
+    });
+    anyhow::ensure!(var("POLYWAN_OBJECT") == object.as_deref(), "object: {env:?} for {e}");
+    for (variable, field) in [("POLYWAN_UPLINK", "uplink"), ("POLYWAN_FAMILY", "family")] {
+        anyhow::ensure!(
+            var(variable) == e["object"][field].as_str(),
+            "{variable}: {env:?} for {e}"
+        );
+    }
+    anyhow::ensure!(
+        var("POLYWAN_CODE") == e["code"].as_str(),
+        "POLYWAN_CODE: {env:?} for {e}"
+    );
+    // Strings as they are, other values as JSON, absent without the field.
+    for (variable, field) in [
+        ("POLYWAN_OLD", "old"),
+        ("POLYWAN_NEW", "new"),
+        ("POLYWAN_REASON", "reason"),
+    ] {
+        let ok = match (&e[field], var(variable)) {
+            (serde_json::Value::Null, v) => v.is_none(),
+            (serde_json::Value::String(s), v) => v == Some(s.as_str()),
+            (other, Some(v)) => serde_json::from_str::<serde_json::Value>(v).is_ok_and(|v| &v == other),
+            (_, None) => false,
+        };
+        anyhow::ensure!(ok, "{variable}: {env:?} for {e}");
+    }
+    let known = [
+        "POLYWAN_EVENT",
+        "POLYWAN_OBJECT",
+        "POLYWAN_UPLINK",
+        "POLYWAN_FAMILY",
+        "POLYWAN_OLD",
+        "POLYWAN_NEW",
+        "POLYWAN_REASON",
+        "POLYWAN_CODE",
+    ];
+    anyhow::ensure!(
+        env.keys()
+            .all(|k| known.contains(&k.as_str()) || ["PATH", "PWD", "OLDPWD", "SHLVL", "_"].contains(&k.as_str())),
+        "unexpected variables: {env:?}"
+    );
+    anyhow::ensure!(var("PATH") == Some("/usr/sbin:/usr/bin:/sbin:/bin"), "PATH: {env:?}");
+    Ok(())
+}
+
+/// The events after `cursor` that `keep` selects, once the last of them is
+/// 11 s old: an object's held change is due 10 s after its previous event
+/// (FR-EV-4), so nothing more follows. Fails after `within`, or when there
+/// is none.
+pub fn events_until_quiet(
+    f: &polywan::Polywan,
+    cursor: u64,
+    keep: impl Fn(&serde_json::Value) -> bool,
+    within: Duration,
+) -> Result<Vec<serde_json::Value>> {
+    let start = std::time::Instant::now();
+    loop {
+        let events: Vec<serde_json::Value> = f.events_json(cursor)?.into_iter().filter(|e| keep(e)).collect();
+        if let Some(last) = events.last() {
+            let age = std::time::SystemTime::now()
+                .duration_since(event_time(last)?)
+                .unwrap_or_default();
+            if age >= Duration::from_secs(11) {
+                return Ok(events);
+            }
+        }
+        anyhow::ensure!(start.elapsed() < within, "no quiet after the events: {events:#?}");
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }

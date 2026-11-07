@@ -41,7 +41,7 @@ use testbed::{Options, Outcome, Topology};
 #[macro_use]
 mod common;
 use ::polywan::doc::Code;
-use ::polywan::doc::testing::expect_code_in_log;
+use ::polywan::doc::testing::{expect_code, expect_code_in_log};
 use common::*;
 
 /// The settling period (FR-DISC-3).
@@ -893,7 +893,27 @@ fn as41_a_downlink_prefix_at_runtime(fam: Family) -> Result<()> {
     route("del", &other)?;
     route("add", &net)?;
     within_a_second(&t, &f, code, "lan", false, "prefix back")?;
+    // FR-EV-4: the end, within 10 s of the appearance, is damped: reported
+    // once the object's 10 s have passed, with the state reported before
+    // and the number of changes (the status above showed it at once).
+    t.wait_for("the damped end", Duration::from_secs(12), || {
+        Ok(detection_states(&f, code, "lan", cursor)?.len() == 2)
+    })?;
     assert_eq!(detection_states(&f, code, "lan", cursor)?, ["active", "ended"]);
+    let damped: Vec<serde_json::Value> = f
+        .events_json(cursor)?
+        .into_iter()
+        .filter(|e| e["type"] == "detection_changed" && e["code"] == code.as_str())
+        .collect();
+    assert_eq!(
+        (&damped[0]["changes"], &damped[1]["old"], &damped[1]["changes"]),
+        (
+            &serde_json::json!(1),
+            &serde_json::json!("active"),
+            &serde_json::json!(1)
+        ),
+        "{damped:#?}"
+    );
     // The downlink appearing with its prefix: nothing raised.
     let cursor = f.latest_event()?;
     t.router().ip("link set lan down")?;
@@ -976,9 +996,25 @@ fn as41_a_probe_target_becomes_local(fam: Family) -> Result<()> {
     assert!(detail.contains("the network of lan"), "{detail}");
     t.router().ip(&format!("addr del {inside} dev lan"))?;
     within_a_second(&t, &f, code, &a, false, "the downlink's address removed")?;
+    // FR-EV-4: the four changes come within 10 s: the first is reported at
+    // once, the other three as one event 10 s after it (old `active`, new
+    // `ended`, three changes); the status showed each at once.
+    t.wait_for("the damped summary", Duration::from_secs(12), || {
+        Ok(detection_states(&f, code, &a, cursor)?.len() == 2)
+    })?;
+    assert_eq!(detection_states(&f, code, &a, cursor)?, ["active", "ended"]);
+    let damped: Vec<_> = detection_events(&f, code, cursor)?
+        .into_iter()
+        .filter(|e| e["object"]["name"] == a.as_str())
+        .collect();
     assert_eq!(
-        detection_states(&f, code, &a, cursor)?,
-        ["active", "ended", "active", "ended"]
+        (&damped[0]["changes"], &damped[1]["old"], &damped[1]["changes"]),
+        (
+            &serde_json::json!(1),
+            &serde_json::json!("active"),
+            &serde_json::json!(3)
+        ),
+        "{damped:#?}"
     );
     Ok(())
 }
@@ -1135,6 +1171,11 @@ fn as98_ipv4_only_through_translation() -> Result<()> {
         finding(s, code).is_none()
     })
     .with_context(|| format!("status: {}", f.status().unwrap_or_default()))?;
+    // The end is damped (FR-EV-4) when it follows the appearance within
+    // 10 s: reported once those have passed.
+    t.wait_for("the end reported", Duration::from_secs(12), || {
+        Ok(detection_states(&f, code, &a, cursor)?.last().map(String::as_str) == Some("ended"))
+    })?;
     let states = detection_states(&f, code, &a, cursor)?;
     assert_eq!(states.first().map(String::as_str), Some("active"), "{states:?}");
     assert_eq!(states.last().map(String::as_str), Some("ended"), "{states:?}");
@@ -1952,5 +1993,224 @@ fn as81_a_single_line_carries_traffic_without_the_hold(fam: Family) -> Result<()
     if fam == Family::V4 {
         t.dhcp_resume(Uplink::A)?;
     }
+    Ok(())
+}
+
+/// The `detection_changed` events of `code` after `after`, in order.
+fn detection_events(f: &Polywan, code: Code, after: u64) -> Result<Vec<serde_json::Value>> {
+    Ok(f.events_json(after)?
+        .into_iter()
+        .filter(|e| e["type"] == "detection_changed" && e["code"] == code.as_str())
+        .collect())
+}
+
+/// Whether the status shows a finding of `code`, for any object.
+fn shown_at_all(s: &serde_json::Value, code: Code) -> bool {
+    finding(s, code).is_some()
+}
+
+per_family!(as87_detection_changed_is_damped);
+
+/// AS-87 (FR-EV-4, FR-ROUTE-10; here because this file holds the
+/// detections' helpers): the finding `foreign_rule_before_range` (a foreign
+/// rule at priority 50, before PolyWAN's range) toggled every 100 ms for
+/// 60 s, with one recording hook for every type and the events ring
+/// watching: at most one `detection_changed` per 10 s for the object,
+/// identical in the log, the ring and the hook, the final state `ended`
+/// within 10 s of the end, the status current; then, after 15 s of quiet,
+/// the rule added (`active` at once, `changes` 1), removed and added again
+/// within 3 s: 10 s after the first event exactly one event with `old` and
+/// `new` both `active` and `changes` 2; then removed, its `ended` within
+/// about 10 s. With the default email selection nothing of it is mailed.
+fn as87_detection_changed_is_damped(fam: Family) -> Result<()> {
+    let t = topology();
+    let stub = testbed::sendmail::Stub::new(&t, "sendmail")?;
+    let hook = RecordingHook::new(&t, "hook")?;
+    let to = ["admin@example.com", "noc@example.org"];
+    let extra = |email: &str| {
+        format!(
+            "{}{}",
+            notify_email(&stub.path, "coalesce = \"1s\"\n", &to, email),
+            hook.table(None)
+        )
+    };
+    let f = t.start_polywan(&config(fam, &ab(), &extra("")))?;
+    f.wait_installed(&t)?;
+    wait_mailed(&t, &f, &stub, 0, &MAILED)?;
+    let code = Code::ForeignRuleBeforeRange;
+    let flag = fam.flag();
+    let add = format!("ip {flag} rule add priority 50 lookup 1234");
+    let del = format!("ip {flag} rule del priority 50");
+    // The code is confirmed by the status, with the rule in place.
+    t.router().sh(&add)?;
+    f.wait_status(&t, "the foreign rule reported", Duration::from_secs(3), |s| {
+        shown_at_all(s, code)
+    })
+    .with_context(|| format!("{:#}", f.status().map(|s| s["findings"].clone()).unwrap_or_default()))?;
+    expect_code(&f.status()?["findings"], code);
+    t.router().sh(&del)?;
+    f.wait_status(&t, "the foreign rule gone", Duration::from_secs(3), |s| {
+        !shown_at_all(s, code)
+    })?;
+    // Let the object's 10 s pass after its last event (the probe's end is
+    // damped, reported 10 s after its beginning): the toggling then starts
+    // with a first change of its own.
+    events_until_quiet(
+        &f,
+        0,
+        |e| e["type"] == "detection_changed" && e["code"] == code.as_str(),
+        Duration::from_secs(30),
+    )?;
+    let accepted = || -> Result<String> {
+        Ok(stub
+            .calls()?
+            .into_iter()
+            .filter(|c| c.mode == "accept")
+            .filter_map(|c| Some(c.message?.body))
+            .collect())
+    };
+
+    // 60 s of toggling.
+    let cursor = f.latest_event()?;
+    let log_from = f.log().len();
+    let mut toggle = Toggle::start(&t, &add, &del, 60)?;
+    toggle.wait()?;
+    let ended = Instant::now();
+    f.wait_status(&t, "the finding ended", Duration::from_secs(2), |s| {
+        !shown_at_all(s, code)
+    })
+    .context("the status is current")?;
+    let ring = events_until_quiet(
+        &f,
+        cursor,
+        |e| e["type"] == "detection_changed" && e["code"] == code.as_str(),
+        Duration::from_secs(40),
+    )?;
+    let last = ring.last().context("an event")?;
+    assert_eq!(last["new"], "ended", "{ring:#?}");
+    let late = event_time(last)?
+        .duration_since(std::time::SystemTime::now() - ended.elapsed())
+        .unwrap_or_default();
+    assert!(
+        late <= Duration::from_secs(11),
+        "the final ended {late:?} after the end: {ring:#?}"
+    );
+    eprintln!(
+        "toggling began after #{cursor}; events: {:?}",
+        ring.iter()
+            .map(|e| format!(
+                "#{} {} {} -> {} x{}",
+                e["seq"], e["time"], e["old"], e["new"], e["changes"]
+            ))
+            .collect::<Vec<_>>()
+    );
+    assert_damped(&ring, "detection")?;
+    // One event per 10 s from the first change to 10 s after the loop's end.
+    assert!(ring.len() <= 8, "{}", ring.len());
+    let ours = || -> Result<Vec<Record>> {
+        Ok(hook
+            .of("detection_changed")?
+            .into_iter()
+            .filter(|r| r.event["code"] == code.as_str() && r.event["seq"].as_u64() > Some(cursor))
+            .collect())
+    };
+    t.wait_for("the hook's runs", Duration::from_secs(15), || {
+        Ok(ours()?.len() >= ring.len())
+    })?;
+    let records = ours()?;
+    let lines: Vec<String> = damped_log_lines(&f, log_from, "detection_changed")
+        .into_iter()
+        .filter(|l| l.contains(code.as_str()))
+        .collect();
+    assert_same_everywhere(&ring, &lines, &records, "detection")?;
+    for r in &records {
+        assert_hook_environment(r)?;
+        assert_eq!(r.env.get("POLYWAN_CODE").map(String::as_str), Some(code.as_str()));
+    }
+    assert!(
+        ring.iter().all(|e| e["object"] == ring[0]["object"]),
+        "one object: {ring:#?}"
+    );
+
+    // The return to the reported state within 10 s.
+    std::thread::sleep(Duration::from_secs(15));
+    let cursor = f.latest_event()?;
+    t.router().sh(&add)?;
+    f.wait_event(cursor, "detection_changed", "", 1, Duration::from_secs(3))?;
+    let first = detection_events(&f, code, cursor)?;
+    assert_eq!(first.len(), 1, "{first:#?}");
+    assert_eq!(
+        (&first[0]["new"], &first[0]["changes"]),
+        (&serde_json::json!("active"), &serde_json::json!(1)),
+        "{first:#?}"
+    );
+    let at = event_time(&first[0])?;
+    std::thread::sleep(Duration::from_millis(500));
+    t.router().sh(&del)?;
+    std::thread::sleep(Duration::from_millis(500));
+    t.router().sh(&add)?;
+    let seq = first[0]["seq"].as_u64().unwrap_or(0);
+    t.wait_for("the damped return", Duration::from_secs(13), || {
+        Ok(detection_events(&f, code, seq)?.len() == 1)
+    })?;
+    let back = detection_events(&f, code, seq)?;
+    assert_eq!(
+        (&back[0]["old"], &back[0]["new"], &back[0]["changes"]),
+        (
+            &serde_json::json!("active"),
+            &serde_json::json!("active"),
+            &serde_json::json!(2)
+        ),
+        "{back:#?}"
+    );
+    let gap = event_time(&back[0])?.duration_since(at)?;
+    assert!(
+        gap >= Duration::from_millis(9950) && gap <= Duration::from_millis(11500),
+        "the return reported {gap:?} after the first event"
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(detection_events(&f, code, seq)?.len(), 1, "exactly one");
+    t.router().sh(&del)?;
+    let seq = back[0]["seq"].as_u64().unwrap_or(0);
+    t.wait_for("its ended", Duration::from_secs(12), || {
+        Ok(detection_events(&f, code, seq)?.iter().any(|e| e["new"] == "ended"))
+    })?;
+    let ended = detection_events(&f, code, seq)?;
+    assert_eq!(
+        (&ended[0]["old"], &ended[0]["changes"]),
+        (&serde_json::json!("active"), &serde_json::json!(1)),
+        "{ended:#?}"
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        !accepted()?.contains("detection_changed"),
+        "the default selection mails no detection_changed"
+    );
+
+    // With both types selected, its changes are mailed in FR-MAIL-2's
+    // batches, each once.
+    let mut events = String::from("events = [\"offload_changed\", \"detection_changed\"");
+    for kind in MAILED {
+        events += &format!(", \"{kind}\"");
+    }
+    events += "]\n";
+    f.reload_with(&config(fam, &ab(), &extra(&events)))?;
+    let cursor = f.latest_event()?;
+    t.router().sh(&add)?;
+    std::thread::sleep(Duration::from_secs(1));
+    t.router().sh(&del)?;
+    let mailed = events_until_quiet(
+        &f,
+        cursor,
+        |e| e["type"] == "detection_changed" && e["code"] == code.as_str(),
+        Duration::from_secs(30),
+    )?;
+    assert_eq!(
+        mailed.last().map(|e| &e["new"]),
+        Some(&serde_json::json!("ended")),
+        "{mailed:#?}"
+    );
+    wait_mailed(&t, &f, &stub, cursor, &["detection_changed"])?;
+    assert_mailed_once(&f, &stub, cursor, &["detection_changed"])?;
     Ok(())
 }

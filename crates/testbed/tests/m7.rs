@@ -639,6 +639,7 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     let f = start_prepared(&t, f)?;
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
     flows.wait(&t, dst, true, Duration::from_secs(5))?;
+    offload_quiet(&f)?;
     faults.arm_matching("retire the offload objects")?;
     t.router().sh("ip route add 192.0.2.0/24 dev lo table 4242")?;
     f.wait_log(&t, "offload retirement failed again", 1, Duration::from_secs(2))
@@ -678,7 +679,9 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     // A full reconciliation (every 10 s) that finds the table consistent
     // ends it, and the objects come back.
     f.wait_log(&t, "offload_retirement_failed ends", 1, Duration::from_secs(25))?;
-    f.wait_log(&t, "offload_changed: offload active", 2, Duration::from_secs(2))?;
+    // The return is damped (FR-EV-4): logged up to 10 s after the
+    // suspension's event.
+    f.wait_log(&t, "offload_changed: offload active", 2, Duration::from_secs(12))?;
     t.wait_for("the flowtable again", Duration::from_secs(2), || flowtable_exists(&t))?;
     flows.wait(&t, dst, true, Duration::from_secs(10))?;
     let s = f.status()?;
@@ -1729,6 +1732,7 @@ fn as74_a_failed_retry_with_the_objects_suspends_as_the_retirement() -> Result<(
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
     flows.wait(&t, dst, true, Duration::from_secs(5))?;
     wait_quiet(&t, &f)?;
+    offload_quiet(&f)?;
     // The retry held before it runs, so that its failure is injected too.
     let with_objects = "change the offload objects";
     std::fs::write(&hold, with_objects)?;
@@ -3222,6 +3226,7 @@ fn as74_lost_notifications_suspend_until_the_resynchronisation() -> Result<()> {
     let f = start_prepared(&t, f)?;
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
     flows.wait(&t, dst, true, Duration::from_secs(5))?;
+    offload_quiet(&f)?;
     let (suspended, active) = (
         "offload_changed: offload suspended: offload_resync",
         "offload_changed: offload active",
@@ -3249,7 +3254,9 @@ fn as74_lost_notifications_suspend_until_the_resynchronisation() -> Result<()> {
             .collect();
         lines[lines.len().saturating_sub(40)..].join("\n")
     };
-    f.wait_log(&t, active, a0 + 1, Duration::from_secs(20))
+    // The return is damped (FR-EV-4): logged up to 10 s after the
+    // suspension's event.
+    f.wait_log(&t, active, a0 + 1, Duration::from_secs(30))
         .with_context(tail)?;
     t.wait_for("the flowtable again", Duration::from_secs(5), || flowtable_exists(&t))?;
     flows.wait(&t, dst, true, Duration::from_secs(10))?;
@@ -3325,6 +3332,7 @@ fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()>
     let f = start_prepared(&t, f)?;
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
     flows.wait(&t, dst, true, Duration::from_secs(5))?;
+    offload_quiet(&f)?;
     let table = || t.router().sh("nft list table inet polywan");
     let with_objects = "apply the nftables table with the offload objects";
     let (failed_with, failed_without) = (
@@ -5230,5 +5238,238 @@ fn as82_a_name_taken_over_without_offload_objects() -> Result<()> {
     )
     .with_context(|| f.log())?;
     std::fs::remove_file(&flag)?;
+    Ok(())
+}
+
+/// The state and reasons of a status's offload, for comparison with an
+/// event's `new`.
+fn offload_view(state: &serde_json::Value, reasons: &serde_json::Value) -> String {
+    let reasons = if reasons.is_null() {
+        &serde_json::json!([])
+    } else {
+        reasons
+    };
+    format!("{state} {reasons}")
+}
+
+/// Samples the status every 200 ms while `toggle` runs and after it, until
+/// offload is `active` and has been unchanged for 2 s (the retirement
+/// storm of FR-OFL-5 may keep it suspended for a quiet minute: up to 90 s
+/// after the loop). Returns when the final state was reached, by the
+/// samples, and that status.
+fn settle_after(f: &Polywan, toggle: &mut Toggle, secs: u64) -> Result<(Instant, serde_json::Value)> {
+    let deadline = toggle.started() + Duration::from_secs(secs + 90);
+    let mut since = (Instant::now(), String::new());
+    loop {
+        let s = f.status()?;
+        let view = offload_view(&s["offload"]["state"], &s["offload"]["reasons"]);
+        if view != since.1 {
+            since = (Instant::now(), view);
+        }
+        if toggle.finished()? && s["offload"]["state"] == "active" && since.0.elapsed() >= Duration::from_secs(2) {
+            return Ok((since.0, s));
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "offload did not settle on active: {:#}\n{}",
+            s["offload"],
+            log_tail(f)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Waits until offload's last event is 11 s old (FR-EV-4: nothing of it
+/// held, so its next change is emitted at once with `changes` 1).
+fn offload_quiet(f: &Polywan) -> Result<()> {
+    events_until_quiet(f, 0, |e| e["type"] == "offload_changed", Duration::from_secs(30)).map(|_| ())
+}
+
+/// The ring's `offload_changed` events after `cursor`.
+fn offload_events(f: &Polywan, cursor: u64) -> Result<Vec<serde_json::Value>> {
+    Ok(f.events_json(cursor)?
+        .into_iter()
+        .filter(|e| e["type"] == "offload_changed")
+        .collect())
+}
+
+/// AS-87 (FR-EV-4, offload): a foreign rule that suspends offload (an
+/// NFQUEUE rule, with `"auto"`) added and removed every 100 ms for 60 s,
+/// one recording hook for every type and the events ring watching: at most
+/// one `offload_changed` per 10 s, identical in the log, the ring and the
+/// hook, each with `old`, `new` and `changes` (the first 1); the last one
+/// equals the status's final state and arrives within 10 s (1 s detection,
+/// 1 s slack) of it; the status is current at once (within 1 s, before a
+/// damped event, which then arrives with its count); with the default
+/// email selection nothing is mailed, and with `offload_changed` selected
+/// the changes are mailed in FR-MAIL-2's batches. The storm of retirements
+/// that the toggling may raise (`offload_retirement_storm`) is expected.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as87_offload_changed_is_damped() -> Result<()> {
+    let t = build();
+    let stub = testbed::sendmail::Stub::new(&t, "sendmail")?;
+    let hook = RecordingHook::new(&t, "hook")?;
+    let to = ["admin@example.com", "noc@example.org"];
+    let config = |email: &str| {
+        polywan::config(
+            &ab(),
+            &[Family::V4],
+            &HealthSpec::fast(),
+            "flow_offload = \"auto\"",
+            &format!(
+                "{}{}",
+                notify_email(&stub.path, "coalesce = \"1s\"\n", &to, email),
+                hook.table(None)
+            ),
+        )
+    };
+    let f = start(&t, &config(""))?;
+    wait_mailed(&t, &f, &stub, 0, &MAILED)?;
+    wait_quiet(&t, &f)?;
+    offload_quiet(&f)?;
+    let cause = causes()
+        .into_iter()
+        .find(|c| c.code == Code::OffloadNfqueue)
+        .context("the NFQUEUE cause")?;
+    let accepted_bodies = || -> Result<String> {
+        Ok(stub
+            .calls()?
+            .into_iter()
+            .filter(|c| c.mode == "accept")
+            .filter_map(|c| Some(c.message?.body))
+            .collect())
+    };
+
+    // 60 s of toggling.
+    let cursor = f.latest_event()?;
+    let log_from = f.log().len();
+    let mut toggle = Toggle::start(&t, cause.add, cause.remove, 60)?;
+    let (reached, status) = settle_after(&f, &mut toggle, 60)?;
+    toggle.wait()?;
+    let state = offload_view(&status["offload"]["state"], &status["offload"]["reasons"]);
+    // The events once nothing is held any more: the last one is the final
+    // state, emitted at most 12 s after the status reached it.
+    let reached_wall = std::time::SystemTime::now() - reached.elapsed();
+    let ring = events_until_quiet(&f, cursor, |e| e["type"] == "offload_changed", Duration::from_secs(45))
+        .with_context(|| log_tail(&f))?;
+    let last = ring.last().context("an event")?;
+    assert_eq!(
+        offload_view(&last["new"]["state"], &last["new"]["reasons"]),
+        state,
+        "the last event is the status's final state: {ring:#?}"
+    );
+    let late = event_time(last)?.duration_since(reached_wall).unwrap_or_default();
+    assert!(
+        late <= Duration::from_secs(12),
+        "the last event {late:?} after the final state: {ring:#?}"
+    );
+    assert_damped(&ring, "offload")?;
+    t.wait_for("the hook's runs", Duration::from_secs(15), || {
+        Ok(hook
+            .of("offload_changed")?
+            .iter()
+            .filter(|r| r.event["seq"].as_u64() > Some(cursor))
+            .count()
+            >= ring.len())
+    })?;
+    let records: Vec<Record> = hook
+        .of("offload_changed")?
+        .into_iter()
+        .filter(|r| r.event["seq"].as_u64() > Some(cursor))
+        .collect();
+    let lines = damped_log_lines(&f, log_from, "offload_changed");
+    assert_same_everywhere(&ring, &lines, &records, "offload")?;
+    for r in &records {
+        assert_eq!(
+            r.env.get("POLYWAN_OBJECT").map(String::as_str),
+            Some("offload:offload"),
+            "{:?}",
+            r.env
+        );
+    }
+    assert!(
+        accepted_bodies()?.matches("offload_changed").count() == 0,
+        "the default selection mails no offload_changed"
+    );
+
+    // The status is current at once while the event is held: the rule
+    // added once the object is quiet is emitted at once (`changes` 1); its
+    // removal, within 10 s, is shown by the status at once and emitted 10 s
+    // after the first event, with its count.
+    let has_cause = |s: &serde_json::Value| {
+        s["offload"]["state"] == "suspended"
+            && s["offload"]["reasons"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|x| x["code"] == cause.code.as_str()))
+    };
+    let cursor = f.latest_event()?;
+    t.router().sh(cause.add)?;
+    f.wait_status(&t, "suspended by NFQUEUE", Duration::from_secs(2), has_cause)?;
+    f.wait_event(cursor, "offload_changed", "", 1, Duration::from_secs(2))?;
+    let first = offload_events(&f, cursor)?;
+    assert_eq!(
+        (
+            &first[0]["old"]["state"],
+            &first[0]["new"]["state"],
+            &first[0]["changes"]
+        ),
+        (
+            &serde_json::json!("active"),
+            &serde_json::json!("suspended"),
+            &serde_json::json!(1)
+        ),
+        "{first:#?}"
+    );
+    let first_seq = first[0]["seq"].as_u64().context("seq")?;
+    t.router().sh(cause.remove)?;
+    f.wait_status(&t, "active again", Duration::from_secs(2), |s| {
+        s["offload"]["state"] == "active" && s["offload"]["reasons"] == serde_json::json!([])
+    })?;
+    let shown = std::time::SystemTime::now().duration_since(event_time(&first[0])?)?;
+    assert!(
+        shown < Duration::from_secs(8),
+        "the status took {shown:?} after the first event"
+    );
+    assert!(
+        offload_events(&f, first_seq)?.is_empty(),
+        "the status shows the return before its damped event"
+    );
+    f.wait_event(first_seq, "offload_changed", "", 1, Duration::from_secs(12))?;
+    let held = offload_events(&f, first_seq)?;
+    assert_eq!(
+        (&held[0]["old"]["state"], &held[0]["new"]["state"], &held[0]["changes"]),
+        (
+            &serde_json::json!("suspended"),
+            &serde_json::json!("active"),
+            &serde_json::json!(1)
+        ),
+        "{held:#?}"
+    );
+    assert_damped(&[first[0].clone(), held[0].clone()], "the held return")?;
+
+    // The default selection mailed nothing of it; with the type selected
+    // the changes are mailed.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        accepted_bodies()?.matches("offload_changed").count() == 0,
+        "the default selection mails no offload_changed"
+    );
+    let mut events = String::from("events = [\"offload_changed\", \"detection_changed\"");
+    for kind in MAILED {
+        events += &format!(", \"{kind}\"");
+    }
+    events += "]\n";
+    let out = f.reload_with(&config(&events))?;
+    anyhow::ensure!(out.status.success(), "{}", polywan::output_text(&out));
+    let cursor = f.latest_event()?;
+    let mut toggle = Toggle::start(&t, cause.add, cause.remove, 15)?;
+    settle_after(&f, &mut toggle, 15)?;
+    toggle.wait()?;
+    events_until_quiet(&f, cursor, |e| e["type"] == "offload_changed", Duration::from_secs(45))?;
+    let mailed = offload_events(&f, cursor)?;
+    assert!(mailed.len() >= 2, "{mailed:#?}");
+    wait_mailed(&t, &f, &stub, cursor, &["offload_changed"])?;
+    assert_mailed_once(&f, &stub, cursor, &["offload_changed"])?;
     Ok(())
 }
