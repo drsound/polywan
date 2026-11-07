@@ -154,14 +154,13 @@ pub struct Admission {
     /// Admission times within the last hour (at most `max_per_hour`).
     admitted: VecDeque<u64>,
     notice: Option<u64>,
-    /// Messages suppressed since the last admitted one.
-    suppressed: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admit {
-    /// Admitted; `suppressed` messages were suppressed before it.
-    Yes { suppressed: u64 },
+    /// Admitted (the count of what was suppressed before it is the email
+    /// state's, persisted).
+    Yes,
     /// Suppressed; `notice`: the suppression notice is due.
     No { notice: bool },
 }
@@ -171,11 +170,8 @@ impl Admission {
         self.expire(now, hour);
         if self.admitted.len() < max_per_hour as usize {
             self.admitted.push_back(now);
-            return Admit::Yes {
-                suppressed: std::mem::take(&mut self.suppressed),
-            };
+            return Admit::Yes;
         }
-        self.suppressed += 1;
         let notice = self.notice.is_none_or(|t| now.saturating_sub(t) >= hour);
         if notice {
             self.notice = Some(now);
@@ -476,6 +472,11 @@ pub struct MailStatus {
 pub struct Handoff {
     pub open: Option<(u64, Stamp)>,
     pub next_outage: u64,
+    /// The ended outage whose recovery window is still open, so that the
+    /// paths back keep joining it across the restart (Codex PK13B-C6).
+    pub recovering: Option<Ended>,
+    /// When its window closes (`CLOCK_BOOTTIME` of this boot, rebased).
+    pub recovering_until: u64,
 }
 
 /// The time now on both clocks.
@@ -503,6 +504,9 @@ pub struct Mail {
     status: watch::Sender<MailStatus>,
     last_failed: bool,
     unreadable: bool,
+    /// The writer could not start: nothing is persisted in this run (Fable
+    /// PK13B-F3).
+    writer_failed: bool,
     /// The paths not `up`, as the State last said.
     down: Vec<String>,
     seen_recovered: u64,
@@ -525,6 +529,7 @@ impl Mail {
             status: watch::channel(MailStatus::default()).0,
             last_failed: false,
             unreadable: false,
+            writer_failed: false,
             down: Vec::new(),
             seen_recovered: 0,
             seen_first_pass: false,
@@ -537,7 +542,7 @@ impl Mail {
     pub fn load(
         &mut self,
         loaded: persist::Loaded,
-        dir: Option<&std::path::Path>,
+        dir: Option<(&std::path::Path, Option<Arc<crate::state::InstanceLock>>)>,
         boot_id: &str,
         email: bool,
     ) -> Handoff {
@@ -566,16 +571,28 @@ impl Mail {
             }
         }
         self.last_failed = self.state.backlog.is_some();
-        if let Some(dir) = dir {
-            match persist::Writer::start(dir) {
+        if let Some((dir, lock)) = dir {
+            match persist::Writer::start(dir, lock) {
                 Ok(w) => self.writer = Some(w),
-                Err(e) => warn!("email state: no writer: {e}"),
+                Err(e) => {
+                    warn!("email_state_not_persisted: the email state's writer could not start: {e}");
+                    self.writer_failed = true;
+                }
             }
         }
         self.persist();
         Handoff {
             open: self.state.open_outage().map(|o| (o.id, o.start.clone())),
             next_outage: self.state.next_outage,
+            recovering_until: self.state.recovery.as_ref().map_or(0, |r| r.closes.boot),
+            recovering: self.state.recovering().and_then(|o| {
+                Some(Ended {
+                    id: o.id,
+                    start: o.start.clone(),
+                    end: o.end.clone()?,
+                    back: o.back.clone(),
+                })
+            }),
         }
     }
 
@@ -596,7 +613,10 @@ impl Mail {
     }
 
     fn publish(&self) {
-        let not_persisted = self.writer.as_ref().is_some_and(|w| !w.written().borrow().ok);
+        let not_persisted = self
+            .writer
+            .as_ref()
+            .map_or(self.writer_failed, |w| !w.written().borrow().ok);
         let failing = self.last_failed && self.state.backlog.is_some();
         let s = MailStatus {
             delayed: self.state.delayed(),
@@ -636,12 +656,13 @@ impl Mail {
     /// Admits a batch taken at its deadline (or at the stop).
     fn admit(&mut self, now: When, email: &Email, b: queue::Batch) {
         match self.admission.admit(now.boot, email.max_per_hour, self.times.hour_ms()) {
-            Admit::Yes { suppressed } => {
+            Admit::Yes => {
                 let id = self.id_for(email);
-                self.state.admit(now, b, suppressed, id);
+                self.state.admit(now, b, id);
             }
             Admit::No { notice } => {
                 info!("email notification suppressed by notify.email.max_per_hour");
+                self.state.suppress();
                 if notice {
                     let id = self.id_for(email);
                     self.state.notice(now, id);
@@ -680,7 +701,18 @@ impl Mail {
             }
             changed = true;
         }
-        if !busy && self.state.recovery.as_ref().is_some_and(|r| r.closes.boot <= now.boot) {
+        // The window's close is recorded at once (the paths still down
+        // then); the composition waits for a running submission.
+        if self
+            .state
+            .recovery
+            .as_ref()
+            .is_some_and(|r| !r.closed && r.closes.boot <= now.boot)
+        {
+            self.state.close_window(self.down.clone());
+            changed = true;
+        }
+        if !busy && self.state.recovery.as_ref().is_some_and(|r| r.closed) {
             self.compose(now, email);
             changed = true;
         }
@@ -699,10 +731,12 @@ impl Mail {
     pub fn lines(&mut self, now: When, notify: &Notify, l: &Lines) {
         let summaries = notify.email.as_ref().is_some_and(selects_summaries);
         let coalesce = notify_coalesce(notify);
-        if let Some((id, start)) = &l.open {
-            self.state.outage_started(*id, start.clone());
-        }
-        for e in &l.ended {
+        // In identifier order: the ended ones (oldest first), then the open
+        // one, so that a record never seen is not taken as retired (Codex
+        // PK13B-C3).
+        let mut ended: Vec<&Ended> = l.ended.iter().collect();
+        ended.sort_by_key(|e| e.id);
+        for e in ended {
             let end = When {
                 boot: if e.end.boot_id == self.state.boot_id {
                     e.end.boot
@@ -714,6 +748,9 @@ impl Mail {
             self.state
                 .outage_ended(e.id, e.start.clone(), e.end.clone(), end, coalesce, summaries);
             self.state.paths_back(e.id, &e.back);
+        }
+        if let Some((id, start)) = &l.open {
+            self.state.outage_started(*id, start.clone());
         }
         self.down = l.down.clone();
         let minute = self.times.minute_ms();
@@ -762,8 +799,8 @@ impl Mail {
                 Outcome::Accepted
             }
             Submitted::Unbuildable(e) => {
-                warn!(message_id = %id, error = %e, "email not submitted: no conforming message could be built");
-                Outcome::Unbuildable
+                warn!(message_id = %id, error = %e, "email not submitted: no conforming message could be built; it is retried, a reload can repair it");
+                Outcome::Failed
             }
             Submitted::Failed(e) => {
                 warn!(message_id = %id, error = %e, "email submission failed; it is retried until accepted");
@@ -777,11 +814,13 @@ impl Mail {
         self.persist();
     }
 
-    /// The write of `version` ended (successfully or not).
+    /// The write of `version` ended (successfully or not), or the writer
+    /// is gone (a submission never waits for a write that cannot come).
     fn written(&self, version: u64) -> bool {
-        self.writer
-            .as_ref()
-            .is_none_or(|w| w.written().borrow().version >= version)
+        self.writer.as_ref().is_none_or(|w| {
+            let rx = w.written();
+            rx.has_changed().is_err() || rx.borrow().version >= version
+        })
     }
 }
 
@@ -826,12 +865,24 @@ async fn sleep(d: Option<Duration>) {
 
 async fn written_changed(w: &mut Option<watch::Receiver<persist::Written>>) {
     match w {
+        // A closed channel returns at once: the writer is gone.
         Some(w) => {
-            if w.changed().await.is_err() {
-                std::future::pending::<()>().await;
-            }
+            let _ = w.changed().await;
         }
         None => std::future::pending().await,
+    }
+}
+
+/// Applies the State's decisions; a recovery freezes the backlog's retries,
+/// so a snapshot recorded but not started yet is withdrawn (Codex
+/// PK13B-C4, C17). Every place that reads the decisions goes through here.
+fn take_lines(mail: &mut Mail, notify: &Notify, lines: &mut watch::Receiver<Lines>, pending: &mut Option<Pending>) {
+    let l = lines.borrow_and_update().clone();
+    mail.lines(now(), notify, &l);
+    if mail.state.recovery.is_some() && pending.as_ref().is_some_and(|p| p.out.first_failure.is_some()) {
+        *pending = None;
+        mail.state.in_flight = None;
+        mail.persist();
     }
 }
 
@@ -852,7 +903,7 @@ pub async fn notifier(
     // Tests waiting for the turn end; later ones are refused (FR-MAIL-4).
     turn.close();
     if let Some(w) = mail.writer.take() {
-        w.finish(Duration::from_millis(500)).await;
+        w.finish(mail.version, Duration::from_millis(500)).await;
     }
     if let Some(done) = answer {
         let _ = done.send(());
@@ -874,6 +925,11 @@ async fn drive(
     let l = lines.borrow_and_update().clone();
     mail.lines(now(), &notify, &l);
     loop {
+        // The State's decisions already published come before the window's
+        // close and any composition (Codex PK13B-C14).
+        if lines.has_changed().unwrap_or(false) {
+            take_lines(mail, &notify, &mut lines, &mut pending);
+        }
         let t = now();
         let busy = running.is_some() || pending.is_some();
         if mail.tick(t, &notify, busy) {
@@ -881,9 +937,11 @@ async fn drive(
         }
         let busy = running.is_some() || pending.is_some();
         let due = !busy && notify.email.is_some() && mail.state.submission_due(t);
+        // A due submission waiting for the turn (a notification test holds
+        // it) wakes nothing more: the turn's branch takes it.
         let wake = mail
             .state
-            .next_wake(busy)
+            .next_wake(busy || due)
             .map(|at| Duration::from_millis(at.saturating_sub(t.boot)).min(MAX_SLEEP));
         let turn = Arc::clone(&mail.sendmail.turn);
         // In this order: an accepted reload applies before any submission
@@ -911,8 +969,19 @@ async fn drive(
                 while let Some(e) = events.try_recv() {
                     mail.add(now(), &notify, &e);
                 }
+                take_lines(mail, &notify, &mut lines, &mut pending);
                 flush(mail, &notify, running.take(), pending.take()).await;
                 return Some(done);
+            }
+            // The State's decisions before any submission that is ready at
+            // the same time: a recovery freezes the backlog's retries, and a
+            // snapshot recorded but not started yet is withdrawn (Codex
+            // PK13B-C4).
+            changed = lines.changed() => {
+                if changed.is_err() {
+                    return None;
+                }
+                take_lines(mail, &notify, &mut lines, &mut pending);
             }
             (id, result) = async { running.as_mut().expect("polled while running").await }, if running.is_some() => {
                 running = None;
@@ -930,13 +999,6 @@ async fn drive(
                         None => mail.state.in_flight = None,
                     }
                 }
-            }
-            changed = lines.changed() => {
-                if changed.is_err() {
-                    return None;
-                }
-                let l = lines.borrow_and_update().clone();
-                mail.lines(now(), &notify, &l);
             }
             // The message is taken once the turn is held: one that a reload
             // discards meanwhile is not submitted.
@@ -980,10 +1042,15 @@ async fn flush(mail: &mut Mail, notify: &Notify, running: Option<Running>, pendi
                 mail.admit(t, email, b);
             }
         }
-        // A submission recorded, not started: it starts now.
+        // A submission recorded, not started: it starts once its record's
+        // write ended (Codex PK13B-C1).
         let running = match (running, pending, &notify.email) {
             (Some(r), _, _) => Some(r),
             (None, Some(p), Some(email)) => {
+                let mut w = mail.writer.as_ref().map(persist::Writer::written);
+                while !mail.written(p.version) {
+                    written_changed(&mut w).await;
+                }
                 let m = mail.message(&p.out, email);
                 Some(submission(m, email.clone(), mail.times.deadline, p.permit))
             }

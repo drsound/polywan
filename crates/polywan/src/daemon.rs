@@ -1538,7 +1538,11 @@ pub async fn run(opts: Options) -> Result<()> {
     let _lock = if opts.dry_run {
         None
     } else {
-        Some(InstanceLock::acquire(&opts.lock).with_context(|| format!("instance lock {}", opts.lock.display()))?)
+        // Shared with the email state's writer, which holds it until its
+        // thread ends (Codex PK13B-C12).
+        Some(Arc::new(
+            InstanceLock::acquire(&opts.lock).with_context(|| format!("instance lock {}", opts.lock.display()))?,
+        ))
     };
     let state_dir = if opts.dry_run {
         StateDir {
@@ -2040,17 +2044,18 @@ pub async fn run(opts: Options) -> Result<()> {
         Arc::clone(&failures),
         sendmail.clone(),
     );
-    let (loaded, mail_dir) = if opts.dry_run {
-        (crate::mail::persist::Loaded::Missing, None)
-    } else {
-        (
-            crate::mail::persist::load(&d.state_dir.path),
-            Some(d.state_dir.path.clone()),
-        )
-    };
-    let handoff = mail.load(loaded, mail_dir.as_deref(), &d.boot_id, d.cfg.notify.email.is_some());
-    d.outages.restore(handoff);
+    // Subscribed first: what the load publishes (an unreadable file, a
+    // restored backlog) is unseen, so the first step reads it (Fable
+    // PK13B-F1). A dry run returned earlier: nothing is read or written.
     d.mail_status = Some(mail.status());
+    let loaded = crate::mail::persist::load(&d.state_dir.path);
+    let handoff = mail.load(
+        loaded,
+        Some((&d.state_dir.path, _lock.clone())),
+        &d.boot_id,
+        d.cfg.notify.email.is_some(),
+    );
+    d.outages.restore(handoff);
     io_handle.spawn(crate::mail::notifier(
         mail_events,
         d.notify_config.subscribe(),

@@ -794,7 +794,8 @@ fn email_settings_follow_the_sendmail_interface() {
     let e = c.notify.email.unwrap();
     assert_eq!((e.from.as_str(), e.to.len()), ("router@example.com", 1));
     assert_eq!(e.sendmail, PathBuf::from("/usr/sbin/sendmail"));
-    assert_eq!(e.events.len(), 10);
+    assert_eq!(e.events.len(), 12);
+    assert!(e.events.iter().any(|e| e == "outage_ended"));
     assert!(!e.events.iter().any(|e| e == "path_address_changed"));
     let c = parse(&format!(
         "{MINIMAL}{EMAIL}events = [\"path_state_changed\", \"apply_failed\", \"path_state_changed\"]\n"

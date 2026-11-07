@@ -86,7 +86,9 @@ pub struct Writer {
 }
 
 impl Writer {
-    pub fn start(dir: &Path) -> std::io::Result<Writer> {
+    /// `lock`: the instance lock, held by the thread until it ends, so that
+    /// a write never outlives it (Codex PK13B-C12).
+    pub fn start(dir: &Path, lock: Option<Arc<crate::state::InstanceLock>>) -> std::io::Result<Writer> {
         let slot = Arc::new((
             Mutex::new(Slot {
                 pending: None,
@@ -98,7 +100,10 @@ impl Writer {
         let path = dir.join(FILE);
         let thread = std::thread::Builder::new().name("polywan-email-state".into()).spawn({
             let slot = Arc::clone(&slot);
-            move || run(&path, &slot, &tx)
+            move || {
+                run(&path, &slot, &tx);
+                drop(lock);
+            }
         })?;
         Ok(Writer {
             slot,
@@ -122,21 +127,29 @@ impl Writer {
         self.written.clone()
     }
 
-    /// Ends the thread once the pending state is written (or its write
-    /// failed), waiting at most `within`; the instance lock is held until
-    /// the process ends, so every write completes under it.
-    pub async fn finish(mut self, within: Duration) {
+    /// Lets the thread end once the pending state is written (or its write
+    /// failed), waiting for that at most `within`, never for the thread
+    /// itself (Codex PK13B-C11): a write still running past the bound
+    /// completes under the instance lock, which the process holds until it
+    /// exits, and the rename keeps the file whole if the exit cuts it.
+    pub async fn finish(self, version: u64, within: Duration) {
         {
             let (lock, cv) = &*self.slot;
             lock.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
             cv.notify_one();
         }
-        if let Some(t) = self.thread.take() {
-            let joined = tokio::task::spawn_blocking(move || t.join());
-            if tokio::time::timeout(within, joined).await.is_err() {
-                warn!("the email state's last write did not end within the shutdown's bound");
+        let mut rx = self.written.clone();
+        let done = async {
+            while rx.borrow_and_update().version < version {
+                if rx.changed().await.is_err() {
+                    return;
+                }
             }
+        };
+        if tokio::time::timeout(within, done).await.is_err() {
+            warn!("the email state's last write did not end within the shutdown's bound");
         }
+        drop(self.thread);
     }
 }
 

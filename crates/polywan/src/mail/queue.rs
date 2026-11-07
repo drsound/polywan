@@ -133,9 +133,11 @@ impl Contents {
             && self.outages_omitted == 0
     }
 
-    /// Adds `other` after this one's changes (`other` is newer).
+    /// Adds `other`'s contents, the changes kept in sequence order (a held
+    /// batch can be older than changes admitted since, Codex PK13B-C5).
     fn absorb(&mut self, other: Contents) {
         self.changes.extend(other.changes);
+        self.changes.make_contiguous().sort_by_key(|c| c.seq);
         self.omitted += other.omitted;
         self.messages += other.messages;
         self.messages_omitted += other.messages_omitted;
@@ -155,24 +157,23 @@ impl Contents {
     }
 
     /// Drops the oldest change, counting it, and the message it was the
-    /// last change of. `in_flight`: changes up to this sequence number are
-    /// in the snapshot being submitted, whose acceptance reports them: a
-    /// drop of one is counted only if that submission fails.
-    fn drop_oldest(&mut self, in_flight: Option<&mut InFlight>) -> bool {
-        let Some(c) = self.changes.pop_front() else {
-            return false;
+    /// last change of. `keep`: while a snapshot of these contents is being
+    /// submitted, its changes (up to this sequence number) stay, so that the
+    /// persisted state always holds the message in progress (Codex
+    /// PK13B-C2): the oldest change admitted after it goes instead.
+    fn drop_oldest(&mut self, keep: Option<u64>) -> bool {
+        let i = match keep {
+            Some(max) => match self.changes.iter().position(|c| c.seq > max) {
+                Some(i) => i,
+                None => return false,
+            },
+            None if self.changes.is_empty() => return false,
+            None => 0,
         };
+        let Some(c) = self.changes.remove(i) else { return false };
         let gone = !self.changes.iter().any(|o| o.msg == c.msg);
-        match in_flight {
-            Some(f) if c.seq <= f.max_seq => {
-                f.omitted_meanwhile += 1;
-                f.messages_omitted_meanwhile += u64::from(gone);
-            }
-            _ => {
-                self.omitted += 1;
-                self.messages_omitted += u64::from(gone);
-            }
-        }
+        self.omitted += 1;
+        self.messages_omitted += u64::from(gone);
         true
     }
 
@@ -225,6 +226,10 @@ pub struct Backlog {
     pub shape: Shape,
     pub contents: Contents,
     pub first_failure: When,
+    /// Failing time before this boot's zero, when the first failure is
+    /// older than the boot (Codex PK13B-C10): the schedule's phase.
+    #[serde(default)]
+    pub age_base: u64,
     /// Failed attempts so far.
     pub attempts: u32,
     pub due: When,
@@ -252,9 +257,6 @@ pub struct InFlight {
     pub notice: bool,
     pub outages: Vec<u64>,
     pub outages_omitted: u64,
-    /// Changes of the snapshot that the bounds dropped while it ran.
-    pub omitted_meanwhile: u64,
-    pub messages_omitted_meanwhile: u64,
 }
 
 /// A time of an outage, with what FR-MAIL-5 needs to judge a duration
@@ -296,6 +298,10 @@ pub struct Recovery {
     pub outage: u64,
     /// The coalescing window after the end closes.
     pub closes: When,
+    /// The window closed: the paths back and still down are recorded; the
+    /// summary waits only for a running submission (Codex PK13B-C6).
+    #[serde(default)]
+    pub closed: bool,
 }
 
 /// How many outage records are kept: beyond, the oldest unreferenced
@@ -323,6 +329,10 @@ pub struct State {
     pub next_outage: u64,
     /// Outage records dropped by the bounds or never received, to report.
     pub outages_omitted: u64,
+    /// Notifications suppressed by `max_per_hour` since the last admitted
+    /// message, which reports them (FR-MAIL-2; persisted, Codex PK13B-C8).
+    #[serde(default)]
+    pub suppressed: u64,
 }
 
 /// The retry points after the first failure, in minutes (FR-MAIL-3).
@@ -338,10 +348,10 @@ pub fn retry_point(k: u32) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Accepted,
+    /// Failed, or no conforming message could be built (FR-MAIL-2: a
+    /// notification failure, retried: a reload can repair it, Codex
+    /// PK13B-C7).
     Failed,
-    /// No conforming message could be built: reported, and the message
-    /// leaves the queue (it would fail the same way at every retry).
-    Unbuildable,
 }
 
 /// What a message to submit is: its identity and its contents.
@@ -392,24 +402,43 @@ impl State {
     pub fn take_batch(&mut self, summaries: bool) -> Option<Batch> {
         let b = self.batch.take()?;
         if b.outage_end && summaries {
-            match &mut self.held {
-                Some(h) => {
-                    h.changes.extend(b.changes);
-                    h.bytes += b.bytes;
-                    h.omitted += b.omitted;
-                }
-                None => self.held = Some(b),
-            }
+            self.hold(b);
             return None;
         }
         Some(b)
     }
 
+    /// Keeps `b` for the recovery, within one batch's bounds (Codex
+    /// PK13B-C5).
+    fn hold(&mut self, b: Batch) {
+        match &mut self.held {
+            Some(h) => {
+                h.omitted += b.omitted;
+                h.outage_end |= b.outage_end;
+                for c in b.changes {
+                    h.add(c);
+                }
+            }
+            None => self.held = Some(b),
+        }
+    }
+
     /// An admitted batch: a new message, or its changes join the backlog
-    /// (FR-MAIL-3). `suppressed`: notifications suppressed before it.
-    pub fn admit(&mut self, now: When, b: Batch, suppressed: u64, id: impl FnOnce(&mut State) -> String) {
+    /// (FR-MAIL-3), with the notifications suppressed before it.
+    pub fn admit(&mut self, now: When, b: Batch, id: impl FnOnce(&mut State) -> String) {
+        let suppressed = std::mem::take(&mut self.suppressed);
         let contents = self.contents_of(b, suppressed);
         self.enqueue(now, Shape::Notification, contents, id);
+    }
+
+    /// A notification suppressed by `max_per_hour`: counted for the next
+    /// admitted message, or at once by the backlog (FR-MAIL-3: its count
+    /// joins it).
+    pub fn suppress(&mut self) {
+        match &mut self.backlog {
+            Some(bl) => bl.contents.suppressed += 1,
+            None => self.suppressed += 1,
+        }
     }
 
     /// A suppression notice (FR-MAIL-2): a message, or the backlog's.
@@ -476,9 +505,9 @@ impl State {
     fn bound_backlog(&mut self) {
         let Some(bl) = &mut self.backlog else { return };
         let budget = BODY_BYTES - super::body::RESERVE;
+        let keep = self.in_flight.as_ref().filter(|f| f.backlog).map(|f| f.max_seq);
         while bl.contents.bytes() > budget {
-            let f = self.in_flight.as_mut().filter(|f| f.backlog);
-            if !bl.contents.drop_oldest(f) {
+            if !bl.contents.drop_oldest(keep) {
                 break;
             }
         }
@@ -490,7 +519,13 @@ impl State {
     /// batch and the recovery's window (`running`).
     pub fn next_wake(&self, running: bool) -> Option<u64> {
         let batch = self.batch.as_ref().map(|b| b.deadline.boot);
-        let recovery = self.recovery.as_ref().map(|r| r.closes.boot);
+        // A closed window composes once the running submission ends: that
+        // ending wakes the notifier.
+        let recovery = self
+            .recovery
+            .as_ref()
+            .filter(|r| !r.closed || !running)
+            .map(|r| r.closes.boot);
         let submissions = (!running)
             .then(|| {
                 let backlog = self
@@ -532,7 +567,7 @@ impl State {
                 id: m.id.clone(),
                 backlog: false,
                 digest: c.digest(m.shape),
-                max_seq: c.changes.back().map_or(0, |c| c.seq),
+                max_seq: c.changes.iter().map(|c| c.seq).max().unwrap_or(0),
                 omitted: c.omitted,
                 messages: c.messages,
                 messages_omitted: c.messages_omitted,
@@ -540,8 +575,6 @@ impl State {
                 notice: c.notice,
                 outages: c.outages.clone(),
                 outages_omitted: c.outages_omitted,
-                omitted_meanwhile: 0,
-                messages_omitted_meanwhile: 0,
             });
             return Some(Outgoing {
                 shape: m.shape,
@@ -570,7 +603,7 @@ impl State {
             id: bl.last_id.clone(),
             backlog: true,
             digest,
-            max_seq: c.changes.back().map_or(0, |c| c.seq),
+            max_seq: c.changes.iter().map(|c| c.seq).max().unwrap_or(0),
             omitted: c.omitted,
             messages: c.messages,
             messages_omitted: c.messages_omitted,
@@ -578,8 +611,6 @@ impl State {
             notice: c.notice,
             outages: c.outages.clone(),
             outages_omitted: c.outages_omitted,
-            omitted_meanwhile: 0,
-            messages_omitted_meanwhile: 0,
         });
         Some(Outgoing {
             shape: bl.shape,
@@ -594,7 +625,7 @@ impl State {
     pub fn finished(&mut self, now: When, outcome: Outcome, minute_ms: u64) {
         let Some(f) = self.in_flight.take() else { return };
         match (f.backlog, outcome) {
-            (false, Outcome::Accepted | Outcome::Unbuildable) => {
+            (false, Outcome::Accepted) => {
                 self.waiting.retain(|m| m.id != f.id);
             }
             (false, Outcome::Failed) => {
@@ -610,7 +641,7 @@ impl State {
                 let mut summary = false;
                 for m in all {
                     summary |= m.shape == Shape::Summary;
-                    contents.absorb_ordered(m.contents);
+                    contents.absorb(m.contents);
                 }
                 match &mut self.backlog {
                     Some(bl) => {
@@ -624,6 +655,7 @@ impl State {
                             shape: if summary { Shape::Summary } else { Shape::Delayed },
                             contents,
                             first_failure: now,
+                            age_base: 0,
                             attempts: 1,
                             due: now,
                             // A backlog of the failed message alone keeps
@@ -637,7 +669,7 @@ impl State {
                 self.schedule(now, minute_ms);
                 self.bound_backlog();
             }
-            (true, Outcome::Accepted | Outcome::Unbuildable) => {
+            (true, Outcome::Accepted) => {
                 let Some(bl) = &mut self.backlog else { return };
                 let c = &mut bl.contents;
                 c.changes.retain(|ch| ch.seq > f.max_seq);
@@ -662,10 +694,10 @@ impl State {
             (true, Outcome::Failed) => {
                 if let Some(bl) = &mut self.backlog {
                     bl.attempts += 1;
-                    bl.contents.omitted += f.omitted_meanwhile;
-                    bl.contents.messages_omitted += f.messages_omitted_meanwhile;
                 }
                 self.schedule(now, minute_ms);
+                // What arrived while it ran, now within the bounds.
+                self.bound_backlog();
             }
         }
         self.retire_outages();
@@ -676,7 +708,7 @@ impl State {
     /// restart never resets the schedule).
     fn schedule(&mut self, now: When, minute_ms: u64) {
         let Some(bl) = &mut self.backlog else { return };
-        let since = now.boot.saturating_sub(bl.first_failure.boot);
+        let since = now.boot.saturating_sub(bl.first_failure.boot) + bl.age_base;
         let mut k = 0;
         while retry_point(k) * minute_ms <= since {
             k += 1;
@@ -764,6 +796,7 @@ impl State {
                 boot: now.boot + coalesce_ms,
                 wall: now.wall + coalesce_ms,
             },
+            closed: false,
         });
         true
     }
@@ -771,7 +804,7 @@ impl State {
     /// The paths back during the recovery's window, as the State decided
     /// them (in order, each once).
     pub fn paths_back(&mut self, id: u64, back: &[Back]) {
-        if self.recovery.as_ref().is_none_or(|r| r.outage != id) {
+        if self.recovery.as_ref().is_none_or(|r| r.outage != id || r.closed) {
             return;
         }
         let Some(o) = self.outages.iter_mut().find(|o| o.id == id) else {
@@ -784,16 +817,28 @@ impl State {
         }
     }
 
+    /// The recovery's window closed: the paths still down then are
+    /// recorded, and no later path back joins (Codex PK13B-C6); the
+    /// composition may wait for a running submission.
+    pub fn close_window(&mut self, down: Vec<String>) {
+        let Some(r) = self.recovery.as_mut().filter(|r| !r.closed) else {
+            return;
+        };
+        r.closed = true;
+        let id = r.outage;
+        if let Some(o) = self.outages.iter_mut().find(|o| o.id == id) {
+            o.down = down;
+        }
+    }
+
     /// The recovery's window closed and no submission runs: the backlog
     /// and the held batch become one `PolyWAN outage summary`, due at once
     /// (FR-MAIL-5). `down`: the paths still down. Returns whether a new
     /// message was admitted (counted once by `max_per_hour`, never
     /// suppressed).
     pub fn compose(&mut self, now: When, down: Vec<String>, id: impl FnOnce(&mut State) -> String) -> bool {
-        let Some(r) = self.recovery.take() else { return false };
-        if let Some(o) = self.outages.iter_mut().find(|o| o.id == r.outage) {
-            o.down = down;
-        }
+        self.close_window(down);
+        let Some(_) = self.recovery.take() else { return false };
         // Every ended outage not yet reported, the latest first.
         let mut ids: Vec<u64> = self
             .outages
@@ -805,6 +850,13 @@ impl State {
             })
             .collect();
         ids.sort_by_key(|id| std::cmp::Reverse(*id));
+        // The open batch that carries `outage_ended` (opened by it, so
+        // closing a little after the window) belongs to the summary too.
+        if self.batch.as_ref().is_some_and(|b| b.outage_end)
+            && let Some(b) = self.batch.take()
+        {
+            self.hold(b);
+        }
         let held = self.held.take().unwrap_or_default();
         let mut contents = self.contents_of(held, 0);
         contents.outages = ids;
@@ -845,23 +897,49 @@ impl State {
         referenced.extend(self.recovery.as_ref().map(|r| r.outage));
         self.outages
             .retain(|o| o.end.is_none() || !o.reported || referenced.contains(&o.id));
+        self.bound_outages();
     }
 
     fn bound_outages(&mut self) {
         while self.outages.len() > OUTAGES {
-            // The oldest record that is not open; else the oldest.
-            let i = self.outages.iter().position(|o| o.end.is_some()).unwrap_or(0);
+            // The oldest record that is neither open, nor the pending
+            // recovery's, nor one the snapshot in progress reports (Codex
+            // PK13B-C13, C16); without one, the bound waits for their end.
+            let kept = |o: &Outage| {
+                o.end.is_none()
+                    || self.recovery.as_ref().is_some_and(|r| r.outage == o.id)
+                    || self.in_flight.as_ref().is_some_and(|f| f.outages.contains(&o.id))
+            };
+            let Some(i) = self.outages.iter().position(|o| !kept(o)) else {
+                break;
+            };
             let o = self.outages.remove(i);
-            if !o.reported {
+            // Counted where it would have been reported: by each message
+            // that refers to it, else by the next summary (Codex PK13B-C9).
+            let mut counted = false;
+            let contents = self
+                .waiting
+                .iter_mut()
+                .map(|m| &mut m.contents)
+                .chain(self.backlog.iter_mut().map(|b| &mut b.contents));
+            for c in contents {
+                if c.outages.contains(&o.id) {
+                    c.outages.retain(|id| *id != o.id);
+                    c.outages_omitted += 1;
+                    counted = true;
+                }
+            }
+            if !counted && !o.reported {
                 self.outages_omitted += 1;
             }
-            for m in self.waiting.iter_mut() {
-                m.contents.outages.retain(|id| *id != o.id);
-            }
-            if let Some(bl) = &mut self.backlog {
-                bl.contents.outages.retain(|id| *id != o.id);
-            }
         }
+    }
+
+    /// The outage whose recovery window is still open, with its record
+    /// (handed to the State at startup, so that paths back keep joining it).
+    pub fn recovering(&self) -> Option<&Outage> {
+        let r = self.recovery.as_ref().filter(|r| !r.closed)?;
+        self.outages.iter().find(|o| o.id == r.outage && o.end.is_some())
     }
 
     /// The open outage, if any (handed to the State at startup).
@@ -929,6 +1007,7 @@ impl State {
         let past = |w: &mut When| {
             let age = now.wall.saturating_sub(w.wall);
             w.boot = now.boot.saturating_sub(age);
+            age.saturating_sub(now.boot)
         };
         if let Some(b) = &mut self.batch {
             ahead(&mut b.deadline);
@@ -941,7 +1020,7 @@ impl State {
         }
         if let Some(bl) = &mut self.backlog {
             ahead(&mut bl.due);
-            past(&mut bl.first_failure);
+            bl.age_base = past(&mut bl.first_failure);
             if let Some(a) = &mut bl.accelerated {
                 past(a);
             }
@@ -949,16 +1028,6 @@ impl State {
         if let Some(r) = &mut self.recovery {
             ahead(&mut r.closes);
         }
-    }
-}
-
-impl Contents {
-    /// Adds `other`, which is older or newer: changes kept in sequence
-    /// order (a backlog formed from waiting messages, the failed one
-    /// first).
-    fn absorb_ordered(&mut self, other: Contents) {
-        self.absorb(other);
-        self.changes.make_contiguous().sort_by_key(|c| c.seq);
     }
 }
 

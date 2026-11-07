@@ -122,20 +122,19 @@ fn admission_holds_a_rolling_hour_with_one_notice() {
     let hour = 3_600_000;
     let at = |s: u64| 5_000 + s * 1000;
     let mut a = Admission::default();
-    assert_eq!(a.admit(at(0), 2, hour), Admit::Yes { suppressed: 0 });
-    assert_eq!(a.admit(at(10), 2, hour), Admit::Yes { suppressed: 0 });
+    assert_eq!(a.admit(at(0), 2, hour), Admit::Yes);
+    assert_eq!(a.admit(at(10), 2, hour), Admit::Yes);
     assert_eq!(a.admit(at(20), 2, hour), Admit::No { notice: true });
     assert_eq!(a.admit(at(30), 2, hour), Admit::No { notice: false });
-    // The first admission leaves the window: one slot, and the count of
-    // what was suppressed.
-    assert_eq!(a.admit(at(3600), 2, hour), Admit::Yes { suppressed: 2 });
+    // The first admission leaves the window: one slot.
+    assert_eq!(a.admit(at(3600), 2, hour), Admit::Yes);
     assert_eq!(a.admit(at(3605), 2, hour), Admit::No { notice: false });
-    assert_eq!(a.admit(at(3610), 2, hour), Admit::Yes { suppressed: 1 });
+    assert_eq!(a.admit(at(3610), 2, hour), Admit::Yes);
     assert_eq!(a.admit(at(3611), 2, hour), Admit::No { notice: false });
     // An hour after the notice, another one.
     assert_eq!(a.admit(at(3625), 2, hour), Admit::No { notice: true });
     // A larger limit after a reload applies at once.
-    assert_eq!(a.admit(at(3630), 3, hour), Admit::Yes { suppressed: 2 });
+    assert_eq!(a.admit(at(3630), 3, hour), Admit::Yes);
 }
 
 #[test]

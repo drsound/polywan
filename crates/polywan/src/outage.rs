@@ -45,6 +45,9 @@ pub struct Tracker<K> {
     first_pass: bool,
     recovered: u64,
     ended: VecDeque<Ended>,
+    /// A recovery handed over at startup: its outage and when its window
+    /// closes on this boot's clock (Codex PK13B-C15).
+    restored: Option<(u64, u64)>,
     lines: watch::Sender<Lines>,
 }
 
@@ -61,6 +64,7 @@ impl<K: Ord + Clone> Tracker<K> {
             first_pass: false,
             recovered: 0,
             ended: VecDeque::new(),
+            restored: None,
             lines: watch::channel(Lines::default()).0,
         }
     }
@@ -69,6 +73,10 @@ impl<K: Ord + Clone> Tracker<K> {
     /// identifier.
     pub fn restore(&mut self, h: Handoff) {
         self.next_id = self.next_id.max(h.next_outage);
+        if let Some(e) = h.recovering {
+            self.restored = Some((e.id, h.recovering_until));
+            self.ended.push_back(e);
+        }
         if let Some((id, start)) = h.open {
             self.next_id = self.next_id.max(id + 1);
             self.open = Some(Open {
@@ -96,39 +104,30 @@ impl<K: Ord + Clone> Tracker<K> {
         if let Some(o) = &mut self.open {
             o.passed.insert(key.clone());
         }
-        if !self.first_pass {
-            self.first_pass = true;
-            self.lines.send_modify(|l| l.first_pass = true);
-        }
+        // Published with the step's decision by `check` (Codex PK13B-C4).
+        self.first_pass = true;
     }
 
-    /// A path came back: `by_round`, a transition to `up` decided by a
+    /// A path came back (published by the next `check`): `by_round`, a transition to `up` decided by a
     /// passed round (FR-MAIL-3's accelerated retry; never optimism or the
     /// roaming hold's return). During the window after an outage's end
     /// (`coalesce_ms`), it is one of that outage's paths back.
     pub fn came_back(&mut self, uplink: &str, family: Family, by_round: bool, now: When, coalesce_ms: u64) {
         let path = name(uplink, family);
         let boot_id = self.boot_id.clone();
-        let mut changed = false;
+        let restored = self.restored;
         if let Some(e) = self.ended.back_mut()
-            && e.end.boot_id == boot_id
-            && now.boot <= e.end.boot + coalesce_ms
+            && match restored {
+                Some((id, until)) if id == e.id => now.boot <= until,
+                _ => e.end.boot_id == boot_id && now.boot <= e.end.boot + coalesce_ms,
+            }
             && !e.back.iter().any(|b| b.path == path)
             && e.back.len() < crate::mail::queue::BACK
         {
             e.back.push(Back { path, wall: now.wall });
-            changed = true;
         }
         if by_round {
             self.recovered += 1;
-            changed = true;
-        }
-        if changed {
-            let (ended, recovered) = (self.ended.iter().cloned().collect(), self.recovered);
-            self.lines.send_modify(|l| {
-                l.ended = ended;
-                l.recovered = recovered;
-            });
         }
     }
 
@@ -217,13 +216,18 @@ impl<K: Ord + Clone> Tracker<K> {
         events
     }
 
+    /// Publishes the whole decision at once (Codex PK13B-C4): the outage,
+    /// the paths back, the triggers.
     fn publish(&self, down: Option<Vec<String>>) {
         let open = self.open.as_ref().map(|o| (o.id, o.start.clone()));
         let ended: Vec<Ended> = self.ended.iter().cloned().collect();
+        let (recovered, first_pass) = (self.recovered, self.first_pass);
         self.lines.send_if_modified(|l| {
             let mut next = l.clone();
             next.open = open;
             next.ended = ended;
+            next.recovered = recovered;
+            next.first_pass = first_pass;
             if let Some(d) = down {
                 next.down = d;
             }
@@ -298,6 +302,9 @@ mod tests {
         t.came_back("u1", Family::V4, true, at(5000), 30_000);
         t.came_back("u1", Family::V4, true, at(6000), 30_000);
         t.came_back("u3", Family::V4, true, at(40_000), 30_000);
+        // Published with the next step's decision, at once.
+        assert_eq!(t.subscribe().borrow().recovered, 0);
+        let _ = t.check(&[view(1, true), view(2, true)], at(40_000), Some(true));
         let l = t.subscribe().borrow().clone();
         let back: Vec<&str> = l.ended[0].back.iter().map(|b| b.path.as_str()).collect();
         assert_eq!(back, ["u2 ipv4", "u1 ipv4"]);
@@ -316,6 +323,8 @@ mod tests {
         t.restore(Handoff {
             open: Some((7, start)),
             next_outage: 8,
+            recovering: None,
+            recovering_until: 0,
         });
         // No path up: no new outage, the restored one is open.
         assert!(t.check(&[view(1, false)], at(100), Some(true)).is_empty());

@@ -22,7 +22,7 @@ fn admit(s: &mut State, t: u64, tag: &str, n: usize) {
         s.add(at(t), 1000, format!("{tag}{i}\n"), false);
     }
     let b = s.take_batch(true).unwrap();
-    s.admit(at(t), b, 0, id("x"));
+    s.admit(at(t), b, id("x"));
 }
 
 fn lines(c: &Contents) -> Vec<String> {
@@ -126,7 +126,10 @@ fn acceptance_removes_only_what_the_snapshot_held() {
         s.add(at(MIN + 1), 1000, format!("c{i}\n"), false);
     }
     let b = s.take_batch(true).unwrap();
-    s.admit(at(MIN + 1), b, 3, id("x"));
+    for _ in 0..3 {
+        s.suppress();
+    }
+    s.admit(at(MIN + 1), b, id("x"));
     s.finished(at(MIN + 2), Outcome::Accepted, MIN);
     let bl = s.backlog.as_ref().unwrap();
     assert_eq!(bl.contents.changes.len(), 200);
@@ -144,44 +147,43 @@ fn acceptance_removes_only_what_the_snapshot_held() {
 }
 
 #[test]
-fn the_backlog_keeps_the_most_recent_changes_and_counts_each_drop_once() {
+fn the_backlog_keeps_the_most_recent_changes_and_its_snapshot_in_progress() {
     let mut s = State::new("b");
     admit(&mut s, 0, "a", 1);
     s.start(at(0), id("x")).unwrap();
     s.finished(at(0), Outcome::Failed, MIN);
     let budget = BODY_BYTES - crate::mail::body::RESERVE;
     let line = "y".repeat(1000);
-    // The snapshot in flight holds a0 and the first batch.
-    for _ in 0..50 {
-        s.add(at(1), 1000, format!("{line}\n"), false);
-    }
-    let b = s.take_batch(true).unwrap();
-    s.admit(at(1), b, 0, id("x"));
-    let snap = s.start(at(MIN), id("x")).unwrap();
-    assert_eq!(snap.contents.changes.len(), 51);
-    // More than the budget while it runs: the oldest are dropped, those of
-    // the snapshot counted only if it fails.
-    for _ in 0..3 {
+    let batch = |s: &mut State, t: u64| {
         for _ in 0..50 {
-            s.add(at(MIN + 1), 1000, format!("{line}\n"), false);
+            s.add(at(t), 1000, format!("{line}\n"), false);
         }
         let b = s.take_batch(true).unwrap();
-        s.admit(at(MIN + 1), b, 0, id("x"));
+        s.admit(at(t), b, id("x"));
+    };
+    batch(&mut s, 1);
+    // The snapshot in flight holds a0 and the first batch.
+    let snap = s.start(at(MIN), id("x")).unwrap();
+    assert_eq!(snap.contents.changes.len(), 51);
+    // More than the budget while it runs: the snapshot stays whole in the
+    // state (Codex PK13B-C2), the oldest arrivals go, counted.
+    for _ in 0..3 {
+        batch(&mut s, MIN + 1);
     }
     let bl = s.backlog.as_ref().unwrap();
     assert!(bl.contents.bytes() <= budget);
-    let dropped = 1 + 200 - bl.contents.changes.len() as u64;
-    let f = s.in_flight.as_ref().unwrap();
-    let in_snapshot = f.omitted_meanwhile;
-    assert_eq!(bl.contents.omitted + in_snapshot, dropped);
-    // The snapshot's two messages (a0's, the first batch's) are gone
-    // entirely, and one later batch.
-    assert_eq!((in_snapshot, f.messages_omitted_meanwhile), (51, 2));
-    assert_eq!(bl.contents.messages_omitted, 1);
+    let max = s.in_flight.as_ref().unwrap().max_seq;
+    assert_eq!(bl.contents.changes.iter().filter(|c| c.seq <= max).count(), 51);
+    let kept_after = bl.contents.changes.len() as u64 - 51;
+    assert_eq!(bl.contents.omitted, 150 - kept_after);
+    // A failure: the bounds now apply to the oldest too (here everything
+    // left fits), each drop counted once.
     s.finished(at(MIN + 2), Outcome::Failed, MIN);
     let bl = s.backlog.as_ref().unwrap();
-    assert_eq!(bl.contents.omitted, dropped);
-    assert_eq!(bl.contents.messages_omitted, 3);
+    assert!(bl.contents.bytes() <= budget);
+    assert_eq!(bl.contents.omitted, 201 - bl.contents.changes.len() as u64);
+    assert_eq!(bl.contents.messages_omitted, 2, "two arrivals' batches dropped whole");
+    assert_eq!(bl.contents.changes.front().unwrap().line, "a0\n");
 }
 
 #[test]
@@ -538,4 +540,63 @@ fn the_summary_comes_first_and_is_never_cut() {
     );
     assert!(body.contains("change 199"), "{body}");
     assert!(body.len() <= BODY_BYTES);
+}
+
+/// The batch opened by `outage_ended` closes a little after the window
+/// (the window counts from the State's end, the batch from the event's
+/// arrival): the summary takes it, nothing is sent separately.
+#[test]
+fn the_summary_takes_the_open_batch_that_carries_outage_ended() {
+    let mut s = State::new("b");
+    s.outage_started(0, stamp("b", 0, Some(true)));
+    s.outage_ended(
+        0,
+        stamp("b", 0, Some(true)),
+        stamp("b", 5000, Some(true)),
+        at(5000),
+        1000,
+        true,
+    );
+    s.add(at(5010), 1000, "outage_ended\n".into(), true);
+    s.compose(at(6000), Vec::new(), id("x"));
+    assert!(s.batch.is_none() && s.held.is_none());
+    assert_eq!(lines(&s.waiting[0].contents), ["outage_ended"]);
+}
+
+/// A backlog older than the boot keeps its schedule's phase (Codex
+/// PK13B-C10): failing for an hour, rebooted, the next retry after a
+/// failure is at 75 min, not at 1 min.
+#[test]
+fn a_reboot_keeps_the_schedule_phase_of_an_old_backlog() {
+    let mut s = State::new("b1");
+    admit(&mut s, 0, "a", 1);
+    s.start(at(0), id("x")).unwrap();
+    s.finished(at(0), Outcome::Failed, MIN);
+    s.resume(
+        "b2",
+        When {
+            boot: 10_000,
+            wall: 1_800_000_000_000 + 61 * MIN,
+        },
+        MIN,
+    );
+    let now = When {
+        boot: 10_000,
+        wall: 1_800_000_000_000 + 61 * MIN,
+    };
+    s.start(now, id("x")).unwrap();
+    s.finished(now, Outcome::Failed, MIN);
+    assert_eq!(s.backlog.as_ref().unwrap().due.boot, 10_000 + 14 * MIN);
+}
+
+/// The State's records merged in identifier order (Codex PK13B-C3): an
+/// ended outage never seen, beside a newer open one, starts its recovery.
+#[test]
+fn an_unseen_ended_outage_beside_a_newer_open_one_is_not_lost() {
+    let mut s = State::new("b");
+    s.outage_ended(0, stamp("b", 0, None), stamp("b", 10, None), at(10), 1000, true);
+    s.outage_started(1, stamp("b", 20, None));
+    assert_eq!(s.outages_omitted, 0);
+    assert_eq!(s.recovery.as_ref().map(|r| r.outage), Some(0));
+    assert_eq!(s.outages.len(), 2);
 }
