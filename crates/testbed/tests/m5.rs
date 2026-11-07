@@ -810,16 +810,11 @@ fn tailscale_under_the_kill_switch(port: u16) -> Result<()> {
     let started = Instant::now();
     let up = tailscale_router(&t, &hs, exit_ip);
     eprintln!("tailscale up after {:?}", started.elapsed());
-    let log = |name: &str| std::fs::read_to_string(t.dir().join(name)).unwrap_or_default();
+    let dials = || tailscaled_dials(&t.dir().join("tailscaled-tailscale0/log"));
     let _ts = up.with_context(|| {
         format!(
             "== tailscaled\n{}\n== status\n{}",
-            log("tailscaled-tailscale0/log")
-                .lines()
-                .filter(|l| l.contains("control") || l.contains("dial") || l.contains("443") || l.contains("noise"))
-                .take(60)
-                .collect::<Vec<_>>()
-                .join("\n"),
+            dials(),
             f.status()
                 .map(|s| format!("{}\n{}", s["overlays"], s["kill_switch"]["blocked"]))
                 .unwrap_or_default()
@@ -860,30 +855,122 @@ fn tailscale_under_the_kill_switch(port: u16) -> Result<()> {
     let r = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
     assert!(through_tailscale(&r), "the router's own flows: {r:?}");
     no_server_traffic(&egress.since(&mark)?, "the whole run");
-    let s = f.status()?;
-    // The router's DNS (the host's resolver, where the namespace inherits
-    // it) is not tailscaled's transport: FR-KS-9 reports it as DNS.
-    let undeclared: Vec<_> = blocked(&s)
+    no_tailscale_reports(&f, after, &dials())
+}
+
+/// tailscaled's lines about its control and relay connections in `log`,
+/// for a failure's report.
+fn tailscaled_dials(log: &std::path::Path) -> String {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| {
+            ["control", "dial", "443", "noise", "bootstrapDNS", "derp"]
+                .iter()
+                .any(|w| l.contains(w))
+        })
+        .take(80)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Nothing of tailscaled's reported as an undeclared VPN after event
+/// `after`: neither in the status's blocked destinations nor as a
+/// `kill_switch_blocked` event other than DNS. The router's DNS (the
+/// host's resolver, where the namespace inherits it) is not tailscaled's
+/// transport: FR-KS-9 reports it as DNS.
+fn no_tailscale_reports(f: &polywan::Polywan, after: u64, dials: &str) -> Result<()> {
+    let undeclared: Vec<_> = blocked(&f.status()?)
         .into_iter()
         .filter(|b| b["report"] == "undeclared_vpn")
         .collect();
     assert!(
         undeclared.is_empty(),
-        "tailscaled's own packets are its overlay's: {undeclared:?}"
+        "tailscaled's own packets are its overlay's: {undeclared:?}\n== tailscaled's dials\n{dials}"
     );
     let events = f.events()?;
     assert!(
         !events
             .iter()
             .any(|(seq, kind, line)| *seq > after && kind == "kill_switch_blocked" && !line.contains("DNS queries")),
-        "{events:?}\n== tailscaled's dials\n{}",
-        log("tailscaled-tailscale0/log")
-            .lines()
-            .filter(|l| l.contains("control") || l.contains("dial") || l.contains("443") || l.contains("noise"))
-            .collect::<Vec<_>>()
-            .join("\n")
+        "{events:?}\n== tailscaled's dials\n{dials}"
     );
     Ok(())
+}
+
+/// AS-69's first control connection, its port-443 fallback provoked
+/// (night decision 31): the control server on 8080 by address, every new
+/// connection to 8080 after the first (the key's fetch) dropped until the
+/// attempt on 443 has reached the internet node, so that the Noise dial
+/// waits and tailscaled also tries port 443 half a second later; no
+/// login, hence no relay connection, can happen before. tailscaled
+/// 1.104.1 marks that attempt like its others: it leaves as the overlay's
+/// transport, nothing is blocked, and tailscaled logs in once 8080
+/// answers again. The router counts the attempt's SYNs by mark before
+/// PolyWAN's stages and the internet node those that arrive, so a version
+/// that leaves it unmarked fails with the counts.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_tailscaleds_port_443_fallback_leaves_as_its_transport() -> Result<()> {
+    if polywan::mask() & TAILSCALE != 0 {
+        return Ok(());
+    }
+    let fam = Family::V4;
+    let t = build();
+    let hs = t.start_headscale(8080, None)?;
+    let (_exit, exit_ip) = t.start_exit_node(&hs)?;
+    let ctrl = testbed::plan::control_server(fam);
+    let mut f = t.prepare_polywan(&overlay_config(
+        &[fam],
+        &["tailscale0"],
+        "overlay_kill_switch = true",
+        "",
+    ))?;
+    let socket = t.dir().join("tailscaled-tailscale0").join("sock");
+    f.set_env("POLYWAN_TEST_TAILSCALE_SOCKET", &socket.display().to_string());
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let after = f.latest_event()?;
+    t.router().nft(&format!(
+        "table inet tb_syn443 {{\n  counter unmarked {{}}\n  counter marked {{}}\n  chain out {{\n    type filter hook output priority -400; policy accept;\n    ip daddr {ctrl} tcp dport 443 tcp flags syn meta mark & {TAILSCALE:#x} == 0 counter name unmarked\n    ip daddr {ctrl} tcp dport 443 tcp flags syn meta mark & {TAILSCALE:#x} != 0 counter name marked\n  }}\n}}\n"
+    ))?;
+    t.inet().nft(
+        "table inet tb_slow8080 {\n  counter arrived443 {}\n  set seen {\n    type ipv4_addr\n    flags dynamic\n  }\n  chain in {\n    type filter hook input priority -400; policy accept;\n    iifname != \"lo\" tcp dport 443 tcp flags syn counter name arrived443\n    iifname != \"lo\" ip daddr @seen tcp dport 8080 ct state new drop\n    iifname != \"lo\" tcp dport 8080 ct state new add @seen { ip daddr }\n  }\n}\n",
+    )?;
+    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
+    let mut up = t.tailscale_up_child(&ts, &hs, "router", &["--exit-node", &exit_ip.to_string()], 60)?;
+    let syns = |which: &str| t.router().counter("inet", "tb_syn443", which);
+    t.wait_for("tailscaled's attempt on port 443", Duration::from_secs(15), || {
+        Ok(syns("unmarked")? + syns("marked")? > 0)
+    })?;
+    assert_eq!(
+        syns("unmarked")?,
+        0,
+        "the attempt without tailscaled's mark\n== tailscaled's dials\n{}",
+        tailscaled_dials(&ts.daemon.log)
+    );
+    t.wait_for("the attempt at the internet node", Duration::from_secs(5), || {
+        Ok(t.inet().counter("inet", "tb_slow8080", "arrived443")? > 0)
+    })?;
+    assert_ne!(backend_state(&t, &ts)?, "Running", "no login before 8080 answers");
+    t.inet().sh("nft delete table inet tb_slow8080")?;
+    t.wait_for("tailscale up", Duration::from_secs(60), || Ok(up.exited()?.is_some()))?;
+    assert_eq!(
+        up.exited()?,
+        Some(true),
+        "{}",
+        std::fs::read_to_string(&up.log).unwrap_or_default()
+    );
+    let (unmarked, marked) = (syns("unmarked")?, syns("marked")?);
+    assert_eq!(
+        unmarked,
+        0,
+        "tailscaled's port-443 SYNs without its mark ({marked} with it)\n== tailscaled's dials\n{}",
+        tailscaled_dials(&ts.daemon.log)
+    );
+    // The record is read about every 10 s.
+    std::thread::sleep(Duration::from_secs(12));
+    no_tailscale_reports(&f, after, &tailscaled_dials(&ts.daemon.log))
 }
 
 /// A private network on A's link (FR-KS-12): provider A holds its first
