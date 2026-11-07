@@ -85,8 +85,7 @@ impl Damper {
             }
             _ => {
                 if let Some((_, new, changes)) = states(&mut e.body) {
-                    // A summary [`Damper::finish`] released keeps its count.
-                    changes.get_or_insert(1);
+                    *changes = Some(1);
                     let reported = new.clone();
                     self.slots.insert(
                         k,
@@ -112,13 +111,6 @@ impl Damper {
             .filter_map(|s| s.release(now))
             .collect();
         self.slots.retain(|_, s| s.held.is_some() || now < s.last + INTERVAL);
-        out
-    }
-
-    /// Every held event at once (the stop: the last state is reported).
-    pub fn finish(&mut self, now: Instant) -> Vec<NewEvent> {
-        let out = self.slots.values_mut().filter_map(|s| s.release(now)).collect();
-        self.slots.clear();
         out
     }
 
@@ -251,8 +243,6 @@ mod tests {
         assert!(d.admit(plain.clone(), t0).is_some());
         assert!(d.admit(plain, t0).is_some());
         assert!(d.admit(detection(false), t0).is_none());
-        let last = d.finish(t0 + Duration::from_secs(1));
-        assert_eq!(last.len(), 1, "the stop reports the held state");
-        assert!(d.next_due().is_none());
+        assert_eq!(d.next_due(), Some(t0 + INTERVAL));
     }
 }

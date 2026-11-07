@@ -115,7 +115,7 @@ impl std::fmt::Display for Refused {
 /// The uid and gid of the hook user, looked up on the blocking pool. An
 /// account with UID 0 is refused: it would keep the daemon's capabilities;
 /// so is one whose primary group is GID 0, root's group (FR-HOOK-3).
-async fn resolve_user(name: &str) -> Result<(u32, u32), Refused> {
+pub async fn resolve_user(name: &str) -> Result<(u32, u32), Refused> {
     let owned = name.to_owned();
     let unresolved = |e: String| Refused::Unresolved(e);
     let (uid, gid) = tokio::task::spawn_blocking(move || crate::identity::user(&owned))
@@ -135,8 +135,11 @@ async fn resolve_user(name: &str) -> Result<(u32, u32), Refused> {
 
 /// What the status shows of the hook user (FR-HOOK-3): why no hook runs
 /// while it resolves to UID 0 or GID 0, `None` otherwise. Written by the
-/// hooks notifier and by notification tests, which resolve the user each
-/// time, read by the State.
+/// hooks notifier, which resolves the user of the configuration in force
+/// at each event and reload, and by notification tests only while their
+/// configuration is still the one in force (Codex PK13C-C7, C8); read by
+/// the State, whose damped `detection_changed` for `hook_user_invalid` is
+/// the log of its start and end (PK13C-C5).
 #[derive(Debug)]
 pub struct UserState(watch::Sender<Option<String>>);
 
@@ -151,34 +154,43 @@ impl UserState {
         self.0.subscribe()
     }
 
-    /// The hook user resolved now: its ids, or `None` when no hook may run
-    /// as it (logged when that changes, or at each event for a user that
-    /// does not resolve).
-    pub async fn resolve(&self, name: &str) -> Result<(u32, u32), Refused> {
+    /// The hook user of `notify` resolved now: its ids, or why no hook
+    /// may run as it (a user that does not resolve is logged at each
+    /// event); shown while `notify` is still the configuration in force.
+    pub async fn resolve(&self, notify: &Arc<Notify>, config: &watch::Receiver<Arc<Notify>>) -> Result<(u32, u32), Refused> {
+        let name = &notify.hook_user;
         let r = resolve_user(name).await;
-        let invalid = match &r {
-            Err(Refused::Privileged(why)) => Some(why.clone()),
-            _ => None,
-        };
-        let changed = self.0.send_if_modified(|v| {
-            let changed = *v != invalid;
-            *v = invalid.clone();
-            changed
-        });
-        match &r {
-            Err(Refused::Privileged(why)) if changed => warn!(user = %name, "hooks not run: {why}"),
-            Err(Refused::Unresolved(why)) => warn!(user = %name, "hooks not run: {why}"),
-            Ok(_) if changed => {
-                info!(user = %name, "hooks run again: the hook user resolves to an unprivileged account")
-            }
-            _ => {}
+        self.publish(&r, || Arc::ptr_eq(&config.borrow(), notify));
+        if let Err(Refused::Unresolved(why)) = &r {
+            warn!(user = %name, "hooks not run: {why}");
         }
         r
     }
 
-    /// No hook is configured: nothing to show.
-    pub fn clear(&self) {
-        self.0.send_if_modified(|v| v.take().is_some());
+    /// Shows `r` while `current()` holds, judged under the channel's lock
+    /// after the resolution: a resolution of a configuration replaced
+    /// meanwhile never overwrites a newer one's (Codex PK13C-C7..C9).
+    pub fn publish(&self, r: &Result<(u32, u32), Refused>, current: impl FnOnce() -> bool) {
+        let invalid = match r {
+            Err(Refused::Privileged(why)) => Some(why.clone()),
+            _ => None,
+        };
+        self.show(invalid, current);
+    }
+
+    fn show(&self, invalid: Option<String>, current: impl FnOnce() -> bool) {
+        self.0.send_if_modified(|v| {
+            let changed = *v != invalid && current();
+            if changed {
+                *v = invalid;
+            }
+            changed
+        });
+    }
+
+    /// `notify` configures no hook: nothing to show while it is in force.
+    pub fn clear(&self, notify: &Arc<Notify>, config: &watch::Receiver<Arc<Notify>>) {
+        self.show(None, || Arc::ptr_eq(&config.borrow(), notify));
     }
 }
 
@@ -229,23 +241,22 @@ pub async fn notifier(
             changed = config.changed(), if reloads => {
                 if changed.is_err() {
                     reloads = false;
-                    continue;
                 }
-                let notify = Arc::clone(&config.borrow_and_update());
-                if notify.hooks.is_empty() {
-                    user.clear();
-                } else {
-                    let _ = user.resolve(&notify.hook_user).await;
-                }
+                reloaded(&mut config, &user).await;
                 continue;
             }
         };
-        let notify = Arc::clone(&config.borrow_and_update());
+        // A reload not seen yet is handled first, whichever branch won
+        // (Codex PK13C-C6).
+        if config.has_changed().unwrap_or(false) {
+            reloaded(&mut config, &user).await;
+        }
+        let notify = Arc::clone(&config.borrow());
         let wanted: Vec<&Hook> = notify.hooks.iter().filter(|h| selects(h, event.kind())).collect();
         if wanted.is_empty() {
             continue;
         }
-        let Ok(ids) = user.resolve(&notify.hook_user).await else {
+        let Ok(ids) = user.resolve(&notify, &config).await else {
             continue;
         };
         for hook in wanted {
@@ -264,6 +275,17 @@ pub async fn notifier(
                 drop(permit);
             });
         }
+    }
+}
+
+/// A reload: the hook user of the new configuration resolved at once, or
+/// nothing shown when it configures no hook.
+async fn reloaded(config: &mut watch::Receiver<Arc<Notify>>, user: &UserState) {
+    let notify = Arc::clone(&config.borrow_and_update());
+    if notify.hooks.is_empty() {
+        user.clear(&notify, config);
+    } else {
+        let _ = user.resolve(&notify, config).await;
     }
 }
 
@@ -314,17 +336,34 @@ mod tests {
     /// configured; a user that does not exist is not this finding.
     #[tokio::test]
     async fn the_user_state_follows_each_resolution() {
+        let notify = |user: &str| {
+            Arc::new(Notify {
+                coalesce: Duration::from_secs(30),
+                email: None,
+                hooks: Vec::new(),
+                hook_user: user.into(),
+            })
+        };
+        let (tx, config) = watch::channel(notify("root"));
         let s = UserState::default();
         let rx = s.subscribe();
-        assert!(matches!(s.resolve("root").await, Err(Refused::Privileged(_))));
+        let root = Arc::clone(&config.borrow());
+        assert!(matches!(s.resolve(&root, &config).await, Err(Refused::Privileged(_))));
         assert!(rx.borrow().as_deref().is_some_and(|w| w.contains("UID 0")));
-        assert!(matches!(
-            s.resolve("polywan-no-such-user").await,
-            Err(Refused::Unresolved(_))
-        ));
+        let missing = notify("polywan-no-such-user");
+        tx.send_replace(Arc::clone(&missing));
+        assert!(matches!(s.resolve(&missing, &config).await, Err(Refused::Unresolved(_))));
         assert!(rx.borrow().is_none());
-        let _ = s.resolve("root").await;
-        s.clear();
+        // A resolution of a configuration replaced meanwhile shows nothing
+        // (Codex PK13C-C9), nor does a clearing of one.
+        let _ = s.resolve(&root, &config).await;
+        assert!(rx.borrow().is_none(), "stale");
+        tx.send_replace(Arc::clone(&root));
+        let _ = s.resolve(&root, &config).await;
+        assert!(rx.borrow().is_some());
+        s.clear(&missing, &config);
+        assert!(rx.borrow().is_some(), "stale clearing");
+        s.clear(&root, &config);
         assert!(rx.borrow().is_none());
     }
 

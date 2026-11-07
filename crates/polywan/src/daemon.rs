@@ -2124,7 +2124,7 @@ pub async fn run(opts: Options) -> Result<()> {
                 slots: hook_slots,
                 instance: d.bus.instance().to_owned(),
                 times: mail_times,
-                hook_user,
+                hook_user: Some((Arc::clone(&hook_user), d.notify_config.subscribe())),
             },
         )),
         failures,
@@ -12139,9 +12139,6 @@ impl Daemon {
         let closed = self.windows.stop();
         self.pending_events.extend(closed);
         self.pending_events.extend(self.portal.end(PortalEndReason::Stopped));
-        // FR-EV-4: the damped changes still held report the last state.
-        let held = self.damper.finish(Instant::now());
-        self.pending_events.extend(held);
         info!("daemon_stopping");
         self.pending_events
             .push(NewEvent::new(EventBody::daemon_stopping(), "polywan is stopping"));

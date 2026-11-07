@@ -143,9 +143,10 @@ pub struct Channels {
     pub slots: Arc<Semaphore>,
     pub instance: String,
     pub times: Times,
-    /// The hook user as the status shows it (FR-HOOK-3), resolved by each
-    /// test.
-    pub hook_user: Arc<crate::hooks::UserState>,
+    /// The hook user as the status shows it (FR-HOOK-3) and the
+    /// configuration in force: a test publishes its resolution only while
+    /// its configuration is still that one (Codex PK13C-C8).
+    pub hook_user: Option<(Arc<crate::hooks::UserState>, watch::Receiver<Arc<Notify>>)>,
 }
 
 /// A channel's report, filled when it ends, and whether it started.
@@ -185,7 +186,13 @@ pub async fn run(notify: &Notify, c: &Channels) -> Result<Vec<Report>, Refusal> 
         });
     }
     if !notify.hooks.is_empty() {
-        let user = c.hook_user.resolve(&notify.hook_user).await.map_err(|e| e.to_string());
+        // Resolved again for each test (FR-HOOK-3), shown by the status only
+        // while this configuration is in force (Codex PK13C-C7, C8).
+        let resolved = crate::hooks::resolve_user(&notify.hook_user).await;
+        if let Some((state, config)) = &c.hook_user {
+            state.publish(&resolved, || std::ptr::eq(&**config.borrow(), notify));
+        }
+        let user = resolved.map_err(|e| e.to_string());
         let e = event(&c.instance);
         for hook in &notify.hooks {
             let program = hook.command.first().cloned();
@@ -362,7 +369,7 @@ mod tests {
             slots: Arc::new(Semaphore::new(permits)),
             instance: "abc".into(),
             times,
-            hook_user: Arc::default(),
+            hook_user: None,
         };
         let r = run(&notify(vec![hook(&["/bin/true"], 100)]), &channels(0))
             .await
