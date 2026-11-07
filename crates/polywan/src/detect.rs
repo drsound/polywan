@@ -740,6 +740,17 @@ mod tests {
             "{}",
             d.detail
         );
+        // A link coming up, not yet operationally up (its connected route
+        // follows): nothing until it is.
+        let mut s = system(Vec::new(), &[(4, "192.168.1.1/24")]);
+        let lan = s.links.get_mut(&4).unwrap();
+        lan.stack.operstate = Some(3);
+        assert!(missing_prefixes(&s, &cfg, &identify(&cfg, &s), &mut Vec::new()).is_empty());
+        s.links.get_mut(&4).unwrap().stack.operstate = Some(6);
+        assert_eq!(
+            missing_prefixes(&s, &cfg, &identify(&cfg, &s), &mut Vec::new()).len(),
+            1
+        );
         let s = system(vec![route(Some("192.168.1.0/24"), 4, None)], &[(4, "192.168.1.1/24")]);
         assert!(missing_prefixes(&s, &cfg, &identify(&cfg, &s), &mut Vec::new()).is_empty());
         // FR-PROBE-2: one detection per path naming both local targets.

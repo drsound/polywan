@@ -50,7 +50,13 @@ pub fn missing_prefixes(
         };
         // A link down or without carrier keeps its addresses but loses
         // its connected routes: no traffic reaches it, nothing to warn of.
-        if !link.usable() {
+        // A link coming up is judged once no longer operationally down:
+        // the kernel notifies it up, with its carrier and still
+        // `LOWERLAYERDOWN`, before it adds the connected routes of its
+        // addresses, and operationally up (the link watch, under the same
+        // lock) only after (measured on 6.1; the intermittent-failures
+        // register, AS-41 G6).
+        if !link.usable() || operationally_down(link) {
             continue;
         }
         let missing: Vec<(IpAddr, IpNet)> = addresses_of(system, link.index)
@@ -72,6 +78,12 @@ pub fn missing_prefixes(
         }
     }
     v
+}
+
+/// `IF_OPER_NOTPRESENT`, `IF_OPER_DOWN` or `IF_OPER_LOWERLAYERDOWN`
+/// (RFC 2863's values as Linux reports them).
+fn operationally_down(link: &crate::netlink::msg::ObservedLink) -> bool {
+    matches!(link.stack.operstate, Some(1..=3))
 }
 
 impl MissingPrefixes {
