@@ -954,6 +954,7 @@ pub async fn notify_test_offline(path: &Path, lock: &Path) -> Result<()> {
         slots: std::sync::Arc::new(tokio::sync::Semaphore::new(crate::hooks::CONCURRENCY)),
         instance: crate::events::instance_id(),
         times: crate::test_hooks::mail_times(crate::mail::Times::default()),
+        hook_user: std::sync::Arc::default(),
     };
     let reports = crate::notifytest::run(&cfg.notify, &channels)
         .await

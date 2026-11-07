@@ -353,10 +353,12 @@ timeout = "5s"
 A hook is a program run for every event of the selected types (the types are listed in [events](api.md#get-v1events)); it cannot delay or veto routing changes. It runs:
 
 - without a shell: `command` is the program and its arguments, as written;
-- as `notify.hook_user` with that user's primary group, no supplementary groups and no capabilities; the user must be a local account (see [users and groups](api.md#users-and-groups));
+- as `notify.hook_user` with that user's primary group, no supplementary groups and no capabilities; the user must be a local account (see [users and groups](api.md#users-and-groups)), looked up again for each event: while it resolves to UID 0 or to primary group GID 0, no hook runs and the status shows the warning `hook_user_invalid`;
 - with the event as JSON on standard input, and in the environment `POLYWAN_EVENT` (the type), `POLYWAN_OBJECT` (`KIND:NAME`, split it at the first colon: a name can contain one), and `POLYWAN_UPLINK`, `POLYWAN_FAMILY`, `POLYWAN_OLD`, `POLYWAN_NEW`, `POLYWAN_REASON` and `POLYWAN_CODE` (the finding's code) each only when the event has that field, plus `PATH=/usr/sbin:/usr/bin:/sbin:/bin`; nothing else (a script that runs with `set -u` tests a variable before using it: `${POLYWAN_UPLINK:-}`);
 - in a new process group, killed as a whole when `timeout` expires;
 - at most 4 at a time; events that find the queue full are dropped and counted (`polywan_events_dropped_total`).
+
+`detection_changed` and `offload_changed` reach hooks damped, as in the log and the event history: at most one event per object every 10 seconds, summing up the changes in between (see [events](api.md#get-v1events)). A hook selected for every type receives them; list the types you want in `events` to leave them out.
 
 Its standard output and error, up to 64 KiB each, and its exit status are logged. Under the packaged unit, a hook runs inside the service's sandbox: the file system is read-only except for PolyWAN's own directories, home directories are hidden, `/tmp` is private, and only IPv4, IPv6, Unix and netlink sockets can be opened. `polywan notify-test` runs every hook once with a test event.
 

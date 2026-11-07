@@ -94,24 +94,92 @@ fn run_spec(hook: &Hook, input: Vec<u8>, env: Vec<(String, String)>, user: (u32,
     })
 }
 
+/// Why the hook user cannot run hooks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// It resolves to UID 0 or primary GID 0 (FR-HOOK-3's
+    /// `hook_user_invalid`).
+    Privileged(String),
+    /// It does not exist or cannot be looked up.
+    Unresolved(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Privileged(why) | Refused::Unresolved(why) => f.write_str(why),
+        }
+    }
+}
+
 /// The uid and gid of the hook user, looked up on the blocking pool. An
 /// account with UID 0 is refused: it would keep the daemon's capabilities;
 /// so is one whose primary group is GID 0, root's group (FR-HOOK-3).
-pub async fn resolve_user(name: &str) -> Result<(u32, u32), String> {
+async fn resolve_user(name: &str) -> Result<(u32, u32), Refused> {
     let owned = name.to_owned();
+    let unresolved = |e: String| Refused::Unresolved(e);
     let (uid, gid) = tokio::task::spawn_blocking(move || crate::identity::user(&owned))
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?
+        .map_err(|e| unresolved(e.to_string()))?
+        .map_err(|e| unresolved(e.to_string()))?
         .map(|u| (u.uid, u.gid))
-        .ok_or_else(|| format!("hook user {name:?} not found"))?;
+        .ok_or_else(|| unresolved(format!("hook user {name:?} not found")))?;
     if uid == 0 {
-        return Err(uid_zero(name));
+        return Err(Refused::Privileged(uid_zero(name)));
     }
     if gid == 0 {
-        return Err(gid_zero(name));
+        return Err(Refused::Privileged(gid_zero(name)));
     }
     Ok((uid, gid))
+}
+
+/// What the status shows of the hook user (FR-HOOK-3): why no hook runs
+/// while it resolves to UID 0 or GID 0, `None` otherwise. Written by the
+/// hooks notifier and by notification tests, which resolve the user each
+/// time, read by the State.
+#[derive(Debug)]
+pub struct UserState(watch::Sender<Option<String>>);
+
+impl Default for UserState {
+    fn default() -> UserState {
+        UserState(watch::channel(None).0)
+    }
+}
+
+impl UserState {
+    pub fn subscribe(&self) -> watch::Receiver<Option<String>> {
+        self.0.subscribe()
+    }
+
+    /// The hook user resolved now: its ids, or `None` when no hook may run
+    /// as it (logged when that changes, or at each event for a user that
+    /// does not resolve).
+    pub async fn resolve(&self, name: &str) -> Result<(u32, u32), Refused> {
+        let r = resolve_user(name).await;
+        let invalid = match &r {
+            Err(Refused::Privileged(why)) => Some(why.clone()),
+            _ => None,
+        };
+        let changed = self.0.send_if_modified(|v| {
+            let changed = *v != invalid;
+            *v = invalid.clone();
+            changed
+        });
+        match &r {
+            Err(Refused::Privileged(why)) if changed => warn!(user = %name, "hooks not run: {why}"),
+            Err(Refused::Unresolved(why)) => warn!(user = %name, "hooks not run: {why}"),
+            Ok(_) if changed => {
+                info!(user = %name, "hooks run again: the hook user resolves to an unprivileged account")
+            }
+            _ => {}
+        }
+        r
+    }
+
+    /// No hook is configured: nothing to show.
+    pub fn clear(&self) {
+        self.0.send_if_modified(|v| v.take().is_some());
+    }
 }
 
 /// Why a hook user with UID 0 is refused.
@@ -141,32 +209,45 @@ pub async fn run_logged(spec: Spec, kind: &str) -> End {
 /// The hooks notifier: `events` from the bus, the notification settings
 /// from `config` (changed by reloads).
 /// `slots` is the concurrency limit, shared with notification tests.
-/// Failed runs count in `failures`.
+/// Failed runs count in `failures`. The hook user is resolved at each
+/// event and at each reload, so that `user` shows an account turned
+/// privileged at run time (FR-HOOK-3).
 pub async fn notifier(
     mut events: Queue,
     mut config: watch::Receiver<Arc<Notify>>,
     slots: Arc<Semaphore>,
     failures: Arc<crate::metrics::Failures>,
+    user: Arc<UserState>,
 ) {
-    let mut user: Option<(String, (u32, u32))> = None;
-    while let Some(event) = events.recv().await {
+    let mut reloads = true;
+    loop {
+        let event = tokio::select! {
+            e = events.recv() => match e {
+                Some(e) => e,
+                None => return,
+            },
+            changed = config.changed(), if reloads => {
+                if changed.is_err() {
+                    reloads = false;
+                    continue;
+                }
+                let notify = Arc::clone(&config.borrow_and_update());
+                if notify.hooks.is_empty() {
+                    user.clear();
+                } else {
+                    let _ = user.resolve(&notify.hook_user).await;
+                }
+                continue;
+            }
+        };
         let notify = Arc::clone(&config.borrow_and_update());
         let wanted: Vec<&Hook> = notify.hooks.iter().filter(|h| selects(h, event.kind())).collect();
         if wanted.is_empty() {
             continue;
         }
-        // The hook user, resolved again when it changes (a reload).
-        if user.as_ref().is_none_or(|(name, _)| *name != notify.hook_user) {
-            match resolve_user(&notify.hook_user).await {
-                Ok(ids) => user = Some((notify.hook_user.clone(), ids)),
-                Err(e) => {
-                    warn!(user = %notify.hook_user, "hooks not run: {e}");
-                    user = None;
-                    continue;
-                }
-            }
-        }
-        let Some((_, ids)) = user else { continue };
+        let Ok(ids) = user.resolve(&notify.hook_user).await else {
+            continue;
+        };
         for hook in wanted {
             let Some(spec) = spec(hook, &event, ids) else { continue };
             // FR-HOOK-3: at most four at a time; waiting here lets the
@@ -226,6 +307,25 @@ mod tests {
         coded.code = Some(crate::doc::Code::ApplyFailed);
         let env = environment(&coded);
         assert!(env.iter().any(|(k, v)| k == "POLYWAN_CODE" && v == "apply_failed"));
+    }
+
+    /// FR-HOOK-3: the status follows each resolution: set while the user
+    /// resolves to UID 0, cleared when it resolves otherwise or no hook is
+    /// configured; a user that does not exist is not this finding.
+    #[tokio::test]
+    async fn the_user_state_follows_each_resolution() {
+        let s = UserState::default();
+        let rx = s.subscribe();
+        assert!(matches!(s.resolve("root").await, Err(Refused::Privileged(_))));
+        assert!(rx.borrow().as_deref().is_some_and(|w| w.contains("UID 0")));
+        assert!(matches!(
+            s.resolve("polywan-no-such-user").await,
+            Err(Refused::Unresolved(_))
+        ));
+        assert!(rx.borrow().is_none());
+        let _ = s.resolve("root").await;
+        s.clear();
+        assert!(rx.borrow().is_none());
     }
 
     #[test]

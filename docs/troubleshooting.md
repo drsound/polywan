@@ -219,6 +219,13 @@ While the mail program fails, nothing is lost: PolyWAN keeps the notifications a
 - `email_state_not_persisted`: `state_dir/email` cannot be written (a full or read-only file system); email is still sent, but what waits would not survive a restart.
 - `email_state_unreadable`: the saved email state could not be read at startup and was ignored; shown until the next start.
 
+## Hooks do not run
+
+Each hook's end, with its exit status and output, is in the log (`journalctl -u polywan`, lines `hook finished` and `hook failed`); `polywan notify-test` runs every hook once and prints how each ended. A hook runs only for the event types in its `events`, as `notify.hook_user`, inside the service's sandbox (see [hooks](configuration.md#hooks)).
+
+- `hook_user_invalid` in the status: the account `notify.hook_user` names now has UID 0 or primary group GID 0, which would run hooks with root's privileges, so no hook runs. Give the account another UID and primary group, or set `notify.hook_user` to another unprivileged account such as `nobody` and run `polywan reload`; hooks run again at the next event, and the warning goes away.
+- `hooks not run: hook user "NAME" not found` in the log: the account was removed after PolyWAN started. Create it again, or name another one and reload.
+
 ## Behind a hotel or café login page
 
 A network that shows a login page first (a captive portal) lets nothing through until you log in, and a browser on a router or a laptop that also has other lines cannot reach the page, because PolyWAN sends new connections through the line that works. Open a window for the line behind the portal:

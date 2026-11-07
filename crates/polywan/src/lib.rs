@@ -20,6 +20,7 @@ pub mod cli;
 pub mod clock;
 pub mod config;
 pub mod daemon;
+pub mod damp;
 pub mod detect;
 pub mod discover;
 pub mod doc;

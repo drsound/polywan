@@ -143,6 +143,9 @@ pub struct Channels {
     pub slots: Arc<Semaphore>,
     pub instance: String,
     pub times: Times,
+    /// The hook user as the status shows it (FR-HOOK-3), resolved by each
+    /// test.
+    pub hook_user: Arc<crate::hooks::UserState>,
 }
 
 /// A channel's report, filled when it ends, and whether it started.
@@ -182,7 +185,7 @@ pub async fn run(notify: &Notify, c: &Channels) -> Result<Vec<Report>, Refusal> 
         });
     }
     if !notify.hooks.is_empty() {
-        let user = crate::hooks::resolve_user(&notify.hook_user).await;
+        let user = c.hook_user.resolve(&notify.hook_user).await.map_err(|e| e.to_string());
         let e = event(&c.instance);
         for hook in &notify.hooks {
             let program = hook.command.first().cloned();
@@ -359,6 +362,7 @@ mod tests {
             slots: Arc::new(Semaphore::new(permits)),
             instance: "abc".into(),
             times,
+            hook_user: Arc::default(),
         };
         let r = run(&notify(vec![hook(&["/bin/true"], 100)]), &channels(0))
             .await

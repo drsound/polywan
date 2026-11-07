@@ -716,19 +716,53 @@ impl NftFindings {
 /// logs the findings that appear and those that clear. Returns whether
 /// anything changed.
 fn replace_findings(old: &mut Vec<Finding>, new: Vec<Finding>) -> bool {
+    replace_logging(old, new, |_| true)
+}
+
+/// [`replace_findings`] logging the findings `log` selects: a damped
+/// lifecycle event logs the others (FR-EV-4).
+fn replace_logging(old: &mut Vec<Finding>, new: Vec<Finding>, log: impl Fn(&Finding) -> bool) -> bool {
     let new = keep_since(old, new);
     if new == *old {
         return false;
     }
     let same = |a: &Finding, b: &Finding| a.code() == b.code() && a.object() == b.object();
-    for f in new.iter().filter(|f| !old.iter().any(|o| same(o, f))) {
+    for f in new.iter().filter(|f| log(f) && !old.iter().any(|o| same(o, f))) {
         warn!("{} {}", f.code().as_str(), f.summary());
     }
-    for f in old.iter().filter(|o| !new.iter().any(|f| same(o, f))) {
+    for f in old.iter().filter(|o| log(o) && !new.iter().any(|f| same(o, f))) {
         info!("{} cleared: {}", f.code().as_str(), f.summary());
     }
     *old = new;
     true
+}
+
+/// Whether a finding's appearance and end are logged by its damped
+/// `detection_changed` (FR-EV-4) rather than by the replacement.
+fn damped_lifecycle(f: &Finding) -> bool {
+    f.code().meta().lifecycle == Some(crate::doc::EventType::DetectionChanged)
+}
+
+/// The log line of an emitted damped event (FR-EV-4): the log sees the
+/// events the ring and the notifiers see.
+fn log_damped(e: &NewEvent) {
+    let (old, new, changes) = match &e.body {
+        EventBody::DetectionChanged { old, new, changes } | EventBody::OffloadChanged { old, new, changes } => {
+            (old, new, changes)
+        }
+        _ => return,
+    };
+    let kind = e.body.type_str();
+    let object = format!("{}:{}", e.object.kind.as_str(), e.object.name.published());
+    let code = e.code.map(|c| c.as_str()).unwrap_or_default();
+    let raised = e.code.is_some() && new.as_ref().and_then(|v| v.as_str()) == Some("active");
+    let text = |v: &Option<serde_json::Value>| v.as_ref().map(ToString::to_string).unwrap_or_default();
+    let (old, new, changes) = (text(old), text(new), changes.unwrap_or(1));
+    if raised {
+        warn!(%object, code, %old, %new, changes, "{kind}: {}", e.message);
+    } else {
+        info!(%object, code, %old, %new, changes, "{kind}: {}", e.message);
+    }
 }
 
 /// The status findings of FR-UDP-5's SIP helper assignments.
@@ -960,6 +994,13 @@ struct Daemon {
     mail_status: Option<watch::Receiver<crate::mail::MailStatus>>,
     mail_shown: crate::mail::MailStatus,
     mail_findings: Vec<Finding>,
+    /// The hooks notifier's resolution of `hook_user` (FR-HOOK-3): why no
+    /// hook runs while it resolves to UID 0 or GID 0.
+    hook_user: Option<watch::Receiver<Option<String>>>,
+    hook_findings: Vec<Finding>,
+    /// FR-EV-4: `detection_changed` and `offload_changed` damped before
+    /// the log and the bus.
+    damper: crate::damp::Damper,
     command: Option<Active>,
     clearing: Option<Clearing>,
     /// Keys whose clear did not complete: retried at the next full
@@ -1838,6 +1879,9 @@ pub async fn run(opts: Options) -> Result<()> {
         mail_status: None,
         mail_shown: crate::mail::MailStatus::default(),
         mail_findings: Vec::new(),
+        hook_user: None,
+        hook_findings: Vec::new(),
+        damper: crate::damp::Damper::default(),
         command: None,
         clearing: None,
         clear_failed: BTreeSet::new(),
@@ -2022,11 +2066,15 @@ pub async fn run(opts: Options) -> Result<()> {
     let failures = Arc::new(crate::metrics::Failures::default());
     // FR-HOOK-3: one concurrency limit for hooks and their tests.
     let hook_slots = Arc::new(tokio::sync::Semaphore::new(crate::hooks::CONCURRENCY));
+    // FR-HOOK-3: the hook user as resolved at each event and test.
+    let hook_user = Arc::new(crate::hooks::UserState::default());
+    d.hook_user = Some(hook_user.subscribe());
     io_handle.spawn(crate::hooks::notifier(
         hook_events,
         d.notify_config.subscribe(),
         Arc::clone(&hook_slots),
         Arc::clone(&failures),
+        Arc::clone(&hook_user),
     ));
     // FR-MAIL-2: the email queue receives the selected types only.
     let mail_events = d.bus.add_notifier(email, crate::mail::QUEUE, crate::mail::QUEUE_BYTES);
@@ -2076,6 +2124,7 @@ pub async fn run(opts: Options) -> Result<()> {
                 slots: hook_slots,
                 instance: d.bus.instance().to_owned(),
                 times: mail_times,
+                hook_user,
             },
         )),
         failures,
@@ -2998,7 +3047,7 @@ fn refresh(slot: &mut Vec<Finding>, found: &[detect::Detection]) -> Option<Vec<F
         return None;
     }
     let old = slot.clone();
-    replace_findings(slot, new);
+    replace_logging(slot, new, |f| !damped_lifecycle(f));
     Some(old)
 }
 
@@ -3044,7 +3093,7 @@ fn detection_events(old: &[Finding], new: &[Finding]) -> Vec<NewEvent> {
 /// appeared or cleared; returns whether anything changed.
 fn replace_detected(slot: &mut Vec<Finding>, new: Vec<Finding>, events: &mut Vec<NewEvent>) -> bool {
     let old = slot.clone();
-    let changed = replace_findings(slot, new);
+    let changed = replace_logging(slot, new, |f| !damped_lifecycle(f));
     if changed {
         events.extend(detection_events(&old, slot));
     }
@@ -6765,12 +6814,49 @@ impl Daemon {
         self.status_dirty = true;
     }
 
-    /// Emits the events of the step in order, then publishes the status.
+    /// `hook_user_invalid` while the hooks notifier finds `hook_user`
+    /// resolving to UID 0 or GID 0 (FR-HOOK-3).
+    fn read_hook_user(&mut self) {
+        let Some(rx) = &mut self.hook_user else { return };
+        if !rx.has_changed().unwrap_or(false) {
+            return;
+        }
+        let invalid = rx.borrow_and_update().clone();
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let found = invalid
+            .and_then(|why| {
+                logged(Finding::new(
+                    Code::HookUserInvalid,
+                    Severity::Warning,
+                    Object::setting("notify.hook_user"),
+                    format!("no hook runs: {why}"),
+                    format!(
+                        "Set notify.hook_user to an account without UID 0 whose primary group is not GID 0, such as nobody, or give the account {:?} another UID and primary group; then run polywan reload. Hooks run again as soon as the account resolves correctly.",
+                        self.cfg.notify.hook_user
+                    ),
+                    since,
+                ))
+            })
+            .into_iter()
+            .collect();
+        self.status_dirty |= replace_detected(&mut self.hook_findings, found, &mut self.pending_events);
+    }
+
+    /// Emits the events of the step in order, damped (FR-EV-4), then
+    /// publishes the status.
     fn flush_events(&mut self) {
         self.read_mail_status();
+        self.read_hook_user();
         self.check_outage();
-        if !self.pending_events.is_empty() {
-            for e in std::mem::take(&mut self.pending_events) {
+        let now = Instant::now();
+        let mut emitted: Vec<NewEvent> = std::mem::take(&mut self.pending_events)
+            .into_iter()
+            .filter_map(|e| self.damper.admit(e, now))
+            .collect();
+        emitted.extend(self.damper.due(now));
+        if !emitted.is_empty() {
+            for e in emitted {
+                log_damped(&e);
                 self.bus.emit(e);
             }
             self.totals().events_dropped = self.bus.dropped();
@@ -6971,6 +7057,7 @@ impl Daemon {
                 .chain(&self.endpoint_findings)
                 .chain(&self.tailscale_findings)
                 .chain(&self.mail_findings)
+                .chain(&self.hook_findings)
                 .chain(&self.unlabelled)
                 .chain(&self.undeclared)
                 .chain(&self.identity_findings)
@@ -9908,7 +9995,7 @@ impl Daemon {
             objects = None;
         }
         if let Some(t) = transition {
-            info!("offload_changed: {}", t.summary);
+            // Logged once damped (FR-EV-4).
             self.pending_events.push(
                 NewEvent::new(
                     EventBody::OffloadChanged {
@@ -11971,6 +12058,9 @@ impl Daemon {
             let wake_any = self.next_round().map_or(wake_any, |r| r.min(wake_any));
             // FR-PROBE-4: the suspend offset, at least once per second.
             let wake_any = wake_any.min(self.next_suspend_check);
+            // FR-EV-4: a damped event at its object's 10 s (no pass: the
+            // loop's flush emits it).
+            let wake_any = self.damper.next_due().map_or(wake_any, |d| d.min(wake_any));
             let checkpoint_due = self.last_checkpoint + Duration::from_secs(30);
             tokio::select! {
                 i = inbox.recv() => match i {
@@ -11992,7 +12082,8 @@ impl Daemon {
                     }
                     self.offload_sample();
                     if Instant::now() < wake {
-                        // Only the counters were due.
+                        // Only the counters, a sample or a damped event
+                        // were due.
                     } else if Instant::now() >= next_full {
                         next_full = Instant::now() + self.cfg.routing.reconcile_interval;
                         self.full_reconciliation();
@@ -12048,6 +12139,9 @@ impl Daemon {
         let closed = self.windows.stop();
         self.pending_events.extend(closed);
         self.pending_events.extend(self.portal.end(PortalEndReason::Stopped));
+        // FR-EV-4: the damped changes still held report the last state.
+        let held = self.damper.finish(Instant::now());
+        self.pending_events.extend(held);
         info!("daemon_stopping");
         self.pending_events
             .push(NewEvent::new(EventBody::daemon_stopping(), "polywan is stopping"));
