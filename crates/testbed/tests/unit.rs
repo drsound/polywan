@@ -813,14 +813,16 @@ fn as86_startup_and_stop_stalls_are_bounded_by_their_timeouts() -> Result<()> {
         assert_eq!(
             unit.property("WatchdogTimestampMonotonic")?,
             "0",
-            "a keep-alive before readiness"
+            "a keep-alive before readiness: {}",
+            report()
         );
         std::thread::sleep(Duration::from_millis(200));
     }
     t.wait_for("the start's timeout", Duration::from_secs(10), || {
         Ok(unit.property("ActiveState")? == "failed")
-    })?;
-    assert_eq!(unit.property("Result")?, "timeout", "{}", f.log());
+    })
+    .with_context(report)?;
+    assert_eq!(unit.property("Result")?, "timeout", "{}", report());
     stall.clear()?;
     f.set_unit_options(testbed::unit::UnitOptions {
         extra: "WatchdogSec=3s\nTimeoutStopSec=5s\n".into(),
