@@ -307,6 +307,9 @@ pub enum Done {
         ruleset: Result<Value, String>,
         /// The offload scanner's other sources, with the ruleset (FR-OFL-8).
         scan: Option<nftctl::ScanSources>,
+        /// The kernel's interfaces by index around the table's listing,
+        /// when two reads agreed (`nftctl::bracketed_names`).
+        names: Option<BTreeMap<u32, String>>,
     },
     NftCounters {
         seq: u64,
@@ -1105,7 +1108,7 @@ async fn inspect_lane(mut jobs: mpsc::Receiver<InspectJob>, done: mpsc::Sender<I
     while let Some(job) = jobs.recv().await {
         let report = match job {
             InspectJob::Inspect { seq, nft } => {
-                let table = nftctl::table(&nft).await;
+                let (table, names) = nftctl::bracketed_names(nftctl::table(&nft)).await;
                 let generation = nftctl::generation().await;
                 let ruleset = nftctl::ruleset(&nft).await;
                 let scan = match &ruleset {
@@ -1117,6 +1120,7 @@ async fn inspect_lane(mut jobs: mpsc::Receiver<InspectJob>, done: mpsc::Sender<I
                     table,
                     ruleset,
                     scan,
+                    names,
                 }
             }
             InspectJob::Counters {

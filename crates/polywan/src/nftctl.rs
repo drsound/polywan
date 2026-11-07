@@ -555,6 +555,66 @@ pub fn lists_flowtable(listing: &Value) -> bool {
         })
 }
 
+/// The kernel's interfaces by index, read twice around `read`: `None`
+/// unless both reads agree (FR-DISC-1's takeover, design note 12 "The
+/// takeover barrier"). Agreeing reads do not prove that `read` saw the
+/// same names (a rename away and back inside it), which [`devices_followed`]
+/// then attributes conservatively (Codex PK12T-C4).
+pub async fn bracketed_names<T>(read: impl std::future::Future<Output = T>) -> (T, Option<BTreeMap<u32, String>>) {
+    let names = || -> Option<BTreeMap<u32, String>> {
+        let list = nix::net::if_::if_nameindex().ok()?;
+        Some(
+            list.iter()
+                .map(|i| (i.index(), i.name().to_string_lossy().into_owned()))
+                .collect(),
+        )
+    };
+    let before = names();
+    let out = read.await;
+    let after = names();
+    (out, before.filter(|b| after.as_ref() == Some(b)))
+}
+
+/// Whether `listed`, PolyWAN's table as the kernel lists it, differs from
+/// `recorded` only in its flowtable's devices, the kernel's own doing: Linux
+/// 6.1 and 6.12 keep a flowtable on the devices it hooked, renamed or
+/// deleted (measured), so the list shows exactly the current `names` of the
+/// devices it was created with (`incarnations`, by index) that still exist.
+/// Anything else (a device more or less, another name) is not (Codex
+/// PK12T-C3, Fable PK12T-F6).
+pub fn devices_followed(
+    listed: &Value,
+    recorded: &Value,
+    incarnations: &BTreeMap<String, u32>,
+    names: &BTreeMap<u32, String>,
+) -> bool {
+    fn masked(v: &Value) -> Option<(Value, BTreeSet<String>)> {
+        let mut v = v.clone();
+        let mut devices = None;
+        for o in v.get_mut("nftables")?.as_array_mut()? {
+            let Some(Value::Object(f)) = o.get_mut("flowtable") else {
+                continue;
+            };
+            let ours = f.get("family").and_then(Value::as_str) == Some("inet")
+                && f.get("table").and_then(Value::as_str) == Some(nft::TABLE)
+                && f.get("name").and_then(Value::as_str) == Some(nft::FLOWTABLE);
+            if ours {
+                devices = Some(match f.remove("dev") {
+                    Some(Value::String(d)) => BTreeSet::from([d]),
+                    Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+                    _ => BTreeSet::new(),
+                });
+            }
+        }
+        Some((v, devices?))
+    }
+    let (Some((l, listed_devices)), Some((r, _))) = (masked(listed), masked(recorded)) else {
+        return false;
+    };
+    let expected: BTreeSet<String> = incarnations.values().filter_map(|i| names.get(i).cloned()).collect();
+    l == r && listed_devices == expected
+}
+
 /// The normalised listing of PolyWAN's table, `None` if it does not exist.
 pub async fn table(nft: &Path) -> Result<Option<Listing>, String> {
     match run(nft, &["-j", "list", "table", "inet", TABLE], None).await {
@@ -1484,6 +1544,54 @@ mod tests {
         )
         .unwrap();
         assert_eq!(normalize(a), normalize(b));
+    }
+
+    /// FR-DISC-1's takeover on Linux 6.1 and 6.12: the flowtable's list
+    /// shows the current names of the devices it hooked that still exist;
+    /// that, and only that, is the kernel's own doing (Codex PK12T-C3, C4,
+    /// Fable PK12T-F6). Reads of the names that disagree (a rename during
+    /// the listing) never reach the criterion (`bracketed_names`), and an
+    /// agreeing pair around a rename away and back gives a listing the
+    /// criterion refuses: judged as a third party's change, conservatively.
+    #[test]
+    fn a_flowtable_following_its_devices_is_the_kernels_doing() {
+        let table = |dev: &str, prio: i64| -> Value {
+            serde_json::from_str(&format!(
+                r#"{{"nftables":[{{"table":{{"family":"inet","name":"polywan"}}}},{{"flowtable":{{"family":"inet","name":"ofl_ft","table":"polywan","hook":"ingress","prio":{prio},"dev":{dev}}}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let recorded = table(r#"["lan","wana"]"#, 2147483647);
+        let incarnations: BTreeMap<String, u32> = [("lan".to_owned(), 2), ("wana".to_owned(), 5)].into();
+        let names = |pairs: &[(u32, &str)]| -> BTreeMap<u32, String> {
+            pairs.iter().map(|(i, n)| (*i, (*n).to_owned())).collect()
+        };
+        let renamed = names(&[(2, "lan"), (5, "wanq"), (9, "wana")]);
+        let followed = |listed: &str, n: &BTreeMap<u32, String>| {
+            devices_followed(&table(listed, 2147483647), &recorded, &incarnations, n)
+        };
+        // Renamed away (another device took the name), in either order.
+        assert!(followed(r#"["lan","wanq"]"#, &renamed));
+        assert!(followed(r#"["wanq","lan"]"#, &renamed));
+        // Deleted: a single device left is a string.
+        assert!(followed(r#""lan""#, &names(&[(2, "lan"), (9, "wana")])));
+        // A device more, a device fewer, another name: a third party's.
+        assert!(!followed(r#"["lan","wanq","eth7"]"#, &renamed));
+        assert!(!followed(r#""lan""#, &renamed));
+        assert!(
+            !followed(r#"["lan","wana"]"#, &renamed),
+            "the new device hooked by someone else"
+        );
+        // A rename away and back inside the listing: the names agree, the
+        // listing does not match them.
+        assert!(!followed(r#"["lan","wanq"]"#, &names(&[(2, "lan"), (5, "wana")])));
+        // Anything else differing is judged as before.
+        let other = table(r#"["lan","wanq"]"#, 0);
+        assert!(!devices_followed(&other, &recorded, &incarnations, &renamed));
+        // No flowtable of PolyWAN's in the listing.
+        let none: Value =
+            serde_json::from_str(r#"{"nftables":[{"table":{"family":"inet","name":"polywan"}}]}"#).unwrap();
+        assert!(!devices_followed(&none, &recorded, &incarnations, &renamed));
     }
 
     #[test]

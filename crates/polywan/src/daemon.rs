@@ -2053,7 +2053,7 @@ pub async fn run(opts: Options) -> Result<()> {
     let table = managed && matches!(listing, Ok(Some(_)));
     let (phase, startup) = d.classify(table);
     d.phase = phase;
-    d.check_nft(listing);
+    d.check_nft(listing, None);
     d.refresh_kill_switch();
     info!(
         uplinks = d.cfg.uplinks.len(),
@@ -3178,7 +3178,13 @@ impl Daemon {
 
     /// The comparisons of PolyWAN's table listed by an inspection
     /// (FR-REC-6, FR-FW-2).
-    fn check_nft(&mut self, listing: std::result::Result<Option<nftctl::Listing>, String>) {
+    /// `names`: the kernel's interfaces by index around the listing, when
+    /// known (`nftctl::bracketed_names`).
+    fn check_nft(
+        &mut self,
+        listing: std::result::Result<Option<nftctl::Listing>, String>,
+        names: Option<&BTreeMap<u32, String>>,
+    ) {
         if self.cfg.firewall.mode == FirewallMode::External {
             match listing {
                 Ok(Some(l)) => {
@@ -3214,7 +3220,17 @@ impl Daemon {
                     (None, _, _) => true,
                     (Some(l), Some(recorded), applied) => {
                         let now = state::boottime_ms().unwrap_or(u64::MAX);
-                        l.structure != recorded.structure
+                        // The kernel following a rename or a deletion in the
+                        // flowtable's devices is no third party's change: the
+                        // objects' change for it follows (FR-DISC-1; design
+                        // note 12, "The takeover barrier").
+                        let followed = || {
+                            let incarnations = applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref());
+                            names.zip(incarnations).is_some_and(|(n, f)| {
+                                nftctl::devices_followed(&l.structure, &recorded.structure, &f.incarnations, n)
+                            })
+                        };
+                        (l.structure != recorded.structure && !followed())
                             || applied
                                 .as_ref()
                                 .is_some_and(|(t, _)| !nftctl::element_drift(t, &l.elements, now).is_empty())
@@ -11421,6 +11437,7 @@ impl Daemon {
                 table,
                 ruleset,
                 scan,
+                names,
             } => {
                 if let Some((_, changes, dispatched)) = self.inspection.take_if(|(s, ..)| *s == seq) {
                     // This flight's count of foreign changes, before an
@@ -11445,7 +11462,7 @@ impl Daemon {
                     if stale {
                         self.inspect_nft(full || after == Some(true));
                     } else {
-                        self.check_nft(table);
+                        self.check_nft(table, names.as_ref());
                         // A full reconciliation this listing completes
                         // needs no second one.
                         if let Some(f) = after {
