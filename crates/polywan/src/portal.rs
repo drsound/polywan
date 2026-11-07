@@ -50,6 +50,9 @@ pub struct Window {
     pub id: UplinkId,
     /// Its end on `CLOCK_BOOTTIME` (milliseconds, `state::boottime_ms`).
     pub end_ms: u64,
+    /// The kill switch's authorisation was last seen installed (F8, Codex
+    /// PK12C-C1).
+    pub authorised: bool,
 }
 
 /// Why a request is refused before any change (FR-PORTAL-1, FR-API-3).
@@ -132,6 +135,7 @@ impl Portal {
                     uplink: uplink.to_owned(),
                     id,
                     end_ms,
+                    authorised: false,
                 });
                 (PortalStartReason::Started, None, "open")
             }
@@ -189,6 +193,7 @@ impl Portal {
         let w = self.open.as_mut()?;
         match admit(new, drained, &w.uplink) {
             Ok(id) => {
+                w.authorised &= w.id == id;
                 w.id = id;
                 None
             }
@@ -207,6 +212,17 @@ impl Portal {
             timeout_ms: u64::try_from(MAX.as_millis()).unwrap_or(u64::MAX),
             deadline_ms: w.end_ms,
         })
+    }
+
+    /// Whether the open window's authorisation was last seen installed.
+    pub fn authorised(&self) -> bool {
+        self.open.as_ref().is_some_and(|w| w.authorised)
+    }
+
+    pub fn set_authorised(&mut self, authorised: bool) {
+        if let Some(w) = &mut self.open {
+            w.authorised = authorised;
+        }
     }
 
     /// The next deadline on `CLOCK_BOOTTIME`.

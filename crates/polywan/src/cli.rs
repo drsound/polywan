@@ -604,11 +604,11 @@ pub async fn portal_login(socket: &Path, uplink: &str, length: Option<&str>, end
             );
         }
         for s in v["suspended"].as_array().into_iter().flatten() {
-            crate::say!(
-                "{} waits until {uplink}'s path is ready (now: {})",
-                s["family"].as_str().unwrap_or("?"),
-                s["reason"].as_str().unwrap_or("?")
-            );
+            let family = s["family"].as_str().unwrap_or("?");
+            match s["reason"].as_str().unwrap_or("?") {
+                "installing" => crate::say!("{family}: the route through {uplink} is still being applied"),
+                reason => crate::say!("{family} waits until {uplink}'s path is ready (now: {reason})"),
+            }
         }
         match v["direct_traffic_allowed"].as_bool() {
             Some(true) => crate::say!("the kill switch allows direct traffic through {uplink} for the window"),
@@ -617,15 +617,17 @@ pub async fn portal_login(socket: &Path, uplink: &str, length: Option<&str>, end
             ),
             None => {}
         }
-        if v["result"] != "applied" {
-            bail!(
-                "portal-login {uplink}: {}: failed steps: {}",
-                v["result"].as_str().unwrap_or("unknown"),
-                failed_steps(&v["failed_steps"])
-            );
-        }
         crate::say!(
             "open an ordinary http:// page in a browser to reach the login page; end the window with polywan portal-login {uplink} --end"
+        );
+    }
+    // FR-REC-5: recorded, not fully applied; PolyWAN keeps retrying (the
+    // JSON answer printed first).
+    if v["result"] != "applied" {
+        bail!(
+            "portal-login {uplink}: {}: failed steps: {}",
+            v["result"].as_str().unwrap_or("unknown"),
+            failed_steps(&v["failed_steps"])
         );
     }
     Ok(())

@@ -53,10 +53,12 @@ const RESOLVED_PATH: &str = "/org/freedesktop/resolve1";
 const RESOLVED_MANAGER: &str = "org.freedesktop.resolve1.Manager";
 
 /// The file sources (design note 12 D11, PK12-D13): Debian's resolvconf
-/// records, openresolv's, dhcpcd's own when no resolvconf runs, each one
-/// file per record named after its interface; pppd's `usepeerdns` file,
-/// which names none.
+/// records, openresolv's (`keys` in current releases, `interfaces` in
+/// older ones and kept by current ones for compatibility), dhcpcd's own
+/// when no resolvconf runs, each one file per record named after its
+/// interface; pppd's `usepeerdns` file, which names none.
 pub const RESOLVCONF_DIR: &str = "/run/resolvconf/interface";
+pub const OPENRESOLV_KEYS_DIR: &str = "/run/resolvconf/keys";
 pub const OPENRESOLV_DIR: &str = "/run/resolvconf/interfaces";
 pub const DHCPCD_DIR: &str = "/run/dhcpcd/hook-state/resolv.conf";
 pub const PPP_FILE: &str = "/etc/ppp/resolv.conf";
@@ -202,13 +204,16 @@ async fn read(c: &zbus::Connection, devices: bool) -> zbus::Result<NetworkManage
             None
         }
     };
-    let devices = match self::devices(c, &nm).await {
-        _ if !devices => None,
-        Ok(d) => Some(d),
-        Err(e) => {
-            tracing::debug!("reading NetworkManager's devices: {e}");
-            None
+    let devices = if devices {
+        match self::devices(c, &nm).await {
+            Ok(d) => Some(d),
+            Err(e) => {
+                tracing::debug!("reading NetworkManager's devices: {e}");
+                None
+            }
         }
+    } else {
+        None
     };
     Ok(NetworkManager {
         check_available: nm.get_property("ConnectivityCheckAvailable").await?,
@@ -233,12 +238,15 @@ async fn devices(c: &zbus::Connection, nm: &zbus::Proxy<'_>) -> zbus::Result<BTr
         read.extend(futures_util::future::join_all(reads).await);
     }
     let mut found: BTreeMap<String, Option<Device>> = BTreeMap::new();
-    for (interface, device) in read
-        .into_iter()
-        .collect::<zbus::Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-    {
+    // A device read that fails (one removed meanwhile) leaves the others'
+    // (PK12-D12, Codex PK12C-C5).
+    for (interface, device) in read.into_iter().filter_map(|r| match r {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::debug!("reading a NetworkManager device: {e}");
+            None
+        }
+    }) {
         found.entry(interface).and_modify(|e| *e = None).or_insert(Some(device));
     }
     Ok(found.into_iter().filter_map(|(k, v)| Some((k, v?))).collect())
@@ -344,11 +352,16 @@ fn nameservers(text: &str) -> Vec<IpAddr> {
         .collect()
 }
 
-/// Whether `dir` is a directory owned by root that others cannot write,
-/// not a symbolic link (PK12-D13).
+/// Whether `dir` and every directory above it are directories owned by
+/// root that others cannot write, none a symbolic link (PK12-D13, Codex
+/// PK12C-C8): nobody but root can replace a record or a directory on the
+/// way to it.
 fn protected(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
+    dir.is_absolute()
+        && dir.ancestors().all(|d| {
+            std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
+        })
 }
 
 /// A trusted record (root's, not writable by others, no symbolic link,
@@ -388,6 +401,7 @@ async fn files() -> Files {
         read_files(
             &[
                 Path::new(RESOLVCONF_DIR),
+                Path::new(OPENRESOLV_KEYS_DIR),
                 Path::new(OPENRESOLV_DIR),
                 Path::new(DHCPCD_DIR),
             ],
@@ -797,10 +811,13 @@ fn on_link(system: &System, index: u32, server: IpAddr) -> bool {
 }
 
 /// Whether the router's own traffic to `server` is kept on `uplink`
-/// (FR-COEX-5): the first local policy that matches it (its family, its
-/// destination, a port range holding 53) selects only that uplink, by
-/// `uplink` with `fallback = "block"` or by a single-tier strategy with
-/// `last_resort = "block"`.
+/// (FR-COEX-5): the first local policy that matches a DNS query to it (its
+/// family, its destination, UDP or any protocol, a port range holding 53)
+/// selects only that uplink, by `uplink` with `fallback = "block"` or by a
+/// single-tier strategy with `last_resort = "block"`. Every local policy
+/// names whose connections it routes, and PolyWAN does not know which
+/// program forwards DNS: the first matching policy of any sender counts,
+/// as FR-COEX-5 orders them by the server alone (Codex PK12C-C4).
 pub fn pinned(cfg: &Resolved, uplink: UplinkId, server: IpAddr) -> bool {
     let family = Family::of(server);
     let Some(p) = cfg
@@ -810,6 +827,7 @@ pub fn pinned(cfg: &Resolved, uplink: UplinkId, server: IpAddr) -> bool {
             p.family == family
                 && p.destination.is_none_or(|d| d.contains(&server))
                 && p.destination_port.is_none_or(|(a, b)| a <= 53 && 53 <= b)
+                && p.protocol.is_none_or(|pr| pr == crate::config::Protocol::Udp)
         })
         .min_by_key(|p| p.index)
     else {
@@ -1005,6 +1023,8 @@ mod tests {
         assert!(!run(&pinned).contains_key("fiber"), "the remedy's policy keeps it");
         let falls = pinned.replace("fallback = \"block\"\n", "");
         assert!(run(&falls).contains_key("fiber"), "a falling-through policy does not");
+        let icmp = pinned.replace("destination = ", "protocol = \"icmp\"\ndestination = ");
+        assert!(run(&icmp).contains_key("fiber"), "a policy no DNS query matches (Codex PK12C-C4)");
         let other = pinned.replace("uplink = \"fiber\"", "uplink = \"lte\"");
         assert!(run(&other).contains_key("fiber"), "a policy keeping it on another line");
         let host = base

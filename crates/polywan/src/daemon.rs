@@ -6277,7 +6277,12 @@ impl Daemon {
     fn start_portal(&mut self, name: &str, length: Duration, reply: oneshot::Sender<Answer>, received: Instant) {
         use crate::portal::Refusal;
         let refused = match crate::portal::admit(&self.cfg, &self.drained, name)
-            .and_then(|id| self.portal.request(name, id, length, now_ms()))
+            // FR-PORTAL-1: the end counts from the request's time, not from
+            // its turn in the queue (Codex PK12C-C10).
+            .and_then(|id| {
+                let at = now_ms().saturating_sub(u64::try_from(received.elapsed().as_millis()).unwrap_or(0));
+                self.portal.request(name, id, length, at)
+            })
         {
             Ok(e) => {
                 self.pending_events.push(e);
@@ -6361,15 +6366,31 @@ impl Daemon {
         let Some(u) = self.cfg.uplink(id) else {
             return (routed, suspended);
         };
+        // Routed: the portal route through the uplink's device and its lookup
+        // installed (Codex PK12C-C2); a ready path whose route is not
+        // installed yet, or failed, is `installing`.
+        let applied = self.applied_routing();
+        let device = self
+            .identification
+            .device(crate::identify::Block::Uplink(id))
+            .map(|d| d.index);
         for family in u.families().filter(|f| self.cfg.manages(*f)) {
             let key = PathKey { uplink: id, family };
-            match self.paths.get(&key) {
-                Some(p) if p.machine.is_ready() => routed.push(family),
-                p => suspended.push(crate::doc::answer::PortalSuspended {
-                    family,
-                    reason: p.map_or("startup", |p| p.machine.reason().as_str()).to_owned(),
-                }),
-            }
+            let installed = applied.families.get(&family).is_some_and(|f| {
+                f.portal_rule && !f.portal.is_empty() && f.portal.iter().all(|h| Some(h.ifindex) == device)
+            });
+            let reason = match self.paths.get(&key) {
+                Some(p) if p.machine.is_ready() && installed => {
+                    routed.push(family);
+                    continue;
+                }
+                Some(p) if p.machine.is_ready() => "installing",
+                p => p.map_or("startup", |p| p.machine.reason().as_str()),
+            };
+            suspended.push(crate::doc::answer::PortalSuspended {
+                family,
+                reason: reason.to_owned(),
+            });
         }
         (routed, suspended)
     }
@@ -6786,7 +6807,9 @@ impl Daemon {
     /// The uplink's device as NetworkManager shows it (by its current IP
     /// interface, PK12-D12); `None` when unknown.
     fn nm_device(&self, uplink: UplinkId) -> Option<&crate::managers::Device> {
-        let name = self.identification.uplink(uplink)?;
+        // A matched device only: an absent interface-identified uplink has
+        // its configured name but no device (Codex PK12C-C6).
+        let name = &self.identification.device(crate::identify::Block::Uplink(uplink))?.name;
         self.managers.network_manager.as_ref()?.devices.as_ref()?.get(name)
     }
 
@@ -7181,6 +7204,11 @@ impl Daemon {
         use crate::identify::Block;
         self.dirty = true;
         self.status_dirty = true;
+        // The managers' evidence is by device name: read again for the
+        // devices now matched (Codex PK12C-C6).
+        if let Some(r) = &self.managers_reader {
+            let _ = r.try_send(());
+        }
         let managed = self.cfg.firewall.mode == FirewallMode::Managed;
         let mut renames = Vec::new();
         let mut fresh = Vec::new();
