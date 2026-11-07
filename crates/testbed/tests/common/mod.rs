@@ -1028,6 +1028,12 @@ pub fn assert_damped(events: &[serde_json::Value], what: &str) -> Result<()> {
         anyhow::ensure!(first["changes"] == 1, "{what}: the first event's changes: {first}");
     }
     for pair in events.windows(2) {
+        anyhow::ensure!(
+            pair[1]["old"] == pair[0]["new"],
+            "{what}: an event's old is not the state reported before: {} then {}",
+            pair[0],
+            pair[1]
+        );
         let gap = event_time(&pair[1])?.duration_since(event_time(&pair[0])?)?;
         anyhow::ensure!(
             gap >= Duration::from_millis(9950),
@@ -1069,12 +1075,35 @@ pub fn assert_same_everywhere(
         lines.join("\n")
     );
     // In order: two events can have the same message (a count repeated).
+    // The line's fields: the object as KIND:NAME, the code, old and new as
+    // JSON (FR-EV-4: the same events).
     for (e, line) in ring.iter().zip(lines) {
         let message = e["message"].as_str().context("message")?;
+        let o = &e["object"];
+        let changes = format!("changes={}", e["changes"]);
         anyhow::ensure!(
-            line.contains(&format!("{message} object=")),
-            "{what}: the log line {line:?} is not the event's {message:?}"
+            line.split_whitespace().any(|w| w == changes),
+            "{what}: the log line {line:?} lacks {changes:?} of the event {e}"
         );
+        let mut fields = vec![format!(
+            "{message} object={}:{}",
+            o["kind"].as_str().unwrap_or(""),
+            o["name"].as_str().unwrap_or("")
+        )];
+        if let Some(code) = e["code"].as_str() {
+            fields.push(code.to_owned());
+        }
+        for k in ["old", "new"] {
+            if !e[k].is_null() {
+                fields.push(format!("{k}={}", e[k]));
+            }
+        }
+        for field in fields {
+            anyhow::ensure!(
+                line.contains(&field),
+                "{what}: the log line {line:?} lacks {field:?} of the event {e}"
+            );
+        }
     }
     anyhow::ensure!(
         records.len() == ring.len(),

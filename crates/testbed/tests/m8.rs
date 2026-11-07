@@ -2145,10 +2145,14 @@ fn as87_detection_changed_is_damped(fam: Family) -> Result<()> {
         "{first:#?}"
     );
     let at = event_time(&first[0])?;
-    std::thread::sleep(Duration::from_millis(500));
+    // Each change seen by the status (detected within 1 s, FR-ROUTE-10)
+    // before the next, well within the object's 10 s.
     t.router().sh(&del)?;
-    std::thread::sleep(Duration::from_millis(500));
+    f.wait_status(&t, "the rule removed", Duration::from_secs(3), |s| {
+        !shown_at_all(s, code)
+    })?;
     t.router().sh(&add)?;
+    f.wait_status(&t, "the rule back", Duration::from_secs(3), |s| shown_at_all(s, code))?;
     let seq = first[0]["seq"].as_u64().unwrap_or(0);
     t.wait_for("the damped return", Duration::from_secs(13), || {
         Ok(detection_events(&f, code, seq)?.len() == 1)

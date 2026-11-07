@@ -679,11 +679,11 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     // A full reconciliation (every 10 s) that finds the table consistent
     // ends it, and the objects come back.
     f.wait_log(&t, "offload_retirement_failed ends", 1, Duration::from_secs(25))?;
-    // The return is damped (FR-EV-4): logged up to 10 s after the
-    // suspension's event.
-    f.wait_log(&t, "offload_changed: offload active", 2, Duration::from_secs(12))?;
-    t.wait_for("the flowtable again", Duration::from_secs(2), || flowtable_exists(&t))?;
+    t.wait_for("the flowtable again", Duration::from_secs(4), || flowtable_exists(&t))?;
     flows.wait(&t, dst, true, Duration::from_secs(10))?;
+    // The return's event is damped (FR-EV-4): logged up to 10 s after the
+    // suspension's, independently of the recovery checked above.
+    f.wait_log(&t, "offload_changed: offload active", 2, Duration::from_secs(12))?;
     let s = f.status()?;
     assert_eq!(s["offload"]["state"], "active", "{}", s["offload"]);
     assert!(
@@ -3254,12 +3254,16 @@ fn as74_lost_notifications_suspend_until_the_resynchronisation() -> Result<()> {
             .collect();
         lines[lines.len().saturating_sub(40)..].join("\n")
     };
-    // The return is damped (FR-EV-4): logged up to 10 s after the
-    // suspension's event.
-    f.wait_log(&t, active, a0 + 1, Duration::from_secs(30))
-        .with_context(tail)?;
+    f.wait_status(&t, "offload active again", Duration::from_secs(20), |s| {
+        s["offload"]["state"] == "active"
+    })
+    .with_context(tail)?;
     t.wait_for("the flowtable again", Duration::from_secs(5), || flowtable_exists(&t))?;
     flows.wait(&t, dst, true, Duration::from_secs(10))?;
+    // The return's event is damped (FR-EV-4): logged up to 10 s after the
+    // suspension's, independently of the recovery checked above.
+    f.wait_log(&t, active, a0 + 1, Duration::from_secs(12))
+        .with_context(tail)?;
     t.router().sh("ip route flush table 4242")?;
     Ok(())
 }

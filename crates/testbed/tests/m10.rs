@@ -1368,11 +1368,22 @@ fn fr_hook_3_hook_user_turned_privileged_at_run_time() -> Result<()> {
         succeeded(f.drain("b", !drained, false)?)?;
         drained = !drained;
         f.wait_event(cursor, kind, "", 1, Duration::from_secs(5))?;
-        // Time for a hook to run, if one is going to.
-        std::thread::sleep(Duration::from_millis(1500));
         Ok(kind)
     };
     let runs = |kind: &str| -> Result<usize> { Ok(hook.of(kind)?.len()) };
+    let ran = |kind: &str, n: usize| {
+        t.wait_for("the hook's run", Duration::from_secs(10), || Ok(runs(kind)? == n))
+            .with_context(|| f.log())
+            .map(|_| ())
+    };
+    // A refused run: once the notifier's decision is visible (`decided`),
+    // a short margin in which a hook started anyway would have recorded.
+    let refused = |what: &str, decided: &dyn Fn() -> Result<bool>| -> Result<()> {
+        t.wait_for(what, Duration::from_secs(10), decided)
+            .with_context(|| f.log())?;
+        std::thread::sleep(Duration::from_millis(1000));
+        Ok(())
+    };
     let invalid = |s: &serde_json::Value| {
         s["findings"]
             .as_array()
@@ -1380,10 +1391,8 @@ fn fr_hook_3_hook_user_turned_privileged_at_run_time() -> Result<()> {
     };
 
     // The account is right: a hook runs for each.
-    let kind = flip(&f)?;
-    assert_eq!(runs(kind)?, 1, "{}", f.log());
-    let kind = flip(&f)?;
-    assert_eq!(runs(kind)?, 1, "{}", f.log());
+    ran(flip(&f)?, 1)?;
+    ran(flip(&f)?, 1)?;
     assert!(invalid(&f.status()?).is_none());
 
     // UID 0, then GID 0 with a non-zero UID.
@@ -1394,6 +1403,12 @@ fn fr_hook_3_hook_user_turned_privileged_at_run_time() -> Result<()> {
         rewrite(&passwd, &text)?;
         let before = (runs("uplink_drained")?, runs("uplink_undrained")?);
         flip(&f)?;
+        // The event's resolution shows the refusal in the status.
+        refused(&format!("{what}: the refusal shown"), &|| {
+            Ok(invalid(&f.status()?)
+                .and_then(|x| x["summary"].as_str().map(|s| s.contains(reason)))
+                .unwrap_or(false))
+        })?;
         assert_eq!(
             (runs("uplink_drained")?, runs("uplink_undrained")?),
             before,
@@ -1439,9 +1454,7 @@ fn fr_hook_3_hook_user_turned_privileged_at_run_time() -> Result<()> {
 
     // The account right again: hooks run, the finding clears.
     rewrite(&passwd, &accounts(60123, 60123))?;
-    let kind = flip(&f)?;
-    t.wait_for("a hook run", Duration::from_secs(5), || Ok(runs(kind)? == 2))
-        .with_context(|| f.log())?;
+    ran(flip(&f)?, 2)?;
     f.wait_status(&t, "the finding cleared", Duration::from_secs(3), |s| {
         invalid(s).is_none()
     })?;
@@ -1453,8 +1466,13 @@ fn fr_hook_3_hook_user_turned_privileged_at_run_time() -> Result<()> {
     rewrite(&passwd, &host_passwd)?;
     rewrite(&group, &host_group)?;
     let before = (runs("uplink_drained")?, runs("uplink_undrained")?);
-    flip(&f)?;
-    flip(&f)?;
+    let not_found = "hooks not run: hook user \"pwhook\" not found";
+    for n in 1..=2 {
+        flip(&f)?;
+        refused("the user not found, logged", &|| {
+            Ok(f.log().matches(not_found).count() >= n)
+        })?;
+    }
     assert_eq!(
         (runs("uplink_drained")?, runs("uplink_undrained")?),
         before,
@@ -1463,9 +1481,6 @@ fn fr_hook_3_hook_user_turned_privileged_at_run_time() -> Result<()> {
     );
     assert!(invalid(&f.status()?).is_none(), "{:#}", f.status()?["findings"]);
     let log = f.log();
-    assert!(
-        log.matches("hooks not run: hook user \"pwhook\" not found").count() >= 2,
-        "at each event\n{log}"
-    );
+    assert!(log.matches(not_found).count() >= 2, "at each event\n{log}");
     Ok(())
 }

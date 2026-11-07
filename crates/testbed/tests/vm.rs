@@ -2589,6 +2589,538 @@ fn vm_power_loss_and_reboot() {
 
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_as86_a_power_loss_is_reported_unclean() {
+    // AS-86 (vm part): after a clean restart `daemon_started` says
+    // `clean`; after a power cut, PolyWAN started at boot reports its
+    // previous run as `unclean` (no clean stop recorded, no result from the
+    // service manager), and the journal of the cut boot shows no clean
+    // stop.
+    each("vm_as86_a_power_loss_is_reported_unclean", |m, c| {
+        install_polywan(m, c)?;
+        m.sh("systemctl restart polywan")?;
+        let started = started_reason(m)?;
+        ensure!(started["reason"] == "clean", "after a clean restart: {started}");
+        let cut = m.boot_id().map(str::to_owned).context("no boot")?;
+        m.hard_stop()?;
+        m.start()?;
+        ensure!(
+            m.boot_id().map(str::to_owned).as_deref() != Some(cut.as_str()),
+            "same boot after the power cut"
+        );
+        ensure!(!ended_cleanly(m, &cut)?, "the cut boot was shut down");
+        after_boot(m, "after the power cut")?;
+        let started = started_reason(m)?;
+        ensure!(started["reason"] == "unclean", "after the power cut: {started}");
+        eprintln!("{}: after the power cut: {started}", m.name());
+        teardown_clean(m)?;
+        Ok(())
+    });
+}
+
+/// The `daemon_started` event of the daemon's current run, once it is
+/// there.
+fn started_reason(m: &Machine) -> Result<serde_json::Value> {
+    m.wait_for(
+        "daemon_started",
+        Duration::from_secs(90),
+        Duration::from_secs(2),
+        || {
+            Ok(guest_events(m, "daemon_started", 0)
+                .ok()
+                .and_then(|(e, _)| e.into_iter().next()))
+        },
+    )
+}
+
+const MAIL_DIR: &str = "/var/lib/polywan/test-mail";
+const MAIL_FAIL: &str = "/etc/polywan-test-sendmail-fail";
+const MAIL_STUB: &str = "/usr/local/sbin/polywan-test-sendmail";
+
+/// A recording sendmail in the guest: one `.args` and one `.eml` file per
+/// accepted call in a directory the service may write (and a reboot keeps),
+/// exit status 75 for every call while [`MAIL_FAIL`] exists.
+fn install_mail_stub(m: &Machine) -> Result<()> {
+    m.sh(&format!(
+        "install -d -m 0755 -o root -g root {MAIL_DIR} && cat > {MAIL_STUB} <<'EOS'\n\
+#!/bin/sh\n\
+d={MAIL_DIR}\n\
+f=$d/$(date +%s%N)-$$\n\
+if [ -e {MAIL_FAIL} ]; then\n\
+  echo \"$@\" >> $d/failed.log\n\
+  cat > /dev/null\n\
+  exit 75\n\
+fi\n\
+echo \"$@\" > $f.args\n\
+cat > $f.tmp\n\
+mv $f.tmp $f.eml\n\
+exit 0\n\
+EOS\n\
+chown root:root {MAIL_STUB} && chmod 0755 {MAIL_STUB}"
+    ))?;
+    Ok(())
+}
+
+/// The case's PolyWAN configuration with email through the stub, changes
+/// collected for 5 s.
+fn mail_config(host: bool) -> String {
+    format!(
+        "{}\n[notify]\ncoalesce = \"5s\"\n\n[notify.email]\nfrom = \"polywan@example.com\"\nto = [\"admin@example.com\"]\n\
+         sendmail = \"{MAIL_STUB}\"\n",
+        polywan_config(&[Uplink::A, Uplink::B], host)
+    )
+}
+
+/// PolyWAN with email through the stub, accepting and quiet (nothing
+/// pending, the stub's directory empty).
+fn configure_mail(m: &Machine, spec: &Spec) -> Result<()> {
+    install_mail_stub(m)?;
+    m.op::<_, ()>(
+        "installed.configure",
+        &Configure {
+            config: mail_config(spec.host),
+            enable: true,
+        },
+    )?;
+    routes(m, "with email configured")?;
+    m.sleep(Duration::from_secs(20));
+    m.sh(&format!("rm -f {MAIL_FAIL} {MAIL_DIR}/*"))?;
+    Ok(())
+}
+
+/// An accepted message: its Subject and its decoded body.
+struct Mail {
+    subject: String,
+    body: String,
+}
+
+/// The messages the stub accepted, oldest first.
+fn accepted_mail(m: &Machine) -> Result<Vec<Mail>> {
+    let files = m.sh(&format!("ls {MAIL_DIR}/*.eml 2>/dev/null | sort || true"))?;
+    let mut mails = Vec::new();
+    for f in files.lines().filter(|l| !l.trim().is_empty()) {
+        let subject = m.sh(&format!("sed -n 's/^Subject: //p;/^\\r\\?$/q' {f}"))?;
+        let body = m.sh(&format!(
+            "if grep -qi '^Content-Transfer-Encoding: base64' {f}; then \
+             awk 'b{{print}} /^\\r?$/{{b=1}}' {f} | base64 -d; else awk 'b{{print}} /^\\r?$/{{b=1}}' {f}; fi"
+        ))?;
+        mails.push(Mail {
+            subject: subject.trim().to_owned(),
+            body,
+        });
+    }
+    Ok(mails)
+}
+
+/// The status's email block, if the status answers.
+fn email_status(m: &Machine) -> Option<serde_json::Value> {
+    guest_status(m).ok().map(|s| s["notifications"]["email"].clone())
+}
+
+/// Waits until the status shows delayed email and since when it fails;
+/// that time. The finding `email_failing` must be there.
+fn wait_delayed(m: &Machine, when: &str) -> Result<String> {
+    m.wait_for(
+        &format!("delayed email {when}"),
+        Duration::from_secs(120),
+        Duration::from_secs(2),
+        || {
+            let Ok(s) = guest_status(m) else { return Ok(None) };
+            let e = &s["notifications"]["email"];
+            let since = e["failing_since"].as_str().map(str::to_owned);
+            Ok(match since {
+                Some(since)
+                    if e["delayed"].as_u64().unwrap_or(0) >= 1
+                        && e["last_attempt_failed"] == true
+                        && !findings_of(&s, "email_failing").is_empty() =>
+                {
+                    Some(since)
+                }
+                _ => None,
+            })
+        },
+    )
+}
+
+/// Drains uplink a and undrains it; each waited for in the events (the
+/// `n`th of this run of the daemon).
+fn drain_cycle(m: &Machine, n: usize) -> Result<()> {
+    for (cmd, kind) in [("drain", "uplink_drained"), ("undrain", "uplink_undrained")] {
+        m.sh(&format!("polywan {cmd} a"))?;
+        m.wait_for(kind, Duration::from_secs(30), Duration::from_secs(1), || {
+            Ok((guest_events(m, kind, 0)?.0.len() >= n).then_some(()))
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_as85_delayed_email_survives_a_restart_and_a_reboot() {
+    // AS-85 (vm part, email): with the mail program failing, the delayed
+    // messages and the time sending began to fail survive `systemctl
+    // restart` (whose `daemon_started` says `clean`) and a reboot (PolyWAN
+    // started by itself); when the mail program accepts, the next retry
+    // sends exactly one `PolyWAN delayed notifications` message (or, when
+    // PolyWAN started after the reboot with no path up, an outage at
+    // startup by FR-MAIL-5, that outage's summary, which carries the
+    // delayed changes) holding the changes since the first drain, oldest
+    // first (both drain/undrain pairs, the restart's and the reboot's
+    // daemon_stopping and daemon_started), and nothing else separately;
+    // then nothing is delayed and `email_failing` is gone.
+    each_where(
+        "vm_as85_delayed_email_survives_a_restart_and_a_reboot",
+        |c| c.mode == Mode::Router,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            configure_mail(m, &spec)?;
+            m.sh(&format!("touch {MAIL_FAIL}"))?;
+            drain_cycle(m, 1)?;
+            let since = wait_delayed(m, "after the first drain")?;
+            eprintln!("{}: failing since {since}", m.name());
+
+            m.sh("systemctl restart polywan")?;
+            let started = started_reason(m)?;
+            ensure!(started["reason"] == "clean", "after the restart: {started}");
+            let again = wait_delayed(m, "after the restart")?;
+            ensure!(again == since, "failing since {since}, after the restart {again}");
+            drain_cycle(m, 1)?;
+
+            m.reboot()?;
+            after_boot(m, "after the reboot")?;
+            let again = wait_delayed(m, "after the reboot")?;
+            ensure!(again == since, "failing since {since}, after the reboot {again}");
+            let first_attempt = m.sh(&format!("wc -l < {MAIL_DIR}/failed.log"))?;
+            eprintln!("{}: failed attempts so far: {}", m.name(), first_attempt.trim());
+            ensure!(
+                accepted_mail(m)?.is_empty(),
+                "a message was accepted while the stub failed"
+            );
+
+            m.sh(&format!("rm -f {MAIL_FAIL}"))?;
+            let mails = m.wait_for(
+                "the delayed message accepted",
+                Duration::from_secs(20 * 60),
+                Duration::from_secs(5),
+                || {
+                    let v = accepted_mail(m)?;
+                    Ok((!v.is_empty()).then_some(v))
+                },
+            )?;
+            // Nothing else follows separately.
+            m.sleep(Duration::from_secs(30));
+            let mails2 = accepted_mail(m)?;
+            ensure!(
+                mails2.len() == 1 && mails.len() == 1,
+                "accepted: {:?}",
+                mails2.iter().map(|x| x.subject.as_str()).collect::<Vec<_>>()
+            );
+            let mail = &mails2[0];
+            // An outage during the reboot (no path up when PolyWAN starts)
+            // turns the delayed message into the outage's summary, which
+            // carries the delayed changes (docs/email.md, "Outages").
+            ensure!(
+                mail.subject.starts_with("PolyWAN delayed notifications")
+                    || (mail.subject.starts_with("PolyWAN outage summary")
+                        && mail.body.contains("Connectivity was lost at")),
+                "subject {:?}:\n{}",
+                mail.subject,
+                mail.body
+            );
+            let changes: Vec<(&str, &str)> = mail
+                .body
+                .lines()
+                .filter_map(|l| {
+                    let mut w = l.split_whitespace();
+                    Some((w.next()?, w.next()?.trim_end_matches(':')))
+                })
+                .filter(|(t, _)| t.len() > 10 && t.as_bytes()[4] == b'-')
+                .collect();
+            ensure!(
+                changes.windows(2).all(|w| w[0].0 <= w[1].0),
+                "the changes are not oldest first:\n{}",
+                mail.body
+            );
+            let wanted = [
+                "uplink_drained",
+                "uplink_undrained",
+                "daemon_stopping",
+                "daemon_started",
+                "uplink_drained",
+                "uplink_undrained",
+                "daemon_stopping",
+                "daemon_started",
+            ];
+            let seen: Vec<&str> = changes.iter().map(|(_, t)| *t).filter(|t| wanted.contains(t)).collect();
+            ensure!(seen == wanted, "changes {seen:?}, wanted {wanted:?}:\n{}", mail.body);
+            eprintln!("{}: the delayed message:\n{}", m.name(), mail.body);
+            m.wait_for(
+                "nothing delayed and no email_failing",
+                Duration::from_secs(30),
+                Duration::from_secs(2),
+                || {
+                    let Ok(s) = guest_status(m) else { return Ok(None) };
+                    let e = &s["notifications"]["email"];
+                    Ok((e["delayed"] == 0
+                        && e["failing_since"].is_null()
+                        && findings_of(&s, "email_failing").is_empty())
+                    .then_some(()))
+                },
+            )
+            .with_context(|| format!("email status: {:?}", email_status(m)))?;
+            teardown_clean(m)?;
+            Ok(())
+        },
+    );
+}
+
+/// The provider namespace of line `u` (`a` or `b`).
+fn provider_ns(u: &str) -> String {
+    format!("{}isp{u}", testbed::topology::prefix(fixture::RUN_ID))
+}
+
+/// Takes both lines' provider side down or up (the lines' links stay).
+fn lines_provider(m: &Machine, up: bool) -> Result<()> {
+    let state = if up { "up" } else { "down" };
+    for u in ["a", "b"] {
+        m.sh(&format!("ip netns exec {} ip link set core {state}", provider_ns(u)))?;
+    }
+    Ok(())
+}
+
+/// The guest's epoch seconds of an RFC 3339 time.
+fn guest_epoch(m: &Machine, rfc: &str) -> Result<f64> {
+    m.sh(&format!("date -d '{rfc}' +%s.%N"))?
+        .trim()
+        .parse()
+        .with_context(|| format!("epoch of {rfc}"))
+}
+
+/// Turns time synchronisation off in the guest, with its clock first set
+/// from the driving host's; the proof of its state.
+fn stop_time_sync(m: &Machine) -> Result<String> {
+    set_clock(
+        m,
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs(),
+    )?;
+    let out = m.sh("timedatectl set-ntp false || true; \
+         for u in systemd-timesyncd chrony chronyd ntpd-rs ntpd ntpsec; do \
+           if systemctl cat $u > /dev/null 2>&1; then systemctl disable --now $u 2>&1 || true; fi; done; \
+         timedatectl show -p NTP -p NTPSynchronized; \
+         for u in systemd-timesyncd chrony chronyd ntpd-rs ntpd ntpsec; do \
+           if systemctl cat $u > /dev/null 2>&1; then echo \"$u: $(systemctl is-active $u)\"; fi; done")?;
+    ensure!(
+        out.contains("NTP=no") && !out.contains(": active"),
+        "time synchronisation not off: {out}"
+    );
+    Ok(out)
+}
+
+/// Sets the guest's system clock (and its hardware clock, where there is one).
+fn set_clock(m: &Machine, epoch: u64) -> Result<()> {
+    m.sh(&format!(
+        "date -u -s @{epoch} > /dev/null && (hwclock --systohc 2>/dev/null || true)"
+    ))?;
+    Ok(())
+}
+
+/// The clock from the driving host's, synchronisation back on.
+fn restore_time(m: &Machine) -> Result<()> {
+    set_clock(
+        m,
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs(),
+    )?;
+    m.sh("timedatectl set-ntp true || true; \
+         for u in systemd-timesyncd chrony chronyd ntpd-rs ntpd ntpsec; do \
+           if systemctl cat $u > /dev/null 2>&1; then systemctl enable --now $u 2>&1 || true; fi; done")?;
+    Ok(())
+}
+
+/// Both lines down until `outage_started` shows; the event's time.
+fn start_outage(m: &Machine) -> Result<serde_json::Value> {
+    lines_provider(m, false)?;
+    m.wait_for(
+        "outage_started",
+        Duration::from_secs(120),
+        Duration::from_secs(2),
+        || Ok(guest_events(m, "outage_started", 0)?.0.into_iter().next()),
+    )
+}
+
+/// The run's `outage_ended` event and the message that summarises it.
+fn outage_summary(m: &Machine) -> Result<(serde_json::Value, Mail)> {
+    let ended = m.wait_for("outage_ended", Duration::from_secs(180), Duration::from_secs(2), || {
+        Ok(guest_events(m, "outage_ended", 0)?.0.into_iter().next())
+    })?;
+    let mails = m.wait_for(
+        "the outage summary",
+        Duration::from_secs(60),
+        Duration::from_secs(2),
+        || {
+            let v = accepted_mail(m)?;
+            Ok(v.iter()
+                .any(|x| x.subject.starts_with("PolyWAN outage summary"))
+                .then_some(v))
+        },
+    )?;
+    m.sleep(Duration::from_secs(15));
+    let mails = if mails.is_empty() { mails } else { accepted_mail(m)? };
+    let summaries: Vec<&Mail> = mails
+        .iter()
+        .filter(|x| x.subject.starts_with("PolyWAN outage summary"))
+        .collect();
+    ensure!(
+        summaries.len() == 1,
+        "{} summaries; subjects {:?}",
+        summaries.len(),
+        mails.iter().map(|x| x.subject.as_str()).collect::<Vec<_>>()
+    );
+    for x in mails
+        .iter()
+        .filter(|x| !x.subject.starts_with("PolyWAN outage summary"))
+    {
+        ensure!(
+            !x.body.contains(" outage_ended "),
+            "outage_ended mailed separately: {}",
+            x.body
+        );
+    }
+    let summary = mails
+        .into_iter()
+        .find(|x| x.subject.starts_with("PolyWAN outage summary"))
+        .context("the summary")?;
+    Ok((ended, summary))
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_as85_outage_across_a_reboot_without_time_synchronisation() {
+    // AS-85 (vm part, reboot on a machine without time synchronisation):
+    // an outage that starts before a reboot and ends after it is
+    // summarised once, by the system clock; its duration is not marked
+    // uncertain (FR-MAIL-5: the kernel's synchronisation state is not
+    // read, the clock is right) and equals the time between the two
+    // events within 30 s.
+    each_where(
+        "vm_as85_outage_across_a_reboot_without_time_synchronisation",
+        |c| c.mode == Mode::Router,
+        |m, c| {
+            let mut run = || -> Result<()> {
+                let spec = install_polywan(m, c)?;
+                configure_mail(m, &spec)?;
+                eprintln!("{}: {}", m.name(), stop_time_sync(m)?.replace('\n', "; "));
+                let started = start_outage(m)?;
+                let start = guest_epoch(m, started["time"].as_str().context("time")?)?;
+                m.sleep(Duration::from_secs(30));
+                m.reboot()?;
+                after_boot(m, "after the reboot")?;
+                let (ended, summary) = outage_summary(m)?;
+                let end = guest_epoch(m, ended["time"].as_str().context("time")?)?;
+                let duration = ended["duration_seconds"].as_f64().context("duration_seconds")?;
+                eprintln!("{}: outage_ended {ended}\n{}", m.name(), summary.body);
+                ensure!(
+                    (duration - (end - start)).abs() <= 30.0 && duration >= 30.0,
+                    "duration {duration} s, events {:.1} s apart",
+                    end - start
+                );
+                ensure!(
+                    summary.body.contains("Connectivity was lost at") && !summary.body.contains("uncertain"),
+                    "the summary:\n{}",
+                    summary.body
+                );
+                Ok(())
+            };
+            let r = run();
+            let t = restore_time(m);
+            r?;
+            t?;
+            teardown_clean(m)?;
+            Ok(())
+        },
+    );
+}
+
+/// One outage across a reboot with PolyWAN disabled for it, the clock
+/// `before` (epoch) at the outage's start when given, and `after` (called
+/// with the outage's start, epoch seconds) when PolyWAN starts again; the
+/// summary.
+fn outage_with_clock(
+    m: &mut Machine,
+    before: Option<u64>,
+    after: impl Fn(f64) -> u64,
+) -> Result<(serde_json::Value, Mail)> {
+    m.sh(&format!("rm -f {MAIL_DIR}/*"))?;
+    m.sh("systemctl disable polywan 2>&1")?;
+    if let Some(t) = before {
+        set_clock(m, t)?;
+        m.sleep(Duration::from_secs(5));
+    }
+    let started = start_outage(m)?;
+    let start = guest_epoch(m, started["time"].as_str().context("time")?)?;
+    m.sleep(Duration::from_secs(30));
+    m.reboot()?;
+    fixture_back(m, "after the reboot")?;
+    let off = m.sh("systemctl is-active polywan || true")?;
+    ensure!(off.trim() != "active", "PolyWAN started at boot: {off}");
+    set_clock(m, after(start))?;
+    m.sh("systemctl start polywan")?;
+    let r = outage_summary(m)?;
+    eprintln!("{}: outage_ended {}\n{}", m.name(), r.0, r.1.body);
+    Ok(r)
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_as85_outage_across_a_reboot_with_the_clock_set_back() {
+    // AS-85 (vm part, clock set back at boot): an outage recorded before a
+    // reboot and ended after it, with time synchronisation off, is
+    // summarised with its duration marked uncertain when (a) the clock was
+    // set two hours back at boot (the end before the start), (b) it was set
+    // to 2020-01-01 (before the release's build; here too the end is before
+    // the start, so the same reason shows), and (c) the outage started
+    // while the clock showed 2020-01-01 and the clock was right at the end
+    // (the start before the release's build, the other reason).
+    each_where(
+        "vm_as85_outage_across_a_reboot_with_the_clock_set_back",
+        |c| c.mode == Mode::Router,
+        |m, c| {
+            let mut run = || -> Result<()> {
+                let spec = install_polywan(m, c)?;
+                configure_mail(m, &spec)?;
+                eprintln!("{}: {}", m.name(), stop_time_sync(m)?.replace('\n', "; "));
+                let host_now = || {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                };
+                const BACK: &str = "(uncertain: the system clock shows the end before the start)";
+                const FLOOR: &str = "(uncertain: the system clock was set earlier than this release)";
+                let (_, a) = outage_with_clock(m, None, |start| start as u64 - 7200)?;
+                ensure!(a.body.contains(BACK), "set two hours back:\n{}", a.body);
+                set_clock(m, host_now())?;
+                let (_, b) = outage_with_clock(m, None, |_| 1_577_836_800)?;
+                ensure!(b.body.contains(BACK), "set to 2020-01-01:\n{}", b.body);
+                set_clock(m, host_now())?;
+                let (_, c3) = outage_with_clock(m, Some(1_577_836_800), |_| host_now())?;
+                ensure!(c3.body.contains(FLOOR), "started in 2020:\n{}", c3.body);
+                Ok(())
+            };
+            let r = run();
+            let t = restore_time(m);
+            r?;
+            t?;
+            teardown_clean(m)?;
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_packaged_unit_routes_over_the_pairs() {
     // D8 6: PolyWAN's package in the target's format, built from this
     // revision as the release builds it (`tests/vm/run-vm.sh`): the `.deb`
