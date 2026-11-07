@@ -8760,8 +8760,14 @@ impl Daemon {
             self.last_desired = Some((desired.clone(), Arc::clone(&table), self.cfg.digest.clone()));
         }
         self.planned = true;
-        let before = (!new_paths.is_empty()).then(|| plan::plan(&self.cfg, &plan::without(&input, &new_paths)));
-        let before = self.portal_before(before, &desired);
+        let portal_waits = self.portal_waits();
+        let before = (!new_paths.is_empty() || portal_waits).then(|| {
+            let mut reduced = plan::without(&input, &new_paths);
+            if portal_waits {
+                reduced.portal = None;
+            }
+            plan::plan(&self.cfg, &reduced)
+        });
         let families: Vec<Family> = Family::ALL.into_iter().filter(|f| self.cfg.manages(*f)).collect();
         // The transport selectors whose elements the applied table holds
         // (FR-REC-2): none while it is missing (design note 7 D5).
@@ -8949,19 +8955,14 @@ impl Daemon {
 
     /// FR-KS-4 (Fable PK12-F8): with the kill switch on in managed mode,
     /// the portal-login window's route (T + 96) follows its authorisation:
-    /// it is left out of the state before the nftables step until the
-    /// installed table holds the window's element, unexpired, so that the
-    /// diff installs it after the table; a valid authorisation lets an
-    /// extension keep it, and withdrawals stay early.
-    fn portal_before(&self, before: Option<plan::Desired>, desired: &plan::Desired) -> Option<plan::Desired> {
-        let id = self.portal.uplink()?;
-        if self.portal_authorised(id) != Some(false) {
-            return before;
-        }
-        let mut b = before.unwrap_or_else(|| desired.clone());
-        let table = self.layout.portal_table();
-        b.routes.retain(|k, _| k.1 != table);
-        Some(b)
+    /// the state before the nftables step is planned without the window
+    /// while the installed table does not hold its element, unexpired, so
+    /// that the diff installs the route after the table; a valid
+    /// authorisation lets an extension keep it, and withdrawals stay early.
+    fn portal_waits(&self) -> bool {
+        self.portal
+            .uplink()
+            .is_some_and(|id| self.portal_authorised(id) == Some(false))
     }
 
     /// FR-KS-12's local networks from the view (design note 9 D12), which
