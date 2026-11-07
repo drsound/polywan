@@ -4073,18 +4073,23 @@ fn nft_wrapper(m: &Machine) -> Result<()> {
     Ok(())
 }
 
+/// What [`take_over_wana`] leaves: the hot-plug slots, A's IPv4 line, the
+/// adapter that took the name and the time of the renames (seconds since
+/// the epoch).
+struct Takeover {
+    slots: Vec<String>,
+    line: (String, String),
+    adapter: Nic,
+    since: String,
+}
+
 /// AS-82's name taken over: PolyWAN installed with a identified by
 /// `interface = "wana"`, the kill switch on (an absent overlay declared)
 /// and its applications through [`nft_wrapper`] (failing from now on with
 /// `fail`); wana renamed away (wanq, its addresses removed) and an adapter
 /// plugged into the first hot-plug slot (on A's VLAN) renamed to wana,
-/// carrying line A. The slots, A's IPv4 line, the adapter and the time of
-/// the renames (seconds since the epoch).
-fn take_over_wana(
-    m: &mut Machine,
-    c: &Capabilities,
-    fail: bool,
-) -> Result<(Vec<String>, (String, String), Nic, String)> {
+/// carrying line A.
+fn take_over_wana(m: &mut Machine, c: &Capabilities, fail: bool) -> Result<Takeover> {
     install_polywan(m, c)?;
     let slots = m.hotplug_slots().to_vec();
     ensure!(!slots.is_empty(), "a hot-plug slot needed");
@@ -4109,7 +4114,12 @@ fn take_over_wana(
         "ip link set wana down && ip link set wana name wanq && ip addr flush dev wanq && ip link set {plugged} name wana"
     ))?;
     carry_line_a(m, "wana", &line)?;
-    Ok((slots, line, adapter, since))
+    Ok(Takeover {
+        slots,
+        line,
+        adapter,
+        since,
+    })
 }
 
 #[test]
@@ -4136,7 +4146,12 @@ fn vm_identity_of_a_name_taken_over_and_a_plugged_downlink() {
         |m, c| {
             // A takeover as it normally goes: what the daemon reports about
             // its table meanwhile (the offload objects hook devices).
-            let (slots, line, adapter, since) = take_over_wana(m, c, false)?;
+            let Takeover {
+                slots,
+                line,
+                adapter,
+                since,
+            } = take_over_wana(m, c, false)?;
             balancing(m, &["wana", "wanb"], "on the adapter that took the name").with_context(|| {
                 m.sh(
                     "ip -6 addr show dev wana; ip -6 route show dev wana; sysctl net.ipv6.conf.wana.accept_ra \
@@ -4365,7 +4380,7 @@ fn vm_name_taken_over_while_applications_fail() {
         "vm_name_taken_over_while_applications_fail",
         |c| c.hotplug && c.mode == Mode::Router && c.lines == Manager::Ifupdown,
         |m, c| {
-            let (_, _, adapter, _) = take_over_wana(m, c, true)?;
+            let adapter = take_over_wana(m, c, true)?.adapter;
             for _ in 0..10 {
                 let st: ServiceStatus = m.op("installed.status", &())?;
                 let s = st.status.clone().context("no status")?;
