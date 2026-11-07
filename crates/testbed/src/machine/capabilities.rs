@@ -182,6 +182,9 @@ pub struct Capabilities {
     pub strongswan: bool,
     /// NetworkManager's VPN plugins (`openvpn`, `openconnect`).
     pub nm_vpn: Vec<String>,
+    /// NetworkManager's CLAT (`ipv4.clat`, 1.58 and later), which
+    /// translates IPv4 over an IPv6-only line.
+    pub nm_clat: bool,
     /// Firefox as a snap.
     pub firefox_snap: bool,
     pub flatpak: bool,
@@ -205,6 +208,10 @@ impl Capabilities {
         ensure!(
             self.nm_vpn.is_empty() || self.lines == Manager::Nm,
             "NetworkManager VPN plugins without NetworkManager"
+        );
+        ensure!(
+            !self.nm_clat || self.lines == Manager::Nm,
+            "NetworkManager's CLAT without NetworkManager"
         );
         for p in &self.nm_vpn {
             ensure!(
@@ -309,6 +316,7 @@ pub fn check(c: Capabilities) -> Result<Vec<Finding>> {
     push("headscale", headscale(c.headscale));
     push("strongswan", strongswan(c.strongswan));
     push("nm_vpn", nm_vpn(&c.nm_vpn));
+    push("nm_clat", nm_clat(c.nm_clat));
     push("firefox_snap", firefox_snap(c.firefox_snap));
     push("flatpak", flatpak(c.flatpak));
     Ok(v)
@@ -822,6 +830,25 @@ fn firefox_snap(want: bool) -> Result<String> {
     Ok(installed)
 }
 
+/// NetworkManager 1.58 or later (its CLAT), or not.
+fn nm_clat(want: bool) -> Result<String> {
+    if !has("nmcli") {
+        ensure!(!want, "nmcli is not installed");
+        return Ok("not installed".into());
+    }
+    let v = run("nmcli", ["--version"])?;
+    let numbers: Vec<u32> = v
+        .split_whitespace()
+        .last()
+        .unwrap_or_default()
+        .split('.')
+        .map_while(|n| n.parse().ok())
+        .collect();
+    let clat = numbers.get(..2).is_some_and(|n| (n[0], n[1]) >= (1, 58));
+    ensure!(clat == want, "{}: CLAT {clat}", v.trim());
+    Ok(v.trim().to_owned())
+}
+
 fn flatpak(want: bool) -> Result<String> {
     if !want {
         return absent("flatpak");
@@ -1026,6 +1053,7 @@ mod tests {
         assert!(edited(|e| e.replace("wifi = false", "wifi = true")).is_err());
         assert!(edited(|e| e.replace(r#"pppoe = "ifupdown""#, r#"pppoe = "nm""#)).is_err());
         assert!(edited(|e| e.replace("nm_vpn = []", r#"nm_vpn = ["openvpn"]"#)).is_err());
+        assert!(edited(|e| e.replace("nm_clat = false", "nm_clat = true")).is_err());
         // One active firewall at most; a series is major.minor.
         assert!(
             edited(|e| e.replace(

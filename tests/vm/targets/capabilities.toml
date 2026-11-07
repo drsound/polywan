@@ -50,14 +50,14 @@
 #   headscale      the headscale server
 #   strongswan     strongSwan (swanctl) and the kernel's IPsec
 #   nm_vpn         NetworkManager's VPN plugins: openvpn, openconnect
+#   nm_clat        NetworkManager's CLAT (ipv4.clat, 1.58 and later)
 #   firefox_snap   Firefox as a snap
 #   flatpak        Flatpak
 #
 # Capabilities that the owning packages add with their checks when they
 # write their cases (pkg8-design.md PK8-D8, PK8-D15): an IPv6-capable PPP
 # VPN (AS-65); NetworkManager's connectivity checks against a local
-# endpoint and its CLAT with an IPv6-only provider offering NAT64 and
-# PREF64 (AS-98); two users with session buses, relogin, manager restarts
+# endpoint (AS-98); two users with session buses, relogin, manager restarts
 # and scope-moving fixtures (AS-90, AS-91); the Firefox snap's launch path
 # (AS-99); previous releases' packages and data-format fixtures, offline
 # (AS-96); BPF and cgroup v2 with control group IDs above 32 bits (AS-88,
@@ -88,6 +88,7 @@ tailscale = true
 headscale = true
 strongswan = true
 nm_vpn = []
+nm_clat = false
 firefox_snap = false
 flatpak = false
 
@@ -117,6 +118,7 @@ tailscale = true
 headscale = true
 strongswan = true
 nm_vpn = []
+nm_clat = false
 firefox_snap = false
 flatpak = false
 
@@ -145,6 +147,7 @@ tailscale = false
 headscale = false
 strongswan = false
 nm_vpn = []
+nm_clat = false
 firefox_snap = false
 flatpak = false
 
@@ -173,6 +176,7 @@ tailscale = false
 headscale = false
 strongswan = false
 nm_vpn = []
+nm_clat = false
 firefox_snap = false
 flatpak = false
 
@@ -200,6 +204,7 @@ tailscale = false
 headscale = false
 strongswan = false
 nm_vpn = []
+nm_clat = false
 firefox_snap = false
 flatpak = false
 
@@ -229,6 +234,7 @@ tailscale = true
 headscale = true
 strongswan = false
 nm_vpn = ["openvpn", "openconnect"]
+nm_clat = false
 firefox_snap = true
 flatpak = true
 
@@ -259,6 +265,7 @@ tailscale = false
 headscale = false
 strongswan = false
 nm_vpn = ["openvpn", "openconnect"]
+nm_clat = false
 firefox_snap = false
 flatpak = true
 
@@ -288,6 +295,7 @@ tailscale = false
 headscale = false
 strongswan = false
 nm_vpn = []
+nm_clat = false
 firefox_snap = false
 flatpak = false
 
@@ -317,6 +325,7 @@ tailscale = false
 headscale = false
 strongswan = false
 nm_vpn = []
+nm_clat = true
 firefox_snap = false
 flatpak = false
 
@@ -351,5 +360,6 @@ tailscale = false
 headscale = false
 strongswan = false
 nm_vpn = []
+nm_clat = false
 firefox_snap = false
 flatpak = false

@@ -747,22 +747,50 @@ impl Machine {
     /// Hot-plugs `nic` into `slot`, which setup preflighted (PK8-D11), and
     /// returns the guest's name of the new interface. Refused after a
     /// suspend in the current boot: PCI hot-plug fails until a reboot.
+    /// A NIC whose address another one already has (a cloned adapter)
+    /// is told apart by its name, new among those with the address.
     pub fn plug(&mut self, slot: &str, nic: &Nic) -> Result<String> {
         self.check_hotplug(slot)?;
+        let before = self.guest_nics_with(&nic.mac)?;
         self.backend.plug(slot, nic)?;
-        self.wait_guest_nic(&nic.mac, true)?.context("the plugged NIC's name")
+        self.wait_guest_nics(&nic.mac, |names| names.iter().find(|n| !before.contains(n)).cloned())
+            .context("the plugged NIC's name")
     }
 
-    /// Hot-unplugs the NIC of `slot` and waits until the guest lost it.
+    /// Hot-unplugs the NIC of `slot` and waits until the guest lost it
+    /// (one interface fewer with its address).
     pub fn unplug(&mut self, slot: &str) -> Result<()> {
         self.check_hotplug(slot)?;
         let nic = self
             .backend
             .nic(slot)?
             .with_context(|| format!("{}: slot {slot} is empty", self.name))?;
+        let before = self.guest_nics_with(&nic.mac)?.len();
         self.backend.unplug(slot)?;
-        self.wait_guest_nic(&nic.mac, false)?;
+        self.wait_guest_nics(&nic.mac, |names| (names.len() < before).then_some(()))?;
         Ok(())
+    }
+
+    /// The names of the guest's interfaces with `mac` as their address or
+    /// their permanent address.
+    fn guest_nics_with(&self, mac: &str) -> Result<Vec<String>> {
+        Ok(self
+            .op::<_, Vec<op::NicInfo>>("vm.nics", &())?
+            .into_iter()
+            .filter(|n| n.has_mac(mac))
+            .map(|n| n.name)
+            .collect())
+    }
+
+    /// Waits up to 30 s until `done` accepts the names of the guest's
+    /// interfaces with `mac`.
+    fn wait_guest_nics<T>(&self, mac: &str, done: impl Fn(&[String]) -> Option<T>) -> Result<T> {
+        self.wait_for(
+            &format!("{mac} in the guest"),
+            Duration::from_secs(30),
+            Duration::from_secs(1),
+            || Ok(done(&self.guest_nics_with(mac)?)),
+        )
     }
 
     /// The cable of a slot's NIC pulled (carrier lost in the guest).
@@ -910,21 +938,6 @@ impl Machine {
             }
         }
         Ok(())
-    }
-
-    /// Waits up to 30 s until a NIC with `mac` (as its address or its
-    /// permanent address) is present or absent in the guest's root
-    /// namespace; its name when present.
-    fn wait_guest_nic(&self, mac: &str, present: bool) -> Result<Option<String>> {
-        let what = format!("{mac} {} the guest", if present { "in" } else { "gone from" });
-        self.wait_for(&what, Duration::from_secs(30), Duration::from_secs(1), || {
-            let name = self
-                .op::<_, Vec<op::NicInfo>>("vm.nics", &())?
-                .into_iter()
-                .find(|n| n.has_mac(mac))
-                .map(|n| n.name);
-            Ok((name.is_some() == present).then_some(name))
-        })
     }
 
     /// The guest's journal, every boot (persistent journals), into
