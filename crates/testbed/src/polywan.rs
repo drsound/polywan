@@ -592,6 +592,15 @@ impl Polywan {
         self.cli(&args)
     }
 
+    /// `polywan portal-login UPLINK ARGS --json` on the control socket
+    /// (FR-PORTAL-1, FR-PORTAL-2).
+    pub fn portal_login(&self, uplink: &str, args: &[&str]) -> Result<Output> {
+        let socket = self.control_socket().display().to_string();
+        let mut v = vec!["portal-login", uplink, "--json", "--socket", &socket];
+        v.extend_from_slice(args);
+        self.cli(&v)
+    }
+
     /// `polywan reload` on the control socket.
     pub fn reload_cli(&self) -> Result<Output> {
         let socket = self.control_socket().display().to_string();

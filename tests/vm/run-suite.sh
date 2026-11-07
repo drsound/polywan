@@ -81,13 +81,13 @@ else
   cp packaging/polywan.service "$bindir/"
   # netns: the harness's own checks; m1 to m8: the acceptance scenarios;
   # unit: those that need the packaged unit (run with --unit only).
-  { test_exes testbed netns m1 m2 m3 m4 m5 m6 m7 m8 unit; test_exes polywan $kernel_tests; } \
+  { test_exes testbed netns m1 m2 m3 m4 m5 m6 m7 m8 m9 unit; test_exes polywan $kernel_tests; } \
     | while read -r name exe; do cp "$exe" "$bindir/$name"; done
-  for t in netns m1 m2 m3 m4 m5 m6 m7 m8 unit $kernel_tests; do
+  for t in netns m1 m2 m3 m4 m5 m6 m7 m8 m9 unit $kernel_tests; do
     [ -x "$bindir/$t" ] || { echo "test executable $t was not built" >&2; exit 1; }
   done
 fi
-scenarios="m1 m2 m3 m4 m5 m6 m7 m8"
+scenarios="m1 m2 m3 m4 m5 m6 m7 m8 m9"
 # The timing phase's scenarios: BINARY TEST, where TEST matches the test's
 # name as libtest's filters do (a substring: both families of a scenario).
 # Only scenarios whose failures under load were their bounds: one that

@@ -966,6 +966,54 @@ fn as75_kill_switch_and_a_total_outage() -> Result<()> {
     Ok(())
 }
 
+/// AS-75's successive portal-login windows on two uplinks with the kill
+/// switch on (FR-UDP-3): an unclaimed flow opened during a's window carries
+/// a's bit (its authorisation) and F; with b's window open (b healthy and
+/// other than a), a's failure keeps it: entries with an M bit are treated
+/// as claimed, so D, true for b's window, does not apply to them.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as75_successive_portal_windows_under_the_kill_switch() -> Result<()> {
+    let t = build();
+    let fam = Family::V4;
+    let config = polywan::config(
+        &preferred_a(),
+        &[fam],
+        &HealthSpec::fast(),
+        "overlay_kill_switch = true",
+        "[[overlay]]\ninterface = \"wg9\"\n",
+    );
+    let mut f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    f.wait_settled(&t)?;
+    let window = |uplink: &str, args: &[&str]| -> Result<()> {
+        polywan::succeeded(f.portal_login(uplink, args)?)
+            .map(|_| ())
+            .with_context(|| f.log())
+    };
+    window("a", &[])?;
+    let (flows, before) = labelled_flows(&t, fam, &[(5711, 4)])?;
+    let a = 64 + 1;
+    assert_eq!(
+        bits(&before[0]),
+        [BIT_F, BIT_R, a],
+        "unclaimed, authorised by a's window"
+    );
+    window("a", &["--end"])?;
+    window("b", &[])?;
+    let cursor = f.latest_event()?;
+    t.upstream_down(Uplink::A)?;
+    wait_state(&f, &t, "a", &[fam], "down", Duration::from_secs(10))?;
+    f.wait_event(cursor, "udp_flows_recovered", "deleted", 1, Duration::from_secs(25))
+        .with_context(|| f.log())?;
+    assert!(kept(&t, &before[0])?, "not deleted on b's window's basis");
+    assert_deleted(&f, cursor, 0, "the first window's entry")?;
+    drop(flows);
+    t.upstream_up(Uplink::A)?;
+    f.stop()?;
+    Ok(())
+}
+
 /// AS-75's quality gate: a down for `max_loss` alone deletes nothing; a
 /// failed reachability check while it is down starts the delay, kept when
 /// the line answers again while still down (owner's decision O1).
