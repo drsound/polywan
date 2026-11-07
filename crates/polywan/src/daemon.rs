@@ -6282,8 +6282,7 @@ impl Daemon {
             .and_then(|id| {
                 let at = now_ms().saturating_sub(u64::try_from(received.elapsed().as_millis()).unwrap_or(0));
                 self.portal.request(name, id, length, at)
-            })
-        {
+            }) {
             Ok(e) => {
                 self.pending_events.push(e);
                 self.dirty = true;
@@ -8991,7 +8990,11 @@ impl Daemon {
     /// unknown (CG-R12): an authorisation seen installed for this window
     /// is taken to last, since the window's element only changes its
     /// deadline while the window lasts, so that an extension never
-    /// withdraws the route (Codex PK12C-C1).
+    /// withdraws the route (Codex PK12C-C1). The route's re-addition after
+    /// the table relies on `diff` ordering it behind the nftables step:
+    /// a table without the window's element always differs from the one
+    /// with it (`same_table` compares the elements with their deadlines), so
+    /// a waiting route always comes with that step (Fable PK12C-F3).
     fn portal_waits(&mut self) -> bool {
         let Some(id) = self.portal.uplink() else {
             return false;
@@ -9006,7 +9009,10 @@ impl Daemon {
                 self.portal.set_authorised(installed);
                 !installed
             }
-            None => !self.portal.authorised(),
+            // Not while the table is known missing or altered (a third
+            // party's change, Fable PK12C-F1): the element may be gone; the
+            // repair, an nftables step, comes first.
+            None => !(self.portal.authorised() && !self.nft_missing),
         }
     }
 
