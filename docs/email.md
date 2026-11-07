@@ -108,7 +108,7 @@ An **outage** is PolyWAN's view that no line works: it starts when the last path
 
 Email keeps being sent during an outage, since a mail server on the router or on an internal network can still accept it; what fails is delayed as above. When the outage ends, PolyWAN collects the lines that come back for one coalescing window (`notify.coalesce`), then sends one message with the subject `PolyWAN outage summary`: when connectivity was lost and when it returned, by the system clock, how long it lasted, the lines that came back in order with their times, the lines still down, then any earlier outage that ended while the summary waited, then the delayed changes. Nothing else is sent separately, and the summary is never suppressed by `max_per_hour` (it counts once). A summary that fails is retried like any delayed message and keeps its layout. Without `outage_ended` in `notify.email.events`, no summary is composed and delayed messages are sent as above.
 
-The duration is measured on the kernel's boot clock within one boot. Across a reboot it comes from the system clock and is marked uncertain when the clock may have been wrong: it was earlier than this release, the end is before the start, or the kernel reported the clock not synchronised at one end, as on a router without a time synchronisation service and without a real-time clock.
+The duration is measured on the kernel's boot clock within one boot. Across a reboot it comes from the system clock and is marked uncertain when the clock was clearly wrong: earlier than this release, or showing the end before the start. On a machine without a real-time clock, the duration of an outage that crosses a reboot can be inaccurate until the clock is synchronised.
 
 ## What survives a restart
 

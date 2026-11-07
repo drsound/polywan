@@ -6703,9 +6703,7 @@ impl Daemon {
                 })
             })
             .collect();
-        let events = self
-            .outages
-            .check(&paths, || (crate::mail::now(), crate::clock::synchronised()));
+        let events = self.outages.check(&paths, crate::mail::now);
         self.pending_events.extend(events);
     }
 

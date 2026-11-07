@@ -266,8 +266,6 @@ pub struct Stamp {
     pub wall: u64,
     pub boot: u64,
     pub boot_id: String,
-    /// The kernel's clock synchronisation then (`None`: unknown).
-    pub synced: Option<bool>,
 }
 
 /// A path that came back, and when (by the system clock).

@@ -56,10 +56,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # CAP_SETUID and CAP_SETGID run hooks as notify.hook_user, CAP_KILL stops
 # their process groups, CAP_CHOWN gives the API sockets their groups.
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_KILL CAP_CHOWN
-# adjtimex and clock_adjtime read the clock's synchronisation state for
-# email's outage durations (FR-MAIL-5); without CAP_SYS_TIME, which the
-# bounding set lacks, they cannot change the clock.
-SystemCallFilter=@system-service adjtimex clock_adjtime clock_adjtime64
+SystemCallFilter=@system-service
 
 [Install]
 WantedBy=multi-user.target

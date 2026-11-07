@@ -60,9 +60,10 @@ pub fn build_floor_ms() -> u64 {
 
 /// An outage's duration (FR-MAIL-5): within one boot on `CLOCK_BOOTTIME`;
 /// across a reboot by the system clock, uncertain when, at either end, the
-/// kernel reported the clock unsynchronised (or could not say), the clock
-/// was earlier than the release's build time, or the end is earlier than
-/// the start. Returns the milliseconds and the reason it is uncertain.
+/// clock was earlier than the release's build time, or the end is earlier
+/// than the start (the kernel's synchronisation state is not read: owner's
+/// decision 36 (d)). Returns the milliseconds and the reason it is
+/// uncertain.
 pub fn outage_duration(start: &Stamp, end: &Stamp, floor_ms: u64) -> (u64, Option<&'static str>) {
     if start.boot_id == end.boot_id {
         return (end.boot.saturating_sub(start.boot), None);
@@ -72,8 +73,6 @@ pub fn outage_duration(start: &Stamp, end: &Stamp, floor_ms: u64) -> (u64, Optio
         Some("the system clock shows the end before the start")
     } else if start.wall < floor_ms || end.wall < floor_ms {
         Some("the system clock was set earlier than this release")
-    } else if start.synced != Some(true) || end.synced != Some(true) {
-        Some("the system clock was not synchronised at one end, across a reboot")
     } else {
         None
     };

@@ -29,12 +29,11 @@ fn lines(c: &Contents) -> Vec<String> {
     c.changes.iter().map(|c| c.line.trim_end().to_owned()).collect()
 }
 
-fn stamp(boot_id: &str, ms: u64, synced: Option<bool>) -> Stamp {
+fn stamp(boot_id: &str, ms: u64) -> Stamp {
     Stamp {
         wall: 1_800_000_000_000 + ms,
         boot: ms,
         boot_id: boot_id.into(),
-        synced,
     }
 }
 
@@ -236,7 +235,7 @@ fn waiting_messages_are_bounded_and_discarded_with_email() {
     assert_eq!(s.waiting.len(), WAITING);
     assert_eq!(s.waiting.front().unwrap().id, "<3.x@example.com>", "the oldest evicted");
     s.add(at(20), 1000, "x\n".into(), false);
-    s.outage_started(0, stamp("b", 0, Some(true)));
+    s.outage_started(0, stamp("b", 0));
     assert_eq!(s.discard(), WAITING + 1);
     assert!(s.waiting.is_empty() && s.batch.is_none());
     assert_eq!(s.outages.len(), 1, "the outage records are kept");
@@ -247,19 +246,12 @@ fn waiting_messages_are_bounded_and_discarded_with_email() {
 #[test]
 fn an_outage_end_composes_one_summary_from_the_backlog_and_the_held_batch() {
     let mut s = State::new("b");
-    s.outage_started(0, stamp("b", 0, Some(true)));
+    s.outage_started(0, stamp("b", 0));
     admit(&mut s, 1000, "lost", 1);
     s.start(at(1000), id("x")).unwrap();
     s.finished(at(2000), Outcome::Failed, MIN);
     // The end, and the batch that carries outage_ended.
-    let started = s.outage_ended(
-        0,
-        stamp("b", 0, Some(true)),
-        stamp("b", 30 * MIN, Some(true)),
-        at(30 * MIN),
-        30_000,
-        true,
-    );
+    let started = s.outage_ended(0, stamp("b", 0), stamp("b", 30 * MIN), at(30 * MIN), 30_000, true);
     assert!(started);
     s.add(at(30 * MIN), 30_000, "outage_ended\n".into(), true);
     s.paths_back(
@@ -276,11 +268,11 @@ fn an_outage_end_composes_one_summary_from_the_backlog_and_the_held_batch() {
     let b = s.take_batch(true);
     assert!(b.is_none() && s.held.is_some(), "held for the recovery");
     // Two outages within one window: the second's end extends it.
-    s.outage_started(1, stamp("b", 30 * MIN + 5000, Some(true)));
+    s.outage_started(1, stamp("b", 30 * MIN + 5000));
     s.outage_ended(
         1,
-        stamp("b", 30 * MIN + 5000, Some(true)),
-        stamp("b", 30 * MIN + 9000, Some(true)),
+        stamp("b", 30 * MIN + 5000),
+        stamp("b", 30 * MIN + 9000),
         at(30 * MIN + 9000),
         30_000,
         true,
@@ -310,19 +302,12 @@ fn an_outage_end_composes_one_summary_from_the_backlog_and_the_held_batch() {
 #[test]
 fn an_outage_without_failures_still_gives_one_summary() {
     let mut s = State::new("b");
-    s.outage_started(0, stamp("b", 0, Some(true)));
+    s.outage_started(0, stamp("b", 0));
     // Accepted during the outage (a local mail system).
     admit(&mut s, 1000, "during", 1);
     s.start(at(1000), id("x")).unwrap();
     s.finished(at(1001), Outcome::Accepted, MIN);
-    s.outage_ended(
-        0,
-        stamp("b", 0, Some(true)),
-        stamp("b", 5000, Some(true)),
-        at(5000),
-        1000,
-        true,
-    );
+    s.outage_ended(0, stamp("b", 0), stamp("b", 5000), at(5000), 1000, true);
     s.add(at(5000), 1000, "outage_ended\n".into(), true);
     assert!(s.take_batch(true).is_none());
     assert!(s.compose(at(6000), Vec::new(), id("x")), "a new message, counted once");
@@ -334,28 +319,14 @@ fn an_outage_without_failures_still_gives_one_summary() {
 #[test]
 fn a_summary_waiting_when_the_next_outage_ends_reports_both() {
     let mut s = State::new("b");
-    s.outage_started(0, stamp("b", 0, Some(true)));
-    s.outage_ended(
-        0,
-        stamp("b", 0, Some(true)),
-        stamp("b", 1000, Some(true)),
-        at(1000),
-        1000,
-        true,
-    );
+    s.outage_started(0, stamp("b", 0));
+    s.outage_ended(0, stamp("b", 0), stamp("b", 1000), at(1000), 1000, true);
     s.compose(at(2000), Vec::new(), id("x"));
     s.start(at(2000), id("x")).unwrap();
     s.finished(at(2001), Outcome::Failed, MIN);
     assert_eq!(s.backlog.as_ref().unwrap().shape, Shape::Summary);
-    s.outage_started(1, stamp("b", 3000, Some(true)));
-    s.outage_ended(
-        1,
-        stamp("b", 3000, Some(true)),
-        stamp("b", 4000, Some(true)),
-        at(4000),
-        1000,
-        true,
-    );
+    s.outage_started(1, stamp("b", 3000));
+    s.outage_ended(1, stamp("b", 3000), stamp("b", 4000), at(4000), 1000, true);
     s.compose(at(5000), Vec::new(), id("x"));
     assert_eq!(s.backlog.as_ref().unwrap().contents.outages, [1, 0]);
 }
@@ -363,18 +334,11 @@ fn a_summary_waiting_when_the_next_outage_ends_reports_both() {
 #[test]
 fn without_outage_ended_no_summary_is_composed() {
     let mut s = State::new("b");
-    s.outage_started(0, stamp("b", 0, Some(true)));
+    s.outage_started(0, stamp("b", 0));
     admit(&mut s, 10, "a", 1);
     s.start(at(10), id("x")).unwrap();
     s.finished(at(10), Outcome::Failed, MIN);
-    assert!(!s.outage_ended(
-        0,
-        stamp("b", 0, Some(true)),
-        stamp("b", 1000, Some(true)),
-        at(1000),
-        1000,
-        false
-    ));
+    assert!(!s.outage_ended(0, stamp("b", 0), stamp("b", 1000), at(1000), 1000, false));
     assert!(s.recovery.is_none());
     assert!(s.outages.is_empty());
     assert!(s.accelerate(at(1000), MIN, false), "the line back accelerates as usual");
@@ -384,9 +348,9 @@ fn without_outage_ended_no_summary_is_composed() {
 #[test]
 fn lost_outage_records_are_counted() {
     let mut s = State::new("b");
-    s.outage_started(0, stamp("b", 0, None));
+    s.outage_started(0, stamp("b", 0));
     // Ids 1 and 2 never received.
-    s.outage_ended(3, stamp("b", 10, None), stamp("b", 20, None), at(20), 1000, true);
+    s.outage_ended(3, stamp("b", 10), stamp("b", 20), at(20), 1000, true);
     assert_eq!(s.outages_omitted, 2);
     s.compose(at(1020), Vec::new(), id("x"));
     assert_eq!(s.waiting[0].contents.outages_omitted, 2);
@@ -459,34 +423,30 @@ fn across_a_reboot_due_times_follow_the_system_clock_within_15_minutes() {
     assert_eq!(c.backlog.as_ref().unwrap().due.boot, 10_000 + 15 * MIN);
 }
 
+/// Owner's decision 36 (d): the kernel's synchronisation state is not
+/// read; across a reboot only a clock before the build or going backwards
+/// makes a duration uncertain.
 #[test]
-fn durations_across_a_reboot_are_uncertain_without_synchronisation() {
+fn durations_across_a_reboot_are_uncertain_only_for_a_wrong_clock() {
     use crate::mail::body::outage_duration;
     let floor = 1_793_491_200_000;
-    let a = stamp("b1", 1000, Some(true));
+    let a = stamp("b1", 1000);
     // Within one boot: CLOCK_BOOTTIME, exact.
-    assert_eq!(outage_duration(&a, &stamp("b1", 61_000, None), floor), (60_000, None));
+    assert_eq!(outage_duration(&a, &stamp("b1", 61_000), floor), (60_000, None));
     // Across a reboot: by the system clock.
-    let b = stamp("b2", 61_000, Some(true));
-    assert_eq!(outage_duration(&a, &b, floor), (60_000, None));
-    assert!(outage_duration(&a, &stamp("b2", 61_000, None), floor).1.is_some());
-    assert!(
-        outage_duration(&a, &stamp("b2", 61_000, Some(false)), floor)
-            .1
-            .is_some()
-    );
+    assert_eq!(outage_duration(&a, &stamp("b2", 61_000), floor), (60_000, None));
     let back = Stamp {
         wall: 1_000,
-        ..stamp("b2", 0, Some(true))
+        ..stamp("b2", 0)
     };
     assert!(outage_duration(&a, &back, floor).1.is_some(), "the clock went back");
     let early = Stamp {
         wall: floor - 1,
-        ..stamp("b0", 0, Some(true))
+        ..stamp("b0", 0)
     };
     let later = Stamp {
         wall: floor + 1000,
-        ..stamp("b2", 0, Some(true))
+        ..stamp("b2", 0)
     };
     assert!(outage_duration(&early, &later, floor).1.is_some(), "before the build");
 }
@@ -495,15 +455,8 @@ fn durations_across_a_reboot_are_uncertain_without_synchronisation() {
 fn the_summary_comes_first_and_is_never_cut() {
     use crate::mail::body::{Context, render};
     let mut s = State::new("b");
-    s.outage_started(0, stamp("b", 0, Some(true)));
-    s.outage_ended(
-        0,
-        stamp("b", 0, Some(true)),
-        stamp("b", 3_723_000, Some(true)),
-        at(3_723_000),
-        1000,
-        true,
-    );
+    s.outage_started(0, stamp("b", 0));
+    s.outage_ended(0, stamp("b", 0), stamp("b", 3_723_000), at(3_723_000), 1000, true);
     s.paths_back(
         0,
         &[Back {
@@ -551,15 +504,8 @@ fn the_summary_comes_first_and_is_never_cut() {
 #[test]
 fn the_summary_takes_the_open_batch_that_carries_outage_ended() {
     let mut s = State::new("b");
-    s.outage_started(0, stamp("b", 0, Some(true)));
-    s.outage_ended(
-        0,
-        stamp("b", 0, Some(true)),
-        stamp("b", 5000, Some(true)),
-        at(5000),
-        1000,
-        true,
-    );
+    s.outage_started(0, stamp("b", 0));
+    s.outage_ended(0, stamp("b", 0), stamp("b", 5000), at(5000), 1000, true);
     s.add(at(5010), 1000, "outage_ended\n".into(), true);
     s.compose(at(6000), Vec::new(), id("x"));
     assert!(s.batch.is_none() && s.held.is_none());
@@ -597,8 +543,8 @@ fn a_reboot_keeps_the_schedule_phase_of_an_old_backlog() {
 #[test]
 fn an_unseen_ended_outage_beside_a_newer_open_one_is_not_lost() {
     let mut s = State::new("b");
-    s.outage_ended(0, stamp("b", 0, None), stamp("b", 10, None), at(10), 1000, true);
-    s.outage_started(1, stamp("b", 20, None));
+    s.outage_ended(0, stamp("b", 0), stamp("b", 10), at(10), 1000, true);
+    s.outage_started(1, stamp("b", 20));
     assert_eq!(s.outages_omitted, 0);
     assert_eq!(s.recovery.as_ref().map(|r| r.outage), Some(0));
     assert_eq!(s.outages.len(), 2);
@@ -611,20 +557,13 @@ fn an_unseen_ended_outage_beside_a_newer_open_one_is_not_lost() {
 #[test]
 fn an_outage_ended_batch_read_before_the_decision_waits_for_it() {
     let mut s = State::new("b");
-    s.outage_started(0, stamp("b", 0, Some(true)));
+    s.outage_started(0, stamp("b", 0));
     s.add(at(5000), 0, "outage_ended\n".into(), true);
     assert!(s.take_batch(true).is_none() && s.held.is_some());
     let mut restarted = s.clone();
     // A newer batch was open at the stop: kept with the released one.
     restarted.add(at(5500), 1000, "later\n".into(), false);
-    s.outage_ended(
-        0,
-        stamp("b", 0, Some(true)),
-        stamp("b", 5000, Some(true)),
-        at(5000),
-        0,
-        true,
-    );
+    s.outage_ended(0, stamp("b", 0), stamp("b", 5000), at(5000), 0, true);
     s.compose(at(5000), Vec::new(), id("x"));
     assert_eq!(lines(&s.waiting[0].contents), ["outage_ended"]);
     restarted.resume("b", at(6000), MIN);

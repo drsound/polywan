@@ -151,18 +151,17 @@ impl<K: Ord + Clone> Tracker<K> {
 
     /// Decides an outage's start or end from the paths' health; returns the
     /// events. Called once readiness is reached (`daemon_started` emitted),
-    /// after every step's changes. `synced`: the kernel clock's state.
+    /// after every step's changes.
     ///
-    /// The clocks are read only for a start or an end (`clock`: the time
-    /// and the kernel clock's synchronisation), not at every step.
-    pub fn check(&mut self, paths: &[PathView<K>], clock: impl Fn() -> (When, Option<bool>)) -> Vec<NewEvent> {
+    /// The clocks are read only for a start or an end (`clock`), not at
+    /// every step.
+    pub fn check(&mut self, paths: &[PathView<K>], clock: impl Fn() -> When) -> Vec<NewEvent> {
         let stamp = || {
-            let (now, synced) = clock();
+            let now = clock();
             Stamp {
                 wall: now.wall,
                 boot: now.boot,
                 boot_id: self.boot_id.clone(),
-                synced,
             }
         };
         let mut events = Vec::new();
@@ -275,11 +274,7 @@ mod tests {
 
     impl<K: Ord + Clone> Tracker<K> {
         /// A step: the decision, then its publication.
-        fn check_published(
-            &mut self,
-            paths: &[PathView<K>],
-            clock: impl Fn() -> (When, Option<bool>),
-        ) -> Vec<NewEvent> {
+        fn check_published(&mut self, paths: &[PathView<K>], clock: impl Fn() -> When) -> Vec<NewEvent> {
             let e = self.check(paths, clock);
             self.publish();
             e
@@ -306,24 +301,24 @@ mod tests {
     fn an_outage_ends_only_after_a_passed_round_this_run() {
         let mut t: Tracker<u8> = Tracker::new("b1");
         // Cold-start optimism: up, no outage.
-        assert!(t.check_published(&[view(1, true)], || (at(0), Some(true))).is_empty());
-        let e = t.check_published(&[view(1, false), view(2, false)], || (at(1000), Some(true)));
+        assert!(t.check_published(&[view(1, true)], || at(0)).is_empty());
+        let e = t.check_published(&[view(1, false), view(2, false)], || at(1000));
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].body.type_str(), "outage_started");
         // Up without a passed round since the start (a roaming hold's
         // return, a checkpoint): still an outage.
         assert!(
-            t.check_published(&[view(1, true), view(2, false)], || (at(2000), Some(true)))
+            t.check_published(&[view(1, true), view(2, false)], || at(2000))
                 .is_empty()
         );
         assert!(t.active().is_some());
         t.round_passed(&2);
         // The path that passed is not up yet.
         assert!(
-            t.check_published(&[view(1, true), view(2, false)], || (at(3000), Some(true)))
+            t.check_published(&[view(1, true), view(2, false)], || at(3000))
                 .is_empty()
         );
-        let e = t.check_published(&[view(1, true), view(2, true)], || (at(4000), Some(true)));
+        let e = t.check_published(&[view(1, true), view(2, true)], || at(4000));
         assert_eq!(e.len(), 1);
         match &e[0].body {
             EventBody::OutageEnded {
@@ -348,7 +343,7 @@ mod tests {
         t.came_back("u3", Family::V4, true, at(40_000), 30_000);
         // Published with the next step's decision, at once.
         assert_eq!(t.subscribe().borrow().recovered, 0);
-        let _ = t.check_published(&[view(1, true), view(2, true)], || (at(40_000), Some(true)));
+        let _ = t.check_published(&[view(1, true), view(2, true)], || at(40_000));
         let l = t.subscribe().borrow().clone();
         let back: Vec<&str> = l.ended[0].back.iter().map(|b| b.path.as_str()).collect();
         assert_eq!(back, ["u2 ipv4", "u1 ipv4"]);
@@ -362,7 +357,6 @@ mod tests {
             wall: 1_800_000_000_000,
             boot: 5,
             boot_id: "b1".into(),
-            synced: Some(true),
         };
         t.restore(Handoff {
             open: Some((7, start)),
@@ -371,16 +365,13 @@ mod tests {
             recovering_until: 0,
         });
         // No path up: no new outage, the restored one is open.
-        assert!(
-            t.check_published(&[view(1, false)], || (at(100), Some(true)))
-                .is_empty()
-        );
+        assert!(t.check_published(&[view(1, false)], || at(100)).is_empty());
         assert_eq!(t.subscribe().borrow().open.as_ref().map(|o| o.0), Some(7));
         t.round_passed(&1);
-        let e = t.check_published(&[view(1, true)], || (at(200), Some(true)));
+        let e = t.check_published(&[view(1, true)], || at(200));
         assert_eq!(e[0].body.type_str(), "outage_ended");
         // The next one takes the next identifier.
-        let _ = t.check_published(&[view(1, false)], || (at(300), Some(true)));
+        let _ = t.check_published(&[view(1, false)], || at(300));
         assert_eq!(t.subscribe().borrow().open.as_ref().map(|o| o.0), Some(8));
     }
 }
