@@ -171,7 +171,7 @@ fn context(allow_local: bool) -> Context {
             mark: 0x1234,
             program: "squid (squid.service)".into(),
         }],
-        control: Some(("tailscale0".into(), "198.51.100.252".parse().unwrap())),
+        control: Some(("tailscale0".into(), "198.51.100.252".parse().unwrap(), [8080, 80, 443])),
         absent: BTreeSet::new(),
     }
 }
@@ -235,11 +235,32 @@ fn each_destination_has_one_report() {
         "another port: no program named"
     );
     assert_eq!(c(&key("192.0.2.7", "udp", Some(1194), 0), &on), Attribution::Undeclared);
-    assert_eq!(
-        c(&key("198.51.100.252", "tcp", Some(443), 0), &on),
-        Attribution::Overlay("tailscale0".into()),
-        "tailscaled's unmarked attempt at its control server"
-    );
+    // tailscaled's unmarked attempts at its control server: TCP to the
+    // URL's port, 80 and 443 only (night decision 35).
+    let mut v6 = on.clone();
+    v6.uplinks[0].families.insert(Family::V6);
+    v6.control = Some(("tailscale0".into(), "2001:db8:5::1".parse().unwrap(), [443, 80, 443]));
+    let ts = Attribution::Overlay("tailscale0".into());
+    for (cx, address, protocol, port, expected) in [
+        (&on, "198.51.100.252", "tcp", Some(8080), &ts),
+        (&on, "198.51.100.252", "tcp", Some(80), &ts),
+        (&on, "198.51.100.252", "tcp", Some(443), &ts),
+        (&on, "198.51.100.252", "udp", Some(8080), &Attribution::Undeclared),
+        (&on, "198.51.100.252", "udp", Some(3478), &Attribution::Undeclared),
+        (&on, "198.51.100.252", "tcp", Some(1194), &Attribution::Undeclared),
+        (&on, "198.51.100.252", "icmp", None, &Attribution::Undeclared),
+        (&on, "198.51.100.253", "tcp", Some(8080), &Attribution::Undeclared),
+        (&v6, "2001:db8:5::1", "tcp", Some(443), &ts),
+        (&v6, "2001:db8:5::1", "tcp", Some(80), &ts),
+        (&v6, "2001:db8:5::1", "udp", Some(443), &Attribution::Undeclared),
+        (&v6, "2001:db8:5::1", "tcp", Some(8080), &Attribution::Undeclared),
+    ] {
+        assert_eq!(
+            &c(&key(address, protocol, port, 0), cx),
+            expected,
+            "{address} {protocol} {port:?}"
+        );
+    }
     let mut forwarded = key("198.51.100.252", "tcp", Some(443), 0);
     forwarded.stage = Stage::Forward;
     assert_eq!(c(&forwarded, &on), Attribution::Undeclared, "a downlink host's");

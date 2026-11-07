@@ -3800,8 +3800,8 @@ impl Daemon {
             transports: self.overlays.own_marks(self.cfg.routing.fwmark_mask.mask()),
             sockets: self.marked.clone(),
             control: self.tailscale.state.as_ref().and_then(|s| {
-                let a = s.control.as_ref()?.0.parse().ok()?;
-                Some((self.overlays.tailscale()?.interface.clone(), a))
+                let (a, ports) = s.control_address()?;
+                Some((self.overlays.tailscale()?.interface.clone(), a, ports))
             }),
             absent: self
                 .cfg

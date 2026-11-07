@@ -9,6 +9,7 @@
 //! starting, closed when it runs) and `tailscale_not_connected` (FR-KS-9).
 //! The answers depend on tailscaled's version (tested: 1.104.1, §15).
 
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -54,6 +55,18 @@ impl State {
     /// FR-KS-10: tailscaled needs a name resolved to come up.
     pub fn starting(&self) -> bool {
         matches!(self.backend.as_str(), "NeedsLogin" | "Starting")
+    }
+
+    /// The control server's address, when its URL gives one, and the TCP
+    /// ports counted as tailscaled's there (night decision 35): the URL's
+    /// own and both ports of its Noise dial whatever the scheme, 80 for the
+    /// plain-HTTP upgrade (tried first, also for an `https://` URL) and 443
+    /// for the TLS fallback (1.104.1's control/ts2021 and controlhttp leave
+    /// out one of them for some URLs; the attribution does not follow each
+    /// version's choice). An IPv4-mapped address is dialled over IPv4.
+    pub fn control_address(&self) -> Option<(IpAddr, [u16; 3])> {
+        let (host, port) = self.control.as_ref()?;
+        Some((host.parse::<IpAddr>().ok()?.to_canonical(), [*port, 80, 443]))
     }
 }
 
@@ -272,6 +285,26 @@ mod tests {
             Some(("2001:db8::1".into(), 8080))
         );
         assert!(parse(&serde_json::json!({"BackendState": "a b"}), None).is_none());
+        assert_eq!(s.control_address(), None, "a name gives no address");
+        let at = |url: &str| {
+            State {
+                control: control_of(url),
+                ..s.clone()
+            }
+            .control_address()
+        };
+        assert_eq!(
+            at("http://198.51.100.252:8080"),
+            Some(("198.51.100.252".parse().unwrap(), [8080, 80, 443]))
+        );
+        assert_eq!(
+            at("https://[2001:db8::1]/"),
+            Some(("2001:db8::1".parse().unwrap(), [443, 80, 443]))
+        );
+        assert_eq!(
+            at("http://[::ffff:198.51.100.252]:8080"),
+            Some(("198.51.100.252".parse().unwrap(), [8080, 80, 443]))
+        );
     }
 
     #[test]

@@ -529,6 +529,21 @@ fn blocked(s: &serde_json::Value) -> Vec<serde_json::Value> {
     s["kill_switch"]["blocked"].as_array().cloned().unwrap_or_default()
 }
 
+/// A blocked destination of the status as `ADDRESS:PORT/PROTOCOL`.
+fn destination_of(b: &serde_json::Value) -> String {
+    format!(
+        "{}:{}/{}",
+        b["address"].as_str().unwrap_or(""),
+        b["port"],
+        b["protocol"].as_str().unwrap_or("")
+    )
+}
+
+/// The status's blocked destination `destination` (`ADDRESS:PORT/PROTOCOL`).
+fn blocked_entry(s: &serde_json::Value, destination: &str) -> Option<serde_json::Value> {
+    blocked(s).into_iter().find(|b| destination_of(b) == destination)
+}
+
 /// AS-69's undeclared OpenVPN tunnel, its client retrying: with the kill
 /// switch on and only an absent overlay declared, the client's packets to
 /// its server are rejected through the uplinks, the destination is
@@ -561,18 +576,8 @@ fn as69_an_undeclared_openvpn_is_reported_once() -> Result<()> {
         testbed::plan::ovpn_port(1)
     );
     f.wait_event(after, "kill_switch_blocked", &destination, 1, Duration::from_secs(25))?;
-    let entry = |s: &serde_json::Value| {
-        blocked(s).into_iter().find(|b| {
-            format!(
-                "{}:{}/{}",
-                b["address"].as_str().unwrap_or(""),
-                b["port"],
-                b["protocol"].as_str().unwrap_or("")
-            ) == destination
-        })
-    };
     let s = f.status()?;
-    let first = entry(&s).context("the destination in the status")?;
+    let first = blocked_entry(&s, &destination).context("the destination in the status")?;
     assert_eq!(first["report"], "undeclared_vpn", "{first}");
     assert!(
         first["uplink"].as_str().is_some_and(|u| u == "a" || u == "b"),
@@ -580,7 +585,7 @@ fn as69_an_undeclared_openvpn_is_reported_once() -> Result<()> {
     );
     let before = first["packets"].as_u64().unwrap_or(0);
     f.wait_status(&t, "the count growing with the retries", Duration::from_secs(30), |s| {
-        entry(s).is_some_and(|e| e["packets"].as_u64().unwrap_or(0) > before)
+        blocked_entry(s, &destination).is_some_and(|e| e["packets"].as_u64().unwrap_or(0) > before)
     })?;
     let message = format!(
         "The kill switch blocked connections to {destination}. Undeclared VPNs cannot establish their transport under this configuration. If this is your VPN, use a supported declared overlay, or turn off the kill switch to allow unprotected uplink traffic."
@@ -855,7 +860,88 @@ fn tailscale_under_the_kill_switch(port: u16) -> Result<()> {
     let r = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
     assert!(through_tailscale(&r), "the router's own flows: {r:?}");
     no_server_traffic(&egress.since(&mark)?, "the whole run");
-    no_tailscale_reports(&f, after, &dials())
+    no_tailscale_reports(&f, after, &dials())?;
+    only_tailscaleds_ports_at_its_control_server(&t, &f, port)
+}
+
+/// Night decision 35: at the address of a control server given by address,
+/// only TCP to its port, 80 and 443 is tailscaled's. The router's
+/// connections bound to wana (past the exit node's route, without
+/// tailscaled's mark) to the control server's port are listed as
+/// Tailscale's, without an event; to another TCP port, or over UDP to the
+/// same port, they are reported for an undeclared VPN.
+fn only_tailscaleds_ports_at_its_control_server(t: &Topology, f: &polywan::Polywan, port: u16) -> Result<()> {
+    let ctrl = testbed::plan::control_server(Family::V4);
+    let after = f.latest_event()?;
+    let bound = testbed::agent::Binding {
+        source: None,
+        device: Some("wana".into()),
+    };
+    let at = |p| std::net::SocketAddr::new(ctrl, p).to_string();
+    let (own, tcp, udp) = (at(port) + "/tcp", at(1194) + "/tcp", at(port) + "/udp");
+    // tailscaled's own rejected attempts may already be listed, with
+    // another uplink or mark (seen: its marked attempts at the control
+    // server through b before the derivation): the probes' entries are
+    // a's, and the probe's packets must add to the control port's.
+    let on_a = |s: &serde_json::Value, d: &str| {
+        blocked(s)
+            .into_iter()
+            .filter(|b| b["uplink"] == "a" && destination_of(b) == d)
+            .collect::<Vec<_>>()
+    };
+    let packets = |s: &serde_json::Value| -> u64 { on_a(s, &own).iter().filter_map(|e| e["packets"].as_u64()).sum() };
+    let before = packets(&f.status()?);
+    let timeout = Duration::from_millis(500);
+    t.connect_bound(Node::Router, &[at(port), at(1194)], 2, false, timeout, &bound)?;
+    t.connect_bound(Node::Router, &[at(port)], 1, true, timeout, &bound)?;
+    for d in [&tcp, &udp] {
+        f.wait_event(after, "kill_switch_blocked", d, 1, Duration::from_secs(25))?;
+    }
+    f.wait_status(
+        t,
+        "the control server's port listed as Tailscale's",
+        Duration::from_secs(25),
+        |s| packets(s) > before && on_a(s, &own).iter().all(|e| e["report"] == "overlay_transport"),
+    )
+    .with_context(|| {
+        let at_ctrl = |v: &serde_json::Value| v.to_string().contains(&ctrl.to_string());
+        format!(
+            "{before} packets before\n== blocked, overlays\n{:?}\n== events\n{:?}\n== set\n{}\n== log\n{}",
+            f.status()
+                .map(|s| (
+                    blocked(&s).into_iter().filter(at_ctrl).collect::<Vec<_>>(),
+                    s["overlays"].clone()
+                ))
+                .unwrap_or_default(),
+            f.events_json(after).unwrap_or_default(),
+            t.router()
+                .sh("nft list set inet polywan rejected_output_v4")
+                .unwrap_or_default(),
+            f.log()
+                .lines()
+                .filter(|l| l.contains("tailscale") || l.contains("kill switch"))
+                .rev()
+                .take(20)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })?;
+    let s = f.status()?;
+    for d in [&tcp, &udp] {
+        let e = on_a(&s, d);
+        assert!(
+            !e.is_empty() && e.iter().all(|e| e["report"] == "undeclared_vpn"),
+            "{d}: {e:?}"
+        );
+    }
+    let events = f.events_json(after)?;
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["type"] == "kill_switch_blocked" && e.to_string().contains(&own)),
+        "{events:?}"
+    );
+    Ok(())
 }
 
 /// tailscaled's lines about its control and relay connections in `log`,

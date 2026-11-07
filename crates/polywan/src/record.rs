@@ -416,10 +416,11 @@ pub struct Context {
     /// the mask outside the field: derived, or known from the device.
     pub transports: Vec<(String, u32, u32)>,
     pub sockets: Vec<Marked>,
-    /// A Tailscale overlay's control server, `(interface, address)`, when
-    /// tailscaled's preferences give it as an address: tailscaled's
-    /// connections to it, marked or not, are its own (FR-KS-9's evidence).
-    pub control: Option<(String, IpAddr)>,
+    /// A Tailscale overlay's control server, `(interface, address, TCP
+    /// ports)`, when tailscaled's preferences give it as an address:
+    /// tailscaled's TCP connections to it on the ports it dials, marked or
+    /// not, are its own (FR-KS-9's evidence; `tailscale::State::control_address`).
+    pub control: Option<(String, IpAddr, [u16; 3])>,
     /// The declared overlays whose interface is absent (the VPN down).
     pub absent: BTreeSet<String>,
 }
@@ -477,11 +478,12 @@ pub fn classify(key: &Key, cx: &Context) -> Attribution {
     }
     // tailscaled runs on the router: a downlink host's connection to the
     // same address is not its own.
-    if let Some((i, _)) = cx
-        .control
-        .as_ref()
-        .filter(|(_, a)| *a == key.address && key.stage == Stage::Output)
-    {
+    if let Some((i, ..)) = cx.control.as_ref().filter(|(_, a, ports)| {
+        *a == key.address
+            && key.stage == Stage::Output
+            && key.protocol == "tcp"
+            && key.port.is_some_and(|p| ports.contains(&p))
+    }) {
         return Attribution::Overlay(i.clone());
     }
     if key.mark != 0 {
