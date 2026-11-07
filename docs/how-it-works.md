@@ -173,7 +173,7 @@ The status shows, for every selection and family, its selected tier, its selecte
 
 Each ready path is probed through its own interface, from its own source address, with packets marked so that the probe rules send them through the path's own table whatever the active set, the drain state or the main table say. Probes are ICMP echo (`icmp:ADDRESS`) or TCP handshakes (`tcp:ADDRESS:PORT`, for links that filter ICMP; a SYN-ACK or a reset counts as a reply), sent from inside the daemon, without external programs.
 
-Every `interval` (default 5 s) a **round** probes all targets of the family at once, each with up to `attempts` attempts (default 2) of `timeout` each (default 1 s). A target is reachable if any attempt got a valid reply; the round passes if at least `required_reachable` targets (default 2) were reachable. A healthy path goes `down` after `fall` failed rounds in a row (default 2) and comes back `up` after `rise` passed rounds in a row (default 3). With the defaults, a silent upstream failure takes the path down within 17 s; loss of carrier or of the interface takes it down, and its routes out of the active set, within a second, without waiting for the probes.
+Every `interval` (default 5 s) a **round** probes all targets of the family at once, each with up to `attempts` attempts (default 2) of `timeout` each (default 1 s). A target is reachable if any attempt got a valid reply; the round passes if at least `required_reachable` targets (default 2) were reachable. A healthy path goes `down` after `fall` failed rounds in a row (default 2) and comes back `up` after `rise` passed rounds in a row (default 3). With the defaults, a silent upstream failure of a line in use takes the path down within 9.1 s (see the cadence below); loss of carrier or of the interface takes it down, and its routes out of the active set, within a second, without waiting for the probes.
 
 ```mermaid
 stateDiagram-v2
@@ -186,11 +186,23 @@ stateDiagram-v2
 
 A path that lost readiness needs `rise` passed rounds to come back, with one exception, the **roaming hold**: a Wi-Fi client roaming between access points loses its carrier for a fraction of a second up to about 3 s, with its addresses and its gateway unchanged. A path that was `up` when its carrier went, and whose carrier comes back within 5 s (counted on the clock that includes suspend, so a suspend never looks short) on the same device, with none of its addresses removed meanwhile and its gateway kept throughout, comes back `up` at once (reason `carrier_restored`), and a round runs at once to check it: if that round fails, the path goes `down` again at once, without waiting for `fall`. The loss itself still takes the path's routes out within a second, and the return puts them back within a second. Anything else during the loss, such as an address or the default route removed and added again (even with the same value), the device replaced, or a carrier loss longer than 5 s, means the ordinary `rise`. Once a path has come back through the hold, a later carrier loss is held only if the path has been `up` without interruption for at least a minute: a cable or a modem that drops the link every few seconds is held once, then stays `down` until it is stable for `rise` rounds, instead of coming back and dropping its connections at every reconnection. The same applies to roaming: a laptop that changes access point more than once a minute, walking through an office with many of them, gets the hold at most once a minute, and the other roams cost the ordinary `rise`. PolyWAN forgets past holds when it restarts. What that costs depends on the other lines. With the Wi-Fi line alone, under the default `all_down_policy = "ready"`, PolyWAN uses the line again as soon as it is ready again (carrier, addresses and gateway back), although it shows it `down` until the passed rounds: traffic does not wait. With another healthy line, new connections go through that one until the Wi-Fi line is `up` again: about 10 to 16 s with the default timers when the Wi-Fi line is one PolyWAN uses (the same or a better priority); a Wi-Fi line on standby behind a better one would carry no new connections meanwhile anyway, and comes back `up` at the pace of `health.standby_interval`, about two minutes with the defaults. On a router, a Wi-Fi line that stays `down` for 15 s from the loss (the loss and the passed rounds together) can also have its eligible forwarded UDP flows, such as calls, games and VPN tunnels of the devices behind the router, reselected through a usable alternative by UDP recovery (when it is on, as by default), which can interrupt them; with the default timers the line usually comes back `up` about 10 s after it is ready again, so this happens when a round fails meanwhile or the loss itself lasts long. A computer's own traffic, such as a laptop's, is never moved this way.
 
+**Cadence.** A path's rounds start at a fixed rate, which depends on its role:
+
+- **normal**, every `interval` (5 s by default): lines in use, and standby lines while a line in use of the same family is suspected;
+- **standby**, every `standby_interval` (60 s by default): the other lines, which carry no new connections chosen by a selection;
+- **fast**: after a failed round of a path that is `up`, the next round starts after `max(timeout × attempts, 1 s)` (2 s by default) instead of waiting for the interval, until the path goes `down` or a round passes.
+
+A round starts at once when the answer to a change is wanted at once: when a standby line enters use (undrain, a line in use going down), when a line in use becomes suspected (its first failed round, while it is still `up`), and for every ready path when the system resumes from a suspend. With the defaults a silent failure of a line in use is detected within `interval + (fall − 1) × (fast delay + 0.1 s) + timeout × attempts`, 9.1 s; of a standby line, within `standby_interval + …`, 64.1 s, and 4.2 s once an immediate round was started for it. A standby line believed `up` takes over at once on the result of its last round, which can be older than a normal round: failover is bounded in staleness, not in freshness. A standby line that is `down` and works again is `up` after `rise` passed rounds at the standby pace, 182 s with the defaults at most.
+
+**The cost of the fast failover.** While a line in use is suspected or flaps, the standby lines of its family are probed at the normal cadence too, so that a good one is known when it is needed; with the defaults that is one round every 5 s instead of every 60 s for each of them, for as long as the suspicion lasts.
+
+**Probe traffic.** Each round sends about one echo per target (a second one only for a lost reply) and receives its answer; an echo and its answer are about 88 bytes of IPv4 (128 of IPv6) with the 16-byte token each probe carries, link headers excluded. With the four IPv4 default targets that is about 6 MB a day at the normal cadence (17 280 rounds) and about 0.5 MB at the standby cadence (1 440 rounds); with the three IPv6 default targets, about 6.6 MB and 0.55 MB. A path in fast cadence, which only lasts while it is failing, sends a round every 2 s, 43 200 a day. Fewer rounds (a longer `interval` or `standby_interval`) reduce this probe traffic only, without a proportional saving of data or battery, and they lengthen the detection bounds above.
+
 Targets should be far away and highly available: the defaults are well-known anycast DNS resolvers of different operators. A nearby host, such as the provider's own router, is a bad target: the provider can be cut off from the rest of the internet while its router still answers, and the uplink would look healthy while it is useless. Requiring every target to answer is also a bad idea, because single probes get lost and single targets go down.
 
 Optional **quality gates** (`max_loss`, `max_rtt`, `max_jitter`) treat a link that answers but loses too many packets or is too slow as failed. They are evaluated over the samples of the last `quality_window` rounds, so a path taken down by a gate comes back only after `rise` passed rounds and once the window no longer violates the gate. The configuration reference explains the details and the limits of the statistics shown without gates.
 
-After a restart, a path starts in the state it had before when a health checkpoint from the same boot, less than 10 minutes old, describes it (a **warm start**), so that a restart does not briefly re-activate an uplink that was down. Otherwise (**cold start**, for example after a reboot) a ready path starts `up` and its first round decides.
+After a restart, a path starts in the state it had before when a health checkpoint from the same boot, less than 10 minutes old, describes it (a **warm start**), so that a restart does not briefly re-activate an uplink that was down. Otherwise (**cold start**, for example after a reboot) a ready path starts `up` and its first round decides. A running daemon keeps its health across a suspend and probes every ready path as soon as the system resumes; a daemon that was stopped before a suspend and is started after it, more than 10 minutes later on the clock that includes suspend time, cold-starts.
 
 ## Discovery
 
@@ -454,6 +466,50 @@ DHCP, DHCPv6, Router Solicitations and Advertisements, neighbour discovery and P
 - DHCPv6 messages sent to a unicast address announced by the Server Unicast option follow ordinary routing, and PolyWAN does not guarantee their delivery independently of the active set. If a Request goes out through an uplink from which the server is unreachable, acquisition of an address or delegated prefix can fail, and retransmissions can keep choosing that uplink.
 
 The remedies are to omit the Server Unicast option at the server, or to use a client or mode that ignores it (NetworkManager's internal client and dhcpcd outside manager mode do). Clients that bind the renewal to the leased address (systemd-networkd, NetworkManager) use the address's source rule and are not affected. See [troubleshooting](troubleshooting.md#dhcp-leases-not-renewed-or-not-acquired).
+
+### DNS servers of a line
+
+Providers' DNS servers often answer only their own customers. A DNS forwarder on the router, such as dnsmasq or unbound, that was given the DNS server of one line (by DHCP, by a PPP session or by hand) sends its queries as unbound traffic of the router, and PolyWAN balances them like any new connection: some of them can leave through another line, where that server does not answer, and names then fail to resolve now and then.
+
+With downlinks, PolyWAN reads the DNS servers each line received, from:
+
+- systemd-resolved, per link;
+- NetworkManager, from the configuration of the line's device;
+- resolvconf, the per-interface records of Debian's resolvconf and of openresolv;
+- dhcpcd's own per-interface records;
+- pppd's `usepeerdns` file, only when a single line is a PPP interface, because that file names no interface.
+
+A server it cannot attribute to one line raises nothing. For a server that is not on the line's own network, and that no local policy keeps on that line (a local policy that matches the traffic to it, comes first among those that do, and selects only that line, by `uplink` with `fallback = "block"` or by a single-tier strategy with `last_resort = "block"`), the status shows `provider_resolver_unpinned` (info), naming the server and giving the remedy: if a DNS forwarder on this router uses that server, keep its queries on the line with a local policy.
+
+```toml
+# Keep the queries of dnsmasq to fiber's DNS server (203.0.113.53) on fiber.
+# Update the destination if fiber's DNS server changes.
+[[policy]]
+name = "dns-fiber"
+scope = "local"
+unit = "dnsmasq.service"            # the forwarder's systemd unit
+destination = "203.0.113.53/32"     # the DNS server the provider gave fiber
+uplink = "fiber"
+fallback = "block"                  # never send them through another line
+```
+
+With `fallback = "block"` the forwarder's queries to that server fail while fiber is down, instead of leaving through a line where the server does not answer; the forwarder then needs another server to fall back to, which is the alternative below. The queries that systemd-resolved sends bound to the link they belong to are not affected: they already leave through that link's line (see "bound to an interface" above), and need no policy.
+
+The alternative is to give the forwarder public resolvers (the ones of several operators that the default health targets name are reachable from every line) instead of, or beside, the provider's server: they answer through any line, so no policy is needed, and the finding does not apply to servers you configure yourself that are not a line's own.
+
+## Living with NetworkManager
+
+Whether NetworkManager configures the uplinks of a router or the Wi-Fi of a desktop, these points apply. The [NetworkManager recipe](recipes/networkmanager.md) has a complete router setup.
+
+- **Routing tables.** NetworkManager removes routes only in the tables it manages. PolyWAN's tables (with the default `routing.table_base`, 1000 to 1191 for each family) must never be used as the `route-table` of a NetworkManager profile.
+- **WireGuard.** A WireGuard profile is configured with the settings PolyWAN prints when it cannot derive the overlay (`overlay_not_derived`, in the status and in `check-config`): a firewall mark that is not zero and outside PolyWAN's mark bits, and the tunnel's routes in a single routing table; the message names what to change.
+- **Renamed devices.** NetworkManager's automatic profiles follow a device across renames, as an uplink named by `permanent_mac` does; an uplink named by `interface` needs the new name in the configuration.
+- **Restarts.** NetworkManager reactivates a device you disconnected by hand when it restarts, so a line you took down with `nmcli device disconnect` comes back; to stop using a line without it, drain it (`polywan drain`).
+- **Address conflict detection.** Without the ARP settings PolyWAN applies (`arp_ignore = 1` and `arp_announce = 2`, see [system settings](#system-settings)), a line can stay connected without IPv4: NetworkManager's address conflict detection mistakes the machine's other interface on the same network for another host. Leave `routing.manage_sysctls` on, or set the pair yourself.
+- **Connections that a line loses.** Programs replace the connections of a line that goes down; PolyWAN never moves an established connection to another line. A call or a game in progress continues on another line only when the application reconnects, because UDP recovery covers forwarded flows only, not the machine's own.
+- **IPv6.** Privacy addresses keep working.
+- **Login pages.** NetworkManager's connectivity state of each device, which any user can read, tells a program such as a desktop companion that a line is behind a captive portal (`portal`). PolyWAN reads it as well and shows `portal_detected`; see [portal-login](api.md#portal-login) and [behind a hotel or café login page](troubleshooting.md#behind-a-hotel-or-café-login-page). Turning the connectivity check off also turns that detection off.
+- **A VPN started before PolyWAN.** A VPN that replaced a line's default route before PolyWAN started leaves no gateway to retain: give the line a static `gateway` (see [discovery](#discovery)).
 
 ## The kill switch
 

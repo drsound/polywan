@@ -42,6 +42,7 @@ Commands that talk to the daemon never read the configuration, so they work for 
 | `polywan status [--json]` | status socket | access to the status socket |
 | `polywan events [--follow] [--json]` | status socket | access to the status socket |
 | `polywan drain NAME [--force]`, `polywan undrain NAME` | control socket | membership of `api.group` |
+| `polywan portal-login UPLINK [--for DURATION] [--end] [--json]` | control socket | membership of `api.group` |
 | `polywan reload` | control socket | membership of `api.group` |
 | `polywan notify-test` | control socket | membership of `api.group` |
 | `polywan forget KIND NAME [--json]` | control socket, or offline | membership of `api.group`, or root offline |
@@ -83,6 +84,44 @@ $ polywan events
 ### drain and undrain
 
 `polywan drain NAME` takes an uplink out of use for new connections (see [how it works](how-it-works.md#the-active-set)); `polywan undrain NAME` puts it back. Both return when the change is applied to the kernel. Draining the last candidate of a family of the default strategy (the last usable uplink with a `priority`) is refused unless `--force` is given. Draining the last candidate of a strategy needs no `--force`: the answer names, per family, each strategy the drain leaves without candidates and its `last_resort`, which says what that strategy's policies now do.
+
+### portal-login
+
+`polywan portal-login UPLINK [--for DURATION]` opens a window in which a browser can reach the login page of a captive portal (a hotel, café or airport network) on one line while your other lines keep working. `--for` is from 10 seconds to 30 minutes, 5 minutes by default (`polywan portal-login wifi --for 15m`); the time counts through a suspend. `polywan portal-login UPLINK --end` ends the window. `--json` prints the daemon's answer.
+
+```sh
+# Open a 10-minute window on the line called "wifi", then open an ordinary
+# http:// page in a browser to reach the login page.
+polywan portal-login wifi --for 10m
+
+# Close the window as soon as you are logged in.
+polywan portal-login wifi --end
+```
+
+There is one window at a time. Asking again for the line of the open window extends it: its end becomes the time of the request plus the duration, and never moves earlier than the current end. Asking for another line is refused (`window_open`, naming the line of the open window). The other refusals come before anything changes: `uplink_drained` (a drained line cannot be used), `kill_switch_external` (the kill switch is on in external firewall mode, where PolyWAN does not own the firewall that would have to allow the window), `invalid_duration` (outside 10 seconds to 30 minutes) and `not_found` (no line has that name).
+
+What the window routes: the new connections that no policy claims, the router's own and those of your LAN, go through that line first, each family while the line's path for it is ready. A family whose path is not ready waits, and the window resumes for it when the path is ready again, so that a short loss of carrier, such as Wi-Fi roaming, does not end a login; the answer and the status list the families routed and those waiting, with the reason. While the window is open the line's ready paths are used and probed as the line in use, so the status shows their health as soon as the login succeeds. Connections opened during the window stay on that line after it ends.
+
+With the kill switch on, direct traffic through that line is allowed for the window (the answer and the status say so), and the connections opened during it keep that permission until they close. A reload that keeps the line keeps the window; a reload that turns the kill switch on adds the permission for the remaining time, and one that turns it off removes it.
+
+The window ends at the first of:
+
+- its end time (reason `expired`);
+- `polywan portal-login UPLINK --end` (reason `ended`);
+- a drain of the line (reason `drained`);
+- a reload that removes the line, or after which the window would be refused (reason `config`);
+- a stop of the daemon (reason `stopped`).
+
+It does not end because the line's probes pass: a portal can let the probe targets through, and a path can show `up` before any probe ran, so a healthy line does not mean that the login succeeded. The window is never opened by PolyWAN itself and is not kept across a restart: a start removes the window a crash left, and until then its routing stays. Each opening, extension and end is an event (`portal_login_started`, `portal_login_ended`), and the metric `polywan_portal_login_active` is 1 while it lasts.
+
+What the window means for other programs:
+
+- Other programs' new connections that no policy claims also go through that line during the window, and may fail there until you have logged in. Keep the window short.
+- A program under a terminal local policy gets no exception from its policy: its connections follow the policy, not the window. Open the login page in an unpoliced browser.
+- A falling-through policy whose selection is empty reaches the portal line, but with the kill switch on it is not allowed there unless that line is one of the policy's members.
+- A line behind a portal that lets the probe targets through is `up` and can be selected while its web traffic is still captive. A TCP target that the portal does not pass, or the connectivity state of NetworkManager that a desktop companion can read (see [living with NetworkManager](how-it-works.md#living-with-networkmanager)), reveals it.
+
+From the API, `POST /v1/uplinks/NAME/portal-login` opens or extends the window (the optional body `{"for": "15m"}` sets the duration) and `POST /v1/uplinks/NAME/portal-login/end` ends it; the second succeeds and says `"ended": false` when no window is open on that line. A program on the router, such as a desktop companion, can offer the login, open the window, start a browser and end the window when NetworkManager's fresh check reports full connectivity for the families concerned; routers and servers use the command. See [behind a hotel or café login page](troubleshooting.md#behind-a-hotel-or-café-login-page).
 
 ### reload
 
@@ -155,6 +194,8 @@ The host name in the URL is ignored. The API is versioned: everything under `/v1
 | `GET /v1/events` | both | the event history, optionally waiting for new events |
 | `POST /v1/uplinks/NAME/drain` | control | drain an uplink |
 | `POST /v1/uplinks/NAME/undrain` | control | undrain an uplink |
+| `POST /v1/uplinks/NAME/portal-login` | control | open or extend the [portal-login window](#portal-login) on an uplink |
+| `POST /v1/uplinks/NAME/portal-login/end` | control | end the portal-login window |
 | `POST /v1/forget` | control | release the number of a removed uplink, overlay, selection or group |
 | `POST /v1/udp-flows/reset` | control | end, once, the forwarded UDP flows that recovery cannot judge |
 | `POST /v1/reload` | control | reload the configuration |
@@ -365,7 +406,8 @@ Status and event requests are served from snapshots and never wait for the routi
 | `selections` | every selection that has a number (each strategy a policy names, and each uplink named by a policy's `uplink`, as `uplink:NAME`): its `key`, its `number` and, for each managed family, the selected `tier` (counted from 1, absent when none), the selected `members`, the `reason` (`healthy`, `last_resort_ready` or `empty`), with `empty` what its policies then do (`when_empty`: `default`, the default stage, or `block`), and a `message` saying why |
 | `overlays` | every declared overlay, in the order of its `[[overlay]]` block: its `interface`, its `type` once the system shows it (`wireguard` or `tailscale`), its path `id`; its `derivation`: `derived` with the transport `selector` (`MARK/MASK`) and the `table` PolyWAN routes it through, `interface_absent`, `pending` (just appeared, or refused for less than half a second) or `not_derived` with the `reason` and the finding `overlay_not_derived` that says what to change; for each managed family, what its table offers, `coverage` (`whole_family`: a default route, or split-default routes covering the family; `partial`; `none`) and `default_route` (`present`, `never_present` since the daemon started, or `withdrawn`), and the prefixes of its reject routes (`rejecting`), whose destinations are rejected; with the kill switch on, `kill_switch` says `waiting_for_derivation` (its transport is not allowed yet) or `waiting_for_tunnel` (allowed, no handshake yet). Coverage describes routes, never connectivity |
 | `vpn_default` | for each managed family, the [VPN default](how-it-works.md#the-vpn-default): its `state`, `in_use` with the `interface` and the `prefixes` copied, `none`, or `not_used` with the codes of the `findings` that say why (`vpn_default_not_chosen`, `vpn_default_not_copied`, `vpn_default_blocked`) |
-| `kill_switch` | the [kill switch](how-it-works.md#the-kill-switch): `state` (`on` or `off`; the other fields only while on); the packets each stage rejected or dropped since the table was last replaced (`stages`: `forward`, `output`, `final`); the destinations it blocked, most recent first, at most 64 (`blocked`, with `blocked_omitted`): the `address`, `port` and `protocol`, the `uplink` the packets were to leave through, the `family`, the `stage`, the rejected `packets` (a program's retries count each time), `first` and `last` times, and what reports it (`report`: `undeclared_vpn`, `dns_blocked` for DNS blocked while no overlay carried it, a local-network code `local_network_blocked`, `local_network_dns_blocked` or `local_network_not_covered`, `local_network` for the link's own discovery and broadcast traffic, `kill_switch_unmanaged_family`, `foreign_mark_socket` with the program in `by`, or `overlay_transport`, a declared overlay's own connections before PolyWAN recognised it, named in `by`); `not_recorded`, the rejected packets the list does not hold (approximate: a full list keeps the destinations it has, and a destination leaves it 10 minutes after its last packet); per uplink, its `local_networks`: per family the networks the local-network exception allows (`allowed`) and the on-link prefixes it leaves out (`excluded`, at most 64, with `excluded_omitted`, each with the `reason`: `public`, `overlay_routes` with the `overlay`, or `default_like`), and with `overlay_kill_switch_allow_local_network` the packets it `permitted`; per overlay with `bootstrap_dns = true`, its DNS bootstrap window (`bootstrap`): `open` `until` its end, or `closed`, with when the `next_allowed` window may open when that is not at once |
+| `kill_switch` | the [kill switch](how-it-works.md#the-kill-switch): `state` (`on` or `off`; the other fields only while on); the packets each stage rejected or dropped since the table was last replaced (`stages`: `forward`, `output`, `final`); the destinations it blocked, most recent first, at most 64 (`blocked`, with `blocked_omitted`): the `address`, `port` and `protocol`, the `uplink` the packets were to leave through, the `family`, the `stage`, the rejected `packets` (a program's retries count each time), `first` and `last` times, and what reports it (`report`: `undeclared_vpn`, `dns_blocked` for DNS blocked while no overlay carried it, a local-network code `local_network_blocked`, `local_network_dns_blocked` or `local_network_not_covered`, `local_network` for the link's own discovery and broadcast traffic, `kill_switch_unmanaged_family`, `foreign_mark_socket` with the program in `by`, or `overlay_transport`, a declared overlay's own connections before PolyWAN recognised it, named in `by`); `not_recorded`, the rejected packets the list does not hold (approximate: a full list keeps the destinations it has, and a destination leaves it 10 minutes after its last packet); per uplink, its `local_networks`: per family the networks the local-network exception allows (`allowed`) and the on-link prefixes it leaves out (`excluded`, at most 64, with `excluded_omitted`, each with the `reason`: `public`, `overlay_routes` with the `overlay`, or `default_like`), and with `overlay_kill_switch_allow_local_network` the packets it `permitted`; per overlay with `bootstrap_dns = true`, its DNS bootstrap window (`bootstrap`): `open` `until` its end, or `closed`, with when the `next_allowed` window may open when that is not at once; `portal_login` (`uplink`, `until`) while the permission of a [portal-login window](#portal-login) lasts |
+| `portal_login` | the open [portal-login window](#portal-login), or `null`: its `uplink`, its `end`, the families it routes (`routed`) and those waiting (`suspended`, each with its `family` and `reason`) and, with the kill switch on, `direct_traffic`: direct traffic through this line is allowed for the window |
 | `udp_recovery` | [UDP recovery](how-it-works.md#udp-recovery): `state` `active`, or `inactive` with its `reason` (`off`, or `host_mode` for a configuration without downlinks); `note`, that recovery is a best-effort reselection based on each flow's original classification; `refused`, per failed path (`uplink`, `family`), the `entries` the kernel refused to delete because they were accelerated (Linux 6.1.0 to 6.1.31, 6.2 and 6.3.0 to 6.3.5), retried at the path's next evaluation |
 | `offload` | [flow offload](configuration.md#flow-offload): `state` (`active`, `suspended`, `inactive` with its `reason`, the first that holds of `off`, `external_mode`, `host_mode` and `kernel`, or `removal_failed`); every `reasons` it is suspended or warned about, with `code`, `interface` when it concerns one, and `since`; the `retirements`, which return every accelerated connection to the normal path: the successful ones per cause (`by_cause`: `config`, `routing`, `foreign_routing`, `ipsec`, `ruleset`, `neighbour`, `link`, `startup`, `resync`), the `last` one's `cause`, time (`at`) and whether it `succeeded`, and the time of the last successful one (`last_success`); the `evidence` sets in which offload records that a connection's packets passed in each direction before accelerating it, one per eligible interface the packets arrived on, `family`, `protocol` and `direction`: the updates a full set refused since the start (`failed_updates`, in all and per set: those connections stayed on the normal path), and each set's `elements` and `capacity`; the `flowtable`'s connections, from conntrack: how many it holds (`connections`; approximate: it counts conntrack's offload flag, which a connection accelerated again after a route change can, rarely, lack because of a kernel defect, see [a kernel defect and its workaround](how-it-works.md#a-kernel-defect-and-its-workaround)) and, when conntrack accounting is on (`accounting`, `net.netfilter.nf_conntrack_acct`), their `packets` and `bytes` in both directions since each began, the normal path's included, so they can decrease as connections end. Elements and connections are sampled every 30 seconds while offload's flowtable is installed (`sampled`), and within 5 seconds after offload's objects are re-created, never in the second after a retirement; the sets' own example rows are abridged above (each interface has eight) |
 | `bindings` | the numbers PolyWAN has given out (see [forget](#forget)): for each kind (`uplink`, `overlay`, `selection`, `group`), every key with its `number` and whether the running configuration uses it (`in_use`; otherwise reserved until `polywan forget`), and the counts of `used`, `reserved` and `free` numbers (uplinks and overlays share the path ids); `pending_clears` lists the uplinks whose `forget` waits for their label clear, with the `number` and `since` when it was asked |
@@ -464,6 +506,8 @@ Event fields: `seq` (increasing within a run), `instance`, `time` (RFC 3339, UTC
 | `path_gateway_changed` | path | `old`, `new` (addresses or `null`); `reason` `gateway_retained` at the start and the end of a [gateway retention](how-it-works.md#discovery), also when the address stays the same | a path's next hop changed |
 | `active_set_changed` | family | `old`, `new` (lists of uplink names) | a family's active set changed |
 | `uplink_drained`, `uplink_undrained` | uplink | | an uplink was drained or undrained |
+| `portal_login_started` | uplink | `reason` (`started`, or `extended`), `previous_end` (when extended), `end` | a [portal-login window](#portal-login) opened or was extended |
+| `portal_login_ended` | uplink | `reason` (`expired`, `ended`, `drained`, `config`, `stopped`) | the window ended |
 | `artifact_repaired` | artifact | `kind` (`route`, `rule`, `nftables`, `sysctl`) | PolyWAN restored objects that another program removed |
 | `apply_failed` | artifact | `kind` (`route`, `rule`, `nftables`, `sysctl`, `systemd`), `operation`, `errno`, `extack` | an operation failed |
 | `status_degraded` | daemon | `new` (the degradation reasons) | the overall status became `degraded` |
@@ -482,18 +526,21 @@ Hooks receive the same JSON on standard input. A notification test sends hooks a
 
 ### POST endpoints
 
-The drain endpoint takes `{"force": true}` to drain the last candidate of a family, reload `{"if_digest": HEX}` (see [reload](#reload)), forget `{"kind": KIND, "name": NAME}` and the reset `{"uplink": NAME, "dry_run": BOOL}`, whose keys are optional; the others take no body (400 otherwise). Uplink names are the configured `name`s.
+The drain endpoint takes `{"force": true}` to drain the last candidate of a family, portal-login `{"for": DURATION}` (a string such as `"15m"`, from 10 seconds to 30 minutes), reload `{"if_digest": HEX}` (see [reload](#reload)), forget `{"kind": KIND, "name": NAME}` and the reset `{"uplink": NAME, "dry_run": BOOL}`, whose keys are optional; the others take no body (400 otherwise). Uplink names are the configured `name`s.
 
 Every refusal or failure has the body `{"error": {"code": CODE, "message": TEXT}}`; scripts should test the code, which is stable, and show the message.
 
 | Answer | Body | When |
 |---|---|---|
 | 200 | drain, undrain: `{"result": "applied", "uplink": NAME, "drained": BOOL, "generation": N}`, a drain with `"strategies_without_candidates": [{"family", "strategy", "last_resort"}]` when it leaves strategies without candidates; reload: `{"result": "applied", "findings": [], "generation": N}`; forget: `{"result": "released", "kind": KIND, "name": NAME, "number": ID}`, with `cleared` for an uplink; the reset: `{"dry_run": BOOL, "counts": {...}, "uplinks": [...]}` (see [reset-udp-flows](#reset-udp-flows)) | done and applied in generation `N` |
+| 200 | portal-login: `{"result": "applied", "uplink": NAME, "end": TIME, "routed": [families], "suspended": [{"family", "reason"}], "direct_traffic_allowed": BOOL, "generation": N}`, `direct_traffic_allowed` only with the kill switch on; its end: `{"result": "applied", "uplink": NAME, "ended": BOOL, "generation": N}`, `ended` false when no window was open on that uplink | done and applied in generation `N` |
 | 200 | drain, undrain: `{"result": "partial", ..., "failed_steps": [{"kind", "operation", "errno"}]}`; reload: `{"result": "partial", "findings": [...]}` with an `apply_failed` finding per failed step | recorded, but a step failed while applying; PolyWAN keeps retrying it |
 | 400 | `invalid_body`, `invalid_query` | a malformed body or query |
+| 400 | `invalid_duration` | a portal-login duration outside 10 seconds to 30 minutes |
 | 404 | `not_found` | no configured uplink has that name, or an unknown path |
 | 405 | `method_not_allowed` | an unsupported method on an existing path |
 | 409 | `last_candidate`, `in_use` | drain of the last candidate of the default strategy without `force` (the message names the families); forget of an uplink still configured |
+| 409 | `uplink_drained`, `window_open`, `kill_switch_external` | portal-login on a drained uplink; while a window is open on another uplink (the message names it); with the kill switch on in external firewall mode |
 | 409 | `udp_recovery_off`, `labels_missing` | a reset while UDP recovery is off, or while PolyWAN's label rules are not installed |
 | 409 | reload: `{"result": "rejected", "findings": [...]}` | the configuration is invalid; the running one is kept |
 | 413 | `too_large` | the body exceeds 64 KiB |
@@ -514,6 +561,7 @@ With `metrics.listen` set, `GET /metrics` serves, in the Prometheus text format:
 | `polywan_path_ready` | `uplink`, `family` | 1 while the path is ready |
 | `polywan_path_active` | `uplink`, `family` | 1 while the path is in the active set |
 | `polywan_uplink_drained` | `uplink` | 1 while the uplink is drained |
+| `polywan_portal_login_active` | `uplink` | 1 while the uplink's [portal-login window](#portal-login) is open |
 | `polywan_path_rtt_seconds` | `uplink`, `family` | median round-trip time of the window, when available |
 | `polywan_path_jitter_seconds` | `uplink`, `family` | jitter of the window, when available |
 | `polywan_path_loss_ratio` | `uplink`, `family` | loss ratio of the window, when available |

@@ -213,6 +213,26 @@ If a cleanup was interrupted (the unit's stop timeout of 30 s expired, the syste
 
 See [email](email.md): run `polywan notify-test`, which tests through the daemon, inside its sandbox, and prints the mail program's exit status and error output.
 
+## Behind a hotel or café login page
+
+A network that shows a login page first (a captive portal) lets nothing through until you log in, and a browser on a router or a laptop that also has other lines cannot reach the page, because PolyWAN sends new connections through the line that works. Open a window for the line behind the portal:
+
+```sh
+# "wifi" is the name of the line in your configuration. The window lasts
+# 5 minutes unless you give --for (10 seconds to 30 minutes).
+polywan portal-login wifi
+```
+
+Then open an ordinary `http://` page in a browser (a page that is not `https://` and not a site your browser forces to `https://`, so that the portal can redirect it to its login page), log in, and end the window:
+
+```sh
+polywan portal-login wifi --end
+```
+
+The window also ends by itself after its time. If the login needs longer, run the command again: it extends the window and never shortens it. The browser must not be covered by a local policy of its own: a program under a terminal local policy follows its policy, not the window, so use another browser. While the window is open, other programs' new connections that no policy claims also go through that line and may fail until you have logged in. See [portal-login](api.md#portal-login) for the refusals and what the window does with the kill switch on.
+
+Where NetworkManager runs, `polywan status` shows `portal_detected` (info) when NetworkManager reports a login page on a line's device, with the command to run; it disappears when NetworkManager's connectivity for the device changes. With the kill switch on, NetworkManager's own connectivity check is blocked, so `portal_detected` cannot appear, and a WireGuard overlay that never connects shows `overlay_not_connecting` instead, naming the line when it can: run the command above for that line. A line behind a portal that lets your probe targets through shows `up` while web pages do not load; try a TCP probe target that the portal does not pass, or look at the connectivity state NetworkManager shows for the device.
+
 ## Warnings at startup
 
 `check-config` and the daemon print warnings for conditions that do not prevent operation but that you should know about:
@@ -230,6 +250,8 @@ See [email](email.md): run `polywan notify-test`, which tests through the daemon
 - `tailscale_not_connected`: with the kill switch on, `tailscaled` has not been running for more than a minute; the status shows its state and its own health message. When its control server is not on port 443 and its connections were blocked, restart it (`systemctl restart tailscaled`) and consider serving the control server on 443.
 - `local_network_blocked`, `local_network_dns_blocked`, `local_network_not_covered` (info): the kill switch rejected traffic to a line's own network; the message names the destination and the setting or local policy that reaches it (see [the local network](how-it-works.md#the-local-network)).
 - `connectivity_check_blocked` (info): NetworkManager's connectivity check cannot pass the kill switch, so the desktop may show limited connectivity while the VPN works; harmless, and the message says how to turn the check off.
+- `portal_detected` (info): NetworkManager reports that a line is behind a login page; run `polywan portal-login` with the line's name, see [behind a hotel or café login page](#behind-a-hotel-or-café-login-page).
+- `provider_resolver_unpinned` (info): a DNS server a line received may be reached through another line by a forwarder on the router; the message gives the local policy that keeps its queries on the line, see [DNS servers of a line](how-it-works.md#dns-servers-of-a-line).
 - `overlay_not_connecting` (info): a WireGuard overlay keeps trying to connect without an answer; a login page on the network (hotel, airport) is a likely cause: run `polywan portal-login` with the line's name. The message names the line when every connection of the overlay's transport leaves through one uplink; this is read from the conntrack table, so a WireGuard device whose socket lives in another network namespace (created there, then moved) gives the message without a line.
 - `sip_helper`: a rule of your ruleset (nftables, or iptables-nft's `-j CT --helper sip`) may give forwarded traffic the kernel's SIP helper, whose flows [UDP recovery](how-it-works.md#udp-recovery) cannot move. Remove the rule, or limit it to interfaces that are not downlinks, unless a phone or a provider needs the helper. iptables-nft's rules are read with `iptables-nft-save`; without it they are not reported.
 - `udp_unlabelled_flows`: UDP flows on a failed line started before PolyWAN's label rules, so recovery cannot judge them; `polywan reset-udp-flows LINE` ends them once.
