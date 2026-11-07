@@ -6678,7 +6678,7 @@ impl Daemon {
             // retries; FR-MAIL-5: a path back after an outage's end.
             if t.to == health::State::Up {
                 let by_round = t.reason == health::Reason::ProbesRecovered;
-                let coalesce = u64::try_from(self.cfg.notify.coalesce.as_millis()).unwrap_or(u64::MAX);
+                let coalesce = crate::mail::notify_coalesce(&self.cfg.notify);
                 self.outages
                     .came_back(&u.name, key.family, by_round, crate::mail::now(), coalesce);
             }
@@ -6705,7 +6705,7 @@ impl Daemon {
             .collect();
         let events = self
             .outages
-            .check(&paths, crate::mail::now(), crate::clock::synchronised());
+            .check(&paths, || (crate::mail::now(), crate::clock::synchronised()));
         self.pending_events.extend(events);
     }
 
@@ -6729,7 +6729,7 @@ impl Daemon {
                 format!(
                     "email cannot be sent since {}: {} delayed, retried every 15 minutes",
                     crate::mail::body::time(t),
-                    if m.delayed == 1 { "1 notification".to_owned() } else { format!("{} notifications", m.delayed) }
+                    crate::mail::body::plural(m.delayed, "notification", "notifications")
                 ),
                 "Check the mail program (notify.email.sendmail) and its configuration: it did not accept the last attempt, and its error is in the log (journalctl -u polywan); polywan notify-test tries it now. PolyWAN keeps the notifications and sends them as one message once the mail program accepts it: retries come 1, 5 and 15 minutes after the first failure, then every 15 minutes, and at once when a line comes back.",
                 crate::mail::body::time(t),
@@ -6761,14 +6761,7 @@ impl Daemon {
                 since,
             )));
         }
-        // Each finding keeps its first `since` while it lasts.
-        let found = found
-            .into_iter()
-            .map(|f| match self.mail_findings.iter().find(|o| o.code() == f.code()) {
-                Some(old) => f.with_since(old.since().to_owned()),
-                None => f,
-            })
-            .collect();
+        let found = keep_since(&self.mail_findings, found);
         replace_detected(&mut self.mail_findings, found, &mut self.pending_events);
         self.mail_shown = m;
         self.status_dirty = true;
@@ -7019,17 +7012,12 @@ impl Daemon {
             email: self.cfg.notify.email.as_ref().map(|_| status::EmailStatus {
                 delayed: m.delayed,
                 failing_since: m.failing_since.map(crate::mail::body::time),
-                last_attempt_failed: m.last_failed,
+                last_attempt_failed: m.failing_since.is_some(),
                 state_persisted: !m.not_persisted,
             }),
             outage: self.outages.active().map(|start| status::OutageStatus {
                 start: crate::mail::body::time(start),
-                down: self
-                    .paths
-                    .iter()
-                    .filter(|(_, p)| !p.machine.is_up())
-                    .filter_map(|(k, _)| Some(format!("{} {}", self.cfg.uplink(k.uplink)?.name, k.family.key())))
-                    .collect(),
+                down: self.outages.down(),
             }),
             dropped: self.bus.dropped().into_iter().collect(),
         }

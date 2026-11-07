@@ -277,8 +277,16 @@ pub fn read_current<T: DeserializeOwned>(path: &Path, kind: Kind) -> Result<Opti
 /// Writes `value` as a file of this release's format of `kind`,
 /// atomically.
 pub fn write<T: Serialize>(path: &Path, kind: Kind, value: &T) -> Result<(), StateError> {
+    let body = serde_json::to_vec_pretty(value).map_err(|e| StateError::corrupt(path, e.to_string()))?;
+    write_body(path, kind, &body)
+}
+
+/// Writes an already serialised `body` as a file of this release's format
+/// of `kind`, atomically (the email state's writer serialises before
+/// handing the body to its thread).
+pub fn write_body(path: &Path, kind: Kind, body: &[u8]) -> Result<(), StateError> {
     let mut text = kind.header(kind.format()).into_bytes();
-    serde_json::to_writer_pretty(&mut text, value).map_err(|e| StateError::corrupt(path, e.to_string()))?;
+    text.extend_from_slice(body);
     text.push(b'\n');
     // Never a file that the reader refuses: the previous one stays.
     if text.len() as u64 > kind.bound() {

@@ -31,7 +31,7 @@ pub fn time(ms: u64) -> String {
     crate::events::rfc3339(UNIX_EPOCH + Duration::from_millis(ms))
 }
 
-fn plural(n: u64, one: &str, many: &str) -> String {
+pub fn plural(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 

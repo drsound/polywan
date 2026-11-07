@@ -367,7 +367,8 @@ pub enum Submitted {
     Accepted,
     /// Retried (FR-MAIL-3).
     Failed(String),
-    /// No conforming message could be built: reported, not retried.
+    /// No conforming message could be built: reported as a failure and
+    /// retried (a reload can repair it).
     Unbuildable(String),
 }
 
@@ -458,7 +459,6 @@ pub struct MailStatus {
     pub delayed: u64,
     /// Since when submissions fail (system clock, ms), while they do.
     pub failing_since: Option<u64>,
-    pub last_failed: bool,
     /// The last write of the email state failed.
     pub not_persisted: bool,
     /// The file found at startup could not be read or decoded.
@@ -504,6 +504,8 @@ pub struct Mail {
     status: watch::Sender<MailStatus>,
     last_failed: bool,
     unreadable: bool,
+    /// Changed since the last hand-over to the writer.
+    dirty: bool,
     /// The writer could not start: nothing is persisted in this run (Fable
     /// PK13B-F3).
     writer_failed: bool,
@@ -514,8 +516,7 @@ pub struct Mail {
 }
 
 impl Mail {
-    /// The notifier's state from what was loaded (`None`: nothing, as in
-    /// tests), its writer in `dir` (none in tests and dry runs).
+    /// An empty notifier state, without a writer until [`Mail::load`].
     pub fn new(instance: String, times: Times, failures: Arc<Failures>, sendmail: Sendmail) -> Mail {
         Mail {
             times,
@@ -529,6 +530,7 @@ impl Mail {
             status: watch::channel(MailStatus::default()).0,
             last_failed: false,
             unreadable: false,
+            dirty: false,
             writer_failed: false,
             down: Vec::new(),
             seen_recovered: 0,
@@ -604,6 +606,7 @@ impl Mail {
     /// Hands the state to the writer and publishes the status; returns
     /// the version a submission waits for.
     fn persist(&mut self) -> u64 {
+        self.dirty = false;
         self.version += 1;
         if let Some(w) = &self.writer {
             w.submit(self.version, &self.state);
@@ -626,7 +629,6 @@ impl Mail {
                 .as_ref()
                 .filter(|_| failing)
                 .map(|b| b.first_failure.wall),
-            last_failed: failing,
             not_persisted,
             unreadable: self.unreadable,
         };
@@ -647,10 +649,12 @@ impl Mail {
         if notify.email.is_none() {
             return;
         }
-        let coalesce = u64::try_from(notify.coalesce.as_millis()).unwrap_or(u64::MAX);
+        let coalesce = notify_coalesce(notify);
         let outage_end = e.kind() == crate::doc::EventType::OutageEnded.as_str();
         self.state.add(now, coalesce, change_line(e), outage_end);
-        self.persist();
+        // Persisted once per turn of the notifier: a burst of events makes
+        // one write, not one serialisation each.
+        self.dirty = true;
     }
 
     /// Admits a batch taken at its deadline (or at the stop).
@@ -669,7 +673,11 @@ impl Mail {
                 }
             }
         }
-        for evicted in self.state.bound_waiting() {
+        self.log_evicted();
+    }
+
+    fn log_evicted(&mut self) {
+        for evicted in std::mem::take(&mut self.state.evicted) {
             warn!(message_id = %evicted, "email discarded: too many messages waiting");
         }
     }
@@ -679,25 +687,10 @@ impl Mail {
     /// (`busy`). Returns whether the state changed.
     fn tick(&mut self, now: When, notify: &Notify, busy: bool) -> bool {
         let Some(email) = &notify.email else { return false };
-        let summaries = selects_summaries(email);
         let mut changed = false;
         if self.state.batch.as_ref().is_some_and(|b| b.deadline.boot <= now.boot) {
-            if let Some(b) = self.state.take_batch(summaries) {
+            if let Some(b) = self.state.take_batch() {
                 self.admit(now, email, b);
-            }
-            changed = true;
-        }
-        // A held batch whose recovery never came (the selection changed
-        // meanwhile): admitted as an ordinary one.
-        if self.state.recovery.is_none()
-            && self
-                .state
-                .held
-                .as_ref()
-                .is_some_and(|h| !summaries || now.boot >= h.deadline.boot + 2 * notify_coalesce(notify))
-        {
-            if let Some(h) = self.state.held.take() {
-                self.admit(now, email, h);
             }
             changed = true;
         }
@@ -724,6 +717,7 @@ impl Mail {
         if self.state.compose(now, self.down.clone(), id) {
             self.admission.force(now.boot, self.times.hour_ms());
         }
+        self.log_evicted();
         info!("email: the outage summary is composed");
     }
 
@@ -767,7 +761,7 @@ impl Mail {
             }
         }
         self.state.retire_outages();
-        self.persist();
+        self.dirty = true;
     }
 
     /// The message of an outgoing submission, built now (FR-MAIL-1: with
@@ -824,7 +818,8 @@ impl Mail {
     }
 }
 
-fn notify_coalesce(notify: &Notify) -> u64 {
+/// `notify.coalesce` in milliseconds.
+pub fn notify_coalesce(notify: &Notify) -> u64 {
     u64::try_from(notify.coalesce.as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -922,8 +917,7 @@ async fn drive(
     let mut pending: Option<Pending> = None;
     let mut written = mail.writer.as_ref().map(persist::Writer::written);
     // What the State said before the notifier ran.
-    let l = lines.borrow_and_update().clone();
-    mail.lines(now(), &notify, &l);
+    take_lines(mail, &notify, &mut lines, &mut pending);
     loop {
         // The State's decisions already published come before the window's
         // close and any composition (Codex PK13B-C14).
@@ -932,10 +926,9 @@ async fn drive(
         }
         let t = now();
         let busy = running.is_some() || pending.is_some();
-        if mail.tick(t, &notify, busy) {
+        if mail.tick(t, &notify, busy) || mail.dirty {
             mail.persist();
         }
-        let busy = running.is_some() || pending.is_some();
         let due = !busy && notify.email.is_some() && mail.state.submission_due(t);
         // A due submission waiting for the turn (a notification test holds
         // it) wakes nothing more: the turn's branch takes it.
@@ -989,7 +982,14 @@ async fn drive(
                 let retry = notify.email.is_some();
                 mail.finished(&id, result, retry);
             }
-            () = written_changed(&mut written), if pending.is_some() => {
+            // Every write's outcome: the status follows it (a failed write
+            // shows at once), and a recorded submission starts after its
+            // record's write. A gone writer stops this branch.
+            () = written_changed(&mut written), if written.is_some() || pending.is_some() => {
+                if written.as_ref().is_some_and(|w| w.has_changed().is_err()) {
+                    written = None;
+                }
+                mail.publish();
                 if let Some(p) = pending.take_if(|p| mail.written(p.version)) {
                     match &notify.email {
                         Some(email) => {
@@ -1038,7 +1038,7 @@ async fn flush(mail: &mut Mail, notify: &Notify, running: Option<Running>, pendi
     let work = async {
         if let Some(email) = &notify.email {
             let t = now();
-            if let Some(b) = mail.state.take_batch(selects_summaries(email)) {
+            if let Some(b) = mail.state.take_batch() {
                 mail.admit(t, email, b);
             }
         }

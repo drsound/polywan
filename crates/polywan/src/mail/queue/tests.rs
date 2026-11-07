@@ -21,7 +21,7 @@ fn admit(s: &mut State, t: u64, tag: &str, n: usize) {
     for i in 0..n {
         s.add(at(t), 1000, format!("{tag}{i}\n"), false);
     }
-    let b = s.take_batch(true).unwrap();
+    let b = s.take_batch().unwrap();
     s.admit(at(t), b, id("x"));
 }
 
@@ -125,7 +125,7 @@ fn acceptance_removes_only_what_the_snapshot_held() {
     for i in 0..202 {
         s.add(at(MIN + 1), 1000, format!("c{i}\n"), false);
     }
-    let b = s.take_batch(true).unwrap();
+    let b = s.take_batch().unwrap();
     for _ in 0..3 {
         s.suppress();
     }
@@ -158,7 +158,7 @@ fn the_backlog_keeps_the_most_recent_changes_and_its_snapshot_in_progress() {
         for _ in 0..50 {
             s.add(at(t), 1000, format!("{line}\n"), false);
         }
-        let b = s.take_batch(true).unwrap();
+        let b = s.take_batch().unwrap();
         s.admit(at(t), b, id("x"));
     };
     batch(&mut s, 1);
@@ -228,8 +228,7 @@ fn waiting_messages_are_bounded_and_discarded_with_email() {
     for i in 0..10 {
         admit(&mut s, i, "m", 1);
     }
-    let evicted = s.bound_waiting();
-    assert!(evicted.is_empty(), "admit bounds at once");
+    assert_eq!(s.evicted, ["<1.x@example.com>", "<2.x@example.com>"], "evicted at once, kept for the log");
     assert_eq!(s.waiting.len(), WAITING);
     assert_eq!(s.waiting.front().unwrap().id, "<3.x@example.com>", "the oldest evicted");
     s.add(at(20), 1000, "x\n".into(), false);
@@ -270,7 +269,7 @@ fn an_outage_end_composes_one_summary_from_the_backlog_and_the_held_batch() {
     assert!(!s.accelerate(at(30 * MIN + 1), MIN, false));
     assert!(!s.submission_due(at(30 * MIN + 1)));
     assert_eq!(s.next_wake(false), Some(30 * MIN + 30_000));
-    let b = s.take_batch(true);
+    let b = s.take_batch();
     assert!(b.is_none() && s.held.is_some(), "held for the recovery");
     // Two outages within one window: the second's end extends it.
     s.outage_started(1, stamp("b", 30 * MIN + 5000, Some(true)));
@@ -321,7 +320,7 @@ fn an_outage_without_failures_still_gives_one_summary() {
         true,
     );
     s.add(at(5000), 1000, "outage_ended\n".into(), true);
-    assert!(s.take_batch(true).is_none());
+    assert!(s.take_batch().is_none());
     assert!(s.compose(at(6000), Vec::new(), id("x")), "a new message, counted once");
     assert_eq!(s.waiting.len(), 1);
     assert_eq!(s.waiting[0].shape, Shape::Summary);
@@ -516,7 +515,7 @@ fn the_summary_comes_first_and_is_never_cut() {
             true,
         );
     }
-    s.take_batch(true);
+    s.take_batch();
     s.compose(at(3_724_000), vec!["b ipv6".into()], id("x"));
     let m = &s.waiting[0];
     let body = render(

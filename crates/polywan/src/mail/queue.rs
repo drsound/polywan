@@ -333,6 +333,10 @@ pub struct State {
     /// message, which reports them (FR-MAIL-2; persisted, Codex PK13B-C8).
     #[serde(default)]
     pub suppressed: u64,
+    /// Message-IDs evicted by the bounds since the notifier last logged
+    /// them (not persisted).
+    #[serde(skip)]
+    pub evicted: Vec<String>,
 }
 
 /// The retry points after the first failure, in minutes (FR-MAIL-3).
@@ -397,11 +401,13 @@ impl State {
     }
 
     /// Takes the open batch at its deadline: the batch that carries
-    /// `outage_ended` is held for the recovery when a summary will be
-    /// composed (`summaries`); any other is returned for admission.
-    pub fn take_batch(&mut self, summaries: bool) -> Option<Batch> {
+    /// `outage_ended` is held for the pending recovery (the State publishes
+    /// the outage's end before the event reaches the queue); any other, or
+    /// one without a recovery (no summary is composed), is returned for
+    /// admission.
+    pub fn take_batch(&mut self) -> Option<Batch> {
         let b = self.batch.take()?;
-        if b.outage_end && summaries {
+        if b.outage_end && self.recovery.is_some() {
             self.hold(b);
             return None;
         }
@@ -414,7 +420,6 @@ impl State {
         match &mut self.held {
             Some(h) => {
                 h.omitted += b.omitted;
-                h.outage_end |= b.outage_end;
                 for c in b.changes {
                     h.add(c);
                 }
@@ -481,9 +486,8 @@ impl State {
 
     /// FR-MAIL-2's bounds of the waiting messages: the oldest evicted
     /// (never the running one: it is the submission's, apart from this
-    /// queue). Returns the evicted Message-IDs, to log.
-    pub fn bound_waiting(&mut self) -> Vec<String> {
-        let mut evicted = Vec::new();
+    /// queue), their Message-IDs kept in `evicted` for the log.
+    fn bound_waiting(&mut self) {
         let running = self.in_flight.as_ref().filter(|f| !f.backlog).map(|f| f.id.clone());
         let over = |s: &State| {
             s.waiting.len() > WAITING || s.waiting.iter().map(|m| m.contents.bytes()).sum::<usize>() > WAITING_BYTES
@@ -493,10 +497,9 @@ impl State {
                 break;
             };
             if let Some(m) = self.waiting.remove(i) {
-                evicted.push(m.id);
+                self.evicted.push(m.id);
             }
         }
-        evicted
     }
 
     /// The backlog keeps the most recent changes that one body can hold

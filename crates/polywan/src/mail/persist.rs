@@ -156,6 +156,7 @@ impl Writer {
 fn run(path: &Path, slot: &(Mutex<Slot>, Condvar), tx: &watch::Sender<Written>) {
     let (lock, cv) = slot;
     let mut failed: Option<(u64, Vec<u8>)> = None;
+    let mut written: Option<Vec<u8>> = None;
     loop {
         let job = {
             let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -179,12 +180,20 @@ fn run(path: &Path, slot: &(Mutex<Slot>, Condvar), tx: &watch::Sender<Written>) 
         };
         let Some((version, body)) = job else { return };
         let stopping = lock.lock().unwrap_or_else(|e| e.into_inner()).stop;
+        // The same state as the last one written: nothing to do (the
+        // State's decisions often change nothing that is persisted).
+        if written.as_deref() == Some(body.as_slice()) {
+            failed = None;
+            tx.send_replace(Written { version, ok: true });
+            continue;
+        }
         match write(path, &body) {
             Ok(()) => {
                 if failed.take().is_some() || !tx.borrow().ok {
                     info!("the email state is persisted again");
                 }
                 tx.send_replace(Written { version, ok: true });
+                written = Some(body);
             }
             Err(e) => {
                 warn!("email state not persisted: {e}");
@@ -202,15 +211,5 @@ fn run(path: &Path, slot: &(Mutex<Slot>, Condvar), tx: &watch::Sender<Written>) 
 
 /// The file's header and the serialised state, atomically (IMPL-5).
 fn write(path: &Path, body: &[u8]) -> Result<(), StateError> {
-    let kind = Kind::Email;
-    let mut text = format!("polywan {} {} {}\n", kind.word(), file::MAJOR, kind.format()).into_bytes();
-    text.extend_from_slice(body);
-    text.push(b'\n');
-    if text.len() as u64 > kind.bound() {
-        return Err(StateError::new(
-            path,
-            Problem::Untrusted(format!("would be longer than {} bytes; not written", kind.bound())),
-        ));
-    }
-    file::write_atomic(path, &text)
+    file::write_body(path, Kind::Email, body)
 }
