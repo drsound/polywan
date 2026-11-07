@@ -5185,9 +5185,7 @@ impl Daemon {
         match action {
             Action::Drain { uplink, force } => self.start_drain(&uplink, true, force, reply, received),
             Action::Undrain { uplink } => self.start_drain(&uplink, false, false, reply, received),
-            Action::PortalLogin { uplink, length, at_ms } => {
-                self.start_portal(&uplink, length, at_ms, reply, received)
-            }
+            Action::PortalLogin { uplink, length, at_ms } => self.start_portal(&uplink, length, at_ms, reply, received),
             Action::PortalLoginEnd { uplink } => self.end_portal(&uplink, reply, received),
             Action::Reload { if_digest } => {
                 self.command = Some(Active::Reloading {
@@ -6292,7 +6290,8 @@ impl Daemon {
         let refused = match crate::portal::admit(&self.cfg, &self.drained, name)
             // FR-PORTAL-1: the end counts from the request's time, not from
             // its turn in the queue (Codex PK12C-C10).
-            .and_then(|id| self.portal.request(name, id, length, at_ms, now_ms())) {
+            .and_then(|id| self.portal.request(name, id, length, at_ms, now_ms()))
+        {
             Ok(e) => {
                 self.pending_events.push(e);
                 self.dirty = true;
@@ -6821,10 +6820,19 @@ impl Daemon {
         // its configured name but no device (Codex PK12C-C6); a new
         // incarnation's evidence comes from a read started after it (C12).
         let name = &self.identification.device(crate::identify::Block::Uplink(uplink))?.name;
-        if self.managers_stale.get(name).is_some_and(|g| *g > self.managers.generation) {
+        if self.stale_evidence(uplink) {
             return None;
         }
         self.managers.network_manager.as_ref()?.devices.as_ref()?.get(name)
+    }
+
+    /// Whether the managers' view predates the uplink's device incarnation
+    /// (Codex PK12C-C12, C15).
+    fn stale_evidence(&self, uplink: UplinkId) -> bool {
+        self.identification
+            .device(crate::identify::Block::Uplink(uplink))
+            .and_then(|d| self.managers_stale.get(&d.name))
+            .is_some_and(|g| *g > self.managers.generation)
     }
 
     /// FR-PORTAL-3's `portal_detected` and FR-COEX-5's
@@ -6848,6 +6856,11 @@ impl Daemon {
         }
         for (id, servers) in crate::managers::unpinned(&self.cfg, &self.identification, &self.system, &self.managers) {
             let Some(u) = self.cfg.uplink(id) else { continue };
+            // A new incarnation takes no evidence older than it, from any
+            // source (Codex PK12C-C12, C15).
+            if self.stale_evidence(id) {
+                continue;
+            }
             let (summary, detail) = crate::managers::unpinned_texts(&u.name, &servers);
             found.extend(logged(Finding::new(
                 Code::ProviderResolverUnpinned,
