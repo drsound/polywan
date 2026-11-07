@@ -4988,3 +4988,226 @@ fn as33_a_pppoe_line_identified_later_is_compared_at_once() -> Result<()> {
     );
     Ok(())
 }
+
+/// Line A's IPv4 configuration on the router: its address with its prefix
+/// and its default routes, as `ip` prints them, so that another device can
+/// carry them (AS-82's takeover).
+fn line_a_ipv4(t: &Topology, dev: &str) -> Result<(String, Vec<String>)> {
+    let r = t.router();
+    let address = r
+        .sh(&format!(
+            "ip -4 -o addr show dev {dev} scope global | awk '{{print $4; exit}}'"
+        ))?
+        .trim()
+        .to_owned();
+    let routes: Vec<String> = r
+        .sh(&format!("ip -4 route show default dev {dev}"))?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    anyhow::ensure!(!address.is_empty() && !routes.is_empty(), "{dev}'s IPv4 line");
+    Ok((address, routes))
+}
+
+/// `from` renamed away to `away` (its IPv4 configuration removed) and
+/// `to` renamed to `from` carrying `line` (AS-82's name taken over), in
+/// one shell run: the daemon sees both renames together.
+fn take_over(t: &Topology, from: &str, away: &str, to: &str, (address, routes): &(String, Vec<String>)) -> Result<()> {
+    let mut script = format!(
+        "ip link set {from} down && ip link set {from} name {away} && ip addr flush dev {away} && \
+         ip link set {to} down && ip link set {to} name {from} && ip link set {from} up && \
+         ip addr add {address} dev {from}"
+    );
+    for r in routes {
+        script += &format!(" && ip route add {r} dev {from}");
+    }
+    t.router().sh(&script).map(|_| ())
+}
+
+/// Waits for the next logged full reconciliation and one second more, so
+/// that its inspection's listing is done before a takeover's renames and
+/// the next one comes 10 s later (Fable PK12T-F10: names read around a
+/// listing that a rename overlaps disagree, and the listing is then judged
+/// as any change).
+fn after_an_inspection(t: &Topology, f: &Polywan) -> Result<()> {
+    let n = f.log().matches("full reconciliation started").count();
+    f.wait_log(t, "full reconciliation started", n + 1, Duration::from_secs(15))?;
+    std::thread::sleep(Duration::from_secs(1));
+    Ok(())
+}
+
+/// PolyWAN's table's handle: a whole replacement deletes and creates the
+/// table, a change of the offload objects alone keeps it.
+fn table_handle(t: &Topology) -> Result<String> {
+    Ok(t.router()
+        .sh("nft -a list tables | sed -n 's/^table inet polywan # handle //p'")?
+        .trim()
+        .to_owned())
+}
+
+/// Whether a's IPv4 path is ready (FR-DISC-1's barrier).
+fn a4_ready(f: &Polywan) -> Result<bool> {
+    let s = f.status()?;
+    Ok(s["paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|p| p["uplink"] == "a" && p["family"] == "ipv4" && p["ready"] == true))
+}
+
+/// AS-82's "an uplink identified by `interface` whose device is renamed
+/// away while another device is renamed to its name" with offload active
+/// (FR-DISC-1, FR-OFL-2), a namespace stand-in for the vm case on the
+/// suite's kernels: a veth takes wana's name. The offload objects alone
+/// are re-created for it (the table's handle kept: no whole replacement,
+/// no counter reset), the flowtable then lists the new wana and not the
+/// renamed-away device (Linux 6.1 and 6.12 keep a flowtable on the device
+/// it hooked; 7.0 and later follow the name), a's path becomes ready, and
+/// nothing is reported as a third party's change. Then, with every
+/// application failing (`firewall.nft_path`), the real device takes the
+/// name back: a's path stays not ready while the objects still hook the
+/// veth (renamed away, still present), and nothing is reported as a third
+/// party's change by the inspections meanwhile (every 10 s; on 6.1 the
+/// listing shows the veth under its new name: the kernel's own doing);
+/// once the applications pass, a is balanced again on its own device.
+/// The retirements are printed.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as82_a_listed_name_taken_over_moves_the_offload_objects() -> Result<()> {
+    let t = build();
+    let f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
+    let (wrapper, flag) = nft_wrapper(&t, &f, &["-f"], NFT_FAILS)?;
+    f.write_config(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "reconcile_interval = \"10s\"",
+        &format!("[firewall]\nnft_path = \"{}\"\n", wrapper.display()),
+    ))?;
+    let f = start_prepared(&t, f)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
+    wait_quiet(&t, &f)?;
+    let r = t.router();
+    let line = line_a_ipv4(&t, "wana")?;
+    let handle = table_handle(&t)?;
+    let flowtable = flowtable_handle(&t)?;
+    let begun = retirement_counts(&f).0;
+    let third = |f: &Polywan| f.log().matches("changed by a third party").count();
+    r.sh("ip link add wnew type veth peer name wnewp && ip link set wnewp up")?;
+    after_an_inspection(&t, &f)?;
+    take_over(&t, "wana", "wanq", "wnew", &line)?;
+    t.wait_for(
+        "the flowtable re-created for the new wana",
+        Duration::from_secs(5),
+        || {
+            let listed = listed_flowtable(&t, false)?;
+            Ok(flowtable_handle(&t)? != flowtable && listed.contains("wana") && !listed.contains("wanq"))
+        },
+    )
+    .with_context(|| format!("{}\n{}", offload_objects(&t), log_tail(&f)))?;
+    t.wait_for("a's path ready on the new wana", Duration::from_secs(10), || {
+        a4_ready(&f)
+    })
+    .with_context(|| log_tail(&f))?;
+    assert_eq!(table_handle(&t)?, handle, "no whole replacement\n{}", log_tail(&f));
+    assert_eq!(third(&f), 0, "{}", log_tail(&f));
+    wait_quiet(&t, &f)?;
+    eprintln!("takeover: {} retirements begun", retirement_counts(&f).0 - begun);
+
+    // The real device takes its name back while every application fails.
+    std::fs::write(&flag, "")?;
+    after_an_inspection(&t, &f)?;
+    let failing_since = f.log().len();
+    take_over(&t, "wana", "wnew", "wanq", &line)?;
+    // The veth's path ends once the daemon sees the renames.
+    t.wait_for("a's path on the veth ended", Duration::from_secs(3), || {
+        Ok(!a4_ready(&f)?)
+    })
+    .with_context(|| log_tail(&f))?;
+    let until = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < until {
+        assert!(
+            !a4_ready(&f)?,
+            "a ready while the objects hook the renamed-away veth\n{}\n{}",
+            offload_objects(&t),
+            log_tail(&f)
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let failing = f.log()[failing_since..].to_owned();
+    assert!(
+        failing.contains("injected nft failure"),
+        "the applications failed\n{failing}"
+    );
+    // On a kernel that keeps a flowtable on the device it hooked, an
+    // inspection meanwhile saw the veth under its new name and judged it
+    // the kernel's doing (Codex PK12T-C7); later kernels list the name.
+    let keeps_devices = ::polywan::offload::kernel::Release::running().is_some_and(|k| k.version < (7, 0, 0));
+    if keeps_devices {
+        assert!(
+            failing.contains("the flowtable lists the devices it hooked under their current names"),
+            "an inspection judged the renamed-away veth\n{}\n{failing}",
+            offload_objects(&t)
+        );
+    }
+    assert!(
+        !failing.contains("changed by a third party"),
+        "the kernel's rename attributed to a third party\n{}\n{failing}",
+        offload_objects(&t)
+    );
+    std::fs::remove_file(&flag)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(20)).with_context(|| log_tail(&f))?;
+    // The failed retirements suspended offload until a full
+    // reconciliation finds the table consistent (FR-OFL-9): the flowtable
+    // comes back then, on the real device.
+    t.wait_for("the flowtable back", Duration::from_secs(25), || flowtable_exists(&t))
+        .with_context(|| log_tail(&f))?;
+    let listed = listed_flowtable(&t, false)?;
+    assert!(listed.contains("wana") && !listed.contains("wnew"), "{listed}");
+    Ok(())
+}
+
+/// AS-82's takeover with no offload object (`flow_offload = "off"`): the
+/// table matches the new device by name alone, so with every application
+/// failing a's path becomes ready on it at once, as FR-DISC-1 reads (night
+/// decision 34): nothing in the table waits to be changed.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as82_a_name_taken_over_without_offload_objects() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
+    let (wrapper, flag) = nft_wrapper(&t, &f, &["-f"], NFT_FAILS)?;
+    f.write_config(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "flow_offload = \"off\"",
+        &format!("[firewall]\nnft_path = \"{}\"\n", wrapper.display()),
+    ))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
+    assert!(!flowtable_exists(&t)?, "no offload object");
+    let line = line_a_ipv4(&t, "wana")?;
+    t.router()
+        .sh("ip link add wnew type veth peer name wnewp && ip link set wnewp up")?;
+    std::fs::write(&flag, "")?;
+    let since = f.log().len();
+    take_over(&t, "wana", "wanq", "wnew", &line)?;
+    // Ready again once the daemon matched the veth (Codex PK12T-C8): not
+    // the status from before the renames. The table needs no change, so
+    // no application is even attempted.
+    t.wait_for(
+        "a matched to the veth and its path ready",
+        Duration::from_secs(10),
+        || {
+            let log = f.log()[since..].to_owned();
+            let matched = log.find("the uplink matches a device");
+            let ready = matched.and_then(|m| log[m..].find("path discovery changed uplink=1 family=ipv4 ready=Ok"));
+            Ok(ready.is_some() && a4_ready(&f)?)
+        },
+    )
+    .with_context(|| f.log())?;
+    std::fs::remove_file(&flag)?;
+    Ok(())
+}

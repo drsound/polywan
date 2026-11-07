@@ -4081,6 +4081,9 @@ struct Takeover {
     line: (String, String),
     adapter: Nic,
     since: String,
+    /// The kernel's flowtable listed wana before the renames (offload
+    /// active on this target).
+    offloaded: bool,
 }
 
 /// AS-82's name taken over: PolyWAN installed with a identified by
@@ -4106,6 +4109,10 @@ fn take_over_wana(m: &mut Machine, c: &Capabilities, fail: bool) -> Result<Takeo
         vlan: 11,
     };
     let plugged = m.plug(&slots[0], &adapter)?;
+    let offloaded = m
+        .sh("nft list flowtable inet polywan ofl_ft 2>/dev/null | grep -c '\\bwana\\b' || true")?
+        .trim()
+        != "0";
     if fail {
         m.sh("touch /run/polywan-test-nft-fail")?;
     }
@@ -4119,6 +4126,7 @@ fn take_over_wana(m: &mut Machine, c: &Capabilities, fail: bool) -> Result<Takeo
         line,
         adapter,
         since,
+        offloaded,
     })
 }
 
@@ -4151,6 +4159,7 @@ fn vm_identity_of_a_name_taken_over_and_a_plugged_downlink() {
                 line,
                 adapter,
                 since,
+                ..
             } = take_over_wana(m, c, false)?;
             balancing(m, &["wana", "wanb"], "on the adapter that took the name").with_context(|| {
                 m.sh(
@@ -4366,42 +4375,79 @@ fn vm_network_manager_clat_on_an_ipv6_only_line() {
 fn vm_name_taken_over_while_applications_fail() {
     // AS-82's "an uplink identified by `interface` whose device is renamed
     // away while another device is renamed to its name, with a failing
-    // table replacement" (FR-DISC-1, FR-FW-5), the release build, the kill
-    // switch on (an absent overlay declared), offload as configured by
-    // default, PolyWAN's applications through a `firewall.nft_path` wrapper
-    // that refuses them while a file exists: wana renamed away and a plugged
-    // adapter (on A's VLAN) renamed to wana while every application fails.
-    // The device that took the name must carry a's paths only after a table
-    // application made after it appeared (the offload objects hook devices,
-    // not names), once the wrapper lets them through. Fails until package
-    // 12's pending change (design note 12, "Owed: the takeover barrier"):
-    // the path is ready at once, its name being already in the table.
+    // table replacement" (FR-DISC-1, FR-FW-5, FR-OFL-2), the release build,
+    // the kill switch on (an absent overlay declared), offload as configured
+    // by default, PolyWAN's applications through a `firewall.nft_path`
+    // wrapper that refuses them while a file exists: wana renamed away and a
+    // plugged adapter (on A's VLAN) renamed to wana while every application
+    // fails. With the offload objects listing wana (offload active), the
+    // adapter carries a's paths only once their re-creation for it succeeds
+    // (Linux before 7.0 keeps a flowtable on the device it hooked, renamed
+    // away), and the kernel's flowtable then lists wana, not wanq; the
+    // renamed-away device listed meanwhile is never reported as a third
+    // party's change (nor the kill switch compromised). Without them
+    // (offload inactive on the target), the table matches the adapter by
+    // name alone and a is used on it at once, as FR-DISC-1 reads (night
+    // decision 34).
     each_where(
         "vm_name_taken_over_while_applications_fail",
         |c| c.hotplug && c.mode == Mode::Router && c.lines == Manager::Ifupdown,
         |m, c| {
-            let adapter = take_over_wana(m, c, true)?.adapter;
-            for _ in 0..10 {
-                let st: ServiceStatus = m.op("installed.status", &())?;
-                let s = st.status.clone().context("no status")?;
-                let ready = paths_of(&s, "a").iter().any(|(_, ready, _)| *ready);
-                let used = st.balancing.iter().any(|(_, d)| d.iter().any(|n| n == "wana"));
+            let Takeover {
+                adapter,
+                since,
+                offloaded,
+                ..
+            } = take_over_wana(m, c, true)?;
+            eprintln!("MEASURE {}: offload objects listing wana: {offloaded}", m.name());
+            if offloaded {
+                for _ in 0..10 {
+                    let st: ServiceStatus = m.op("installed.status", &())?;
+                    let s = st.status.clone().context("no status")?;
+                    let ready = paths_of(&s, "a").iter().any(|(_, ready, _)| *ready);
+                    let used = st.balancing.iter().any(|(_, d)| d.iter().any(|n| n == "wana"));
+                    ensure!(
+                        !ready && !used,
+                        "the new wana used before its offload objects: paths {:?}, balancing {:?}, a {}",
+                        paths_of(&s, "a"),
+                        st.balancing,
+                        uplink_entry(&s, "a")
+                    );
+                    m.sleep(Duration::from_secs(1));
+                }
+                m.sh("rm /run/polywan-test-nft-fail")?;
+                balancing(m, &["wana", "wanb"], "once the applications pass")?;
+                // The failed retirements suspended offload until a full
+                // reconciliation finds the table consistent (FR-OFL-9): the
+                // flowtable comes back then, on the adapter.
+                let listed = m.wait_for(
+                    "the flowtable back",
+                    Duration::from_secs(150),
+                    Duration::from_secs(1),
+                    || {
+                        let out = m.sh("nft list flowtable inet polywan ofl_ft 2>/dev/null || true")?;
+                        Ok(out.contains("devices").then_some(out))
+                    },
+                )?;
                 ensure!(
-                    !ready && !used,
-                    "the new wana used before its table replacement: paths {:?}, balancing {:?}, a {}",
-                    paths_of(&s, "a"),
-                    st.balancing,
-                    uplink_entry(&s, "a")
+                    listed.contains("wana") && !listed.contains("wanq"),
+                    "the flowtable on the adapter: {listed}"
                 );
-                m.sleep(Duration::from_secs(1));
+            } else {
+                balancing(m, &["wana", "wanb"], "while the applications fail, by name alone")?;
+                m.sh("rm /run/polywan-test-nft-fail")?;
             }
-            m.sh("rm /run/polywan-test-nft-fail")?;
-            balancing(m, &["wana", "wanb"], "once the replacement succeeds")?;
             let a = uplink_entry(&guest_status(m)?, "a");
             ensure!(
                 a["device"]["permanent_address"] == adapter.mac_lower().as_str(),
                 "a on the adapter: {a}"
             );
+            let log = daemon_log(m, &since)?;
+            let reported: Vec<&str> = log
+                .lines()
+                .filter(|l| l.contains("third party") || l.contains("compromised"))
+                .collect();
+            ensure!(reported.is_empty(), "the takeover reported {reported:?}");
             Ok(())
         },
     );
