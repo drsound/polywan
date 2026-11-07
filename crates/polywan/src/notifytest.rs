@@ -190,7 +190,7 @@ pub async fn run(notify: &Notify, c: &Channels) -> Result<Vec<Report>, Refusal> 
         // while this configuration is in force (Codex PK13C-C7, C8).
         let resolved = crate::hooks::resolve_user(&notify.hook_user).await;
         if let Some((state, config)) = &c.hook_user {
-            state.publish(&resolved, || std::ptr::eq(&**config.borrow(), notify));
+            state.publish(&resolved, notify, config);
         }
         let user = resolved.map_err(|e| e.to_string());
         let e = event(&c.instance);

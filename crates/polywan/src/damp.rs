@@ -43,16 +43,19 @@ pub struct Damper {
     slots: BTreeMap<Key, Slot>,
 }
 
-/// Whether FR-EV-4 damps the type.
-fn damped(body: &EventBody) -> bool {
-    matches!(
-        body,
-        EventBody::DetectionChanged { .. } | EventBody::OffloadChanged { .. }
-    )
+/// The `old`, `new` and `changes` of a type FR-EV-4 damps, `None` for
+/// another type.
+pub fn states(body: &EventBody) -> Option<(&Option<Value>, &Option<Value>, Option<u32>)> {
+    match body {
+        EventBody::DetectionChanged { old, new, changes } | EventBody::OffloadChanged { old, new, changes } => {
+            Some((old, new, *changes))
+        }
+        _ => None,
+    }
 }
 
-/// The `old`, `new` and `changes` of a damped type.
-fn states(body: &mut EventBody) -> Option<(&mut Option<Value>, &mut Option<Value>, &mut Option<u32>)> {
+/// [`states`], to be written.
+fn states_mut(body: &mut EventBody) -> Option<(&mut Option<Value>, &mut Option<Value>, &mut Option<u32>)> {
     match body {
         EventBody::DetectionChanged { old, new, changes } | EventBody::OffloadChanged { old, new, changes } => {
             Some((old, new, changes))
@@ -70,7 +73,7 @@ impl Damper {
     /// another type passes; a damped one is emitted when its object had no
     /// event in the last 10 s, otherwise held, merged with what was held.
     pub fn admit(&mut self, mut e: NewEvent, now: Instant) -> Option<NewEvent> {
-        if !damped(&e.body) {
+        if states(&e.body).is_none() {
             return Some(e);
         }
         let k = key(&e);
@@ -84,7 +87,7 @@ impl Damper {
                 None
             }
             _ => {
-                if let Some((_, new, changes)) = states(&mut e.body) {
+                if let Some((_, new, changes)) = states_mut(&mut e.body) {
                     *changes = Some(1);
                     let reported = new.clone();
                     self.slots.insert(
@@ -107,7 +110,7 @@ impl Damper {
         let out = self
             .slots
             .values_mut()
-            .filter(|s| s.held.is_some() && now >= s.last + INTERVAL)
+            .filter(|s| now >= s.last + INTERVAL)
             .filter_map(|s| s.release(now))
             .collect();
         self.slots.retain(|_, s| s.held.is_some() || now < s.last + INTERVAL);
@@ -130,7 +133,7 @@ impl Slot {
     fn release(&mut self, now: Instant) -> Option<NewEvent> {
         let (mut e, count) = self.held.take()?;
         let reported = self.reported.take();
-        if let Some((old, new, changes)) = states(&mut e.body) {
+        if let Some((old, new, changes)) = states_mut(&mut e.body) {
             *old = reported;
             *changes = Some(count);
             self.reported = new.clone();
@@ -175,9 +178,8 @@ mod tests {
     }
 
     fn parts(e: &NewEvent) -> (Option<Value>, Option<Value>, Option<u32>) {
-        let mut b = e.body.clone();
-        let (o, n, c) = states(&mut b).unwrap();
-        (o.clone(), n.clone(), *c)
+        let (o, n, c) = states(&e.body).unwrap();
+        (o.clone(), n.clone(), c)
     }
 
     /// FR-EV-4: the first change at once, the later ones as one event 10 s

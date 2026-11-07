@@ -75,6 +75,12 @@ impl Object {
     pub fn setting(key: &str) -> Object {
         Object::new(ObjectKind::Setting, key)
     }
+
+    /// `KIND:NAME`, as hooks' `POLYWAN_OBJECT` and the damped events' log
+    /// lines give it (FR-HOOK-2).
+    pub fn label(&self) -> String {
+        format!("{}:{}", self.kind.as_str(), self.name.published())
+    }
 }
 
 /// A finding that its code's row of FR-API-8 does not allow.

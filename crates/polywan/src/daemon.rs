@@ -746,14 +746,11 @@ fn damped_lifecycle(f: &Finding) -> bool {
 /// The log line of an emitted damped event (FR-EV-4): the log sees the
 /// events the ring and the notifiers see.
 fn log_damped(e: &NewEvent) {
-    let (old, new, changes) = match &e.body {
-        EventBody::DetectionChanged { old, new, changes } | EventBody::OffloadChanged { old, new, changes } => {
-            (old, new, changes)
-        }
-        _ => return,
+    let Some((old, new, changes)) = crate::damp::states(&e.body) else {
+        return;
     };
     let kind = e.body.type_str();
-    let object = format!("{}:{}", e.object.kind.as_str(), e.object.name.published());
+    let object = e.object.label();
     let code = e.code.map(|c| c.as_str()).unwrap_or_default();
     let raised = e.code.is_some() && new.as_ref().and_then(|v| v.as_str()) == Some("active");
     let text = |v: &Option<serde_json::Value>| v.as_ref().map(ToString::to_string).unwrap_or_default();
@@ -765,7 +762,6 @@ fn log_damped(e: &NewEvent) {
     }
 }
 
-/// The status findings of FR-UDP-5's SIP helper assignments.
 /// The blocks whose identity matches a device, with that identity
 /// (FR-API-6).
 fn matched_identities(
@@ -778,6 +774,7 @@ fn matched_identities(
         .map(|(b, e)| (*b, e.identity.clone()))
 }
 
+/// The status findings of FR-UDP-5's SIP helper assignments.
 fn sip_findings(found: &checks::Findings, since: &str) -> Vec<Finding> {
     found.items.iter().filter_map(|d| d.status_finding(since)).collect()
 }
@@ -3039,16 +3036,12 @@ fn keep_since(old: &[Finding], new: Vec<Finding>) -> Vec<Finding> {
 }
 
 /// Replaces `slot` with the runtime findings of `found`, each lasting one
-/// keeping its first time; the previous findings when anything changed.
-fn refresh(slot: &mut Vec<Finding>, found: &[detect::Detection]) -> Option<Vec<Finding>> {
+/// keeping its first time, as [`replace_detected`]; the previous findings
+/// when anything changed.
+fn refresh(slot: &mut Vec<Finding>, found: &[detect::Detection], pending: &mut Vec<NewEvent>) -> Option<Vec<Finding>> {
     let since = events::rfc3339(std::time::SystemTime::now());
-    let new = keep_since(slot, found.iter().filter_map(|d| d.finding(&since)).collect());
-    if new == *slot {
-        return None;
-    }
     let old = slot.clone();
-    replace_logging(slot, new, |f| !damped_lifecycle(f));
-    Some(old)
+    replace_detected(slot, found.iter().filter_map(|d| d.finding(&since)).collect(), pending).then_some(old)
 }
 
 /// `detection_changed` for each finding that appears or clears between
@@ -3068,7 +3061,7 @@ fn detection_events(old: &[Finding], new: &[Finding]) -> Vec<NewEvent> {
         .map(|f| (f, false));
     appeared
         .chain(cleared)
-        .filter(|(f, _)| f.code().meta().lifecycle == Some(crate::doc::EventType::DetectionChanged))
+        .filter(|(f, _)| damped_lifecycle(f))
         .map(|(f, active)| {
             NewEvent::new(
                 EventBody::DetectionChanged {
@@ -8078,10 +8071,9 @@ impl Daemon {
         found.extend(self.vpn.detections().cloned());
         found.extend(self.offload_routing());
         found.extend(self.discovery_detections());
-        let Some(old) = refresh(&mut self.route_findings, &found) else {
+        let Some(old) = refresh(&mut self.route_findings, &found, &mut self.pending_events) else {
             return;
         };
-        self.pending_events.extend(detection_events(&old, &self.route_findings));
         let degraded = |v: &[Finding]| -> BTreeSet<Code> {
             v.iter()
                 .filter(|f| f.severity() == Severity::Degraded)
@@ -8203,8 +8195,7 @@ impl Daemon {
     fn dispatch_sockets(&mut self) {
         if !self.sockets_wanted() {
             self.sockets_due = false;
-            if let Some(old) = refresh(&mut self.socket_findings, &[]) {
-                self.pending_events.extend(detection_events(&old, &[]));
+            if refresh(&mut self.socket_findings, &[], &mut self.pending_events).is_some() {
                 self.status_dirty = true;
             }
             return;
@@ -8240,9 +8231,7 @@ impl Daemon {
             Ok(r) => {
                 self.marked = crate::sockets::marked(self.cfg.routing.fwmark_mask.mask(), &r.sockets, &r.owners);
                 let found = crate::sockets::detections(&self.cfg, &self.nft_inputs.transports, &r.sockets, &r.owners);
-                if let Some(old) = refresh(&mut self.socket_findings, &found) {
-                    self.pending_events
-                        .extend(detection_events(&old, &self.socket_findings));
+                if refresh(&mut self.socket_findings, &found, &mut self.pending_events).is_some() {
                     self.status_dirty = true;
                 }
             }

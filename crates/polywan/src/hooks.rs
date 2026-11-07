@@ -37,10 +37,7 @@ pub fn environment(e: &Event) -> Vec<(String, String)> {
     };
     let mut env = vec![
         ("POLYWAN_EVENT".to_owned(), e.kind().to_owned()),
-        (
-            "POLYWAN_OBJECT".to_owned(),
-            format!("{}:{}", e.object.kind.as_str(), e.object.name.published()),
-        ),
+        ("POLYWAN_OBJECT".to_owned(), e.object.label()),
     ];
     let optional = [
         ("POLYWAN_UPLINK", e.object.uplink.clone()),
@@ -117,13 +114,12 @@ impl std::fmt::Display for Refused {
 /// so is one whose primary group is GID 0, root's group (FR-HOOK-3).
 pub async fn resolve_user(name: &str) -> Result<(u32, u32), Refused> {
     let owned = name.to_owned();
-    let unresolved = |e: String| Refused::Unresolved(e);
     let (uid, gid) = tokio::task::spawn_blocking(move || crate::identity::user(&owned))
         .await
-        .map_err(|e| unresolved(e.to_string()))?
-        .map_err(|e| unresolved(e.to_string()))?
+        .map_err(|e| Refused::Unresolved(e.to_string()))?
+        .map_err(|e| Refused::Unresolved(e.to_string()))?
         .map(|u| (u.uid, u.gid))
-        .ok_or_else(|| unresolved(format!("hook user {name:?} not found")))?;
+        .ok_or_else(|| Refused::Unresolved(format!("hook user {name:?} not found")))?;
     if uid == 0 {
         return Err(Refused::Privileged(uid_zero(name)));
     }
@@ -157,30 +153,35 @@ impl UserState {
     /// The hook user of `notify` resolved now: its ids, or why no hook
     /// may run as it (a user that does not resolve is logged at each
     /// event); shown while `notify` is still the configuration in force.
-    pub async fn resolve(&self, notify: &Arc<Notify>, config: &watch::Receiver<Arc<Notify>>) -> Result<(u32, u32), Refused> {
+    pub async fn resolve(
+        &self,
+        notify: &Arc<Notify>,
+        config: &watch::Receiver<Arc<Notify>>,
+    ) -> Result<(u32, u32), Refused> {
         let name = &notify.hook_user;
         let r = resolve_user(name).await;
-        self.publish(&r, || Arc::ptr_eq(&config.borrow(), notify));
+        self.publish(&r, notify, config);
         if let Err(Refused::Unresolved(why)) = &r {
             warn!(user = %name, "hooks not run: {why}");
         }
         r
     }
 
-    /// Shows `r` while `current()` holds, judged under the channel's lock
-    /// after the resolution: a resolution of a configuration replaced
-    /// meanwhile never overwrites a newer one's (Codex PK13C-C7..C9).
-    pub fn publish(&self, r: &Result<(u32, u32), Refused>, current: impl FnOnce() -> bool) {
+    /// Shows `r` while `notify` is the configuration in force (`config`'s
+    /// current value), judged under the channel's lock after the
+    /// resolution: a resolution of a configuration replaced meanwhile never
+    /// overwrites a newer one's (Codex PK13C-C7..C9).
+    pub fn publish(&self, r: &Result<(u32, u32), Refused>, notify: &Notify, config: &watch::Receiver<Arc<Notify>>) {
         let invalid = match r {
             Err(Refused::Privileged(why)) => Some(why.clone()),
             _ => None,
         };
-        self.show(invalid, current);
+        self.show(invalid, notify, config);
     }
 
-    fn show(&self, invalid: Option<String>, current: impl FnOnce() -> bool) {
+    fn show(&self, invalid: Option<String>, notify: &Notify, config: &watch::Receiver<Arc<Notify>>) {
         self.0.send_if_modified(|v| {
-            let changed = *v != invalid && current();
+            let changed = *v != invalid && std::ptr::eq(&**config.borrow(), notify);
             if changed {
                 *v = invalid;
             }
@@ -190,7 +191,7 @@ impl UserState {
 
     /// `notify` configures no hook: nothing to show while it is in force.
     pub fn clear(&self, notify: &Arc<Notify>, config: &watch::Receiver<Arc<Notify>>) {
-        self.show(None, || Arc::ptr_eq(&config.borrow(), notify));
+        self.show(None, notify, config);
     }
 }
 
@@ -352,7 +353,10 @@ mod tests {
         assert!(rx.borrow().as_deref().is_some_and(|w| w.contains("UID 0")));
         let missing = notify("polywan-no-such-user");
         tx.send_replace(Arc::clone(&missing));
-        assert!(matches!(s.resolve(&missing, &config).await, Err(Refused::Unresolved(_))));
+        assert!(matches!(
+            s.resolve(&missing, &config).await,
+            Err(Refused::Unresolved(_))
+        ));
         assert!(rx.borrow().is_none());
         // A resolution of a configuration replaced meanwhile shows nothing
         // (Codex PK13C-C9), nor does a clearing of one.
