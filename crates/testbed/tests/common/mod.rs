@@ -1091,7 +1091,10 @@ pub fn assert_same_everywhere(
             o["name"].as_str().unwrap_or("")
         )];
         if let Some(code) = e["code"].as_str() {
-            fields.push(code.to_owned());
+            anyhow::ensure!(
+                line.contains(&format!("code={code} ")) || line.contains(&format!("code=\"{code}\"")),
+                "{what}: the log line {line:?} lacks the code field {code:?} of the event {e}"
+            );
         }
         for k in ["old", "new"] {
             if !e[k].is_null() {

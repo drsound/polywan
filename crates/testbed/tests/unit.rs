@@ -788,11 +788,28 @@ fn as86_startup_and_stop_stalls_are_bounded_by_their_timeouts() -> Result<()> {
     });
     f.start(&t)?;
     let unit = f.unit()?;
+    // What tells a start job not yet run from a start that ended (G10 cur:
+    // "inactive" with an empty daemon log, 2026-11-08): the unit's state,
+    // its start record and the daemon's log.
+    let report = || {
+        format!(
+            "{}\n{}\n{}",
+            unit.state(),
+            std::fs::read_to_string(t.dir().join("units.log")).unwrap_or_default(),
+            f.log()
+        )
+    };
+    // `--no-block` returns once the job is queued: the start is awaited
+    // first, without hiding a start that never comes or ends at once.
+    t.wait_for("the start under way", Duration::from_secs(5), || {
+        Ok(unit.property("ActiveState")? != "inactive")
+    })
+    .with_context(report)?;
     // While it starts, no keep-alive reaches systemd (its record is read
     // before the start ends: systemd clears it then, Fable PK13A-F1).
     let began = std::time::Instant::now();
     while began.elapsed() < Duration::from_secs(6) {
-        assert_eq!(unit.property("ActiveState")?, "activating", "{}", f.log());
+        assert_eq!(unit.property("ActiveState")?, "activating", "{}", report());
         assert_eq!(
             unit.property("WatchdogTimestampMonotonic")?,
             "0",

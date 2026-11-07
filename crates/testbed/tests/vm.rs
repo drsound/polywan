@@ -2826,15 +2826,7 @@ fn vm_as85_delayed_email_survives_a_restart_and_a_reboot() {
                 mail.subject,
                 mail.body
             );
-            let changes: Vec<(&str, &str)> = mail
-                .body
-                .lines()
-                .filter_map(|l| {
-                    let mut w = l.split_whitespace();
-                    Some((w.next()?, w.next()?.trim_end_matches(':')))
-                })
-                .filter(|(t, _)| t.len() > 10 && t.as_bytes()[4] == b'-')
-                .collect();
+            let changes = change_types(&mail.body);
             ensure!(
                 changes.windows(2).all(|w| w[0].0 <= w[1].0),
                 "the changes are not oldest first:\n{}",
@@ -2939,15 +2931,54 @@ fn restore_time(m: &Machine) -> Result<()> {
     Ok(())
 }
 
-/// Both lines down until `outage_started` shows; the event's time.
+/// Both lines down until their `outage_started` shows (one already in the
+/// ring, a startup outage, does not count); the event.
 fn start_outage(m: &Machine) -> Result<serde_json::Value> {
+    let (_, cursor) = guest_events(m, "outage_started", 0)?;
     lines_provider(m, false)?;
     m.wait_for(
         "outage_started",
         Duration::from_secs(120),
         Duration::from_secs(2),
-        || Ok(guest_events(m, "outage_started", 0)?.0.into_iter().next()),
+        || Ok(guest_events(m, "outage_started", cursor)?.0.into_iter().next()),
     )
+}
+
+/// The changes listed in a message's body: (time, event type) of each line
+/// `TIME TYPE[ UPLINK FAMILY]: MESSAGE`.
+fn change_types(body: &str) -> Vec<(&str, &str)> {
+    body.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            Some((w.next()?, w.next()?.trim_end_matches(':')))
+        })
+        .filter(|(t, _)| t.len() > 10 && t.as_bytes()[4] == b'-')
+        .collect()
+}
+
+/// The summary's first line, "Connectivity was lost at START and returned
+/// at END, after DURATION": START and END as the guest's epoch seconds,
+/// DURATION in seconds.
+fn summary_times(m: &Machine, body: &str) -> Result<(f64, f64, u64)> {
+    let line = body
+        .lines()
+        .find(|l| l.starts_with("Connectivity was lost at "))
+        .context("no \"Connectivity was lost at\" line")?;
+    let rest = &line["Connectivity was lost at ".len()..];
+    let (start, rest) = rest.split_once(" and returned at ").context("no end")?;
+    let (end, rest) = rest.split_once(", after ").context("no duration")?;
+    let words: Vec<&str> = rest.split(['.', '(']).next().unwrap_or("").split_whitespace().collect();
+    let mut secs = 0;
+    for pair in words.chunks(2) {
+        let n: u64 = pair[0].parse().with_context(|| format!("duration in {line:?}"))?;
+        secs += n * match pair.get(1).copied() {
+            Some("h") => 3600,
+            Some("min") => 60,
+            Some("s") => 1,
+            other => anyhow::bail!("unit {other:?} in {line:?}"),
+        };
+    }
+    Ok((guest_epoch(m, start)?, guest_epoch(m, end)?, secs))
 }
 
 /// The run's `outage_ended` event and the message that summarises it.
@@ -2983,7 +3014,7 @@ fn outage_summary(m: &Machine) -> Result<(serde_json::Value, Mail)> {
         .filter(|x| !x.subject.starts_with("PolyWAN outage summary"))
     {
         ensure!(
-            !x.body.contains(" outage_ended "),
+            !change_types(&x.body).iter().any(|(_, t)| *t == "outage_ended"),
             "outage_ended mailed separately: {}",
             x.body
         );
@@ -3026,9 +3057,16 @@ fn vm_as85_outage_across_a_reboot_without_time_synchronisation() {
                     "duration {duration} s, events {:.1} s apart",
                     end - start
                 );
+                ensure!(!summary.body.contains("uncertain"), "the summary:\n{}", summary.body);
+                // The summary's own times and duration: those of the outage
+                // across the reboot (the events' times within 2 s, the
+                // duration within 1 s of its times).
+                let (lost, back, secs) = summary_times(m, &summary.body)?;
                 ensure!(
-                    summary.body.contains("Connectivity was lost at") && !summary.body.contains("uncertain"),
-                    "the summary:\n{}",
+                    (lost - start).abs() <= 2.0
+                        && (back - end).abs() <= 2.0
+                        && (secs as f64 - (back - lost)).abs() <= 1.0,
+                    "summary {lost:.0} to {back:.0} after {secs} s; events {start:.0} to {end:.0}:\n{}",
                     summary.body
                 );
                 Ok(())

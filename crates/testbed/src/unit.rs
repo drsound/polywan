@@ -255,8 +255,8 @@ impl Unit {
         property(&self.name, name)
     }
 
-    /// Its state, for the record.
-    fn state(&self) -> String {
+    /// Its state, for the record and for failure reports.
+    pub fn state(&self) -> String {
         netns::host(
             "systemctl",
             [
