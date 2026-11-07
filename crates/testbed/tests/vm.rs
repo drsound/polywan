@@ -3518,9 +3518,12 @@ fn vm_permanent_mac_uplink_follows_a_rename() {
             // The DHCP client ifupdown started for the old name may have
             // deconfigured the line at the link's loss: the address and the
             // default as it had them, once the carrier is back.
-            m.wait_for("A's carrier", Duration::from_secs(10), Duration::from_millis(200), || {
-                Ok((m.sh("cat /sys/class/net/wanx/carrier")?.trim() == "1").then_some(()))
-            })?;
+            m.wait_for(
+                "A's carrier",
+                Duration::from_secs(10),
+                Duration::from_millis(200),
+                || Ok((m.sh("cat /sys/class/net/wanx/carrier")?.trim() == "1").then_some(())),
+            )?;
             m.sh(&format!(
                 "ip addr replace {address} dev wanx && ip route replace default via {gateway} dev wanx metric 100"
             ))?;
