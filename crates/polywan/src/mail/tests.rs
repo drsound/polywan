@@ -78,8 +78,6 @@ fn messages_carry_the_headers_and_no_event_text_in_them() {
         id: message_id("abc", 7, "router@example.com"),
         date: UNIX_EPOCH,
         body: "Subject: injected\nüñí\n.\nend\n".into(),
-        failures: 0,
-        due: Instant::now(),
     };
     assert_eq!(m.id, "<7.abc@example.com>");
     let text = String::from_utf8(render(&m, &email(), Some("gw")).unwrap()).unwrap();
@@ -104,8 +102,6 @@ fn bodies_and_messages_keep_their_bounds() {
         date: UNIX_EPOCH,
         // A multi-byte character across the cut.
         body: "ü".repeat(BODY_BYTES),
-        failures: 0,
-        due: Instant::now(),
     };
     let text = String::from_utf8(render(&m, &email(), None).unwrap()).unwrap();
     // The 13 octets of the marker leave an odd room: the cut drops the
@@ -122,46 +118,9 @@ fn bodies_and_messages_keep_their_bounds() {
 }
 
 #[test]
-fn batches_retain_200_changes_and_64_kib() {
-    let now = Instant::now();
-    let mut b = Batch::new(now);
-    for i in 0..250 {
-        b.add(&event(&format!("change {i}")));
-    }
-    let body = b.body(Some("gw"), 0);
-    assert!(body.starts_with("PolyWAN on gw reports 250 changes:\n\n"), "{body}");
-    assert_eq!(body.matches("path_state_changed a ipv4: change").count(), 200);
-    assert!(body.contains("50 further changes were omitted"), "{body}");
-    let mut b = Batch::new(now);
-    // Messages are bounded (1 KiB): the byte bound stops the batch before
-    // the 200 changes.
-    for _ in 0..150 {
-        b.add(&event(&"x".repeat(10_000)));
-    }
-    assert!(
-        b.changes < 150 && b.changes + b.omitted == 150,
-        "{} {}",
-        b.changes,
-        b.omitted
-    );
-    assert!(b.text.len() <= BATCH_BYTES);
-    // Control characters never add lines.
-    assert_eq!(
-        change_line(&event("a\nb\u{7}")),
-        "2026-10-05T01:02:03.456Z path_state_changed a ipv4: a\\u{a}b\\u{7}\n"
-    );
-    assert!(
-        Batch::new(now)
-            .body(None, 3)
-            .contains("3 notifications were suppressed")
-    );
-}
-
-#[test]
 fn admission_holds_a_rolling_hour_with_one_notice() {
-    let hour = Duration::from_secs(3600);
-    let t0 = Instant::now();
-    let at = |s: u64| t0 + Duration::from_secs(s);
+    let hour = 3_600_000;
+    let at = |s: u64| 5_000 + s * 1000;
     let mut a = Admission::default();
     assert_eq!(a.admit(at(0), 2, hour), Admit::Yes { suppressed: 0 });
     assert_eq!(a.admit(at(10), 2, hour), Admit::Yes { suppressed: 0 });
@@ -177,70 +136,6 @@ fn admission_holds_a_rolling_hour_with_one_notice() {
     assert_eq!(a.admit(at(3625), 2, hour), Admit::No { notice: true });
     // A larger limit after a reload applies at once.
     assert_eq!(a.admit(at(3630), 3, hour), Admit::Yes { suppressed: 2 });
-}
-
-#[test]
-fn closing_batches_admits_or_suppresses() {
-    let t0 = Instant::now();
-    let mut mail = Mail::new("abc".into(), Times::default(), Arc::default(), Sendmail::default());
-    let e = email();
-    for _ in 0..4 {
-        mail.add(t0, Duration::from_secs(30), &event("x"));
-        assert_eq!(mail.batch.as_ref().unwrap().deadline, t0 + Duration::from_secs(30));
-        mail.close_batch(t0, &e, None);
-    }
-    // Two notifications, one notice, the fourth suppressed silently.
-    let kinds: Vec<Kind> = mail.waiting.iter().map(|m| m.kind).collect();
-    assert_eq!(kinds, [Kind::Notification, Kind::Notification, Kind::Suppressed]);
-    let ids: Vec<&str> = mail.waiting.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        ["<1.abc@example.com>", "<2.abc@example.com>", "<3.abc@example.com>"]
-    );
-}
-
-#[test]
-fn failures_are_retried_after_1_5_and_15_minutes() {
-    let t0 = Instant::now();
-    let mut mail = Mail::new("abc".into(), Times::default(), Arc::default(), Sendmail::default());
-    let m = mail.message(Kind::Notification, "b".into(), &email(), t0);
-    let id = m.id.clone();
-    mail.wait(m);
-    let mut now = t0;
-    for minutes in [1, 5, 15] {
-        let m = mail.take_due(now).unwrap();
-        assert!(mail.take_due(now).is_none());
-        mail.failed(m, now);
-        let due = mail.next_due().unwrap();
-        assert_eq!(due - now, Duration::from_secs(60 * minutes));
-        assert!(mail.take_due(due - Duration::from_millis(1)).is_none());
-        now = due;
-    }
-    let m = mail.take_due(now).unwrap();
-    assert_eq!((m.id.as_str(), m.failures), (id.as_str(), 3));
-    mail.failed(m, now);
-    assert!(mail.waiting.is_empty(), "dropped after the third retry");
-}
-
-#[test]
-fn waiting_messages_are_bounded_and_discarded_with_email() {
-    let t0 = Instant::now();
-    let mut mail = Mail::new("abc".into(), Times::default(), Arc::default(), Sendmail::default());
-    for i in 0..10 {
-        let m = mail.message(Kind::Notification, format!("{i}"), &email(), t0);
-        mail.wait(m);
-    }
-    assert_eq!(mail.waiting.len(), WAITING);
-    assert_eq!(mail.waiting.front().unwrap().body, "2", "the oldest evicted");
-    // A retry due earlier than a new message goes first.
-    let mut first = mail.waiting.pop_back().unwrap();
-    first.due = t0 - Duration::from_secs(1);
-    let body = first.body.clone();
-    mail.wait(first);
-    assert_eq!(mail.take_due(t0).unwrap().body, body);
-    mail.add(t0, Duration::from_secs(30), &event("x"));
-    assert_eq!(mail.discard(), WAITING - 1 + 1);
-    assert!(mail.waiting.is_empty() && mail.batch.is_none());
 }
 
 #[test]
@@ -268,6 +163,21 @@ fn notify_with_email() -> Notify {
     }
 }
 
+fn mail_with(failures: &Arc<Failures>, sendmail: Sendmail) -> Mail {
+    let mut mail = Mail::new("abc".into(), Times::default(), Arc::clone(failures), sendmail);
+    mail.state = queue::State::new("b");
+    mail
+}
+
+/// A message waiting, due now.
+fn waiting(mail: &mut Mail) {
+    let t = now();
+    mail.state.add(t, 0, "x\n".into(), false);
+    let b = mail.state.take_batch(true).unwrap();
+    let email = notify_with_email().email.unwrap();
+    mail.admit(t, &email, b);
+}
+
 #[tokio::test]
 async fn a_reload_applies_before_a_submission_ready_at_the_same_time() {
     let notify = notify_with_email();
@@ -275,19 +185,14 @@ async fn a_reload_applies_before_a_submission_ready_at_the_same_time() {
     let sendmail = Sendmail::default();
     // The turn is held here (a notification test): the due message waits.
     let held = Arc::clone(&sendmail.turn).try_acquire_owned().unwrap();
-    let mut mail = Mail::new("abc".into(), Times::default(), Arc::clone(&failures), sendmail);
-    let m = mail.message(
-        Kind::Notification,
-        "x".into(),
-        notify.email.as_ref().unwrap(),
-        Instant::now(),
-    );
-    mail.wait(m);
+    let mut mail = mail_with(&failures, sendmail);
+    waiting(&mut mail);
     let mut bus = crate::events::Bus::new("abc".into());
     let events = bus.add_notifier("email", QUEUE, QUEUE_BYTES);
     let (config, config_rx) = watch::channel(Arc::new(notify));
+    let (_lines, lines_rx) = watch::channel(Lines::default());
     let (stop, stop_rx) = oneshot::channel();
-    let task = tokio::spawn(notifier(events, config_rx, stop_rx, mail));
+    let task = tokio::spawn(notifier(events, config_rx, lines_rx, stop_rx, mail));
     // Long enough for the notifier to wait for the turn.
     tokio::time::sleep(Duration::from_millis(50)).await;
     // Email removed and the turn free when the notifier runs again.
@@ -310,50 +215,63 @@ async fn a_running_submission_finishes_at_shutdown_after_email_was_removed() {
         email: None,
         ..notify_with_email()
     };
-    let email = notify_with_email().email.unwrap();
-    let mut mail = Mail::new(
-        "abc".into(),
-        Times::default(),
-        Arc::new(Failures::default()),
-        Sendmail::default(),
-    );
-    let m = mail.message(Kind::Notification, "running".into(), &email, Instant::now());
+    let mut mail = mail_with(&Arc::default(), Sendmail::default());
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let running: Running = Box::pin({
         let done = Arc::clone(&done);
         async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
             done.store(true, Ordering::Relaxed);
-            (m, Submitted::Accepted)
+            ("<1.abc@example.com>".to_owned(), Submitted::Accepted)
         }
     });
-    flush(&mut mail, &notify, Some(running)).await;
+    flush(&mut mail, &notify, Some(running), None).await;
     assert!(done.load(Ordering::Relaxed), "the running submission was not cancelled");
 }
 
+/// FR-MAIL-3: the shutdown flush submits the backlog once, whether or not
+/// its retry is due; a failure keeps it, with its schedule, in the state.
 #[tokio::test]
-async fn the_shutdown_flush_keeps_the_retry_delays() {
+async fn the_shutdown_flush_tries_the_backlog_once_and_keeps_it() {
     let notify = notify_with_email();
-    let email = notify.email.as_ref().unwrap();
     let failures = Arc::new(Failures::default());
-    let mut mail = Mail::new(
-        "abc".into(),
-        Times::default(),
-        Arc::clone(&failures),
-        Sendmail::default(),
-    );
-    let now = Instant::now();
-    let m = mail.message(Kind::Notification, "due".into(), email, now);
-    mail.wait(m);
-    let mut retry = mail.message(Kind::Notification, "retry".into(), email, now);
-    retry.failures = 1;
-    retry.due = now + Duration::from_secs(300);
-    mail.wait(retry);
-    flush(&mut mail, &notify, None).await;
+    let mut mail = mail_with(&failures, Sendmail::default());
+    waiting(&mut mail);
+    waiting(&mut mail);
+    let t = now();
+    mail.state
+        .start(t, |s: &mut queue::State| s.new_id("abc", "router@example.com"))
+        .unwrap();
+    mail.state.finished(t, Outcome::Failed, 60_000);
+    let due = mail.state.backlog.as_ref().unwrap().due;
+    assert!(due.boot > t.boot);
+    flush(&mut mail, &notify, None, None).await;
+    assert_eq!(failures.email.load(Ordering::Relaxed), 1, "one snapshot, once");
+    let bl = mail.state.backlog.as_ref().unwrap();
+    assert_eq!((bl.attempts, bl.contents.messages), (2, 2));
+    assert_eq!(bl.first_failure, t);
+}
+
+/// FR-MAIL-3: at the flush, the waiting messages are tried until one
+/// fails; it and the others are then delayed, with no further attempt.
+#[tokio::test]
+async fn the_shutdown_flush_stops_at_the_first_failure() {
+    let notify = notify_with_email();
+    let failures = Arc::new(Failures::default());
+    let mut mail = mail_with(&failures, Sendmail::default());
+    for _ in 0..3 {
+        waiting(&mut mail);
+    }
+    flush(&mut mail, &notify, None, None).await;
+    assert_eq!(failures.email.load(Ordering::Relaxed), 1);
+    assert!(mail.state.waiting.is_empty());
+    assert_eq!(mail.state.backlog.as_ref().unwrap().contents.messages, 3);
+}
+
+#[test]
+fn change_lines_name_the_object_and_escape_control_characters() {
     assert_eq!(
-        failures.email.load(Ordering::Relaxed),
-        1,
-        "only the due message is tried"
+        change_line(&event("a\nb")),
+        "2026-10-05T01:02:03.456Z path_state_changed a ipv4: a\\u{a}b\n"
     );
-    assert!(mail.waiting.is_empty());
 }

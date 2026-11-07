@@ -251,6 +251,21 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             .collect(),
     );
     family(
+        "polywan_outage_active",
+        "gauge",
+        "1 during an outage: no path of any uplink up (FR-MAIL-5).",
+        vec![(String::new(), flag(status.notifications.outage.is_some()))],
+    );
+    family(
+        "polywan_notifications_delayed",
+        "gauge",
+        "The number of delayed email messages, combined into one backlog retried until accepted (FR-MAIL-3).",
+        vec![(
+            String::new(),
+            status.notifications.email.as_ref().map_or(0, |e| e.delayed).to_string(),
+        )],
+    );
+    family(
         "polywan_offload_active",
         "gauge",
         "1 while flow offload is active (FR-OFL-1).",

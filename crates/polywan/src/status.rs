@@ -51,6 +51,47 @@ pub struct Status {
     pub offload: OffloadStatus,
     /// FR-API-6's `portal_login`: the open window (FR-PORTAL-3), or none.
     pub portal_login: Option<PortalStatus>,
+    /// FR-API-6's `notifications` (FR-MAIL-3, FR-MAIL-5, FR-EV-3).
+    pub notifications: NotificationsStatus,
+}
+
+/// FR-API-6's `notifications`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct NotificationsStatus {
+    /// Email; absent without `[notify.email]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<EmailStatus>,
+    /// The outage in progress (FR-MAIL-5), or none.
+    pub outage: Option<OutageStatus>,
+    /// Per notifier (`email`, `hooks`), the events dropped because its
+    /// queue was full (FR-EV-3).
+    pub dropped: BTreeMap<&'static str, u64>,
+}
+
+/// Email's state (FR-MAIL-3, FR-MAIL-5).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct EmailStatus {
+    /// Delayed messages: those a failed submission left waiting, combined
+    /// into one backlog.
+    pub delayed: u64,
+    /// Since when submissions fail (RFC 3339, UTC), while they do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failing_since: Option<String>,
+    pub last_attempt_failed: bool,
+    /// Whether the last write of the email state succeeded.
+    pub state_persisted: bool,
+}
+
+/// The outage in progress (FR-MAIL-5).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct OutageStatus {
+    /// When it started (RFC 3339, UTC).
+    pub start: String,
+    /// The paths still `down` (`UPLINK FAMILY`).
+    pub down: Vec<String>,
 }
 
 /// The open portal-login window (FR-PORTAL-3).

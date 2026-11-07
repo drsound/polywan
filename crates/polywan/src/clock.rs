@@ -1,6 +1,7 @@
 //! The suspend offset (SPEC.md FR-PROBE-4, design note 12 D6, PK12-D9):
 //! `CLOCK_BOOTTIME − CLOCK_MONOTONIC`, which grows only while the system is
-//! suspended; an advance of [`RESUME_MS`] or more is a resume.
+//! suspended; an advance of [`RESUME_MS`] or more is a resume. And the
+//! kernel clock's synchronisation state (FR-MAIL-5).
 
 use nix::time::{ClockId, clock_gettime};
 
@@ -21,6 +22,16 @@ fn ms(clock: ClockId) -> i64 {
 pub fn suspend_offset_ms() -> i64 {
     let injected = i64::try_from(crate::test_hooks::suspended_ms()).unwrap_or(i64::MAX / 2);
     ms(ClockId::CLOCK_BOOTTIME) - ms(ClockId::CLOCK_MONOTONIC) + injected
+}
+
+/// Whether the kernel reports the system clock synchronised (FR-MAIL-5's
+/// `adjtimex` `STA_UNSYNC`). Not read yet: no dependency PolyWAN may use
+/// reads it on every release target (`rtime-clock` 0.15.1 does not build
+/// for armv7; night decision 36): `None`, unknown, which counts as
+/// unsynchronised, so that a duration across a reboot is shown as
+/// uncertain: the safe side.
+pub fn synchronised() -> Option<bool> {
+    None
 }
 
 /// Whether the offset advanced by a resume between `before` and `after`.

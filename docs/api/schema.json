@@ -493,6 +493,37 @@
       ],
       "type": "object"
     },
+    "EmailStatus": {
+      "description": "Email's state (FR-MAIL-3, FR-MAIL-5).",
+      "properties": {
+        "delayed": {
+          "description": "Delayed messages: those a failed submission left waiting, combined\ninto one backlog.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failing_since": {
+          "description": "Since when submissions fail (RFC 3339, UTC), while they do.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_attempt_failed": {
+          "type": "boolean"
+        },
+        "state_persisted": {
+          "description": "Whether the last write of the email state succeeded.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "delayed",
+        "last_attempt_failed",
+        "state_persisted"
+      ],
+      "type": "object"
+    },
     "ErrorBody": {
       "description": "`{\"error\": {\"code\": CODE, \"message\": TEXT}}` (FR-API-3).",
       "properties": {
@@ -1279,11 +1310,26 @@
         },
         {
           "properties": {
+            "duration_seconds": {
+              "description": "From the start to the end: on `CLOCK_BOOTTIME` within one boot,\nby the system clock across a reboot (FR-MAIL-5).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "end": {
               "type": [
                 "string",
                 "null"
               ]
+            },
+            "paths": {
+              "description": "The paths whose passed rounds ended it.",
+              "items": {
+                "$ref": "#/$defs/OutagePath"
+              },
+              "type": "array"
             },
             "start": {
               "type": [
@@ -2137,6 +2183,47 @@
         }
       ]
     },
+    "NotificationsStatus": {
+      "description": "FR-API-6's `notifications`.",
+      "properties": {
+        "dropped": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Per notifier (`email`, `hooks`), the events dropped because its\nqueue was full (FR-EV-3).",
+          "type": "object"
+        },
+        "email": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmailStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Email; absent without `[notify.email]`."
+        },
+        "outage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutageStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The outage in progress (FR-MAIL-5), or none."
+        }
+      },
+      "required": [
+        "outage",
+        "dropped"
+      ],
+      "type": "object"
+    },
     "NotifyTestAnswer": {
       "description": "The answer of `POST /v1/notify-test` (FR-MAIL-4).",
       "properties": {
@@ -2404,6 +2491,43 @@
         "cleanup"
       ],
       "type": "string"
+    },
+    "OutagePath": {
+      "description": "A path that ended an outage (`outage_ended`, FR-MAIL-5).",
+      "properties": {
+        "family": {
+          "$ref": "#/$defs/Family"
+        },
+        "uplink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uplink",
+        "family"
+      ],
+      "type": "object"
+    },
+    "OutageStatus": {
+      "description": "The outage in progress (FR-MAIL-5).",
+      "properties": {
+        "down": {
+          "description": "The paths still `down` (`UPLINK FAMILY`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "start": {
+          "description": "When it started (RFC 3339, UTC).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "down"
+      ],
+      "type": "object"
     },
     "Outcome": {
       "description": "How a channel's test ended.",
@@ -3364,6 +3488,10 @@
           "$ref": "#/$defs/KillSwitchStatus",
           "description": "FR-API-6's `kill_switch` (FR-KS-2, FR-KS-9, FR-KS-12)."
         },
+        "notifications": {
+          "$ref": "#/$defs/NotificationsStatus",
+          "description": "FR-API-6's `notifications` (FR-MAIL-3, FR-MAIL-5, FR-EV-3)."
+        },
         "offload": {
           "$ref": "#/$defs/OffloadStatus",
           "description": "FR-API-6's `offload` (FR-OFL-1, FR-OFL-7, FR-OFL-9, PLAT-6)."
@@ -3460,6 +3588,7 @@
         "downlinks",
         "offload",
         "portal_login",
+        "notifications",
         "uptime_seconds"
       ],
       "type": "object"

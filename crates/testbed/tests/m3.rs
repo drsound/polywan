@@ -1615,7 +1615,7 @@ fn as25_hooks_run_bounded_and_detached() -> Result<()> {
 }
 
 /// The event types that email selects by default (FR-MAIL-2).
-const MAILED: [&str; 10] = [
+const MAILED: [&str; 12] = [
     "daemon_started",
     "daemon_stopping",
     "config_reloaded",
@@ -1626,6 +1626,8 @@ const MAILED: [&str; 10] = [
     "uplink_undrained",
     "status_degraded",
     "status_recovered",
+    "outage_started",
+    "outage_ended",
 ];
 
 /// Waits until every event after sequence number `after` of the types
@@ -1647,15 +1649,39 @@ fn wait_mailed(t: &Topology, f: &polywan::Polywan, stub: &Stub, after: u64, kind
     .map(|_| ())
 }
 
+/// Every event after `after` of the types `kinds` is in exactly one
+/// message the stub accepted: none sent twice (package 13b measured that
+/// a slow start can split the startup's events across two batches, each
+/// event once: FR-MAIL-2's coalescing, with these cases' 1 s window).
+fn assert_mailed_once(f: &polywan::Polywan, stub: &Stub, after: u64, kinds: &[&str]) -> Result<()> {
+    let bodies: Vec<String> = stub
+        .calls()?
+        .into_iter()
+        .filter(|c| c.mode == "accept")
+        .filter_map(|c| Some(c.message?.body))
+        .collect();
+    for (_, kind, l) in f
+        .events()?
+        .iter()
+        .filter(|(seq, kind, _)| *seq > after && kinds.contains(&kind.as_str()))
+    {
+        let line = format!("{} {kind}", l.split(' ').next().unwrap_or(""));
+        let n = bodies.iter().filter(|b| b.contains(&line)).count();
+        anyhow::ensure!(n == 1, "{line} in {n} accepted messages: {bodies:?}");
+    }
+    Ok(())
+}
+
 /// AS-25, sendmail (FR-MAIL-1, FR-MAIL-3), with the minute of the retries
 /// shortened to 500 ms and the deadline to 2 s: sendmail runs as
 /// `-i -f FROM RECIPIENT...` in its own process group; a failing one is
-/// retried after 1, 5 and 15 (short) minutes with the same Message-ID,
-/// then the message is dropped; one that floods standard error or dies by
-/// a signal fails without blocking, and the retry is accepted; one that
-/// hangs with a child, and one that never reads its input, are killed with
-/// their group at the deadline, while routing meets its deadlines (INV-8),
-/// and the retry is accepted.
+/// retried 1, 5, 15 and 30 (short) minutes after the first failure with the
+/// same Message-ID until it is accepted, never dropped; one that floods
+/// standard error or dies by a signal fails without blocking, and the
+/// retry is accepted; one that hangs with a child, and one that never
+/// reads its input, are killed with their group at the deadline, while
+/// routing meets its deadlines (INV-8), and the retry, combined with the
+/// message that waited meanwhile, is accepted.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as25_sendmail_failures_are_bounded_and_retried() -> Result<()> {
@@ -1670,6 +1696,7 @@ fn as25_sendmail_failures_are_bounded_and_retried() -> Result<()> {
     // The startup's email: `daemon_started` comes with readiness, possibly
     // after a first batch of the initial reconciliation's events (FR-EV-1).
     wait_mailed(&t, &f, &stub, 0, &MAILED)?;
+    assert_mailed_once(&f, &stub, 0, &MAILED)?;
     let calls = stub.calls()?;
     let first = calls
         .iter()
@@ -1700,25 +1727,33 @@ fn as25_sendmail_failures_are_bounded_and_retried() -> Result<()> {
             succeeded(f.drain("a", drained, false)?).map(|_| ())
         }
     };
-    // Exit status 75: three retries, 0.5, 2.5 and 7.5 s after each failure.
+    // Exit status 75 four times: retried 0.5, 2.5, 7.5 and 15 s after the
+    // first failure (FR-MAIL-3), then accepted at the fifth attempt.
     stub.script(&[Mode::Exit(75); 4])?;
     let before = stub.calls()?.len();
+    let submitted = f.log().matches("email submitted").count();
     toggle(&f)?;
-    let calls = stub.wait_calls(&t, before + 4, Duration::from_secs(20))?;
-    let tries = &calls[before..before + 4];
+    let calls = stub.wait_calls(&t, before + 5, Duration::from_secs(30))?;
+    let tries = &calls[before..before + 5];
     let id = tries[0].header("Message-ID").context("Message-ID")?;
     assert!(tries.iter().all(|c| c.header("Message-ID") == Some(id)), "{tries:?}");
-    for (pair, minutes) in tries.windows(2).zip([1u64, 5, 15]) {
-        let gap = pair[1].at.duration_since(pair[0].at)?;
+    assert!(
+        tries[1..].iter().all(|c| c
+            .header("Subject")
+            .is_some_and(|s| s.starts_with("PolyWAN delayed notifications"))),
+        "{tries:?}"
+    );
+    for (c, minutes) in tries[1..].iter().zip([1u64, 5, 15, 30]) {
+        let since = c.at.duration_since(tries[0].at)?;
         let expected = Duration::from_millis(500 * minutes);
         assert!(
-            gap >= expected && gap < expected + Duration::from_millis(1500),
-            "{gap:?}"
+            since >= expected && since < expected + Duration::from_millis(1500),
+            "{minutes}: {since:?}"
         );
     }
-    f.wait_log(&t, "email dropped after its last retry", 1, Duration::from_secs(5))?;
+    f.wait_log(&t, "email submitted", submitted + 1, Duration::from_secs(5))?;
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(stub.calls()?.len(), before + 4, "no retry after the third");
+    assert_eq!(stub.calls()?.len(), before + 5, "no retry after the acceptance");
     // A flood of standard error, then a signal: each fails without
     // blocking, and the retry with the same Message-ID is accepted.
     for (mode, needle, n) in [
@@ -1774,13 +1809,21 @@ fn as25_sendmail_failures_are_bounded_and_retried() -> Result<()> {
         t.wait_for("the group killed", Duration::from_secs(5), || {
             Ok(exited(pid) && stub.child().is_none_or(exited))
         })?;
-        // The retry is accepted (after the batch of B's carrier loss, due
-        // first), with the same Message-ID when the first attempt read it.
-        let id = call.header("Message-ID");
+        // The retry is accepted, with the toggle's change: alone with the
+        // same Message-ID, or combined with the batch of B's carrier loss
+        // that waited meanwhile under a new one (FR-MAIL-3).
+        let kind = if mode == Mode::Hang {
+            "uplink_undrained"
+        } else {
+            "uplink_drained"
+        };
         t.wait_for("the accepted retry", Duration::from_secs(10), || {
-            Ok(stub.calls()?[before + 1..]
-                .iter()
-                .any(|c| c.mode == "accept" && c.message.is_some() && (id.is_none() || c.header("Message-ID") == id)))
+            Ok(stub.calls()?[before + 1..].iter().any(|c| {
+                c.mode == "accept"
+                    && c.message
+                        .as_ref()
+                        .is_some_and(|m| m.body.contains(&format!(" {kind} a")))
+            }))
         })?;
         wait_mailed(&t, &f, &stub, since, &MAILED)?;
     }
@@ -1823,9 +1866,27 @@ fn as25_sendmail_retries_follow_reloads() -> Result<()> {
         Ok(exited(pid))
     })?;
     t.wait_for("the retry through the new path", Duration::from_secs(15), || {
-        Ok(!new.attempts(id)?.is_empty())
+        Ok(new.calls()?.iter().any(|c| {
+            c.message
+                .as_ref()
+                .is_some_and(|m| m.body.contains(" uplink_drained a: "))
+        }))
     })?;
-    let retry = new.attempts(id)?.remove(0);
+    let retry = new.attempts(id)?.into_iter().next().map_or_else(
+        // Combined with the reload's own message, admitted while the
+        // submission hung: a new Message-ID (FR-MAIL-3).
+        || {
+            new.calls()?
+                .into_iter()
+                .find(|c| {
+                    c.message
+                        .as_ref()
+                        .is_some_and(|m| m.body.contains(" uplink_drained a: "))
+                })
+                .context("the drain's change through the new path")
+        },
+        Ok,
+    )?;
     assert_eq!(retry.args, ["-i", "-f", "router@example.com", "ops@example.net"]);
     let m = retry.message.as_ref().context("message")?;
     assert_eq!(m.header("To"), Some("ops@example.net"));

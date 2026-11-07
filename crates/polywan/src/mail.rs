@@ -1,20 +1,32 @@
-//! Email notifications (SPEC.md §8.2, FR-MAIL-1 to FR-MAIL-3): selected
+//! Email notifications (SPEC.md §8.2, FR-MAIL-1 to FR-MAIL-5): selected
 //! events are coalesced over `notify.coalesce` into one message, admitted
 //! by a rolling-hour limit with one suppression notice, and submitted one
 //! at a time through the trusted sendmail interface
-//! (`sendmail -i -f FROM RECIPIENT...`, the message on standard input), with
-//! retries 1, 5 and 15 min after a failure.
+//! (`sendmail -i -f FROM RECIPIENT...`, the message on standard input).
+//! A failed submission makes every ordinary message waiting one delayed
+//! backlog, retried 1, 5 and 15 min after the first failure, then every
+//! 15 min, until the mail system accepts it; an outage's end combines it
+//! with the outage's summary (FR-MAIL-3, FR-MAIL-5).
 //!
-//! The parts that decide (batches, admission, the waiting messages and their
-//! retries, message construction) are pure and take the time as an
-//! argument; [`notifier`] drives them on the I/O runtime from its own
-//! bounded queue of the event bus, so routing never waits (INV-8).
+//! What email retains is data, never rendered messages ([`queue`]), built
+//! into a message at each attempt ([`body`]) with the configuration of
+//! that attempt, and persisted in the state directory ([`persist`]) so
+//! that it survives a restart, a watchdog restart and a reboot. The
+//! [`notifier`] drives it on the I/O runtime from its own bounded queue of
+//! the event bus and from the State's outage decisions ([`Lines`]), so
+//! routing never waits (INV-8).
 //!
 //! Bounds (FR-MAIL-2): the event queue holds 256 events and 1 MiB (the bus
 //! enforces both); a batch retains 200 changes and 64 KiB of rendered text,
 //! counting the rest; a body holds 128 KiB, an encoded message 512 KiB; at
-//! most eight messages wait, with 4 MiB of retained bodies (a waiting
-//! message retains only its body; headers are built at each submission).
+//! most eight messages wait, with 4 MiB of retained change text; the
+//! backlog keeps the most recent changes one body can hold beside the
+//! summary ([`body::RESERVE`]); at most [`queue::OUTAGES`] outage records,
+//! each with at most [`queue::BACK`] paths back.
+
+pub mod body;
+pub mod persist;
+pub mod queue;
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -24,13 +36,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
-use tokio::time::Instant;
 use tracing::{info, warn};
 
 use crate::config::{Email, Notify};
 use crate::events::{Event, Queue};
 use crate::metrics::Failures;
 use crate::subprocess::{self, Spec};
+use queue::{Back, Outcome, Outgoing, Shape, Stamp, When};
 
 /// The email event queue (FR-MAIL-2).
 pub const QUEUE: usize = 256;
@@ -41,19 +53,22 @@ pub const BATCH_BYTES: usize = 64 << 10;
 /// A body before transfer encoding, and a complete encoded message.
 pub const BODY_BYTES: usize = 128 << 10;
 pub const MESSAGE_BYTES: usize = 512 << 10;
-/// Messages awaiting submission or retry, and their retained bodies.
+/// Messages awaiting submission, and their retained change text.
 pub const WAITING: usize = 8;
 pub const WAITING_BYTES: usize = 4 << 20;
-/// Minutes after the preceding failure (FR-MAIL-3).
-const RETRY_MINUTES: [u32; 3] = [1, 5, 15];
 /// The submission deadline (FR-MAIL-1).
 const DEADLINE: Duration = Duration::from_secs(60);
 /// What a stopping daemon spends on the email still waiting.
 pub const SHUTDOWN: Duration = Duration::from_secs(10);
+/// The longest sleep of the notifier while something is scheduled: due
+/// times are on `CLOCK_BOOTTIME`, which tokio's clock does not follow
+/// across a suspend, so a retry is never late by more than this after a
+/// resume (design note 13 D9).
+const MAX_SLEEP: Duration = Duration::from_secs(10);
 
-/// The durations of email: a minute (of the retries and of the rolling
-/// hour) and the submission deadline; shorter under the scenarios' test
-/// hook.
+/// The durations of email: a minute (of the retries, the rolling hour and
+/// the 15 minutes across a reboot) and the submission deadline; shorter
+/// under the scenarios' test hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Times {
     pub minute: Duration,
@@ -70,13 +85,12 @@ impl Default for Times {
 }
 
 impl Times {
-    pub fn hour(&self) -> Duration {
-        self.minute * 60
+    pub fn hour_ms(&self) -> u64 {
+        self.minute_ms() * 60
     }
 
-    /// The delay before retry `n` (0-based), if there is one.
-    pub fn retry(&self, n: usize) -> Option<Duration> {
-        RETRY_MINUTES.get(n).map(|m| self.minute * *m)
+    pub fn minute_ms(&self) -> u64 {
+        u64::try_from(self.minute.as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -85,6 +99,8 @@ impl Times {
 pub enum Kind {
     Notification,
     Suppressed,
+    Delayed,
+    Summary,
     Test,
 }
 
@@ -93,7 +109,20 @@ impl Kind {
         match self {
             Kind::Notification => "PolyWAN notification",
             Kind::Suppressed => "PolyWAN notifications suppressed",
+            Kind::Delayed => "PolyWAN delayed notifications",
+            Kind::Summary => "PolyWAN outage summary",
             Kind::Test => "PolyWAN notification test",
+        }
+    }
+}
+
+impl From<Shape> for Kind {
+    fn from(s: Shape) -> Kind {
+        match s {
+            Shape::Notification => Kind::Notification,
+            Shape::Suppressed => Kind::Suppressed,
+            Shape::Delayed => Kind::Delayed,
+            Shape::Summary => Kind::Summary,
         }
     }
 }
@@ -119,81 +148,12 @@ pub fn change_line(e: &Event) -> String {
     s
 }
 
-/// The changes coalesced into the next message.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Batch {
-    pub deadline: Instant,
-    text: String,
-    changes: usize,
-    omitted: usize,
-}
-
-impl Batch {
-    pub fn new(deadline: Instant) -> Batch {
-        Batch {
-            deadline,
-            text: String::new(),
-            changes: 0,
-            omitted: 0,
-        }
-    }
-
-    /// Retains the change within the batch's bounds, or counts it.
-    pub fn add(&mut self, e: &Event) {
-        let line = change_line(e);
-        if self.changes < BATCH_CHANGES && self.text.len() + line.len() <= BATCH_BYTES {
-            self.text += &line;
-            self.changes += 1;
-        } else {
-            self.omitted += 1;
-        }
-    }
-
-    /// The body of the batch's message; `suppressed` messages were
-    /// suppressed by the rate limit since the previous admitted one.
-    pub fn body(&self, host: Option<&str>, suppressed: u64) -> String {
-        let total = self.changes + self.omitted;
-        let mut s = format!(
-            "PolyWAN{} reports {total} change{}:\n\n",
-            host.map(|h| format!(" on {h}")).unwrap_or_default(),
-            if total == 1 { "" } else { "s" }
-        );
-        s += &self.text;
-        if self.omitted > 0 {
-            let _ = writeln!(
-                s,
-                "\n{} further change{} omitted (a message lists at most {BATCH_CHANGES} changes and {} KiB).",
-                self.omitted,
-                if self.omitted == 1 { " was" } else { "s were" },
-                BATCH_BYTES >> 10
-            );
-        }
-        if suppressed > 0 {
-            let _ = writeln!(
-                s,
-                "\n{suppressed} notification{} suppressed by notify.email.max_per_hour before this one.",
-                if suppressed == 1 { " was" } else { "s were" }
-            );
-        }
-        s
-    }
-}
-
-/// The body of a suppression notice.
-pub fn suppression_body(host: Option<&str>, max_per_hour: u32) -> String {
-    format!(
-        "PolyWAN{} reached its limit of {max_per_hour} notification{} per hour (notify.email.max_per_hour).\n\nFurther notifications are suppressed until the rolling hour leaves room; the next notification reports how many were suppressed. At most one such notice is sent per hour.\n",
-        host.map(|h| format!(" on {h}")).unwrap_or_default(),
-        if max_per_hour == 1 { "" } else { "s" }
-    )
-}
-
-/// The rolling-hour limit of FR-MAIL-2.
+/// The rolling-hour limit of FR-MAIL-2, on `CLOCK_BOOTTIME` milliseconds.
 #[derive(Clone, Debug, Default)]
 pub struct Admission {
     /// Admission times within the last hour (at most `max_per_hour`).
-    admitted: VecDeque<Instant>,
-    notice: Option<Instant>,
+    admitted: VecDeque<u64>,
+    notice: Option<u64>,
     /// Messages suppressed since the last admitted one.
     suppressed: u64,
 }
@@ -207,10 +167,8 @@ pub enum Admit {
 }
 
 impl Admission {
-    pub fn admit(&mut self, now: Instant, max_per_hour: u32, hour: Duration) -> Admit {
-        while self.admitted.front().is_some_and(|t| now.duration_since(*t) >= hour) {
-            self.admitted.pop_front();
-        }
+    pub fn admit(&mut self, now: u64, max_per_hour: u32, hour: u64) -> Admit {
+        self.expire(now, hour);
         if self.admitted.len() < max_per_hour as usize {
             self.admitted.push_back(now);
             return Admit::Yes {
@@ -218,25 +176,34 @@ impl Admission {
             };
         }
         self.suppressed += 1;
-        let notice = self.notice.is_none_or(|t| now.duration_since(t) >= hour);
+        let notice = self.notice.is_none_or(|t| now.saturating_sub(t) >= hour);
         if notice {
             self.notice = Some(now);
         }
         Admit::No { notice }
     }
+
+    /// The outage summary: counted once, never suppressed (FR-MAIL-5).
+    pub fn force(&mut self, now: u64, hour: u64) {
+        self.expire(now, hour);
+        self.admitted.push_back(now);
+    }
+
+    fn expire(&mut self, now: u64, hour: u64) {
+        while self.admitted.front().is_some_and(|t| now.saturating_sub(*t) >= hour) {
+            self.admitted.pop_front();
+        }
+    }
 }
 
-/// A message awaiting submission or retry: what it says, not how it is
-/// addressed, which follows the configuration of each attempt (FR-MAIL-1).
+/// A message as submitted: what it is, its identity and its body; the
+/// addressing follows the configuration of each attempt (FR-MAIL-1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub kind: Kind,
     pub id: String,
     pub date: SystemTime,
     pub body: String,
-    /// Failed submissions so far.
-    pub failures: usize,
-    pub due: Instant,
 }
 
 /// A Message-ID: unique by instance and counter, its right side the
@@ -398,116 +365,6 @@ impl Sendmail {
     }
 }
 
-/// The decisions of the email notifier.
-pub struct Mail {
-    pub times: Times,
-    /// `polywan_notifications_failed_total{channel="email"}`.
-    pub failures: Arc<Failures>,
-    instance: String,
-    pub sendmail: Sendmail,
-    pub batch: Option<Batch>,
-    pub admission: Admission,
-    /// Oldest first.
-    pub waiting: VecDeque<Message>,
-}
-
-impl Mail {
-    pub fn new(instance: String, times: Times, failures: Arc<Failures>, sendmail: Sendmail) -> Mail {
-        Mail {
-            times,
-            failures,
-            instance,
-            sendmail,
-            batch: None,
-            admission: Admission::default(),
-            waiting: VecDeque::new(),
-        }
-    }
-
-    /// A selected event: into the open batch, or a new one closing
-    /// `coalesce` from now.
-    pub fn add(&mut self, now: Instant, coalesce: Duration, e: &Event) {
-        self.batch.get_or_insert_with(|| Batch::new(now + coalesce)).add(e);
-    }
-
-    pub fn message(&mut self, kind: Kind, body: String, email: &Email, now: Instant) -> Message {
-        let n = self.sendmail.next_id();
-        Message {
-            kind,
-            id: message_id(&self.instance, n, &email.from),
-            date: SystemTime::now(),
-            body,
-            failures: 0,
-            due: now,
-        }
-    }
-
-    /// Closes the open batch: an admitted message, or a suppression
-    /// (with its notice once an hour).
-    pub fn close_batch(&mut self, now: Instant, email: &Email, host: Option<&str>) {
-        let Some(batch) = self.batch.take() else { return };
-        match self.admission.admit(now, email.max_per_hour, self.times.hour()) {
-            Admit::Yes { suppressed } => {
-                let m = self.message(Kind::Notification, batch.body(host, suppressed), email, now);
-                self.wait(m);
-            }
-            Admit::No { notice } => {
-                info!("email notification suppressed by notify.email.max_per_hour");
-                if notice {
-                    let m = self.message(Kind::Suppressed, suppression_body(host, email.max_per_hour), email, now);
-                    self.wait(m);
-                }
-            }
-        }
-    }
-
-    /// Queues a message, evicting the oldest beyond the bounds.
-    pub fn wait(&mut self, m: Message) {
-        self.waiting.push_back(m);
-        while self.waiting.len() > WAITING || self.waiting.iter().map(|m| m.body.len()).sum::<usize>() > WAITING_BYTES {
-            if let Some(old) = self.waiting.pop_front() {
-                warn!(message_id = %old.id, "email discarded: too many messages waiting");
-            }
-        }
-    }
-
-    /// When the next waiting message is due.
-    pub fn next_due(&self) -> Option<Instant> {
-        self.waiting.iter().map(|m| m.due).min()
-    }
-
-    /// The first waiting message due at `now`.
-    pub fn take_due(&mut self, now: Instant) -> Option<Message> {
-        let i = (0..self.waiting.len())
-            .filter(|i| self.waiting[*i].due <= now)
-            .min_by_key(|i| self.waiting[*i].due)?;
-        self.waiting.remove(i)
-    }
-
-    /// A failed submission: retried after its delay, or dropped after the
-    /// last retry (FR-MAIL-3).
-    pub fn failed(&mut self, mut m: Message, now: Instant) {
-        match self.times.retry(m.failures) {
-            Some(delay) => {
-                m.failures += 1;
-                m.due = now + delay;
-                info!(message_id = %m.id, retry_in = ?delay, "email submission will be retried");
-                self.wait(m);
-            }
-            None => warn!(message_id = %m.id, "email dropped after its last retry"),
-        }
-    }
-
-    /// `[notify.email]` removed: pending email and retries are discarded
-    /// (FR-MAIL-1); the rate-limit accounting stays.
-    pub fn discard(&mut self) -> usize {
-        let n = self.waiting.len() + usize::from(self.batch.is_some());
-        self.waiting.clear();
-        self.batch = None;
-        n
-    }
-}
-
 /// How a submission ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Submitted {
@@ -555,37 +412,393 @@ pub async fn attempt(m: &Message, email: &Email, deadline: Duration) -> Result<s
     Ok(subprocess::run(&spec(email, input, deadline)).await)
 }
 
-/// A notification test's message (FR-MAIL-4), outside the rate limit.
+/// A notification test's message (FR-MAIL-4), outside the rate limit and
+/// the email state; its Message-IDs apart from the ordinary ones'.
 pub fn test_message(instance: &str, n: u64, email: &Email) -> Message {
     Message {
         kind: Kind::Test,
-        id: message_id(instance, n, &email.from),
+        id: message_id(instance, n, &email.from).replacen('<', "<test", 1),
         date: SystemTime::now(),
         body: crate::notifytest::body(hostname().as_deref()),
-        failures: 0,
-        due: Instant::now(),
     }
 }
 
-/// Logs a submission's end, counts a failure and applies FR-MAIL-3.
-fn finished(mail: &mut Mail, m: Message, result: Submitted, now: Instant, retry: bool) {
-    if result != Submitted::Accepted {
-        Failures::add(&mail.failures.email);
+/// An outage's start or end as the State decided it (FR-MAIL-5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub id: u64,
+    pub start: Stamp,
+    pub end: Stamp,
+    /// The paths back since the end, in order, during the window after it.
+    pub back: Vec<Back>,
+}
+
+/// What the State tells the email notifier, outside the droppable event
+/// queue (FR-EV-3, FR-MAIL-5): the outage in progress, the latest ended
+/// ones (by identifier, merged by the notifier whatever it saw before), the
+/// paths not `up`, and the accelerated-retry triggers (FR-MAIL-3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lines {
+    pub open: Option<(u64, Stamp)>,
+    /// At most [`Lines::ENDED`], the latest last.
+    pub ended: Vec<Ended>,
+    /// The paths not `up` (`UPLINK FAMILY`).
+    pub down: Vec<String>,
+    /// Transitions to `up` decided by a passed round, so far.
+    pub recovered: u64,
+    /// A round passed in this run.
+    pub first_pass: bool,
+}
+
+impl Lines {
+    pub const ENDED: usize = 8;
+}
+
+/// What the status shows of email (FR-API-6 `notifications`, FR-MAIL-3,
+/// FR-MAIL-5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MailStatus {
+    /// Delayed messages.
+    pub delayed: u64,
+    /// Since when submissions fail (system clock, ms), while they do.
+    pub failing_since: Option<u64>,
+    pub last_failed: bool,
+    /// The last write of the email state failed.
+    pub not_persisted: bool,
+    /// The file found at startup could not be read or decoded.
+    pub unreadable: bool,
+}
+
+/// What the email state gives the State at startup: the outage recorded
+/// before the restart, which stays open (FR-MAIL-5), and the next outage
+/// identifier.
+#[derive(Clone, Debug, Default)]
+pub struct Handoff {
+    pub open: Option<(u64, Stamp)>,
+    pub next_outage: u64,
+}
+
+/// The time now on both clocks.
+pub fn now() -> When {
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    When {
+        boot: crate::state::boottime_ms().unwrap_or(0),
+        wall,
     }
-    match result {
-        Submitted::Accepted => info!(message_id = %m.id, "email submitted"),
-        Submitted::Unbuildable(e) => warn!(message_id = %m.id, error = %e, "email not submitted"),
-        Submitted::Failed(e) => {
-            warn!(message_id = %m.id, attempt = m.failures + 1, error = %e, "email submission failed");
-            if retry {
-                mail.failed(m, now);
-            }
+}
+
+/// The email notifier's state and decisions.
+pub struct Mail {
+    pub times: Times,
+    /// `polywan_notifications_failed_total{channel="email"}`.
+    pub failures: Arc<Failures>,
+    instance: String,
+    pub sendmail: Sendmail,
+    pub admission: Admission,
+    pub state: queue::State,
+    writer: Option<persist::Writer>,
+    version: u64,
+    status: watch::Sender<MailStatus>,
+    last_failed: bool,
+    unreadable: bool,
+    /// The paths not `up`, as the State last said.
+    down: Vec<String>,
+    seen_recovered: u64,
+    seen_first_pass: bool,
+}
+
+impl Mail {
+    /// The notifier's state from what was loaded (`None`: nothing, as in
+    /// tests), its writer in `dir` (none in tests and dry runs).
+    pub fn new(instance: String, times: Times, failures: Arc<Failures>, sendmail: Sendmail) -> Mail {
+        Mail {
+            times,
+            failures,
+            instance,
+            sendmail,
+            admission: Admission::default(),
+            state: queue::State::default(),
+            writer: None,
+            version: 0,
+            status: watch::channel(MailStatus::default()).0,
+            last_failed: false,
+            unreadable: false,
+            down: Vec::new(),
+            seen_recovered: 0,
+            seen_first_pass: false,
         }
     }
+
+    /// The email state loaded at startup (FR-MAIL-5): resumed on this boot,
+    /// its messages discarded when email is not configured (the outage
+    /// records kept), persisted by a writer in `dir`.
+    pub fn load(
+        &mut self,
+        loaded: persist::Loaded,
+        dir: Option<&std::path::Path>,
+        boot_id: &str,
+        email: bool,
+    ) -> Handoff {
+        let now = now();
+        self.state = match loaded {
+            persist::Loaded::Missing => queue::State::new(boot_id),
+            persist::Loaded::Found(s) => *s,
+            persist::Loaded::Discarded(e) => {
+                info!("the email state has another format and was discarded: {e}");
+                queue::State::new(boot_id)
+            }
+            persist::Loaded::Unreadable(e) => {
+                warn!("email_state_unreadable: the email state was ignored: {e}");
+                self.unreadable = true;
+                queue::State::new(boot_id)
+            }
+        };
+        self.state.resume(boot_id, now, self.times.minute_ms());
+        if !email {
+            let n = self.state.discard();
+            if n > 0 {
+                info!(
+                    discarded = n,
+                    "email is not configured: the email state's messages were discarded"
+                );
+            }
+        }
+        self.last_failed = self.state.backlog.is_some();
+        if let Some(dir) = dir {
+            match persist::Writer::start(dir) {
+                Ok(w) => self.writer = Some(w),
+                Err(e) => warn!("email state: no writer: {e}"),
+            }
+        }
+        self.persist();
+        Handoff {
+            open: self.state.open_outage().map(|o| (o.id, o.start.clone())),
+            next_outage: self.state.next_outage,
+        }
+    }
+
+    /// What the status shows (FR-MAIL-3, FR-MAIL-5).
+    pub fn status(&self) -> watch::Receiver<MailStatus> {
+        self.status.subscribe()
+    }
+
+    /// Hands the state to the writer and publishes the status; returns
+    /// the version a submission waits for.
+    fn persist(&mut self) -> u64 {
+        self.version += 1;
+        if let Some(w) = &self.writer {
+            w.submit(self.version, &self.state);
+        }
+        self.publish();
+        self.version
+    }
+
+    fn publish(&self) {
+        let not_persisted = self.writer.as_ref().is_some_and(|w| !w.written().borrow().ok);
+        let failing = self.last_failed && self.state.backlog.is_some();
+        let s = MailStatus {
+            delayed: self.state.delayed(),
+            failing_since: self
+                .state
+                .backlog
+                .as_ref()
+                .filter(|_| failing)
+                .map(|b| b.first_failure.wall),
+            last_failed: failing,
+            not_persisted,
+            unreadable: self.unreadable,
+        };
+        self.status.send_if_modified(|old| {
+            let changed = *old != s;
+            *old = s;
+            changed
+        });
+    }
+
+    fn id_for(&self, email: &Email) -> impl FnOnce(&mut queue::State) -> String + use<> {
+        let (instance, from) = (self.instance.clone(), email.from.clone());
+        move |s: &mut queue::State| s.new_id(&instance, &from)
+    }
+
+    /// A selected event (FR-MAIL-2).
+    pub fn add(&mut self, now: When, notify: &Notify, e: &Event) {
+        if notify.email.is_none() {
+            return;
+        }
+        let coalesce = u64::try_from(notify.coalesce.as_millis()).unwrap_or(u64::MAX);
+        let outage_end = e.kind() == crate::doc::EventType::OutageEnded.as_str();
+        self.state.add(now, coalesce, change_line(e), outage_end);
+        self.persist();
+    }
+
+    /// Admits a batch taken at its deadline (or at the stop).
+    fn admit(&mut self, now: When, email: &Email, b: queue::Batch) {
+        match self.admission.admit(now.boot, email.max_per_hour, self.times.hour_ms()) {
+            Admit::Yes { suppressed } => {
+                let id = self.id_for(email);
+                self.state.admit(now, b, suppressed, id);
+            }
+            Admit::No { notice } => {
+                info!("email notification suppressed by notify.email.max_per_hour");
+                if notice {
+                    let id = self.id_for(email);
+                    self.state.notice(now, id);
+                }
+            }
+        }
+        for evicted in self.state.bound_waiting() {
+            warn!(message_id = %evicted, "email discarded: too many messages waiting");
+        }
+    }
+
+    /// The work due at `now` that needs no submission turn: the batch at
+    /// its deadline, the recovery's composition once no submission runs
+    /// (`busy`). Returns whether the state changed.
+    fn tick(&mut self, now: When, notify: &Notify, busy: bool) -> bool {
+        let Some(email) = &notify.email else { return false };
+        let summaries = selects_summaries(email);
+        let mut changed = false;
+        if self.state.batch.as_ref().is_some_and(|b| b.deadline.boot <= now.boot) {
+            if let Some(b) = self.state.take_batch(summaries) {
+                self.admit(now, email, b);
+            }
+            changed = true;
+        }
+        // A held batch whose recovery never came (the selection changed
+        // meanwhile): admitted as an ordinary one.
+        if self.state.recovery.is_none()
+            && self
+                .state
+                .held
+                .as_ref()
+                .is_some_and(|h| !summaries || now.boot >= h.deadline.boot + 2 * notify_coalesce(notify))
+        {
+            if let Some(h) = self.state.held.take() {
+                self.admit(now, email, h);
+            }
+            changed = true;
+        }
+        if !busy && self.state.recovery.as_ref().is_some_and(|r| r.closes.boot <= now.boot) {
+            self.compose(now, email);
+            changed = true;
+        }
+        changed
+    }
+
+    fn compose(&mut self, now: When, email: &Email) {
+        let id = self.id_for(email);
+        if self.state.compose(now, self.down.clone(), id) {
+            self.admission.force(now.boot, self.times.hour_ms());
+        }
+        info!("email: the outage summary is composed");
+    }
+
+    /// The State's outage decisions and triggers (FR-MAIL-3, FR-MAIL-5).
+    pub fn lines(&mut self, now: When, notify: &Notify, l: &Lines) {
+        let summaries = notify.email.as_ref().is_some_and(selects_summaries);
+        let coalesce = notify_coalesce(notify);
+        if let Some((id, start)) = &l.open {
+            self.state.outage_started(*id, start.clone());
+        }
+        for e in &l.ended {
+            let end = When {
+                boot: if e.end.boot_id == self.state.boot_id {
+                    e.end.boot
+                } else {
+                    now.boot
+                },
+                wall: e.end.wall,
+            };
+            self.state
+                .outage_ended(e.id, e.start.clone(), e.end.clone(), end, coalesce, summaries);
+            self.state.paths_back(e.id, &e.back);
+        }
+        self.down = l.down.clone();
+        let minute = self.times.minute_ms();
+        if l.recovered > self.seen_recovered {
+            self.seen_recovered = l.recovered;
+            if self.state.accelerate(now, minute, false) {
+                info!("email: a line came back, the delayed notifications are retried now");
+            }
+        }
+        if l.first_pass && !self.seen_first_pass {
+            self.seen_first_pass = true;
+            if self.state.accelerate(now, minute, true) {
+                info!("email: first passed round of this run, the delayed notifications are retried now");
+            }
+        }
+        self.state.retire_outages();
+        self.persist();
+    }
+
+    /// The message of an outgoing submission, built now (FR-MAIL-1: with
+    /// this attempt's configuration).
+    fn message(&self, out: &Outgoing, email: &Email) -> Message {
+        let host = hostname();
+        let ctx = body::Context {
+            host: host.as_deref(),
+            max_per_hour: email.max_per_hour,
+            outages: &self.state.outages,
+            first_failure: out.first_failure,
+        };
+        Message {
+            kind: out.shape.into(),
+            id: out.id.clone(),
+            date: SystemTime::now(),
+            body: body::render(out.shape, &out.contents, &ctx),
+        }
+    }
+
+    /// Logs a submission's end, counts a failure and applies FR-MAIL-3.
+    fn finished(&mut self, id: &str, result: Submitted, retry: bool) {
+        if result != Submitted::Accepted {
+            Failures::add(&self.failures.email);
+        }
+        let outcome = match result {
+            Submitted::Accepted => {
+                info!(message_id = %id, "email submitted");
+                Outcome::Accepted
+            }
+            Submitted::Unbuildable(e) => {
+                warn!(message_id = %id, error = %e, "email not submitted: no conforming message could be built");
+                Outcome::Unbuildable
+            }
+            Submitted::Failed(e) => {
+                warn!(message_id = %id, error = %e, "email submission failed; it is retried until accepted");
+                Outcome::Failed
+            }
+        };
+        self.last_failed = outcome == Outcome::Failed;
+        if retry {
+            self.state.finished(now(), outcome, self.times.minute_ms());
+        }
+        self.persist();
+    }
+
+    /// The write of `version` ended (successfully or not).
+    fn written(&self, version: u64) -> bool {
+        self.writer
+            .as_ref()
+            .is_none_or(|w| w.written().borrow().version >= version)
+    }
 }
 
-/// The running submission: it gives its message back with how it ended.
-type Running = std::pin::Pin<Box<dyn Future<Output = (Message, Submitted)> + Send>>;
+fn notify_coalesce(notify: &Notify) -> u64 {
+    u64::try_from(notify.coalesce.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Whether summaries are composed: `outage_ended` selected (FR-MAIL-5).
+fn selects_summaries(email: &Email) -> bool {
+    email
+        .events
+        .iter()
+        .any(|t| t == crate::doc::EventType::OutageEnded.as_str())
+}
+
+/// The running submission: it gives its Message-ID back with how it ended.
+type Running = std::pin::Pin<Box<dyn Future<Output = (String, Submitted)> + Send>>;
 
 /// Submits `m` with the configuration it starts with, holding the sendmail
 /// turn until it ends.
@@ -593,44 +806,85 @@ fn submission(m: Message, email: Email, deadline: Duration, turn: OwnedSemaphore
     Box::pin(async move {
         let result = submit(&m, &email, deadline).await;
         drop(turn);
-        (m, result)
+        (m.id, result)
     })
 }
 
-async fn at(t: Option<Instant>) {
-    match t {
-        Some(t) => tokio::time::sleep_until(t).await,
+/// A submission recorded and waiting for its record's write (FR-MAIL-5).
+struct Pending {
+    out: Outgoing,
+    permit: OwnedSemaphorePermit,
+    version: u64,
+}
+
+async fn sleep(d: Option<Duration>) {
+    match d {
+        Some(d) => tokio::time::sleep(d).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn written_changed(w: &mut Option<watch::Receiver<persist::Written>>) {
+    match w {
+        Some(w) => {
+            if w.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
         None => std::future::pending().await,
     }
 }
 
 /// The email notifier: `events` from the bus (selected by
-/// `notify.email.events`), the notification settings from `config`. A
-/// stopping daemon sends `stop` the sender of its answer: the batch is
-/// closed and what waits is tried once, within [`SHUTDOWN`].
+/// `notify.email.events`), the notification settings from `config`, the
+/// State's outage decisions from `lines`. A stopping daemon sends `stop`
+/// the sender of its answer: the batch is closed and what waits is tried
+/// once, within [`SHUTDOWN`] (FR-MAIL-3).
 pub async fn notifier(
     events: Queue,
     config: watch::Receiver<Arc<Notify>>,
+    lines: watch::Receiver<Lines>,
     stop: oneshot::Receiver<oneshot::Sender<()>>,
     mut mail: Mail,
 ) {
     let turn = Arc::clone(&mail.sendmail.turn);
-    drive(events, config, stop, &mut mail).await;
+    let answer = drive(events, config, lines, stop, &mut mail).await;
     // Tests waiting for the turn end; later ones are refused (FR-MAIL-4).
     turn.close();
+    if let Some(w) = mail.writer.take() {
+        w.finish(Duration::from_millis(500)).await;
+    }
+    if let Some(done) = answer {
+        let _ = done.send(());
+    }
 }
 
 async fn drive(
     mut events: Queue,
     mut config: watch::Receiver<Arc<Notify>>,
+    mut lines: watch::Receiver<Lines>,
     mut stop: oneshot::Receiver<oneshot::Sender<()>>,
     mail: &mut Mail,
-) {
+) -> Option<oneshot::Sender<()>> {
     let mut notify = Arc::clone(&config.borrow_and_update());
     let mut running: Option<Running> = None;
+    let mut pending: Option<Pending> = None;
+    let mut written = mail.writer.as_ref().map(persist::Writer::written);
+    // What the State said before the notifier ran.
+    let l = lines.borrow_and_update().clone();
+    mail.lines(now(), &notify, &l);
     loop {
-        let close = mail.batch.as_ref().map(|b| b.deadline);
-        let due = if running.is_some() { None } else { mail.next_due() };
+        let t = now();
+        let busy = running.is_some() || pending.is_some();
+        if mail.tick(t, &notify, busy) {
+            mail.persist();
+        }
+        let busy = running.is_some() || pending.is_some();
+        let due = !busy && notify.email.is_some() && mail.state.submission_due(t);
+        let wake = mail
+            .state
+            .next_wake(busy)
+            .map(|at| Duration::from_millis(at.saturating_sub(t.boot)).min(MAX_SLEEP));
         let turn = Arc::clone(&mail.sendmail.turn);
         // In this order: an accepted reload applies before any submission
         // that is ready at the same time (FR-MAIL-1), and the stop before
@@ -639,108 +893,147 @@ async fn drive(
             biased;
             changed = config.changed() => {
                 if changed.is_err() {
-                    return;
+                    return None;
                 }
                 let next = Arc::clone(&config.borrow_and_update());
                 if notify.email.is_some() && next.email.is_none() {
-                    let n = mail.discard();
+                    pending = None;
+                    let n = mail.state.discard();
                     if n > 0 {
                         info!(discarded = n, "email removed from the configuration: pending email discarded");
                     }
+                    mail.persist();
                 }
                 notify = next;
             }
             done = &mut stop => {
-                let Ok(done) = done else { return };
+                let Ok(done) = done else { return None };
                 while let Some(e) = events.try_recv() {
-                    if notify.email.is_some() {
-                        mail.add(Instant::now(), notify.coalesce, &e);
-                    }
+                    mail.add(now(), &notify, &e);
                 }
-                flush(mail, &notify, running.take()).await;
-                let _ = done.send(());
-                return;
+                flush(mail, &notify, running.take(), pending.take()).await;
+                return Some(done);
             }
-            (m, result) = async { running.as_mut().expect("polled while running").await }, if running.is_some() => {
+            (id, result) = async { running.as_mut().expect("polled while running").await }, if running.is_some() => {
                 running = None;
                 // A retry needs email still configured (FR-MAIL-1).
                 let retry = notify.email.is_some();
-                finished(mail, m, result, Instant::now(), retry);
+                mail.finished(&id, result, retry);
+            }
+            () = written_changed(&mut written), if pending.is_some() => {
+                if let Some(p) = pending.take_if(|p| mail.written(p.version)) {
+                    match &notify.email {
+                        Some(email) => {
+                            let m = mail.message(&p.out, email);
+                            running = Some(submission(m, email.clone(), mail.times.deadline, p.permit));
+                        }
+                        None => mail.state.in_flight = None,
+                    }
+                }
+            }
+            changed = lines.changed() => {
+                if changed.is_err() {
+                    return None;
+                }
+                let l = lines.borrow_and_update().clone();
+                mail.lines(now(), &notify, &l);
             }
             // The message is taken once the turn is held: one that a reload
             // discards meanwhile is not submitted.
-            permit = async { at(due).await; turn.acquire_owned().await }, if due.is_some() => {
-                let Ok(permit) = permit else { return };
-                match &notify.email {
-                    Some(email) => {
-                        if let Some(m) = mail.take_due(Instant::now()) {
-                            running = Some(submission(m, email.clone(), mail.times.deadline, permit));
+            permit = turn.acquire_owned(), if due => {
+                let Ok(permit) = permit else { return None };
+                if let Some(email) = &notify.email {
+                    let id = mail.id_for(email);
+                    if let Some(out) = mail.state.start(now(), id) {
+                        let version = mail.persist();
+                        let p = Pending { out, permit, version };
+                        if mail.written(version) {
+                            let m = mail.message(&p.out, email);
+                            running = Some(submission(m, email.clone(), mail.times.deadline, p.permit));
+                        } else {
+                            pending = Some(p);
                         }
                     }
-                    None => {
-                        mail.discard();
-                    }
                 }
             }
-            () = at(close) => match &notify.email {
-                Some(email) => mail.close_batch(Instant::now(), email, hostname().as_deref()),
-                None => {
-                    mail.discard();
-                }
-            },
-            e = events.recv() => {
-                let Some(e) = e else { return };
-                if notify.email.is_some() {
-                    mail.add(Instant::now(), notify.coalesce, &e);
-                }
-            }
+            () = sleep(wake) => {}
+            Some(e) = events.recv() => mail.add(now(), &notify, &e),
+            else => return None,
         }
     }
 }
 
-/// The last submissions of a stopping daemon, within [`SHUTDOWN`]: the
-/// running one, also after a reload removed email (FR-MAIL-1: it finishes
-/// with the configuration it started with), then each waiting message that
-/// is due, once. A retry not due yet keeps its delay (FR-MAIL-3) and is
-/// discarded. Each submission takes its turn: a running notification test
-/// ends first.
-async fn flush(mail: &mut Mail, notify: &Notify, running: Option<Running>) {
-    let now = Instant::now();
-    let mut pending = Vec::new();
-    if let Some(email) = &notify.email {
-        mail.close_batch(now, email, hostname().as_deref());
-        let later;
-        (pending, later) = std::mem::take(&mut mail.waiting)
-            .into_iter()
-            .partition(|m| m.due <= now);
-        if !later.is_empty() {
-            warn!(
-                discarded = later.len(),
-                "email retries not due yet at shutdown were discarded"
-            );
-        }
-    }
-    if running.is_none() && pending.is_empty() {
-        return;
-    }
-    let deadline = mail.times.deadline;
-    let turn = Arc::clone(&mail.sendmail.turn);
+/// The last submissions of a stopping daemon, within [`SHUTDOWN`]
+/// (FR-MAIL-3): the open batch is closed, a recovery composes its summary
+/// now, the running submission finishes (also after a reload removed
+/// email: it finishes with the configuration it started with), then the
+/// backlog is submitted once as one snapshot, whether or not its retry is
+/// due, or else each waiting message that is due, once, until one fails
+/// (its message and the others then delayed). Each takes the turn: a
+/// running notification test ends first. What remains, retries included,
+/// stays in the persisted state.
+async fn flush(mail: &mut Mail, notify: &Notify, running: Option<Running>, pending: Option<Pending>) {
     let work = async {
-        if let Some(f) = running {
-            let (m, r) = f.await;
-            finished(mail, m, r, Instant::now(), false);
+        if let Some(email) = &notify.email {
+            let t = now();
+            if let Some(b) = mail.state.take_batch(selects_summaries(email)) {
+                mail.admit(t, email, b);
+            }
         }
-        // Waiting messages exist only while email is configured.
+        // A submission recorded, not started: it starts now.
+        let running = match (running, pending, &notify.email) {
+            (Some(r), _, _) => Some(r),
+            (None, Some(p), Some(email)) => {
+                let m = mail.message(&p.out, email);
+                Some(submission(m, email.clone(), mail.times.deadline, p.permit))
+            }
+            _ => None,
+        };
+        if let Some(f) = running {
+            let (id, r) = f.await;
+            mail.finished(&id, r, notify.email.is_some());
+        }
         let Some(email) = &notify.email else { return };
-        for m in pending {
-            let Ok(_turn) = turn.acquire().await else { return };
-            let r = submit(&m, email, deadline).await;
-            finished(mail, m, r, Instant::now(), false);
+        if mail.state.recovery.is_some() {
+            mail.compose(now(), email);
+        }
+        if let Some(bl) = &mut mail.state.backlog {
+            bl.due = now();
+        }
+        loop {
+            let t = now();
+            if !mail.state.submission_due(t) {
+                break;
+            }
+            let Ok(permit) = Arc::clone(&mail.sendmail.turn).acquire_owned().await else {
+                return;
+            };
+            let id = mail.id_for(email);
+            let Some(out) = mail.state.start(t, id) else { break };
+            let backlog = out.first_failure.is_some();
+            let version = mail.persist();
+            let mut w = mail.writer.as_ref().map(persist::Writer::written);
+            while !mail.written(version) {
+                written_changed(&mut w).await;
+            }
+            let m = mail.message(&out, email);
+            let (id, r) = submission(m, email.clone(), mail.times.deadline, permit).await;
+            let failed = !matches!(r, Submitted::Accepted);
+            mail.finished(&id, r, true);
+            // No further attempt in this flush after a failure, nor after
+            // the backlog's one snapshot.
+            if failed || backlog {
+                break;
+            }
         }
     };
-    if tokio::time::timeout(SHUTDOWN, work).await.is_err() {
-        warn!("email still waiting at shutdown was discarded");
+    if tokio::time::timeout(SHUTDOWN - Duration::from_millis(500), work)
+        .await
+        .is_err()
+    {
+        warn!("email still waiting at shutdown stays in the email state for the next start");
     }
+    mail.persist();
 }
 
 #[cfg(test)]

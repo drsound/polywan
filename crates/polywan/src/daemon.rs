@@ -953,6 +953,13 @@ struct Daemon {
     /// Stops the email notifier after its flush; it answers on the sender
     /// it receives.
     mail: Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>,
+    /// FR-MAIL-5: the outages, decided here and told to the email notifier.
+    outages: crate::outage::Tracker<PathKey>,
+    /// What the email notifier shows (FR-MAIL-3, FR-MAIL-5): read into the
+    /// status and its findings after each step.
+    mail_status: Option<watch::Receiver<crate::mail::MailStatus>>,
+    mail_shown: crate::mail::MailStatus,
+    mail_findings: Vec<Finding>,
     command: Option<Active>,
     clearing: Option<Clearing>,
     /// Keys whose clear did not complete: retried at the next full
@@ -1823,6 +1830,10 @@ pub async fn run(opts: Options) -> Result<()> {
         api: None,
         notify_config: watch::channel(Arc::new(cfg.notify.clone())).0,
         mail: None,
+        outages: crate::outage::Tracker::new(&state::boot_id().unwrap_or_default()),
+        mail_status: None,
+        mail_shown: crate::mail::MailStatus::default(),
+        mail_findings: Vec::new(),
         command: None,
         clearing: None,
         clear_failed: BTreeSet::new(),
@@ -2021,16 +2032,31 @@ pub async fn run(opts: Options) -> Result<()> {
     let sendmail = crate::mail::Sendmail::default();
     let mail_times = crate::test_hooks::mail_times(crate::mail::Times::default());
     let (stop_mail, mail_stop) = tokio::sync::oneshot::channel();
+    // FR-MAIL-5: the email state, loaded under the instance lock before the
+    // health initialisation; its open outage stays open.
+    let mut mail = crate::mail::Mail::new(
+        d.bus.instance().to_owned(),
+        mail_times,
+        Arc::clone(&failures),
+        sendmail.clone(),
+    );
+    let (loaded, mail_dir) = if opts.dry_run {
+        (crate::mail::persist::Loaded::Missing, None)
+    } else {
+        (
+            crate::mail::persist::load(&d.state_dir.path),
+            Some(d.state_dir.path.clone()),
+        )
+    };
+    let handoff = mail.load(loaded, mail_dir.as_deref(), &d.boot_id, d.cfg.notify.email.is_some());
+    d.outages.restore(handoff);
+    d.mail_status = Some(mail.status());
     io_handle.spawn(crate::mail::notifier(
         mail_events,
         d.notify_config.subscribe(),
+        d.outages.subscribe(),
         mail_stop,
-        crate::mail::Mail::new(
-            d.bus.instance().to_owned(),
-            mail_times,
-            Arc::clone(&failures),
-            sendmail.clone(),
-        ),
+        mail,
     ));
     let shared = crate::api::Shared {
         status: d.status.subscribe(),
@@ -5156,6 +5182,12 @@ impl Daemon {
                 debug!(uplink = r.path.uplink.get(), family = %r.path.family, passed = r.passed, reachable = r.reachable, loss = ?p.stats.loss, rtt = ?p.stats.rtt, jitter = ?p.stats.jitter, "probe round");
                 p.last_round = Some(r.ended);
                 p.last_passed = Some(round == Round::Passed);
+                if round == Round::Passed {
+                    // FR-MAIL-3, FR-MAIL-5: the first passed round of the
+                    // run; an outage's end.
+                    self.outages.round_passed(&r.path);
+                }
+                let p = self.paths.get_mut(&r.path).expect("checked above");
                 let was_suspected = suspected(&p.machine);
                 let t = p.machine.round(round, h);
                 // FR-PROBE-4: after a failed round of a path that stays
@@ -6637,11 +6669,110 @@ impl Daemon {
         );
         if let Some(u) = self.cfg.uplink(key.uplink) {
             self.pending_events.push(path_event(&u.name, key.family, t));
+            // FR-MAIL-3: a line back by a passed round accelerates email's
+            // retries; FR-MAIL-5: a path back after an outage's end.
+            if t.to == health::State::Up {
+                let by_round = t.reason == health::Reason::ProbesRecovered;
+                let coalesce = u64::try_from(self.cfg.notify.coalesce.as_millis()).unwrap_or(u64::MAX);
+                self.outages
+                    .came_back(&u.name, key.family, by_round, crate::mail::now(), coalesce);
+            }
         }
+    }
+
+    /// FR-MAIL-5: an outage's start or end, decided after each step once
+    /// readiness is reached (`daemon_started` emitted).
+    fn check_outage(&mut self) {
+        if self.started_event.is_some() {
+            return;
+        }
+        let paths: Vec<crate::outage::PathView<PathKey>> = self
+            .paths
+            .iter()
+            .filter_map(|(k, p)| {
+                Some(crate::outage::PathView {
+                    key: *k,
+                    uplink: self.cfg.uplink(k.uplink)?.name.clone(),
+                    family: k.family,
+                    up: p.machine.is_up(),
+                })
+            })
+            .collect();
+        let events = self
+            .outages
+            .check(&paths, crate::mail::now(), crate::clock::synchronised());
+        self.pending_events.extend(events);
+    }
+
+    /// What the email notifier shows, into the status and its findings
+    /// (FR-MAIL-3, FR-MAIL-5; FR-API-8's `email_failing`,
+    /// `email_state_not_persisted`, `email_state_unreadable`).
+    fn read_mail_status(&mut self) {
+        let Some(rx) = &mut self.mail_status else { return };
+        if !rx.has_changed().unwrap_or(false) {
+            return;
+        }
+        let m = rx.borrow_and_update().clone();
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let state_file = self.state_dir.path.join(crate::mail::persist::FILE);
+        let mut found = Vec::new();
+        if let Some(t) = m.failing_since {
+            found.extend(logged(Finding::new(
+                Code::EmailFailing,
+                Severity::Warning,
+                Object::daemon(),
+                format!(
+                    "email cannot be sent since {}: {} delayed, retried every 15 minutes",
+                    crate::mail::body::time(t),
+                    if m.delayed == 1 { "1 notification".to_owned() } else { format!("{} notifications", m.delayed) }
+                ),
+                "Check the mail program (notify.email.sendmail) and its configuration: it did not accept the last attempt, and its error is in the log (journalctl -u polywan); polywan notify-test tries it now. PolyWAN keeps the notifications and sends them as one message once the mail program accepts it: retries come 1, 5 and 15 minutes after the first failure, then every 15 minutes, and at once when a line comes back.",
+                crate::mail::body::time(t),
+            )));
+        }
+        if m.not_persisted {
+            found.extend(logged(Finding::new(
+                Code::EmailStateNotPersisted,
+                Severity::Warning,
+                Object::daemon(),
+                "the email state cannot be saved: delayed notifications would not survive a restart",
+                format!(
+                    "Check that the state directory is writable and has free space: writing {} failed, and the error is in the log (journalctl -u polywan). PolyWAN keeps trying, and notifications are still sent meanwhile.",
+                    state_file.display()
+                ),
+                since.clone(),
+            )));
+        }
+        if m.unreadable {
+            found.extend(logged(Finding::new(
+                Code::EmailStateUnreadable,
+                Severity::Warning,
+                Object::daemon(),
+                "the saved email state could not be read at startup and was ignored",
+                format!(
+                    "Nothing to do: PolyWAN writes a new {} and this warning lasts until the next start. The notifications and outage records that file held are lost; the log (journalctl -u polywan) says why it could not be read.",
+                    state_file.display()
+                ),
+                since,
+            )));
+        }
+        // Each finding keeps its first `since` while it lasts.
+        let found = found
+            .into_iter()
+            .map(|f| match self.mail_findings.iter().find(|o| o.code() == f.code()) {
+                Some(old) => f.with_since(old.since().to_owned()),
+                None => f,
+            })
+            .collect();
+        replace_detected(&mut self.mail_findings, found, &mut self.pending_events);
+        self.mail_shown = m;
+        self.status_dirty = true;
     }
 
     /// Emits the events of the step in order, then publishes the status.
     fn flush_events(&mut self) {
+        self.read_mail_status();
+        self.check_outage();
         if !self.pending_events.is_empty() {
             for e in std::mem::take(&mut self.pending_events) {
                 self.bus.emit(e);
@@ -6840,6 +6971,7 @@ impl Daemon {
                 .chain(&self.manager_findings)
                 .chain(&self.endpoint_findings)
                 .chain(&self.tailscale_findings)
+                .chain(&self.mail_findings)
                 .chain(&self.unlabelled)
                 .chain(&self.undeclared)
                 .chain(&self.identity_findings)
@@ -6855,6 +6987,7 @@ impl Daemon {
             udp_recovery: self.recovery_status(),
             offload: offload.section,
             portal_login: self.portal_status(),
+            notifications: self.notifications_status(),
             selections: self
                 .cfg
                 .selections
@@ -6871,6 +7004,29 @@ impl Daemon {
                         .collect(),
                 })
                 .collect(),
+        }
+    }
+
+    /// FR-API-6's `notifications` (FR-MAIL-3, FR-MAIL-5, FR-EV-3).
+    fn notifications_status(&self) -> status::NotificationsStatus {
+        let m = &self.mail_shown;
+        status::NotificationsStatus {
+            email: self.cfg.notify.email.as_ref().map(|_| status::EmailStatus {
+                delayed: m.delayed,
+                failing_since: m.failing_since.map(crate::mail::body::time),
+                last_attempt_failed: m.last_failed,
+                state_persisted: !m.not_persisted,
+            }),
+            outage: self.outages.active().map(|start| status::OutageStatus {
+                start: crate::mail::body::time(start),
+                down: self
+                    .paths
+                    .iter()
+                    .filter(|(_, p)| !p.machine.is_up())
+                    .filter_map(|(k, _)| Some(format!("{} {}", self.cfg.uplink(k.uplink)?.name, k.family.key())))
+                    .collect(),
+            }),
+            dropped: self.bus.dropped().into_iter().collect(),
         }
     }
 

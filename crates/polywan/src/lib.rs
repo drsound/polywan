@@ -48,6 +48,7 @@ pub mod nftscan;
 pub mod notifytest;
 pub mod observer;
 pub mod offload;
+pub mod outage;
 pub mod overlay;
 pub mod plan;
 pub mod portal;

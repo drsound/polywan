@@ -140,6 +140,14 @@ impl std::fmt::Display for ResetCounts {
     }
 }
 
+/// A path that ended an outage (`outage_ended`, FR-MAIL-5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct OutagePath {
+    pub uplink: String,
+    pub family: crate::model::Family,
+}
+
 /// An event's type and its own contents (FR-EV-1).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -315,6 +323,13 @@ pub enum EventBody {
         start: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         end: Option<String>,
+        /// From the start to the end: on `CLOCK_BOOTTIME` within one boot,
+        /// by the system clock across a reboot (FR-MAIL-5).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        duration_seconds: Option<f64>,
+        /// The paths whose passed rounds ended it.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<OutagePath>,
     },
     GroupAttachmentFailed {
         #[serde(skip_serializing_if = "Option::is_none")]

@@ -60,13 +60,13 @@ impl Kind {
 
     /// The largest file of the kind that is read; a longer one is corrupt.
     /// The email state's bound is FR-MAIL-5's (its messages plus 1 MiB).
-    fn bound(self) -> u64 {
+    pub fn bound(self) -> u64 {
         const KIB: u64 = 1024;
         match self {
             // The overlay record: 16 overlays of up to 1,024 prefixes
             // (FR-KS-12).
             Kind::Manifest | Kind::Health | Kind::Overlays => 1024 * KIB,
-            Kind::Email => 4 * 1024 * KIB,
+            Kind::Email => crate::mail::WAITING_BYTES as u64 + 1024 * KIB,
             _ => 64 * KIB,
         }
     }
@@ -240,7 +240,7 @@ pub fn read_bounded_with(path: &Path, bound: u64) -> Result<Option<(Vec<u8>, std
 /// major version's header is [`Problem::Foreign`], returned with its body
 /// as far as it can be told: what follows a PolyWAN header, the whole
 /// file without one.
-pub(super) fn frame(path: &Path, kind: Kind, mut text: Vec<u8>) -> Result<Framed, (StateError, Vec<u8>)> {
+pub(crate) fn frame(path: &Path, kind: Kind, mut text: Vec<u8>) -> Result<Framed, (StateError, Vec<u8>)> {
     let foreign = |m: String, body: Vec<u8>| Err((StateError::new(path, Problem::Foreign(m)), body));
     // The header is short: a first line beyond 64 bytes is none.
     let header = text.iter().take(64).position(|b| *b == b'\n').and_then(|end| {

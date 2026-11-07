@@ -33,6 +33,8 @@ pub const DEFAULT_EMAIL_EVENTS: &[&str] = &[
     "uplink_undrained",
     "status_degraded",
     "status_recovered",
+    "outage_started",
+    "outage_ended",
 ];
 
 pub const DEFAULT_SENDMAIL: &str = "/usr/sbin/sendmail";

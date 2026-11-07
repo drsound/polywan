@@ -213,6 +213,12 @@ If a cleanup was interrupted (the unit's stop timeout of 30 s expired, the syste
 
 See [email](email.md): run `polywan notify-test`, which tests through the daemon, inside its sandbox, and prints the mail program's exit status and error output.
 
+While the mail program fails, nothing is lost: PolyWAN keeps the notifications and sends them as one `PolyWAN delayed notifications` message once it is accepted ([retries until accepted](email.md#retries-until-accepted)). The status shows it with these warnings:
+
+- `email_failing`: the last attempt failed; the status gives the number of delayed messages and since when sending fails, the log the mail program's error.
+- `email_state_not_persisted`: `state_dir/email` cannot be written (a full or read-only file system); email is still sent, but what waits would not survive a restart.
+- `email_state_unreadable`: the saved email state could not be read at startup and was ignored; shown until the next start.
+
 ## Behind a hotel or café login page
 
 A network that shows a login page first (a captive portal) lets nothing through until you log in, and a browser on a router or a laptop that also has other lines cannot reach the page, because PolyWAN sends new connections through the line that works. Open a window for the line behind the portal:
