@@ -344,6 +344,7 @@ Status and event requests are served from snapshots and never wait for the routi
       "bytes": 11893410022
     }
   },
+  "portal_login": null,
   "findings": []
 }
 ```

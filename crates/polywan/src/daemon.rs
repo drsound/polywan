@@ -26,7 +26,7 @@ use crate::doc::event::ResetCounts;
 use crate::doc::finding::logged;
 use crate::doc::{
     Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Finding, ForgetResult, HealthState, Object, ObjectKind,
-    ReloadResult, RepairedKind, SelectionReason, Severity, StartKind, StepKind, WriteResult,
+    PortalEndReason, ReloadResult, RepairedKind, SelectionReason, Severity, StartKind, StepKind, WriteResult,
 };
 use crate::events::{self, Bus, EventBody, NewEvent};
 use crate::external;
@@ -413,6 +413,11 @@ enum Pending {
         digest: Option<String>,
         findings: Vec<CheckFinding>,
     },
+    /// A portal-login window opened or extended (FR-PORTAL-1): its answer,
+    /// completed from the state once applied ([`Daemon::portal_answer`]).
+    Portal(crate::doc::answer::PortalLoginAnswer),
+    /// A portal-login window ended (FR-PORTAL-2).
+    PortalEnd { uplink: String },
 }
 
 impl Pending {
@@ -422,6 +427,8 @@ impl Pending {
             Pending::Drain { drained: true, .. } => "respond drain",
             Pending::Drain { drained: false, .. } => "respond undrain",
             Pending::Reload { .. } => "respond reload",
+            Pending::Portal(_) => "respond portal-login",
+            Pending::PortalEnd { .. } => "respond portal-login end",
         }
     }
 
@@ -429,7 +436,28 @@ impl Pending {
     /// failed: `partial`, status 200 (FR-API-3, FR-REC-5).
     fn answer(self, generation: Option<u64>, failed: Vec<FailedStep>) -> Answer {
         let partial = !failed.is_empty();
+        let result = if partial {
+            WriteResult::Partial
+        } else {
+            WriteResult::Applied
+        };
         match self {
+            Pending::Portal(mut a) => {
+                a.result = result;
+                a.generation = generation;
+                a.failed_steps = failed;
+                Answer::json(StatusCode::OK, &a)
+            }
+            Pending::PortalEnd { uplink } => Answer::json(
+                StatusCode::OK,
+                &crate::doc::answer::PortalLoginEndAnswer {
+                    result,
+                    uplink,
+                    ended: true,
+                    generation,
+                    failed_steps: failed,
+                },
+            ),
             Pending::Drain { uplink, drained, left } => Answer::json(
                 StatusCode::OK,
                 &DrainAnswer {
@@ -779,6 +807,8 @@ struct Daemon {
     marked: Vec<crate::record::Marked>,
     /// FR-KS-10's bootstrap windows.
     windows: crate::bootstrap::Windows,
+    /// FR-PORTAL-1's portal-login window.
+    portal: crate::portal::Portal,
     /// A reading of the counters is in flight, with the count of
     /// replacements dispatched when it was (a replacement resets the
     /// counters: a reading that may span one is discarded); when the next
@@ -1056,6 +1086,9 @@ struct Daemon {
     managers_reader: Option<mpsc::Sender<()>>,
     /// FR-KS-13's findings.
     connect_findings: Vec<Finding>,
+    /// FR-PORTAL-3's `portal_detected` and FR-COEX-5's
+    /// `provider_resolver_unpinned`, from the managers' view.
+    manager_findings: Vec<Finding>,
     /// The WireGuard servers given by name (FR-KS-9), the read in flight,
     /// and their findings.
     endpoint_names: Vec<crate::endpoints::Named>,
@@ -1730,6 +1763,7 @@ pub async fn run(opts: Options) -> Result<()> {
         ks_status: status::KillSwitchStatus::default(),
         marked: Vec::new(),
         windows: crate::bootstrap::Windows::default(),
+        portal: crate::portal::Portal::default(),
         counters_flight: None,
         offload_changes_dispatched: 0,
         counters_after: false,
@@ -1831,6 +1865,7 @@ pub async fn run(opts: Options) -> Result<()> {
         managers: crate::managers::View::default(),
         managers_reader: None,
         connect_findings: Vec::new(),
+        manager_findings: Vec::new(),
         endpoint_names: Vec::new(),
         endpoints_flight: None,
         endpoint_findings: Vec::new(),
@@ -5146,6 +5181,8 @@ impl Daemon {
         match action {
             Action::Drain { uplink, force } => self.start_drain(&uplink, true, force, reply, received),
             Action::Undrain { uplink } => self.start_drain(&uplink, false, false, reply, received),
+            Action::PortalLogin { uplink, length } => self.start_portal(&uplink, Some(length), reply, received),
+            Action::PortalLoginEnd { uplink } => self.start_portal(&uplink, None, reply, received),
             Action::Reload { if_digest } => {
                 self.command = Some(Active::Reloading {
                     reply,
@@ -6215,6 +6252,10 @@ impl Daemon {
         info!(uplink = %name, "{}", body.type_str());
         self.pending_events
             .push(NewEvent::new(body, format!("uplink {name} {verb}")).uplink(&name));
+        // FR-PORTAL-2: a drain ends the uplink's window.
+        if drain && let Some(e) = self.portal.end_on(&name, PortalEndReason::Drained) {
+            self.pending_events.push(e);
+        }
         self.dirty = true;
         self.command = Some(Active::Applying {
             target: None,
@@ -6227,6 +6268,172 @@ impl Daemon {
             reply,
         });
         self.intent_written();
+    }
+
+    /// FR-PORTAL-1, FR-PORTAL-2: opens or extends (`length`) the
+    /// portal-login window on `name`, or ends it (`None`); every refusal
+    /// comes before any change. A window opened, extended or ended answers
+    /// once applied, with what the state then shows (F8: the
+    /// authorisation's sentence once the table holding it is installed).
+    fn start_portal(
+        &mut self,
+        name: &str,
+        length: Option<Duration>,
+        reply: oneshot::Sender<Answer>,
+        received: Instant,
+    ) {
+        let Some(id) = self.cfg.uplinks.iter().find(|u| u.name == name).map(|u| u.id) else {
+            let _ = reply.send(Answer::error(
+                ErrorCode::NotFound,
+                format!("no uplink is named {name:?}"),
+            ));
+            return;
+        };
+        let Some(length) = length else {
+            let Some(e) = self.portal.end_on(name, PortalEndReason::Ended) else {
+                let _ = reply.send(Answer::json(
+                    StatusCode::OK,
+                    &crate::doc::answer::PortalLoginEndAnswer {
+                        result: WriteResult::Applied,
+                        uplink: name.to_owned(),
+                        ended: false,
+                        generation: None,
+                        failed_steps: Vec::new(),
+                    },
+                ));
+                return;
+            };
+            self.pending_events.push(e);
+            self.dirty = true;
+            self.command = Some(Active::Applying {
+                target: None,
+                since: received,
+                answer: Pending::PortalEnd {
+                    uplink: name.to_owned(),
+                },
+                reply,
+            });
+            return;
+        };
+        if self.drained.contains(&id) {
+            let _ = reply.send(Answer::error(
+                ErrorCode::UplinkDrained,
+                format!("{name} is drained: undrain it first (polywan undrain {name}), then open the window"),
+            ));
+            return;
+        }
+        if crate::portal::refused_by(&self.cfg) {
+            let _ = reply.send(Answer::error(
+                ErrorCode::KillSwitchExternal,
+                "the kill switch is on in external firewall mode: the firewall you manage must authorise the line's direct traffic, so PolyWAN opens no portal-login window (FR-FW-2)",
+            ));
+            return;
+        }
+        match self.portal.request(name, id, length, now_ms()) {
+            Err(crate::portal::Refusal::WindowOpen(other)) => {
+                let _ = reply.send(Answer::error(
+                    ErrorCode::WindowOpen,
+                    format!(
+                        "a portal-login window is open on {other}: end it first with polywan portal-login {other} --end"
+                    ),
+                ));
+            }
+            Ok(e) => {
+                self.pending_events.push(e);
+                self.dirty = true;
+                self.status_dirty = true;
+                let answer = self.portal_answer(name);
+                self.command = Some(Active::Applying {
+                    target: None,
+                    since: received,
+                    answer: Pending::Portal(answer),
+                    reply,
+                });
+            }
+        }
+    }
+
+    /// The families the window on uplink `id` routes, and those it does
+    /// not with their path's readiness reason (FR-PORTAL-1).
+    fn portal_families(&self, id: UplinkId) -> (Vec<Family>, Vec<crate::doc::answer::PortalSuspended>) {
+        let (mut routed, mut suspended) = (Vec::new(), Vec::new());
+        let Some(u) = self.cfg.uplink(id) else {
+            return (routed, suspended);
+        };
+        for family in u.families().filter(|f| self.cfg.manages(*f)) {
+            let key = PathKey { uplink: id, family };
+            match self.paths.get(&key) {
+                Some(p) if p.machine.is_ready() => routed.push(family),
+                p => suspended.push(crate::doc::answer::PortalSuspended {
+                    family,
+                    reason: p.map_or("startup", |p| p.machine.reason().as_str()).to_owned(),
+                }),
+            }
+        }
+        (routed, suspended)
+    }
+
+    /// With the kill switch on in managed mode: whether the installed
+    /// table holds the window's authorisation, unexpired (FR-KS-4, read
+    /// from the applied routing only, CG-R12); `None` without it.
+    fn portal_authorised(&self, id: UplinkId) -> Option<bool> {
+        crate::portal::authorises(&self.cfg).then(|| {
+            self.applied_routing()
+                .windows
+                .is_some_and(|w| w.contains_key(&nft::portal_set(id)))
+        })
+    }
+
+    /// The answer of a window opened or extended on `uplink`, as the state
+    /// shows it now (FR-PORTAL-1).
+    fn portal_answer(&self, uplink: &str) -> crate::doc::answer::PortalLoginAnswer {
+        let now = now_ms();
+        let w = self.portal.window().filter(|w| w.uplink == uplink);
+        let (routed, suspended) = w.map(|w| self.portal_families(w.id)).unwrap_or_default();
+        crate::doc::answer::PortalLoginAnswer {
+            result: WriteResult::Applied,
+            uplink: uplink.to_owned(),
+            end: crate::portal::wall(w.map_or(now, |w| w.end_ms), now),
+            routed,
+            suspended,
+            direct_traffic_allowed: w.and_then(|w| self.portal_authorised(w.id)),
+            generation: None,
+            failed_steps: Vec::new(),
+        }
+    }
+
+    /// FR-API-6's `portal_login` (FR-PORTAL-3).
+    fn portal_status(&self) -> Option<status::PortalStatus> {
+        let w = self.portal.window()?;
+        let a = self.portal_answer(&w.uplink);
+        Some(status::PortalStatus {
+            uplink: a.uplink,
+            end: a.end,
+            routed: a.routed,
+            suspended: a.suspended,
+            direct_traffic: a
+                .direct_traffic_allowed
+                .filter(|allowed| *allowed)
+                .map(|_| "direct traffic through this line allowed for the portal-login window".to_owned()),
+        })
+    }
+
+    /// FR-PORTAL-2: the window ends at its end on `CLOCK_BOOTTIME`, also
+    /// when a suspend passed it.
+    fn check_portal(&mut self) {
+        if let Some(e) = self.portal.expire(now_ms()) {
+            self.pending_events.push(e);
+            self.dirty = true;
+            self.status_dirty = true;
+        }
+    }
+
+    /// The windows of the table (FR-KS-4, FR-KS-10): the bootstrap windows
+    /// and the portal-login window's authorisation.
+    fn table_windows(&self) -> Vec<nft::Window> {
+        let mut v = self.windows.windows();
+        v.extend(self.portal.nft_window(&self.cfg));
+        v
     }
 
     /// Answers the command in progress once applied, or once it waited too
@@ -6263,6 +6470,11 @@ impl Daemon {
         }) = self.command.take()
         else {
             return;
+        };
+        // A window's answer says what the state shows once applied.
+        let answer = match answer {
+            Pending::Portal(a) => Pending::Portal(self.portal_answer(&a.uplink)),
+            other => other,
         };
         let answer = if applied {
             // AS-46: a crash can be injected right before the answer.
@@ -6473,6 +6685,7 @@ impl Daemon {
                 .chain(&self.route_findings)
                 .chain(&self.socket_findings)
                 .chain(&self.connect_findings)
+                .chain(&self.manager_findings)
                 .chain(&self.endpoint_findings)
                 .chain(&self.tailscale_findings)
                 .chain(&self.unlabelled)
@@ -6489,6 +6702,7 @@ impl Daemon {
             kill_switch: self.kill_switch_status(),
             udp_recovery: self.recovery_status(),
             offload: offload.section,
+            portal_login: self.portal_status(),
             selections: self
                 .cfg
                 .selections
@@ -6551,14 +6765,68 @@ impl Daemon {
 
     /// The managers' reader read NetworkManager (design note 9 D14).
     fn managers_read(&mut self, v: crate::managers::View) {
+        let portals = |v: &crate::managers::View| -> BTreeSet<String> {
+            v.network_manager
+                .as_ref()
+                .and_then(|n| n.devices.as_ref())
+                .into_iter()
+                .flatten()
+                .filter(|(_, d)| d.portal())
+                .map(|(i, _)| i.clone())
+                .collect()
+        };
         if self.managers.network_manager.as_ref().and_then(|n| n.ppp.as_ref())
             != v.network_manager.as_ref().and_then(|n| n.ppp.as_ref())
+            // FR-PROBE-6: `ping_unanswered` waits for no portal.
+            || portals(&self.managers) != portals(&v)
         {
             // FR-OFL-3's identification of the PPP devices.
             self.dirty = true;
         }
         self.managers = v;
         self.refresh_connect();
+        self.refresh_managers();
+    }
+
+    /// The uplink's device as NetworkManager shows it (by its current IP
+    /// interface, PK12-D12); `None` when unknown.
+    fn nm_device(&self, uplink: UplinkId) -> Option<&crate::managers::Device> {
+        let name = self.identification.uplink(uplink)?;
+        self.managers.network_manager.as_ref()?.devices.as_ref()?.get(name)
+    }
+
+    /// FR-PORTAL-3's `portal_detected` and FR-COEX-5's
+    /// `provider_resolver_unpinned`, from the managers' view and the
+    /// current identification: at each read and each pass.
+    fn refresh_managers(&mut self) {
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let mut found = Vec::new();
+        for u in &self.cfg.uplinks {
+            if self.nm_device(u.id).is_some_and(crate::managers::Device::portal) {
+                let (summary, detail) = crate::portal::detected_texts(&u.name);
+                found.extend(logged(Finding::new(
+                    Code::PortalDetected,
+                    Severity::Info,
+                    Object::new(ObjectKind::Uplink, &u.name),
+                    summary,
+                    detail,
+                    since.clone(),
+                )));
+            }
+        }
+        for (id, servers) in crate::managers::unpinned(&self.cfg, &self.identification, &self.system, &self.managers) {
+            let Some(u) = self.cfg.uplink(id) else { continue };
+            let (summary, detail) = crate::managers::unpinned_texts(&u.name, &servers);
+            found.extend(logged(Finding::new(
+                Code::ProviderResolverUnpinned,
+                Severity::Info,
+                Object::new(ObjectKind::Uplink, &u.name),
+                summary,
+                detail,
+                since.clone(),
+            )));
+        }
+        self.status_dirty |= replace_detected(&mut self.manager_findings, found, &mut self.pending_events);
     }
 
     /// FR-KS-13's findings: NetworkManager's connectivity check under the
@@ -6879,6 +7147,14 @@ impl Daemon {
             ..self.ks_status.clone()
         };
         st.bootstrap = self.windows.status(&self.cfg, now_ms());
+        st.portal_login = self
+            .portal
+            .window()
+            .filter(|w| self.portal_authorised(w.id) == Some(true))
+            .map(|w| status::KillSwitchPortal {
+                uplink: w.uplink.clone(),
+                until: crate::portal::wall(w.end_ms, now_ms()),
+            });
         if let (Some(f), Some(state)) = (self.tailscale_findings.first(), &self.tailscale.state) {
             let overlay = f.object().name.as_str().to_owned();
             st.tailscale = Some(status::TailscaleStatus {
@@ -7307,8 +7583,12 @@ impl Daemon {
         self.reschedule();
         self.finish_resume();
         input.interfaces = Input::current_interfaces(&self.cfg, &self.identification);
+        // FR-PORTAL-1: the window's uplink, routed by T + 96 per family
+        // while its path is ready.
+        input.portal = self.portal.uplink();
         input.vpn_default = self.observe_vpn_default();
         self.observe_detections();
+        self.refresh_managers();
         self.dispatch_sockets();
         input
     }
@@ -7413,6 +7693,9 @@ impl Daemon {
         self.paths
             .iter()
             .filter(|(_, p)| p.batch.succeeded() && p.ready_down())
+            // While NetworkManager reports a portal for the device, the
+            // portal explains it (FR-PORTAL-3); unknown counts as none.
+            .filter(|(key, _)| !self.nm_device(key.uplink).is_some_and(crate::managers::Device::portal))
             .filter_map(|(key, _)| {
                 let u = self.cfg.uplink(key.uplink)?;
                 let targets: Vec<std::net::IpAddr> = u
@@ -7696,8 +7979,8 @@ impl Daemon {
                 (*k, input)
             })
             .collect();
-        // The portal-login window's uplink joins in package 12c.
-        let roles = select::roles(&self.cfg, &inputs, &self.active, None);
+        // FR-PORTAL-2: the window's uplink's ready paths are in use.
+        let roles = select::roles(&self.cfg, &inputs, &self.active, self.portal.uplink());
         let suspected: BTreeSet<Family> = roles
             .iter()
             .filter(|(k, r)| **r == Role::InUse && self.paths.get(k).is_some_and(|p| suspected(&p.machine)))
@@ -10851,6 +11134,10 @@ impl Daemon {
         }
         let closed = self.windows.reload(&self.cfg, &new);
         self.pending_events.extend(closed);
+        // FR-COEX-5: the file sources are read again at a reload.
+        if let Some(r) = &self.managers_reader {
+            let _ = r.try_send(());
+        }
         // FR-UDP-1: a path the reload removes (its uplink, or that family
         // on it) counts as failed, evaluated without the delay; every
         // failed path is evaluated again, and the evaluation in flight
@@ -10876,6 +11163,11 @@ impl Daemon {
         self.recovery.reloaded();
         self.cancel_recovery();
         self.cfg = new;
+        // FR-PORTAL-1, FR-PORTAL-2: a reload keeps the window unless it
+        // removes its uplink or would refuse it.
+        if let Some(e) = self.portal.reload(&self.cfg, &self.drained) {
+            self.pending_events.push(e);
+        }
         // The new configuration's identification before anything reads it
         // (FR-DISC-1; Fable PK12A-F4): what a reload removed leaves the
         // barrier.

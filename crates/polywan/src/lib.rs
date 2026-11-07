@@ -50,6 +50,7 @@ pub mod observer;
 pub mod offload;
 pub mod overlay;
 pub mod plan;
+pub mod portal;
 pub mod probe;
 pub mod quality;
 pub mod ra;

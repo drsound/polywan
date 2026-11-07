@@ -133,7 +133,7 @@ pub fn record_missing_texts(path: &std::path::Path, why: &str, until: SystemTime
 }
 
 /// The wall-clock time of `ms` on `CLOCK_BOOTTIME`, seen at `now_ms`.
-fn wall(ms: u64, now_ms: u64) -> SystemTime {
+pub(crate) fn wall(ms: u64, now_ms: u64) -> SystemTime {
     let now = SystemTime::now();
     if ms >= now_ms {
         now + Duration::from_millis(ms - now_ms)

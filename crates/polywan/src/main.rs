@@ -111,6 +111,13 @@ fn main() -> ExitCode {
             Command::Status { json, socket } => polywan::cli::status(&socket, json).await,
             Command::Drain { name, force, socket } => polywan::cli::drain(&socket, &name, true, force).await,
             Command::Undrain { name, socket } => polywan::cli::drain(&socket, &name, false, false).await,
+            Command::PortalLogin {
+                uplink,
+                length,
+                end,
+                json,
+                socket,
+            } => polywan::cli::portal_login(&socket, &uplink, length.as_deref(), end, json).await,
             Command::Events { follow, json, socket } => polywan::cli::events(&socket, follow, json).await,
         }
     });

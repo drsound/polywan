@@ -257,6 +257,19 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
         vec![(String::new(), flag(status.offload.state == "active"))],
     );
     family(
+        "polywan_portal_login_active",
+        "gauge",
+        "1 while the uplink's portal-login window is open (FR-PORTAL-1).",
+        status
+            .uplinks
+            .iter()
+            .map(|u| {
+                let open = status.portal_login.as_ref().is_some_and(|p| p.uplink == u.name);
+                (format!("uplink=\"{}\"", label(&u.name)), flag(open))
+            })
+            .collect(),
+    );
+    family(
         "polywan_offload_retirements_total",
         "counter",
         "Completed retirements of the accelerated connections, by the cause of their batch (FR-OFL-5).",

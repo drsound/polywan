@@ -172,6 +172,16 @@ pub enum Action {
     Undrain {
         uplink: String,
     },
+    /// `POST /v1/uplinks/{name}/portal-login` (FR-PORTAL-1): the window's
+    /// length, checked by the API.
+    PortalLogin {
+        uplink: String,
+        length: Duration,
+    },
+    /// `POST /v1/uplinks/{name}/portal-login/end` (FR-PORTAL-2).
+    PortalLoginEnd {
+        uplink: String,
+    },
     /// `POST /v1/forget` (FR-MARK-4).
     Forget {
         kind: crate::config::BindingKind,
@@ -702,6 +712,8 @@ fn document<T: Document>(code: StatusCode, document: &T) -> Reply {
 enum Op {
     Drain,
     Undrain,
+    PortalLogin,
+    PortalLoginEnd,
 }
 
 /// The endpoints of the API and of the metrics.
@@ -732,6 +744,8 @@ impl Route {
                 let op = match op {
                     "drain" => Op::Drain,
                     "undrain" => Op::Undrain,
+                    "portal-login" => Op::PortalLogin,
+                    "portal-login/end" => Op::PortalLoginEnd,
                     _ => return None,
                 };
                 if name.is_empty() {
@@ -810,6 +824,11 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
                     force: body.force,
                 },
                 Op::Undrain => Action::Undrain { uplink },
+                Op::PortalLogin => Action::PortalLogin {
+                    uplink,
+                    length: body.length.unwrap_or(crate::portal::DEFAULT),
+                },
+                Op::PortalLoginEnd => Action::PortalLoginEnd { uplink },
             };
             command(action, shared).await
         }
@@ -824,7 +843,7 @@ async fn read_body(req: Request<Incoming>, route: &Route) -> Result<Body, (Error
         Ok(b) => b.to_bytes(),
         Err(_) => return Err((ErrorCode::TooLarge, "request body too large".to_owned())),
     };
-    parse_body(route, &body).map_err(|e| (ErrorCode::InvalidBody, e))
+    parse_body(route, &body)
 }
 
 /// A command goes to the State task, the answer comes back before the
@@ -895,11 +914,46 @@ struct Body {
     forget: Option<(crate::config::BindingKind, String)>,
     /// A reset's uplink and `dry_run` (FR-UDP-6).
     reset: (Option<String>, bool),
+    /// A portal-login window's length (FR-PORTAL-1).
+    length: Option<Duration>,
 }
 
-/// The body of a write endpoint: only a drain, a reload, a forget and a
-/// reset take one; whitespace is no body.
-fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
+/// The body of a write endpoint: only a drain, a portal-login window, a
+/// reload, a forget and a reset take one; whitespace is no body. A
+/// malformed body is `invalid_body`, a window's length out of its range
+/// `invalid_duration` (FR-API-3).
+fn parse_body(route: &Route, body: &[u8]) -> Result<Body, (ErrorCode, String)> {
+    parse_body_text(route, body).map_err(|e| (ErrorCode::InvalidBody, e))?
+}
+
+fn parse_body_text(route: &Route, body: &[u8]) -> Result<Result<Body, (ErrorCode, String)>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PortalBody {
+        #[serde(rename = "for")]
+        length: Option<String>,
+    }
+    if let Route::Uplink {
+        op: Op::PortalLogin, ..
+    } = route
+    {
+        let text = if body.iter().all(u8::is_ascii_whitespace) {
+            None
+        } else {
+            let b: PortalBody = serde_json::from_slice(body).map_err(|e| format!("body: {e}"))?;
+            b.length
+        };
+        return Ok(crate::portal::length(text.as_deref())
+            .map(|d| Body {
+                length: Some(d),
+                ..Body::default()
+            })
+            .map_err(|e| (ErrorCode::InvalidDuration, e)));
+    }
+    parse_plain_body(route, body).map(Ok)
+}
+
+fn parse_plain_body(route: &Route, body: &[u8]) -> Result<Body, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct DrainBody {
@@ -1102,6 +1156,36 @@ mod tests {
             (&[Role::Metrics][..], Method::GET)
         );
         assert_eq!(Route::parse("/v1/nothing"), None);
+        // FR-API-3: the portal-login window's two endpoints.
+        assert!(control("/v1/uplinks/wifi/portal-login"));
+        assert_eq!(
+            Route::parse("/v1/uplinks/wifi/portal-login/end"),
+            Some(Route::Uplink {
+                name: "wifi".into(),
+                op: Op::PortalLoginEnd
+            })
+        );
+        assert!(!control("/v1/uplinks/wifi/portal-login/start"));
+    }
+
+    /// FR-API-3, AS-84: a window's length, 5 min by default, from 10 s to
+    /// 30 min; out of range `invalid_duration`, malformed `invalid_body`.
+    #[test]
+    fn portal_login_bodies_are_parsed() {
+        let portal = Route::Uplink {
+            name: "wifi".into(),
+            op: Op::PortalLogin,
+        };
+        let length = |b: &[u8]| parse_body(&portal, b).map(|b| b.length);
+        assert_eq!(length(b""), Ok(Some(Duration::from_secs(300))));
+        assert_eq!(length(br#"{"for": "90s"}"#), Ok(Some(Duration::from_secs(90))));
+        assert_eq!(length(br#"{}"#), Ok(Some(Duration::from_secs(300))));
+        for bad in [&br#"{"for": "5s"}"#[..], br#"{"for": "31m"}"#, br#"{"for": "soon"}"#] {
+            assert_eq!(length(bad).map_err(|e| e.0), Err(ErrorCode::InvalidDuration));
+        }
+        for bad in [&br#"{"for": 60}"#[..], br#"{"until": "5m"}"#, b"x"] {
+            assert_eq!(length(bad).map_err(|e| e.0), Err(ErrorCode::InvalidBody));
+        }
     }
 
     #[test]

@@ -66,6 +66,53 @@ pub struct DrainAnswer {
     pub strategies_without_candidates: Vec<StrategyWithoutCandidates>,
 }
 
+/// The answer of `portal-login` (FR-PORTAL-1, FR-API-3), once the window
+/// is applied: its end, the families it routes, those suspended with the
+/// reason their path is not ready, and, with the kill switch on, whether
+/// the line's direct traffic is authorised for the window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PortalLoginAnswer {
+    pub result: WriteResult,
+    pub uplink: String,
+    /// The window's end (RFC 3339, UTC).
+    pub end: String,
+    pub routed: Vec<crate::model::Family>,
+    pub suspended: Vec<PortalSuspended>,
+    /// With the kill switch on: whether the table authorising the line's
+    /// direct traffic for the window is installed (FR-KS-4); absent with
+    /// the kill switch off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_traffic_allowed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed_steps: Vec<FailedStep>,
+}
+
+/// A family the window does not route while its path is not ready
+/// (FR-PORTAL-1), with the path's readiness reason (FR-HEALTH-4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PortalSuspended {
+    pub family: crate::model::Family,
+    pub reason: String,
+}
+
+/// The answer of `portal-login --end` (FR-PORTAL-2, FR-API-3): whether a
+/// window was ended; without one on that uplink, `ended` is false.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PortalLoginEndAnswer {
+    pub result: WriteResult,
+    pub uplink: String,
+    pub ended: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed_steps: Vec<FailedStep>,
+}
+
 /// A strategy left without candidates in a family (FR-SEL-4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

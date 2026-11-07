@@ -111,6 +111,27 @@ pub enum Command {
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_API_SOCKET)]
         socket: PathBuf,
     },
+    /// Open, extend or end the portal-login window on an uplink, so that a
+    /// browser reaches a captive portal's login page through it (through
+    /// the control socket).
+    PortalLogin {
+        /// The uplink's name.
+        #[arg(value_name = "UPLINK")]
+        uplink: String,
+        /// How long the window lasts, from 10s to 30m (default 5m); a
+        /// window already open on the uplink is extended, never shortened.
+        #[arg(long = "for", value_name = "DURATION", conflicts_with = "end")]
+        length: Option<String>,
+        /// End the window.
+        #[arg(long)]
+        end: bool,
+        /// Print the answer as one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// The control socket.
+        #[arg(long, value_name = "PATH", default_value = config::DEFAULT_API_SOCKET)]
+        socket: PathBuf,
+    },
     /// Undrain an uplink.
     Undrain {
         /// The uplink's name.

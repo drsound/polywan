@@ -554,6 +554,83 @@ pub async fn drain(socket: &Path, name: &str, drain: bool, force: bool) -> Resul
     Ok(())
 }
 
+/// `portal-login` (FR-PORTAL-1, FR-PORTAL-2, FR-API-3): opens, extends or
+/// ends the window; complete once applied.
+pub async fn portal_login(socket: &Path, uplink: &str, length: Option<&str>, end: bool, json: bool) -> Result<()> {
+    if !crate::config::valid_uplink_name(uplink) {
+        bail!("{uplink:?} is not an uplink name");
+    }
+    let (path, body) = if end {
+        (format!("/v1/uplinks/{uplink}/portal-login/end"), None)
+    } else {
+        (
+            format!("/v1/uplinks/{uplink}/portal-login"),
+            length.map(|l| serde_json::json!({ "for": l }).to_string()),
+        )
+    };
+    let (status, v) = post(socket, &path, body, api::DEADLINE)
+        .await
+        .with_context(|| socket.display().to_string())?;
+    if status != StatusCode::OK {
+        bail!(
+            "portal-login {uplink}: {}: {}",
+            v["error"]["code"].as_str().unwrap_or(status.as_str()),
+            error_text(&v)
+        );
+    }
+    if json {
+        crate::say!("{v}");
+    } else if end {
+        if v["ended"].as_bool() == Some(true) {
+            crate::say!("portal-login window on {uplink} ended");
+        } else {
+            crate::say!("no portal-login window was open on {uplink}");
+        }
+    } else {
+        crate::say!(
+            "portal-login window on {uplink} open until {}",
+            v["end"].as_str().unwrap_or("?")
+        );
+        let routed: Vec<&str> = v["routed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !routed.is_empty() {
+            crate::say!(
+                "new connections that no policy claims go through {uplink} for {}",
+                routed.join(" and ")
+            );
+        }
+        for s in v["suspended"].as_array().into_iter().flatten() {
+            crate::say!(
+                "{} waits until {uplink}'s path is ready (now: {})",
+                s["family"].as_str().unwrap_or("?"),
+                s["reason"].as_str().unwrap_or("?")
+            );
+        }
+        match v["direct_traffic_allowed"].as_bool() {
+            Some(true) => crate::say!("the kill switch allows direct traffic through {uplink} for the window"),
+            Some(false) => crate::say!(
+                "the kill switch does not allow direct traffic through {uplink} yet: PolyWAN is still applying it"
+            ),
+            None => {}
+        }
+        if v["result"] != "applied" {
+            bail!(
+                "portal-login {uplink}: {}: failed steps: {}",
+                v["result"].as_str().unwrap_or("unknown"),
+                failed_steps(&v["failed_steps"])
+            );
+        }
+        crate::say!(
+            "open an ordinary http:// page in a browser to reach the login page; end the window with polywan portal-login {uplink} --end"
+        );
+    }
+    Ok(())
+}
+
 /// `reload` (FR-API-3, FR-CFG-8, FR-CFG-9): the findings, or the applied
 /// generation; with `if_digest`, only if the file still has that digest;
 /// with `json`, FR-CFG-8's object.

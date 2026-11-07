@@ -75,6 +75,8 @@ documents! {
     "NotifyTestAnswer": crate::notifytest::Answer,
     "ErrorBody": super::answer::ErrorBody,
     "DrainAnswer": super::answer::DrainAnswer,
+    "PortalLoginAnswer": super::answer::PortalLoginAnswer,
+    "PortalLoginEndAnswer": super::answer::PortalLoginEndAnswer,
     "ForgetAnswer": super::answer::ForgetAnswer,
     "ResetAnswer": super::answer::ResetAnswer,
     "LaunchAnswer": super::answer::LaunchAnswer,

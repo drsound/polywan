@@ -1865,6 +1865,22 @@
       ],
       "type": "object"
     },
+    "KillSwitchPortal": {
+      "properties": {
+        "until": {
+          "description": "The authorisation's end (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "uplink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uplink",
+        "until"
+      ],
+      "type": "object"
+    },
     "KillSwitchStatus": {
       "description": "The kill switch: its stages' counts, what it blocked, the local\nnetworks it lets through.",
       "properties": {
@@ -1903,6 +1919,17 @@
           },
           "description": "Per rejecting stage (`forward`, `output`), the rejected packets not\nrepresented in the current record: the stage's counters less the\nrecord's elements' counters, of the same table, approximate (a full\nrecord keeps its destinations; elements expire 10 minutes after\ntheir last packet).",
           "type": "object"
+        },
+        "portal_login": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KillSwitchPortal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The portal-login window's authorisation while it lasts (FR-KS-4):\nits uplink and end, once the table holding it is installed."
         },
         "stages": {
           "additionalProperties": {
@@ -2593,6 +2620,96 @@
       ],
       "type": "string"
     },
+    "PortalLoginAnswer": {
+      "description": "The answer of `portal-login` (FR-PORTAL-1, FR-API-3), once the window\nis applied: its end, the families it routes, those suspended with the\nreason their path is not ready, and, with the kill switch on, whether\nthe line's direct traffic is authorised for the window.",
+      "properties": {
+        "direct_traffic_allowed": {
+          "description": "With the kill switch on: whether the table authorising the line's\ndirect traffic for the window is installed (FR-KS-4); absent with\nthe kill switch off.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "end": {
+          "description": "The window's end (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "failed_steps": {
+          "items": {
+            "$ref": "#/$defs/FailedStep"
+          },
+          "type": "array"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/WriteResult"
+        },
+        "routed": {
+          "items": {
+            "$ref": "#/$defs/Family"
+          },
+          "type": "array"
+        },
+        "suspended": {
+          "items": {
+            "$ref": "#/$defs/PortalSuspended"
+          },
+          "type": "array"
+        },
+        "uplink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "uplink",
+        "end",
+        "routed",
+        "suspended"
+      ],
+      "type": "object"
+    },
+    "PortalLoginEndAnswer": {
+      "description": "The answer of `portal-login --end` (FR-PORTAL-2, FR-API-3): whether a\nwindow was ended; without one on that uplink, `ended` is false.",
+      "properties": {
+        "ended": {
+          "type": "boolean"
+        },
+        "failed_steps": {
+          "items": {
+            "$ref": "#/$defs/FailedStep"
+          },
+          "type": "array"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/WriteResult"
+        },
+        "uplink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "uplink",
+        "ended"
+      ],
+      "type": "object"
+    },
     "PortalStartReason": {
       "description": "Values of `PortalStartReason` (SPEC.md).",
       "enum": [
@@ -2600,6 +2717,60 @@
         "extended"
       ],
       "type": "string"
+    },
+    "PortalStatus": {
+      "description": "The open portal-login window (FR-PORTAL-3).",
+      "properties": {
+        "direct_traffic": {
+          "description": "With the kill switch on: \"direct traffic through this line allowed\nfor the portal-login window\", once the table that authorises it is\ninstalled (FR-KS-4); absent with the kill switch off.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end": {
+          "description": "Its end (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "routed": {
+          "items": {
+            "$ref": "#/$defs/Family"
+          },
+          "type": "array"
+        },
+        "suspended": {
+          "items": {
+            "$ref": "#/$defs/PortalSuspended"
+          },
+          "type": "array"
+        },
+        "uplink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uplink",
+        "end",
+        "routed",
+        "suspended"
+      ],
+      "type": "object"
+    },
+    "PortalSuspended": {
+      "description": "A family the window does not route while its path is not ready\n(FR-PORTAL-1), with the path's readiness reason (FR-HEALTH-4).",
+      "properties": {
+        "family": {
+          "$ref": "#/$defs/Family"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "family",
+        "reason"
+      ],
+      "type": "object"
     },
     "PreviousRun": {
       "description": "Values of `PreviousRun` (SPEC.md).",
@@ -3210,6 +3381,17 @@
           },
           "type": "array"
         },
+        "portal_login": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PortalStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "FR-API-6's `portal_login`: the open window (FR-PORTAL-3), or none."
+        },
         "reasons": {
           "items": {
             "type": "string"
@@ -3277,6 +3459,7 @@
         "udp_recovery",
         "downlinks",
         "offload",
+        "portal_login",
         "uptime_seconds"
       ],
       "type": "object"

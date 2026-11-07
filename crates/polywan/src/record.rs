@@ -829,6 +829,7 @@ impl Tracker {
             not_recorded,
             local_networks: Vec::new(),
             bootstrap: Vec::new(),
+            portal_login: None,
             tailscale: None,
         }
     }

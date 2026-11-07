@@ -49,6 +49,24 @@ pub struct Status {
     pub downlinks: Vec<DownlinkStatus>,
     /// FR-API-6's `offload` (FR-OFL-1, FR-OFL-7, FR-OFL-9, PLAT-6).
     pub offload: OffloadStatus,
+    /// FR-API-6's `portal_login`: the open window (FR-PORTAL-3), or none.
+    pub portal_login: Option<PortalStatus>,
+}
+
+/// The open portal-login window (FR-PORTAL-3).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PortalStatus {
+    pub uplink: String,
+    /// Its end (RFC 3339, UTC).
+    pub end: String,
+    pub routed: Vec<crate::model::Family>,
+    pub suspended: Vec<crate::doc::answer::PortalSuspended>,
+    /// With the kill switch on: "direct traffic through this line allowed
+    /// for the portal-login window", once the table that authorises it is
+    /// installed (FR-KS-4); absent with the kill switch off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_traffic: Option<String>,
 }
 
 /// Flow offload's state, its reasons and its retirements.
@@ -250,10 +268,22 @@ pub struct KillSwitchStatus {
     /// Per opted-in overlay, its DNS bootstrap window: open with its end, or
     /// closed with when the next may open (FR-KS-10).
     pub bootstrap: Vec<crate::bootstrap::WindowStatus>,
+    /// The portal-login window's authorisation while it lasts (FR-KS-4):
+    /// its uplink and end, once the table holding it is installed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portal_login: Option<KillSwitchPortal>,
     /// A Tailscale overlay's tailscaled while it has not connected for more
     /// than a minute (FR-KS-9).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tailscale: Option<TailscaleStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct KillSwitchPortal {
+    pub uplink: String,
+    /// The authorisation's end (RFC 3339, UTC).
+    pub until: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

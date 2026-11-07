@@ -359,6 +359,26 @@ mod tests {
                     last_resort: polywan::config::LastResort::Block,
                 }],
             }),
+            doc(&PortalLoginAnswer {
+                result: WriteResult::Applied,
+                uplink: "wifi".into(),
+                end: "2026-10-22T10:05:00.000Z".into(),
+                routed: vec![polywan::model::Family::V4],
+                suspended: vec![polywan::doc::answer::PortalSuspended {
+                    family: polywan::model::Family::V6,
+                    reason: "carrier_lost".into(),
+                }],
+                direct_traffic_allowed: Some(true),
+                generation: Some(12),
+                failed_steps: Vec::new(),
+            }),
+            doc(&PortalLoginEndAnswer {
+                result: WriteResult::Applied,
+                uplink: "wifi".into(),
+                ended: true,
+                generation: Some(13),
+                failed_steps: Vec::new(),
+            }),
             doc(&ForgetAnswer {
                 result: ForgetResult::Released,
                 kind: polywan::config::BindingKind::Uplink,

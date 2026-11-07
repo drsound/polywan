@@ -8,8 +8,18 @@
 //! shortly after a `PropertiesChanged` signal of its main interface; no
 //! method that changes state is ever called. A missing bus, an absent
 //! NetworkManager, a failed call or an expired deadline make the view
-//! unknown, which raises nothing. Package 12 adds the devices'
-//! connectivity and systemd-resolved's servers.
+//! unknown, which raises nothing.
+//!
+//! Package 12 (design note 12 D11, PK12-D12, D13, D18) adds each
+//! NetworkManager device's connectivity (FR-PORTAL-3, FR-PROBE-6) and DNS
+//! servers, systemd-resolved's per-link servers (`DNSEx`, `DNS` before
+//! v247), and the per-interface records of the file sources: Debian's
+//! resolvconf, openresolv, dhcpcd without resolvconf, and pppd's
+//! `usepeerdns` file (FR-COEX-5). The files are read with the trusted
+//! reads, at every read the State asks for (full reconciliations, reloads)
+//! and with each bus read, also without a bus. Every source fails on its
+//! own: one unreadable leaves the others. The State attributes what is read
+//! to uplinks ([`attribute`]); the reader knows no configuration.
 //!
 //! The active connections give FR-OFL-3's identification of PPP devices
 //! (owner O6): each activated connection's current IP interface, PPPoE
@@ -17,20 +27,62 @@
 //! type not PPPoE. The State asks for a read at each link or address
 //! change of a PPP device, so that a line coming up is identified.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+use std::path::Path;
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
+use crate::config::Resolved;
+use crate::identify::{Block, Identification};
 use crate::inbox::Item;
+use crate::model::{Family, UplinkId};
 use crate::offload::ppp::Finding;
+use crate::system::System;
 
 /// The system bus's socket: without it, nothing is read.
 pub const SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
+const NM_DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+const RESOLVED: &str = "org.freedesktop.resolve1";
+const RESOLVED_PATH: &str = "/org/freedesktop/resolve1";
+const RESOLVED_MANAGER: &str = "org.freedesktop.resolve1.Manager";
+
+/// The file sources (design note 12 D11, PK12-D13): Debian's resolvconf
+/// records, openresolv's, dhcpcd's own when no resolvconf runs, each one
+/// file per record named after its interface; pppd's `usepeerdns` file,
+/// which names none.
+pub const RESOLVCONF_DIR: &str = "/run/resolvconf/interface";
+pub const OPENRESOLV_DIR: &str = "/run/resolvconf/interfaces";
+pub const DHCPCD_DIR: &str = "/run/dhcpcd/hook-state/resolv.conf";
+pub const PPP_FILE: &str = "/etc/ppp/resolv.conf";
+
+/// The records' suffixes after an interface's name, as their producers
+/// write them (PK12-D18): dhclient's Debian hooks (`.dhclient`,
+/// `.ip6.dhclient`), ifupdown (`.inet`, `.inet6`), dhcpcd (`.dhcp`,
+/// `.dhcp6`, `.ra`), pppd's Debian hook (`.pppd`); openresolv's hooks write
+/// the bare name.
+pub const SUFFIXES: [&str; 8] = [
+    "dhclient",
+    "ip6.dhclient",
+    "inet",
+    "inet6",
+    "dhcp",
+    "dhcp6",
+    "ra",
+    "pppd",
+];
+
+/// A record's bound, the records of one directory, the servers of one
+/// source and the devices read.
+const RECORD_BYTES: u64 = 16 * 1024;
+const RECORDS: usize = 128;
+const SERVERS: usize = 16;
+const NM_DEVICES: usize = 256;
 
 /// IMPL-12's deadline of each call.
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -39,14 +91,66 @@ const DEADLINE: Duration = Duration::from_secs(10);
 /// (the signals of one change come together).
 const SETTLE: Duration = Duration::from_millis(200);
 
-/// What NetworkManager shows: its connectivity check settings, and the
-/// PPP devices of its activated connections by interface name (`None` when
-/// they could not be read).
+/// What NetworkManager shows: its connectivity check settings, the PPP
+/// devices of its activated connections by interface name, and its devices
+/// by IP interface (each `None` when it could not be read).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetworkManager {
     pub check_available: bool,
     pub check_enabled: bool,
     pub ppp: Option<BTreeMap<String, Finding>>,
+    pub devices: Option<BTreeMap<String, Device>>,
+}
+
+/// `NMConnectivityState`: the result of NetworkManager's last check on a
+/// device and family (NetworkManager 1.16 and later).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Connectivity {
+    #[default]
+    Unknown,
+    None,
+    Portal,
+    Limited,
+    Full,
+}
+
+impl Connectivity {
+    fn of(v: u32) -> Connectivity {
+        match v {
+            1 => Connectivity::None,
+            2 => Connectivity::Portal,
+            3 => Connectivity::Limited,
+            4 => Connectivity::Full,
+            _ => Connectivity::Unknown,
+        }
+    }
+}
+
+/// A NetworkManager device: its connectivity per family and the DNS
+/// servers of its IP configurations.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Device {
+    pub ip4: Connectivity,
+    pub ip6: Connectivity,
+    pub servers: Vec<IpAddr>,
+}
+
+impl Device {
+    /// FR-PORTAL-3: the device is behind a captive portal (`portal`, never
+    /// `limited`, which the kill switch causes, CG-R11).
+    pub fn portal(&self) -> bool {
+        self.ip4 == Connectivity::Portal || self.ip6 == Connectivity::Portal
+    }
+}
+
+/// The per-interface records of the file sources, by record name, and
+/// pppd's file (FR-COEX-5); a source that could not be read is absent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Files {
+    pub records: BTreeMap<String, Vec<IpAddr>>,
+    pub ppp: Option<Vec<IpAddr>>,
 }
 
 impl NetworkManager {
@@ -57,15 +161,27 @@ impl NetworkManager {
     }
 }
 
-/// The managers as read: `None` when unknown.
+/// The managers as read: `None` when unknown. systemd-resolved's servers
+/// by interface index (index 0, the global servers, never attributed).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct View {
     pub network_manager: Option<NetworkManager>,
+    pub resolved: Option<BTreeMap<u32, Vec<IpAddr>>>,
+    pub files: Files,
 }
 
 async fn proxy<'a>(c: &zbus::Connection, path: &'a str, interface: &'a str) -> zbus::Result<zbus::Proxy<'a>> {
+    proxy_of(c, NM, path, interface).await
+}
+
+async fn proxy_of<'a>(
+    c: &zbus::Connection,
+    destination: &'a str,
+    path: &'a str,
+    interface: &'a str,
+) -> zbus::Result<zbus::Proxy<'a>> {
     zbus::proxy::Builder::new(c)
-        .destination(NM)
+        .destination(destination)
         .path(path)
         .interface(interface)
         .cache_properties(zbus::proxy::CacheProperties::No)
@@ -83,11 +199,180 @@ async fn read(c: &zbus::Connection) -> zbus::Result<NetworkManager> {
             None
         }
     };
+    let devices = match devices(c, &nm).await {
+        Ok(d) => Some(d),
+        Err(e) => {
+            tracing::debug!("reading NetworkManager's devices: {e}");
+            None
+        }
+    };
     Ok(NetworkManager {
         check_available: nm.get_property("ConnectivityCheckAvailable").await?,
         check_enabled: nm.get_property("ConnectivityCheckEnabled").await?,
         ppp,
+        devices,
     })
+}
+
+/// NetworkManager's devices by IP interface (PK12-D12): connectivity per
+/// family (unknown before 1.16) and the DNS servers of the device's IPv4
+/// (`NameserverData`, `Nameservers` before 1.14) and IPv6 configurations.
+/// An IP interface two devices claim is left out.
+async fn devices(c: &zbus::Connection, nm: &zbus::Proxy<'_>) -> zbus::Result<BTreeMap<String, Device>> {
+    use zbus::OwnedObjectPath;
+    let paths: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await?;
+    let mut found: BTreeMap<String, Option<Device>> = BTreeMap::new();
+    for p in paths.iter().take(NM_DEVICES) {
+        let d = proxy(c, p.as_str(), NM_DEVICE).await?;
+        let interface: String = d.get_property("IpInterface").await?;
+        if interface.is_empty() {
+            continue;
+        }
+        let connectivity = async |name: &str| {
+            d.get_property::<u32>(name)
+                .await
+                .map_or(Connectivity::Unknown, Connectivity::of)
+        };
+        let mut servers = Vec::new();
+        let ip4: OwnedObjectPath = d.get_property("Ip4Config").await?;
+        if ip4.as_str() != "/" {
+            servers.extend(ip4_servers(c, ip4.as_str()).await);
+        }
+        let ip6: OwnedObjectPath = d.get_property("Ip6Config").await?;
+        if ip6.as_str() != "/" {
+            let cfg = proxy(c, ip6.as_str(), "org.freedesktop.NetworkManager.IP6Config").await?;
+            let raw: Vec<Vec<u8>> = cfg.get_property("Nameservers").await.unwrap_or_default();
+            servers.extend(
+                raw.iter()
+                    .filter_map(|b| <[u8; 16]>::try_from(b.as_slice()).ok())
+                    .map(IpAddr::from),
+            );
+        }
+        servers.truncate(SERVERS);
+        let device = Device {
+            ip4: connectivity("Ip4Connectivity").await,
+            ip6: connectivity("Ip6Connectivity").await,
+            servers,
+        };
+        found.entry(interface).and_modify(|e| *e = None).or_insert(Some(device));
+    }
+    Ok(found.into_iter().filter_map(|(k, v)| Some((k, v?))).collect())
+}
+
+/// An IPv4 configuration's servers: `NameserverData` (1.14 and later),
+/// else the deprecated `Nameservers` (network byte order).
+async fn ip4_servers(c: &zbus::Connection, path: &str) -> Vec<IpAddr> {
+    use zbus::OwnedVariant;
+    let Ok(cfg) = proxy(c, path, "org.freedesktop.NetworkManager.IP4Config").await else {
+        return Vec::new();
+    };
+    if let Ok(data) = cfg
+        .get_property::<Vec<std::collections::HashMap<String, OwnedVariant>>>("NameserverData")
+        .await
+    {
+        return data
+            .iter()
+            .filter_map(|m| <&str>::try_from(m.get("address")?).ok()?.parse().ok())
+            .collect();
+    }
+    let raw: Vec<u32> = cfg.get_property("Nameservers").await.unwrap_or_default();
+    raw.into_iter()
+        .map(|a| IpAddr::from(std::net::Ipv4Addr::from(u32::from_be(a))))
+        .collect()
+}
+
+/// systemd-resolved's per-link servers by interface index (CG-R11):
+/// `DNSEx` (v247 and later), else `DNS`; the global ones (index 0) left
+/// out.
+async fn resolved(c: &zbus::Connection) -> zbus::Result<BTreeMap<u32, Vec<IpAddr>>> {
+    let m = proxy_of(c, RESOLVED, RESOLVED_PATH, RESOLVED_MANAGER).await?;
+    let entries: Vec<(i32, i32, Vec<u8>)> = match m.get_property::<Vec<(i32, i32, Vec<u8>, u16, String)>>("DNSEx").await
+    {
+        Ok(v) => v.into_iter().map(|(i, f, a, _, _)| (i, f, a)).collect(),
+        Err(_) => m.get_property("DNS").await?,
+    };
+    let mut out: BTreeMap<u32, Vec<IpAddr>> = BTreeMap::new();
+    for (index, _family, address) in entries {
+        let Ok(index) = u32::try_from(index) else { continue };
+        let address = match address.len() {
+            4 => IpAddr::from(<[u8; 4]>::try_from(address.as_slice()).expect("4 bytes")),
+            16 => IpAddr::from(<[u8; 16]>::try_from(address.as_slice()).expect("16 bytes")),
+            _ => continue,
+        };
+        let v = out.entry(index).or_default();
+        if index != 0 && v.len() < SERVERS && !v.contains(&address) {
+            v.push(address);
+        }
+    }
+    out.remove(&0);
+    Ok(out)
+}
+
+/// The `nameserver` lines of a resolv.conf-format record.
+fn nameservers(text: &str) -> Vec<IpAddr> {
+    text.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next()? == "nameserver").then_some(())?;
+            // A scoped IPv6 address (`fe80::1%eth0`) is on the link.
+            w.next()?.split('%').next()?.parse().ok()
+        })
+        .take(SERVERS)
+        .collect()
+}
+
+/// Whether `dir` is a directory owned by root that others cannot write,
+/// not a symbolic link (PK12-D13).
+fn protected(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
+}
+
+/// A trusted record (root's, not writable by others, no symbolic link,
+/// bounded), its servers; `None` when it is not one.
+fn record(path: &Path) -> Option<Vec<IpAddr>> {
+    let text = crate::state::file::read_bounded(path, RECORD_BYTES).ok()??;
+    Some(nameservers(&String::from_utf8_lossy(&text)))
+}
+
+/// The records of the file sources (blocking): each directory's files by
+/// name, the first source that has a record of a name keeping it; pppd's
+/// file.
+pub fn read_files(dirs: &[&Path], ppp: &Path) -> Files {
+    let mut records = BTreeMap::new();
+    for dir in dirs.iter().filter(|d| protected(d)) {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten().take(RECORDS) {
+            let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if records.contains_key(&name) {
+                continue;
+            }
+            if let Some(servers) = record(&e.path()) {
+                records.insert(name, servers);
+            }
+        }
+    }
+    let ppp = ppp.parent().is_some_and(protected).then(|| record(ppp)).flatten();
+    Files { records, ppp }
+}
+
+/// The file sources at their paths, off the State and the I/O runtime's
+/// workers.
+async fn files() -> Files {
+    tokio::task::spawn_blocking(|| {
+        read_files(
+            &[
+                Path::new(RESOLVCONF_DIR),
+                Path::new(OPENRESOLV_DIR),
+                Path::new(DHCPCD_DIR),
+            ],
+            Path::new(PPP_FILE),
+        )
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// The most active connections, and devices of one, read.
@@ -176,26 +461,64 @@ pub async fn read_once() -> Option<NetworkManager> {
     read_within(&c).await
 }
 
+/// systemd-resolved's servers within the deadline, `None` when unknown.
+async fn resolved_within(c: &zbus::Connection) -> Option<BTreeMap<u32, Vec<IpAddr>>> {
+    match tokio::time::timeout(DEADLINE, resolved(c)).await {
+        Ok(Ok(r)) => Some(r),
+        Ok(Err(e)) => {
+            tracing::debug!("reading systemd-resolved's servers: {e}");
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// Everything the bus and the files show.
+async fn read_all(c: &zbus::Connection) -> View {
+    View {
+        network_manager: read_within(c).await,
+        resolved: resolved_within(c).await,
+        files: files().await,
+    }
+}
+
+type Streams = futures_util::stream::SelectAll<zbus::MessageStream>;
+
 /// The streams that call for a new read: the properties of NetworkManager's
-/// main interface, and its name's owner.
-async fn streams(c: &zbus::Connection) -> zbus::Result<(zbus::MessageStream, zbus::MessageStream)> {
-    let changed = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .sender(NM)
-        .interface("org.freedesktop.DBus.Properties")
-        .member("PropertiesChanged")
-        .arg(0, NM)
-        .build()?;
-    let owner = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .sender("org.freedesktop.DBus")
-        .interface("org.freedesktop.DBus")
-        .member("NameOwnerChanged")
-        .arg(0, NM)
-        .build()?;
+/// main interface, its devices and their IP configurations, and
+/// systemd-resolved's manager (PK12-D12, CG-R11); the owners of both names.
+async fn streams(c: &zbus::Connection) -> zbus::Result<(Streams, Streams)> {
+    let mut changed = Vec::new();
+    for (sender, interface) in [
+        (NM, NM),
+        (NM, NM_DEVICE),
+        (NM, "org.freedesktop.NetworkManager.IP4Config"),
+        (NM, "org.freedesktop.NetworkManager.IP6Config"),
+        (RESOLVED, RESOLVED_MANAGER),
+    ] {
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(sender)
+            .interface("org.freedesktop.DBus.Properties")
+            .member("PropertiesChanged")
+            .arg(0, interface)
+            .build()?;
+        changed.push(zbus::MessageStream::for_match_rule(rule, c, std::num::NonZeroUsize::new(64)).await?);
+    }
+    let mut owner = Vec::new();
+    for name in [NM, RESOLVED] {
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender("org.freedesktop.DBus")
+            .interface("org.freedesktop.DBus")
+            .member("NameOwnerChanged")
+            .arg(0, name)
+            .build()?;
+        owner.push(zbus::MessageStream::for_match_rule(rule, c, std::num::NonZeroUsize::new(16)).await?);
+    }
     Ok((
-        zbus::MessageStream::for_match_rule(changed, c, std::num::NonZeroUsize::new(64)).await?,
-        zbus::MessageStream::for_match_rule(owner, c, std::num::NonZeroUsize::new(16)).await?,
+        futures_util::stream::select_all(changed),
+        futures_util::stream::select_all(owner),
     ))
 }
 
@@ -217,6 +540,10 @@ pub fn spawn(handle: &tokio::runtime::Handle, done: mpsc::Sender<Item>) -> mpsc:
 }
 
 async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
+    // Namespace scenarios run no message bus (design note 12 D11).
+    if let Some(path) = crate::test_hooks::managers_file() {
+        return test_view(path, asked, done).await;
+    }
     let mut last: Option<View> = None;
     let mut failures = 0;
     let mut publish = async |v: View| {
@@ -240,7 +567,13 @@ async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
             None
         };
         let Some(c) = connection else {
-            if !publish(View::default()).await {
+            let files = files().await;
+            if !publish(View {
+                files,
+                ..View::default()
+            })
+            .await
+            {
                 return;
             }
             failures += 1;
@@ -262,8 +595,7 @@ async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
             tokio::select! {
                 () = tokio::time::sleep_until(wake), if due.is_some() => {
                     due = None;
-                    let v = View { network_manager: read_within(&c).await };
-                    if !publish(v).await {
+                    if !publish(read_all(&c).await).await {
                         return;
                     }
                 }
@@ -282,10 +614,247 @@ async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
                 },
             }
         }
-        if !publish(View::default()).await {
+        // The managers' evidence ends with the connection (CG-R11); the
+        // files' stays.
+        let files = files().await;
+        if !publish(View {
+            files,
+            ..View::default()
+        })
+        .await
+        {
             return;
         }
     }
+}
+
+/// The view a namespace scenario writes (`POLYWAN_TEST_MANAGERS`): JSON
+/// with NetworkManager's check settings and devices by IP interface, and
+/// systemd-resolved's servers by interface index; any part absent is
+/// unknown.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct TestView {
+    network_manager: Option<TestNetworkManager>,
+    resolved: Option<BTreeMap<u32, Vec<IpAddr>>>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct TestNetworkManager {
+    check_available: bool,
+    check_enabled: bool,
+    devices: BTreeMap<String, Device>,
+}
+
+impl TestView {
+    fn view(self) -> View {
+        View {
+            network_manager: self.network_manager.map(|n| NetworkManager {
+                check_available: n.check_available,
+                check_enabled: n.check_enabled,
+                ppp: None,
+                devices: Some(n.devices),
+            }),
+            resolved: self.resolved,
+            files: Files::default(),
+        }
+    }
+}
+
+/// The test hook's reader: the control file read every 100 ms and when
+/// the State asks, published when it changes; absent or invalid, the view
+/// is unknown.
+async fn test_view(path: std::path::PathBuf, mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
+    let mut last: Option<View> = None;
+    loop {
+        let v = match std::fs::read(&path) {
+            Ok(b) => match serde_json::from_slice::<TestView>(&b) {
+                Ok(t) => t.view(),
+                Err(e) => {
+                    tracing::warn!("POLYWAN_TEST_MANAGERS: {e}");
+                    View::default()
+                }
+            },
+            Err(_) => View::default(),
+        };
+        if last.as_ref() != Some(&v) {
+            last = Some(v.clone());
+            if done.send(Item::Managers(v)).await.is_err() {
+                return;
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(100)) => {}
+            a = asked.recv() => if a.is_none() { return },
+        }
+    }
+}
+
+/// The uplink a record named `record` belongs to (PK12-D18): exactly one
+/// uplink's current interface name, alone or followed by a producer's
+/// suffix; none when no name or several fit (dotted names such as VLANs
+/// included).
+pub fn record_owner<'a>(record: &str, names: impl Iterator<Item = (UplinkId, &'a str)>) -> Option<UplinkId> {
+    let mut owner = None;
+    for (id, name) in names {
+        let fits = record == name
+            || record
+                .strip_prefix(name)
+                .and_then(|r| r.strip_prefix('.'))
+                .is_some_and(|suffix| SUFFIXES.contains(&suffix));
+        if fits {
+            if owner.is_some() {
+                return None;
+            }
+            owner = Some(id);
+        }
+    }
+    owner
+}
+
+/// The DNS servers each uplink received, as the sources attribute them
+/// (FR-COEX-5): systemd-resolved's by the device's index, NetworkManager's
+/// by its IP interface, the records by name ([`record_owner`]), and pppd's
+/// file when exactly one PPP link exists and it is an uplink's device.
+/// Servers that no source attributes to one uplink are left out.
+pub fn attribute(
+    cfg: &Resolved,
+    identification: &Identification,
+    system: &System,
+    view: &View,
+) -> BTreeMap<UplinkId, BTreeSet<IpAddr>> {
+    let devices: Vec<(UplinkId, &crate::identify::Device)> = cfg
+        .uplinks
+        .iter()
+        .filter_map(|u| Some((u.id, identification.device(Block::Uplink(u.id))?)))
+        .collect();
+    let mut out: BTreeMap<UplinkId, BTreeSet<IpAddr>> = BTreeMap::new();
+    let nm = view.network_manager.as_ref().and_then(|n| n.devices.as_ref());
+    for (id, d) in &devices {
+        let servers = view
+            .resolved
+            .as_ref()
+            .and_then(|r| r.get(&d.index))
+            .into_iter()
+            .flatten()
+            .chain(
+                nm.and_then(|n| n.get(&d.name))
+                    .map(|n| &n.servers)
+                    .into_iter()
+                    .flatten(),
+            );
+        out.entry(*id).or_default().extend(servers);
+    }
+    let names = || devices.iter().map(|(id, d)| (*id, d.name.as_str()));
+    for (record, servers) in &view.files.records {
+        if let Some(id) = record_owner(record, names()) {
+            out.entry(id).or_default().extend(servers);
+        }
+    }
+    if let Some(servers) = &view.files.ppp {
+        let ppp: Vec<u32> = system.links.values().filter(|l| l.ppp).map(|l| l.index).collect();
+        if let ([index], Some((id, _))) = (ppp.as_slice(), devices.iter().find(|(_, d)| ppp.contains(&d.index)))
+            && devices.iter().any(|(_, d)| d.index == *index)
+        {
+            out.entry(*id).or_default().extend(servers);
+        }
+    }
+    out.retain(|_, v| !v.is_empty());
+    out
+}
+
+/// Whether `server` is on uplink `index`'s own network: inside a network of
+/// one of its addresses, its point-to-point peer, or link-local.
+fn on_link(system: &System, index: u32, server: IpAddr) -> bool {
+    let link_local = match server {
+        IpAddr::V4(a) => a.is_link_local(),
+        IpAddr::V6(a) => a.is_unicast_link_local(),
+    };
+    link_local
+        || system
+            .addresses
+            .range((index, IpAddr::from([0u8; 4]))..)
+            .take_while(|((i, _), _)| *i == index)
+            .any(|(_, a)| {
+                a.peer == Some(server)
+                    || (a.peer.is_none()
+                        && ipnet::IpNet::new(a.address, a.prefix_len).is_ok_and(|n| n.trunc().contains(&server)))
+            })
+}
+
+/// Whether the router's own traffic to `server` is kept on `uplink`
+/// (FR-COEX-5): the first local policy that matches it (its family, its
+/// destination, a port range holding 53) selects only that uplink, by
+/// `uplink` with `fallback = "block"` or by a single-tier strategy with
+/// `last_resort = "block"`.
+pub fn pinned(cfg: &Resolved, uplink: UplinkId, server: IpAddr) -> bool {
+    let family = Family::of(server);
+    let mut policies: Vec<&crate::config::ResolvedLocalPolicy> =
+        cfg.local_policies.iter().filter(|p| p.family == family).collect();
+    policies.sort_by_key(|p| p.index);
+    let Some(p) = policies.into_iter().find(|p| {
+        p.destination.is_none_or(|d| d.contains(&server)) && p.destination_port.is_none_or(|(a, b)| a <= 53 && 53 <= b)
+    }) else {
+        return false;
+    };
+    let Some(s) = cfg.selection(p.selection) else {
+        return false;
+    };
+    let only = s.tiers.len() == 1 && s.tiers[0] == [uplink];
+    let blocks = match s.key {
+        crate::model::SelectionKey::Uplink(_) => p.terminal,
+        crate::model::SelectionKey::Strategy(_) => s.last_resort == Some(crate::config::LastResort::Block),
+    };
+    only && blocks
+}
+
+/// FR-COEX-5's servers: per uplink, those not on its own network and not
+/// kept on it ([`pinned`]); only with downlinks.
+pub fn unpinned(
+    cfg: &Resolved,
+    identification: &Identification,
+    system: &System,
+    view: &View,
+) -> BTreeMap<UplinkId, Vec<IpAddr>> {
+    if cfg.downlinks.is_empty() {
+        return BTreeMap::new();
+    }
+    attribute(cfg, identification, system, view)
+        .into_iter()
+        .filter_map(|(id, servers)| {
+            let index = identification.device(Block::Uplink(id))?.index;
+            let v: Vec<IpAddr> = servers
+                .into_iter()
+                .filter(|s| !on_link(system, index, *s) && !pinned(cfg, id, *s))
+                .collect();
+            (!v.is_empty()).then_some((id, v))
+        })
+        .collect()
+}
+
+/// `provider_resolver_unpinned`'s summary and detail (FR-COEX-5): the first
+/// server in the remedy, every one named.
+pub fn unpinned_texts(uplink: &str, servers: &[IpAddr]) -> (String, String) {
+    let first = servers[0];
+    let prefix = if first.is_ipv4() { 32 } else { 128 };
+    let named = servers.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+    let (what, is) = if servers.len() == 1 {
+        (format!("{first} is a DNS server"), "it")
+    } else {
+        (format!("{named} are DNS servers"), "them")
+    };
+    (
+        format!("the router's DNS queries to {uplink}'s provider resolver {named} can leave through another line"),
+        format!(
+            "If a DNS forwarder on this router (dnsmasq, unbound) uses {first}, keep its queries on {uplink} with a local policy: [[policy]] name = \"dns-{uplink}\", scope = \"local\", unit = \"dnsmasq.service\", destination = \"{first}/{prefix}\", uplink = \"{uplink}\", fallback = \"block\" (update it if {uplink}'s DNS server changes{also}). Why: {what} configured on {uplink}; providers' DNS servers often answer only their own customers, and the router's queries to {is} can leave through another line.",
+            also = if servers.len() > 1 {
+                "; add one destination per server"
+            } else {
+                ""
+            },
+        ),
+    )
 }
 
 /// `connectivity_check_blocked`'s summary and detail (FR-KS-13).
@@ -304,9 +873,125 @@ mod tests {
             check_available: false,
             check_enabled: true,
             ppp: None,
+            devices: None,
         };
         assert!(!nm.checks_connectivity(), "enabled without a URI (CG-R11)");
         nm.check_available = true;
         assert!(nm.checks_connectivity());
+    }
+
+    #[test]
+    fn records_belong_to_one_interface() {
+        let id = |n| UplinkId::new(n).unwrap();
+        let names = [(id(1), "eth0"), (id(2), "eth0.100"), (id(3), "wlan0")];
+        let owner = |r: &str| record_owner(r, names.iter().copied());
+        assert_eq!(owner("eth0"), Some(id(1)), "openresolv's bare name");
+        assert_eq!(owner("eth0.dhclient"), Some(id(1)));
+        assert_eq!(owner("eth0.ip6.dhclient"), Some(id(1)));
+        assert_eq!(owner("eth0.100.dhcp6"), Some(id(2)), "a dotted VLAN name");
+        assert_eq!(owner("eth0.100"), Some(id(2)));
+        assert_eq!(owner("wlan0.pppd"), Some(id(3)));
+        assert_eq!(owner("eth0.static"), None, "not a producer's suffix");
+        assert_eq!(owner("NetworkManager"), None, "an aggregate");
+        assert_eq!(owner("eth1.dhcp"), None);
+        // Two readings: refused.
+        let twice = [(id(1), "a"), (id(2), "a.inet")];
+        assert_eq!(record_owner("a.inet", twice.iter().copied()), None);
+    }
+
+    #[test]
+    fn nameserver_lines_are_read() {
+        let text =
+            "# generated\nnameserver 192.0.2.53\nnameserver fe80::1%eth0\nsearch example.net\nnameserver bogus\n";
+        assert_eq!(
+            nameservers(text),
+            ["192.0.2.53".parse::<IpAddr>().unwrap(), "fe80::1".parse().unwrap()]
+        );
+    }
+
+    /// FR-COEX-5, AS-98: a provider resolver off the uplink's network and
+    /// not kept on it is reported; on its network, or kept by the
+    /// remedy's policy, it is not; without downlinks nothing is.
+    #[test]
+    fn unpinned_resolvers_follow_the_policies() {
+        use crate::netlink::msg::{ObservedAddress, ObservedLink};
+        let base = "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"fiber\"\ninterface = \"wan0\"\npriority = 1\n[uplink.ipv4]\nnat = \"masquerade\"\n[[uplink]]\nname = \"lte\"\ninterface = \"wan1\"\npriority = 2\n[uplink.ipv4]\nnat = \"masquerade\"\n";
+        let mut system = System::default();
+        for (index, name) in [(4u32, "wan0"), (5, "wan1"), (6, "lan")] {
+            system.links.insert(
+                index,
+                ObservedLink {
+                    index,
+                    name: name.into(),
+                    up: true,
+                    lower_up: true,
+                    point_to_point: false,
+                    kind: None,
+                    ppp: false,
+                    mtu: Some(1500),
+                    stack: Default::default(),
+                    permanent_address: None,
+                },
+            );
+        }
+        let address: IpAddr = "198.51.100.2".parse().unwrap();
+        system.addresses.insert(
+            (4, address),
+            ObservedAddress {
+                index: 4,
+                family: Family::V4,
+                address,
+                prefix_len: 24,
+                peer: None,
+                scope: 0,
+                flags: netlink_packet_route::address::AddressFlags::empty(),
+            },
+        );
+        let off: IpAddr = "203.0.113.53".parse().unwrap();
+        let on: IpAddr = "198.51.100.53".parse().unwrap();
+        let view = View {
+            network_manager: Some(NetworkManager {
+                devices: Some(
+                    [(
+                        "wan0".to_owned(),
+                        Device {
+                            servers: vec![off, on],
+                            ..Device::default()
+                        },
+                    )]
+                    .into(),
+                ),
+                ..NetworkManager::default()
+            }),
+            resolved: Some([(5, vec!["192.0.2.9".parse().unwrap()])].into()),
+            files: Files::default(),
+        };
+        let run = |text: &str| {
+            let cfg = crate::config::resolved_local(text);
+            let id = crate::identify::identify(&cfg, &system.links, &Default::default());
+            unpinned(&cfg, &id, &system, &view)
+                .into_iter()
+                .map(|(u, v)| (cfg.uplink(u).unwrap().name.clone(), v))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let found = run(base);
+        assert_eq!(found["fiber"], [off], "the on-link server is not reported");
+        assert_eq!(
+            found["lte"],
+            ["192.0.2.9".parse::<IpAddr>().unwrap()],
+            "resolved's by index"
+        );
+        let pinned = format!(
+            "{base}[[policy]]\nname = \"dns-fiber\"\nscope = \"local\"\nunit = \"dnsmasq.service\"\ndestination = \"203.0.113.53/32\"\nuplink = \"fiber\"\nfallback = \"block\"\n"
+        );
+        assert!(!run(&pinned).contains_key("fiber"), "the remedy's policy keeps it");
+        let falls = pinned.replace("fallback = \"block\"\n", "");
+        assert!(run(&falls).contains_key("fiber"), "a falling-through policy does not");
+        let other = pinned.replace("uplink = \"fiber\"", "uplink = \"lte\"");
+        assert!(run(&other).contains_key("fiber"), "a policy keeping it on another line");
+        let host = base
+            .replace("[[downlink]]\ninterface = \"lan\"\n", "")
+            .replace("nat = \"masquerade\"\n", "");
+        assert!(run(&host).is_empty(), "host mode: nothing");
     }
 }
