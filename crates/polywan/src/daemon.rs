@@ -976,7 +976,9 @@ struct Daemon {
     gateway_findings: Vec<Finding>,
     /// Paths whose uplink newly matched a device (a first match at
     /// runtime, or another device): not ready (`route_install_failed`) until
-    /// the table applied names the device (FR-FW-5, Fable PK12-F6); in
+    /// the table applied names the device (FR-FW-5, Fable PK12-F6) and no
+    /// offload object the kernel may hold keeps the device that had its
+    /// name hooked under it (FR-DISC-1, AS-82: [`hooked_elsewhere`]); in
     /// managed mode only (FR-FW-2).
     identity_pending: BTreeSet<PathKey>,
     /// The identification's names owed to the manifest (FR-DISC-1,
@@ -2205,6 +2207,26 @@ async fn end_windows(cfg: &Resolved, layout: Layout, system: &System, client: &C
 /// The table of a configuration on the system as observed (FR-FW-5): the
 /// configured names until package 12 follows `permanent_mac`, the runtime
 /// sets' elements from package 9.
+/// Whether the offload objects the kernel may hold keep another device
+/// hooked under `dev`'s name (FR-DISC-1, AS-82): the flowtable applied
+/// lists the name with the index of a device that still exists, which Linux
+/// 6.1 and 6.12 keep hooked when it is renamed away (measured). An index
+/// no longer present hooks nothing, and Linux 7.0 and later follow the
+/// name: there the hold lasts one change of the objects, at a rare event.
+/// A recreated device whose predecessor is gone (a PPP reconnect) never
+/// waits (Fable PK12T-F3).
+fn hooked_elsewhere(
+    flowtable: Option<&nft::Flowtable>,
+    may_hold: bool,
+    dev: &crate::identify::Device,
+    links: &BTreeMap<u32, crate::netlink::msg::ObservedLink>,
+) -> bool {
+    may_hold
+        && flowtable
+            .and_then(|f| f.incarnation(&dev.name))
+            .is_some_and(|i| i != dev.index && links.contains_key(&i))
+}
+
 /// Whether two tables are equal; the same allocation first, since the
 /// desired table changes only at a reload or a snapshot change.
 fn same_table(a: &Arc<nft::Table>, b: &Arc<nft::Table>) -> bool {
@@ -7464,10 +7486,23 @@ impl Daemon {
             let interface = self.identification.uplink(key.uplink).map(str::to_owned);
             if self.identity_pending.contains(&key) {
                 let named = interface.as_ref().is_some_and(|n| applied.contains(&(key, n.clone())));
-                if named {
+                // A device that took a name the table held: the offload
+                // objects re-created for it (FR-DISC-1, AS-82; design note
+                // 12, "The takeover barrier").
+                let flowtable = self.nft_applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref());
+                let hooked = self
+                    .identification
+                    .device(crate::identify::Block::Uplink(key.uplink))
+                    .is_some_and(|dev| hooked_elsewhere(flowtable, self.offload.may_hold, dev, &self.system.links));
+                if named && !hooked {
                     self.identity_pending.remove(&key);
                 } else if d.ready.is_ok() {
-                    debug!("path {key:?} not ready: its device waits for the table that names it");
+                    match named {
+                        true => debug!(
+                            "path {key:?} not ready: the offload objects still hook the device that had its name"
+                        ),
+                        false => debug!("path {key:?} not ready: its device waits for the table that names it"),
+                    }
                     d.ready = Err(Reason::RouteInstallFailed);
                 }
             }
@@ -11927,6 +11962,62 @@ mod tests {
         let s = |i: &str| cuts[i].iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(s("wg0"), ["fc00::/7", "10.20.0.0/16"]);
         assert_eq!(s("tailscale0"), ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]);
+    }
+
+    /// AS-82's takeover (FR-DISC-1): a path waits while the applied
+    /// flowtable lists its name with the index of a device still present
+    /// (the renamed-away one, hooked on Linux 6.1 and 6.12); not when that
+    /// device is gone (a PPP reconnect), nor without a flowtable the kernel
+    /// may hold, nor once the objects carry the new device (Fable PK12T-F3).
+    #[test]
+    fn a_taken_over_name_waits_for_its_offload_objects() {
+        let link = |index: u32, name: &str| crate::netlink::msg::ObservedLink {
+            index,
+            name: name.into(),
+            up: true,
+            lower_up: true,
+            point_to_point: false,
+            kind: None,
+            ppp: false,
+            mtu: None,
+            stack: Default::default(),
+            permanent_address: None,
+        };
+        let flowtable = |index: u32| nft::Flowtable {
+            devices: vec!["lan".into(), "wana".into()],
+            inputs: vec!["lan".into(), "wana".into()],
+            families: vec![Family::V4],
+            incarnations: [("lan".to_owned(), 2), ("wana".to_owned(), index)].into(),
+        };
+        let dev = crate::identify::Device {
+            index: 9,
+            name: "wana".into(),
+            permanent_address: None,
+        };
+        let swapped: BTreeMap<u32, _> = [(2, link(2, "lan")), (5, link(5, "wanq")), (9, link(9, "wana"))].into();
+        let recreated: BTreeMap<u32, _> = [(2, link(2, "lan")), (9, link(9, "wana"))].into();
+        assert!(hooked_elsewhere(Some(&flowtable(5)), true, &dev, &swapped));
+        assert!(
+            !hooked_elsewhere(Some(&flowtable(5)), true, &dev, &recreated),
+            "the old device is gone"
+        );
+        assert!(
+            !hooked_elsewhere(Some(&flowtable(5)), false, &dev, &swapped),
+            "no flowtable held"
+        );
+        assert!(
+            !hooked_elsewhere(Some(&flowtable(9)), true, &dev, &swapped),
+            "re-created for it"
+        );
+        assert!(!hooked_elsewhere(None, true, &dev, &swapped), "no flowtable applied");
+        let other = crate::identify::Device {
+            name: "wanb".into(),
+            ..dev
+        };
+        assert!(
+            !hooked_elsewhere(Some(&flowtable(5)), true, &other, &swapped),
+            "a name not listed"
+        );
     }
 
     #[test]
