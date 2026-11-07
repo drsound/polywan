@@ -321,6 +321,41 @@ fn initial_pid_namespace() -> bool {
     *INITIAL.get_or_init(|| std::fs::metadata("/proc/self/ns/pid").is_ok_and(|m| m.ino() == 0xEFFF_FFFC))
 }
 
+/// The `nft` process groups PolyWAN started that have not ended yet, with
+/// their deadlines (IMPL-12, Codex PK13-D3, PK13-D15): the State withholds
+/// its heartbeat acknowledgement while one is past its deadline, a stuck
+/// lane or an unkillable group holding every nftables change back.
+static RUNNING: std::sync::Mutex<BTreeMap<u32, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// A group's entry in [`RUNNING`], removed when dropped: whatever owns the
+/// group until it is confirmed gone holds it.
+struct Tracked(u32);
+
+impl Tracked {
+    fn new(pid: u32, until: std::time::Instant) -> Tracked {
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).insert(pid, until);
+        Tracked(pid)
+    }
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
+/// Whether an `nft` process group PolyWAN started is still there past its
+/// deadline (its lane kills it at the deadline, then waits for its group to
+/// end).
+pub fn overdue() -> bool {
+    let now = std::time::Instant::now();
+    RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|until| *until < now)
+}
+
 /// Runs `nft` with arguments and optional standard input; returns stdout.
 /// The binary's trust is verified right before each execution (FR-CFG-5).
 pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
@@ -351,6 +386,7 @@ pub async fn run_within(nft: &Path, args: &[&str], input: Option<&str>, deadline
     if let Some(pid) = child_pid {
         own(pid, input.is_some());
     }
+    let tracked = child_pid.map(|pid| Tracked::new(pid, std::time::Instant::now() + deadline));
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
@@ -388,12 +424,17 @@ pub async fn run_within(nft: &Path, args: &[&str], input: Option<&str>, deadline
             Some(pid) => group_gone(pid).await,
             None => false,
         };
-        if let Some((pid, tx)) = retire {
-            IN_TRANSIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if ended {
+        if let Some(pid) = child_pid {
+            let tx = retire.map(|(_, tx)| tx);
+            if tx.is_some() {
+                IN_TRANSIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            if !ended {
+                // Tracked until its group is gone, also before the daemon's
+                // retirer exists (Codex PK13A-C4).
+                hold_retirement(tx, pid, succeeded, held(child, pid), tracked);
+            } else if let Some(tx) = tx {
                 send_retirement(&tx, pid, succeeded);
-            } else {
-                hold_retirement(tx, pid, succeeded, held(child, pid));
             }
         }
     } else {
@@ -418,11 +459,12 @@ pub async fn run_within(nft: &Path, args: &[&str], input: Option<&str>, deadline
                     Some(pid) => group_gone(pid).await,
                     None => false,
                 };
-            if let Some((pid, tx)) = retire {
-                if ended {
+            if let Some(pid) = child_pid {
+                let tx = retire.map(|(_, tx)| tx);
+                if !ended {
+                    hold_retirement(tx, pid, succeeded, held(child, pid), tracked);
+                } else if let Some(tx) = tx {
                     send_retirement(&tx, pid, succeeded);
-                } else {
-                    hold_retirement(tx, pid, succeeded, held(child, pid));
                 }
             }
         });
@@ -489,15 +531,18 @@ fn held(mut child: tokio::process::Child, pid: u32) -> impl FnMut() -> bool + Se
     }
 }
 
-/// Keeps a retirement in transit while `gone` (which keeps killing) says
+/// Keeps a retirement in transit (when the daemon's retirer exists: `tx`)
+/// while `gone` (which keeps killing) says
 /// that something of the child can still commit, checked every second,
 /// then sends it (CG-R14). Applications wait meanwhile ([`retiring`]): the
-/// caller has counted it in transit.
+/// caller has counted it in transit. The group stays tracked as overdue
+/// until then (IMPL-12).
 fn hold_retirement(
-    tx: tokio::sync::mpsc::UnboundedSender<(u32, bool)>,
+    tx: Option<tokio::sync::mpsc::UnboundedSender<(u32, bool)>>,
     pid: u32,
     succeeded: bool,
     mut gone: impl FnMut() -> bool + Send + 'static,
+    tracked: Option<Tracked>,
 ) {
     tracing::warn!(
         pid,
@@ -507,9 +552,9 @@ fn hold_retirement(
         while !gone() {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        if tx.send((pid, succeeded)).is_err() {
-            IN_TRANSIT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            settled().notify_waiters();
+        drop(tracked);
+        if let Some(tx) = tx {
+            send_retirement(&tx, pid, succeeded);
         }
     });
 }
@@ -1352,14 +1397,23 @@ mod tests {
             let left = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(3));
             let l = std::sync::Arc::clone(&left);
             IN_TRANSIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            hold_retirement(tx, 4_000_031, false, move || {
-                l.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) <= 1
-            });
+            // Past its deadline: overdue for the heartbeat until it is gone
+            // (IMPL-12).
+            let tracked = Tracked::new(4_000_031, std::time::Instant::now() - Duration::from_millis(1));
+            hold_retirement(
+                Some(tx),
+                4_000_031,
+                false,
+                move || l.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) <= 1,
+                Some(tracked),
+            );
             assert!(retiring());
+            assert!(overdue());
             tokio::time::sleep(Duration::from_millis(1_500)).await;
             assert!(rx.try_recv().is_err() && retiring(), "still held");
             tokio::time::sleep(Duration::from_secs(2)).await;
             assert_eq!(rx.try_recv().ok(), Some((4_000_031, false)));
+            assert!(!overdue(), "no longer once gone");
         });
         assert_eq!(retire_in(true, 4_000_031, false), Retirement::Own);
         assert!(!retiring());

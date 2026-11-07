@@ -315,6 +315,11 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> Result<(), StateError> {
     f.sync_all().map_err(StateError::io(&tmp))?;
     drop(f);
     fs::rename(&tmp, path).map_err(StateError::io(path))?;
+    sync_dir(dir)
+}
+
+/// Makes a directory's entries durable (a rename or a removal in it).
+pub fn sync_dir(dir: &Path) -> Result<(), StateError> {
     File::open(dir).and_then(|d| d.sync_all()).map_err(StateError::io(dir))
 }
 

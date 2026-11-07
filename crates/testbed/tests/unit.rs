@@ -611,3 +611,290 @@ fn impl6_lock_held_across_failed_starts_of_the_unit() -> Result<()> {
     assert_eq!(identity(&f)?, before, "kept by the stop");
     Ok(())
 }
+
+/// The previous run's end that the running daemon's `daemon_started`
+/// reports (IMPL-12): its `reason` and `detail`.
+fn previous_end(f: &polywan::Polywan) -> Result<(String, Option<String>)> {
+    let e = f.started_event()?;
+    Ok((
+        e["reason"].as_str().context("reason")?.to_owned(),
+        e["detail"].as_str().map(str::to_owned),
+    ))
+}
+
+/// Waits for a keep-alive of the running main process: systemd's record of
+/// the last one grows while the same process runs (readiness alone sets it
+/// once, a failure clears it: Codex PK13A-C5, PK13A-C8).
+fn keepalive(t: &testbed::Topology, unit: &testbed::unit::Unit) -> Result<()> {
+    let pid = unit.main_pid()?.context("a main process")?;
+    let stamp = || -> Result<u64> { Ok(unit.property("WatchdogTimestampMonotonic")?.parse()?) };
+    let at = stamp()?;
+    t.wait_for("a keep-alive", Duration::from_secs(15), || {
+        anyhow::ensure!(unit.main_pid()? == Some(pid), "the main process changed");
+        Ok(stamp()? > at)
+    })
+    .map(|_| ())
+}
+
+/// AS-86 (IMPL-10, IMPL-12), the unit's directives: the watchdog's
+/// settings and the clock-state system calls are in effect, and the daemon
+/// sends keep-alives (systemd records their time).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as86_the_unit_carries_the_watchdog() -> Result<()> {
+    require_unit()?;
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let unit = f.unit()?;
+    assert_eq!(unit.property("WatchdogUSec")?, "30s");
+    assert_eq!(unit.property("WatchdogSignal")?, "6");
+    assert_eq!(unit.property("TimeoutAbortUSec")?, "30s");
+    assert_eq!(unit.property("LimitCORE")?, "infinity");
+    assert_eq!(unit.property("StartLimitIntervalUSec")?, "0");
+    let filter = unit.property("SystemCallFilter")?;
+    for call in ["adjtimex", "clock_adjtime"] {
+        assert!(filter.split_whitespace().any(|c| c == call), "{call} allowed: {filter}");
+    }
+    keepalive(&t, unit)?;
+    keepalive(&t, unit)?;
+    Ok(())
+}
+
+/// AS-86 (IMPL-12): a stalled State stops the keep-alives: SIGABRT within
+/// `WatchdogSec` of the last one, the offload objects removed after the
+/// exit, a restart with warm adoption (the start finds the installation
+/// complete), `daemon_started` reporting `watchdog`; a core dump where the
+/// host's collector is systemd-coredump.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as86_a_stall_trips_the_watchdog_and_restarts() -> Result<()> {
+    require_unit()?;
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
+    let stall = Stall::new(&mut f)?;
+    f.set_unit_options(testbed::unit::UnitOptions {
+        restart: true,
+        extra: "WatchdogSec=6s\nRestartSec=8s\n".into(),
+        ..Default::default()
+    });
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let unit = f.unit()?;
+    let pid = unit.main_pid()?.context("a main process")?;
+    t.wait_for("the flowtable", Duration::from_secs(10), || flowtable_exists(&t))?;
+    keepalive(&t, unit)?;
+    let stalled = std::time::Instant::now();
+    stall.set("state")?;
+    t.wait_for("the watchdog", Duration::from_secs(15), || Ok(gone(&pid.to_string())))
+        .with_context(|| f.log())?;
+    let took = stalled.elapsed();
+    // Before the restart reads the control file.
+    stall.clear()?;
+    assert!(took <= Duration::from_secs(9), "SIGABRT {took:?} after the stall");
+    // The removal after the exit (FR-OFL-9), before the restart (8 s
+    // later): absent while no restart has begun (Codex PK13A-C9).
+    t.wait_for("the removal after the exit", Duration::from_secs(5), || {
+        anyhow::ensure!(
+            unit.property("NRestarts")? == "0",
+            "restarted before the removal was seen"
+        );
+        Ok(!flowtable_exists(&t)?)
+    })?;
+    t.wait_for("a restart", Duration::from_secs(40), || {
+        Ok(unit.property("NRestarts")? == "1" && unit.active_state()? == "active/running")
+    })
+    .with_context(|| f.log())?;
+    f.wait_installed(&t)?;
+    assert!(f.log().contains("stalled by the test hook"), "{}", f.log());
+    assert_eq!(previous_end(&f)?.0, "watchdog", "{}", f.log());
+    assert_eq!(f.started()?, "adopted", "warm adoption");
+    if std::process::Command::new("coredumpctl")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let out = std::process::Command::new("coredumpctl")
+            .args(["--no-pager", "--no-legend", "list", &format!("COREDUMP_PID={pid}")])
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains(&pid.to_string()), "a core dump of {pid}: {text}");
+    } else {
+        eprintln!("no systemd-coredump on this host: the core dump is not checked");
+    }
+    Ok(())
+}
+
+/// AS-86 (IMPL-10, IMPL-12): a stall that recurs restarts the daemon each
+/// time; a start limit never stops the restarts (`StartLimitIntervalSec=0`,
+/// with a burst of 2 that would otherwise stop them at the third).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as86_a_recurring_stall_restarts_without_limit() -> Result<()> {
+    require_unit()?;
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
+    let stall = Stall::new(&mut f)?;
+    f.set_unit_options(testbed::unit::UnitOptions {
+        restart: true,
+        extra: "WatchdogSec=2s\nRestartSec=200ms\n[Unit]\nStartLimitBurst=2\n".into(),
+        ..Default::default()
+    });
+    f.start(&t)?;
+    let unit = f.unit()?;
+    for n in 0..10 {
+        t.wait_for("running", Duration::from_secs(30), || {
+            Ok(unit.active_state()? == "active/running" && unit.property("NRestarts")? == n.to_string())
+        })
+        .with_context(|| format!("round {n}: {}", f.log()))?;
+        keepalive(&t, unit)?;
+        stall.set("state")?;
+        t.wait_for("the restart", Duration::from_secs(20), || {
+            Ok(unit.property("NRestarts")? == (n + 1).to_string())
+        })
+        .with_context(|| format!("round {n}: {}", f.log()))?;
+        stall.clear()?;
+    }
+    t.wait_for("running after ten", Duration::from_secs(30), || {
+        Ok(unit.active_state()? == "active/running")
+    })?;
+    f.wait_installed(&t)?;
+    assert_eq!(previous_end(&f)?.0, "watchdog");
+    Ok(())
+}
+
+/// AS-86 (IMPL-12): a stall during the startup is bounded by
+/// `TimeoutStartSec=`, with no keep-alive before readiness; one during the
+/// stop by `TimeoutStopSec=`, after `STOPPING=1`: neither is the
+/// watchdog's.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as86_startup_and_stop_stalls_are_bounded_by_their_timeouts() -> Result<()> {
+    require_unit()?;
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
+    let stall = Stall::new(&mut f)?;
+    stall.set("state")?;
+    f.set_unit_options(testbed::unit::UnitOptions {
+        extra: "WatchdogSec=3s\nTimeoutStartSec=8s\nTimeoutStopSec=5s\n".into(),
+        no_block: true,
+        ..Default::default()
+    });
+    f.start(&t)?;
+    let unit = f.unit()?;
+    // While it starts, no keep-alive reaches systemd (its record is read
+    // before the start ends: systemd clears it then, Fable PK13A-F1).
+    let began = std::time::Instant::now();
+    while began.elapsed() < Duration::from_secs(6) {
+        assert_eq!(unit.property("ActiveState")?, "activating", "{}", f.log());
+        assert_eq!(
+            unit.property("WatchdogTimestampMonotonic")?,
+            "0",
+            "a keep-alive before readiness"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    t.wait_for("the start's timeout", Duration::from_secs(10), || {
+        Ok(unit.property("ActiveState")? == "failed")
+    })?;
+    assert_eq!(unit.property("Result")?, "timeout", "{}", f.log());
+    stall.clear()?;
+    f.set_unit_options(testbed::unit::UnitOptions {
+        extra: "WatchdogSec=3s\nTimeoutStopSec=5s\n".into(),
+        ..Default::default()
+    });
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let unit = f.unit()?;
+    keepalive(&t, unit)?;
+    stall.set("stop")?;
+    std::thread::sleep(Duration::from_millis(200));
+    // A stop the daemon begins itself (a SIGTERM not from systemd): its
+    // STOPPING=1 disarms the watchdog (3 s), so the stall ends at the stop
+    // timeout (5 s), not by the watchdog (Fable PK13A-F2).
+    let pid = unit.main_pid()?.context("a main process")?;
+    let began = std::time::Instant::now();
+    testbed::netns::host("kill", ["-TERM", &pid.to_string()])?;
+    t.wait_for("the stop's end", Duration::from_secs(15), || Ok(gone(&pid.to_string())))?;
+    let took = began.elapsed();
+    assert!(
+        took >= Duration::from_secs(4) && took < Duration::from_secs(10),
+        "{took:?}"
+    );
+    t.wait_for("the unit's end", Duration::from_secs(5), || {
+        Ok(matches!(unit.property("ActiveState")?.as_str(), "failed" | "inactive"))
+    })?;
+    assert_eq!(unit.property("Result")?, "timeout", "{}", f.log());
+    Ok(())
+}
+
+/// AS-86 (IMPL-5, IMPL-12): `daemon_started` reports how the previous run
+/// ended: `clean` after a clean stop; `signal` after a crash before the
+/// first checkpoint (never `clean`); `exit` with 78 after a start refused
+/// before it recorded its run (`remove-offload` records that invocation's
+/// end); `unknown` for a record whose result belongs to another
+/// invocation.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as86_the_previous_runs_end() -> Result<()> {
+    require_unit()?;
+    let t = build();
+    let config = polywan::ipv4(&ab());
+    let mut f = t.prepare_polywan(&config)?;
+    f.set_unit_options(testbed::unit::UnitOptions {
+        restart: true,
+        extra: "RestartSec=1s\n".into(),
+        ..Default::default()
+    });
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    assert_eq!(previous_end(&f)?.0, "unknown", "no earlier record");
+    assert!(f.unit()?.stop()?.success());
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    assert_eq!(previous_end(&f)?, ("clean".to_owned(), None));
+    // A crash right after readiness, before the first checkpoint.
+    let unit = f.unit()?;
+    let pid = unit.main_pid()?.context("a main process")?;
+    testbed::netns::host("kill", ["-KILL", &pid.to_string()])?;
+    t.wait_for("a restart", Duration::from_secs(20), || {
+        Ok(unit.property("NRestarts")? == "1" && unit.active_state()? == "active/running")
+    })?;
+    f.wait_installed(&t)?;
+    assert_eq!(previous_end(&f)?, ("signal".to_owned(), Some("KILL".to_owned())));
+    // Refused before recording its run: 78 stops the restarts.
+    f.write_config("[[uplink]\n")?;
+    let pid = unit.main_pid()?.context("a main process")?;
+    testbed::netns::host("kill", ["-KILL", &pid.to_string()])?;
+    t.wait_for("the refused restart", Duration::from_secs(20), || {
+        Ok(unit.property("ActiveState")? == "failed")
+    })?;
+    f.write_config(&config)?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    assert_eq!(
+        previous_end(&f)?,
+        ("exit".to_owned(), Some("78".to_owned())),
+        "{}",
+        f.log()
+    );
+    // A result of another invocation.
+    assert!(f.unit()?.stop()?.success());
+    let path = f.state.join("run.json");
+    let mut record = state_body(&path, "run")?;
+    let text = std::fs::read_to_string(&path)?;
+    let header = text.lines().next().context("the record's header")?;
+    record["result"] = serde_json::json!({
+        "invocation_id": "another",
+        "service_result": "success",
+        "exit_code": "exited",
+        "exit_status": "0",
+    });
+    std::fs::write(&path, format!("{header}\n{record}"))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    assert_eq!(previous_end(&f)?.0, "unknown", "{}", f.log());
+    Ok(())
+}

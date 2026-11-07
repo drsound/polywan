@@ -874,8 +874,21 @@ struct Daemon {
     /// the paths of pending interfaces as not ready (FR-REC-8).
     installing: bool,
     /// IMPL-10: systemd's notification socket; none without `NOTIFY_SOCKET`
-    /// and in a dry run.
-    notifier: Option<sdnotify::Notifications>,
+    /// and in a dry run. Shared with the heartbeat, whose keep-alives it
+    /// sends only between `READY=1` and `STOPPING=1` (IMPL-12).
+    notifier: Option<Arc<Mutex<sdnotify::Notifications>>>,
+    /// The Probers' places in the heartbeat's epochs (IMPL-12).
+    probers: crate::heartbeat::Probers,
+    /// The heartbeat's coordinator, ended with the daemon.
+    heartbeat: Option<crate::probe::AbortOnDrop>,
+    /// A heartbeat token held while an `nft` process group is past its
+    /// deadline (IMPL-12, Codex PK13-D3): acknowledged once none is.
+    held_token: Option<crate::heartbeat::Token>,
+    /// `daemon_started`, emitted when readiness is reached (FR-EV-1,
+    /// IMPL-10), with or without systemd (Codex PK13-D7).
+    started_event: Option<NewEvent>,
+    /// This run's start as the run record has it (IMPL-5).
+    run_started: String,
     /// The initial reconciliation attempt completed or reported a failure.
     attempted: bool,
     /// The `STATUS=` line of the latest snapshot.
@@ -1527,8 +1540,33 @@ pub async fn run(opts: Options) -> Result<()> {
     } else {
         StateDir::open(&checked.config.state_dir).context("state directory")?
     };
+    // IMPL-12: the previous run's end, then this run recorded `running`,
+    // before anything later can fail (design note 13 D7).
+    let run_started = events::rfc3339(std::time::SystemTime::now());
+    let previous_end = if opts.dry_run {
+        (crate::doc::PreviousRun::Unknown, None)
+    } else {
+        // The runtime record of this run's state directory (IMPL-5),
+        // published with the run record, so that `remove-offload` completes
+        // this run's record even when the start fails next (Codex
+        // PK13A-C2).
+        // A record that cannot be written is removed, so that check-config
+        // never compares with an earlier run's directory.
+        let runtime_dir = state::runtime_dir(&opts.lock);
+        if let Err(e) = state::write_state_dir_record(runtime_dir, &checked.config.state_dir) {
+            let removed = state::remove_state_dir_record(runtime_dir);
+            warn!(
+                "{e}: online check-config cannot compare state_dir with this run's{}",
+                removed
+                    .err()
+                    .map(|e| format!(" (and the earlier record is still there: {e})"))
+                    .unwrap_or_default()
+            );
+        }
+        crate::runrecord::start(&state_dir, &state::boot_id().unwrap_or_default(), &run_started)
+    };
     // IMPL-6: the manifest is classified before anything else of the state
-    // directory is touched; one this release does not recognise is never
+    // directory is used (the run record aside, which IMPL-12 writes first); one this release does not recognise is never
     // interpreted, adopted, rewritten or removed, `--reset-state`
     // included.
     let manifest = state_dir.manifest().map_err(|e| unrecognised(&e))?;
@@ -1698,20 +1736,6 @@ pub async fn run(opts: Options) -> Result<()> {
             .last_names
             .extend(identification.last_names().map(|(m, n)| (m, n.to_owned())));
         state_dir.write_manifest(&manifest).context("writing the manifest")?;
-        // The runtime record of this run's state directory (IMPL-5).
-        // A record that cannot be written is removed, so that check-config
-        // never compares with an earlier run's directory.
-        let runtime_dir = state::runtime_dir(&opts.lock);
-        if let Err(e) = state::write_state_dir_record(runtime_dir, &cfg.state_dir) {
-            let removed = state::remove_state_dir_record(runtime_dir);
-            warn!(
-                "{e}: online check-config cannot compare state_dir with this run's{}",
-                removed
-                    .err()
-                    .map(|e| format!(" (and the earlier record is still there: {e})"))
-                    .unwrap_or_default()
-            );
-        }
     }
     let io = Io::start().context("starting the I/O thread")?;
     let (lanes, lane_handles) = Lanes::start(&io, state_dir.clone(), manifest.clone(), inbox_tx.clone());
@@ -1745,6 +1769,11 @@ pub async fn run(opts: Options) -> Result<()> {
         sysctls_applied: BTreeMap::new(),
         installing: true,
         notifier: None,
+        probers: crate::heartbeat::Probers::default(),
+        heartbeat: None,
+        held_token: None,
+        started_event: None,
+        run_started,
         attempted: false,
         status_line: String::new(),
         notify_retry: None,
@@ -1966,7 +1995,7 @@ pub async fn run(opts: Options) -> Result<()> {
     let files = crate::endpoints::read_files(&d.cfg).await;
     d.endpoints_now(files);
     d.windows = crate::bootstrap::Windows::new(&d.cfg, &d.boot_id, window_record, manifest_existed, now_ms());
-    d.notifier = sdnotify::Notifier::from_env().map(sdnotify::Notifications::new);
+    d.notifier = sdnotify::Notifier::from_env().map(|n| Arc::new(Mutex::new(sdnotify::Notifications::new(n))));
     // The API sockets (FR-API-1), served on the I/O runtime.
     let endpoints = crate::api::endpoints(&d.cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
     let (orders, orders_rx) = mpsc::channel(crate::api::ORDER_QUEUE);
@@ -2067,14 +2096,20 @@ pub async fn run(opts: Options) -> Result<()> {
         reconcile::Phase::Active => StartKind::Adopted,
         reconcile::Phase::Repairing => StartKind::Repaired,
     };
-    d.pending_events.push(NewEvent::new(
+    let (reason, detail) = previous_end;
+    d.started_event = Some(NewEvent::new(
         EventBody::DaemonStarted {
-            reason: None,
-            detail: None,
+            reason: Some(reason),
+            detail,
             start: Some(start),
             digest: Some(d.cfg.digest.clone()),
         },
-        format!("polywan {} started: {}", env!("CARGO_PKG_VERSION"), startup),
+        format!(
+            "polywan {} started: {}; the previous run ended: {}",
+            env!("CARGO_PKG_VERSION"),
+            startup,
+            reason.as_str()
+        ),
     ));
     if d.cfg.firewall.mode == FirewallMode::External {
         // FR-FW-2.
@@ -2086,6 +2121,21 @@ pub async fn run(opts: Options) -> Result<()> {
         info!(
             "external firewall mode: marking{filter} the administrator's responsibility: load the output of polywan export-nft"
         );
+    }
+    // IMPL-12: the heartbeat's coordinator, on this (the routing) runtime,
+    // when the service manager asks for keep-alives.
+    if let (Some(every), Some(n)) = (crate::heartbeat::interval_from_env(), &d.notifier) {
+        let fixed = vec![
+            crate::heartbeat::Member::Observer(d.observer.clone()),
+            crate::heartbeat::Member::Reconciler(d.reconciler.clone()),
+            crate::heartbeat::Member::State(inbox_tx.clone()),
+        ];
+        d.heartbeat = Some(crate::probe::AbortOnDrop(tokio::spawn(crate::heartbeat::run(
+            every,
+            fixed,
+            d.probers.clone(),
+            Arc::clone(n),
+        ))));
     }
     d.event_loop(inbox, orders_rx, supervised).await
 }
@@ -6612,16 +6662,53 @@ impl Daemon {
     /// reconciliation attempt completed or reported a failure, nothing of
     /// it in flight; `STATUS=` when the summary changes.
     fn notify_systemd(&mut self) {
-        let Some(n) = self.notifier.as_mut() else {
+        let Some(n) = self.notifier.as_ref() else {
             return;
         };
-        let ready = self.attempted
+        let ready = self.ready();
+        let pending = n
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .update(ready, &self.status_line);
+        self.notify_retry = pending.then(|| Instant::now() + NOTIFY_RETRY);
+    }
+
+    /// Readiness (IMPL-10): the initial reconciliation attempt completed or
+    /// reported a failure, nothing of it in flight.
+    fn ready(&self) -> bool {
+        self.attempted
             && !self.installing
             && self.nft_flight.as_ref().is_none_or(NftFlight::retire_only)
             && self.relinquish.is_none()
-            && self.sysctls_flight.is_empty();
-        let pending = n.update(ready, &self.status_line);
-        self.notify_retry = pending.then(|| Instant::now() + NOTIFY_RETRY);
+            && self.sysctls_flight.is_empty()
+    }
+
+    /// FR-EV-1: `daemon_started` once readiness is reached, with or without
+    /// systemd, before `READY=1` (Codex PK13-D7).
+    fn announce_start(&mut self) {
+        if self.started_event.is_some() && self.ready() {
+            self.pending_events.extend(self.started_event.take());
+            self.flush_events();
+        }
+    }
+
+    /// A heartbeat token (IMPL-12): acknowledged at once, unless an `nft`
+    /// process group PolyWAN started is past its deadline, a wait that
+    /// holds every nftables change back (Codex PK13-D3); then held until
+    /// none is.
+    fn heartbeat_token(&mut self, t: crate::heartbeat::Token) {
+        if nftctl::overdue() {
+            self.held_token = Some(t);
+        } else {
+            t.ack();
+        }
+    }
+
+    /// Acknowledges a held token once no `nft` process group is overdue.
+    fn release_token(&mut self) {
+        if let Some(t) = self.held_token.take_if(|_| !nftctl::overdue()) {
+            t.ack();
+        }
     }
 
     /// The status of FR-API-2.
@@ -8068,7 +8155,9 @@ impl Daemon {
                     p.batch.ensure_down(std::time::Instant::now());
                 }
                 let schedule = Schedule::new(periods(u), Cadence::Standby);
-                p.prober = Some((probe::spawn(spec, self.probe_tx.clone()), schedule));
+                let mut prober = probe::spawn(spec, self.probe_tx.clone());
+                prober.join(&self.probers);
+                p.prober = Some((prober, schedule));
             }
         }
     }
@@ -11629,7 +11718,12 @@ impl Daemon {
             }
             self.dispatch_rounds();
             self.flush_events();
+            self.announce_start();
             self.notify_systemd();
+            self.release_token();
+            // AS-86: a test build can stall the State between two
+            // operations.
+            crate::test_hooks::stall("state").await;
             if std::mem::take(&mut self.resync_due) {
                 info!("a netlink dump was still interrupted after its retries: full resynchronisation");
                 // FR-OFL-5, FR-OFL-9: a resynchronisation retires, and
@@ -11733,7 +11827,7 @@ impl Daemon {
                     Some(Item::Observed(o)) => self.observed(o),
                     Some(Item::Done(d)) => self.completion(d),
                     Some(Item::Probe(r)) => self.probe_report(r),
-                    Some(Item::Token(t)) => t.ack(),
+                    Some(Item::Token(t)) => self.heartbeat_token(t),
                     Some(Item::Managers(v)) => self.managers_read(v),
                     Some(Item::Neighbours(generation, n)) => self.neighbours(generation, n),
                     Some(Item::Tc(generation, r)) => self.tc_reading(generation, r),
@@ -11764,6 +11858,14 @@ impl Daemon {
                 _ = int.recv() => break,
             }
         }
+        // IMPL-12: `STOPPING=1` first: from now on `TimeoutStopSec=` bounds
+        // the stop, and no keep-alive follows (the heartbeat ends).
+        if let Some(n) = self.notifier.as_ref() {
+            n.lock().unwrap_or_else(|e| e.into_inner()).stopping();
+        }
+        self.heartbeat = None;
+        // AS-86: a test build can stall the stop.
+        crate::test_hooks::stall("stop").await;
         // The stop admits no pass; the batch and the table change in flight
         // settle first, within their deadlines (design note 7 D13).
         let deadline = Instant::now() + nftctl::DEADLINE + reconcile::MUTATION_DEADLINE;
@@ -11799,9 +11901,6 @@ impl Daemon {
         info!("daemon_stopping");
         self.pending_events
             .push(NewEvent::new(EventBody::daemon_stopping(), "polywan is stopping"));
-        if let Some(n) = self.notifier.as_mut() {
-            n.stopping();
-        }
         self.flush_events();
         // The batch holding `daemon_stopping` and the email still waiting
         // get their last attempt (bounded by mail::SHUTDOWN).
@@ -11825,6 +11924,8 @@ impl Daemon {
         if self.cfg.routing.on_shutdown == OnShutdown::Cleanup {
             crate::cleanup::run(&self.cfg.config, &self.state_dir).await?;
         }
+        // IMPL-12: the end of a clean stop.
+        crate::runrecord::stopped(&self.state_dir, &self.boot_id, &self.run_started);
         Ok(())
     }
 

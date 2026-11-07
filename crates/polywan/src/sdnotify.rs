@@ -21,10 +21,12 @@ pub struct Notifier {
 /// The outcome of [`Notifier::send`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sent {
-    /// Sent, or failed for good (logged).
+    /// Sent.
     Done,
     /// The receiver's queue is full: the message was not sent.
     Again,
+    /// Failed for good (logged once): not retried.
+    Failed,
 }
 
 impl Notifier {
@@ -70,20 +72,24 @@ impl Notifier {
                 if !std::mem::replace(&mut self.warned, true) {
                     warn!("cannot notify systemd: {e}");
                 }
-                Sent::Done
+                Sent::Failed
             }
         }
     }
 }
 
 /// What a running daemon tells systemd: `READY=1` once, `STATUS=` when the
-/// summary differs from the one last delivered. A message that found the
-/// queue full stays pending; it is rebuilt from the current state, so a
-/// summary that returns to the delivered one leaves nothing to send.
+/// summary differs from the one last delivered, `WATCHDOG=1` from the
+/// heartbeat (IMPL-12) only between `READY=1` and `STOPPING=1`. A message
+/// that found the queue full stays pending; it is rebuilt from the current
+/// state, so a summary that returns to the delivered one leaves nothing to
+/// send. A keep-alive that finds the queue full is dropped: the next epoch
+/// sends another.
 pub struct Notifications {
     notifier: Notifier,
     ready_sent: bool,
     status_sent: String,
+    stopping: bool,
 }
 
 impl Notifications {
@@ -92,12 +98,16 @@ impl Notifications {
             notifier,
             ready_sent: false,
             status_sent: String::new(),
+            stopping: false,
         }
     }
 
     /// Sends what changed: readiness when `ready` and not sent yet, the
     /// status line when it changed. Returns whether a message is pending.
     pub fn update(&mut self, ready: bool, status: &str) -> bool {
+        if self.stopping {
+            return false;
+        }
         let ready = ready && !self.ready_sent;
         let mut message = String::new();
         if ready {
@@ -110,17 +120,32 @@ impl Notifications {
             return false;
         }
         match self.notifier.send(&message) {
-            Sent::Done => {
-                self.ready_sent |= ready;
+            // READY=1 counts as delivered only when sent (Codex PK13-D2):
+            // the keep-alives follow it.
+            Sent::Again => true,
+            sent => {
+                self.ready_sent |= ready && sent == Sent::Done;
                 status.clone_into(&mut self.status_sent);
                 false
             }
-            Sent::Again => true,
         }
     }
 
     pub fn stopping(&mut self) {
+        self.stopping = true;
         self.notifier.send("STOPPING=1\n");
+    }
+
+    /// Whether `STOPPING=1` was sent: the heartbeat ends.
+    pub fn stopped(&self) -> bool {
+        self.stopping
+    }
+
+    /// `WATCHDOG=1`, only once `READY=1` was delivered and before
+    /// `STOPPING=1` (IMPL-12: a keep-alive outside the running state would
+    /// arm the watchdog there). Returns whether it was sent.
+    pub fn keepalive(&mut self) -> bool {
+        self.ready_sent && !self.stopping && self.notifier.send("WATCHDOG=1\n") == Sent::Done
     }
 }
 
@@ -172,7 +197,7 @@ mod tests {
         assert_eq!(n.send("READY=1\n"), Sent::Done, "room again");
         // No receiver: dropped, not retried.
         drop(r);
-        assert_eq!(n.send("READY=1\n"), Sent::Done);
+        assert_eq!(n.send("READY=1\n"), Sent::Failed);
         assert!(Notifier::new("relative").is_err());
     }
 
@@ -201,5 +226,24 @@ mod tests {
         while r.recv(&mut [0; 16]).is_ok() {}
         assert!(!n.update(true, "status degraded (apply_failed)"));
         assert_eq!(receive_blocking(&r), "STATUS=status degraded (apply_failed)\n");
+    }
+
+    /// IMPL-12: keep-alives only from `READY=1` to `STOPPING=1`.
+    #[test]
+    fn keepalives_only_while_running() {
+        let name = format!("polywan-sdnotify-watchdog-{}", std::process::id());
+        let r = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(&name).unwrap()).unwrap();
+        r.set_nonblocking(true).unwrap();
+        let mut n = Notifications::new(Notifier::new(&format!("@{name}")).unwrap());
+        assert!(!n.keepalive(), "before readiness");
+        assert!(!n.update(true, ""));
+        assert_eq!(receive(&r), "READY=1\n");
+        assert!(n.keepalive());
+        assert_eq!(receive(&r), "WATCHDOG=1\n");
+        n.stopping();
+        assert_eq!(receive(&r), "STOPPING=1\n");
+        assert!(n.stopped());
+        assert!(!n.keepalive(), "after STOPPING=1");
+        assert!(r.recv(&mut [0; 16]).is_err(), "nothing after STOPPING=1");
     }
 }

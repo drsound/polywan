@@ -354,7 +354,7 @@ A hook is a program run for every event of the selected types (the types are lis
 
 - without a shell: `command` is the program and its arguments, as written;
 - as `notify.hook_user` with that user's primary group, no supplementary groups and no capabilities; the user must be a local account (see [users and groups](api.md#users-and-groups));
-- with the event as JSON on standard input, and in the environment `POLYWAN_EVENT` (the type), `POLYWAN_UPLINK`, `POLYWAN_FAMILY`, `POLYWAN_OLD`, `POLYWAN_NEW` and `POLYWAN_REASON` where they apply, and `PATH=/usr/sbin:/usr/bin:/sbin:/bin`; nothing else;
+- with the event as JSON on standard input, and in the environment `POLYWAN_EVENT` (the type), `POLYWAN_OBJECT` (`KIND:NAME`, split it at the first colon: a name can contain one), and `POLYWAN_UPLINK`, `POLYWAN_FAMILY`, `POLYWAN_OLD`, `POLYWAN_NEW`, `POLYWAN_REASON` and `POLYWAN_CODE` (the finding's code) each only when the event has that field, plus `PATH=/usr/sbin:/usr/bin:/sbin:/bin`; nothing else (a script that runs with `set -u` tests a variable before using it: `${POLYWAN_UPLINK:-}`);
 - in a new process group, killed as a whole when `timeout` expires;
 - at most 4 at a time; events that find the queue full are dropped and counted (`polywan_events_dropped_total`).
 

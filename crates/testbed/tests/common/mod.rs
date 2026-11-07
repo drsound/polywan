@@ -541,6 +541,39 @@ pub fn state_body(path: &std::path::Path, kind: &str) -> Result<serde_json::Valu
     Ok(serde_json::from_str(body)?)
 }
 
+/// The daemon's stall control file (`POLYWAN_TEST_STALL_FILE`, a test hook
+/// of the `test-hooks` build, AS-86): the tasks it names stop between two
+/// operations until it no longer names them.
+pub struct Stall {
+    path: PathBuf,
+}
+
+impl Stall {
+    pub fn new(f: &mut polywan::Polywan) -> Result<Stall> {
+        let path = f.dir.join("stall");
+        std::fs::write(&path, "")?;
+        f.set_env("POLYWAN_TEST_STALL_FILE", &path.display().to_string());
+        Ok(Stall { path })
+    }
+
+    /// Stalls `task` (`state`, `observer`, `reconciler`, `prober`,
+    /// `reconciler-op`, `stop`).
+    pub fn set(&self, task: &str) -> Result<()> {
+        self.write(&format!("{task}\n"))
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        self.write("")
+    }
+
+    /// Replaced at once: the daemon never reads a truncated file.
+    fn write(&self, text: &str) -> Result<()> {
+        let tmp = self.path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        Ok(std::fs::rename(&tmp, &self.path)?)
+    }
+}
+
 /// The daemon's failure-injection control file (`POLYWAN_TEST_FAULTS`, a test
 /// hook of the `test-hooks` build): armed with n, the next n steps of the
 /// reconciler or of cleanup succeed and the following ones fail until it is

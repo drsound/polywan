@@ -142,6 +142,8 @@ pub async fn run(
         }};
     }
     loop {
+        // AS-86: a test build can stall the Observer between two items.
+        crate::test_hooks::stall("observer").await;
         let request = match queued.pop_front() {
             Some(r) => Some(r),
             None => tokio::select! {

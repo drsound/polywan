@@ -878,7 +878,11 @@ pub enum Request {
 /// order with the mutation socket, whose port id attributes PolyWAN's own
 /// changes (FR-COEX-3), and hands each completion to the Observer, which
 /// forwards it to the State behind the notifications of its mutations.
-/// Tokens queued behind a batch are acknowledged between its operations.
+/// Tokens queued behind a batch are acknowledged between its operations and
+/// while an operation waits for the kernel within [`MUTATION_DEADLINE`];
+/// one taken while that wait is overdue is acknowledged only once the
+/// operation ends (IMPL-12, Codex PK13-D4). Batches taken meanwhile wait
+/// their turn.
 pub async fn run(
     client: Client,
     protocol: u8,
@@ -887,6 +891,7 @@ pub async fn run(
 ) -> Result<(), String> {
     let mut queued: std::collections::VecDeque<Batch> = std::collections::VecDeque::new();
     loop {
+        crate::test_hooks::stall("reconciler").await;
         let batch = match queued.pop_front() {
             Some(b) => b,
             None => match requests.recv().await {
@@ -921,7 +926,31 @@ pub async fn run(
                 done.skipped = total - i;
                 break;
             }
-            match execute_op(&client, &op, protocol, Some(MUTATION_DEADLINE)).await {
+            let outcome = {
+                let started = std::time::Instant::now();
+                let wait = async {
+                    crate::test_hooks::stall("reconciler-op").await;
+                    execute_op(&client, &op, protocol, Some(MUTATION_DEADLINE)).await
+                };
+                tokio::pin!(wait);
+                let mut held = None;
+                let outcome = loop {
+                    tokio::select! {
+                        biased;
+                        o = &mut wait => break o,
+                        Some(r) = requests.recv() => match r {
+                            Request::Token(t) if started.elapsed() <= MUTATION_DEADLINE => t.ack(),
+                            Request::Token(t) => held = Some(t),
+                            Request::Execute(b) => queued.push_back(b),
+                        },
+                    }
+                };
+                if let Some(t) = held {
+                    t.ack();
+                }
+                outcome
+            };
+            match outcome {
                 Ok((_, true)) => done.succeeded.push(op),
                 Ok((_, false)) => done.satisfied.push(op),
                 Err(f) => {

@@ -862,7 +862,7 @@ async fn a_token_waits_for_a_pending_retirement() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     retire.send((4242, true)).unwrap();
     let (ack, mut acked) = mpsc::unbounded_channel();
-    requests.send(Request::Token(Token::new(7, ack))).await.unwrap();
+    requests.send(Request::Token(Token::new(7, 0, ack))).await.unwrap();
     let retirement = |i: &Item| matches!(i, Item::Observed(Observed::Retired(4242, true)));
     let mut seen = Vec::new();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -870,7 +870,7 @@ async fn a_token_waits_for_a_pending_retirement() {
         tokio::select! {
             biased;
             e = acked.recv() => {
-                assert_eq!(e, Some(7));
+                assert_eq!(e.map(|a| (a.epoch, a.acked)), Some((7, true)));
                 break;
             }
             Some(i) = inbox.recv() => seen.push(retirement(&i)),

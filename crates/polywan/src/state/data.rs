@@ -210,8 +210,17 @@ pub struct RunRecord {
     pub started: String,
     /// The service manager's `INVOCATION_ID`, absent outside systemd.
     pub invocation_id: Option<String>,
-    /// `SERVICE_RESULT`, `EXIT_CODE` and `EXIT_STATUS`, added by
-    /// `remove-offload` after the daemon's exit.
+    /// The service manager's result, added by `remove-offload` after the
+    /// daemon's exit, with the invocation it describes (Codex PK13-D6).
+    pub result: Option<ServiceResult>,
+}
+
+/// `SERVICE_RESULT`, `EXIT_CODE` and `EXIT_STATUS` of one invocation, as
+/// `ExecStopPost=` receives them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceResult {
+    pub invocation_id: Option<String>,
     pub service_result: Option<String>,
     pub exit_code: Option<String>,
     pub exit_status: Option<String>,
@@ -222,6 +231,10 @@ pub struct RunRecord {
 pub enum RunState {
     Running,
     Stopped,
+    /// Written by `remove-offload` for an invocation that ended before it
+    /// recorded `running` (a start that failed early), so that the next
+    /// start never reports an earlier run's clean stop (Codex PK13-D16).
+    Ended,
 }
 
 /// The runtime record of the state directory a run uses (IMPL-5), in the

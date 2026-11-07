@@ -188,6 +188,57 @@ pub fn mail_times(default: crate::mail::Times) -> crate::mail::Times {
     }
 }
 
+/// `POLYWAN_TEST_STALL_FILE`: a control file naming, one per line, the
+/// tasks that stall (AS-86, design note 13 D6): `state`, `observer`,
+/// `reconciler`, `prober` (every Prober), `reconciler-op` (the Reconciler's
+/// next kernel wait never ends while it keeps taking tokens), `stop` (the
+/// stop, once `STOPPING=1` is sent). Read by a
+/// thread of its own every 50 ms; each task awaits [`stall`] between two
+/// operations, so that only the named task stops while the runtime runs.
+#[cfg(feature = "test-hooks")]
+fn stalled(task: &str) -> bool {
+    static NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static WATCH: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    WATCH.get_or_init(|| {
+        let Some(path) = std::env::var_os("POLYWAN_TEST_STALL_FILE") else {
+            return;
+        };
+        let read = move || {
+            let names = std::fs::read_to_string(&path).unwrap_or_default();
+            *NAMES.lock().unwrap_or_else(|e| e.into_inner()) = names
+                .lines()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect();
+        };
+        // Read once before the first gate (Codex PK13A-C7): a stall armed
+        // before the start is not missed.
+        read();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+                read();
+            }
+        });
+    });
+    NAMES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|n| n == task)
+}
+
+/// Waits while the control file names `task` ([`stalled`]).
+#[cfg(feature = "test-hooks")]
+pub async fn stall(task: &str) {
+    if stalled(task) {
+        tracing::warn!(task, "stalled by the test hook");
+        while stalled(task) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
 /// A failure injected before a step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Injected {
@@ -361,6 +412,9 @@ pub fn slow_persistence() {}
 
 #[cfg(not(feature = "test-hooks"))]
 pub async fn hold_nft(_step: &str) {}
+
+#[cfg(not(feature = "test-hooks"))]
+pub async fn stall(_task: &str) {}
 
 #[cfg(not(feature = "test-hooks"))]
 pub fn mail_times(default: crate::mail::Times) -> crate::mail::Times {

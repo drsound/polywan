@@ -508,16 +508,23 @@ impl Polywan {
     /// How the running daemon's start found the installation: the `start`
     /// of its `daemon_started` event (FR-EV-1, FR-REC-8).
     pub fn started(&self) -> Result<String> {
+        self.started_event()?["start"]
+            .as_str()
+            .map(str::to_owned)
+            .context("no daemon_started event with `start`")
+    }
+
+    /// The running daemon's `daemon_started` event (FR-EV-1).
+    pub fn started_event(&self) -> Result<serde_json::Value> {
         let page = self.get("/v1/events")?;
         page["events"]
             .as_array()
             .into_iter()
             .flatten()
             .rev()
-            .filter(|e| e["type"] == "daemon_started")
-            .find_map(|e| e["start"].as_str())
-            .map(str::to_owned)
-            .context("no daemon_started event with `start`")
+            .find(|e| e["type"] == "daemon_started")
+            .cloned()
+            .context("no daemon_started event")
     }
 
     /// The events after sequence number `after` (0: all those kept), as

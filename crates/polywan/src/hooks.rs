@@ -17,7 +17,6 @@ use crate::config::{Hook, Notify};
 use crate::doc::Document;
 use crate::doc::event::NotifyTestEvent;
 use crate::events::{Event, Queue};
-use crate::model::Family;
 use crate::subprocess::{self, End, Spec};
 
 /// Hooks running at the same time (FR-HOOK-3).
@@ -25,34 +24,33 @@ pub const CONCURRENCY: usize = 4;
 /// Events waiting for the hooks (FR-EV-3).
 pub const QUEUE: usize = 256;
 
-/// The environment of a hook run (FR-HOOK-2): strings as they are, other
-/// values as JSON, absent fields empty; `POLYWAN_OBJECT` as `KIND:NAME`,
-/// `POLYWAN_CODE` only for an event that carries a code.
+/// The environment of a hook run (FR-HOOK-2): each variable only when the
+/// event has the field, strings as they are, other values as JSON;
+/// `POLYWAN_OBJECT` as `KIND:NAME`, `POLYWAN_CODE` only for an event that
+/// carries a code. The subprocess adds `PATH` alone.
 pub fn environment(e: &Event) -> Vec<(String, String)> {
     let fields = e.body.fields();
     let text = |k: &str| match fields.get(k) {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(other) => Some(other.to_string()),
     };
     let mut env = vec![
-        ("POLYWAN_EVENT".into(), e.kind().to_owned()),
+        ("POLYWAN_EVENT".to_owned(), e.kind().to_owned()),
         (
-            "POLYWAN_OBJECT".into(),
+            "POLYWAN_OBJECT".to_owned(),
             format!("{}:{}", e.object.kind.as_str(), e.object.name.published()),
         ),
-        ("POLYWAN_UPLINK".into(), e.object.uplink.clone().unwrap_or_default()),
-        (
-            "POLYWAN_FAMILY".into(),
-            e.object.family.map_or("", Family::key).to_owned(),
-        ),
-        ("POLYWAN_OLD".into(), text("old")),
-        ("POLYWAN_NEW".into(), text("new")),
-        ("POLYWAN_REASON".into(), text("reason")),
     ];
-    if let Some(code) = e.code {
-        env.push(("POLYWAN_CODE".into(), code.as_str().to_owned()));
-    }
+    let optional = [
+        ("POLYWAN_UPLINK", e.object.uplink.clone()),
+        ("POLYWAN_FAMILY", e.object.family.map(|f| f.key().to_owned())),
+        ("POLYWAN_OLD", text("old")),
+        ("POLYWAN_NEW", text("new")),
+        ("POLYWAN_REASON", text("reason")),
+        ("POLYWAN_CODE", e.code.map(|c| c.as_str().to_owned())),
+    ];
+    env.extend(optional.into_iter().filter_map(|(k, v)| Some((k.to_owned(), v?))));
     env
 }
 
@@ -73,18 +71,10 @@ pub fn spec(hook: &Hook, event: &Event, user: (u32, u32)) -> Option<Spec> {
 }
 
 /// The run of one hook for the notification test's synthetic event
-/// (FR-MAIL-4): only its type in the environment.
+/// (FR-MAIL-4): only its type in the environment, the event having no
+/// other field of FR-HOOK-2.
 pub fn test_spec(hook: &Hook, event: &NotifyTestEvent, user: (u32, u32)) -> Option<Spec> {
-    let mut env = vec![("POLYWAN_EVENT".to_owned(), "notify_test".to_owned())];
-    for k in [
-        "POLYWAN_UPLINK",
-        "POLYWAN_FAMILY",
-        "POLYWAN_OLD",
-        "POLYWAN_NEW",
-        "POLYWAN_REASON",
-    ] {
-        env.push((k.to_owned(), String::new()));
-    }
+    let env = vec![("POLYWAN_EVENT".to_owned(), "notify_test".to_owned())];
     run_spec(hook, event.to_json(), env, user)
 }
 
@@ -201,6 +191,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::model::Family;
 
     fn event() -> Event {
         Event {
@@ -224,7 +215,8 @@ mod tests {
         let env = environment(&event());
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("POLYWAN_EVENT"), Some("active_set_changed"));
-        assert_eq!(get("POLYWAN_UPLINK"), Some(""));
+        assert_eq!(get("POLYWAN_UPLINK"), None, "set only when the event has it");
+        assert_eq!(get("POLYWAN_REASON"), None);
         assert_eq!(get("POLYWAN_FAMILY"), Some("ipv4"));
         assert_eq!(get("POLYWAN_OLD"), Some(r#"["a","b"]"#));
         assert_eq!(get("POLYWAN_NEW"), Some(r#"["a"]"#));

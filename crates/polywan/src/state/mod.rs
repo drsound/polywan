@@ -13,7 +13,7 @@ pub mod manifest;
 
 pub use data::{
     CHECKPOINT_MAX_AGE_MS, Checkpoint, ClockRecord, Data, DrainState, LastGateway, OverlayRecord, PathCheckpoint,
-    Prefix, Reachability, RememberedOverlay, RunRecord, RunState, StateDirRecord, WindowRecord,
+    Prefix, Reachability, RememberedOverlay, RunRecord, RunState, ServiceResult, StateDirRecord, WindowRecord,
 };
 pub use file::{Kind, Problem, StateError, write_atomic};
 pub use manifest::{Forgotten, Manifest, ManifestConflict, Mode, NatHistory, PendingClear, RecordedStructure};
@@ -23,6 +23,7 @@ pub const WINDOW: &str = "window.json";
 pub const OVERLAYS: &str = "overlays.json";
 pub const DRAIN: &str = "drain.json";
 pub const CHECKPOINT: &str = "health.json";
+pub const RUN: &str = "run.json";
 pub const LOCK_PATH: &str = "/run/polywan/lock";
 /// In the runtime directory, the lock's (IMPL-5).
 pub const STATE_DIR_RECORD: &str = "state-dir";
@@ -111,6 +112,20 @@ impl StateDir {
 
     pub fn write_checkpoint(&self, c: &Checkpoint) -> Result<(), StateError> {
         file::write(&self.file(CHECKPOINT), Kind::Health, c)
+    }
+
+    pub fn run_record(&self) -> Result<Data<RunRecord>, StateError> {
+        data::read(&self.file(RUN), Kind::Run)
+    }
+
+    pub fn write_run_record(&self, r: &RunRecord) -> Result<(), StateError> {
+        file::write(&self.file(RUN), Kind::Run, r)
+    }
+
+    /// Removes the run record and makes the removal durable.
+    pub fn remove_run_record(&self) -> Result<(), StateError> {
+        file::remove(&self.file(RUN))?;
+        file::sync_dir(&self.path)
     }
 
     /// `run --reset-state`: discards the drain state and the health

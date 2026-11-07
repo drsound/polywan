@@ -155,7 +155,8 @@ pub async fn apply(nft: &Path, text: &str) -> Result<Removed, String> {
 /// nothing to do), the prepared script when it is trusted and passes the
 /// grammar, else this binary's statements, applied with the `nft` the
 /// script names when trusted, else [`DEFAULT_NFT`]. Nothing is applied when
-/// the flowtable is absent. Fails when the removal fails.
+/// the flowtable is absent. Fails when the removal fails. Holding the lock,
+/// it then completes the run record (IMPL-5).
 pub async fn command(lock: &Path) -> anyhow::Result<()> {
     use tracing::{info, warn};
     if !nix::unistd::geteuid().is_root() {
@@ -174,6 +175,20 @@ pub async fn command(lock: &Path) -> anyhow::Result<()> {
             None
         }
     };
+    let removed = remove(lock).await;
+    // IMPL-5: the run record's completion, holding the lock, after the
+    // removal (slow storage never holds it back, Codex PK13A-C3), whatever
+    // its outcome.
+    if _lock.is_some() {
+        crate::runrecord::complete(state::runtime_dir(lock));
+    }
+    removed
+}
+
+/// The removal of [`command`]: the prepared script when trusted, else this
+/// binary's statements.
+async fn remove(lock: &Path) -> anyhow::Result<()> {
+    use tracing::{info, warn};
     let prepared = prepared(state::runtime_dir(lock));
     let trusted = |p: &Path| !crate::checks::executable(p, "nft").has_errors();
     let nft = match prepared.as_ref().and_then(|p| p.nft_path.clone()) {
@@ -188,10 +203,7 @@ pub async fn command(lock: &Path) -> anyhow::Result<()> {
         anyhow::bail!("{}: not a trusted executable (FR-CFG-5)", nft.display());
     }
     let text = prepared.map_or_else(nft::offload_removal, |p| p.text);
-    let removed = apply(&nft, &text).await;
-    // IMPL-5: the run record's completion (package 13) goes here, holding
-    // the lock; its failure never prevents the removal.
-    match removed {
+    match apply(&nft, &text).await {
         Ok(Removed::Nothing) => info!("no offload objects to remove"),
         Ok(Removed::Applied) => info!("offload objects removed"),
         Err(e) => anyhow::bail!("removing the offload objects: {e}"),

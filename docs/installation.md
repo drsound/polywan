@@ -104,7 +104,7 @@ With a Rust toolchain (1.89 or later), `cargo install polywan` builds the latest
 
 ## Without systemd
 
-`polywan run` runs the daemon in the foreground, logging to standard error; it creates `/var/lib/polywan` and `/run/polywan` if they are missing. Under another service manager, run it as root, restart it when it exits with a status other than 0 and 78, and send SIGTERM to stop it and SIGHUP to reload its configuration (`polywan reload` reloads and waits for the result). After every exit of the daemon, whatever its status, run `polywan remove-offload` as root before starting it again, as the unit's `ExecStopPost=` does: it removes the flowtable of [flow offload](how-it-works.md#stopping-crashes-and-other-service-managers), which would otherwise keep accelerating connections after a crash along routes and filtering that nothing updates any more. It behaves the same as under systemd except for the sandbox, which only the unit provides. `polywan run --dry-run` is not a service mode: it computes one plan, logs it and exits.
+`polywan run` runs the daemon in the foreground, logging to standard error; it creates `/var/lib/polywan` and `/run/polywan` if they are missing. Under another service manager, run it as root, restart it when it exits with a status other than 0 and 78 (it supports systemd's watchdog protocol, `WATCHDOG_USEC`, only through `NOTIFY_SOCKET`), and send SIGTERM to stop it and SIGHUP to reload its configuration (`polywan reload` reloads and waits for the result). After every exit of the daemon, whatever its status, run `polywan remove-offload` as root before starting it again, as the unit's `ExecStopPost=` does: it removes the flowtable of [flow offload](how-it-works.md#stopping-crashes-and-other-service-managers), which would otherwise keep accelerating connections after a crash along routes and filtering that nothing updates any more. It behaves the same as under systemd except for the sandbox, which only the unit provides. `polywan run --dry-run` is not a service mode: it computes one plan, logs it and exits.
 
 ## Changing the unit
 
@@ -136,6 +136,20 @@ RuntimeDirectory=polywan-ctl
 **A state directory elsewhere** (`state_dir`) needs `ReadWritePaths=` for it, created beforehand with mode 0700 and owned by root; the unit's `StateDirectory=` keeps creating `/var/lib/polywan`, which then stays empty. Moving an existing state directory is described in the [configuration reference](configuration.md#state-directory).
 
 The sandbox protects the system from the daemon and from the hooks and mail program it runs (see [email](email.md) for what a mail program can do inside it). Do not weaken it with `NoNewPrivileges=no` or by removing `ProtectSystem=`: such drop-ins are untested and not supported.
+
+## The watchdog
+
+The unit restarts the daemon when it stops making progress: the daemon tells systemd every 10 seconds or so that the tasks its routing decisions depend on (watching the kernel's routing changes, applying changes, deciding the paths' health, probing the lines) are still working, and when nothing comes for 30 seconds (`WatchdogSec=30s`), systemd ends it with SIGABRT and starts it again 5 seconds later. A stall of email, hooks, `polywan status` clients or metrics scrapes never restarts it. While the daemon is stuck, and until the restarted one has taken over, the routing stays as it was; the restart keeps the connections whose routing is intact, as after a crash, and the next `daemon_started` event reports `watchdog`. A stall that comes back restarts the daemon each time, without limit.
+
+The daemon handles no SIGABRT on purpose: the kernel can then write a core dump of the stuck state, which helps a bug report. Where `systemd-coredump` is installed, `coredumpctl list polywan` lists the dumps and `coredumpctl info` shows one; a dump holds the configuration and the email waiting to be sent, so share it only with someone you trust. The release page has the debugging symbols of each binary. Without `systemd-coredump`, a dump is written only if the kernel's `core_pattern` names an absolute path in a writable directory.
+
+To change the time, or to turn the watchdog off, use a drop-in; 30 seconds is enough for the largest supported configurations on a Raspberry Pi 4:
+
+```ini
+[Service]
+# Longer: a slow machine under heavy load. WatchdogSec=0 turns it off.
+WatchdogSec=60s
+```
 
 ## Upgrades and downgrades
 

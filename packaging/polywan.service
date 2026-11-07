@@ -8,6 +8,10 @@
 Description=PolyWAN multi-uplink policy routing
 Documentation=man:polywan(8) https://github.com/drsound/polywan
 After=nftables.service network.target
+# Restarts (Restart=always below, also after the watchdog) are never
+# stopped by a start limit; exit status 78, a configuration to fix, still
+# stops them.
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
@@ -26,6 +30,15 @@ TimeoutStopSec=30s
 # The first SIGTERM goes to the daemon alone, so that it can finish the
 # email it is sending; what remains is killed when it exits.
 KillMode=mixed
+# The watchdog (IMPL-12): PolyWAN sends a keep-alive only while the tasks
+# its routing decisions depend on make progress. When none comes for 30 s,
+# systemd sends SIGABRT, which PolyWAN does not handle, so that the stuck
+# state can be written as a core dump (within TimeoutAbortSec=), then the
+# unit restarts as after a crash (StartLimitIntervalSec=0 above).
+WatchdogSec=30s
+WatchdogSignal=SIGABRT
+TimeoutAbortSec=30s
+LimitCORE=infinity
 
 # The instance lock lives in the runtime directory: keeping it across stops
 # and failed starts lets an offline command keep holding it.
@@ -43,7 +56,10 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # CAP_SETUID and CAP_SETGID run hooks as notify.hook_user, CAP_KILL stops
 # their process groups, CAP_CHOWN gives the API sockets their groups.
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_KILL CAP_CHOWN
-SystemCallFilter=@system-service
+# adjtimex and clock_adjtime read the clock's synchronisation state for
+# email's outage durations (FR-MAIL-5); without CAP_SYS_TIME, which the
+# bounding set lacks, they cannot change the clock.
+SystemCallFilter=@system-service adjtimex clock_adjtime clock_adjtime64
 
 [Install]
 WantedBy=multi-user.target

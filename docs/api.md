@@ -497,7 +497,7 @@ Event fields: `seq` (increasing within a run), `instance`, `time` (RFC 3339, UTC
 
 | Type | Object | Fields | When |
 |---|---|---|---|
-| `daemon_started` | daemon | | the daemon started |
+| `daemon_started` | daemon | `reason`: how the previous run ended: `clean`, `watchdog` (restarted by the [watchdog](installation.md#the-watchdog)), `signal` (`detail`: the signal), `exit` (`detail`: the exit status), `unclean` (no clean stop recorded and no result from the service manager: a power loss or a kernel crash), `unknown`; `start`: `cold`, `adopted` or `repaired`; `digest` | the daemon is ready |
 | `daemon_stopping` | daemon | | the daemon is stopping |
 | `config_reloaded` | daemon | | a new configuration was accepted |
 | `reload_failed` | daemon | | a reload was rejected; the running configuration is kept, the errors are in the log |

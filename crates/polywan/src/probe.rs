@@ -141,8 +141,8 @@ pub struct StartError {
     pub error: io::Error,
 }
 
-/// What the State asks of a prober.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What the State asks of a prober, and the heartbeat's tokens (IMPL-12).
+#[derive(Debug)]
 pub enum Command {
     /// Run this round now; rounds never overlap, the State sends the next
     /// one only after the report of the previous one. `offset` is the
@@ -154,6 +154,9 @@ pub enum Command {
     Start { round: u64, offset: i64 },
     /// Cancel this round if it is running (a resume, FR-PROBE-4).
     Cancel(u64),
+    /// A heartbeat token: acknowledged while the prober waits for its next
+    /// round or for an attempt's deadline, both legitimate waits.
+    Token(crate::heartbeat::Token),
 }
 
 /// Commands waiting for the prober: a start and a cancellation at most.
@@ -186,6 +189,10 @@ pub enum Report {
 /// A path's prober: its task, aborted when the value is dropped, and its
 /// commands.
 pub struct Prober {
+    /// Its place in the heartbeat's epochs, given up first when the prober
+    /// is dropped, before its aborted task drops the queue (Codex
+    /// PK13-D1).
+    registration: Option<crate::heartbeat::Registration>,
     spec: Spec,
     /// Shared with the task: a rename is seen by the next socket at once
     /// (Codex PK12B-C2).
@@ -200,6 +207,11 @@ pub struct Prober {
 impl Prober {
     pub fn spec(&self) -> &Spec {
         &self.spec
+    }
+
+    /// Joins the heartbeat's epochs from the next one (IMPL-12).
+    pub fn join(&mut self, probers: &crate::heartbeat::Probers) {
+        self.registration = Some(probers.register(self.commands.clone()));
     }
 
     /// Sends a command without waiting: `Full` leaves it to the caller to
@@ -291,6 +303,7 @@ pub fn spawn<T: From<Report> + Send + 'static>(spec: Spec, tx: mpsc::Sender<T>) 
         })
     };
     Prober {
+        registration: None,
         spec,
         name,
         commands,
@@ -319,11 +332,16 @@ async fn run<T: From<Report>>(
         AbortOnDrop(tokio::spawn(async move { i.read_loop().await }))
     });
     loop {
+        crate::test_hooks::stall("prober").await;
         let (id, commanded) = match commands.recv().await {
             None => return Ok(()),
             Some(Command::Start { round, offset }) => (round, offset),
             // A cancellation that arrives after its round's end.
             Some(Command::Cancel(_)) => continue,
+            Some(Command::Token(t)) => {
+                t.ack();
+                continue;
+            }
         };
         let started = Instant::now();
         let offset = commanded.min(crate::clock::suspend_offset_ms());
@@ -338,6 +356,7 @@ async fn run<T: From<Report>>(
                     c = commands.recv() => match c {
                         None => return Ok(()),
                         Some(Command::Cancel(r)) if r == id => break None,
+                        Some(Command::Token(t)) => t.ack(),
                         Some(_) => {}
                     },
                 }
