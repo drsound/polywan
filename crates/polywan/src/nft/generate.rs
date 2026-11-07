@@ -1289,6 +1289,7 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
                 devices: plan.devices.iter().cloned().collect(),
                 inputs: plan.ends.keys().cloned().collect(),
                 families: g.managed.clone(),
+                incarnations: plan.incarnations.clone(),
             });
             chains.extend(o.chains());
         }

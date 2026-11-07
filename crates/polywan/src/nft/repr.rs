@@ -5,6 +5,7 @@
 //! (INV-7, FR-FW-4), a mark write is only a constant write of the PolyWAN
 //! field (FR-MARK-3) and a label write only a bit of PolyWAN's range.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use ipnet::IpNet;
@@ -67,6 +68,11 @@ pub struct Flowtable {
     pub inputs: Vec<String>,
     /// The managed families, whose connections are admitted; not rendered.
     pub families: Vec<Family>,
+    /// The ifindex of each listed device when planned
+    /// ([`super::OffloadPlan::incarnations`]); not rendered, and no part
+    /// of the structure ([`Table::same_structure`]): only of the table's
+    /// equality, which makes the objects alone change.
+    pub incarnations: BTreeMap<String, u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -778,6 +784,17 @@ pub fn elements_text(elements: &[Element], now_ms: u64) -> Option<String> {
 }
 
 impl Flowtable {
+    /// What the kernel is given and lists: the structure's part of the
+    /// flowtable, without the incarnations.
+    pub fn listed(&self) -> (&[String], &[String], &[Family]) {
+        (&self.devices, &self.inputs, &self.families)
+    }
+
+    /// The ifindex `name` was listed with, if it is listed.
+    pub fn incarnation(&self, name: &str) -> Option<u32> {
+        self.incarnations.get(name).copied()
+    }
+
     fn render(&self) -> String {
         let devices = self.devices.iter().map(|d| quote(d)).collect::<Vec<_>>().join(", ");
         format!(

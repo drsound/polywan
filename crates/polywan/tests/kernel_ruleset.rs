@@ -787,6 +787,7 @@ async fn retirement_replaces_the_offload_objects_only() {
             ("ko-wan".to_owned(), id("a")),
         ]
         .into(),
+        ..Default::default()
     });
     let table = Arc::new(nft::generate(&cfg, &snap));
     install(&table);
@@ -960,6 +961,7 @@ async fn a_change_of_the_offload_objects_alone_keeps_the_rest() {
                 .map(String::from)
                 .collect(),
             ends,
+            ..Default::default()
         });
         Arc::new(nft::generate(&cfg, &snap))
     };

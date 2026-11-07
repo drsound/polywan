@@ -55,6 +55,12 @@ pub struct OffloadPlan {
     /// The flowtable's devices: every device of every eligible stack that
     /// exists (lower devices and bridge ports included).
     pub devices: BTreeSet<String>,
+    /// The ifindex of each listed device when planned: another device
+    /// taking a listed name makes the objects differ, so that they are
+    /// re-created and hook it (FR-DISC-1, FR-OFL-2: Linux 6.1 and 6.12
+    /// keep a flowtable on the device it hooked, which a rename takes
+    /// away; 7.0 and 7.1 follow the name; measured).
+    pub incarnations: BTreeMap<String, u32>,
     /// The eligible configured interfaces by current name. An end's slot is
     /// its position in this order: the names of the per-slot chains and
     /// sets carry the slot, never the name.
@@ -194,7 +200,7 @@ impl Table {
     pub fn same_structure(&self, other: &Table) -> bool {
         self.mask == other.mask
             && self.counters == other.counters
-            && self.flowtable == other.flowtable
+            && self.flowtable.as_ref().map(Flowtable::listed) == other.flowtable.as_ref().map(Flowtable::listed)
             && self.chains == other.chains
             && self.sets.len() == other.sets.len()
             && self.sets.iter().zip(&other.sets).all(|(a, b)| {

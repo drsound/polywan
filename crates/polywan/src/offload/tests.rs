@@ -607,6 +607,36 @@ fn plan_lists_the_eligible_stacks() {
             .map(String::from)
             .collect()
     );
+    // Each listed device with its index, so that another device taking a
+    // listed name changes the objects (FR-DISC-1, AS-82).
+    assert_eq!(
+        objects.incarnations,
+        [
+            ("br-lan", 10),
+            ("eth0", 1),
+            ("eth1", 2),
+            ("eth1.7", 11),
+            ("eth2", 3),
+            ("ppp0", 30),
+            ("tap0", 5),
+            ("wlan0", 4)
+        ]
+        .into_iter()
+        .map(|(n, i)| (n.to_owned(), i))
+        .collect()
+    );
+    let mut taken = links.clone();
+    let mut old = taken.remove(&1).unwrap();
+    old.name = "eth9".into();
+    taken.insert(1, old);
+    taken.insert(50, link(50, "eth0", None));
+    let inputs_taken = Inputs {
+        links: &taken,
+        ..inputs
+    };
+    let after = plan_of(&c, Some(&k), &inputs_taken).objects.unwrap();
+    assert_eq!(after.devices, objects.devices, "the same names");
+    assert_eq!(after.incarnations.get("eth0"), Some(&50), "another device");
     // Without a pair (a single eligible downlink) nothing is installed.
     let single = crate::config::resolved(
         "[[downlink]]\ninterface = \"br-lan\"\n[[uplink]]\nname = \"c\"\ninterface = \"bond0\"\n[uplink.ipv4]\n",
