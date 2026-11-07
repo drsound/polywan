@@ -50,9 +50,9 @@ pub struct Window {
     pub id: UplinkId,
     /// Its end on `CLOCK_BOOTTIME` (milliseconds, `state::boottime_ms`).
     pub end_ms: u64,
-    /// The kill switch's authorisation was last seen installed (F8, Codex
-    /// PK12C-C1).
-    pub authorised: bool,
+    /// The deadline of the kill switch's authorisation last seen installed
+    /// (F8, Codex PK12C-C1, C11): an extension does not move it.
+    pub authorised_until: Option<u64>,
 }
 
 /// Why a request is refused before any change (FR-PORTAL-1, FR-API-3).
@@ -117,12 +117,20 @@ impl Portal {
         self.open.as_ref().map(|w| w.id)
     }
 
-    /// Opens or extends the window on `uplink` for `length` from `now_ms`:
-    /// the event, or the refusal when another uplink's window is open. An
-    /// extension's end is the request's time plus its length, never earlier
-    /// than the current end.
-    pub fn request(&mut self, uplink: &str, id: UplinkId, length: Duration, now_ms: u64) -> Result<NewEvent, Refusal> {
-        let end_ms = now_ms.saturating_add(u64::try_from(length.as_millis()).unwrap_or(u64::MAX));
+    /// Opens or extends the window on `uplink` for `length` from the
+    /// request's time `at_ms` (its receipt), at `now_ms`: the event, or the
+    /// refusal when another uplink's window is open. An extension's end is
+    /// the request's time plus its length, never earlier than the current
+    /// end.
+    pub fn request(
+        &mut self,
+        uplink: &str,
+        id: UplinkId,
+        length: Duration,
+        at_ms: u64,
+        now_ms: u64,
+    ) -> Result<NewEvent, Refusal> {
+        let end_ms = at_ms.saturating_add(u64::try_from(length.as_millis()).unwrap_or(u64::MAX));
         let (reason, previous, verb) = match &mut self.open {
             Some(w) if w.uplink != uplink => return Err(Refusal::WindowOpen(w.uplink.clone())),
             Some(w) => {
@@ -135,7 +143,7 @@ impl Portal {
                     uplink: uplink.to_owned(),
                     id,
                     end_ms,
-                    authorised: false,
+                    authorised_until: None,
                 });
                 (PortalStartReason::Started, None, "open")
             }
@@ -193,7 +201,9 @@ impl Portal {
         let w = self.open.as_mut()?;
         match admit(new, drained, &w.uplink) {
             Ok(id) => {
-                w.authorised &= w.id == id;
+                if w.id != id {
+                    w.authorised_until = None;
+                }
                 w.id = id;
                 None
             }
@@ -214,14 +224,19 @@ impl Portal {
         })
     }
 
-    /// Whether the open window's authorisation was last seen installed.
-    pub fn authorised(&self) -> bool {
-        self.open.as_ref().is_some_and(|w| w.authorised)
+    /// Whether the open window's authorisation last seen installed lasts
+    /// at `now_ms`.
+    pub fn authorised(&self, now_ms: u64) -> bool {
+        self.open
+            .as_ref()
+            .and_then(|w| w.authorised_until)
+            .is_some_and(|until| until > now_ms)
     }
 
-    pub fn set_authorised(&mut self, authorised: bool) {
+    /// The authorisation's deadline as last seen installed, `None` absent.
+    pub fn set_authorised(&mut self, until: Option<u64>) {
         if let Some(w) = &mut self.open {
-            w.authorised = authorised;
+            w.authorised_until = until;
         }
     }
 
@@ -273,13 +288,13 @@ mod tests {
     #[test]
     fn one_window_extended_never_shortened() {
         let mut p = Portal::default();
-        p.request("wifi", id(2), Duration::from_secs(300), 1_000).unwrap();
+        p.request("wifi", id(2), Duration::from_secs(300), 1_000, 1_000).unwrap();
         assert_eq!(p.next_deadline(), Some(301_000));
         assert_eq!(
-            p.request("fiber", id(1), Duration::from_secs(60), 2_000).err(),
+            p.request("fiber", id(1), Duration::from_secs(60), 2_000, 2_000).err(),
             Some(Refusal::WindowOpen("wifi".into()))
         );
-        let e = p.request("wifi", id(2), Duration::from_secs(10), 2_000).unwrap();
+        let e = p.request("wifi", id(2), Duration::from_secs(10), 2_000, 2_000).unwrap();
         assert!(matches!(
             e.body,
             EventBody::PortalLoginStarted {
@@ -288,7 +303,7 @@ mod tests {
             }
         ));
         assert_eq!(p.next_deadline(), Some(301_000), "a shorter extension keeps the end");
-        p.request("wifi", id(2), Duration::from_secs(600), 2_000).unwrap();
+        p.request("wifi", id(2), Duration::from_secs(600), 2_000, 2_000).unwrap();
         assert_eq!(p.next_deadline(), Some(602_000));
         assert!(p.expire(601_999).is_none());
         let e = p.expire(602_000).unwrap();
@@ -309,7 +324,7 @@ mod tests {
         );
         let wifi = cfg.uplinks[0].id;
         let mut p = Portal::default();
-        p.request("wifi", wifi, DEFAULT, 0).unwrap();
+        p.request("wifi", wifi, DEFAULT, 0, 0).unwrap();
         assert!(p.end_on("fiber", PortalEndReason::Drained).is_none());
         assert!(
             p.reload(&cfg, &Default::default()).is_none(),
@@ -318,7 +333,7 @@ mod tests {
         assert!(p.nft_window(&cfg).is_none(), "no authorisation without the kill switch");
         let drained = [wifi].into();
         assert!(p.reload(&cfg, &drained).is_some(), "ended when drained by the reload");
-        p.request("wifi", wifi, DEFAULT, 0).unwrap();
+        p.request("wifi", wifi, DEFAULT, 0, 0).unwrap();
         let gone = crate::config::resolved(
             "[[uplink]]\nname = \"fiber\"\ninterface = \"eth1\"\npriority = 1\n[uplink.ipv4]\nnat = \"masquerade\"\n[[downlink]]\ninterface = \"lan\"\n",
         );

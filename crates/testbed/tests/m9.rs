@@ -750,3 +750,155 @@ fn as98_a_provider_resolver_off_the_line() -> Result<()> {
     })?;
     Ok(())
 }
+
+/// AS-98 (FR-CFG-18): the configuration file edited without a reload:
+/// valid, `config_not_reloaded` once it has differed for 60 s (at a full
+/// reconciliation, every 10 s here), never before; invalid,
+/// `config_file_invalid` naming the line; removed, `config_file_invalid`
+/// with the restore remedy; the running version restored, both cleared.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as98_the_configuration_file_changed_but_not_applied() -> Result<()> {
+    let fam = Family::V4;
+    let t = topology();
+    let config = polywan::config(&ab(), &[fam], &HealthSpec::fast(), "reconcile_interval = \"10s\"", "");
+    let f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    let running = std::fs::read_to_string(&f.config)?;
+    let has = |code: Code| move |s: &serde_json::Value| finding(s, code).is_some();
+    std::fs::write(&f.config, format!("{running}# edited\n"))?;
+    let edited = Instant::now();
+    f.wait_status(
+        &t,
+        "config_not_reloaded",
+        Duration::from_secs(80),
+        has(Code::ConfigNotReloaded),
+    )?;
+    let took = edited.elapsed();
+    assert!(took >= Duration::from_secs(60), "not before 60 s: {took:?}");
+    let detail = finding(&f.status()?, Code::ConfigNotReloaded)
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        detail.starts_with("Check the edited configuration with polywan check-config"),
+        "{detail}"
+    );
+    std::fs::write(&f.config, format!("{running}[routing]\nprioriy = 1\n"))?;
+    f.wait_status(
+        &t,
+        "config_file_invalid",
+        Duration::from_secs(15),
+        has(Code::ConfigFileInvalid),
+    )?;
+    let s = f.status()?;
+    assert!(finding(&s, Code::ConfigNotReloaded).is_none(), "one or the other");
+    let detail = finding(&s, Code::ConfigFileInvalid)
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(detail.starts_with("Fix ") && detail.contains("line "), "{detail}");
+    std::fs::remove_file(&f.config)?;
+    f.wait_status(
+        &t,
+        "config_file_invalid for a missing file",
+        Duration::from_secs(15),
+        |s| {
+            finding(s, Code::ConfigFileInvalid)
+                .and_then(|x| x["detail"].as_str())
+                .is_some_and(|d| d.starts_with("Restore "))
+        },
+    )?;
+    std::fs::write(&f.config, &running)?;
+    f.wait_status(&t, "both cleared", Duration::from_secs(15), |s| {
+        finding(s, Code::ConfigFileInvalid).is_none() && finding(s, Code::ConfigNotReloaded).is_none()
+    })?;
+    Ok(())
+}
+
+/// AS-98 (FR-CFG-14): no uplink with a priority, without and with an
+/// overlay: `no_default_lines` in the status and in `check-config`, and
+/// the connections no policy claims are refused.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as98_no_line_with_a_priority() -> Result<()> {
+    let fam = Family::V4;
+    let t = topology();
+    let lines = [
+        UplinkSpec::new(Uplink::A).priority(None),
+        UplinkSpec::new(Uplink::B).priority(None),
+    ];
+    for extra in ["", OVERLAY] {
+        let mut f = t.start_polywan(&polywan::config(&lines, &[fam], &HealthSpec::fast(), "", extra))?;
+        f.wait_installed(&t)?;
+        assert!(
+            finding(&f.status()?, Code::NoDefaultLines).is_some(),
+            "{extra:?}: no_default_lines in the status"
+        );
+        let out = f.cli_config(&["check-config"])?;
+        assert!(
+            polywan::output_text(&out).contains("no_default_lines"),
+            "{extra:?}: check-config"
+        );
+        all_through(&t, Node::Client, fam, None, "no default line")?;
+        f.stop()?;
+        polywan::succeeded(f.cli_config(&["cleanup"])?)?;
+    }
+    Ok(())
+}
+
+/// AS-98 (FR-ROUTE-6): a rule without a priority added while PolyWAN runs
+/// (as a VPN tool restarted during operation adds its own) gets one less
+/// than PolyWAN's lowest rule: a warning naming it, no collision, and the
+/// next start succeeds, with uplink id 1 present and with ids starting at
+/// 2 (id 1 forgotten).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as98_a_rule_without_priority_added_while_running() -> Result<()> {
+    let fam = Family::V4;
+    // With line C (PPPoE), whose id is forgotten in the second run.
+    let t = build();
+    let three = [
+        UplinkSpec::new(Uplink::C),
+        UplinkSpec::new(Uplink::A),
+        UplinkSpec::new(Uplink::B),
+    ];
+    // Two runs: ids 1 and 2 (a, b); then ids 2 and 3 (c's id 1 forgotten).
+    for (from, to) in [(&ab()[..], &ab()[..]), (&three[..], &ab()[..])] {
+        let mut f = t.start_polywan(&polywan::config(from, &[fam], &HealthSpec::fast(), "", ""))?;
+        f.wait_installed(&t)?;
+        if from.len() == 3 {
+            f.reload_with(&polywan::config(to, &[fam], &HealthSpec::fast(), "", ""))?;
+            let socket = f.control_socket().display().to_string();
+            polywan::succeeded(f.cli(&["forget", "uplink", "c", "--socket", &socket])?)?;
+        }
+        t.router().ip("rule add table 4242")?;
+        let rule = t.router().ip("rule show table 4242")?;
+        // The rule's priority, as the kernel gave it.
+        let priority = rule.split(':').next().unwrap_or_default().trim().to_owned();
+        let named = format!("priority {priority}");
+        f.wait_status(&t, "the foreign rule reported", Duration::from_secs(5), |s| {
+            s["findings"].as_array().into_iter().flatten().any(|x| {
+                x["code"] == "foreign_rule_before_range" && x["detail"].as_str().is_some_and(|d| d.contains(&named))
+            })
+        })
+        .with_context(|| {
+            format!(
+                "{rule}: {}",
+                f.status().map(|s| s["findings"].to_string()).unwrap_or_default()
+            )
+        })?;
+        f.stop()?;
+        f.start(&t)?;
+        f.wait_installed(&t)
+            .with_context(|| format!("a second start beside {rule}"))?;
+        assert!(
+            f.log().lines().any(|l| l.contains("foreign_rule_before_range") && l.contains(&named)),
+            "the warning at the start: {rule}"
+        );
+        f.stop()?;
+        t.router().ip("rule del table 4242")?;
+        polywan::succeeded(f.cli_config(&["cleanup"])?)?;
+    }
+    Ok(())
+}

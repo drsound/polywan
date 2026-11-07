@@ -30,6 +30,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -172,6 +174,8 @@ pub struct View {
     pub network_manager: Option<NetworkManager>,
     pub resolved: Option<BTreeMap<u32, Vec<IpAddr>>>,
     pub files: Files,
+    /// The reader's generation when the read started ([`Reader::ask_fresh`]).
+    pub generation: u64,
 }
 
 async fn proxy<'a>(c: &zbus::Connection, path: &'a str, interface: &'a str) -> zbus::Result<zbus::Proxy<'a>> {
@@ -359,9 +363,9 @@ fn nameservers(text: &str) -> Vec<IpAddr> {
 fn protected(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     dir.is_absolute()
-        && dir.ancestors().all(|d| {
-            std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
-        })
+        && dir
+            .ancestors()
+            .all(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0))
 }
 
 /// A trusted record (root's, not writable by others, no symbolic link,
@@ -511,20 +515,22 @@ async fn resolved_within(c: &zbus::Connection) -> Option<BTreeMap<u32, Vec<IpAdd
 }
 
 /// Everything the bus and the files show.
-async fn read_all(c: &zbus::Connection) -> View {
+async fn read_all(c: &zbus::Connection, generation: u64) -> View {
     let (network_manager, resolved, files) = tokio::join!(read_within(c, true), resolved_within(c), files());
     View {
         network_manager,
         resolved,
         files,
+        generation,
     }
 }
 
 /// The files alone: no bus, or its connection lost (the managers'
 /// evidence ends with it, CG-R11).
-async fn files_only() -> View {
+async fn files_only(generation: u64) -> View {
     View {
         files: files().await,
+        generation,
         ..View::default()
     }
 }
@@ -579,17 +585,42 @@ fn backoff(failures: u32) -> Duration {
     }
 }
 
-/// Starts the reader on `handle`; the returned sender asks for a read.
-pub fn spawn(handle: &tokio::runtime::Handle, done: mpsc::Sender<Item>) -> mpsc::Sender<()> {
-    let (tx, rx) = mpsc::channel(1);
-    handle.spawn(run(rx, done));
-    tx
+/// The State's handle on the reader: asks for reads, each view carrying
+/// the generation current when its read started.
+pub struct Reader {
+    tx: mpsc::Sender<()>,
+    generation: Arc<AtomicU64>,
 }
 
-async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
+impl Reader {
+    /// Asks for a read (one already asked: nothing more).
+    pub fn ask(&self) {
+        let _ = self.tx.try_send(());
+    }
+
+    /// Asks for a read whose view carries at least the generation returned:
+    /// evidence read before is older (a device recreated meanwhile, Codex
+    /// PK12C-C12).
+    pub fn ask_fresh(&self) -> u64 {
+        let g = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.ask();
+        g
+    }
+}
+
+/// Starts the reader on `handle`.
+pub fn spawn(handle: &tokio::runtime::Handle, done: mpsc::Sender<Item>) -> Reader {
+    let (tx, rx) = mpsc::channel(1);
+    let generation = Arc::new(AtomicU64::new(0));
+    handle.spawn(run(rx, done, Arc::clone(&generation)));
+    Reader { tx, generation }
+}
+
+async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>, generation: Arc<AtomicU64>) {
+    let current = move || generation.load(Ordering::SeqCst);
     // Namespace scenarios run no message bus (design note 12 D11).
     if let Some(path) = crate::test_hooks::managers_file() {
-        return test_view(path, asked, done).await;
+        return test_view(path, asked, done, current).await;
     }
     let mut last: Option<View> = None;
     let mut failures = 0;
@@ -614,7 +645,7 @@ async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
             None
         };
         let Some(c) = connection else {
-            if !publish(files_only().await).await {
+            if !publish(files_only(current()).await).await {
                 return;
             }
             failures += 1;
@@ -636,7 +667,7 @@ async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
             tokio::select! {
                 () = tokio::time::sleep_until(wake), if due.is_some() => {
                     due = None;
-                    if !publish(read_all(&c).await).await {
+                    if !publish(read_all(&c, current()).await).await {
                         return;
                     }
                 }
@@ -655,7 +686,7 @@ async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
                 },
             }
         }
-        if !publish(files_only().await).await {
+        if !publish(files_only(current()).await).await {
             return;
         }
     }
@@ -691,6 +722,7 @@ impl TestView {
             }),
             resolved: self.resolved,
             files: Files::default(),
+            generation: 0,
         }
     }
 }
@@ -698,9 +730,15 @@ impl TestView {
 /// The test hook's reader: the control file read every 100 ms and when
 /// the State asks, published when it changes; absent or invalid, the view
 /// is unknown.
-async fn test_view(path: std::path::PathBuf, mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
+async fn test_view(
+    path: std::path::PathBuf,
+    mut asked: mpsc::Receiver<()>,
+    done: mpsc::Sender<Item>,
+    current: impl Fn() -> u64,
+) {
     let mut last: Option<View> = None;
     loop {
+        let generation = current();
         let v = match std::fs::read(&path) {
             Ok(b) => match serde_json::from_slice::<TestView>(&b) {
                 Ok(t) => t.view(),
@@ -711,6 +749,7 @@ async fn test_view(path: std::path::PathBuf, mut asked: mpsc::Receiver<()>, done
             },
             Err(_) => View::default(),
         };
+        let v = View { generation, ..v };
         if last.as_ref() != Some(&v) {
             last = Some(v.clone());
             if done.send(Item::Managers(v)).await.is_err() {
@@ -1001,6 +1040,7 @@ mod tests {
             }),
             resolved: Some([(5, vec!["192.0.2.9".parse().unwrap()])].into()),
             files: Files::default(),
+            generation: 0,
         };
         let run = |text: &str| {
             let cfg = crate::config::resolved_local(text);
@@ -1024,7 +1064,10 @@ mod tests {
         let falls = pinned.replace("fallback = \"block\"\n", "");
         assert!(run(&falls).contains_key("fiber"), "a falling-through policy does not");
         let icmp = pinned.replace("destination = ", "protocol = \"icmp\"\ndestination = ");
-        assert!(run(&icmp).contains_key("fiber"), "a policy no DNS query matches (Codex PK12C-C4)");
+        assert!(
+            run(&icmp).contains_key("fiber"),
+            "a policy no DNS query matches (Codex PK12C-C4)"
+        );
         let other = pinned.replace("uplink = \"fiber\"", "uplink = \"lte\"");
         assert!(run(&other).contains_key("fiber"), "a policy keeping it on another line");
         let host = base

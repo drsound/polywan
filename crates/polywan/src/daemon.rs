@@ -1083,7 +1083,10 @@ struct Daemon {
     /// What NetworkManager shows (design note 9 D14), and the reader's
     /// request channel.
     managers: crate::managers::View,
-    managers_reader: Option<mpsc::Sender<()>>,
+    managers_reader: Option<crate::managers::Reader>,
+    /// Devices whose managers' evidence predates their incarnation: the
+    /// read generation that must be reached first (Codex PK12C-C12).
+    managers_stale: BTreeMap<String, u64>,
     /// FR-KS-13's findings.
     connect_findings: Vec<Finding>,
     /// FR-PORTAL-3's `portal_detected` and FR-COEX-5's
@@ -1864,6 +1867,7 @@ pub async fn run(opts: Options) -> Result<()> {
         socket_findings: Vec::new(),
         managers: crate::managers::View::default(),
         managers_reader: None,
+        managers_stale: BTreeMap::new(),
         connect_findings: Vec::new(),
         manager_findings: Vec::new(),
         endpoint_names: Vec::new(),
@@ -4346,7 +4350,7 @@ impl Daemon {
             self.offload.read_due = true;
             self.dirty = true;
             if let Some(r) = &self.managers_reader {
-                let _ = r.try_send(());
+                r.ask();
             }
         }
     }
@@ -5181,7 +5185,9 @@ impl Daemon {
         match action {
             Action::Drain { uplink, force } => self.start_drain(&uplink, true, force, reply, received),
             Action::Undrain { uplink } => self.start_drain(&uplink, false, false, reply, received),
-            Action::PortalLogin { uplink, length } => self.start_portal(&uplink, length, reply, received),
+            Action::PortalLogin { uplink, length, at_ms } => {
+                self.start_portal(&uplink, length, at_ms, reply, received)
+            }
             Action::PortalLoginEnd { uplink } => self.end_portal(&uplink, reply, received),
             Action::Reload { if_digest } => {
                 self.command = Some(Active::Reloading {
@@ -6274,15 +6280,19 @@ impl Daemon {
     /// every refusal comes before any change. Answered once applied, with
     /// what the state then shows (F8: the authorisation's sentence once the
     /// table holding it is installed).
-    fn start_portal(&mut self, name: &str, length: Duration, reply: oneshot::Sender<Answer>, received: Instant) {
+    fn start_portal(
+        &mut self,
+        name: &str,
+        length: Duration,
+        at_ms: u64,
+        reply: oneshot::Sender<Answer>,
+        received: Instant,
+    ) {
         use crate::portal::Refusal;
         let refused = match crate::portal::admit(&self.cfg, &self.drained, name)
             // FR-PORTAL-1: the end counts from the request's time, not from
             // its turn in the queue (Codex PK12C-C10).
-            .and_then(|id| {
-                let at = now_ms().saturating_sub(u64::try_from(received.elapsed().as_millis()).unwrap_or(0));
-                self.portal.request(name, id, length, at)
-            }) {
+            .and_then(|id| self.portal.request(name, id, length, at_ms, now_ms())) {
             Ok(e) => {
                 self.pending_events.push(e);
                 self.dirty = true;
@@ -6798,6 +6808,7 @@ impl Daemon {
             // FR-OFL-3's identification of the PPP devices.
             self.dirty = true;
         }
+        self.managers_stale.retain(|_, g| *g > v.generation);
         self.managers = v;
         self.refresh_connect();
         self.refresh_managers();
@@ -6807,8 +6818,12 @@ impl Daemon {
     /// interface, PK12-D12); `None` when unknown.
     fn nm_device(&self, uplink: UplinkId) -> Option<&crate::managers::Device> {
         // A matched device only: an absent interface-identified uplink has
-        // its configured name but no device (Codex PK12C-C6).
+        // its configured name but no device (Codex PK12C-C6); a new
+        // incarnation's evidence comes from a read started after it (C12).
         let name = &self.identification.device(crate::identify::Block::Uplink(uplink))?.name;
+        if self.managers_stale.get(name).is_some_and(|g| *g > self.managers.generation) {
+            return None;
+        }
         self.managers.network_manager.as_ref()?.devices.as_ref()?.get(name)
     }
 
@@ -7203,11 +7218,6 @@ impl Daemon {
         use crate::identify::Block;
         self.dirty = true;
         self.status_dirty = true;
-        // The managers' evidence is by device name: read again for the
-        // devices now matched (Codex PK12C-C6).
-        if let Some(r) = &self.managers_reader {
-            let _ = r.try_send(());
-        }
         let managed = self.cfg.firewall.mode == FirewallMode::Managed;
         let mut renames = Vec::new();
         let mut fresh = Vec::new();
@@ -7237,6 +7247,12 @@ impl Daemon {
                     // flight wrote to another device: its completion no
                     // longer counts (Codex PK12A-C2, Fable PK12A-F1).
                     fresh.push(n.name.clone());
+                    // The managers' evidence is by device name: none for
+                    // this incarnation until a read started after it
+                    // (Codex PK12C-C6, C12).
+                    if let Some(r) = &self.managers_reader {
+                        self.managers_stale.insert(n.name.clone(), r.ask_fresh());
+                    }
                 }
                 (w, None) => {
                     if let Some(w) = w {
@@ -9000,19 +9016,24 @@ impl Daemon {
             return false;
         };
         if !crate::portal::authorises(&self.cfg) {
-            self.portal.set_authorised(false);
+            self.portal.set_authorised(None);
             return false;
         }
         match self.applied_routing().windows {
             Some(w) => {
-                let installed = w.contains_key(&nft::portal_set(id));
-                self.portal.set_authorised(installed);
-                !installed
+                // Its installed deadline (the earliest family's), not the
+                // window's end, which an extension moves first (Codex
+                // PK12C-C11).
+                let until = w
+                    .get(&nft::portal_set(id))
+                    .and_then(|v| v.iter().map(|(_, d)| *d).min());
+                self.portal.set_authorised(until);
+                until.is_none()
             }
             // Not while the table is known missing or altered (a third
             // party's change, Fable PK12C-F1): the element may be gone; the
             // repair, an nftables step, comes first.
-            None => !(self.portal.authorised() && !self.nft_missing),
+            None => !(self.portal.authorised(now_ms()) && !self.nft_missing),
         }
     }
 
@@ -10723,7 +10744,7 @@ impl Daemon {
         // The managers are read again (design note 9 D14), and the
         // WireGuard configuration files (FR-KS-9).
         if let Some(r) = &self.managers_reader {
-            let _ = r.try_send(());
+            r.ask();
         }
         self.read_endpoints();
         // WireGuard sends no notification for a change of its settings
@@ -11201,7 +11222,7 @@ impl Daemon {
         self.pending_events.extend(closed);
         // FR-COEX-5: the file sources are read again at a reload.
         if let Some(r) = &self.managers_reader {
-            let _ = r.try_send(());
+            r.ask();
         }
         // FR-UDP-1: a path the reload removes (its uplink, or that family
         // on it) counts as failed, evaluated without the delay; every

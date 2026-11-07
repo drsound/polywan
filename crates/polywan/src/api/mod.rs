@@ -177,6 +177,9 @@ pub enum Action {
     PortalLogin {
         uplink: String,
         length: Duration,
+        /// When the API received it, on `CLOCK_BOOTTIME`: the window's end
+        /// counts from it, a suspend included (Codex PK12C-C10, C13).
+        at_ms: u64,
     },
     /// `POST /v1/uplinks/{name}/portal-login/end` (FR-PORTAL-2).
     PortalLoginEnd {
@@ -825,7 +828,11 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
                 },
                 Op::Undrain => Action::Undrain { uplink },
                 Op::PortalLogin => match crate::portal::length(body.length.as_deref()) {
-                    Ok(length) => Action::PortalLogin { uplink, length },
+                    Ok(length) => Action::PortalLogin {
+                        uplink,
+                        length,
+                        at_ms: crate::state::boottime_ms().unwrap_or(0),
+                    },
                     Err(e) => return error(ErrorCode::InvalidDuration, &e),
                 },
                 Op::PortalLoginEnd => Action::PortalLoginEnd { uplink },
