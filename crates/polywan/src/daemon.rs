@@ -6778,6 +6778,9 @@ impl Daemon {
             self.totals().events_dropped = self.bus.dropped();
             self.status_dirty = true;
         }
+        // FR-MAIL-5: the outage decisions reach the email notifier after
+        // the step's events are queued (Codex PK13B-C20).
+        self.outages.publish();
         if std::mem::take(&mut self.status_dirty) {
             let s = Arc::new(self.snapshot());
             if self.notifier.is_some() {

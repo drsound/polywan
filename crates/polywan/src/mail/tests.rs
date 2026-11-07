@@ -172,7 +172,7 @@ fn mail_with(failures: &Arc<Failures>, sendmail: Sendmail) -> Mail {
 fn waiting(mail: &mut Mail) {
     let t = now();
     mail.state.add(t, 0, "x\n".into(), false);
-    let b = mail.state.take_batch().unwrap();
+    let b = mail.state.take_batch(true).unwrap();
     let email = notify_with_email().email.unwrap();
     mail.admit(t, &email, b);
 }

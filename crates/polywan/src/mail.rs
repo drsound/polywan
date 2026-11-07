@@ -688,10 +688,20 @@ impl Mail {
     fn tick(&mut self, now: When, notify: &Notify, busy: bool) -> bool {
         let Some(email) = &notify.email else { return false };
         let mut changed = false;
+        let summaries = selects_summaries(email);
         if self.state.batch.as_ref().is_some_and(|b| b.deadline.boot <= now.boot) {
-            if let Some(b) = self.state.take_batch() {
+            if let Some(b) = self.state.take_batch(summaries) {
                 self.admit(now, email, b);
             }
+            changed = true;
+        }
+        // A batch held while summaries are no longer composed (a reload
+        // changed the selection) and no recovery started: admitted.
+        if !summaries
+            && self.state.recovery.is_none()
+            && let Some(h) = self.state.held.take()
+        {
+            self.admit(now, email, h);
             changed = true;
         }
         // The window's close is recorded at once (the paths still down
@@ -924,6 +934,13 @@ async fn drive(
         if lines.has_changed().unwrap_or(false) {
             take_lines(mail, &notify, &mut lines, &mut pending);
         }
+        // Events already queued join their batch before any deadline or
+        // composition is judged: the batch with `outage_ended`, queued
+        // right after the State's decision, always meets its recovery
+        // (Codex PK13B-C19).
+        while let Some(e) = events.try_recv() {
+            mail.add(now(), &notify, &e);
+        }
         let t = now();
         let busy = running.is_some() || pending.is_some();
         if mail.tick(t, &notify, busy) || mail.dirty {
@@ -1038,7 +1055,7 @@ async fn flush(mail: &mut Mail, notify: &Notify, running: Option<Running>, pendi
     let work = async {
         if let Some(email) = &notify.email {
             let t = now();
-            if let Some(b) = mail.state.take_batch() {
+            if let Some(b) = mail.state.take_batch(selects_summaries(email)) {
                 mail.admit(t, email, b);
             }
         }

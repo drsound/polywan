@@ -21,7 +21,7 @@ fn admit(s: &mut State, t: u64, tag: &str, n: usize) {
     for i in 0..n {
         s.add(at(t), 1000, format!("{tag}{i}\n"), false);
     }
-    let b = s.take_batch().unwrap();
+    let b = s.take_batch(true).unwrap();
     s.admit(at(t), b, id("x"));
 }
 
@@ -125,7 +125,7 @@ fn acceptance_removes_only_what_the_snapshot_held() {
     for i in 0..202 {
         s.add(at(MIN + 1), 1000, format!("c{i}\n"), false);
     }
-    let b = s.take_batch().unwrap();
+    let b = s.take_batch(true).unwrap();
     for _ in 0..3 {
         s.suppress();
     }
@@ -158,7 +158,7 @@ fn the_backlog_keeps_the_most_recent_changes_and_its_snapshot_in_progress() {
         for _ in 0..50 {
             s.add(at(t), 1000, format!("{line}\n"), false);
         }
-        let b = s.take_batch().unwrap();
+        let b = s.take_batch(true).unwrap();
         s.admit(at(t), b, id("x"));
     };
     batch(&mut s, 1);
@@ -228,7 +228,11 @@ fn waiting_messages_are_bounded_and_discarded_with_email() {
     for i in 0..10 {
         admit(&mut s, i, "m", 1);
     }
-    assert_eq!(s.evicted, ["<1.x@example.com>", "<2.x@example.com>"], "evicted at once, kept for the log");
+    assert_eq!(
+        s.evicted,
+        ["<1.x@example.com>", "<2.x@example.com>"],
+        "evicted at once, kept for the log"
+    );
     assert_eq!(s.waiting.len(), WAITING);
     assert_eq!(s.waiting.front().unwrap().id, "<3.x@example.com>", "the oldest evicted");
     s.add(at(20), 1000, "x\n".into(), false);
@@ -269,7 +273,7 @@ fn an_outage_end_composes_one_summary_from_the_backlog_and_the_held_batch() {
     assert!(!s.accelerate(at(30 * MIN + 1), MIN, false));
     assert!(!s.submission_due(at(30 * MIN + 1)));
     assert_eq!(s.next_wake(false), Some(30 * MIN + 30_000));
-    let b = s.take_batch();
+    let b = s.take_batch(true);
     assert!(b.is_none() && s.held.is_some(), "held for the recovery");
     // Two outages within one window: the second's end extends it.
     s.outage_started(1, stamp("b", 30 * MIN + 5000, Some(true)));
@@ -320,7 +324,7 @@ fn an_outage_without_failures_still_gives_one_summary() {
         true,
     );
     s.add(at(5000), 1000, "outage_ended\n".into(), true);
-    assert!(s.take_batch().is_none());
+    assert!(s.take_batch(true).is_none());
     assert!(s.compose(at(6000), Vec::new(), id("x")), "a new message, counted once");
     assert_eq!(s.waiting.len(), 1);
     assert_eq!(s.waiting[0].shape, Shape::Summary);
@@ -515,7 +519,7 @@ fn the_summary_comes_first_and_is_never_cut() {
             true,
         );
     }
-    s.take_batch();
+    s.take_batch(true);
     s.compose(at(3_724_000), vec!["b ipv6".into()], id("x"));
     let m = &s.waiting[0];
     let body = render(
@@ -598,4 +602,34 @@ fn an_unseen_ended_outage_beside_a_newer_open_one_is_not_lost() {
     assert_eq!(s.outages_omitted, 0);
     assert_eq!(s.recovery.as_ref().map(|r| r.outage), Some(0));
     assert_eq!(s.outages.len(), 2);
+}
+
+/// `outage_ended` read before the State's decision (two channels, Codex
+/// PK13B-C21), with a coalescing window of 0: held, then composed into
+/// the summary once the decision arrives; after a restart without the
+/// decision, an ordinary batch again.
+#[test]
+fn an_outage_ended_batch_read_before_the_decision_waits_for_it() {
+    let mut s = State::new("b");
+    s.outage_started(0, stamp("b", 0, Some(true)));
+    s.add(at(5000), 0, "outage_ended\n".into(), true);
+    assert!(s.take_batch(true).is_none() && s.held.is_some());
+    let mut restarted = s.clone();
+    // A newer batch was open at the stop: kept with the released one.
+    restarted.add(at(5500), 1000, "later\n".into(), false);
+    s.outage_ended(
+        0,
+        stamp("b", 0, Some(true)),
+        stamp("b", 5000, Some(true)),
+        at(5000),
+        0,
+        true,
+    );
+    s.compose(at(5000), Vec::new(), id("x"));
+    assert_eq!(lines(&s.waiting[0].contents), ["outage_ended"]);
+    restarted.resume("b", at(6000), MIN);
+    assert!(restarted.held.is_none());
+    let b = restarted.take_batch(true).unwrap();
+    let kept: Vec<&str> = b.changes.iter().map(|c| c.line.trim_end()).collect();
+    assert_eq!(kept, ["outage_ended", "later"]);
 }

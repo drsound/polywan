@@ -401,13 +401,13 @@ impl State {
     }
 
     /// Takes the open batch at its deadline: the batch that carries
-    /// `outage_ended` is held for the pending recovery (the State publishes
-    /// the outage's end before the event reaches the queue); any other, or
-    /// one without a recovery (no summary is composed), is returned for
-    /// admission.
-    pub fn take_batch(&mut self) -> Option<Batch> {
+    /// `outage_ended` is held for the recovery when summaries are composed
+    /// (`summaries`), also before the State's decision is read (the event
+    /// and the decision come by two channels, Codex PK13B-C21); any other
+    /// is returned for admission.
+    pub fn take_batch(&mut self, summaries: bool) -> Option<Batch> {
         let b = self.batch.take()?;
-        if b.outage_end && self.recovery.is_some() {
+        if b.outage_end && (summaries || self.recovery.is_some()) {
             self.hold(b);
             return None;
         }
@@ -982,6 +982,23 @@ impl State {
         if self.boot_id != boot_id {
             self.rebase(now, minute_ms);
             self.boot_id = boot_id.to_owned();
+        }
+        // A batch held for a recovery that never started before the stop
+        // (the decision was not read): an ordinary batch again, due now.
+        if self.recovery.is_none()
+            && let Some(mut h) = self.held.take()
+        {
+            // A newer open batch joins it, within one batch's bounds (Codex
+            // PK13B-C22).
+            if let Some(b) = self.batch.take() {
+                h.omitted += b.omitted;
+                for c in b.changes {
+                    h.add(c);
+                }
+            }
+            h.outage_end = false;
+            h.deadline = now;
+            self.batch = Some(h);
         }
         // A waiting message keeps its place: it was due, and is again.
         if let Some(f) = self.in_flight.take()

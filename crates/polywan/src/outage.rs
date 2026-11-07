@@ -48,6 +48,10 @@ pub struct Tracker<K> {
     /// A recovery handed over at startup: its outage and when its window
     /// closes on this boot's clock (Codex PK13B-C15).
     restored: Option<(u64, u64)>,
+    /// The paths not `up` at the last decision.
+    down: Vec<String>,
+    /// Something changed since the last publication.
+    unpublished: bool,
     lines: watch::Sender<Lines>,
 }
 
@@ -65,6 +69,8 @@ impl<K: Ord + Clone> Tracker<K> {
             recovered: 0,
             ended: VecDeque::new(),
             restored: None,
+            down: Vec::new(),
+            unpublished: false,
             lines: watch::channel(Lines::default()).0,
         }
     }
@@ -85,7 +91,8 @@ impl<K: Ord + Clone> Tracker<K> {
                 passed: BTreeSet::new(),
             });
         }
-        self.publish(None);
+        self.unpublished = true;
+        self.publish();
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Lines> {
@@ -101,7 +108,7 @@ impl<K: Ord + Clone> Tracker<K> {
     /// The paths not `up` at the last decision (`UPLINK FAMILY`), as the
     /// email notifier sees them.
     pub fn down(&self) -> Vec<String> {
-        self.lines.borrow().down.clone()
+        self.down.clone()
     }
 
     /// A round of `key` passed (FR-MAIL-3's first passed round of a run;
@@ -110,8 +117,11 @@ impl<K: Ord + Clone> Tracker<K> {
         if let Some(o) = &mut self.open {
             o.passed.insert(key.clone());
         }
-        // Published with the step's decision by `check` (Codex PK13B-C4).
-        self.first_pass = true;
+        // Published with the step's decision (Codex PK13B-C4).
+        if !self.first_pass {
+            self.first_pass = true;
+            self.unpublished = true;
+        }
     }
 
     /// A path came back (published by the next `check`): `by_round`, a transition to `up` decided by a
@@ -131,9 +141,11 @@ impl<K: Ord + Clone> Tracker<K> {
             && e.back.len() < crate::mail::queue::BACK
         {
             e.back.push(Back { path, wall: now.wall });
+            self.unpublished = true;
         }
         if by_round {
             self.recovered += 1;
+            self.unpublished = true;
         }
     }
 
@@ -224,13 +236,22 @@ impl<K: Ord + Clone> Tracker<K> {
             .filter(|p| !p.up)
             .map(|p| name(&p.uplink, p.family))
             .collect();
-        self.publish(Some(down));
+        // Published by the caller once the step's events are queued
+        // (`publish`), so that the notifier never sees an outage's end
+        // before its `outage_ended` event can be read (Codex PK13B-C20).
+        if self.down != down || !events.is_empty() {
+            self.down = down;
+            self.unpublished = true;
+        }
         events
     }
 
     /// Publishes the whole decision at once (Codex PK13B-C4): the outage,
     /// the paths back, the triggers.
-    fn publish(&self, down: Option<Vec<String>>) {
+    pub fn publish(&mut self) {
+        if !std::mem::take(&mut self.unpublished) {
+            return;
+        }
         let open = self.open.as_ref().map(|o| (o.id, o.start.clone()));
         let ended: Vec<Ended> = self.ended.iter().cloned().collect();
         let (recovered, first_pass) = (self.recovered, self.first_pass);
@@ -240,9 +261,7 @@ impl<K: Ord + Clone> Tracker<K> {
             next.ended = ended;
             next.recovered = recovered;
             next.first_pass = first_pass;
-            if let Some(d) = down {
-                next.down = d;
-            }
+            next.down.clone_from(&self.down);
             let changed = *l != next;
             *l = next;
             changed
@@ -253,6 +272,19 @@ impl<K: Ord + Clone> Tracker<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl<K: Ord + Clone> Tracker<K> {
+        /// A step: the decision, then its publication.
+        fn check_published(
+            &mut self,
+            paths: &[PathView<K>],
+            clock: impl Fn() -> (When, Option<bool>),
+        ) -> Vec<NewEvent> {
+            let e = self.check(paths, clock);
+            self.publish();
+            e
+        }
+    }
 
     fn view(key: u8, up: bool) -> PathView<u8> {
         PathView {
@@ -274,24 +306,24 @@ mod tests {
     fn an_outage_ends_only_after_a_passed_round_this_run() {
         let mut t: Tracker<u8> = Tracker::new("b1");
         // Cold-start optimism: up, no outage.
-        assert!(t.check(&[view(1, true)], || (at(0), Some(true))).is_empty());
-        let e = t.check(&[view(1, false), view(2, false)], || (at(1000), Some(true)));
+        assert!(t.check_published(&[view(1, true)], || (at(0), Some(true))).is_empty());
+        let e = t.check_published(&[view(1, false), view(2, false)], || (at(1000), Some(true)));
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].body.type_str(), "outage_started");
         // Up without a passed round since the start (a roaming hold's
         // return, a checkpoint): still an outage.
         assert!(
-            t.check(&[view(1, true), view(2, false)], || (at(2000), Some(true)))
+            t.check_published(&[view(1, true), view(2, false)], || (at(2000), Some(true)))
                 .is_empty()
         );
         assert!(t.active().is_some());
         t.round_passed(&2);
         // The path that passed is not up yet.
         assert!(
-            t.check(&[view(1, true), view(2, false)], || (at(3000), Some(true)))
+            t.check_published(&[view(1, true), view(2, false)], || (at(3000), Some(true)))
                 .is_empty()
         );
-        let e = t.check(&[view(1, true), view(2, true)], || (at(4000), Some(true)));
+        let e = t.check_published(&[view(1, true), view(2, true)], || (at(4000), Some(true)));
         assert_eq!(e.len(), 1);
         match &e[0].body {
             EventBody::OutageEnded {
@@ -316,7 +348,7 @@ mod tests {
         t.came_back("u3", Family::V4, true, at(40_000), 30_000);
         // Published with the next step's decision, at once.
         assert_eq!(t.subscribe().borrow().recovered, 0);
-        let _ = t.check(&[view(1, true), view(2, true)], || (at(40_000), Some(true)));
+        let _ = t.check_published(&[view(1, true), view(2, true)], || (at(40_000), Some(true)));
         let l = t.subscribe().borrow().clone();
         let back: Vec<&str> = l.ended[0].back.iter().map(|b| b.path.as_str()).collect();
         assert_eq!(back, ["u2 ipv4", "u1 ipv4"]);
@@ -339,13 +371,16 @@ mod tests {
             recovering_until: 0,
         });
         // No path up: no new outage, the restored one is open.
-        assert!(t.check(&[view(1, false)], || (at(100), Some(true))).is_empty());
+        assert!(
+            t.check_published(&[view(1, false)], || (at(100), Some(true)))
+                .is_empty()
+        );
         assert_eq!(t.subscribe().borrow().open.as_ref().map(|o| o.0), Some(7));
         t.round_passed(&1);
-        let e = t.check(&[view(1, true)], || (at(200), Some(true)));
+        let e = t.check_published(&[view(1, true)], || (at(200), Some(true)));
         assert_eq!(e[0].body.type_str(), "outage_ended");
         // The next one takes the next identifier.
-        let _ = t.check(&[view(1, false)], || (at(300), Some(true)));
+        let _ = t.check_published(&[view(1, false)], || (at(300), Some(true)));
         assert_eq!(t.subscribe().borrow().open.as_ref().map(|o| o.0), Some(8));
     }
 }

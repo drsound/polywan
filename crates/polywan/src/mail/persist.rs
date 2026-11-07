@@ -196,6 +196,10 @@ fn run(path: &Path, slot: &(Mutex<Slot>, Condvar), tx: &watch::Sender<Written>) 
                 written = Some(body);
             }
             Err(e) => {
+                // The file may hold anything now (a rename can succeed
+                // before the directory's fsync fails): compare with nothing
+                // until a write succeeds (Codex PK13B-C18).
+                written = None;
                 warn!("email state not persisted: {e}");
                 tx.send_replace(Written { version, ok: false });
                 if !stopping {
