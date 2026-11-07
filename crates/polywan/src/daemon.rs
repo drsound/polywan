@@ -8987,10 +8987,27 @@ impl Daemon {
     /// while the installed table does not hold its element, unexpired, so
     /// that the diff installs the route after the table; a valid
     /// authorisation lets an extension keep it, and withdrawals stay early.
-    fn portal_waits(&self) -> bool {
-        self.portal
-            .uplink()
-            .is_some_and(|id| self.portal_authorised(id) == Some(false))
+    /// While a change of the table is in flight the installed windows are
+    /// unknown (CG-R12): an authorisation seen installed for this window
+    /// is taken to last, since the window's element only changes its
+    /// deadline while the window lasts, so that an extension never
+    /// withdraws the route (Codex PK12C-C1).
+    fn portal_waits(&mut self) -> bool {
+        let Some(id) = self.portal.uplink() else {
+            return false;
+        };
+        if !crate::portal::authorises(&self.cfg) {
+            self.portal.set_authorised(false);
+            return false;
+        }
+        match self.applied_routing().windows {
+            Some(w) => {
+                let installed = w.contains_key(&nft::portal_set(id));
+                self.portal.set_authorised(installed);
+                !installed
+            }
+            None => !self.portal.authorised(),
+        }
     }
 
     /// FR-KS-12's local networks from the view (design note 9 D12), which
