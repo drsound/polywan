@@ -3169,3 +3169,306 @@ fn vm_armv7_control_group_ids_exceed_32_bits() {
         },
     );
 }
+
+/// The active findings of `code` in a status document, by object name.
+fn findings_of(s: &serde_json::Value, code: &str) -> Vec<String> {
+    s["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["code"] == code)
+        .filter_map(|f| f["object"]["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_network_manager_reports_a_captive_portal() {
+    // AS-98's NetworkManager cases (FR-PORTAL-3, FR-KS-13; design note 12
+    // D11) with the real message bus and NetworkManager, the release build:
+    // PolyWAN installed in host mode with lines A and B by NetworkManager,
+    // whose connectivity check asks a test server on the internet node
+    // (an HTTP server serving another page than the expected answer, as a
+    // captive portal's redirect does). Both devices report `portal`:
+    // `portal_detected` for a and b, no window opened; the server's page
+    // the expected answer: cleared. With the kill switch on (an absent
+    // overlay declared), the check is blocked: `connectivity_check_blocked`
+    // and no `portal_detected` (NetworkManager sees `limited` or `none`).
+    each_where(
+        "vm_network_manager_reports_a_captive_portal",
+        |c| c.lines == Manager::Nm,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            let inet = format!("{}inet", testbed::topology::prefix(fixture::RUN_ID));
+            let server = plan::server(Family::V4, 1);
+            m.sh(&format!(
+                "mkdir -p /tmp/portal && printf 'Please log in' > /tmp/portal/check && \
+                 setsid -f ip netns exec {inet} python3 -m http.server 8080 --directory /tmp/portal \
+                 > /tmp/portal.log 2>&1 < /dev/null"
+            ))?;
+            m.sh(&format!(
+                "printf '[connectivity]\\nenabled=true\\nuri=http://{server}:8080/check\\nresponse=NetworkManager is online\\ninterval=10\\n' \
+                 > /etc/NetworkManager/conf.d/99-polywan-test-portal.conf && nmcli general reload conf"
+            ))?;
+            let check = || m.sh("nmcli networking connectivity check || true");
+            let wait = |what: &str, cond: &dyn Fn(&serde_json::Value) -> bool| -> Result<serde_json::Value> {
+                m.wait_for(what, Duration::from_secs(60), Duration::from_secs(2), || {
+                    let _ = check();
+                    let s = guest_status(m)?;
+                    Ok(cond(&s).then_some(s))
+                })
+                .with_context(|| {
+                    format!(
+                        "NetworkManager's devices: {}",
+                        m.sh("nmcli -t -f DEVICE,IP4-CONNECTIVITY,IP6-CONNECTIVITY device || true")
+                            .unwrap_or_default()
+                    )
+                })
+            };
+            let s = wait("portal_detected for a and b", &|s| {
+                let v = findings_of(s, "portal_detected");
+                v.contains(&"a".to_owned()) && v.contains(&"b".to_owned())
+            })?;
+            ensure!(s["portal_login"].is_null(), "no window opened: {}", s["portal_login"]);
+            eprintln!(
+                "{}: portal reported; {}",
+                m.name(),
+                m.sh("nmcli -t -f DEVICE,IP4-CONNECTIVITY device")
+                    .unwrap_or_default()
+                    .trim()
+            );
+            m.sh("printf 'NetworkManager is online' > /tmp/portal/check")?;
+            wait("portal_detected cleared", &|s| {
+                findings_of(s, "portal_detected").is_empty()
+            })?;
+            // The kill switch blocks NetworkManager's check.
+            let config = testbed::polywan::config(
+                &[Uplink::A, Uplink::B].map(|u| UplinkSpec::new(u).ipv6_nat(None)),
+                &Family::ALL,
+                &HealthSpec::fast(),
+                "overlay_kill_switch = true",
+                "[[overlay]]\ninterface = \"wg9\"\n",
+            );
+            let config = if spec.host {
+                config.replace("[[downlink]]\ninterface = \"lan\"\n", "")
+            } else {
+                config
+            };
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            let s = wait("connectivity_check_blocked", &|s| {
+                !findings_of(s, "connectivity_check_blocked").is_empty()
+            })?;
+            ensure!(findings_of(&s, "portal_detected").is_empty(), "{}", s["findings"]);
+            eprintln!(
+                "{}: under the kill switch: {}",
+                m.name(),
+                m.sh("nmcli -t -f DEVICE,IP4-CONNECTIVITY device")
+                    .unwrap_or_default()
+                    .trim()
+            );
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_resolved_servers_of_a_router_line() {
+    // AS-98's provider resolver (FR-COEX-5; design note 12 D11) with the
+    // real message bus and systemd-resolved, the release build: PolyWAN
+    // installed as a router with lines A and B by the target's network
+    // manager (netplan with systemd-networkd), whose DHCP gives each line
+    // its provider's server, on the line's own network: nothing reported.
+    // A server off A's network added to A's link in resolved (`resolvectl
+    // dns`, standing for a provider that hands one out: the reader reads
+    // resolved's per-link servers whatever set them) is reported, naming
+    // it, within a full reconciliation (10 s here) at most; the remedy's
+    // local policy (for root's connections: a unit's group comes with
+    // package 14) clears it.
+    each_where(
+        "vm_resolved_servers_of_a_router_line",
+        |c| c.resolved && c.mode == Mode::Router,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            let configure = |extra: &str| -> Result<()> {
+                let config = testbed::polywan::config(
+                    &[UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B)],
+                    &Family::ALL,
+                    &HealthSpec::fast(),
+                    "reconcile_interval = \"10s\"",
+                    extra,
+                );
+                ensure!(!spec.host, "a router");
+                m.op::<_, ()>("installed.configure", &Configure { config, enable: true })
+            };
+            configure("")?;
+            balancing(m, &["wana", "wanb"], "configured")?;
+            eprintln!(
+                "{}: resolved: {}",
+                m.name(),
+                m.sh("resolvectl dns").unwrap_or_default().trim()
+            );
+            m.sleep(Duration::from_secs(12));
+            let s = guest_status(m)?;
+            ensure!(
+                findings_of(&s, "provider_resolver_unpinned").is_empty(),
+                "the providers' servers are on their lines: {}",
+                s["findings"]
+            );
+            let current = m.sh("resolvectl dns wana")?;
+            let mut servers: Vec<&str> = current
+                .split_whitespace()
+                .filter(|w| w.parse::<std::net::IpAddr>().is_ok())
+                .collect();
+            servers.push("203.0.113.53");
+            let added = Instant::now();
+            m.sh(&format!("resolvectl dns wana {}", servers.join(" ")))?;
+            let s = m.wait_for(
+                "provider_resolver_unpinned for a",
+                Duration::from_secs(25),
+                Duration::from_secs(1),
+                || {
+                    let s = guest_status(m)?;
+                    Ok(findings_of(&s, "provider_resolver_unpinned")
+                        .contains(&"a".to_owned())
+                        .then_some(s))
+                },
+            )?;
+            let detail = s["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|f| f["code"] == "provider_resolver_unpinned")
+                .and_then(|f| f["detail"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            eprintln!("{}: reported after {:?}: {detail}", m.name(), added.elapsed());
+            ensure!(detail.contains("uses 203.0.113.53, keep its queries on a"), "{detail}");
+            configure(
+                "[[policy]]\nname = \"dns-a\"\nscope = \"local\"\nuser = \"root\"\ndestination = \"203.0.113.53/32\"\nuplink = \"a\"\nfallback = \"block\"\n",
+            )?;
+            m.wait_for(
+                "cleared by the remedy's policy",
+                Duration::from_secs(25),
+                Duration::from_secs(1),
+                || {
+                    let s = guest_status(m)?;
+                    Ok(findings_of(&s, "provider_resolver_unpinned").is_empty().then_some(()))
+                },
+            )?;
+            Ok(())
+        },
+    );
+}
+
+/// The `portal_ID` set's element as `nft list set` prints it in the guest
+/// (empty without one).
+fn guest_portal_element(m: &Machine, id: u64) -> Result<String> {
+    Ok(m.sh(&format!(
+        "nft list set inet polywan portal_{id} 2>/dev/null | grep -o 'expires [^ ,}}]*' || true"
+    ))?
+    .trim()
+    .to_owned())
+}
+
+/// The portal element's remaining time in seconds, from `expires 1m5s`-like
+/// text (`None` without one).
+fn expires_s(text: &str) -> Option<f64> {
+    // One line per family's element: the first.
+    let t = text.lines().next()?.strip_prefix("expires ")?;
+    // nftables prints `1m5s` or `59s980ms`, which the configuration's
+    // duration format reads.
+    ::polywan::duration::parse(t).ok().map(|d| d.as_secs_f64())
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_portal_window_across_a_suspend() {
+    // AS-84's suspend cases (FR-PORTAL-1, FR-PORTAL-2, FR-KS-4; design note
+    // 12 D10), the release build with the kill switch on (an absent overlay
+    // declared): a 40 s window and a 50 s suspend to RAM: at the resume the
+    // daemon ends it at once on CLOCK_BOOTTIME (`expired`), its route and
+    // the authorisation removed. Without the daemon (killed during a 60 s
+    // window), a 70 s suspend: the kernel's element, the backstop, is still
+    // there after the resume (later, never earlier: nftables' timeouts do not
+    // count the suspend), and the next start removes it.
+    each_where(
+        "vm_portal_window_across_a_suspend",
+        |c| c.suspend && c.mode == Mode::Router,
+        |m, c| {
+            install_polywan(m, c)?;
+            let config = testbed::polywan::config(
+                &[UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B)],
+                &Family::ALL,
+                &HealthSpec::fast(),
+                "overlay_kill_switch = true",
+                "[[overlay]]\ninterface = \"wg9\"\n",
+            );
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            let s = guest_status(m)?;
+            let id = s["uplinks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|u| u["name"] == "a")
+                .and_then(|u| u["id"].as_u64())
+                .context("a's id")?;
+            // With the daemon.
+            let (_, cursor) = guest_events(m, "portal_login_ended", 0)?;
+            let answer = m.sh("polywan portal-login a --for 40s --json")?;
+            ensure!(answer.contains("\"direct_traffic_allowed\":true"), "{answer}");
+            ensure!(!guest_portal_element(m, id)?.is_empty(), "the authorisation installed");
+            let s = m.suspend(Duration::from_secs(50))?;
+            ensure!(s.slept_s >= 45.0, "slept {:.1} s", s.slept_s);
+            let ended = m.wait_for(
+                "the window ended at the resume",
+                Duration::from_secs(10),
+                Duration::from_millis(500),
+                || {
+                    let (found, _) = guest_events(m, "portal_login_ended", cursor)?;
+                    Ok(found.into_iter().find(|e| e["reason"] == "expired"))
+                },
+            )?;
+            eprintln!("{}: slept {:.1} s; {}", m.name(), s.slept_s, ended["message"]);
+            m.wait_for(
+                "the authorisation and the route removed",
+                Duration::from_secs(5),
+                Duration::from_millis(500),
+                || {
+                    let route = m.sh("ip route show table 1096")?;
+                    Ok((guest_portal_element(m, id)?.is_empty() && route.trim().is_empty()).then_some(()))
+                },
+            )?;
+            // Without the daemon.
+            m.sh("polywan portal-login a --for 60s --json")?;
+            m.sh(&format!("systemctl kill -s KILL {}", testbed::installed::UNIT))?;
+            let before = guest_portal_element(m, id)?;
+            let s = m.suspend(Duration::from_secs(70))?;
+            ensure!(s.slept_s >= 65.0, "slept {:.1} s", s.slept_s);
+            let after = guest_portal_element(m, id)?;
+            eprintln!(
+                "{}: killed, slept {:.1} s: the element before {before:?}, after {after:?}",
+                m.name(),
+                s.slept_s
+            );
+            ensure!(
+                !after.is_empty(),
+                "never earlier: the element outlives the suspend ({before:?})"
+            );
+            if let (Some(b), Some(a)) = (expires_s(&before), expires_s(&after)) {
+                ensure!(a <= b, "the element's time only goes down: {before:?} then {after:?}");
+            }
+            m.sh(&format!("systemctl restart {}", testbed::installed::UNIT))?;
+            m.wait_for(
+                "the start removes what the killed run left",
+                Duration::from_secs(30),
+                Duration::from_secs(1),
+                || {
+                    let route = m.sh("ip route show table 1096")?;
+                    Ok((guest_portal_element(m, id)?.is_empty() && route.trim().is_empty()).then_some(()))
+                },
+            )?;
+            Ok(())
+        },
+    );
+}

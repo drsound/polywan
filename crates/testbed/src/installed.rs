@@ -151,6 +151,19 @@ impl InstalledService {
         Ok(())
     }
 
+    /// `systemctl restart`: starts it, or restarts it when it runs.
+    pub fn restart(&self) -> Result<()> {
+        let out = self.systemctl(&["restart"])?;
+        if !out.status.success() {
+            bail!(
+                "systemctl restart {UNIT} failed: {}\n{}",
+                String::from_utf8_lossy(&out.stderr).trim(),
+                self.journal().unwrap_or_else(|e| format!("{e:#}"))
+            );
+        }
+        Ok(())
+    }
+
     /// `systemctl stop` and the exit status of the main process.
     pub fn stop(&self) -> Result<ExitStatus> {
         unit::stop(UNIT)

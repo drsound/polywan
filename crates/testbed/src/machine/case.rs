@@ -265,7 +265,8 @@ pub struct Configure {
 }
 
 /// `installed.configure`: the configuration written, the service enabled
-/// if asked, and started (returns once the daemon sent `READY=1`).
+/// if asked, and started or restarted (returns once the daemon sent
+/// `READY=1`).
 pub fn configure(c: Configure) -> Result<()> {
     let s = InstalledService::at(case_dir()?)?;
     s.write_config(&c.config)?;
@@ -279,7 +280,9 @@ pub fn configure(c: Configure) -> Result<()> {
         );
     }
     durable()?;
-    s.start()
+    // A restart, so that a configuration written while PolyWAN runs takes
+    // effect (`start` of a running unit does nothing).
+    s.restart()
 }
 
 /// What `installed.status` reports.
