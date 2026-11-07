@@ -64,9 +64,10 @@ pub const PPP_FILE: &str = "/etc/ppp/resolv.conf";
 /// The records' suffixes after an interface's name, as their producers
 /// write them (PK12-D18): dhclient's Debian hooks (`.dhclient`,
 /// `.ip6.dhclient`), ifupdown (`.inet`, `.inet6`), dhcpcd (`.dhcp`,
-/// `.dhcp6`, `.ra`), pppd's Debian hook (`.pppd`); openresolv's hooks write
-/// the bare name.
-pub const SUFFIXES: [&str; 8] = [
+/// `.dhcp6`, `.ra`, and `.static` for its configured servers, as ifupdown's
+/// `.inet` are), pppd's Debian hook (`.pppd`); openresolv's hooks write the
+/// bare name.
+pub const SUFFIXES: [&str; 9] = [
     "dhclient",
     "ip6.dhclient",
     "inet",
@@ -74,6 +75,7 @@ pub const SUFFIXES: [&str; 8] = [
     "dhcp",
     "dhcp6",
     "ra",
+    "static",
     "pppd",
 ];
 
@@ -189,8 +191,9 @@ async fn proxy_of<'a>(
         .await
 }
 
-/// NetworkManager's connectivity check settings and PPP devices.
-async fn read(c: &zbus::Connection) -> zbus::Result<NetworkManager> {
+/// NetworkManager's connectivity check settings and PPP devices, and its
+/// devices when `devices` asks (online `check-config` needs none).
+async fn read(c: &zbus::Connection, devices: bool) -> zbus::Result<NetworkManager> {
     let nm = proxy(c, NM_PATH, NM).await?;
     let ppp = match ppp(c, &nm).await {
         Ok(p) => Some(p),
@@ -199,7 +202,8 @@ async fn read(c: &zbus::Connection) -> zbus::Result<NetworkManager> {
             None
         }
     };
-    let devices = match devices(c, &nm).await {
+    let devices = match self::devices(c, &nm).await {
+        _ if !devices => None,
         Ok(d) => Some(d),
         Err(e) => {
             tracing::debug!("reading NetworkManager's devices: {e}");
@@ -221,42 +225,60 @@ async fn read(c: &zbus::Connection) -> zbus::Result<NetworkManager> {
 async fn devices(c: &zbus::Connection, nm: &zbus::Proxy<'_>) -> zbus::Result<BTreeMap<String, Device>> {
     use zbus::OwnedObjectPath;
     let paths: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await?;
+    // Eight devices at a time over the one connection: a host with many
+    // devices (containers' veths) is read in a fraction of the time.
+    let mut read = Vec::new();
+    for chunk in paths[..paths.len().min(NM_DEVICES)].chunks(8) {
+        let reads: Vec<_> = chunk.iter().map(|p| device(c, p.as_str())).collect();
+        read.extend(futures_util::future::join_all(reads).await);
+    }
     let mut found: BTreeMap<String, Option<Device>> = BTreeMap::new();
-    for p in paths.iter().take(NM_DEVICES) {
-        let d = proxy(c, p.as_str(), NM_DEVICE).await?;
-        let interface: String = d.get_property("IpInterface").await?;
-        if interface.is_empty() {
-            continue;
-        }
-        let connectivity = async |name: &str| {
-            d.get_property::<u32>(name)
-                .await
-                .map_or(Connectivity::Unknown, Connectivity::of)
-        };
-        let mut servers = Vec::new();
-        let ip4: OwnedObjectPath = d.get_property("Ip4Config").await?;
-        if ip4.as_str() != "/" {
-            servers.extend(ip4_servers(c, ip4.as_str()).await);
-        }
-        let ip6: OwnedObjectPath = d.get_property("Ip6Config").await?;
-        if ip6.as_str() != "/" {
-            let cfg = proxy(c, ip6.as_str(), "org.freedesktop.NetworkManager.IP6Config").await?;
-            let raw: Vec<Vec<u8>> = cfg.get_property("Nameservers").await.unwrap_or_default();
-            servers.extend(
-                raw.iter()
-                    .filter_map(|b| <[u8; 16]>::try_from(b.as_slice()).ok())
-                    .map(IpAddr::from),
-            );
-        }
-        servers.truncate(SERVERS);
-        let device = Device {
-            ip4: connectivity("Ip4Connectivity").await,
-            ip6: connectivity("Ip6Connectivity").await,
-            servers,
-        };
+    for (interface, device) in read
+        .into_iter()
+        .collect::<zbus::Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+    {
         found.entry(interface).and_modify(|e| *e = None).or_insert(Some(device));
     }
     Ok(found.into_iter().filter_map(|(k, v)| Some((k, v?))).collect())
+}
+
+/// One device by its IP interface, `None` without one.
+async fn device(c: &zbus::Connection, path: &str) -> zbus::Result<Option<(String, Device)>> {
+    use zbus::OwnedObjectPath;
+    let d = proxy(c, path, NM_DEVICE).await?;
+    let interface: String = d.get_property("IpInterface").await?;
+    if interface.is_empty() {
+        return Ok(None);
+    }
+    let connectivity = async |name: &str| {
+        d.get_property::<u32>(name)
+            .await
+            .map_or(Connectivity::Unknown, Connectivity::of)
+    };
+    let mut servers = Vec::new();
+    let ip4: OwnedObjectPath = d.get_property("Ip4Config").await?;
+    if ip4.as_str() != "/" {
+        servers.extend(ip4_servers(c, ip4.as_str()).await);
+    }
+    let ip6: OwnedObjectPath = d.get_property("Ip6Config").await?;
+    if ip6.as_str() != "/" {
+        let cfg = proxy(c, ip6.as_str(), "org.freedesktop.NetworkManager.IP6Config").await?;
+        let raw: Vec<Vec<u8>> = cfg.get_property("Nameservers").await.unwrap_or_default();
+        servers.extend(
+            raw.iter()
+                .filter_map(|b| <[u8; 16]>::try_from(b.as_slice()).ok())
+                .map(IpAddr::from),
+        );
+    }
+    servers.truncate(SERVERS);
+    let device = Device {
+        ip4: connectivity("Ip4Connectivity").await,
+        ip6: connectivity("Ip6Connectivity").await,
+        servers,
+    };
+    Ok(Some((interface, device)))
 }
 
 /// An IPv4 configuration's servers: `NameserverData` (1.14 and later),
@@ -293,18 +315,19 @@ async fn resolved(c: &zbus::Connection) -> zbus::Result<BTreeMap<u32, Vec<IpAddr
     };
     let mut out: BTreeMap<u32, Vec<IpAddr>> = BTreeMap::new();
     for (index, _family, address) in entries {
-        let Ok(index) = u32::try_from(index) else { continue };
+        let Ok(index @ 1..) = u32::try_from(index) else {
+            continue;
+        };
         let address = match address.len() {
             4 => IpAddr::from(<[u8; 4]>::try_from(address.as_slice()).expect("4 bytes")),
             16 => IpAddr::from(<[u8; 16]>::try_from(address.as_slice()).expect("16 bytes")),
             _ => continue,
         };
         let v = out.entry(index).or_default();
-        if index != 0 && v.len() < SERVERS && !v.contains(&address) {
+        if v.len() < SERVERS && !v.contains(&address) {
             v.push(address);
         }
     }
-    out.remove(&0);
     Ok(out)
 }
 
@@ -435,8 +458,8 @@ async fn ppp(c: &zbus::Connection, nm: &zbus::Proxy<'_>) -> zbus::Result<BTreeMa
 }
 
 /// NetworkManager within the deadline, `None` when unknown.
-async fn read_within(c: &zbus::Connection) -> Option<NetworkManager> {
-    match tokio::time::timeout(DEADLINE, read(c)).await {
+async fn read_within(c: &zbus::Connection, devices: bool) -> Option<NetworkManager> {
+    match tokio::time::timeout(DEADLINE, read(c, devices)).await {
         Ok(Ok(nm)) => Some(nm),
         Ok(Err(e)) => {
             tracing::debug!("reading NetworkManager: {e}");
@@ -458,7 +481,7 @@ pub async fn read_once() -> Option<NetworkManager> {
         .await
         .ok()?
         .ok()?;
-    read_within(&c).await
+    read_within(&c, false).await
 }
 
 /// systemd-resolved's servers within the deadline, `None` when unknown.
@@ -475,10 +498,20 @@ async fn resolved_within(c: &zbus::Connection) -> Option<BTreeMap<u32, Vec<IpAdd
 
 /// Everything the bus and the files show.
 async fn read_all(c: &zbus::Connection) -> View {
+    let (network_manager, resolved, files) = tokio::join!(read_within(c, true), resolved_within(c), files());
     View {
-        network_manager: read_within(c).await,
-        resolved: resolved_within(c).await,
+        network_manager,
+        resolved,
+        files,
+    }
+}
+
+/// The files alone: no bus, or its connection lost (the managers'
+/// evidence ends with it, CG-R11).
+async fn files_only() -> View {
+    View {
         files: files().await,
+        ..View::default()
     }
 }
 
@@ -567,13 +600,7 @@ async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
             None
         };
         let Some(c) = connection else {
-            let files = files().await;
-            if !publish(View {
-                files,
-                ..View::default()
-            })
-            .await
-            {
+            if !publish(files_only().await).await {
                 return;
             }
             failures += 1;
@@ -614,15 +641,7 @@ async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>) {
                 },
             }
         }
-        // The managers' evidence ends with the connection (CG-R11); the
-        // files' stays.
-        let files = files().await;
-        if !publish(View {
-            files,
-            ..View::default()
-        })
-        .await
-        {
+        if !publish(files_only().await).await {
             return;
         }
     }
@@ -754,8 +773,8 @@ pub fn attribute(
     }
     if let Some(servers) = &view.files.ppp {
         let ppp: Vec<u32> = system.links.values().filter(|l| l.ppp).map(|l| l.index).collect();
-        if let ([index], Some((id, _))) = (ppp.as_slice(), devices.iter().find(|(_, d)| ppp.contains(&d.index)))
-            && devices.iter().any(|(_, d)| d.index == *index)
+        if let [index] = ppp.as_slice()
+            && let Some((id, _)) = devices.iter().find(|(_, d)| d.index == *index)
         {
             out.entry(*id).or_default().extend(servers);
         }
@@ -772,15 +791,9 @@ fn on_link(system: &System, index: u32, server: IpAddr) -> bool {
         IpAddr::V6(a) => a.is_unicast_link_local(),
     };
     link_local
-        || system
-            .addresses
-            .range((index, IpAddr::from([0u8; 4]))..)
-            .take_while(|((i, _), _)| *i == index)
-            .any(|(_, a)| {
-                a.peer == Some(server)
-                    || (a.peer.is_none()
-                        && ipnet::IpNet::new(a.address, a.prefix_len).is_ok_and(|n| n.trunc().contains(&server)))
-            })
+        || crate::detect::discovery::addresses_of(system, index).any(|a| {
+            a.peer == Some(server) || (a.peer.is_none() && crate::discover::contains(a.address, a.prefix_len, server))
+        })
 }
 
 /// Whether the router's own traffic to `server` is kept on `uplink`
@@ -790,12 +803,16 @@ fn on_link(system: &System, index: u32, server: IpAddr) -> bool {
 /// `last_resort = "block"`.
 pub fn pinned(cfg: &Resolved, uplink: UplinkId, server: IpAddr) -> bool {
     let family = Family::of(server);
-    let mut policies: Vec<&crate::config::ResolvedLocalPolicy> =
-        cfg.local_policies.iter().filter(|p| p.family == family).collect();
-    policies.sort_by_key(|p| p.index);
-    let Some(p) = policies.into_iter().find(|p| {
-        p.destination.is_none_or(|d| d.contains(&server)) && p.destination_port.is_none_or(|(a, b)| a <= 53 && 53 <= b)
-    }) else {
+    let Some(p) = cfg
+        .local_policies
+        .iter()
+        .filter(|p| {
+            p.family == family
+                && p.destination.is_none_or(|d| d.contains(&server))
+                && p.destination_port.is_none_or(|(a, b)| a <= 53 && 53 <= b)
+        })
+        .min_by_key(|p| p.index)
+    else {
         return false;
     };
     let Some(s) = cfg.selection(p.selection) else {
@@ -837,7 +854,7 @@ pub fn unpinned(
 /// server in the remedy, every one named.
 pub fn unpinned_texts(uplink: &str, servers: &[IpAddr]) -> (String, String) {
     let first = servers[0];
-    let prefix = if first.is_ipv4() { 32 } else { 128 };
+    let prefix = crate::netlink::msg::host_len(first);
     let named = servers.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
     let (what, is) = if servers.len() == 1 {
         (format!("{first} is a DNS server"), "it")
@@ -891,7 +908,8 @@ mod tests {
         assert_eq!(owner("eth0.100.dhcp6"), Some(id(2)), "a dotted VLAN name");
         assert_eq!(owner("eth0.100"), Some(id(2)));
         assert_eq!(owner("wlan0.pppd"), Some(id(3)));
-        assert_eq!(owner("eth0.static"), None, "not a producer's suffix");
+        assert_eq!(owner("eth0.static"), Some(id(1)), "dhcpcd's configured servers");
+        assert_eq!(owner("eth0.ipv4ll"), None, "not a source of servers");
         assert_eq!(owner("NetworkManager"), None, "an aggregate");
         assert_eq!(owner("eth1.dhcp"), None);
         // Two readings: refused.

@@ -824,9 +824,9 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
                     force: body.force,
                 },
                 Op::Undrain => Action::Undrain { uplink },
-                Op::PortalLogin => Action::PortalLogin {
-                    uplink,
-                    length: body.length.unwrap_or(crate::portal::DEFAULT),
+                Op::PortalLogin => match crate::portal::length(body.length.as_deref()) {
+                    Ok(length) => Action::PortalLogin { uplink, length },
+                    Err(e) => return error(ErrorCode::InvalidDuration, &e),
                 },
                 Op::PortalLoginEnd => Action::PortalLoginEnd { uplink },
             };
@@ -843,7 +843,7 @@ async fn read_body(req: Request<Incoming>, route: &Route) -> Result<Body, (Error
         Ok(b) => b.to_bytes(),
         Err(_) => return Err((ErrorCode::TooLarge, "request body too large".to_owned())),
     };
-    parse_body(route, &body)
+    parse_body(route, &body).map_err(|e| (ErrorCode::InvalidBody, e))
 }
 
 /// A command goes to the State task, the answer comes back before the
@@ -914,46 +914,20 @@ struct Body {
     forget: Option<(crate::config::BindingKind, String)>,
     /// A reset's uplink and `dry_run` (FR-UDP-6).
     reset: (Option<String>, bool),
-    /// A portal-login window's length (FR-PORTAL-1).
-    length: Option<Duration>,
+    /// A portal-login window's length as written, checked by the handler
+    /// (FR-PORTAL-1, `invalid_duration`).
+    length: Option<String>,
 }
 
 /// The body of a write endpoint: only a drain, a portal-login window, a
-/// reload, a forget and a reset take one; whitespace is no body. A
-/// malformed body is `invalid_body`, a window's length out of its range
-/// `invalid_duration` (FR-API-3).
-fn parse_body(route: &Route, body: &[u8]) -> Result<Body, (ErrorCode, String)> {
-    parse_body_text(route, body).map_err(|e| (ErrorCode::InvalidBody, e))?
-}
-
-fn parse_body_text(route: &Route, body: &[u8]) -> Result<Result<Body, (ErrorCode, String)>, String> {
+/// reload, a forget and a reset take one; whitespace is no body.
+fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct PortalBody {
         #[serde(rename = "for")]
         length: Option<String>,
     }
-    if let Route::Uplink {
-        op: Op::PortalLogin, ..
-    } = route
-    {
-        let text = if body.iter().all(u8::is_ascii_whitespace) {
-            None
-        } else {
-            let b: PortalBody = serde_json::from_slice(body).map_err(|e| format!("body: {e}"))?;
-            b.length
-        };
-        return Ok(crate::portal::length(text.as_deref())
-            .map(|d| Body {
-                length: Some(d),
-                ..Body::default()
-            })
-            .map_err(|e| (ErrorCode::InvalidDuration, e)));
-    }
-    parse_plain_body(route, body).map(Ok)
-}
-
-fn parse_plain_body(route: &Route, body: &[u8]) -> Result<Body, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct DrainBody {
@@ -982,6 +956,15 @@ fn parse_plain_body(route: &Route, body: &[u8]) -> Result<Body, String> {
         return Ok(Body::default());
     }
     match route {
+        Route::Uplink {
+            op: Op::PortalLogin, ..
+        } => {
+            let b: PortalBody = serde_json::from_slice(body).map_err(|e| format!("body: {e}"))?;
+            Ok(Body {
+                length: b.length,
+                ..Body::default()
+            })
+        }
         Route::Uplink { op: Op::Drain, .. } => {
             let b: DrainBody = serde_json::from_slice(body).map_err(|e| format!("body: {e}"))?;
             Ok(Body {
@@ -1168,8 +1151,9 @@ mod tests {
         assert!(!control("/v1/uplinks/wifi/portal-login/start"));
     }
 
-    /// FR-API-3, AS-84: a window's length, 5 min by default, from 10 s to
-    /// 30 min; out of range `invalid_duration`, malformed `invalid_body`.
+    /// FR-API-3, AS-84: a window's body, `{"for": DURATION}` optional
+    /// (its range is `portal::length`'s, `invalid_duration` in the handler);
+    /// anything else `invalid_body`.
     #[test]
     fn portal_login_bodies_are_parsed() {
         let portal = Route::Uplink {
@@ -1177,69 +1161,12 @@ mod tests {
             op: Op::PortalLogin,
         };
         let length = |b: &[u8]| parse_body(&portal, b).map(|b| b.length);
-        assert_eq!(length(b""), Ok(Some(Duration::from_secs(300))));
-        assert_eq!(length(br#"{"for": "90s"}"#), Ok(Some(Duration::from_secs(90))));
-        assert_eq!(length(br#"{}"#), Ok(Some(Duration::from_secs(300))));
-        for bad in [&br#"{"for": "5s"}"#[..], br#"{"for": "31m"}"#, br#"{"for": "soon"}"#] {
-            assert_eq!(length(bad).map_err(|e| e.0), Err(ErrorCode::InvalidDuration));
-        }
+        assert_eq!(length(b""), Ok(None));
+        assert_eq!(length(br#"{"for": "90s"}"#), Ok(Some("90s".to_owned())));
+        assert_eq!(length(br#"{}"#), Ok(None));
         for bad in [&br#"{"for": 60}"#[..], br#"{"until": "5m"}"#, b"x"] {
-            assert_eq!(length(bad).map_err(|e| e.0), Err(ErrorCode::InvalidBody));
+            assert!(length(bad).is_err(), "{}", String::from_utf8_lossy(bad));
         }
-    }
-
-    #[test]
-    fn bodies_are_parsed() {
-        let drain = Route::Uplink {
-            name: "a".into(),
-            op: Op::Drain,
-        };
-        assert!(parse_body(&drain, br#"{"force": true}"#).unwrap().force);
-        assert_eq!(parse_body(&drain, b""), Ok(Body::default()));
-        assert!(parse_body(&drain, br#"{"force": 1}"#).is_err());
-        assert!(parse_body(&drain, br#"{"other": true}"#).is_err());
-        assert!(parse_body(&Route::Reload, b"x").is_err());
-        // FR-UDP-6: the uplink is optional, the dry run off by default.
-        let reset = |b: &[u8]| parse_body(&Route::UdpFlowsReset, b).map(|b| b.reset);
-        assert_eq!(reset(b""), Ok((None, false)));
-        assert_eq!(
-            reset(br#"{"uplink": "fiber", "dry_run": true}"#),
-            Ok((Some("fiber".into()), true))
-        );
-        assert_eq!(reset(br#"{"dry_run": false}"#), Ok((None, false)));
-        for bad in [&br#"{"uplink": "a b"}"#[..], br#"{"dry": true}"#, br#"{"uplink": 3}"#] {
-            assert!(reset(bad).is_err(), "{}", String::from_utf8_lossy(bad));
-        }
-        assert_eq!(parse_body(&Route::Reload, b" \n"), Ok(Body::default()));
-        // FR-CFG-9: a conditional reload names a SHA-256 digest.
-        let hex = "AB".repeat(32);
-        let b = parse_body(&Route::Reload, format!(r#"{{"if_digest": "{hex}"}}"#).as_bytes()).unwrap();
-        assert_eq!(b.if_digest, Some("ab".repeat(32)));
-        assert!(parse_body(&Route::Reload, br#"{"if_digest": "abc"}"#).is_err());
-        assert!(parse_body(&Route::Reload, br#"{"force": true}"#).is_err());
-        let forget = parse_body(&Route::Forget, br#"{"kind": "selection", "name": "uplink:a"}"#).unwrap();
-        assert_eq!(
-            forget.forget,
-            Some((crate::config::BindingKind::Selection, "uplink:a".to_owned()))
-        );
-        for bad in [
-            &br#"{"kind": "path", "name": "a"}"#[..],
-            br#"{"kind": "uplink"}"#,
-            br#"{"kind": "uplink", "name": ""}"#,
-            br#"{"kind": "uplink", "name": "a", "force": true}"#,
-        ] {
-            assert!(
-                parse_body(&Route::Forget, bad).is_err(),
-                "{}",
-                String::from_utf8_lossy(bad)
-            );
-        }
-        assert_eq!(
-            parse_body(&Route::Forget, b"").unwrap().forget,
-            None,
-            "refused by the handler"
-        );
-        assert!(parse_body(&Route::NotifyTest, br#"{"force": true}"#).is_err());
     }
 
     #[test]

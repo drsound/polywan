@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result};
 use testbed::plan::{Family, Node, TCP_PORT_HTTPS, UDP_PORT, Uplink};
 use testbed::polywan::{self, HealthSpec, Polywan, UplinkSpec};
-use testbed::traffic::tally;
+use testbed::traffic::ConnResult;
 use testbed::{Options, Topology};
 
 #[macro_use]
@@ -48,15 +48,13 @@ fn a_then_b() -> Vec<UplinkSpec> {
 const KILL_SWITCH: &str = "overlay_kill_switch = true";
 const OVERLAY: &str = "[[overlay]]\ninterface = \"wg9\"\n";
 
-fn json(out: &Output) -> Result<serde_json::Value> {
-    anyhow::ensure!(out.status.success(), "{}", polywan::output_text(out));
-    serde_json::from_slice(&out.stdout).context("the answer")
+fn json(out: Output) -> Result<serde_json::Value> {
+    serde_json::from_slice(&polywan::succeeded(out)?.stdout).context("the answer")
 }
 
 /// A refused request: exit status 1 and the error's code in its message.
-fn refused_with(out: &Output, code: &str) {
-    let text = polywan::output_text(out);
-    assert!(!out.status.success() && text.contains(code), "{code}: {text}");
+fn refused_with(out: Output, code: &str) -> Result<()> {
+    refused(&out, 1, code)
 }
 
 /// Seconds from now to an RFC 3339 time.
@@ -105,21 +103,14 @@ fn portal_events(f: &Polywan, after: u64) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-fn wait_ended(t: &Topology, f: &Polywan, after: u64, reason: &str, timeout: Duration) -> Result<Duration> {
-    t.wait_for(&format!("portal_login_ended ({reason})"), timeout, || {
-        Ok(portal_events(f, after)?
-            .iter()
-            .any(|(k, r)| k == "portal_login_ended" && r == reason))
-    })
+fn wait_ended(f: &Polywan, after: u64, reason: &str, timeout: Duration) -> Result<Duration> {
+    f.wait_event(after, "portal_login_ended", &format!("ended ({reason})"), 1, timeout)
 }
 
 /// Where `count` new TCP connections from `node` leave, by uplink.
 fn egress(t: &Topology, node: Node, fam: Family, count: usize) -> Result<Vec<Option<Uplink>>> {
     let results = t.connect_many(node, fam, 4, count, false)?;
-    Ok(tally(&results)
-        .into_iter()
-        .flat_map(|(u, n)| std::iter::repeat_n(u, n))
-        .collect())
+    Ok(results.iter().map(ConnResult::uplink).collect())
 }
 
 fn all_through(t: &Topology, node: Node, fam: Family, uplink: Option<Uplink>, what: &str) -> Result<()> {
@@ -136,10 +127,7 @@ fn all_through(t: &Topology, node: Node, fam: Family, uplink: Option<Uplink>, wh
 fn egress_port(t: &Topology, fam: Family, port: u16, count: usize) -> Result<Vec<Option<Uplink>>> {
     let dsts = servers(fam, 1, 4, port);
     let results = t.connect_to(Node::Client, &dsts, count, port == UDP_PORT, Duration::from_secs(2))?;
-    Ok(tally(&results)
-        .into_iter()
-        .flat_map(|(u, n)| std::iter::repeat_n(u, n))
-        .collect())
+    Ok(results.iter().map(ConnResult::uplink).collect())
 }
 
 /// AS-84 (FR-PORTAL-1, FR-PORTAL-2, FR-PORTAL-3): every refusal before any
@@ -161,18 +149,18 @@ fn as84_portal_login_window_lifecycle() -> Result<()> {
 
     // Refusals, before any change.
     let cursor = f.latest_event()?;
-    refused_with(&f.portal_login("z", &[])?, "not_found");
-    refused_with(&f.portal_login("a", &["--for", "5s"])?, "invalid_duration");
-    refused_with(&f.portal_login("a", &["--for", "31m"])?, "invalid_duration");
+    refused_with(f.portal_login("z", &[])?, "not_found")?;
+    refused_with(f.portal_login("a", &["--for", "5s"])?, "invalid_duration")?;
+    refused_with(f.portal_login("a", &["--for", "31m"])?, "invalid_duration")?;
     polywan::succeeded(f.drain("b", true, false)?)?;
-    refused_with(&f.portal_login("b", &[])?, "uplink_drained");
+    refused_with(f.portal_login("b", &[])?, "uplink_drained")?;
     polywan::succeeded(f.drain("b", false, false)?)?;
     assert!(portal_events(&f, cursor)?.is_empty(), "refused: no window");
     assert_eq!(portal_route(&t, fam)?, "", "refused: no route");
 
     // Opened with the default length.
     let cursor = f.latest_event()?;
-    let a = json(&f.portal_login("a", &[])?)?;
+    let a = json(f.portal_login("a", &[])?)?;
     assert_eq!(a["result"], "applied", "{a}");
     let left = from_now(a["end"].as_str().unwrap_or_default());
     assert!((295.0..=301.0).contains(&left), "5 minutes by default: {left} s ({a})");
@@ -192,15 +180,13 @@ fn as84_portal_login_window_lifecycle() -> Result<()> {
     );
 
     // One window at a time.
-    let out = f.portal_login("b", &[])?;
-    refused_with(&out, "window_open");
-    assert!(polywan::output_text(&out).contains("open on a"), "names a");
+    refused(&f.portal_login("b", &[])?, 1, "is open on a")?;
 
     // A shorter extension keeps the end, a longer one moves it.
     let cursor = f.latest_event()?;
-    let shorter = json(&f.portal_login("a", &["--for", "1m"])?)?;
+    let shorter = json(f.portal_login("a", &["--for", "1m"])?)?;
     assert!(same_end(&shorter["end"], &a["end"]), "never shortened: {shorter} {a}");
-    let longer = json(&f.portal_login("a", &["--for", "10m"])?)?;
+    let longer = json(f.portal_login("a", &["--for", "10m"])?)?;
     let left = from_now(longer["end"].as_str().unwrap_or_default());
     assert!((595.0..=601.0).contains(&left), "{left} s");
     let started: Vec<serde_json::Value> = f
@@ -222,35 +208,35 @@ fn as84_portal_login_window_lifecycle() -> Result<()> {
 
     // Ended by --end; again, nothing to end.
     let cursor = f.latest_event()?;
-    let end = json(&f.portal_login("a", &["--end"])?)?;
+    let end = json(f.portal_login("a", &["--end"])?)?;
     assert_eq!(end["ended"], true, "{end}");
     wait_route(&t, fam, None, Duration::from_secs(1))?;
     assert!(f.status()?["portal_login"].is_null());
-    wait_ended(&t, &f, cursor, "ended", Duration::from_secs(1))?;
-    let again = json(&f.portal_login("a", &["--end"])?)?;
+    wait_ended(&f, cursor, "ended", Duration::from_secs(1))?;
+    let again = json(f.portal_login("a", &["--end"])?)?;
     assert_eq!(again["ended"], false, "{again}");
 
     // Ended by its end.
     let cursor = f.latest_event()?;
     let opened = Instant::now();
-    json(&f.portal_login("b", &["--for", "10s"])?)?;
+    json(f.portal_login("b", &["--for", "10s"])?)?;
     wait_route(&t, fam, Some("wanb"), Duration::from_secs(1))?;
-    wait_ended(&t, &f, cursor, "expired", Duration::from_secs(12))?;
+    wait_ended(&f, cursor, "expired", Duration::from_secs(12))?;
     let took = opened.elapsed();
     assert!(took >= Duration::from_secs(10), "not before its end: {took:?}");
     wait_route(&t, fam, None, Duration::from_secs(1))?;
 
     // Ended by a drain.
     let cursor = f.latest_event()?;
-    json(&f.portal_login("a", &[])?)?;
+    json(f.portal_login("a", &[])?)?;
     polywan::succeeded(f.drain("a", true, false)?)?;
-    wait_ended(&t, &f, cursor, "drained", Duration::from_secs(1))?;
+    wait_ended(&f, cursor, "drained", Duration::from_secs(1))?;
     wait_route(&t, fam, None, Duration::from_secs(1))?;
     polywan::succeeded(f.drain("a", false, false)?)?;
 
     // Ended by a reload that removes its uplink.
     let cursor = f.latest_event()?;
-    json(&f.portal_login("b", &[])?)?;
+    json(f.portal_login("b", &[])?)?;
     f.reload_with(&polywan::config(
         &[UplinkSpec::new(Uplink::A)],
         &[fam],
@@ -258,7 +244,7 @@ fn as84_portal_login_window_lifecycle() -> Result<()> {
         "",
         "",
     ))?;
-    wait_ended(&t, &f, cursor, "config", Duration::from_secs(1))?;
+    wait_ended(&f, cursor, "config", Duration::from_secs(1))?;
     wait_route(&t, fam, None, Duration::from_secs(1))?;
     f.reload_with(&config)?;
 
@@ -271,7 +257,7 @@ fn as84_portal_login_window_lifecycle() -> Result<()> {
             &format!("on_shutdown = \"{on_shutdown}\""),
             "",
         ))?;
-        json(&f.portal_login("a", &[])?)?;
+        json(f.portal_login("a", &[])?)?;
         f.stop()?;
         let log = f.log();
         assert!(
@@ -308,7 +294,7 @@ fn as84_families_suspended_while_not_ready() -> Result<()> {
         p["ready"] == false
     })?;
     let cursor = f.latest_event()?;
-    let a = json(&f.portal_login("a", &[])?)?;
+    let a = json(f.portal_login("a", &[])?)?;
     assert_eq!(a["routed"], serde_json::json!(["ipv4"]), "{a}");
     assert_eq!(a["suspended"][0]["family"], "ipv6", "{a}");
     assert!(
@@ -344,12 +330,12 @@ fn as84_families_suspended_while_not_ready() -> Result<()> {
     );
 
     // Opened while A has no carrier: every family suspended.
-    json(&f.portal_login("a", &["--end"])?)?;
+    json(f.portal_login("a", &["--end"])?)?;
     t.carrier_down(Uplink::A)?;
     f.wait_path_where(&t, "a", Family::V4, "not ready", Duration::from_secs(2), |p| {
         p["ready"] == false
     })?;
-    let a = json(&f.portal_login("a", &[])?)?;
+    let a = json(f.portal_login("a", &[])?)?;
     assert_eq!(a["routed"], serde_json::json!([]), "{a}");
     assert_eq!(a["suspended"].as_array().map(Vec::len), Some(2), "{a}");
     t.carrier_up(Uplink::A)?;
@@ -398,7 +384,7 @@ fn as84_kill_switch_reloads_suspend_and_crash() -> Result<()> {
     f.wait_installed(&t)?;
     f.wait_settled(&t)?;
 
-    let a = json(&f.portal_login("a", &["--for", "20m"])?)?;
+    let a = json(f.portal_login("a", &["--for", "20m"])?)?;
     assert_eq!(a["direct_traffic_allowed"], true, "{a}");
     let elements = portal_elements(&t, 1)?;
     assert!(elements.contains("expires"), "the authorisation: {elements}");
@@ -431,17 +417,17 @@ fn as84_kill_switch_reloads_suspend_and_crash() -> Result<()> {
 
     // An injected suspend past the window's end.
     let cursor = f.latest_event()?;
-    json(&f.portal_login("a", &["--end"])?)?;
-    json(&f.portal_login("a", &["--for", "30s"])?)?;
+    json(f.portal_login("a", &["--end"])?)?;
+    json(f.portal_login("a", &["--for", "30s"])?)?;
     std::fs::write(&suspend, "40000")?;
-    wait_ended(&t, &f, cursor, "expired", Duration::from_secs(3))?;
+    wait_ended(&f, cursor, "expired", Duration::from_secs(3))?;
     t.wait_for("the authorisation removed", Duration::from_secs(2), || {
         Ok(!portal_elements(&t, 1)?.contains("expires"))
     })?;
     wait_route(&t, fam, None, Duration::from_secs(1))?;
 
     // kill -9 during a window, then a restart.
-    json(&f.portal_login("b", &[])?)?;
+    json(f.portal_login("b", &[])?)?;
     f.kill()?;
     assert!(
         portal_route(&t, fam)?.contains("dev wanb"),
@@ -465,7 +451,7 @@ fn as84_kill_switch_reloads_suspend_and_crash() -> Result<()> {
     );
     let g = t.start_polywan(&external)?;
     g.wait_status(&t, "running", Duration::from_secs(10), |_| true)?;
-    refused_with(&g.portal_login("a", &[])?, "kill_switch_external");
+    refused_with(g.portal_login("a", &[])?, "kill_switch_external")?;
     Ok(())
 }
 
@@ -498,7 +484,7 @@ fn as71_the_window_routes_unclaimed_connections() -> Result<()> {
     f.wait_settled(&t)?;
     all_through(&t, Node::Client, fam, Some(Uplink::A), "before the window")?;
 
-    json(&f.portal_login("b", &[])?)?;
+    json(f.portal_login("b", &[])?)?;
     all_through(
         &t,
         Node::Client,
@@ -568,7 +554,7 @@ fn as71_the_window_under_the_kill_switch() -> Result<()> {
         "the kill switch blocks unclaimed connections",
     )?;
 
-    json(&f.portal_login("b", &[])?)?;
+    json(f.portal_login("b", &[])?)?;
     all_through(&t, Node::Client, fam, Some(Uplink::B), "authorised during the window")?;
     // A and B down by their probes, both ready: both selections empty.
     for u in [Uplink::A, Uplink::B] {
@@ -594,7 +580,7 @@ fn as71_the_window_under_the_kill_switch() -> Result<()> {
     // Opened during the window, it stays after; later ones are blocked.
     let flow = t.start_flow(Node::Client, testbed::plan::server(fam, 1), Duration::from_millis(100))?;
     std::thread::sleep(Duration::from_secs(1));
-    json(&f.portal_login("b", &["--end"])?)?;
+    json(f.portal_login("b", &["--end"])?)?;
     std::thread::sleep(Duration::from_secs(2));
     all_through(&t, Node::Client, fam, None, "after the window")?;
     let report = flow.stop()?;
@@ -606,7 +592,7 @@ fn as71_the_window_under_the_kill_switch() -> Result<()> {
 
     // The daemon killed during a window: the element ends new
     // authorisations at its deadline.
-    json(&f.portal_login("b", &["--for", "15s"])?)?;
+    json(f.portal_login("b", &["--for", "15s"])?)?;
     let opened = Instant::now();
     f.kill()?;
     all_through(

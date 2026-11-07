@@ -55,8 +55,28 @@ pub struct Window {
 /// Why a request is refused before any change (FR-PORTAL-1, FR-API-3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    /// No uplink has the name.
+    NotFound,
+    /// The uplink is drained.
+    Drained,
+    /// The kill switch is on in external firewall mode (FR-FW-2).
+    External,
     /// Another uplink's window is open: its name.
     WindowOpen(String),
+}
+
+/// Whether `cfg`, with `drained`, admits a window on uplink `name`: its id,
+/// or why not. The one rule for opening a window and for keeping one
+/// across a reload (FR-PORTAL-1, FR-PORTAL-2).
+pub fn admit(cfg: &Resolved, drained: &std::collections::BTreeSet<UplinkId>, name: &str) -> Result<UplinkId, Refusal> {
+    let id = cfg.uplinks.iter().find(|u| u.name == name).ok_or(Refusal::NotFound)?.id;
+    if drained.contains(&id) {
+        Err(Refusal::Drained)
+    } else if refused_by(cfg) {
+        Err(Refusal::External)
+    } else {
+        Ok(id)
+    }
 }
 
 /// The wall-clock time of `ms` on `CLOCK_BOOTTIME`, seen at `now_ms`, as
@@ -100,22 +120,12 @@ impl Portal {
     /// than the current end.
     pub fn request(&mut self, uplink: &str, id: UplinkId, length: Duration, now_ms: u64) -> Result<NewEvent, Refusal> {
         let end_ms = now_ms.saturating_add(u64::try_from(length.as_millis()).unwrap_or(u64::MAX));
-        match &mut self.open {
-            Some(w) if w.uplink != uplink => Err(Refusal::WindowOpen(w.uplink.clone())),
+        let (reason, previous, verb) = match &mut self.open {
+            Some(w) if w.uplink != uplink => return Err(Refusal::WindowOpen(w.uplink.clone())),
             Some(w) => {
                 let previous = w.end_ms;
                 w.end_ms = w.end_ms.max(end_ms);
-                let (old, new) = (wall(previous, now_ms), wall(w.end_ms, now_ms));
-                tracing::info!(uplink, end = %new, previous = %old, "portal-login window extended");
-                Ok(NewEvent::new(
-                    EventBody::PortalLoginStarted {
-                        reason: Some(PortalStartReason::Extended),
-                        previous_end: Some(old),
-                        end: Some(new.clone()),
-                    },
-                    format!("portal-login window on {uplink} extended until {new}"),
-                )
-                .uplink(uplink))
+                (PortalStartReason::Extended, Some(wall(previous, now_ms)), "extended")
             }
             None => {
                 self.open = Some(Window {
@@ -123,19 +133,20 @@ impl Portal {
                     id,
                     end_ms,
                 });
-                let end = wall(end_ms, now_ms);
-                tracing::info!(uplink, %end, "portal-login window opened");
-                Ok(NewEvent::new(
-                    EventBody::PortalLoginStarted {
-                        reason: Some(PortalStartReason::Started),
-                        previous_end: None,
-                        end: Some(end.clone()),
-                    },
-                    format!("portal-login window on {uplink} open until {end}"),
-                )
-                .uplink(uplink))
+                (PortalStartReason::Started, None, "open")
             }
-        }
+        };
+        let end = wall(self.next_deadline().unwrap_or(end_ms), now_ms);
+        tracing::info!(uplink, %end, previous = ?previous, "portal-login window {verb}");
+        Ok(NewEvent::new(
+            EventBody::PortalLoginStarted {
+                reason: Some(reason),
+                previous_end: previous,
+                end: Some(end.clone()),
+            },
+            format!("portal-login window on {uplink} {verb} until {end}"),
+        )
+        .uplink(uplink))
     }
 
     /// Ends the window, if one is open, with `reason`: its event.
@@ -176,12 +187,12 @@ impl Portal {
     /// the uplink of the same name (FR-PORTAL-1, FR-PORTAL-2).
     pub fn reload(&mut self, new: &Resolved, drained: &std::collections::BTreeSet<UplinkId>) -> Option<NewEvent> {
         let w = self.open.as_mut()?;
-        match new.uplinks.iter().find(|u| u.name == w.uplink) {
-            Some(u) if !drained.contains(&u.id) && !refused_by(new) => {
-                w.id = u.id;
+        match admit(new, drained, &w.uplink) {
+            Ok(id) => {
+                w.id = id;
                 None
             }
-            _ => self.end(PortalEndReason::Config),
+            Err(_) => self.end(PortalEndReason::Config),
         }
     }
 
@@ -220,6 +231,16 @@ mod tests {
 
     fn id(n: u8) -> UplinkId {
         UplinkId::new(n).unwrap()
+    }
+
+    #[test]
+    fn admission_follows_the_configuration() {
+        let text = "[[uplink]]\nname = \"wifi\"\ninterface = \"wlan0\"\npriority = 1\n[uplink.ipv4]\nnat = \"masquerade\"\n[[downlink]]\ninterface = \"lan\"\n";
+        let cfg = crate::config::resolved(text);
+        let wifi = cfg.uplinks[0].id;
+        assert_eq!(admit(&cfg, &Default::default(), "wifi"), Ok(wifi));
+        assert_eq!(admit(&cfg, &Default::default(), "lte"), Err(Refusal::NotFound));
+        assert_eq!(admit(&cfg, &[wifi].into(), "wifi"), Err(Refusal::Drained));
     }
 
     #[test]

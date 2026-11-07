@@ -5181,8 +5181,8 @@ impl Daemon {
         match action {
             Action::Drain { uplink, force } => self.start_drain(&uplink, true, force, reply, received),
             Action::Undrain { uplink } => self.start_drain(&uplink, false, false, reply, received),
-            Action::PortalLogin { uplink, length } => self.start_portal(&uplink, Some(length), reply, received),
-            Action::PortalLoginEnd { uplink } => self.start_portal(&uplink, None, reply, received),
+            Action::PortalLogin { uplink, length } => self.start_portal(&uplink, length, reply, received),
+            Action::PortalLoginEnd { uplink } => self.end_portal(&uplink, reply, received),
             Action::Reload { if_digest } => {
                 self.command = Some(Active::Reloading {
                     reply,
@@ -6270,86 +6270,87 @@ impl Daemon {
         self.intent_written();
     }
 
-    /// FR-PORTAL-1, FR-PORTAL-2: opens or extends (`length`) the
-    /// portal-login window on `name`, or ends it (`None`); every refusal
-    /// comes before any change. A window opened, extended or ended answers
-    /// once applied, with what the state then shows (F8: the
-    /// authorisation's sentence once the table holding it is installed).
-    fn start_portal(
-        &mut self,
-        name: &str,
-        length: Option<Duration>,
-        reply: oneshot::Sender<Answer>,
-        received: Instant,
-    ) {
-        let Some(id) = self.cfg.uplinks.iter().find(|u| u.name == name).map(|u| u.id) else {
+    /// FR-PORTAL-1: opens or extends the portal-login window on `name`;
+    /// every refusal comes before any change. Answered once applied, with
+    /// what the state then shows (F8: the authorisation's sentence once the
+    /// table holding it is installed).
+    fn start_portal(&mut self, name: &str, length: Duration, reply: oneshot::Sender<Answer>, received: Instant) {
+        use crate::portal::Refusal;
+        let refused = match crate::portal::admit(&self.cfg, &self.drained, name)
+            .and_then(|id| self.portal.request(name, id, length, now_ms()))
+        {
+            Ok(e) => {
+                self.pending_events.push(e);
+                self.dirty = true;
+                self.status_dirty = true;
+                self.command = Some(Active::Applying {
+                    target: None,
+                    since: received,
+                    answer: Pending::Portal(self.portal_answer(name)),
+                    reply,
+                });
+                return;
+            }
+            Err(Refusal::NotFound) => Answer::error(ErrorCode::NotFound, format!("no uplink is named {name:?}")),
+            Err(Refusal::Drained) => Answer::error(
+                ErrorCode::UplinkDrained,
+                format!("{name} is drained: undrain it first (polywan undrain {name}), then open the window"),
+            ),
+            Err(Refusal::External) => Answer::error(
+                ErrorCode::KillSwitchExternal,
+                "the kill switch is on in external firewall mode: the firewall you manage must authorise the line's direct traffic, so PolyWAN opens no portal-login window (FR-FW-2)",
+            ),
+            Err(Refusal::WindowOpen(other)) => Answer::error(
+                ErrorCode::WindowOpen,
+                format!(
+                    "a portal-login window is open on {other}: end it first with polywan portal-login {other} --end"
+                ),
+            ),
+        };
+        let _ = reply.send(refused);
+    }
+
+    /// FR-PORTAL-2: `--end` ends the window on `name`, answered once
+    /// applied; without one, at once.
+    fn end_portal(&mut self, name: &str, reply: oneshot::Sender<Answer>, received: Instant) {
+        if !self.cfg.uplinks.iter().any(|u| u.name == name) {
             let _ = reply.send(Answer::error(
                 ErrorCode::NotFound,
                 format!("no uplink is named {name:?}"),
             ));
             return;
-        };
-        let Some(length) = length else {
-            let Some(e) = self.portal.end_on(name, PortalEndReason::Ended) else {
-                let _ = reply.send(Answer::json(
-                    StatusCode::OK,
-                    &crate::doc::answer::PortalLoginEndAnswer {
-                        result: WriteResult::Applied,
-                        uplink: name.to_owned(),
-                        ended: false,
-                        generation: None,
-                        failed_steps: Vec::new(),
-                    },
-                ));
-                return;
-            };
-            self.pending_events.push(e);
-            self.dirty = true;
-            self.command = Some(Active::Applying {
-                target: None,
-                since: received,
-                answer: Pending::PortalEnd {
+        }
+        let Some(e) = self.portal.end_on(name, PortalEndReason::Ended) else {
+            let _ = reply.send(Answer::json(
+                StatusCode::OK,
+                &crate::doc::answer::PortalLoginEndAnswer {
+                    result: WriteResult::Applied,
                     uplink: name.to_owned(),
+                    ended: false,
+                    generation: None,
+                    failed_steps: Vec::new(),
                 },
-                reply,
-            });
+            ));
             return;
         };
-        if self.drained.contains(&id) {
-            let _ = reply.send(Answer::error(
-                ErrorCode::UplinkDrained,
-                format!("{name} is drained: undrain it first (polywan undrain {name}), then open the window"),
-            ));
-            return;
-        }
-        if crate::portal::refused_by(&self.cfg) {
-            let _ = reply.send(Answer::error(
-                ErrorCode::KillSwitchExternal,
-                "the kill switch is on in external firewall mode: the firewall you manage must authorise the line's direct traffic, so PolyWAN opens no portal-login window (FR-FW-2)",
-            ));
-            return;
-        }
-        match self.portal.request(name, id, length, now_ms()) {
-            Err(crate::portal::Refusal::WindowOpen(other)) => {
-                let _ = reply.send(Answer::error(
-                    ErrorCode::WindowOpen,
-                    format!(
-                        "a portal-login window is open on {other}: end it first with polywan portal-login {other} --end"
-                    ),
-                ));
-            }
-            Ok(e) => {
-                self.pending_events.push(e);
-                self.dirty = true;
-                self.status_dirty = true;
-                let answer = self.portal_answer(name);
-                self.command = Some(Active::Applying {
-                    target: None,
-                    since: received,
-                    answer: Pending::Portal(answer),
-                    reply,
-                });
-            }
+        self.pending_events.push(e);
+        self.dirty = true;
+        self.command = Some(Active::Applying {
+            target: None,
+            since: received,
+            answer: Pending::PortalEnd {
+                uplink: name.to_owned(),
+            },
+            reply,
+        });
+    }
+
+    /// A command's answer as the state shows it when it is sent: a
+    /// window's families and authorisation are those of now.
+    fn refreshed(&self, answer: Pending) -> Pending {
+        match answer {
+            Pending::Portal(a) => Pending::Portal(self.portal_answer(&a.uplink)),
+            other => other,
         }
     }
 
@@ -6411,10 +6412,8 @@ impl Daemon {
             end: a.end,
             routed: a.routed,
             suspended: a.suspended,
-            direct_traffic: a
-                .direct_traffic_allowed
-                .filter(|allowed| *allowed)
-                .map(|_| "direct traffic through this line allowed for the portal-login window".to_owned()),
+            direct_traffic: (a.direct_traffic_allowed == Some(true))
+                .then(|| "direct traffic through this line allowed for the portal-login window".to_owned()),
         })
     }
 
@@ -6471,11 +6470,7 @@ impl Daemon {
         else {
             return;
         };
-        // A window's answer says what the state shows once applied.
-        let answer = match answer {
-            Pending::Portal(a) => Pending::Portal(self.portal_answer(&a.uplink)),
-            other => other,
-        };
+        let answer = self.refreshed(answer);
         let answer = if applied {
             // AS-46: a crash can be injected right before the answer.
             let _ = crate::test_hooks::step(answer.step());
@@ -10434,7 +10429,7 @@ impl Daemon {
                 operation: f.op.clone(),
                 errno: f.errno,
             };
-            let _ = reply.send(answer.answer(None, vec![step]));
+            let _ = reply.send(self.refreshed(answer).answer(None, vec![step]));
         }
         if let Some((family, table)) = f.route {
             // The view follows a route mutation only when it succeeds, but

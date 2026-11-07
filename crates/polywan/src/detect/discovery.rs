@@ -205,7 +205,7 @@ fn main_defaults(system: &System, family: Family) -> impl Iterator<Item = &Obser
 }
 
 /// The addresses of the device `ifindex`: a range of the view's map.
-fn addresses_of(system: &System, ifindex: u32) -> impl Iterator<Item = &ObservedAddress> {
+pub(crate) fn addresses_of(system: &System, ifindex: u32) -> impl Iterator<Item = &ObservedAddress> {
     let first = (ifindex, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let last = (ifindex, IpAddr::V6(Ipv6Addr::from(u128::MAX)));
     system.addresses.range(first..=last).map(|(_, a)| a)
