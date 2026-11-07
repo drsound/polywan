@@ -3503,7 +3503,10 @@ fn vm_permanent_mac_uplink_follows_a_rename() {
             ensure!(config.contains("permanent_mac"), "{config}");
             m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
             balancing(m, &["wana", "wanb"], "identified by its permanent address")?;
-            let gateway = m.sh("ip -4 route show default dev wana | awk '{print $3; exit}'")?.trim().to_owned();
+            let gateway = m
+                .sh("ip -4 route show default dev wana | awk '{print $3; exit}'")?
+                .trim()
+                .to_owned();
             ensure!(!gateway.is_empty(), "A's IPv4 gateway");
             let renamed = Instant::now();
             m.sh("ip link set wana down && ip link set wana name wanx && ip link set wanx up")?;
@@ -3514,7 +3517,12 @@ fn vm_permanent_mac_uplink_follows_a_rename() {
                 Duration::from_millis(500),
                 || {
                     let s = guest_status(m)?;
-                    let a = s["uplinks"].as_array().into_iter().flatten().find(|u| u["name"] == "a").cloned();
+                    let a = s["uplinks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|u| u["name"] == "a")
+                        .cloned();
                     Ok(a.filter(|a| a["interface"] == "wanx").map(|_| s))
                 },
             )?;
@@ -3522,11 +3530,20 @@ fn vm_permanent_mac_uplink_follows_a_rename() {
                 "{}: followed in {:?}: {}",
                 m.name(),
                 renamed.elapsed(),
-                s["uplinks"].as_array().into_iter().flatten().find(|u| u["name"] == "a").map(ToString::to_string).unwrap_or_default()
+                s["uplinks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|u| u["name"] == "a")
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
             );
             balancing(m, &["wanb", "wanx"], "after the rename")?;
             let table = m.sh("nft list table inet polywan")?;
-            ensure!(table.contains("\"wanx\"") && !table.contains("\"wana\""), "the table names the new name only");
+            ensure!(
+                table.contains("\"wanx\"") && !table.contains("\"wana\""),
+                "the table names the new name only"
+            );
             Ok(())
         },
     );

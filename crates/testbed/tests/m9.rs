@@ -893,7 +893,9 @@ fn as98_a_rule_without_priority_added_while_running() -> Result<()> {
         f.wait_installed(&t)
             .with_context(|| format!("a second start beside {rule}"))?;
         assert!(
-            f.log().lines().any(|l| l.contains("foreign_rule_before_range") && l.contains(&named)),
+            f.log()
+                .lines()
+                .any(|l| l.contains("foreign_rule_before_range") && l.contains(&named)),
             "the warning at the start: {rule}"
         );
         f.stop()?;

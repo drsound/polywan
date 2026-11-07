@@ -743,7 +743,7 @@ async fn test_view(
             Ok(b) => match serde_json::from_slice::<TestView>(&b) {
                 Ok(t) => t.view(),
                 Err(e) => {
-                    tracing::warn!("POLYWAN_TEST_MANAGERS: {e}");
+                    tracing::warn!("the managers' test view: {e}");
                     View::default()
                 }
             },

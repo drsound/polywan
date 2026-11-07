@@ -288,7 +288,8 @@ mod tests {
     #[test]
     fn one_window_extended_never_shortened() {
         let mut p = Portal::default();
-        p.request("wifi", id(2), Duration::from_secs(300), 1_000, 1_000).unwrap();
+        p.request("wifi", id(2), Duration::from_secs(300), 1_000, 1_000)
+            .unwrap();
         assert_eq!(p.next_deadline(), Some(301_000));
         assert_eq!(
             p.request("fiber", id(1), Duration::from_secs(60), 2_000, 2_000).err(),
@@ -303,7 +304,8 @@ mod tests {
             }
         ));
         assert_eq!(p.next_deadline(), Some(301_000), "a shorter extension keeps the end");
-        p.request("wifi", id(2), Duration::from_secs(600), 2_000, 2_000).unwrap();
+        p.request("wifi", id(2), Duration::from_secs(600), 2_000, 2_000)
+            .unwrap();
         assert_eq!(p.next_deadline(), Some(602_000));
         assert!(p.expire(601_999).is_none());
         let e = p.expire(602_000).unwrap();
