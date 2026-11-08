@@ -94,6 +94,16 @@ fn wait_quiet(t: &Topology, f: &Polywan) -> Result<()> {
         }
         Ok(now.0 == now.1 && since.elapsed() >= Duration::from_secs(1))
     })
+    // Seen once under the gate's kind of load (as82, 2026-11-08): whether
+    // one stayed in flight or new ones kept beginning, and why.
+    .with_context(|| {
+        let (begun, ended) = counts();
+        format!(
+            "retirements begun {begun}, ended {ended}, the last change {:?} ago\n{}",
+            since.elapsed(),
+            log_tail(f)
+        )
+    })
     .map(|_| ())
 }
 
@@ -2996,6 +3006,18 @@ fn as72_a_path_withdrawal_catches_connections_accelerated_without_their_flag() -
     let table = if failing == Uplink::A { 1001 } else { 1002 };
     t.wait_for("the path route withdrawn", Duration::from_secs(5), || {
         Ok(path_route(&t, fam, table)?.is_empty())
+    })
+    // Seen once on min under three masks (gate at ca4492b), with the
+    // shape of AS-37's withdrawal: the table and the daemon's log (at
+    // debug level: every nft run and its duration).
+    .with_context(|| {
+        let log = f.log();
+        let lines: Vec<&str> = log.lines().collect();
+        format!(
+            "table {table}: {}\nlog tail:\n{}",
+            path_route(&t, fam, table).unwrap_or_default(),
+            lines[lines.len().saturating_sub(600)..].join("\n")
+        )
     })?;
     // A retirement begun after PolyWAN deleted the path route, completed
     // (the daemon's log orders them; one in flight then began before).

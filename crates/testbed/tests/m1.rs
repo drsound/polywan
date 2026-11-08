@@ -2119,7 +2119,11 @@ fn as37_removed_uplink_connections_are_rejected_not_moved(fam: Family) -> Result
         UplinkSpec::new(Uplink::A).priority(Some(2)),
         UplinkSpec::new(Uplink::B).priority(Some(2)),
     ];
-    let f = t.start_polywan(&polywan::family(&ups, fam))?;
+    let mut f = t.prepare_polywan(&polywan::family(&ups, fam))?;
+    // The withdrawal's report reads every nft run and its duration, logged
+    // at debug level.
+    f.set_env("POLYWAN_LOG", "debug");
+    f.start(&t)?;
     f.wait_installed(&t)?;
     assert_eq!(balancing_members(&t, fam)?, ["ppp0"]);
     t.reset_counters()?;
@@ -2138,13 +2142,14 @@ fn as37_removed_uplink_connections_are_rejected_not_moved(fam: Family) -> Result
     t.wait_for("C's path route withdrawn", Duration::from_secs(5), || {
         Ok(path_route(&t, fam, 1001)?.is_empty())
     })
-    // Seen once on min under three masks (gate at 5df5a01), not reproduced
-    // in 30 runs under load: what the table and the daemon show.
+    // Seen on min under three masks (gates at 5df5a01 and bd75a92: the
+    // daemon silent for 5 s after the reload), not reproduced in 30 runs
+    // under load: the table and the daemon's log from the reload on.
     .with_context(|| {
         format!(
             "table 1001: {}\n{}",
             path_route(&t, fam, 1001).unwrap_or_default(),
-            tail(&f.log(), 80)
+            since_last(&f.log(), "config_reloaded", 600)
         )
     })?;
     // The connection keeps trying (retransmissions arrive from the LAN), and
@@ -4029,6 +4034,13 @@ fn as78_a_start_ends_a_leftover_window() -> Result<()> {
 }
 
 /// The last `n` lines of a daemon log, for a failure's context.
+/// The log from the last line containing `from` on, at most `n` lines.
+fn since_last(log: &str, from: &str, n: usize) -> String {
+    let at = log.rfind(from).map_or(0, |i| log[..i].rfind('\n').map_or(0, |j| j + 1));
+    let lines: Vec<&str> = log[at..].lines().take(n).collect();
+    format!("log from the last {from:?}:\n{}", lines.join("\n"))
+}
+
 fn tail(log: &str, n: usize) -> String {
     let lines: Vec<&str> = log.lines().collect();
     format!("log tail:\n{}", lines[lines.len().saturating_sub(n)..].join("\n"))

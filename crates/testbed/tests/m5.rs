@@ -807,6 +807,10 @@ fn tailscale_under_the_kill_switch(port: u16) -> Result<()> {
     ))?;
     let socket = t.dir().join("tailscaled-tailscale0").join("sock");
     f.set_env("POLYWAN_TEST_TAILSCALE_SOCKET", &socket.display().to_string());
+    // A failed read of tailscaled's state is logged at debug level: the
+    // reports below list them (an unknown state forgets the control
+    // server's address for the record's classification).
+    f.set_env("POLYWAN_LOG", "debug");
     f.start(&t)?;
     f.wait_installed(&t)?;
     let after = f.latest_event()?;
@@ -979,7 +983,12 @@ fn no_tailscale_reports(f: &polywan::Polywan, after: u64, dials: &str) -> Result
         !events
             .iter()
             .any(|(seq, kind, line)| *seq > after && kind == "kill_switch_blocked" && !line.contains("DNS queries")),
-        "{events:?}\n== tailscaled's dials\n{dials}"
+        "{events:?}\n== tailscaled's dials\n{dials}\n== PolyWAN's failed reads of tailscaled's state\n{}",
+        f.log()
+            .lines()
+            .filter(|l| l.contains("tailscaled's local interface"))
+            .collect::<Vec<_>>()
+            .join("\n")
     );
     Ok(())
 }

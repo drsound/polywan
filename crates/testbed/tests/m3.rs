@@ -3059,9 +3059,15 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
 #[ignore = "needs root and network namespaces"]
 fn ks_core_unmanaged_family_is_blocked() -> Result<()> {
     // The providers' Router Advertisement defaults route IPv6, forwarded
-    // too: nothing of PolyWAN's routes it.
+    // too: nothing of PolyWAN's routes it. Without line C: its `ppp0`,
+    // not declared here, gets a default route of its own from its
+    // provider's advertisements, and the kernel's choice among the equal
+    // defaults sometimes sent the connections through it, outside the
+    // kill switch, which covers the declared uplinks only (FR-KS-6;
+    // reproduced under the gate's load, 2026-11-08).
     let t = build_with(testbed::topology::Options {
         ipv6_leak_sink: false,
+        pppoe: false,
         ..Default::default()
     });
     t.router().sysctl_set("net.ipv6.conf.all.forwarding", "1")?;
@@ -3078,7 +3084,33 @@ fn ks_core_unmanaged_family_is_blocked() -> Result<()> {
     let timeout = Duration::from_secs(2);
     let mark = egress.mark()?;
     let dsts = servers(Family::V6, 1, 3, TCP_PORT);
-    assert_blocked(&t.connect_to(Node::Client, &dsts, 3, false, timeout)?, "forwarded IPv6");
+    // Where the connections' packets went, should they not be rejected:
+    // the SYNs arriving from the LAN, the kill switch's forward rejects,
+    // the resets sent back, the uplinks' packets.
+    let r = t.router();
+    r.nft(&format!(
+        "table inet t_ks6 {{\n  counter syn {{}}\n  counter rst {{}}\n  chain pre {{\n    type filter hook prerouting priority -300; policy accept;\n    iifname \"lan\" ip6 daddr {} tcp flags syn counter name syn\n  }}\n  chain post {{\n    type filter hook postrouting priority 300; policy accept;\n    oifname \"lan\" ip6 saddr {} tcp flags rst counter name rst\n  }}\n}}\n",
+        testbed::plan::SERVERS_V6,
+        testbed::plan::SERVERS_V6,
+    ))?;
+    let ks6 = || -> Result<u64> {
+        Ok(r.counter("inet", "polywan", "ks_forward_1_ipv6")? + r.counter("inet", "polywan", "ks_forward_2_ipv6")?)
+    };
+    let rejected = ks6()?;
+    let forwarded = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
+    if !forwarded
+        .iter()
+        .all(|c| c.outcome != Outcome::Ok && c.outcome != Outcome::Timeout && c.millis < 1000)
+    {
+        let routes = r.sh("ip -6 route show default; ip -6 rule show")?;
+        anyhow::bail!(
+            "forwarded IPv6: {forwarded:?}\nSYNs from the LAN {}, the kill switch's forward rejects {} (before {rejected}), resets to the LAN {}\nthe router's IPv6 default routes and rules:\n{routes}\npackets to the servers on the uplinks:\n{}",
+            r.counter("inet", "t_ks6", "syn")?,
+            ks6()?,
+            r.counter("inet", "t_ks6", "rst")?,
+            testbed::capture::listing(egress.since(&mark)?.iter().map(|(_, p)| p)),
+        );
+    }
     assert_blocked(&t.connect_to(Node::Router, &dsts, 3, false, timeout)?, "router IPv6");
     let web = servers(Family::V6, 4, 2, TCP_PORT_HTTPS);
     assert_blocked(
