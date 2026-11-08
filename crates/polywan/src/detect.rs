@@ -131,8 +131,9 @@ fn main_routes(system: &System) -> Vec<(IpNet, Vec<&str>)> {
         .collect()
 }
 
-fn list(nets: &[IpNet]) -> String {
-    nets.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+/// Items separated by commas, for messages and logs.
+pub(crate) fn list<T: std::fmt::Display>(items: &[T]) -> String {
+    items.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
 
 /// FR-KS-1: with the kill switch on, each interface that is neither an
@@ -201,9 +202,6 @@ pub struct UnmanagedDefault {
     pub via: DefaultVia,
 }
 
-/// The kernel's protocol number of routes from Router Advertisements.
-const RTPROT_RA: u8 = 9;
-
 /// FR-KS-6's present routes: unicast, of `/1` or `/7` or shorter, not
 /// PolyWAN's, not expired, through a live next hop (any multipath member;
 /// routes with a source prefix included), per interface and family.
@@ -214,28 +212,30 @@ pub fn unmanaged_defaults(
     now: std::time::Instant,
 ) -> Vec<UnmanagedDefault> {
     let mut out: BTreeMap<(String, Family), DefaultVia> = BTreeMap::new();
-    if !cfg.routing.overlay_kill_switch {
+    let families: Vec<Family> = Family::ALL.into_iter().filter(|f| cfg.has_tail(*f)).collect();
+    if families.is_empty() {
         return Vec::new();
     }
     let downlinks = identification.downlink_names();
-    for family in Family::ALL.into_iter().filter(|f| !cfg.manages(*f)) {
+    for family in families {
         for r in crate::vpn::main_short(cfg, system, family, now).filter(|r| r.kind == RouteType::Unicast) {
             for h in r.nexthops.iter().filter(|h| !h.dead && !h.linkdown) {
                 let Some(l) = system.links.get(&h.ifindex) else {
                     continue;
                 };
                 let n = l.name.as_str();
-                if n == "lo"
-                    || identification.uplink_named(n).is_some()
-                    || cfg.overlays.iter().any(|o| o.interface == n)
-                {
+                if !crate::vpn::undeclared(cfg, identification, n) {
                     continue;
                 }
                 let via = if l.ppp {
                     DefaultVia::Ppp
                 } else if l.vpn_type() {
                     DefaultVia::Vpn
-                } else if let (true, RTPROT_RA, Some(g)) = (downlinks.iter().any(|d| d == n), r.protocol, h.gateway) {
+                } else if let (true, true, Some(g)) = (
+                    downlinks.iter().any(|d| d == n),
+                    crate::discover::advertised(r),
+                    h.gateway,
+                ) {
                     DefaultVia::Announced(g)
                 } else {
                     DefaultVia::Other
@@ -704,7 +704,7 @@ mod tests {
     fn fr_ks_6_unmanaged_defaults_of_undeclared_interfaces() {
         let cfg = config::resolved_lifting(BASE, LIFT);
         let mut announced = route(None, 4, Some("fe80::1"));
-        announced.protocol = RTPROT_RA;
+        announced.protocol = u8::from(netlink_packet_route::route::RouteProtocol::Ra);
         let mut lan_static = route(Some("::/1"), 4, Some("fe80::2"));
         lan_static.protocol = 4;
         let s = system(

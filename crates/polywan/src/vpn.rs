@@ -27,9 +27,14 @@ use crate::system::System;
 /// FR-CFG-12) nor a declared overlay (§2): its default routes can form a
 /// VPN default.
 pub fn vpn_interface(cfg: &Resolved, identification: &Identification, link: &ObservedLink) -> bool {
-    link.vpn_type()
-        && identification.uplink_named(&link.name).is_none()
-        && !cfg.overlays.iter().any(|o| o.interface == link.name)
+    link.vpn_type() && undeclared(cfg, identification, &link.name)
+}
+
+/// An interface that is neither `lo`, an uplink (by its current name) nor
+/// a declared overlay: outside the kill switch's lines and overlays
+/// (FR-KS-1, FR-KS-6, FR-ROUTE-10).
+pub fn undeclared(cfg: &Resolved, identification: &Identification, name: &str) -> bool {
+    name != "lo" && identification.uplink_named(name).is_none() && !cfg.overlays.iter().any(|o| o.interface == name)
 }
 
 /// Why nothing is copied for a family (FR-API-8's sub-reasons of

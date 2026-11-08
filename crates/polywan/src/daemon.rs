@@ -8221,16 +8221,27 @@ impl Daemon {
     }
 
     /// FR-KS-6: deletes the cached IPv6 exceptions under default-like routes
-    /// of undeclared interfaces when owed, once the kill switch's table is
-    /// in place (managed mode; in external mode at once).
+    /// of undeclared interfaces when owed, once the kill switch's artifacts
+    /// are installed: its stages in the applied table (managed mode) and
+    /// every family's unmanaged-family tail, so that no exception created
+    /// before them outlives the sweep (Codex D38-R1).
     fn dispatch_exceptions(&mut self) {
         if !self.cfg.routing.overlay_kill_switch {
             self.exceptions_due = false;
             return;
         }
-        let table_in_place =
-            self.cfg.firewall.mode != FirewallMode::Managed || (self.nft_applied.is_some() && !self.nft_missing);
-        if !self.exceptions_due || self.exceptions_flight.is_some() || !table_in_place {
+        if !self.exceptions_due || self.exceptions_flight.is_some() {
+            return;
+        }
+        let stages = self.cfg.firewall.mode != FirewallMode::Managed
+            || matches!(&self.nft_applied, Some((t, _)) if !self.nft_missing && t.chains.iter().any(|c| c.name == "ks_post"));
+        let protocol = self.protocol;
+        let tail = Family::ALL
+            .into_iter()
+            .filter(|f| self.cfg.has_tail(*f))
+            .flat_map(Layout::tail_rules)
+            .all(|r| self.system.rules.iter().any(|o| o.is(&r, protocol)));
+        if !stages || !tail {
             return;
         }
         let seq = self.next_seq();
@@ -8254,13 +8265,13 @@ impl Daemon {
                 if !s.deleted.is_empty() {
                     info!(
                         "kill switch: deleted the cached IPv6 routes to {} through interfaces that are not lines (FR-KS-6)",
-                        crate::exceptions::list(&s.deleted)
+                        crate::detect::list(&s.deleted)
                     );
                 }
                 if !s.left.is_empty() {
                     debug!(
                         "kill switch: cached IPv6 routes to {} still listed after their deletion",
-                        crate::exceptions::list(&s.left)
+                        crate::detect::list(&s.left)
                     );
                 }
             }

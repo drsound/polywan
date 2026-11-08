@@ -915,7 +915,7 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[(crate
     for r in system
         .rules
         .iter()
-        .filter(|r| Layout::TAIL.contains(&r.priority) && r.protocol != protocol)
+        .filter(|r| Layout::TAIL.contains(&r.priority) && r.protocol != protocol && !r.l3mdev)
     {
         f.error(Code::ForeignRuleInRange, Object::new(ObjectKind::Rule, &format!("{} priority {}", r.family, r.priority)), format!(
             "{}: a rule at priority {} with protocol {} collides with the priorities {}–{} PolyWAN keeps for the kill switch's rules (FR-ROUTE-6); give it a priority below {}",
@@ -2066,7 +2066,7 @@ mod tests {
         };
         let scope = crate::system::Scope::default();
         let mut s = System::default();
-        for r in layout.tail_rules(Family::V6) {
+        for r in Layout::tail_rules(Family::V6) {
             s.apply(
                 &scope,
                 &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&r, 249)),

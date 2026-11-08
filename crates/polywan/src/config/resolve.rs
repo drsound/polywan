@@ -223,6 +223,12 @@ impl Resolved {
     }
 
     /// Whether at least one uplink enables the family (§4.3).
+    /// Whether the family has the unmanaged-family tail: the kill switch on
+    /// and no uplink enabling it (FR-ROUTE-3, FR-KS-6).
+    pub fn has_tail(&self, family: Family) -> bool {
+        self.routing.overlay_kill_switch && !self.manages(family)
+    }
+
     pub fn manages(&self, family: Family) -> bool {
         self.config.manages(family)
     }

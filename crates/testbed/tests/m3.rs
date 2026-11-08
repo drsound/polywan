@@ -2782,11 +2782,13 @@ fn ks_core_start(t: &Topology, config: &str, families: &[Family]) -> Result<poly
 /// Every attempt failed, within 1 s (AS-68: new local TCP and UDP fail
 /// within 1 s, downlink hosts receive a reset or an ICMP error).
 fn assert_blocked(r: &[testbed::traffic::ConnResult], what: &str) {
-    assert!(
-        r.iter()
-            .all(|c| c.outcome != Outcome::Ok && c.outcome != Outcome::Timeout && c.millis < 1000),
-        "{what}: {r:?}"
-    );
+    assert!(all_blocked(r), "{what}: {r:?}");
+}
+
+/// Whether every attempt failed within 1 s (AS-68's prompt failure).
+fn all_blocked(r: &[testbed::traffic::ConnResult]) -> bool {
+    r.iter()
+        .all(|c| c.outcome != Outcome::Ok && c.outcome != Outcome::Timeout && c.millis < 1000)
 }
 
 /// The core gate's kill-switch subset (design note 7 D16) of AS-68, AS-97
@@ -3108,10 +3110,7 @@ fn ks_core_unmanaged_family_is_blocked() -> Result<()> {
     };
     let rejected = ks6()?;
     let forwarded = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
-    if !forwarded
-        .iter()
-        .all(|c| c.outcome != Outcome::Ok && c.outcome != Outcome::Timeout && c.millis < 1000)
-    {
+    if !all_blocked(&forwarded) {
         let routes = r.sh("ip -6 route show default; ip -6 rule show")?;
         anyhow::bail!(
             "forwarded IPv6: {forwarded:?}\nSYNs from the LAN {}, the kill switch's forward rejects {} (before {rejected}), resets to the LAN {}\nthe router's IPv6 default routes and rules:\n{routes}\npackets to the servers on the uplinks:\n{}",
@@ -3154,9 +3153,10 @@ fn ks_core_unmanaged_family_is_blocked() -> Result<()> {
 /// nothing reaches any provider) and `kill_switch_unmanaged_default` names
 /// ppp0. Then IPv6 is enabled on A and B by a reload: the managed family
 /// has no tail and still sends nothing through ppp0 (its final guard).
-/// The other cases of AS-100 (metric tie, site route, bound socket,
-/// overlay transport, foreign rule after the tail, the exception sweep,
-/// cleanup) are in its remaining tests.
+/// AS-100's other cases (metric tie, site route, bound socket, overlay
+/// transport, foreign rule after the tail, the exception sweep, cleanup)
+/// are pending in the trace map; the unit tests cover the transitions,
+/// the teardown and the sweep's selection.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as100_an_unmanaged_family_is_blocked_on_undeclared_interfaces() -> Result<()> {
@@ -3174,33 +3174,25 @@ fn as100_an_unmanaged_family_is_blocked_on_undeclared_interfaces() -> Result<()>
             Ok(t.os_default_route(u, Family::V6)?.is_some())
         })?;
     }
-    // ppp0's default preferred (a lower metric), so that the main table
-    // would choose it for every IPv6 destination, deterministically.
-    r.ip("-6 route add default dev ppp0 metric 1")?;
     let tail = || -> Result<Vec<String>> {
-        Ok(r.sh("ip -6 rule show")?
-            .lines()
-            .filter(|l| {
-                ["32500:", "32501:", "32502:", "32503:"]
-                    .iter()
-                    .any(|p| l.starts_with(p))
-            })
-            .map(str::to_owned)
+        Ok(polywan_rules(&t, Family::V6)?
+            .into_iter()
+            .filter(|l| l.starts_with("325"))
             .collect())
     };
     let _router_servers = serve_in(&t, Node::Router)?;
     let mut egress = t.capture_uplinks()?;
     let mark = egress.mark()?;
+    // ppp0's default preferred (a lower metric), so that the main table
+    // would choose it for every IPv6 destination, deterministically; the
+    // traffic follows its arrival at once, under capture.
+    r.ip("-6 route add default dev ppp0 metric 1")?;
     let timeout = Duration::from_secs(2);
     let dsts = servers(Family::V6, 1, 3, TCP_PORT);
     let blocked = |what: &str| -> Result<()> {
         let forwarded = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
         let router = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
-        let ok = |c: &[testbed::traffic::ConnResult]| {
-            c.iter()
-                .all(|c| c.outcome != Outcome::Ok && c.outcome != Outcome::Timeout && c.millis < 1000)
-        };
-        if !ok(&forwarded) || !ok(&router) {
+        if !all_blocked(&forwarded) || !all_blocked(&router) {
             anyhow::bail!(
                 "{what}: forwarded {forwarded:?}, router {router:?}\nIPv6 defaults and rules:\n{}\n{}",
                 r.sh("ip -6 route show default; ip -6 rule show")?,
@@ -3244,17 +3236,11 @@ fn as100_an_unmanaged_family_is_blocked_on_undeclared_interfaces() -> Result<()>
     let router = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
     std::thread::sleep(Duration::from_millis(300));
     let seen = egress.since(&mark)?;
-    let through_c: Vec<&testbed::capture::Packet> = seen
-        .iter()
-        .filter(|(u, p)| *u == Uplink::C && p.to(&testbed::plan::SERVERS_V6.parse().unwrap()))
-        .map(|(_, p)| p)
-        .collect();
-    assert!(
-        through_c.is_empty(),
-        "IPv6 managed, through ppp0: {}\nforwarded {forwarded:?}, router {router:?}",
-        testbed::capture::listing(through_c.into_iter())
+    // Nothing reached a provider, C (ppp0) included.
+    no_server_traffic(
+        &seen,
+        &format!("IPv6 managed, overlay absent: forwarded {forwarded:?}, router {router:?}"),
     );
-    no_server_traffic(&seen, "IPv6 managed, overlay absent");
     drop(f);
     Ok(())
 }

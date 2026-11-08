@@ -131,7 +131,7 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
     let guard_of = |f: Family| {
         if cfg.manages(f) {
             Some((*layout.priorities().end(), layout.priority_base))
-        } else if cfg.routing.overlay_kill_switch {
+        } else if cfg.has_tail(f) {
             Some((*Layout::TAIL.end(), *Layout::TAIL.start()))
         } else {
             None
@@ -174,14 +174,15 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
         .iter()
         .filter_map(|q| Some((q.family, tailscale_bypass(q)?)))
         .collect();
-    let after: Vec<&ObservedRule> = system
+    // Each foreign lookup rule after its family's guard, with that guard
+    // and the priority below which it would precede PolyWAN's rules.
+    let after: Vec<(&ObservedRule, u32, u32)> = system
         .rules
         .iter()
-        .filter(|r| {
-            guard_of(r.family).is_some_and(|(guard, _)| r.priority > guard)
-                && !r.l3mdev
-                && !kernel_rule(r)
-                && !crate::reconcile::is_own_rule(r, layout, protocol)
+        .filter(|r| !r.l3mdev && !kernel_rule(r) && !crate::reconcile::is_own_rule(r, layout, protocol))
+        .filter_map(|r| {
+            let (guard, before) = guard_of(r.family)?;
+            (r.priority > guard).then_some((r, guard, before))
         })
         .collect();
     // The groups' tables per family: an automatic mode's (declared or
@@ -191,7 +192,7 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
     let mut free: Option<Free<'_>> = None;
     let mut proposals: BTreeMap<String, Option<(u32, u32)>> = BTreeMap::new();
     let mut found: Vec<(&ObservedRule, String, String)> = Vec::new();
-    for &r in &after {
+    for &(r, guard, before) in &after {
         let Some(table) = lookup_table(r) else {
             continue;
         };
@@ -215,9 +216,6 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
             }
         }
         let p = r.priority;
-        let Some((guard, before)) = guard_of(f) else {
-            continue;
-        };
         let why = format!(
             "the rule at priority {p} looks up table {table}, but PolyWAN's rules end at priority {guard} with a rule that stops every lookup, so the rule never sees the traffic PolyWAN routes"
         );
@@ -309,12 +307,10 @@ pub fn unused_routes(cfg: &Resolved, identification: &Identification, system: &S
     };
     // Neither an uplink, VPN-type nor a declared overlay, nor `lo`.
     let other = |i: u32| {
-        system.links.get(&i).is_some_and(|l| {
-            l.name != "lo"
-                && !l.vpn_type()
-                && identification.uplink_named(&l.name).is_none()
-                && !cfg.overlays.iter().any(|o| o.interface == l.name)
-        })
+        system
+            .links
+            .get(&i)
+            .is_some_and(|l| !l.vpn_type() && crate::vpn::undeclared(cfg, identification, &l.name))
     };
     let name = |i: u32| link_name(system, i);
     let mut out = Vec::new();

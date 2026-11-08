@@ -567,7 +567,7 @@ fn routing(cx: &mut Ctx, raw: Option<Spanned<raw::Routing>>) -> Routing {
     let rule_priority_base = cx.int::<u32>(
         r.rule_priority_base,
         1000,
-        1..=i64::from(*Layout::TAIL.start()) - 1 - i64::from(Layout::PRIORITY_SPAN),
+        1..=i64::from(Layout::MAX_PRIORITY_BASE),
         span,
         "routing.rule_priority_base",
     );

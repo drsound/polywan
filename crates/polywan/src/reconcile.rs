@@ -246,13 +246,19 @@ fn withdrawal(system: &System, layout: Layout, protocol: u8, r: &Route) -> Optio
 }
 
 /// Whether a rule kind is one of the transport escapes (B + 101, B + 467,
-/// B + 580) or the unmanaged-family tail's transport rule (32501), which
-/// follow their selector's element alike (FR-REC-2).
+/// B + 580).
 fn is_escape(kind: RuleKind) -> bool {
     matches!(
         kind,
-        RuleKind::BypassEscape | RuleKind::LocalEscape | RuleKind::DefaultEscape | RuleKind::TailTransport
+        RuleKind::BypassEscape | RuleKind::LocalEscape | RuleKind::DefaultEscape
     )
+}
+
+/// Whether a rule follows its transport selector's element (FR-REC-2): an
+/// escape, or the unmanaged-family tail's transport rule (32501), which
+/// FR-ROUTE-3 makes an escape for these orders.
+fn follows_element(kind: RuleKind) -> bool {
+    is_escape(kind) || kind == RuleKind::TailTransport
 }
 
 /// The local policy slot `k` of a rule kind (B + 500 + 2k, B + 501 + 2k).
@@ -274,7 +280,7 @@ fn transport_of(
     tables: &BTreeMap<u32, (u32, u32)>,
 ) -> Option<(u32, u32)> {
     match kind {
-        k if is_escape(k) => selector.fwmark,
+        k if follows_element(k) => selector.fwmark,
         RuleKind::OverlayBypass(_) | RuleKind::OverlayDefault(_) => selector.fwmark,
         RuleKind::PinnedLookup(_) => match action {
             Action::Lookup(t) if !layout.is_path_table(t) => tables.get(&t).copied(),
@@ -428,7 +434,9 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
     }
     if d.withdrawals_only {
         // FR-DISC-7: until the global settings are applied, the paths
-        // leave the active set and the selections, nothing else.
+        // leave the active set and the selections, nothing else, except
+        // the unmanaged-family tail's static rules, which only block and
+        // whose guard leaks when missing (FR-KS-8, Codex D38-R3).
         ops.extend(early.iter().map(|&key| delete(key, d.protocol)));
         ops.extend(
             d.before_nft
@@ -436,6 +444,21 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
                 .values()
                 .filter_map(|r| withdrawal(system, d.layout, d.protocol, r)),
         );
+        let observed = observed_rules(system, d.layout, d.protocol);
+        let mut tail: Vec<&Rule> = d
+            .desired
+            .rules
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.kind,
+                    RuleKind::TailAnchor | RuleKind::TailBypass | RuleKind::TailGuard
+                )
+            })
+            .filter(|r| !observed.iter().any(|o| o.is(r, d.protocol)))
+            .collect();
+        tail.sort_by_key(|r| (install_rank(r.kind), r.family));
+        ops.extend(tail.into_iter().cloned().map(Op::AddRule));
         return ops;
     }
     let observed = observed_rules(system, d.layout, d.protocol);
@@ -498,6 +521,10 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
     let pre_table = |o: &ObservedRule| {
         let kind = d.layout.kind(o.priority);
         let handed_back = !d.families.contains(&o.family);
+        // A lost transport's tail rule goes before its element (FR-REC-2).
+        if kind == Some(RuleKind::TailTransport) {
+            return true;
+        }
         if handed_back {
             return matches!(
                 kind,
@@ -511,7 +538,7 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
             );
         }
         is_overlay_rule(d.layout, o)
-            || kind.is_some_and(is_escape)
+            || kind.is_some_and(follows_element)
             || (d.managed && local_slot(kind).is_some() && !guarded.contains(&o.family))
     };
     let (early_rules, deletes): (Vec<&ObservedRule>, Vec<&ObservedRule>) =
@@ -519,7 +546,7 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
     // Lookups and pinned rules first, escapes after them.
     let (lookups, escapes): (Vec<&ObservedRule>, Vec<&ObservedRule>) = early_rules
         .into_iter()
-        .partition(|o| !d.layout.kind(o.priority).is_some_and(is_escape));
+        .partition(|o| !d.layout.kind(o.priority).is_some_and(follows_element));
     let withdrawals = early.iter().map(|&key| delete(key, d.protocol));
     let early_rules = lookups.into_iter().chain(escapes).cloned().map(Op::DeleteRule);
     let adds = adds.into_iter().cloned().map(Op::AddRule);
@@ -598,7 +625,7 @@ pub fn kill_switch_kinds(layout: Layout) -> BTreeSet<RuleKind> {
 pub fn escaped_transports(system: &System, layout: Layout, protocol: u8) -> BTreeSet<(u32, u32)> {
     observed_rules(system, layout, protocol)
         .into_iter()
-        .filter(|o| layout.kind(o.priority).is_some_and(is_escape))
+        .filter(|o| layout.kind(o.priority).is_some_and(follows_element))
         .filter_map(|o| o.shape.as_ref()?.0.fwmark)
         .collect()
 }
@@ -650,8 +677,8 @@ pub(crate) fn has_role(layout: Layout, o: &ObservedRule) -> bool {
         K::SelectionLookup(s) => is(&layout.selection_rule(f, s)),
         K::InterfaceLookup => sel.oif.as_ref().is_some_and(|n| is(&layout.interface_rule(f, n))),
         K::TransitionGuard => is(&layout.transition_guard(f)),
-        K::TailTransport => sel.fwmark.is_some_and(|t| is(&layout.tail_transport(f, t))),
-        K::TailAnchor | K::TailBypass | K::TailGuard => layout.tail_rules(f).iter().any(is),
+        K::TailTransport => sel.fwmark.is_some_and(|t| is(&Layout::tail_transport(f, t))),
+        K::TailAnchor | K::TailBypass | K::TailGuard => Layout::tail_rules(f).iter().any(is),
         K::BypassEscape | K::LocalEscape | K::DefaultEscape => {
             sel.fwmark.is_some_and(|t| layout.escape_rules(f, t).iter().any(is))
         }

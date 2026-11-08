@@ -503,8 +503,8 @@ fn fr_ks_6_an_unmanaged_family_gets_the_tail_under_the_kill_switch() {
     }];
     let d = plan(&cfg, &i);
     let v6: Vec<&Rule> = d.rules.iter().filter(|r| r.family == Family::V6).collect();
-    let mut expected: Vec<Rule> = layout.tail_rules(Family::V6).into();
-    expected.push(layout.tail_transport(Family::V6, transport));
+    let mut expected: Vec<Rule> = Layout::tail_rules(Family::V6).into();
+    expected.push(Layout::tail_transport(Family::V6, transport));
     assert_eq!(v6.len(), expected.len(), "{v6:?}");
     assert!(expected.iter().all(|r| d.rules.contains(r)), "{v6:?}");
     assert!(

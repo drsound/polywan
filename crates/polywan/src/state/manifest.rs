@@ -219,7 +219,7 @@ impl Manifest {
         }
         let priorities = s
             .priorities()
-            .filter(|(lo, hi)| *lo >= 1 && *hi < *Layout::TAIL.start());
+            .filter(|(lo, _)| (1..=Layout::MAX_PRIORITY_BASE).contains(lo));
         if priorities != Some(self.priorities) {
             return Err(format!(
                 "priorities {:?} do not follow rule_priority_base {}",

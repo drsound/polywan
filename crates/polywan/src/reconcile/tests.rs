@@ -1731,3 +1731,31 @@ fn fr_ks_6_the_tail_follows_the_family_handoffs() {
     assert!(position(&down, "-32502") < position(&down, "-32500"), "{down:?}");
     assert!(position(&down, "-32500") < position(&down, "-1699"), "{down:?}");
 }
+
+/// FR-KS-8 (Codex D38-R3): while a pass makes only withdrawals (the global
+/// settings not applied), the unmanaged-family tail's static rules are
+/// still installed, and nothing else is added.
+#[test]
+fn fr_ks_8_the_tail_is_repaired_while_only_withdrawals_run() {
+    let cfg = config::resolved(&format!(
+        "[routing]\noverlay_kill_switch = true\n{CONFIG}[[overlay]]\ninterface = \"wg0\"\n"
+    ));
+    let desired = plan::plan(&cfg, &input(&[1, 2]));
+    let ops = diff(
+        &System::default(),
+        &DiffInput {
+            layout: Layout::of(&cfg),
+            protocol: 249,
+            families: &[Family::V4],
+            before_nft: &desired,
+            desired: &desired,
+            nft_pending: false,
+            phase: Phase::Active,
+            managed: true,
+            elements: &BTreeSet::new(),
+            withdrawals_only: true,
+        },
+    );
+    let v = rule_kinds(&ops);
+    assert_eq!(v, ["+TailAnchor", "+TailBypass", "+TailGuard"], "{v:?}");
+}

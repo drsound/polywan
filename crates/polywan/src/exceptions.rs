@@ -8,7 +8,7 @@
 //! each full reconciliation, whether or not IPv6 is managed; IPv4 needs
 //! nothing, its suppression using the matched route's prefix.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv6Addr};
 
 use ipnet::{IpNet, Ipv6Net};
@@ -20,55 +20,45 @@ use netlink_packet_route::route::{
 use crate::config::Resolved;
 use crate::identify::Identification;
 use crate::model::Family;
-use crate::netlink::msg::{TABLE_MAIN, address_family};
-use crate::netlink::{Client, Message, Mutation};
+use crate::netlink::msg::{ObservedRoute, TABLE_MAIN, address_family, route_dump};
+use crate::netlink::{Client, ENOENT, ESRCH, Message, Mutation};
 use crate::system::System;
 
-/// Which exceptions are deleted: those through `interfaces` (neither an
-/// uplink, an overlay nor `lo`; downlinks included) whose destination none
-/// of the main table's IPv6 routes longer than `/7` through the same
-/// interface covers (their parent is a default-like route).
+/// The interfaces whose exceptions may be deleted: neither an uplink, an
+/// overlay nor `lo` (downlinks included), with a default-like IPv6 route
+/// in the main table. Which of their exceptions hang under a specific
+/// route instead is read from the kernel at the sweep (the State's view
+/// keeps only some of the main table's routes).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scope {
     pub interfaces: BTreeSet<u32>,
-    pub covered: Vec<(Ipv6Net, u32)>,
 }
 
 impl Scope {
-    /// The scope over the view: empty while the kill switch is off.
+    /// The scope over the view (the caller checks the kill switch).
     pub fn of(cfg: &Resolved, identification: &Identification, system: &System) -> Scope {
-        if !cfg.routing.overlay_kill_switch {
-            return Scope::default();
-        }
         let interfaces = system
-            .links
-            .values()
-            .filter(|l| {
-                l.name != "lo"
-                    && identification.uplink_named(&l.name).is_none()
-                    && !cfg.overlays.iter().any(|o| o.interface == l.name)
-            })
-            .map(|l| l.index)
-            .collect();
-        let covered = system
             .routes_in(Family::V6, TABLE_MAIN)
-            .filter(|r| !r.short())
-            .filter_map(|r| match r.prefix()? {
-                IpNet::V6(n) => Some((n, r.nexthops.clone())),
-                IpNet::V4(_) => None,
+            .filter(|r| r.short())
+            .flat_map(|r| &r.nexthops)
+            .map(|h| h.ifindex)
+            .filter(|i| {
+                system
+                    .links
+                    .get(i)
+                    .is_some_and(|l| crate::vpn::undeclared(cfg, identification, &l.name))
             })
-            .flat_map(|(n, hops)| hops.into_iter().map(move |h| (n, h.ifindex)))
             .collect();
-        Scope { interfaces, covered }
+        Scope { interfaces }
     }
+}
 
-    fn selects(&self, e: &Exception) -> bool {
-        self.interfaces.contains(&e.oif)
-            && !self
-                .covered
-                .iter()
-                .any(|(n, i)| *i == e.oif && n.contains(&e.destination))
-    }
+/// The exceptions to delete: through a scoped interface, and not under one
+/// of that interface's main-table routes longer than `/7` (`covered`).
+fn selects(covered: &BTreeMap<u32, Vec<Ipv6Net>>, e: &Exception) -> bool {
+    covered
+        .get(&e.oif)
+        .is_some_and(|nets| !nets.iter().any(|n| n.contains(&e.destination)))
 }
 
 /// A cached exception of the main table, as dumped.
@@ -83,31 +73,26 @@ pub struct Exception {
 
 impl Exception {
     fn parse(m: &RouteMessage) -> Option<Exception> {
-        if !m.header.flags.contains(RouteFlags::Cloned) || m.header.destination_prefix_length != 128 {
+        if !m.header.flags.contains(RouteFlags::Cloned) {
             return None;
         }
-        let v6 = |a: &RouteAddress| match a {
-            RouteAddress::Inet6(a) => Some(*a),
-            _ => None,
+        let r = ObservedRoute::parse(m)?;
+        let v6 = |a: IpAddr| match a {
+            IpAddr::V6(a) => Some(a),
+            IpAddr::V4(_) => None,
         };
-        let (mut destination, mut source, mut gateway, mut oif, mut table) =
-            (None, None, None, None, u32::from(m.header.table));
-        for a in &m.attributes {
-            match a {
-                RouteAttribute::Destination(d) => destination = v6(d),
-                RouteAttribute::Source(s) => source = v6(s).map(|s| (s, m.header.source_prefix_length)),
-                RouteAttribute::Gateway(g) => gateway = v6(g),
-                RouteAttribute::Oif(i) => oif = Some(*i),
-                RouteAttribute::Table(t) => table = *t,
-                _ => {}
-            }
-        }
-        (table == TABLE_MAIN).then_some(())?;
+        let (IpAddr::V6(destination), 128) = r.destination? else {
+            return None;
+        };
+        let [hop] = r.nexthops.as_slice() else {
+            return None;
+        };
+        (r.table == TABLE_MAIN).then_some(())?;
         Some(Exception {
-            destination: destination?,
-            source,
-            gateway,
-            oif: oif?,
+            destination,
+            source: r.source_prefix.and_then(|(a, len)| Some((v6(a)?, len))),
+            gateway: hop.gateway.and_then(v6),
+            oif: hop.ifindex,
         })
     }
 
@@ -137,16 +122,6 @@ impl Exception {
     }
 }
 
-/// The dump of the main table's IPv6 exceptions (strict checking:
-/// `RTM_F_CLONED` selects the exceptions, the table attribute the table).
-fn dump_request() -> Message {
-    let mut m = RouteMessage::default();
-    m.header.address_family = address_family(Family::V6);
-    m.header.flags = RouteFlags::Cloned;
-    m.attributes.push(RouteAttribute::Table(TABLE_MAIN));
-    Message::Route(RouteNetlinkMessage::GetRoute(m))
-}
-
 /// What a sweep did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Swept {
@@ -156,50 +131,92 @@ pub struct Swept {
     pub left: Vec<Ipv6Addr>,
 }
 
-async fn selected(client: &Client, scope: &Scope) -> Result<Vec<Exception>, String> {
+/// A strict dump of the main table's IPv6 routes: its exceptions
+/// (`RTM_F_CLONED`), or the routes through one interface.
+async fn dump(client: &Client, cloned: bool, oif: Option<u32>) -> Result<Vec<RouteMessage>, String> {
+    let RouteNetlinkMessage::GetRoute(mut filter) = route_dump(Family::V6, Some(TABLE_MAIN)) else {
+        unreachable!("a route dump")
+    };
+    if cloned {
+        filter.header.flags = RouteFlags::Cloned;
+    }
+    if let Some(i) = oif {
+        filter.attributes.push(RouteAttribute::Oif(i));
+    }
     let dump = client
-        .dump(dump_request())
+        .dump(Message::Route(RouteNetlinkMessage::GetRoute(filter)))
         .await
-        .map_err(|e| format!("listing the cached IPv6 routes: {e}"))?;
+        .map_err(|e| format!("listing the main table's IPv6 routes: {e}"))?;
     Ok(dump
         .into_routing()
         .filter_map(|m| match m {
-            RouteNetlinkMessage::NewRoute(r) => Exception::parse(&r),
+            RouteNetlinkMessage::NewRoute(r) => Some(r),
             _ => None,
         })
-        .filter(|e| scope.selects(e))
         .collect())
 }
 
-/// Deletes the selected exceptions and verifies with a new dump.
+/// The scoped interfaces' main-table IPv6 routes longer than `/7`, from
+/// the kernel.
+async fn coverage(client: &Client, scope: &Scope) -> Result<BTreeMap<u32, Vec<Ipv6Net>>, String> {
+    let mut covered = BTreeMap::new();
+    for &i in &scope.interfaces {
+        let nets: Vec<Ipv6Net> = dump(client, false, Some(i))
+            .await?
+            .iter()
+            .filter(|m| !m.header.flags.contains(RouteFlags::Cloned))
+            .filter_map(ObservedRoute::parse)
+            .filter(|r| !r.short())
+            .filter_map(|r| match r.prefix()? {
+                IpNet::V6(n) => Some(n),
+                IpNet::V4(_) => None,
+            })
+            .collect();
+        covered.insert(i, nets);
+    }
+    Ok(covered)
+}
+
+async fn selected(client: &Client, covered: &BTreeMap<u32, Vec<Ipv6Net>>) -> Result<Vec<Exception>, String> {
+    Ok(dump(client, true, None)
+        .await?
+        .iter()
+        .filter_map(Exception::parse)
+        .filter(|e| selects(covered, e))
+        .collect())
+}
+
+/// Deletes the selected exceptions and verifies with a new dump. One the
+/// kernel keeps although it acknowledged its deletion hangs under a route
+/// that is not the first of its prefix (`ip6_route_del` stops at the first
+/// route without one, measured on 6.1 and 7.1): unbound lookups do not use
+/// it, only lookups bound to its interface, until it expires.
 pub async fn sweep(scope: Scope) -> Result<Swept, String> {
     let mut swept = Swept::default();
     if scope.interfaces.is_empty() {
         return Ok(swept);
     }
     let client = Client::new().map_err(|e| format!("netlink socket: {e}"))?;
-    for e in selected(&client, &scope).await? {
+    let covered = coverage(&client, &scope).await?;
+    let found = selected(&client, &covered).await?;
+    if found.is_empty() {
+        return Ok(swept);
+    }
+    for e in found {
         match client.mutate(e.delete(), Mutation::Delete).await {
             Ok(()) => swept.deleted.push(e.destination),
             // Gone meanwhile (expired, or its parent removed).
-            Err(k) if k.errno == nix::errno::Errno::ESRCH as i32 => {}
+            Err(k) if k.errno == ESRCH || k.errno == ENOENT => {}
             Err(k) => return Err(format!("deleting the cached route to {}: {k}", e.destination)),
         }
     }
-    swept.left = selected(&client, &scope)
+    swept.left = selected(&client, &covered)
         .await?
         .into_iter()
         .map(|e| e.destination)
         .collect();
+    swept.deleted.retain(|d| !swept.left.contains(d));
     Ok(swept)
-}
-
-/// The destinations of `swept` for the log.
-pub fn list(v: &[Ipv6Addr]) -> String {
-    v.iter()
-        .map(|a| IpAddr::V6(*a).to_string())
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 #[cfg(test)]
@@ -217,20 +234,23 @@ mod tests {
 
     #[test]
     fn fr_ks_6_exceptions_under_a_default_of_an_undeclared_interface_are_selected() {
-        let scope = Scope {
-            interfaces: [5, 6].into(),
-            covered: vec![("2001:db8:10::/48".parse().unwrap(), 5)],
-        };
-        assert!(scope.selects(&exception("2001:db8:99::1", 5)), "under ppp0's default");
+        let covered: BTreeMap<u32, Vec<Ipv6Net>> = [(5, vec!["2001:db8:10::/48".parse().unwrap()]), (6, vec![])].into();
         assert!(
-            !scope.selects(&exception("2001:db8:10::7", 5)),
+            selects(&covered, &exception("2001:db8:99::1", 5)),
+            "under ppp0's default"
+        );
+        assert!(
+            !selects(&covered, &exception("2001:db8:10::7", 5)),
             "under a site route through ppp0"
         );
         assert!(
-            scope.selects(&exception("2001:db8:10::7", 6)),
+            selects(&covered, &exception("2001:db8:10::7", 6)),
             "the site route is another interface's"
         );
-        assert!(!scope.selects(&exception("2001:db8:99::1", 2)), "an uplink's exception");
+        assert!(
+            !selects(&covered, &exception("2001:db8:99::1", 2)),
+            "an uplink's exception"
+        );
     }
 
     #[test]
