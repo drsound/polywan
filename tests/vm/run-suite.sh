@@ -94,14 +94,17 @@ scenarios="m1 m2 m3 m4 m5 m6 m7 m8 m9 m10"
 # failed otherwise stays under load until that failure is explained.
 timing="
 m1 as10_lease_change_updates_artifacts_within_a_second
+m1 as11_ppp_reconnection_with_a_new_ifindex
 m1 as17_tables_trials_and_settings_are_repaired
 m1 as27_an_added_uplink_gets_its_settings_during_another_backoff
 m1 as27_disabling_sysctl_management_drops_the_backoffs
 m2 fr_disc_5_advertisement_flood
 m3 as78_local_policy_rewrites_route_as_before_or_after
 m5 as64_a_wireguard_overlay_takes_the_default_stage
+m5 as65_the_main_tables_choice_decides_the_copy
 m5 as69_the_kill_switch_lifecycle_under_traffic
 m8 as83_router_advertisements_refresh_shorten_revoke_and_expire
+m8 as83_route_steps_within_and_beyond_the_settling_period
 "
 # timing_args BINARY [OPTION]: BINARY's timing tests, each after OPTION.
 timing_args() {

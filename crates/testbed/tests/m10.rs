@@ -568,17 +568,27 @@ fn as85_failures_are_retried_until_accepted_as_one_backlog() -> Result<()> {
             ctx()
         );
     }
-    // Retries 1 to 5 failed, the sixth (12 s after the first failure, the
-    // fifth point of the schedule plus one more 15 min) was accepted.
+    // Retries 1 to 5 failed, the sixth was accepted.
     for (i, c) in retries[..5].iter().enumerate() {
         assert_eq!(c.mode, "exit-75", "retry {i}\n{}", ctx());
     }
     assert!(accepted(&retries[5]), "the seventh call\n{}", ctx());
-    for (i, (c, point)) in retries.iter().zip([0.2, 1.0, 3.0, 6.0, 9.0, 12.0]).enumerate() {
-        let (since, point) = (after(c.at, first), Duration::from_secs_f64(point));
+    // Each retry at the first point of the schedule after the previous
+    // attempt's end: a point that passed while an attempt ran is skipped
+    // (FR-MAIL-3; seen under the gate's load, 2026-11-08: a failing
+    // attempt took 2 s, and the next retry came at 6 s, not 3 s). Without
+    // a slow attempt, the points 0.2, 1, 3, 6, 9 and 12 s.
+    let ends = log_times(&f.log(), "email submission failed");
+    for (i, c) in retries.iter().enumerate() {
+        let ended = after(*ends.get(i).context("the previous attempt's end")?, first);
+        let point = (0..)
+            .map(|k| Duration::from_millis(::polywan::mail::queue::retry_point(k) * 200))
+            .find(|p| *p > ended)
+            .expect("a later point");
+        let since = after(c.at, first);
         assert!(
             since >= point && since < point + LATE,
-            "retry {i}: {since:?} after the first failure, expected {point:?}\n{}",
+            "retry {i}: {since:?} after the first failure, expected {point:?} (the previous attempt ended at {ended:?})\n{}",
             ctx()
         );
     }
