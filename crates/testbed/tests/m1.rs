@@ -1138,7 +1138,31 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
         Duration::from_secs(12),
         || Ok(polywan_rules(&t, fam)? == rules),
     )?;
-    f.wait_log(&t, "ownership conflict cleared", 1, Duration::from_secs(25))?;
+    f.wait_log(&t, "ownership conflict cleared", 1, Duration::from_secs(25))
+        // Seen once under the gate's kind of load (2026-11-08): the
+        // conflict's trial, repairs and reconciliations since the conflict.
+        .with_context(|| {
+            let log = f.log();
+            let from = log.find("immediate repairs stop").unwrap_or(0);
+            log[from..]
+                .lines()
+                .filter(|l| {
+                    [
+                        "conflict",
+                        "trial",
+                        "repair",
+                        "held",
+                        "full reconciliation",
+                        "applied",
+                        "third party",
+                    ]
+                    .iter()
+                    .any(|k| l.contains(k))
+                })
+                .take(300)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
     f.wait_log(&t, "status_recovered", 1, Duration::from_secs(2))?;
     // The invariants hold again: new connections are balanced without
     // leaks, a pinned connection runs uninterrupted, inbound replies leave
