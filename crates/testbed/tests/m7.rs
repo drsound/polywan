@@ -1006,8 +1006,9 @@ fn kernel_destroys_a_deleted_flowtable_before_nft_exits() -> Result<()> {
 /// such a connection keeps an entry, in CLOSE. Three accelerated TCP flows
 /// are closed at once with the client's last acknowledgement dropped
 /// (their entries stay in LAST_ACK), and the flowtable deleted 50 ms after,
-/// in four rounds; three more the same with the flowtable deleted 2.5 s
-/// after, once collected.
+/// in four rounds (before 6.6 up to twelve, until one loses its entries);
+/// three more the same with the flowtable deleted 2.5 s after, once
+/// collected.
 /// A kernel whose behaviour disagrees (a distribution's backport) fails
 /// here; 6.6 to 6.13 are only reported (not measured).
 #[test]
@@ -1085,16 +1086,25 @@ fn kernel_a_deleted_flowtable_ends_closing_connections_before_6_14() -> Result<(
         anyhow::ensure!(left.iter().all(|e| !e.offloaded()), "an entry kept its flag: {left:?}");
         Ok((left.len(), deleted))
     };
-    // Four rounds deleting soon: a collection between the closing and the
+    // Rounds deleting soon: a collection between the closing and the
     // deletion saves that round's entries (inconclusive, not a failure).
+    // Under the gate's load the deletion comes later (measured on min,
+    // 2026-11-08, 80 rounds: every deletion more than a second after the
+    // closing's start kept its entries, most at about 200 ms lost them),
+    // so before 6.6 up to twelve rounds run, until one loses its entries;
+    // otherwise four.
     let servers = |first: u8| -> Vec<IpAddr> { (first..first + 3).map(|n| plan::server(fam, n)).collect() };
-    let (soon, soon_ms): (Vec<usize>, Vec<u128>) = [1, 4, 7, 10]
-        .into_iter()
-        .map(|first| round(&servers(first), Duration::from_millis(50)))
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .unzip();
-    let (late, late_ms) = round(&servers(13), Duration::from_millis(2500))?;
+    let losing = version.is_some_and(|v| v < (6, 6, 0));
+    let (mut soon, mut soon_ms) = (Vec::new(), Vec::new());
+    for n in 0..if losing { 12 } else { 4 } {
+        let (left, ms) = round(&servers(1 + 3 * n), Duration::from_millis(50))?;
+        soon.push(left);
+        soon_ms.push(ms);
+        if losing && left < 3 {
+            break;
+        }
+    }
+    let (late, late_ms) = round(&servers(37), Duration::from_millis(2500))?;
     let seen = format!(
         "kernel {version:?}: entries left of 3, flowtable deleted 50 ms after the closing {soon:?}, 2.5 s after {late}; milliseconds from the closing's start to the deletion {soon_ms:?}, {late_ms}"
     );

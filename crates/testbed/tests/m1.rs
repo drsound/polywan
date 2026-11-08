@@ -1507,8 +1507,28 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
         "{}",
         polywan::output_text(&out)
     );
-    let out = polywan::succeeded(f.cli_config(&["forget", "uplink", "c", "--json", "--socket", &socket])?)?;
-    let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    // `incomplete` while the clear waits for the table's application, which
+    // under the gate's load takes seconds (seen on min, 2026-11-08): as
+    // FR-MARK-4 says, the same command reports the outcome later.
+    let forget = || -> Result<serde_json::Value> {
+        let out = f.cli_config(&["forget", "uplink", "c", "--json", "--socket", &socket])?;
+        match serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+            Ok(v) if v["result"] == "incomplete" => Ok(v),
+            _ => Ok(serde_json::from_slice(&polywan::succeeded(out)?.stdout)?),
+        }
+    };
+    let asked = Instant::now();
+    let mut answer = forget()?;
+    while answer["result"] == "incomplete" {
+        anyhow::ensure!(
+            asked.elapsed() < Duration::from_secs(30),
+            "forget uplink c still incomplete after 30 s: {answer}\n{}",
+            tail(&f.log(), 120)
+        );
+        std::thread::sleep(Duration::from_secs(1));
+        answer = forget()?;
+    }
+    eprintln!("forget uplink c: {} after {:?}", answer["result"], asked.elapsed());
     assert_eq!(
         (
             answer["result"].as_str(),

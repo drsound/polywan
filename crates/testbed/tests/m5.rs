@@ -1819,7 +1819,10 @@ fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
         1,
         Duration::from_secs(10),
     )?;
-    t.wait_for("the window's element", Duration::from_secs(2), || {
+    // The event comes with the decision, the element with the next
+    // application: under the gate's load an nft run takes 1 to 2 s
+    // (measured on min, 2026-11-08), more than the 2 s this waited.
+    t.wait_for("the window's element", Duration::from_secs(5), || {
         Ok(window_left(&t)?.is_some())
     })?;
     let first = window_left(&t)?.context("the window's element")?;
@@ -1880,6 +1883,13 @@ fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
     )?;
     let closed = now_ms();
     let element = window_left(&t).ok().flatten();
+    // The exception ends with its element, which the application after the
+    // event removes: seen 1.4 to 2.4 s after the event under the gate's
+    // load (2026-11-08), the connection's writes passing meanwhile.
+    t.wait_for("the window's element removed", Duration::from_secs(5), || {
+        Ok(window_left(&t)?.is_none())
+    })?;
+    let removed = now_ms();
     std::fs::write(&flag, "")?;
     let flagged = now_ms();
     let code = tcp.wait()?.code();
@@ -1897,7 +1907,7 @@ fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
         });
         dns53.sort_by_key(|p| p.ms);
         anyhow::bail!(
-            "the connection reset after the closing: {code:?}; closing seen at {closed} ms (window element then: {element:?}), flag at {flagged} ms, ended at {} ms; frames:{}\n{}",
+            "the connection reset after the closing: {code:?}; closing seen at {closed} ms (window element then: {element:?}), the element gone at {removed} ms, flag at {flagged} ms, ended at {} ms; frames:{}\n{}",
             now_ms(),
             testbed::capture::listing(&dns53),
             f.log()
@@ -1989,7 +1999,23 @@ fn as69_tailscale_beside_wireguard_resolves_its_control_server_through_it() -> R
     wg_quick(&t, Family::V4, Some(1))?;
     t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
     let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
-    t.tailscale_up(&ts, &hs, "router", &["--exit-node", &exit_ip.to_string()])?;
+    t.tailscale_up(&ts, &hs, "router", &["--exit-node", &exit_ip.to_string()])
+        // Seen under the gate's kind of load (2026-11-08): the first login
+        // not running within its 20 s. Whether the name was resolved
+        // through wg0, what tailscaled dialled, what the kill switch
+        // blocked, and PolyWAN's log.
+        .with_context(|| {
+            format!(
+                "backend state {:?}\n== DNS queries\n{}\n== tailscaled's dials\n{}\n== blocked\n{}\n== PolyWAN's log, last lines\n{}",
+                backend_state(&t, &ts),
+                std::fs::read_to_string(&dns.log).unwrap_or_default(),
+                tailscaled_dials(&ts.daemon.log),
+                f.status()
+                    .map(|s| s["kill_switch"]["blocked"].to_string())
+                    .unwrap_or_default(),
+                f.log().lines().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
+            )
+        })?;
     f.wait_status(&t, "tailscale0 derived", Duration::from_secs(15), |s| {
         overlay_named(s, "tailscale0")["derivation"] == "derived"
     })?;

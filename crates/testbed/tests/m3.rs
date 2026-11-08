@@ -1380,7 +1380,13 @@ fn api_reload_answers_once_its_generation_is_applied() -> Result<()> {
     f.start(&t)?;
     f.wait_settled(&t)?;
     let before = f.status()?["generation"]["applied"].as_u64().unwrap_or(0);
-    std::fs::write(&writes, "1000")?;
+    // Each persistence job of the reload (the sysctls of each line and the
+    // global ones at least) takes 300 ms: an answer before the application
+    // shows. Not more: under the gate's load the application's nft runs
+    // take seconds, and 1 s per job left the reload past its command wait
+    // (FR-API-3; measured on min, 2026-11-08: jobs 1 s apart by this
+    // injection, then an offload retirement's nft runs of 1.7 s and 0.6 s).
+    std::fs::write(&writes, "300")?;
     f.reload_with(&polywan::dual(&ab()))?;
     let applied = f.status()?["generation"]["applied"].as_u64().unwrap_or(0);
     let forwarding = t.router().output("sysctl", ["-n", "net.ipv6.conf.all.forwarding"])?;
@@ -1413,11 +1419,15 @@ fn a_reload_signal_keeps_a_drain_being_written() -> Result<()> {
         let drain = s.spawn(|| f.drain("a", true, false));
         t.wait_for("the drain's write", Duration::from_secs(10), || Ok(waiting.exists()))?;
         f.reload()?;
+        // The drain's write in flight keeps its 1.5 s (read at its start);
+        // the jobs after it, the reload's, run at full speed, so that the
+        // drain's answer is not pushed past its command wait (seen under
+        // the gate's load, 2026-11-08).
+        std::fs::remove_file(&writes)?;
         drain.join().expect("the drain")
     })?;
     succeeded(drained)?;
     f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(15))?;
-    std::fs::remove_file(&writes)?;
     f.wait_settled(&t)?;
     let status = f.status()?;
     let a = status["uplinks"]
