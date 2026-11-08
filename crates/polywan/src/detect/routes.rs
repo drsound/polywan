@@ -59,6 +59,7 @@ pub fn observed(
     now: Instant,
 ) -> Vec<Detection> {
     let mut v = after_guard(cfg, system, devices, overlays);
+    v.extend(before_tail(cfg, identification, system, now));
     v.extend(unused_routes(cfg, identification, system, now));
     v.extend(wireguard_marks(cfg, system, devices));
     v
@@ -291,6 +292,67 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
             detail,
         })
         .collect()
+}
+
+/// FR-KS-6: in a family with the unmanaged-family tail, each foreign rule
+/// before it that applies to every lookup (or every router-originated one)
+/// and looks up a table holding a default-like route of the family that it
+/// does not suppress, through an interface that is neither an uplink nor
+/// a declared overlay (`foreign_rule_before_range`): that family leaves
+/// there outside the VPN. Rules restricted to a source, a mark or another
+/// selector (a tool's own transport) are not reported.
+pub fn before_tail(cfg: &Resolved, identification: &Identification, system: &System, now: Instant) -> Vec<Detection> {
+    let layout = Layout::of(cfg);
+    let protocol = cfg.routing.route_protocol;
+    let mut out = Vec::new();
+    for r in system.rules.iter().filter(|r| {
+        cfg.has_tail(r.family)
+            && r.priority > 0
+            && r.priority < *Layout::TAIL.start()
+            && !r.l3mdev
+            && !crate::reconcile::is_own_rule(r, layout, protocol)
+    }) {
+        let Some((s, action)) = &r.shape else { continue };
+        if *s != Selector::default() && *s != Selector::local() {
+            continue;
+        }
+        let (table, suppress) = match *action {
+            Action::Lookup(t) => (t, None),
+            Action::LookupSuppress { table, prefixlen } => (table, Some(prefixlen)),
+            _ => continue,
+        };
+        let through = system
+            .routes_in(r.family, table)
+            .filter(|route| {
+                route.kind == RouteType::Unicast
+                    && route.short()
+                    && !route.expired(now)
+                    && suppress.is_none_or(|p| route.prefix().is_some_and(|n| n.prefix_len() > p))
+            })
+            .flat_map(|route| route.nexthops.iter().filter(|h| !h.dead && !h.linkdown))
+            .find_map(|h| {
+                system
+                    .links
+                    .get(&h.ifindex)
+                    .filter(|l| crate::vpn::undeclared(cfg, identification, &l.name))
+            });
+        let Some(l) = through else { continue };
+        let (fam, i, p) = (r.family.title(), &l.name, r.priority);
+        let table = if table == TABLE_MAIN {
+            "main".to_owned()
+        } else {
+            table.to_string()
+        };
+        out.push(Detection {
+            code: Code::ForeignRuleBeforeRange,
+            object: rule_object(r),
+            summary: format!("{fam}: the rule at priority {p} sends traffic out through {i} before the kill switch's rules"),
+            detail: format!(
+                "If {i} is a WireGuard or Tailscale VPN, declare it as an [[overlay]]; otherwise remove the rule. Why: no line has {fam} enabled, so the kill switch stops the {fam} traffic that would follow a default route through an interface that is neither a line nor a declared VPN, but the rule at priority {p} (table {table}) comes before its rules at priorities 32500 to 32503 and sends {fam} traffic out through {i}, outside the VPN."
+            ),
+        });
+    }
+    out
 }
 
 /// Main-table routes PolyWAN's rules never use (INV-1): a default route

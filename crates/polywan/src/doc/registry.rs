@@ -771,7 +771,7 @@ static CODE_META: [CodeMeta; 128] = [
         appears: Where { status: true, check_config: true, startup_log: false, reload: false },
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
-        defined_by: &["FR-ROUTE-6", "FR-ROUTE-10"],
+        defined_by: &["FR-ROUTE-6", "FR-ROUTE-10", "FR-KS-6"],
     },
     // default_config_differs
     CodeMeta {

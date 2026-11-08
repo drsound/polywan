@@ -321,3 +321,89 @@ fn an_undeclared_wireguard_mark_inside_the_field() {
         "read on another incarnation"
     );
 }
+
+/// FR-KS-6: with IPv6 unmanaged and the kill switch on, a foreign rule
+/// before the tail that every lookup meets and whose table holds a
+/// default-like IPv6 route through an undeclared interface is reported; a
+/// declared overlay's, a marked rule's and a suppressed default are not.
+#[test]
+fn fr_ks_6_foreign_rules_before_the_tail() {
+    let ks = |overlays: &[&str]| {
+        let mut text = "[routing]\noverlay_kill_switch = true\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n".to_owned();
+        for o in overlays {
+            text += &format!("[[overlay]]\ninterface = \"{o}\"\n");
+        }
+        crate::config::resolved(&text)
+    };
+    let v6 = |table: u32, dst: &str, ifindex: u32| {
+        let net: ipnet::IpNet = dst.parse().unwrap();
+        ObservedRoute {
+            family: Family::V6,
+            destination: (net.prefix_len() > 0).then(|| (net.addr(), net.prefix_len())),
+            ..route(table, None, ifindex, 1024)
+        }
+    };
+    let rule6 = |priority: u32, selector: Selector, action: Action| {
+        let r = Rule {
+            family: Family::V6,
+            priority,
+            selector,
+            action,
+            kind: RuleKind::Balance,
+        };
+        ObservedRule::parse(&msg::rule_message(&r, 3)).unwrap()
+    };
+    let rules = vec![
+        rule6(5270, Selector::default(), Action::Lookup(52)),
+        rule6(5210, Selector::mark(0x80000, 0xff0000), Action::Lookup(TABLE_MAIN)),
+        rule6(
+            32764,
+            Selector::default(),
+            Action::LookupSuppress {
+                table: TABLE_MAIN,
+                prefixlen: 0,
+            },
+        ),
+    ];
+    let s = system(vec![v6(52, "::/0", TS), v6(TABLE_MAIN, "::/0", ETH)], rules.clone());
+    let cfg = ks(&["wg1"]);
+    let id = crate::identify::identify(&cfg, &s.links, &Default::default());
+    let d = before_tail(&cfg, &id, &s, Instant::now());
+    assert_eq!(codes(&d), [Code::ForeignRuleBeforeRange], "{d:?}");
+    assert!(
+        d[0].summary.contains("priority 5270") && d[0].summary.contains("tailscale0"),
+        "{d:?}"
+    );
+    assert!(
+        d[0].detail.starts_with("If tailscale0 is a WireGuard or Tailscale VPN"),
+        "{d:?}"
+    );
+    // tailscale0 declared: its own rule is not reported.
+    let cfg = ks(&["wg1", "tailscale0"]);
+    let id = crate::identify::identify(&cfg, &s.links, &Default::default());
+    assert!(before_tail(&cfg, &id, &s, Instant::now()).is_empty());
+    // A split default that suppress_prefixlength 0 does not hide, before
+    // the tail (a rule at 32764 would be after it: its own report).
+    let mut rules = rules;
+    rules.push(rule6(
+        3000,
+        Selector::default(),
+        Action::LookupSuppress {
+            table: TABLE_MAIN,
+            prefixlen: 0,
+        },
+    ));
+    let s = system(vec![v6(TABLE_MAIN, "::/0", ETH), v6(TABLE_MAIN, "::/1", ETH)], rules);
+    let cfg = ks(&["wg1"]);
+    let id = crate::identify::identify(&cfg, &s.links, &Default::default());
+    let d = before_tail(&cfg, &id, &s, Instant::now());
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(
+        d[0].summary.contains("priority 3000") && d[0].summary.contains("eth1"),
+        "{d:?}"
+    );
+    // Without the kill switch, nothing.
+    let off = crate::config::resolved("[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n");
+    let id = crate::identify::identify(&off, &s.links, &Default::default());
+    assert!(before_tail(&off, &id, &s, Instant::now()).is_empty());
+}
