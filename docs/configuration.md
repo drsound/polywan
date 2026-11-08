@@ -76,7 +76,7 @@ How the tables nest: each `[[uplink]]` (double brackets) starts a new uplink, an
 | `routing.reconcile_interval` | `"60s"` | 10 s to 1 h |
 | `routing.on_shutdown` | `"keep"` | `"keep"`, `"cleanup"` |
 | `routing.table_base` | `1000` | 1 to 4294967103, the 192 tables from it excluding 253–255; structural |
-| `routing.rule_priority_base` | `1000` | 1 to 31066 (the 700 priorities from it end below 32766, the main table's rule); structural |
+| `routing.rule_priority_base` | `1000` | 1 to 31800 (the 700 priorities from it end below 32500, where the kill switch's rules for a family no line enables begin); structural |
 | `routing.route_protocol` | `249` | 5 to 255; structural |
 | `routing.fwmark_mask` | `0xff000000` | exactly 8 contiguous bits; structural; disjoint from `0x00ff0000` with a Tailscale overlay |
 | `routing.arp_interfaces` | `"uplinks"` | `"uplinks"`, `"all"`: where the ARP settings are written, on each uplink interface or through `net.ipv4.conf.all` |

@@ -51,6 +51,13 @@ How offload works is in [how it works](how-it-works.md#flow-offload), its settin
 - Right after a start, the status can show offload `active` a moment before the flowtable is installed.
 - Offload needs the managed firewall mode and at least one downlink: in external mode and in host mode it is `inactive`.
 
+## Kill switch
+
+How the kill switch works is in [how it works](how-it-works.md#the-kill-switch).
+
+- A program on the router that binds its socket by name to an interface that is not a line (`SO_BINDTODEVICE`, `ping -I usb0`) still sends IPv4 through it, kill switch or not: the kernel treats a bound IPv4 lookup that finds no route as a destination on that interface's link. Bound IPv6 traffic is blocked.
+- In a family no line enables, a cached IPv6 route to one destination (a path MTU exception or a redirect) under the default route of an interface that is not a line gets past the kill switch's rules for that destination. PolyWAN deletes them when the kill switch is installed and at each full reconciliation; one created meanwhile by traffic allowed to use that route (a declared overlay's transport, another program's rule before priority 32500) lasts until the next deletion, and none is deleted while PolyWAN is stopped.
+
 ## IPv4 through translation (CLAT)
 
 On an IPv6-only network, NetworkManager (1.58 and later) can translate IPv4 over IPv6 (CLAT): it gives the line the address 192.0.0.5 and an IPv4 default route through the provider's IPv6 router. PolyWAN does not route IPv4 through such a line: its IPv4 path is not ready and the status shows `clat_unsupported`. While another line has IPv4, your IPv4 traffic uses that line. On a router or laptop whose only IPv4 comes through translation, remove `[uplink.ipv4]` from every line: the system then routes IPv4 through the translation itself, without PolyWAN's health checks and failover for IPv4. With the kill switch on, that IPv4 traffic is blocked.

@@ -1165,6 +1165,10 @@ struct Daemon {
     tailscale_findings: Vec<Finding>,
     sockets_flight: Option<u64>,
     sockets_due: bool,
+    /// FR-KS-6's deletion of cached IPv6 exceptions: owed at startup, at a
+    /// reload and at each full reconciliation while the kill switch is on.
+    exceptions_flight: Option<u64>,
+    exceptions_due: bool,
     /// The table last applied and the assignments it holds.
     nft_applied: Option<(Arc<nft::Table>, BTreeSet<Assignment>)>,
     /// External mode (PK10-R13, R14): the derivation the loaded table last
@@ -1966,6 +1970,8 @@ pub async fn run(opts: Options) -> Result<()> {
         tailscale_findings: Vec::new(),
         sockets_flight: None,
         sockets_due: true,
+        exceptions_flight: None,
+        exceptions_due: true,
         nft_applied: None,
         external_matched: None,
         external_lapsed: None,
@@ -8025,6 +8031,7 @@ impl Daemon {
         self.observe_detections();
         self.refresh_managers();
         self.dispatch_sockets();
+        self.dispatch_exceptions();
         input
     }
 
@@ -8211,6 +8218,55 @@ impl Daemon {
             self.cfg.routing.fwmark_mask.mask(),
             self.nft_inputs.transports.clone(),
         );
+    }
+
+    /// FR-KS-6: deletes the cached IPv6 exceptions under default-like routes
+    /// of undeclared interfaces when owed, once the kill switch's table is
+    /// in place (managed mode; in external mode at once).
+    fn dispatch_exceptions(&mut self) {
+        if !self.cfg.routing.overlay_kill_switch {
+            self.exceptions_due = false;
+            return;
+        }
+        let table_in_place =
+            self.cfg.firewall.mode != FirewallMode::Managed || (self.nft_applied.is_some() && !self.nft_missing);
+        if !self.exceptions_due || self.exceptions_flight.is_some() || !table_in_place {
+            return;
+        }
+        let seq = self.next_seq();
+        self.exceptions_due = false;
+        self.exceptions_flight = Some(seq);
+        self.lanes.exceptions(
+            seq,
+            crate::exceptions::Scope::of(&self.cfg, &self.identification, &self.system),
+        );
+    }
+
+    /// The deletion's outcome (FR-KS-6); a failure is retried at the next
+    /// full reconciliation.
+    fn exceptions_swept(&mut self, seq: u64, result: std::result::Result<crate::exceptions::Swept, String>) {
+        if self.exceptions_flight != Some(seq) {
+            return;
+        }
+        self.exceptions_flight = None;
+        match result {
+            Ok(s) => {
+                if !s.deleted.is_empty() {
+                    info!(
+                        "kill switch: deleted the cached IPv6 routes to {} through interfaces that are not lines (FR-KS-6)",
+                        crate::exceptions::list(&s.deleted)
+                    );
+                }
+                if !s.left.is_empty() {
+                    debug!(
+                        "kill switch: cached IPv6 routes to {} still listed after their deletion",
+                        crate::exceptions::list(&s.left)
+                    );
+                }
+            }
+            Err(e) => warn!("kill switch: {e}"),
+        }
+        self.dirty |= self.exceptions_due;
     }
 
     /// Whether the sockets are read: an overlay declared or a VPN default
@@ -11148,6 +11204,7 @@ impl Daemon {
         // (design note 9 D3).
         self.overlays.touch_all();
         self.sockets_due = true;
+        self.exceptions_due = true;
         if self.full_round.is_none() {
             self.full_round = Some(FullRound {
                 dumped: false,
@@ -11646,6 +11703,8 @@ impl Daemon {
         self.recovery.reloaded();
         self.cancel_recovery();
         self.cfg = new;
+        // FR-KS-6: a reload may enable the kill switch.
+        self.exceptions_due = true;
         // FR-PORTAL-1, FR-PORTAL-2: a reload keeps the window unless it
         // removes its uplink or would refuse it.
         if let Some(e) = self.portal.reload(&self.cfg, &self.drained) {
@@ -11876,6 +11935,7 @@ impl Daemon {
                 }
             }
             Done::Sockets { seq, result } => self.sockets_read(seq, result),
+            Done::Exceptions { seq, result } => self.exceptions_swept(seq, result),
         }
     }
 

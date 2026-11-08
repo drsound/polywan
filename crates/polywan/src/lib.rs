@@ -27,6 +27,7 @@ pub mod doc;
 pub mod duration;
 pub mod endpoints;
 pub mod events;
+pub mod exceptions;
 pub mod external;
 pub mod flows;
 pub mod forwarding;

@@ -116,6 +116,12 @@ fn install_rank(kind: RuleKind) -> (u8, u8) {
         K::VpnDefault => (13, 0),
         K::Balance => (14, 0),
         K::FinalGuard => (15, 0),
+        // The unmanaged-family tail after the final guard (FR-REC-1 step
+        // 6), its guard last; removed first, its guard first (FR-REC-4).
+        K::TailAnchor => (15, 1),
+        K::TailTransport => (15, 2),
+        K::TailBypass => (15, 3),
+        K::TailGuard => (15, 4),
     }
 }
 
@@ -135,10 +141,10 @@ fn removal_rank(kind: Option<RuleKind>) -> (u8, u8) {
     }
 }
 
-/// Whether a rule is PolyWAN's: tagged with its protocol, in its priority
-/// range.
+/// Whether a rule is PolyWAN's: tagged with its protocol, at a priority it
+/// owns (its range, the unmanaged-family tail's).
 pub fn is_own_rule(r: &ObservedRule, layout: Layout, protocol: u8) -> bool {
-    r.protocol == protocol && layout.priorities().contains(&r.priority)
+    r.protocol == protocol && layout.owns(r.priority)
 }
 
 /// Whether a route is PolyWAN's: tagged with its protocol, in its tables.
@@ -146,7 +152,7 @@ pub fn is_own_route(r: &msg::ObservedRoute, layout: Layout, protocol: u8) -> boo
     r.protocol == protocol && layout.tables().contains(&r.table)
 }
 
-/// PolyWAN's rules as observed: tagged with its protocol, in its priority range.
+/// PolyWAN's rules as observed: tagged with its protocol, at its priorities.
 pub fn observed_rules(system: &System, layout: Layout, protocol: u8) -> Vec<&ObservedRule> {
     system
         .rules
@@ -240,11 +246,12 @@ fn withdrawal(system: &System, layout: Layout, protocol: u8, r: &Route) -> Optio
 }
 
 /// Whether a rule kind is one of the transport escapes (B + 101, B + 467,
-/// B + 580).
+/// B + 580) or the unmanaged-family tail's transport rule (32501), which
+/// follow their selector's element alike (FR-REC-2).
 fn is_escape(kind: RuleKind) -> bool {
     matches!(
         kind,
-        RuleKind::BypassEscape | RuleKind::LocalEscape | RuleKind::DefaultEscape
+        RuleKind::BypassEscape | RuleKind::LocalEscape | RuleKind::DefaultEscape | RuleKind::TailTransport
     )
 }
 
@@ -480,7 +487,6 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
         .collect();
     let mut deletes: Vec<&ObservedRule> = observed
         .into_iter()
-        .filter(|o| d.families.contains(&o.family) || !d.desired.rules.iter().any(|r| r.family == o.family))
         .filter(|o| !d.desired.rules.iter().any(|r| o.is(r, d.protocol)))
         .collect();
     deletes.sort_by_key(|o| removal_key(d.layout, o));
@@ -552,8 +558,12 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
 /// The kinds of the kill switch's routing artifacts (FR-KS-8, design note 7
 /// D11): the way out of the transports, which is the only way out under the
 /// kill switch: the escapes, the foreign-mark pairs, and every landing their
-/// `goto` rules target. The others fail closed when missing (guards,
-/// lookups, pinned rules), so their removal leaks nothing.
+/// `goto` rules target; and the unmanaged-family tail (FR-KS-6), whose
+/// guard leaks when missing (no stage covers an undeclared interface) and
+/// whose anchor and main-table rule keep foreign rules out of it and the
+/// family's specific routes working. The others of layout H fail closed
+/// when missing (guards, lookups, pinned rules), so their removal leaks
+/// nothing.
 pub fn kill_switch_kinds(layout: Layout) -> BTreeSet<RuleKind> {
     let roots = |k: RuleKind| {
         is_escape(k)
@@ -573,6 +583,12 @@ pub fn kill_switch_kinds(layout: Layout) -> BTreeSet<RuleKind> {
             kinds.insert(k);
         }
     }
+    kinds.extend([
+        RuleKind::TailAnchor,
+        RuleKind::TailTransport,
+        RuleKind::TailBypass,
+        RuleKind::TailGuard,
+    ]);
     kinds
 }
 
@@ -634,6 +650,8 @@ pub(crate) fn has_role(layout: Layout, o: &ObservedRule) -> bool {
         K::SelectionLookup(s) => is(&layout.selection_rule(f, s)),
         K::InterfaceLookup => sel.oif.as_ref().is_some_and(|n| is(&layout.interface_rule(f, n))),
         K::TransitionGuard => is(&layout.transition_guard(f)),
+        K::TailTransport => sel.fwmark.is_some_and(|t| is(&layout.tail_transport(f, t))),
+        K::TailAnchor | K::TailBypass | K::TailGuard => layout.tail_rules(f).iter().any(is),
         K::BypassEscape | K::LocalEscape | K::DefaultEscape => {
             sel.fwmark.is_some_and(|t| layout.escape_rules(f, t).iter().any(is))
         }
@@ -668,7 +686,7 @@ pub fn teardown(system: &System, layouts: &[(Layout, u8)]) -> Vec<Op> {
     for o in &system.rules {
         let mut owners = layouts
             .iter()
-            .filter(|(l, protocol)| o.protocol == *protocol && l.priorities().contains(&o.priority))
+            .filter(|(l, protocol)| o.protocol == *protocol && l.owns(o.priority))
             .map(|(l, _)| *l);
         let Some(first) = owners.clone().next() else {
             continue;

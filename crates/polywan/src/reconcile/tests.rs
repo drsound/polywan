@@ -1646,3 +1646,88 @@ fn orders_match_the_golden() {
     }
     assert_eq!(out, expected, "the orders differ from tests/golden/orders.ops");
 }
+
+/// FR-REC-9 with the kill switch on (FR-KS-6): a family handed back gets
+/// the unmanaged-family tail before its final guard goes, and keeps it; a
+/// family managed again loses the tail only after its final guard is in
+/// place; the tail is a kill-switch artifact and cleanup removes it, its
+/// guard first.
+#[test]
+fn fr_ks_6_the_tail_follows_the_family_handoffs() {
+    let ks = |t: &str| format!("[routing]\noverlay_kill_switch = true\n{t}[[overlay]]\ninterface = \"wg0\"\n");
+    let dual = config::resolved(&ks(DUAL));
+    let v4_only = config::resolved(&ks(&DUAL.replace("[uplink.ipv6]\nnat = \"masquerade\"\n", "")));
+    let mut v4_input = dual_input();
+    v4_input.paths.retain(|k, _| k.family == Family::V4);
+    v4_input.active.remove(&Family::V6);
+    let run = |s: &System, cfg: &Resolved, d: &Desired, families: &[Family]| {
+        diff(
+            s,
+            &DiffInput {
+                layout: Layout::of(cfg),
+                protocol: 249,
+                families,
+                before_nft: d,
+                desired: d,
+                nft_pending: true,
+                phase: Phase::Active,
+                managed: true,
+                elements: &BTreeSet::new(),
+                withdrawals_only: false,
+            },
+        )
+    };
+    let before = plan::plan(&dual, &dual_input());
+    let mut s = System::default();
+    let install = run(&s, &dual, &before, &[Family::V4, Family::V6]);
+    apply(&mut s, &dual, &install);
+    // Handed back: the tail is added before the table, the final guard
+    // removed after it.
+    let after = plan::plan(&v4_only, &v4_input);
+    let ops = run(&s, &v4_only, &after, &[Family::V4]);
+    let v = rule_kinds(&ops);
+    for k in ["+TailAnchor", "+TailBypass", "+TailGuard"] {
+        assert!(
+            position(&v, k) < position(&v, "-1699"),
+            "{k} before the final guard goes: {v:?}"
+        );
+    }
+    assert!(position(&v, "+TailBypass") < position(&v, "+TailGuard"), "{v:?}");
+    assert!(!v.iter().any(|x| x.starts_with("-325")), "the tail is kept: {v:?}");
+    apply(&mut s, &v4_only, &ops);
+    assert!(
+        run(&s, &v4_only, &after, &[Family::V4])
+            .iter()
+            .all(|o| matches!(o, Op::ApplyNft))
+    );
+    // Managed again: its final guard first, the tail after.
+    let ops = run(&s, &dual, &before, &[Family::V4, Family::V6]);
+    let v = rule_kinds(&ops);
+    let guard = ops
+        .iter()
+        .position(|o| matches!(o, Op::AddRule(r) if r.kind == RuleKind::FinalGuard && r.family == Family::V6))
+        .expect("the final guard");
+    let tail = ops
+        .iter()
+        .position(|o| matches!(o, Op::DeleteRule(r) if r.priority == 32503))
+        .expect("the tail's guard removed");
+    assert!(guard < tail, "{v:?}");
+    apply(&mut s, &dual, &ops);
+    // Kill-switch artifacts, and cleanup.
+    let kinds = kill_switch_kinds(Layout::of(&dual));
+    for k in [
+        RuleKind::TailAnchor,
+        RuleKind::TailBypass,
+        RuleKind::TailGuard,
+        RuleKind::TailTransport,
+    ] {
+        assert!(kinds.contains(&k), "{k:?}");
+    }
+    let mut s = System::default();
+    let ops = run(&s, &v4_only, &after, &[Family::V4]);
+    apply(&mut s, &v4_only, &ops);
+    let down = rule_kinds(&teardown(&s, &[(Layout::of(&v4_only), 249)]));
+    assert!(position(&down, "-32503") < position(&down, "-32502"), "{down:?}");
+    assert!(position(&down, "-32502") < position(&down, "-32500"), "{down:?}");
+    assert!(position(&down, "-32500") < position(&down, "-1699"), "{down:?}");
+}

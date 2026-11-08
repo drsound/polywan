@@ -217,7 +217,9 @@ impl Manifest {
                 self.tables, s.table_base
             ));
         }
-        let priorities = s.priorities().filter(|(lo, hi)| *lo >= 1 && *hi < 32766);
+        let priorities = s
+            .priorities()
+            .filter(|(lo, hi)| *lo >= 1 && *hi < *Layout::TAIL.start());
         if priorities != Some(self.priorities) {
             return Err(format!(
                 "priorities {:?} do not follow rule_priority_base {}",

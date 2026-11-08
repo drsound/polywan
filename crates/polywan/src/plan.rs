@@ -140,6 +140,14 @@ pub enum RuleKind {
     Balance,
     /// B + 699.
     FinalGuard,
+    /// 32500: the unmanaged-family tail's anchor (FR-ROUTE-3, FR-KS-6).
+    TailAnchor,
+    /// 32501: a declared transport keeps the main table's choice.
+    TailTransport,
+    /// 32502: the main table's routes longer than `/1` or `/7`.
+    TailBypass,
+    /// 32503: the unmanaged-family guard.
+    TailGuard,
 }
 
 impl RuleKind {
@@ -489,14 +497,31 @@ impl Layout {
         self.table_base..=self.table_base + Layout::TABLE_SPAN
     }
 
-    /// Every rule priority PolyWAN owns.
+    /// The rule priorities of layout H, after the base.
     pub fn priorities(self) -> std::ops::RangeInclusive<u32> {
         self.priority_base..=self.priority_base + Layout::PRIORITY_SPAN
     }
 
-    /// The kind of the rule at `priority`, if layout H has one there.
+    /// The fixed priorities of the unmanaged-family tail (FR-ROUTE-3):
+    /// anchor, transports, the main table's specific routes, guard.
+    pub const TAIL: std::ops::RangeInclusive<u32> = 32500..=32503;
+
+    /// Whether PolyWAN owns rule priority `p`: layout H's range or the
+    /// unmanaged-family tail's (FR-ROUTE-6).
+    pub fn owns(self, p: u32) -> bool {
+        self.priorities().contains(&p) || Layout::TAIL.contains(&p)
+    }
+
+    /// The kind of the rule at `priority`, if layout H or the tail has one
+    /// there.
     pub fn kind(self, priority: u32) -> Option<RuleKind> {
-        RuleKind::at(priority.checked_sub(self.priority_base)?)
+        match priority {
+            32500 => Some(RuleKind::TailAnchor),
+            32501 => Some(RuleKind::TailTransport),
+            32502 => Some(RuleKind::TailBypass),
+            32503 => Some(RuleKind::TailGuard),
+            _ => RuleKind::at(priority.checked_sub(self.priority_base)?),
+        }
     }
 
     /// `encode(v)/mask`: exactly the value `v` in the field.
@@ -749,6 +774,41 @@ impl Layout {
         ]
     }
 
+    /// The unmanaged-family tail's static rules (FR-ROUTE-3, FR-KS-6): its
+    /// anchor, the main table's routes longer than `/1` or `/7`, its guard.
+    pub fn tail_rules(self, family: Family) -> [Rule; 3] {
+        let r = |priority, action| Rule {
+            family,
+            priority,
+            selector: Selector::default(),
+            action,
+            kind: self.kind(priority).expect("a priority of the tail"),
+        };
+        [
+            r(32500, Action::Nop),
+            r(
+                32502,
+                Action::LookupSuppress {
+                    table: 254,
+                    prefixlen: Layout::suppress(family),
+                },
+            ),
+            r(32503, Action::Unreachable),
+        ]
+    }
+
+    /// The tail's rule of a declared transport selector (32501): the main
+    /// table's own choice.
+    pub fn tail_transport(self, family: Family, transport: (u32, u32)) -> Rule {
+        Rule {
+            family,
+            priority: 32501,
+            selector: Selector::mark(transport.0, transport.1),
+            action: Action::Lookup(254),
+            kind: RuleKind::TailTransport,
+        }
+    }
+
     /// The lowest priority at which a configuration with these path ids
     /// requires a rule in a family: its lowest probe rule (FR-ROUTE-6).
     pub fn lowest_required(self, ids: impl IntoIterator<Item = UplinkId>) -> Option<u32> {
@@ -879,6 +939,19 @@ pub fn plan(config: &Resolved, input: &Input) -> Desired {
                 source: None,
                 nexthops: vec![*hop],
             });
+        }
+    }
+    // FR-KS-6: with the kill switch on, every family the configuration
+    // does not manage gets the tail, with the declared transports.
+    if config.routing.overlay_kill_switch {
+        let transports: BTreeSet<(u32, u32)> = input
+            .overlays
+            .iter()
+            .filter_map(|o| Some(o.derived?.transport))
+            .collect();
+        for family in Family::ALL.into_iter().filter(|f| !config.manages(*f)) {
+            rules.extend(layout.tail_rules(family));
+            rules.extend(transports.iter().map(|t| layout.tail_transport(family, *t)));
         }
     }
     desired.rules = rules;

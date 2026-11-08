@@ -3146,6 +3146,119 @@ fn ks_core_unmanaged_family_is_blocked() -> Result<()> {
     Ok(())
 }
 
+/// AS-100 (FR-KS-6, night decision 38), the dedicated case: with an
+/// IPv4-only configuration and the kill switch on, the undeclared PPPoE
+/// line C gets an IPv6 default route of its own from its provider's
+/// advertisements; the unmanaged-family tail keeps every forwarded and
+/// router IPv6 connection to the internet off it (rejected at once,
+/// nothing reaches any provider) and `kill_switch_unmanaged_default` names
+/// ppp0. Then IPv6 is enabled on A and B by a reload: the managed family
+/// has no tail and still sends nothing through ppp0 (its final guard).
+/// The other cases of AS-100 (metric tie, site route, bound socket,
+/// overlay transport, foreign rule after the tail, the exception sweep,
+/// cleanup) are in its remaining tests.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as100_an_unmanaged_family_is_blocked_on_undeclared_interfaces() -> Result<()> {
+    let t = build_with(testbed::topology::Options {
+        ipv6_leak_sink: false,
+        ..Default::default()
+    });
+    let r = t.router();
+    r.sysctl_set("net.ipv6.conf.all.forwarding", "1")?;
+    let f = ks_core_start(&t, &ks_core_config(&[Family::V4]), &[Family::V4])?;
+    // Turning forwarding on purged the advertisements' defaults: the next
+    // advertisements bring them back, ppp0's included.
+    for u in [Uplink::A, Uplink::B, Uplink::C] {
+        t.wait_for("the IPv6 default route back", Duration::from_secs(30), || {
+            Ok(t.os_default_route(u, Family::V6)?.is_some())
+        })?;
+    }
+    // ppp0's default preferred (a lower metric), so that the main table
+    // would choose it for every IPv6 destination, deterministically.
+    r.ip("-6 route add default dev ppp0 metric 1")?;
+    let tail = || -> Result<Vec<String>> {
+        Ok(r.sh("ip -6 rule show")?
+            .lines()
+            .filter(|l| {
+                ["32500:", "32501:", "32502:", "32503:"]
+                    .iter()
+                    .any(|p| l.starts_with(p))
+            })
+            .map(str::to_owned)
+            .collect())
+    };
+    let _router_servers = serve_in(&t, Node::Router)?;
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let timeout = Duration::from_secs(2);
+    let dsts = servers(Family::V6, 1, 3, TCP_PORT);
+    let blocked = |what: &str| -> Result<()> {
+        let forwarded = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
+        let router = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
+        let ok = |c: &[testbed::traffic::ConnResult]| {
+            c.iter()
+                .all(|c| c.outcome != Outcome::Ok && c.outcome != Outcome::Timeout && c.millis < 1000)
+        };
+        if !ok(&forwarded) || !ok(&router) {
+            anyhow::bail!(
+                "{what}: forwarded {forwarded:?}, router {router:?}\nIPv6 defaults and rules:\n{}\n{}",
+                r.sh("ip -6 route show default; ip -6 rule show")?,
+                f.log()
+            );
+        }
+        Ok(())
+    };
+    blocked("IPv6 not managed")?;
+    std::thread::sleep(Duration::from_millis(300));
+    no_server_traffic(&egress.since(&mark)?, "IPv6 not managed");
+    let rules = tail()?;
+    assert!(
+        rules.iter().any(|l| l.starts_with("32500:") && l.contains("nop"))
+            && rules
+                .iter()
+                .any(|l| l.starts_with("32502:") && l.contains("suppress_prefixlength 7"))
+            && rules
+                .iter()
+                .any(|l| l.starts_with("32503:") && l.contains("unreachable")),
+        "the tail: {rules:?}\n{}",
+        r.sh("ip -6 rule show")?
+    );
+    // The explanation, naming ppp0 and IPv6.
+    t.wait_for("kill_switch_unmanaged_default", Duration::from_secs(20), || {
+        let s = f.status()?;
+        Ok(
+            finding(&s, ::polywan::doc::Code::KillSwitchUnmanagedDefault).is_some_and(|x| {
+                let x = x.to_string();
+                x.contains("ppp0") && x.contains("IPv6")
+            }),
+        )
+    })
+    .with_context(|| f.status().map(|s| s.to_string()).unwrap_or_default())?;
+    ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::KillSwitchUnmanagedDefault);
+    // IPv6 managed: the tail goes, nothing leaves through ppp0 either.
+    f.reload_with(&ks_core_config(&[Family::V4, Family::V6]))?;
+    t.wait_for("the tail removed", Duration::from_secs(5), || Ok(tail()?.is_empty()))?;
+    let mark = egress.mark()?;
+    let forwarded = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
+    let router = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
+    std::thread::sleep(Duration::from_millis(300));
+    let seen = egress.since(&mark)?;
+    let through_c: Vec<&testbed::capture::Packet> = seen
+        .iter()
+        .filter(|(u, p)| *u == Uplink::C && p.to(&testbed::plan::SERVERS_V6.parse().unwrap()))
+        .map(|(_, p)| p)
+        .collect();
+    assert!(
+        through_c.is_empty(),
+        "IPv6 managed, through ppp0: {}\nforwarded {forwarded:?}, router {router:?}",
+        testbed::capture::listing(through_c.into_iter())
+    );
+    no_server_traffic(&seen, "IPv6 managed, overlay absent");
+    drop(f);
+    Ok(())
+}
+
 /// AS-17 with the kill switch (FR-KS-8, FR-COEX-4; design note 7 D11), in
 /// the core's withdrawn state: during an ownership conflict over rules, the
 /// kill switch's artifacts (a foreign-mark pair's rule, a `nop` landing,

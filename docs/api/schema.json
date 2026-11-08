@@ -306,6 +306,7 @@
         "external_ruleset_mismatch",
         "kill_switch_unmanaged_family",
         "unmanaged_egress_interface",
+        "kill_switch_unmanaged_default",
         "wireguard_endpoint_name",
         "tailscale_not_connected",
         "bootstrap_record_missing",

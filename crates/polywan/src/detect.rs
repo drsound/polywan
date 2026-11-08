@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 use ipnet::IpNet;
+use netlink_packet_route::route::RouteType;
 
 use crate::checks::Findings;
 use crate::config::{Diagnostic, Resolved};
@@ -136,7 +137,9 @@ fn list(nets: &[IpNet]) -> String {
 
 /// FR-KS-1: with the kill switch on, each interface that is neither an
 /// uplink, a downlink nor an overlay and through which the main table
-/// routes global destinations.
+/// routes global destinations by routes longer than `/1` or `/7` (the
+/// shorter ones are never used under the kill switch: the final guard,
+/// FR-KS-6's tail); and FR-KS-6's `kill_switch_unmanaged_default`.
 pub fn unmanaged_egress(cfg: &Resolved, identification: &Identification, system: &System) -> Findings {
     let mut f = Findings::default();
     if !cfg.routing.overlay_kill_switch {
@@ -145,7 +148,7 @@ pub fn unmanaged_egress(cfg: &Resolved, identification: &Identification, system:
     let known = |n: &str| n == "lo" || identification.names(n) || cfg.overlays.iter().any(|o| o.interface == n);
     let mut by: BTreeMap<&str, Vec<IpNet>> = BTreeMap::new();
     for (net, names) in main_routes(system) {
-        if !global(&net) {
+        if !global(&net) || !bypasses(&net) {
             continue;
         }
         for n in names.into_iter().filter(|n| !known(n)) {
@@ -161,7 +164,136 @@ pub fn unmanaged_egress(cfg: &Resolved, identification: &Identification, system:
             list(&nets)
         ));
     }
+    for d in unmanaged_defaults(cfg, identification, system, std::time::Instant::now()) {
+        f.summarised(
+            Code::KillSwitchUnmanagedDefault,
+            crate::doc::CheckSeverity::Warning,
+            d.object(),
+            d.summary(),
+            d.detail(),
+        );
+    }
     f
+}
+
+/// What an interface carrying an unmanaged family's default-like route is
+/// (FR-KS-6's texts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultVia {
+    /// Link type `ppp`: an internet line or a VPN.
+    Ppp,
+    /// Another VPN-type interface (`tun`, `ovpn`).
+    Vpn,
+    /// A downlink, the route learnt from a Router Advertisement through
+    /// this gateway.
+    Announced(IpAddr),
+    /// Anything else (a downlink's static route included).
+    Other,
+}
+
+/// FR-KS-6: an interface that is neither an uplink nor an overlay through
+/// which the main table holds a default-like route of a family the
+/// configuration does not manage, while the kill switch is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmanagedDefault {
+    pub interface: String,
+    pub family: Family,
+    pub via: DefaultVia,
+}
+
+/// The kernel's protocol number of routes from Router Advertisements.
+const RTPROT_RA: u8 = 9;
+
+/// FR-KS-6's present routes: unicast, of `/1` or `/7` or shorter, not
+/// PolyWAN's, not expired, through a live next hop (any multipath member;
+/// routes with a source prefix included), per interface and family.
+pub fn unmanaged_defaults(
+    cfg: &Resolved,
+    identification: &Identification,
+    system: &System,
+    now: std::time::Instant,
+) -> Vec<UnmanagedDefault> {
+    let mut out: BTreeMap<(String, Family), DefaultVia> = BTreeMap::new();
+    if !cfg.routing.overlay_kill_switch {
+        return Vec::new();
+    }
+    let downlinks = identification.downlink_names();
+    for family in Family::ALL.into_iter().filter(|f| !cfg.manages(*f)) {
+        for r in crate::vpn::main_short(cfg, system, family, now).filter(|r| r.kind == RouteType::Unicast) {
+            for h in r.nexthops.iter().filter(|h| !h.dead && !h.linkdown) {
+                let Some(l) = system.links.get(&h.ifindex) else {
+                    continue;
+                };
+                let n = l.name.as_str();
+                if n == "lo"
+                    || identification.uplink_named(n).is_some()
+                    || cfg.overlays.iter().any(|o| o.interface == n)
+                {
+                    continue;
+                }
+                let via = if l.ppp {
+                    DefaultVia::Ppp
+                } else if l.vpn_type() {
+                    DefaultVia::Vpn
+                } else if let (true, RTPROT_RA, Some(g)) = (downlinks.iter().any(|d| d == n), r.protocol, h.gateway) {
+                    DefaultVia::Announced(g)
+                } else {
+                    DefaultVia::Other
+                };
+                // One finding per interface and family; an announced route
+                // names its gateway.
+                out.entry((n.to_owned(), family))
+                    .and_modify(|v| {
+                        if matches!(via, DefaultVia::Announced(_)) {
+                            *v = via;
+                        }
+                    })
+                    .or_insert(via);
+            }
+        }
+    }
+    out.into_iter()
+        .map(|((interface, family), via)| UnmanagedDefault { interface, family, via })
+        .collect()
+}
+
+impl UnmanagedDefault {
+    pub fn object(&self) -> Object {
+        Object {
+            family: Some(self.family),
+            ..Object::new(ObjectKind::Interface, &self.interface)
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        let fam = self.family.title();
+        format!(
+            "{}: {fam} blocked by the kill switch ({fam} is not enabled on any line)",
+            self.interface
+        )
+    }
+
+    pub fn detail(&self) -> String {
+        let (i, fam, section) = (&self.interface, self.family.title(), self.family.key());
+        let overlay = "only WireGuard and Tailscale VPNs declared as an [[overlay]] can carry all your traffic";
+        let remedy = match self.via {
+            DefaultVia::Ppp => format!(
+                "If {i} is an internet line (PPPoE, a modem), declare it as a line with an [uplink.{section}] section. If it is a VPN, its default route stays blocked while the kill switch is on: {overlay}; to use {i} for it, turn the kill switch off. To silence this, turn {fam} off on {i}."
+            ),
+            DefaultVia::Vpn => format!(
+                "If {i} is your VPN, its default route stays blocked while the kill switch is on: {overlay}; to use {i} for it, turn the kill switch off. To silence this, turn {fam} off on {i}."
+            ),
+            DefaultVia::Announced(g) => format!(
+                "Another device on {i} announces itself as the {fam} gateway ({g}). To silence this, turn those announcements off on that device, or turn {fam} off on {i}."
+            ),
+            DefaultVia::Other => format!(
+                "To use {fam} through {i}, declare it as a line with an [uplink.{section}] section. To silence this, remove {i}'s {fam} default route or turn {fam} off on {i}."
+            ),
+        };
+        format!(
+            "{remedy} Why: no line has {fam} enabled in the PolyWAN configuration, so the kill switch blocks the {fam} traffic that would leave through {i}'s default route; {i}'s routes to specific networks still work."
+        )
+    }
 }
 
 /// FR-KS-6: an uplink and a family it does not enable, with the
@@ -524,9 +656,12 @@ mod tests {
     #[test]
     fn fr_ks_1_interfaces_outside_the_kill_switch() {
         let cfg = config::resolved_lifting(BASE, LIFT);
+        // tun0's split default is never used under the kill switch (the
+        // final guard): only its global route longer than /1 is listed.
         let s = system(
             vec![
                 route(Some("0.0.0.0/1"), 5, None),
+                route(Some("198.51.100.0/24"), 5, None),
                 route(Some("10.8.0.0/24"), 5, None),
                 route(None, 6, None),
                 route(Some("192.0.2.0/24"), 4, None),
@@ -545,7 +680,11 @@ mod tests {
             "{}",
             f.items[0].message
         );
-        assert!(f.items[0].message.contains("(0.0.0.0/1)"));
+        assert!(
+            f.items[0].message.contains("(198.51.100.0/24)"),
+            "{}",
+            f.items[0].message
+        );
         let off = config::resolved_lifting(&BASE.replace("overlay_kill_switch = true", ""), LIFT);
         assert!(
             unmanaged_egress(
@@ -556,6 +695,97 @@ mod tests {
             .items
             .is_empty()
         );
+    }
+
+    /// FR-KS-6's undeclared interfaces: an unmanaged family's default-like
+    /// routes through interfaces that are neither uplinks nor overlays,
+    /// one finding per interface and family, the text by what it is.
+    #[test]
+    fn fr_ks_6_unmanaged_defaults_of_undeclared_interfaces() {
+        let cfg = config::resolved_lifting(BASE, LIFT);
+        let mut announced = route(None, 4, Some("fe80::1"));
+        announced.protocol = RTPROT_RA;
+        let mut lan_static = route(Some("::/1"), 4, Some("fe80::2"));
+        lan_static.protocol = 4;
+        let s = system(
+            vec![
+                route(None, 5, Some("fe80::9")),
+                route(Some("2001:db8:5::/48"), 5, Some("fe80::9")),
+                announced,
+                lan_static,
+                route(None, 2, Some("fe80::3")),
+                route(None, 6, Some("fe80::4")),
+                route(None, 5, None),
+            ],
+            &[],
+        );
+        let id = crate::identify::identify(&cfg, &s.links, &Default::default());
+        let v = unmanaged_defaults(&cfg, &id, &s, std::time::Instant::now());
+        assert_eq!(
+            v,
+            [
+                UnmanagedDefault {
+                    interface: "lan".into(),
+                    family: Family::V6,
+                    via: DefaultVia::Announced("fe80::1".parse().unwrap()),
+                },
+                UnmanagedDefault {
+                    interface: "tun0".into(),
+                    family: Family::V6,
+                    via: DefaultVia::Other,
+                },
+            ]
+        );
+        assert_eq!(
+            v[0].summary(),
+            "lan: IPv6 blocked by the kill switch (IPv6 is not enabled on any line)"
+        );
+        assert!(
+            v[0].detail()
+                .starts_with("Another device on lan announces itself as the IPv6 gateway (fe80::1)."),
+            "{}",
+            v[0].detail()
+        );
+        assert!(
+            v[1].detail()
+                .starts_with("To use IPv6 through tun0, declare it as a line with an [uplink.ipv6] section."),
+            "{}",
+            v[1].detail()
+        );
+        assert!(
+            v[1].detail()
+                .ends_with("tun0's routes to specific networks still work."),
+            "{}",
+            v[1].detail()
+        );
+        let f = unmanaged_egress(&cfg, &id, &s);
+        assert_eq!(
+            f.items
+                .iter()
+                .filter(|d| d.code == Code::KillSwitchUnmanagedDefault)
+                .count(),
+            2,
+            "{f:?}"
+        );
+        // A ppp link: the line-or-VPN text.
+        let mut ppp = s.clone();
+        ppp.links.get_mut(&5).unwrap().ppp = true;
+        let v = unmanaged_defaults(&cfg, &id, &ppp, std::time::Instant::now());
+        assert!(
+            v[1].detail()
+                .starts_with("If tun0 is an internet line (PPPoE, a modem)"),
+            "{}",
+            v[1].detail()
+        );
+        // Without the kill switch, or with IPv6 managed: nothing.
+        let off = config::resolved_lifting(&BASE.replace("overlay_kill_switch = true", ""), LIFT);
+        assert!(unmanaged_defaults(&off, &id, &s, std::time::Instant::now()).is_empty());
+        let managed = config::resolved_lifting(
+            &BASE.replacen("[uplink.ipv4]", "[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"", 1),
+            LIFT,
+        );
+        let id = crate::identify::identify(&managed, &s.links, &Default::default());
+        assert!(unmanaged_defaults(&managed, &id, &s, std::time::Instant::now()).is_empty());
     }
 
     /// FR-KS-6's conditions, texts, severities and the reload rule.

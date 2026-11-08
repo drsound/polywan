@@ -326,7 +326,7 @@ fn layout_h_is_consistent_for_every_mask() {
         let d = plan(&cfg, &all_up(&cfg));
         let mut by_priority: BTreeMap<(Family, u32), Action> = BTreeMap::new();
         for r in &d.rules {
-            assert!(layout.priorities().contains(&r.priority), "{r}");
+            assert!(layout.owns(r.priority), "{r}");
             assert_eq!(layout.kind(r.priority), Some(r.kind), "{r}");
             // Rules sharing a priority have identical actions (their
             // selectors are disjoint), so their order is irrelevant.
@@ -480,4 +480,49 @@ fn as61_local_policies_route_their_who_only() {
             .any(|r| r.family == Family::V6 && r.kind == RuleKind::LocalPolicyEnd(0)),
         "198.51.100.0/24 fixes IPv4"
     );
+}
+
+/// FR-ROUTE-3, FR-KS-6: with the kill switch on, the family the
+/// configuration does not manage gets the unmanaged-family tail: an
+/// unmarked lookup ends at its guard (its main-table lookup suppresses the
+/// default), a declared transport at the main table's choice; nothing of
+/// it without the kill switch, and nothing in the managed family.
+#[test]
+fn fr_ks_6_an_unmanaged_family_gets_the_tail_under_the_kill_switch() {
+    let text = include_str!("../../tests/golden/ks-ipv4.toml");
+    let cfg = config::resolved(text);
+    let layout = Layout::of(&cfg);
+    let mut i = all_up(&cfg);
+    let transport = (0x0000_ca6c, 0xff00_ffff);
+    i.overlays = vec![OverlayInput {
+        id: id(3),
+        derived: Some(Derivation {
+            transport,
+            table: 51820,
+        }),
+    }];
+    let d = plan(&cfg, &i);
+    let v6: Vec<&Rule> = d.rules.iter().filter(|r| r.family == Family::V6).collect();
+    let mut expected: Vec<Rule> = layout.tail_rules(Family::V6).into();
+    expected.push(layout.tail_transport(Family::V6, transport));
+    assert_eq!(v6.len(), expected.len(), "{v6:?}");
+    assert!(expected.iter().all(|r| d.rules.contains(r)), "{v6:?}");
+    assert!(
+        !d.rules
+            .iter()
+            .any(|r| r.family == Family::V4 && Layout::TAIL.contains(&r.priority))
+    );
+    for r in &v6 {
+        assert_eq!(layout.kind(r.priority), Some(r.kind), "{r}");
+        assert!(layout.owns(r.priority) && !layout.priorities().contains(&r.priority));
+    }
+    let none = |_: u32| false;
+    assert_eq!(walk(&d, Family::V6, 0, false, none), End::Rejected(32503));
+    assert_eq!(walk(&d, Family::V6, 0, true, none), End::Rejected(32503));
+    let mut no_overlay = i.clone();
+    no_overlay.overlays.clear();
+    let d = plan(&cfg, &no_overlay);
+    assert_eq!(d.rules.iter().filter(|r| r.family == Family::V6).count(), 3);
+    let off = config::resolved(&text.replace("overlay_kill_switch = true\n", ""));
+    assert!(plan(&off, &all_up(&off)).rules.iter().all(|r| r.family == Family::V4));
 }

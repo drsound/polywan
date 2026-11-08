@@ -413,6 +413,11 @@ pub enum Done {
         seq: u64,
         result: Result<crate::sockets::SocketsRead, String>,
     },
+    /// The cached IPv6 exceptions deleted (FR-KS-6).
+    Exceptions {
+        seq: u64,
+        result: Result<crate::exceptions::Swept, String>,
+    },
 }
 
 /// A validated reload, or the findings that rejected it; the digest of the
@@ -618,6 +623,16 @@ impl Lanes {
         self.handle.spawn(async move {
             let result = crate::sockets::read(field, transports).await;
             let _ = done.send(Done::Sockets { seq, result }.into()).await;
+        });
+    }
+
+    /// Deletes the cached IPv6 exceptions of `scope` (FR-KS-6), in a task
+    /// of its own.
+    pub fn exceptions(&self, seq: u64, scope: crate::exceptions::Scope) {
+        let done = self.done.clone();
+        self.handle.spawn(async move {
+            let result = crate::exceptions::sweep(scope).await;
+            let _ = done.send(Done::Exceptions { seq, result }.into()).await;
         });
     }
 

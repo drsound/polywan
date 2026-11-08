@@ -109,7 +109,9 @@ fn tailscale_bypass(r: &ObservedRule) -> Option<u32> {
 }
 
 /// Lookup rules of other software after PolyWAN's final guard
-/// (`foreign_rule_after_guard`), in the managed families. Not reported
+/// (`foreign_rule_after_guard`), in the managed families, and, with the
+/// kill switch on, after the unmanaged-family tail's guard in the others
+/// (FR-KS-6). Not reported
 /// (PK9-R10), each rule identified by its whole shape and family: the
 /// kernel's rules at their priorities; the rules of a declared overlay's
 /// tool: tailscaled's (its bypass mark's lookups of `main` and `default`,
@@ -124,7 +126,17 @@ fn tailscale_bypass(r: &ObservedRule) -> Option<u32> {
 /// overlays already propose, so that the pairs differ.
 pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays: &[Overlay]) -> Vec<Detection> {
     let layout = Layout::of(cfg);
-    let guard = *layout.priorities().end();
+    // The family's last PolyWAN rule, and the priority below which a rule
+    // precedes PolyWAN's.
+    let guard_of = |f: Family| {
+        if cfg.manages(f) {
+            Some((*layout.priorities().end(), layout.priority_base))
+        } else if cfg.routing.overlay_kill_switch {
+            Some((*Layout::TAIL.end(), *Layout::TAIL.start()))
+        } else {
+            None
+        }
+    };
     let protocol = cfg.routing.route_protocol;
     // The interfaces a table's routes of a family go through, read once
     // and only for the rules concerned: another table may hold a full
@@ -166,8 +178,7 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
         .rules
         .iter()
         .filter(|r| {
-            cfg.manages(r.family)
-                && r.priority > guard
+            guard_of(r.family).is_some_and(|(guard, _)| r.priority > guard)
                 && !r.l3mdev
                 && !kernel_rule(r)
                 && !crate::reconcile::is_own_rule(r, layout, protocol)
@@ -204,6 +215,9 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
             }
         }
         let p = r.priority;
+        let Some((guard, before)) = guard_of(f) else {
+            continue;
+        };
         let why = format!(
             "the rule at priority {p} looks up table {table}, but PolyWAN's rules end at priority {guard} with a rule that stops every lookup, so the rule never sees the traffic PolyWAN routes"
         );
@@ -247,8 +261,7 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
             (
                 format!("table {table}"),
                 format!(
-                    "Remove the rule, or give it a priority below {} if its traffic must bypass PolyWAN (which then warns that its rules do not cover that traffic). Why: {why}.",
-                    layout.priority_base
+                    "Remove the rule, or give it a priority below {before} if its traffic must bypass PolyWAN (which then warns that its rules do not cover that traffic). Why: {why}."
                 ),
             )
         };

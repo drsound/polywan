@@ -861,7 +861,8 @@ pub fn routing_of(system: &System, cfg: &Resolved) -> Findings {
     routing(system, layout, cfg.routing.route_protocol, &families)
 }
 
-/// FR-ROUTE-6: collisions in PolyWAN's ranges, the local rule, and foreign rules
+/// FR-ROUTE-6: collisions in PolyWAN's ranges (the unmanaged-family tail's
+/// priorities in both families, whether managed or not), the local rule, and foreign rules
 /// that precede PolyWAN. `families` gives, for each managed family, the
 /// lowest priority at which the configuration requires a rule there
 /// ([`Layout::lowest_required`]): a foreign rule below it, inside the range,
@@ -908,6 +909,23 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[(crate
                 ));
             }
         }
+    }
+    // The unmanaged-family tail's priorities, in both families: a rule
+    // there would sit inside the tail (FR-ROUTE-3).
+    for r in system
+        .rules
+        .iter()
+        .filter(|r| Layout::TAIL.contains(&r.priority) && r.protocol != protocol)
+    {
+        f.error(Code::ForeignRuleInRange, Object::new(ObjectKind::Rule, &format!("{} priority {}", r.family, r.priority)), format!(
+            "{}: a rule at priority {} with protocol {} collides with the priorities {}–{} PolyWAN keeps for the kill switch's rules (FR-ROUTE-6); give it a priority below {}",
+            r.family,
+            r.priority,
+            r.protocol,
+            Layout::TAIL.start(),
+            Layout::TAIL.end(),
+            Layout::TAIL.start(),
+        ));
     }
     f
 }
@@ -2030,6 +2048,50 @@ mod tests {
         // With uplink id 1 configured it is a collision.
         let f = routing(&s, layout, 249, &[(Family::V4, 1001)]);
         assert!(f.errors().iter().any(|e| e.contains("priority 1001")), "{f:?}");
+    }
+
+    /// FR-ROUTE-6: an untagged rule at the unmanaged-family tail's
+    /// priorities collides in either family, managed or not; PolyWAN's own
+    /// tail does not; IMPL-6: a tagged tail without a manifest is an orphan.
+    #[test]
+    fn fr_route_6_the_tails_priorities_are_owned() {
+        use netlink_packet_route::RouteNetlinkMessage;
+
+        use crate::plan::{Action, Rule, RuleKind};
+
+        let layout = Layout {
+            table_base: 1000,
+            priority_base: 1000,
+            mask: crate::model::FwMask::DEFAULT,
+        };
+        let scope = crate::system::Scope::default();
+        let mut s = System::default();
+        for r in layout.tail_rules(Family::V6) {
+            s.apply(
+                &scope,
+                &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&r, 249)),
+            );
+        }
+        assert!(routing(&s, layout, 249, &[]).errors().is_empty());
+        assert!(orphans(&s, layout, 249).is_some(), "the tail is PolyWAN's");
+        let foreign = Rule {
+            family: Family::V6,
+            priority: 32501,
+            selector: Default::default(),
+            action: Action::Lookup(51820),
+            kind: RuleKind::TailTransport,
+        };
+        s.apply(
+            &scope,
+            &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&foreign, 4)),
+        );
+        let f = routing(&s, layout, 249, &[]);
+        assert!(
+            f.errors()
+                .iter()
+                .any(|e| e.contains("priority 32501") && e.contains("below 32500")),
+            "{f:?}"
+        );
     }
 
     #[test]
