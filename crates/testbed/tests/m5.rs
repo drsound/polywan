@@ -1967,6 +1967,9 @@ fn mixed_bootstrap(
     ))?;
     let socket = t.dir().join("tailscaled-tailscale0").join("sock");
     f.set_env("POLYWAN_TEST_TAILSCALE_SOCKET", &socket.display().to_string());
+    // The overlays' derivation and the observer's resynchronisations are
+    // logged at debug level: the reports read them.
+    f.set_env("POLYWAN_LOG", "debug");
     f.start(t)?;
     f.wait_installed(t)?;
     Ok((dns, hs, exit, f))
@@ -2001,19 +2004,31 @@ fn as69_tailscale_beside_wireguard_resolves_its_control_server_through_it() -> R
     let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
     t.tailscale_up(&ts, &hs, "router", &["--exit-node", &exit_ip.to_string()])
         // Seen under the gate's kind of load (2026-11-08): the first login
-        // not running within its 20 s. Whether the name was resolved
-        // through wg0, what tailscaled dialled, what the kill switch
-        // blocked, and PolyWAN's log.
+        // not running within its 20 s, tailscaled's marked dials rejected
+        // as tailscale0's transport while PolyWAN derived tailscale0 only
+        // 17 s later. Whether the name was resolved through wg0, what
+        // tailscaled dialled, what the kill switch blocked, the router's
+        // rules and table 52, and PolyWAN's lines on the overlays, the
+        // observer and the reconciliations.
         .with_context(|| {
+            let keys = ["overlay", "tailscale", "derivation", "lost", "overrun", "resync", "full reconciliation", "re-reading"];
             format!(
-                "backend state {:?}\n== DNS queries\n{}\n== tailscaled's dials\n{}\n== blocked\n{}\n== PolyWAN's log, last lines\n{}",
+                "backend state {:?}\n== DNS queries\n{}\n== tailscaled's dials\n{}\n== blocked\n{}\n== rules and table 52\n{}\n== PolyWAN's log\n{}",
                 backend_state(&t, &ts),
                 std::fs::read_to_string(&dns.log).unwrap_or_default(),
                 tailscaled_dials(&ts.daemon.log),
                 f.status()
                     .map(|s| s["kill_switch"]["blocked"].to_string())
                     .unwrap_or_default(),
-                f.log().lines().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
+                t.router()
+                    .sh("ip rule; ip -br addr show dev tailscale0; ip route show table 52")
+                    .unwrap_or_default(),
+                f.log()
+                    .lines()
+                    .filter(|l| keys.iter().any(|k| l.contains(k)))
+                    .take(400)
+                    .collect::<Vec<_>>()
+                    .join("\n")
             )
         })?;
     f.wait_status(&t, "tailscale0 derived", Duration::from_secs(15), |s| {
@@ -3924,6 +3939,18 @@ fn as97_on_link_shapes_and_their_changes() -> Result<()> {
         );
         t.wait_for(&format!("{prefix} allowed: {yes}"), within, || {
             Ok(allowed(fam, prefix)? == yes && t.router().sh(&set)?.contains(prefix) == yes)
+        })
+        // Seen once under the gate's kind of load (2026-11-08, the
+        // DHCPv6 network): which of the two lagged, and the daemon's log.
+        .with_context(|| {
+            let log = f.log();
+            let lines: Vec<&str> = log.lines().collect();
+            format!(
+                "the status lists it: {:?}; the kernel's set: {}\nlog tail:\n{}",
+                allowed(fam, prefix),
+                t.router().sh(&set).unwrap_or_default(),
+                lines[lines.len().saturating_sub(60)..].join("\n")
+            )
         })
     };
 
