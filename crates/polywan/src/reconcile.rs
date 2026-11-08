@@ -432,11 +432,31 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
             replacements.push(Op::ReplaceRoute(r.clone()));
         }
     }
+    // The unmanaged-family tail's static rules that are missing go first,
+    // outside a cold installation: they only block, a missing guard leaks
+    // (FR-KS-8), and nothing they precede depends on them; so neither a
+    // route in its backoff, which holds back what follows it, nor a pass
+    // that makes only withdrawals delays them (Codex D38-R3, R9).
+    let observed = observed_rules(system, d.layout, d.protocol);
+    let tail_first = |r: &Rule| {
+        d.phase != Phase::Installing
+            && matches!(
+                r.kind,
+                RuleKind::TailAnchor | RuleKind::TailBypass | RuleKind::TailGuard
+            )
+    };
+    let mut tail: Vec<&Rule> = d
+        .desired
+        .rules
+        .iter()
+        .filter(|r| tail_first(r) && !observed.iter().any(|o| o.is(r, d.protocol)))
+        .collect();
+    tail.sort_by_key(|r| (install_rank(r.kind), r.family));
+    ops.extend(tail.into_iter().cloned().map(Op::AddRule));
     if d.withdrawals_only {
         // FR-DISC-7: until the global settings are applied, the paths
-        // leave the active set and the selections, nothing else, except
-        // the unmanaged-family tail's static rules, which only block and
-        // whose guard leaks when missing (FR-KS-8, Codex D38-R3).
+        // leave the active set and the selections, nothing else (the tail
+        // above excepted).
         ops.extend(early.iter().map(|&key| delete(key, d.protocol)));
         ops.extend(
             d.before_nft
@@ -444,24 +464,8 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
                 .values()
                 .filter_map(|r| withdrawal(system, d.layout, d.protocol, r)),
         );
-        let observed = observed_rules(system, d.layout, d.protocol);
-        let mut tail: Vec<&Rule> = d
-            .desired
-            .rules
-            .iter()
-            .filter(|r| {
-                matches!(
-                    r.kind,
-                    RuleKind::TailAnchor | RuleKind::TailBypass | RuleKind::TailGuard
-                )
-            })
-            .filter(|r| !observed.iter().any(|o| o.is(r, d.protocol)))
-            .collect();
-        tail.sort_by_key(|r| (install_rank(r.kind), r.family));
-        ops.extend(tail.into_iter().cloned().map(Op::AddRule));
         return ops;
     }
-    let observed = observed_rules(system, d.layout, d.protocol);
     // The table each derived overlay's lookups use, and their transport.
     let tables: BTreeMap<u32, (u32, u32)> = d
         .desired
@@ -483,7 +487,7 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
         .desired
         .rules
         .iter()
-        .filter(|r| !observed.iter().any(|o| o.is(r, d.protocol)))
+        .filter(|r| !tail_first(r) && !observed.iter().any(|o| o.is(r, d.protocol)))
         .filter(|r| gate_open(transport_of(d.layout, r.kind, &r.selector, r.action, &tables)))
         .collect();
     // At a runtime derivation the escapes precede the overlay's pinned rule

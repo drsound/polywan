@@ -49,6 +49,10 @@ fn forwarded_counter(which: &str, k: usize, f: Family) -> String {
 }
 
 /// FR-KS-6's verdict counter of `stage` for uplink `id` in family `f`.
+/// The kill switch's final stage, whose presence in the applied table
+/// tells that its stages are installed (FR-KS-2).
+pub const KS_POST: &str = "ks_post";
+
 pub fn kill_switch_counter(stage: Stage, id: UplinkId, f: Family) -> String {
     format!("ks_{}_{id}_{f}", stage.word())
 }
@@ -970,7 +974,7 @@ impl<'a> Gen<'a> {
                 "FR-KS-2: router packets leaving an uplink, exceptions return, the rest is rejected",
             ),
             Stage::Post => (
-                "ks_post",
+                KS_POST,
                 "FR-KS-2: the final check of the actual device, exceptions return, the rest is dropped",
             ),
         };
@@ -1257,7 +1261,7 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
             "ks_final",
             "§4.7 step 7: the kill switch's final stage, authoritative (FR-KS-2)",
             Hook::Postrouting,
-            "ks_post",
+            KS_POST,
         ));
     }
     chains.push(g.nat());

@@ -3183,12 +3183,26 @@ fn as100_an_unmanaged_family_is_blocked_on_undeclared_interfaces() -> Result<()>
     let _router_servers = serve_in(&t, Node::Router)?;
     let mut egress = t.capture_uplinks()?;
     let mark = egress.mark()?;
-    // ppp0's default preferred (a lower metric), so that the main table
-    // would choose it for every IPv6 destination, deterministically; the
-    // traffic follows its arrival at once, under capture.
-    r.ip("-6 route add default dev ppp0 metric 1")?;
     let timeout = Duration::from_secs(2);
     let dsts = servers(Family::V6, 1, 3, TCP_PORT);
+    // Router and forwarded IPv6 traffic runs continuously while ppp0's
+    // preferred default arrives (a lower metric: the main table would then
+    // choose it for every IPv6 destination), under capture.
+    let during = std::thread::scope(|sc| -> Result<Vec<testbed::traffic::ConnResult>> {
+        let traffic = sc.spawn(|| -> Result<Vec<testbed::traffic::ConnResult>> {
+            let mut seen = Vec::new();
+            let end = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < end {
+                seen.extend(t.connect_to(Node::Client, &dsts, 3, false, Duration::from_millis(500))?);
+                seen.extend(t.connect_to(Node::Router, &dsts, 3, false, Duration::from_millis(500))?);
+            }
+            Ok(seen)
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        r.ip("-6 route add default dev ppp0 metric 1")?;
+        traffic.join().expect("the traffic thread")
+    })?;
+    assert!(all_blocked(&during), "while ppp0's default arrives: {during:?}");
     let blocked = |what: &str| -> Result<()> {
         let forwarded = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
         let router = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
@@ -3230,7 +3244,7 @@ fn as100_an_unmanaged_family_is_blocked_on_undeclared_interfaces() -> Result<()>
     ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::KillSwitchUnmanagedDefault);
     // IPv6 managed: the tail goes, nothing leaves through ppp0 either.
     f.reload_with(&ks_core_config(&[Family::V4, Family::V6]))?;
-    t.wait_for("the tail removed", Duration::from_secs(5), || Ok(tail()?.is_empty()))?;
+    t.wait_for("the tail removed", Duration::from_secs(30), || Ok(tail()?.is_empty()))?;
     let mark = egress.mark()?;
     let forwarded = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
     let router = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
@@ -3241,6 +3255,56 @@ fn as100_an_unmanaged_family_is_blocked_on_undeclared_interfaces() -> Result<()>
         &seen,
         &format!("IPv6 managed, overlay absent: forwarded {forwarded:?}, router {router:?}"),
     );
+    drop(f);
+    Ok(())
+}
+
+/// AS-100's exception case (FR-KS-6): an IPv6 path MTU exception cached
+/// under the undeclared line's preferred default before PolyWAN starts
+/// (provider C sends the router a Packet Too Big for a server) passes the
+/// tail's suppressing lookup as a /128; PolyWAN deletes it once the kill
+/// switch's artifacts are installed, and that destination is then blocked
+/// like the others.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as100_a_cached_exception_through_the_undeclared_line_is_deleted() -> Result<()> {
+    let t = build_with(testbed::topology::Options {
+        ipv6_leak_sink: false,
+        ..Default::default()
+    });
+    let r = t.router();
+    t.wait_for("ppp0's IPv6 default route", Duration::from_secs(30), || {
+        Ok(t.os_default_route(Uplink::C, Family::V6)?.is_some())
+    })?;
+    r.ip("-6 route add default dev ppp0 metric 1")?;
+    let own = r.sh("ip -6 -o addr show dev ppp0 scope global | awk '{print $4}' | cut -d/ -f1 | head -1")?;
+    let own = own.trim();
+    anyhow::ensure!(!own.is_empty(), "ppp0's global IPv6 address");
+    let server = servers(Family::V6, 1, 1, TCP_PORT)[0].clone();
+    let dst = testbed::plan::server(Family::V6, 1).to_string();
+    // A Packet Too Big about an echo from the router to the server.
+    t.ns(Uplink::C.provider()).sh(&format!(
+        r#"python3 - <<'EOF'
+import socket, struct
+src, dst = "{own}", "{dst}"
+a = lambda x: socket.inet_pton(socket.AF_INET6, x)
+inner = struct.pack("!IHBB", 6 << 28, 8, 58, 64) + a(src) + a(dst) + struct.pack("!BBHHH", 128, 0, 0, 1, 1)
+s = socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6)
+s.sendto(struct.pack("!BBHI", 2, 0, 0, 1300) + inner, (src, 0))
+EOF"#
+    ))?;
+    let cached = || -> Result<bool> { Ok(r.sh("ip -6 route show cache")?.contains(&dst)) };
+    t.wait_for("the exception cached", Duration::from_secs(3), cached)
+        .with_context(|| {
+            r.sh("ip -6 route show cache; ip -6 route show default")
+                .unwrap_or_default()
+        })?;
+    let f = ks_core_start(&t, &ks_core_config(&[Family::V4]), &[Family::V4])?;
+    t.wait_for("the exception deleted", Duration::from_secs(30), || Ok(!cached()?))
+        .with_context(|| format!("{}\n{}", r.sh("ip -6 route show cache").unwrap_or_default(), f.log()))?;
+    f.wait_log(&t, "deleted the cached IPv6 routes to", 1, Duration::from_secs(5))?;
+    let c = t.connect_to(Node::Router, &[server], 3, false, Duration::from_secs(2))?;
+    assert!(all_blocked(&c), "the server once cached: {c:?}");
     drop(f);
     Ok(())
 }

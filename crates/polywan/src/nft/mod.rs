@@ -17,9 +17,9 @@ use crate::config::Resolved;
 use crate::model::{Family, UplinkId};
 
 pub use generate::{
-    EvidenceSet, REJECTING, Stage, evidence_counter, evidence_set_name, evidence_sets, generate, kill_switch_counter,
-    local_counter, parse_kill_switch_counter, parse_record_set, portal_set, record_set as record_set_name,
-    transport_masks,
+    EvidenceSet, KS_POST, REJECTING, Stage, evidence_counter, evidence_set_name, evidence_sets, generate,
+    kill_switch_counter, local_counter, parse_kill_switch_counter, parse_record_set, portal_set,
+    record_set as record_set_name, transport_masks,
 };
 pub use repr::{
     AddrType, Base, Chain, ChainType, Counter, CtState, Direction, EVIDENCE_SIZE, EVIDENCE_TIMEOUT_S, Element, Field,

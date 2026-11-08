@@ -122,10 +122,15 @@ impl Exception {
     }
 }
 
+/// How long a sweep may take before the daemon gives up on it.
+pub const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// What a sweep did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Swept {
     pub deleted: Vec<Ipv6Addr>,
+    /// The deletions the kernel refused, with its error.
+    pub failed: Vec<String>,
     /// Selected exceptions still listed by the verifying dump (re-created
     /// meanwhile, or not deleted).
     pub left: Vec<Ipv6Addr>,
@@ -143,10 +148,19 @@ async fn dump(client: &Client, cloned: bool, oif: Option<u32>) -> Result<Vec<Rou
     if let Some(i) = oif {
         filter.attributes.push(RouteAttribute::Oif(i));
     }
-    let dump = client
-        .dump(Message::Route(RouteNetlinkMessage::GetRoute(filter)))
-        .await
-        .map_err(|e| format!("listing the main table's IPv6 routes: {e}"))?;
+    let request = Message::Route(RouteNetlinkMessage::GetRoute(filter));
+    let read = |request| async {
+        client
+            .dump(request)
+            .await
+            .map_err(|e| format!("listing the main table's IPv6 routes: {e}"))
+    };
+    let mut dump = read(request.clone()).await?;
+    // A dump the kernel interrupted (the table changed meanwhile) is read
+    // once more.
+    if dump.interrupted {
+        dump = read(request).await?;
+    }
     Ok(dump
         .into_routing()
         .filter_map(|m| match m {
@@ -207,7 +221,9 @@ pub async fn sweep(scope: Scope) -> Result<Swept, String> {
             Ok(()) => swept.deleted.push(e.destination),
             // Gone meanwhile (expired, or its parent removed).
             Err(k) if k.errno == ESRCH || k.errno == ENOENT => {}
-            Err(k) => return Err(format!("deleting the cached route to {}: {k}", e.destination)),
+            Err(k) => swept
+                .failed
+                .push(format!("deleting the cached route to {}: {k}", e.destination)),
         }
     }
     swept.left = selected(&client, &covered)
@@ -217,6 +233,14 @@ pub async fn sweep(scope: Scope) -> Result<Swept, String> {
         .collect();
     swept.deleted.retain(|d| !swept.left.contains(d));
     Ok(swept)
+}
+
+/// At most ten destinations for a log line, then their count.
+pub fn few(v: &[Ipv6Addr]) -> String {
+    match v.len() {
+        n if n <= 10 => crate::detect::list(v),
+        n => format!("{} and {} more", crate::detect::list(&v[..10]), n - 10),
+    }
 }
 
 #[cfg(test)]

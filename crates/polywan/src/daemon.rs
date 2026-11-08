@@ -1169,6 +1169,10 @@ struct Daemon {
     /// reload and at each full reconciliation while the kill switch is on.
     exceptions_flight: Option<u64>,
     exceptions_due: bool,
+    /// The sweep's scope, and whether every tail was in place, at the last
+    /// pass.
+    exceptions_scope: crate::exceptions::Scope,
+    tail_complete: bool,
     /// The table last applied and the assignments it holds.
     nft_applied: Option<(Arc<nft::Table>, BTreeSet<Assignment>)>,
     /// External mode (PK10-R13, R14): the derivation the loaded table last
@@ -1972,6 +1976,8 @@ pub async fn run(opts: Options) -> Result<()> {
         sockets_due: true,
         exceptions_flight: None,
         exceptions_due: true,
+        exceptions_scope: crate::exceptions::Scope::default(),
+        tail_complete: false,
         nft_applied: None,
         external_matched: None,
         external_lapsed: None,
@@ -8230,27 +8236,35 @@ impl Daemon {
             self.exceptions_due = false;
             return;
         }
-        if !self.exceptions_due || self.exceptions_flight.is_some() {
-            return;
-        }
-        let stages = self.cfg.firewall.mode != FirewallMode::Managed
-            || matches!(&self.nft_applied, Some((t, _)) if !self.nft_missing && t.chains.iter().any(|c| c.name == "ks_post"));
         let protocol = self.protocol;
         let tail = Family::ALL
             .into_iter()
             .filter(|f| self.cfg.has_tail(*f))
             .flat_map(Layout::tail_rules)
             .all(|r| self.system.rules.iter().any(|o| o.is(&r, protocol)));
+        // A tail completed again (installed, repaired after another
+        // program's deletion) or a change of the scope owes a sweep, for
+        // the exceptions made meanwhile. An uplink identified by
+        // `permanent_mac` and not identified yet counts as undeclared,
+        // inside FR-FW-5's window.
+        let scope = crate::exceptions::Scope::of(&self.cfg, &self.identification, &self.system);
+        if (tail && !self.tail_complete) || scope != self.exceptions_scope {
+            self.exceptions_due = true;
+        }
+        self.tail_complete = tail;
+        self.exceptions_scope = scope.clone();
+        if !self.exceptions_due || self.exceptions_flight.is_some() {
+            return;
+        }
+        let stages = self.cfg.firewall.mode != FirewallMode::Managed
+            || matches!(&self.nft_applied, Some((t, _)) if !self.nft_missing && t.chains.iter().any(|c| c.name == nft::KS_POST));
         if !stages || !tail {
             return;
         }
         let seq = self.next_seq();
         self.exceptions_due = false;
         self.exceptions_flight = Some(seq);
-        self.lanes.exceptions(
-            seq,
-            crate::exceptions::Scope::of(&self.cfg, &self.identification, &self.system),
-        );
+        self.lanes.exceptions(seq, scope);
     }
 
     /// The deletion's outcome (FR-KS-6); a failure is retried at the next
@@ -8265,14 +8279,17 @@ impl Daemon {
                 if !s.deleted.is_empty() {
                     info!(
                         "kill switch: deleted the cached IPv6 routes to {} through interfaces that are not lines (FR-KS-6)",
-                        crate::detect::list(&s.deleted)
+                        crate::exceptions::few(&s.deleted)
                     );
                 }
                 if !s.left.is_empty() {
                     debug!(
                         "kill switch: cached IPv6 routes to {} still listed after their deletion",
-                        crate::detect::list(&s.left)
+                        crate::exceptions::few(&s.left)
                     );
+                }
+                for e in &s.failed {
+                    warn!("kill switch: {e}");
                 }
             }
             Err(e) => warn!("kill switch: {e}"),

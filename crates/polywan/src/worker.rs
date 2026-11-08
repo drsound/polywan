@@ -631,7 +631,9 @@ impl Lanes {
     pub fn exceptions(&self, seq: u64, scope: crate::exceptions::Scope) {
         let done = self.done.clone();
         self.handle.spawn(async move {
-            let result = crate::exceptions::sweep(scope).await;
+            let result = tokio::time::timeout(crate::exceptions::DEADLINE, crate::exceptions::sweep(scope))
+                .await
+                .unwrap_or_else(|_| Err("the deletion of cached IPv6 routes did not finish in time".into()));
             let _ = done.send(Done::Exceptions { seq, result }.into()).await;
         });
     }
