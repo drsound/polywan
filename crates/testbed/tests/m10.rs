@@ -585,9 +585,12 @@ fn as85_failures_are_retried_until_accepted_as_one_backlog() -> Result<()> {
             .map(|k| Duration::from_millis(::polywan::mail::queue::retry_point(k) * 200))
             .find(|p| *p > ended)
             .expect("a later point");
+        // The log's stamp of a failure follows the instant the daemon
+        // schedules from by up to a millisecond (seen: a retry 0.5 ms
+        // "early"): 5 ms of slack before the point.
         let since = after(c.at, first);
         assert!(
-            since >= point && since < point + LATE,
+            since + Duration::from_millis(5) >= point && since < point + LATE,
             "retry {i}: {since:?} after the first failure, expected {point:?} (the previous attempt ended at {ended:?})\n{}",
             ctx()
         );
