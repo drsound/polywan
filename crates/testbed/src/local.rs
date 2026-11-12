@@ -36,7 +36,11 @@ pub struct Local {
     pub uid: u32,
     pub gid: u32,
     /// Path of the cgroup relative to the run's cgroup root, for example
-    /// `user.slice/user-1000.slice/session-1.scope`.
+    /// `user.slice/user-1000.slice/session-1.scope`; or, beginning with
+    /// `/`, a control group as systemd names it (`ControlGroup`, a path
+    /// below the hierarchy's root), such as a transient unit's of
+    /// [`Topology::start_service`] or a cgroup below it (created if
+    /// needed: the unit is delegated).
     pub cgroup: Option<String>,
 }
 
@@ -158,6 +162,7 @@ impl Topology {
     /// as script text.
     pub fn command_as(&self, node: Node, local: &Local, program: &str) -> Result<Command> {
         let ns = match &local.cgroup {
+            Some(c) if c.starts_with('/') => self.ns(node).joining(system_cgroup(c)?.join("cgroup.procs")),
             Some(c) => self.ns(node).joining(self.cgroup(c)?.join("cgroup.procs")),
             None => self.ns(node),
         };
@@ -180,6 +185,154 @@ impl Topology {
     }
 }
 
+/// The directory of the control group `path` as systemd names it (a path
+/// below the hierarchy's root, without `..`), created if needed.
+pub fn system_cgroup(path: &str) -> Result<PathBuf> {
+    let rel = path.trim_start_matches('/');
+    for c in Path::new(rel).components() {
+        if !matches!(c, Component::Normal(_)) {
+            bail!("control group {path:?} must be absolute and without `..`");
+        }
+    }
+    let dir = cgroup2_mount()?.join(rel);
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(dir)
+}
+
+/// The prefix of this run's transient services ([`Topology::start_service`]).
+fn service_prefix(run_id: &str) -> String {
+    format!("{}-", unit_name(run_id))
+}
+
+/// The prefix of this run's slices: without `-`, which nests slices.
+fn slice_prefix(run_id: &str) -> String {
+    format!("pwtb{run_id}")
+}
+
+impl Topology {
+    /// The name of this run's transient service `name`.
+    pub fn service_name(&self, name: &str) -> String {
+        format!("{}{name}.service", service_prefix(self.run_id()))
+    }
+
+    /// The name of this run's slice `name`; a `-` in `name` nests it below
+    /// the slice named by what precedes it (systemd's slice naming).
+    pub fn slice_name(&self, name: &str) -> String {
+        format!("{}{name}.slice", slice_prefix(self.run_id()))
+    }
+
+    /// Starts this run's transient system service `name` (`sleep
+    /// infinity`, delegated, in `slice` when given: a name of
+    /// [`Topology::slice_name`]) and returns its control group as systemd
+    /// names it, for groups selected by `unit` (AS-88). The run's cgroup
+    /// record is made first, so that teardown stops the run's services and
+    /// slices.
+    pub fn start_service(&self, name: &str, slice: Option<&str>) -> Result<String> {
+        anyhow::ensure!(systemd_is_init(), "transient services need systemd as PID 1");
+        self.cgroup_root()?;
+        let unit = self.service_name(name);
+        let mut args = vec![
+            format!("--unit={unit}"),
+            "--property=Delegate=yes".to_owned(),
+            "--collect".to_owned(),
+            "--quiet".to_owned(),
+        ];
+        args.extend(slice.map(|s| format!("--slice={s}")));
+        args.extend(["sleep".to_owned(), "infinity".to_owned()]);
+        netns::host("systemd-run", &args)?;
+        self.control_group(&unit)
+    }
+
+    /// The control group systemd reports for `unit`, waited for up to 5 s.
+    pub fn control_group(&self, unit: &str) -> Result<String> {
+        let mut group = String::new();
+        self.wait_for(&format!("the control group of {unit}"), Duration::from_secs(5), || {
+            group = netns::host("systemctl", ["show", "-P", "ControlGroup", unit])?
+                .trim()
+                .to_owned();
+            Ok(!group.is_empty())
+        })?;
+        Ok(group)
+    }
+
+    /// `systemctl VERB UNIT`.
+    pub fn systemctl(&self, verb: &str, unit: &str) -> Result<String> {
+        netns::host("systemctl", [verb, unit])
+    }
+
+    /// The group pins' directory of this run (`POLYWAN_TEST_PIN_DIR`),
+    /// apart from PolyWAN's own and other runs'.
+    pub fn pin_dir(&self) -> PathBuf {
+        pin_dir(self.run_id())
+    }
+}
+
+/// Where the host's control group and BPF file systems are bound for this
+/// run ([`Topology::host_mounts`]).
+fn mounts_dir(run_id: &str) -> PathBuf {
+    PathBuf::from(format!("/run/polywan-testbed-mnt/{run_id}"))
+}
+
+/// The host's file systems a daemon with groups needs, `/sys/fs/X` bound
+/// at `mounts_dir/X`.
+const HOST_MOUNTS: [&str; 2] = ["cgroup", "bpf"];
+
+impl Topology {
+    /// Binds the host's `/sys/fs/cgroup` and `/sys/fs/bpf` below a
+    /// directory of this run (once) and returns it: `ip netns exec` mounts
+    /// a fresh `/sys`, where a command binds them back from there (a bind
+    /// through `/proc/1/root` would reach the fresh `/sys` instead, and a
+    /// new BPF file system would be another instance, without the pins).
+    pub fn host_mounts(&self) -> Result<PathBuf> {
+        let base = mounts_dir(self.run_id());
+        for fs_ in HOST_MOUNTS {
+            let dir = base.join(fs_);
+            fs::create_dir_all(&dir)?;
+            if netns::host("mountpoint", ["-q", &dir.to_string_lossy()]).is_err() {
+                netns::host("mount", ["--bind", &format!("/sys/fs/{fs_}"), &dir.to_string_lossy()])?;
+            }
+        }
+        Ok(base)
+    }
+}
+
+/// Unbinds the run's host mounts and removes their directories (never
+/// recursively: a still-mounted directory is a control group or the pins).
+pub(crate) fn teardown_mounts(run_id: &str) -> Result<()> {
+    let base = mounts_dir(run_id);
+    if !base.exists() {
+        return Ok(());
+    }
+    for fs_ in HOST_MOUNTS {
+        let dir = base.join(fs_);
+        if !dir.exists() {
+            continue;
+        }
+        if netns::host("mountpoint", ["-q", &dir.to_string_lossy()]).is_ok() {
+            netns::host("umount", ["-l", &dir.to_string_lossy()])?;
+        }
+        fs::remove_dir(&dir).with_context(|| format!("removing {}", dir.display()))?;
+    }
+    fs::remove_dir(&base).with_context(|| format!("removing {}", base.display()))
+}
+
+fn pin_dir(run_id: &str) -> PathBuf {
+    PathBuf::from(format!("/sys/fs/bpf/polywan-tb-{run_id}"))
+}
+
+/// Removes this run's pin directory: its files (unpinning a link detaches
+/// it once nothing else holds it) and the directory.
+pub(crate) fn teardown_pins(run_id: &str) -> Result<()> {
+    let dir = pin_dir(run_id);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Ok(());
+    };
+    for e in entries.flatten() {
+        fs::remove_file(e.path()).with_context(|| format!("removing {}", e.path().display()))?;
+    }
+    fs::remove_dir(&dir).with_context(|| format!("removing {}", dir.display()))
+}
+
 /// Stops the run's delegated unit, then kills the processes left in the
 /// recorded cgroup root (without systemd, or a unit that did not stop) and
 /// removes the directories, bottom-up. Called by `destroy` after the
@@ -191,6 +344,23 @@ pub(crate) fn teardown_cgroups(run_id: &str, run_dir: &Path) -> Result<()> {
         return Ok(());
     }
     let unit = unit_name(run_id);
+    if systemd_is_init() {
+        // The run's transient services and slices (`start_service`):
+        // patterns match loaded units only, and none may be left.
+        let services = format!("{}*.service", service_prefix(run_id));
+        let slices = format!("{}*.slice", slice_prefix(run_id));
+        // A unit collected meanwhile fails the stop: what counts is that
+        // none is left.
+        let _ = netns::host("systemctl", ["stop", &services, &slices]);
+        let _ = netns::host("systemctl", ["reset-failed", &services]);
+        let left = netns::host(
+            "systemctl",
+            ["list-units", "--all", "--plain", "--no-legend", &services, &slices],
+        )?;
+        if !left.trim().is_empty() {
+            bail!("the run's units are left: {}", left.trim());
+        }
+    }
     if systemd_is_init() && netns::host("systemctl", ["stop", &format!("{unit}.service")]).is_err() {
         // Failing to stop a unit that does not exist is fine; any other
         // failure keeps the record for a retry.

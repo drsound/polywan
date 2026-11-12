@@ -27,8 +27,6 @@ pub const RUN: &str = "run.json";
 pub const LOCK_PATH: &str = "/run/polywan/lock";
 /// In the runtime directory, the lock's (IMPL-5).
 pub const STATE_DIR_RECORD: &str = "state-dir";
-/// Where PolyWAN pins its group programs' links (§12, FR-GRP-1).
-pub const PIN_DIR: &str = "/sys/fs/bpf/polywan";
 
 /// The state directory.
 #[derive(Clone, Debug)]

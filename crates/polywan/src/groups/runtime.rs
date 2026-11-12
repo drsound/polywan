@@ -744,7 +744,7 @@ impl<K: Kernel> Task<K> {
             Err(e) => {
                 // An unreadable directory: retried; nothing is attached
                 // before the inventory, so that no pin is duplicated.
-                self.record_error = Some(format!("{}: {e}", pins::DIR));
+                self.record_error = Some(format!("{}: {e}", pins::dir().display()));
                 self.schedule_retry();
                 return;
             }
@@ -1153,7 +1153,7 @@ impl<K: Kernel> Task<K> {
         let inv = self
             .k(|k| k.inventory())
             .await
-            .map_err(|e| format!("{}: {e}", pins::DIR))?;
+            .map_err(|e| format!("{}: {e}", pins::dir().display()))?;
         let mut failed = Vec::new();
         for (_, path) in inv.pins {
             if !self.unlink(path.clone()).await {
@@ -1273,6 +1273,14 @@ impl<K: Kernel> Task<K> {
     }
 
     fn publish(&mut self) -> Option<Published> {
+        // Until the manager's connection gives its first outcome (within
+        // its call deadline), nothing is published: a start would
+        // otherwise show every service unattached for an unanswered
+        // manager, and the status `degraded`, for the moment the
+        // connection takes.
+        if self.setup.has_units() && !self.setup.bus_missing && self.units.is_none() {
+            return None;
+        }
         let snapshot = self.snapshot();
         if self.last.as_ref() == Some(&snapshot) && self.new_failures.is_empty() {
             return None;

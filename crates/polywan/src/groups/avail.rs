@@ -195,7 +195,7 @@ fn test(program: Option<(u32, u32)>) -> Groups {
             "the link does not report the control group it was attached to".into(),
         );
     }
-    let path = std::path::Path::new(pins::DIR).join(Name::Test(me).to_string());
+    let path = pins::dir().join(Name::Test(me).to_string());
     let pinned = match link.pin(&path) {
         Ok(p) => p,
         Err(e) => return transient(&e.to_string()),
@@ -294,6 +294,16 @@ pub struct Outcome {
     pub groups: Option<Groups>,
 }
 
+/// The child's environment: none, but with the test hooks the pin
+/// directory's (the child pins its inert link there).
+fn child_env() -> Vec<(String, String)> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(d) = std::env::var_os("POLYWAN_TEST_PIN_DIR") {
+        return vec![("POLYWAN_TEST_PIN_DIR".into(), d.to_string_lossy().into_owned())];
+    }
+    Vec::new()
+}
+
 /// Runs the child under this process's sandbox and reads its report;
 /// `program` is the generated program to verify (`None`: only whether
 /// `bpf` is allowed). Abandoned test pins, this child's included when it
@@ -313,7 +323,7 @@ pub async fn run(program: Option<(FwMask, FieldValue)>) -> Outcome {
         // The running binary, also after an upgrade replaced the file.
         program: "/proc/self/exe".into(),
         args,
-        env: Vec::new(),
+        env: child_env(),
         uid: 0,
         gid: 0,
         input: Vec::new(),

@@ -1422,7 +1422,7 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             name,
             config,
         } => {
-            let result = forget(dir, &mut manifest, kind, &name, &config, Path::new(state::PIN_DIR));
+            let result = forget(dir, &mut manifest, kind, &name, &config, crate::groups::pins::dir());
             let report = Done::Forgotten {
                 seq,
                 result,

@@ -77,7 +77,7 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
     // FR-GRP-1, FR-REC-4: every pin, with or without a manifest; files
     // that are not PolyWAN's stay (INV-7).
     test_hooks::step("remove the group pins").map_err(|e| anyhow!(e))?;
-    remove_pins(std::path::Path::new(crate::groups::pins::DIR))?;
+    remove_pins(crate::groups::pins::dir())?;
     test_hooks::step("restore sysctls").map_err(|e| anyhow!(e))?;
     if let Some(m) = &manifest {
         let mut failed = Vec::new();

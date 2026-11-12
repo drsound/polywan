@@ -60,6 +60,13 @@ pub fn tailscale_socket(default: &str) -> std::path::PathBuf {
     std::env::var_os("POLYWAN_TEST_TAILSCALE_SOCKET").map_or_else(|| default.into(), Into::into)
 }
 
+/// `POLYWAN_TEST_PIN_DIR`: the group pins' directory instead of `default`,
+/// so that scenarios running side by side keep their pins apart.
+#[cfg(feature = "test-hooks")]
+pub fn pin_dir(default: &str) -> std::path::PathBuf {
+    std::env::var_os("POLYWAN_TEST_PIN_DIR").map_or_else(|| default.into(), Into::into)
+}
+
 /// `POLYWAN_TEST_MANAGERS`: a control file holding the managers' view as
 /// JSON, which the managers' reader reads instead of the system bus
 /// (design note 12 D11, Fable PK12-F11): namespace scenarios run no bus.

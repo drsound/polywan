@@ -1600,6 +1600,12 @@ pub fn destroy_protecting(run_id: &str, work_root: &Path, init: NsId) -> Result<
         errors.push(format!("{e:#}"));
         keep_dir = true;
     }
+    if let Err(e) = crate::local::teardown_pins(run_id) {
+        errors.push(format!("{e:#}"));
+    }
+    if let Err(e) = crate::local::teardown_mounts(run_id) {
+        errors.push(format!("{e:#}"));
+    }
     // Before the owned namespaces go: NICs moved into them come back. Not
     // while the helpers may still run on the lines.
     // The record's network entries are undone in the namespace the router

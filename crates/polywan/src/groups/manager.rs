@@ -71,6 +71,12 @@ pub struct Unit {
     /// (`/system.slice/NAME.service`); `None` when the manager reports
     /// none (empty: not attachable now, never the root).
     pub control_group: Option<String>,
+    /// The kernel's ID of that control group as the manager reports it
+    /// (`ControlGroupId`, 0 when it reports none): never an identity (it
+    /// can be stale, FR-GRP-1), only what tells a control group recreated
+    /// at the same path, so that a restart is published although the path
+    /// and the state read the same.
+    pub control_group_id: u64,
 }
 
 impl Unit {
@@ -206,14 +212,15 @@ async fn resolve(c: &zbus::Connection, name: &str) -> Result<(String, Unit), Str
     let names: Vec<String> = within(name, unit.get_property("Names")).await?;
     let load_state: String = within(name, unit.get_property("LoadState")).await?;
     let active_state: String = within(name, unit.get_property("ActiveState")).await?;
-    let control_group = match typed_interface(&id) {
+    let (control_group, control_group_id) = match typed_interface(&id) {
         Some(interface) if load_state != "not-found" => {
             let typed = within(name, proxy(c, path.as_str(), interface)).await?;
             let cg: String = within(name, typed.get_property("ControlGroup")).await?;
+            let cg_id: u64 = within(name, typed.get_property("ControlGroupId")).await.unwrap_or(0);
             // Empty or the root: not attachable now (FR-GRP-1).
-            (!cg.is_empty() && cg != "/").then_some(cg)
+            ((!cg.is_empty() && cg != "/").then_some(cg), cg_id)
         }
-        _ => None,
+        _ => (None, 0),
     };
     Ok((
         path.as_str().to_owned(),
@@ -223,6 +230,7 @@ async fn resolve(c: &zbus::Connection, name: &str) -> Result<(String, Unit), Str
             load_state,
             active_state,
             control_group,
+            control_group_id,
         },
     ))
 }
@@ -563,6 +571,7 @@ mod tests {
             load_state: "loaded".into(),
             active_state: "active".into(),
             control_group: Some(format!("/system.slice/{id}")),
+            control_group_id: 0,
         })
     }
 

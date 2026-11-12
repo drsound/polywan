@@ -33,7 +33,7 @@ fn facts(cgroup_id: u64, tag: u64) -> Facts {
 }
 
 fn pin_path(group: u8, id: u64) -> PathBuf {
-    Path::new(pins::DIR).join(
+    pins::dir().join(
         Name::Group {
             group: Number::new(group).unwrap(),
             cgroup_id: id,
@@ -136,6 +136,7 @@ fn running(id: &str, cg: Option<&str>) -> Result<Unit, String> {
         load_state: "loaded".into(),
         active_state: if cg.is_some() { "active" } else { "inactive" }.into(),
         control_group: cg.map(str::to_owned),
+        control_group_id: 0,
     })
 }
 

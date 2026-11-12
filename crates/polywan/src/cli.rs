@@ -850,7 +850,7 @@ async fn forget_offline(
         .manifest()
         .map_err(|e| anyhow::anyhow!(crate::state::unrecognised_coded(&e)))?
         .ok_or_else(|| anyhow::anyhow!("no manifest in {}: nothing is recorded", cfg.state_dir.display()))?;
-    let mut answer = crate::worker::forget(&dir, &mut m, kind, name, &cfg, Path::new(crate::state::PIN_DIR))
+    let mut answer = crate::worker::forget(&dir, &mut m, kind, name, &cfg, crate::groups::pins::dir())
         .map_err(|(code, e)| anyhow::anyhow!("forget {} {name}: {}: {e}", kind.word(), code.as_str()))?;
     let pending = m.pending_clears.iter().find(|p| p.key == name).cloned();
     if let (crate::config::BindingKind::Uplink, Some(p), None) = (kind, pending, &answer.reason) {

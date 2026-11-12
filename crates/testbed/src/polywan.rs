@@ -331,6 +331,30 @@ impl Polywan {
         self.unit = None;
     }
 
+    /// Prepares the daemon and its CLI for groups (AS-88): this run's own
+    /// pin directory ([`Topology::pin_dir`], `POLYWAN_TEST_PIN_DIR`), and
+    /// the host's control group and BPF file systems in their mount
+    /// namespace, which `ip netns exec` hides by mounting a fresh `/sys`:
+    /// a wrapper binds them back from [`Topology::host_mounts`] before it
+    /// runs the binary, so that pins persist across the daemon's starts
+    /// and the host sees them. The daemon runs as a child of the test: the
+    /// sandbox's own cases run under the unit.
+    pub fn use_groups(&mut self, t: &Topology) -> Result<()> {
+        self.direct();
+        self.set_env("POLYWAN_TEST_PIN_DIR", &t.pin_dir().display().to_string());
+        let base = t.host_mounts()?;
+        let wrapper = t.exec_dir()?.join("polywan-groups.sh");
+        let script = format!(
+            "#!/bin/sh\nset -e\nfor d in cgroup bpf; do\n  mount --bind '{}'/$d /sys/fs/$d\ndone\nexec '{}' \"$@\"\n",
+            base.display(),
+            self.bin.display()
+        );
+        fs::write(&wrapper, script)?;
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
+        self.bin = wrapper;
+        Ok(())
+    }
+
     /// The drop-in and start options of the next starts under the unit.
     pub fn set_unit_options(&mut self, options: crate::unit::UnitOptions) {
         self.unit_options = options;

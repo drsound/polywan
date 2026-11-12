@@ -232,7 +232,11 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             Code::ForeignBpfPin,
             Severity::Warning,
             Object::daemon(),
-            format!("{} file(s) in {} are not PolyWAN's", s.foreign.len(), super::pins::DIR),
+            format!(
+                "{} file(s) in {} are not PolyWAN's",
+                s.foreign.len(),
+                super::pins::dir().display()
+            ),
             format!(
                 "Remove them if nothing of yours uses them: PolyWAN leaves them alone. Found at startup: {}.",
                 s.foreign.join(", ")

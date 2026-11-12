@@ -31,6 +31,19 @@ pub const BPFFS: &str = "/sys/fs/bpf";
 /// PolyWAN's pins (root, 0700).
 pub const DIR: &str = "/sys/fs/bpf/polywan";
 
+/// The pin directory: [`DIR`], or with the test hooks the one
+/// `POLYWAN_TEST_PIN_DIR` names, so that scenarios running side by side
+/// keep their pins apart.
+pub fn dir() -> &'static Path {
+    #[cfg(feature = "test-hooks")]
+    {
+        static DIR_: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        DIR_.get_or_init(|| crate::test_hooks::pin_dir(DIR))
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    Path::new(DIR)
+}
+
 /// `BPF_CGROUP_INET_SOCK_CREATE` (uapi `enum bpf_attach_type`).
 pub const ATTACH_SOCK_CREATE: u32 = 2;
 
@@ -104,8 +117,8 @@ impl std::fmt::Display for DirError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DirError::NoBpffs => write!(f, "no BPF file system is mounted at {BPFFS}"),
-            DirError::NotOurs(why) => write!(f, "{DIR} {why}"),
-            DirError::Io(e) => write!(f, "{DIR}: {e}"),
+            DirError::NotOurs(why) => write!(f, "{} {why}", dir().display()),
+            DirError::Io(e) => write!(f, "{}: {e}", dir().display()),
         }
     }
 }
@@ -124,7 +137,7 @@ pub fn bpffs() -> Result<(), DirError> {
 /// Creates [`DIR`] (root, 0700) or checks the existing one, setting its
 /// mode back to 0700.
 pub fn ensure_dir() -> Result<(), DirError> {
-    ensure_dir_at(Path::new(DIR))
+    ensure_dir_at(dir())
 }
 
 fn ensure_dir_at(dir: &Path) -> Result<(), DirError> {
@@ -149,7 +162,7 @@ fn ensure_dir_at(dir: &Path) -> Result<(), DirError> {
 
 /// The contents of [`DIR`]; empty when it does not exist.
 pub fn inventory() -> io::Result<Inventory> {
-    inventory_at(Path::new(DIR))
+    inventory_at(dir())
 }
 
 pub fn inventory_at(dir: &Path) -> io::Result<Inventory> {
@@ -326,7 +339,7 @@ pub fn judge(name: &Name, facts: &Facts, expected: &Expected) -> Verdict {
 /// directory has inode `inode`, after checking from the link itself that
 /// it designates that directory. Returns the pin's path.
 pub fn pin_group(link: FdLink, group: Number, inode: u64) -> Result<PathBuf, String> {
-    pin_group_in(Path::new(DIR), link, group, inode)
+    pin_group_in(dir(), link, group, inode)
 }
 
 pub fn pin_group_in(dir: &Path, link: FdLink, group: Number, inode: u64) -> Result<PathBuf, String> {

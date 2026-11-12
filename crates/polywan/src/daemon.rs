@@ -2534,10 +2534,11 @@ async fn orphaned(system: &crate::system::System, layout: Layout, cfg: &Resolved
     }
     // PolyWAN's pins only: files that are not PolyWAN's are left alone
     // (INV-7).
-    match crate::groups::pins::inventory_at(Path::new(state::PIN_DIR)) {
+    let pins = crate::groups::pins::dir();
+    match crate::groups::pins::inventory_at(pins) {
         Ok(inv) if inv.pins.is_empty() => {}
-        Ok(_) => found.push(format!("pinned group links exist under {}", state::PIN_DIR)),
-        Err(e) => found.push(format!("{} cannot be listed: {e}", state::PIN_DIR)),
+        Ok(_) => found.push(format!("pinned group links exist under {}", pins.display())),
+        Err(e) => found.push(format!("{} cannot be listed: {e}", pins.display())),
     }
     let mut f = checks::Findings::default();
     if !found.is_empty() {

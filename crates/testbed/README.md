@@ -57,7 +57,7 @@ The router gets its uplink configuration the way an operating system would: `udh
 
 ## Running
 
-Requirements: Linux, root, msmtp (AS-34 under the unit; AppArmor's `apparmor_parser` for its enforced run where AppArmor is enabled), iproute2, `setpriv` (util-linux, for the local processes), `systemd-run` (where systemd is PID 1), nftables, dnsmasq (`dnsmasq-base`), `udhcpc`, `ppp`, `pppoe` (rp-pppoe), `kea-dhcp6` (`kea-dhcp6-server`, its service disabled), dhcpcd or ISC dhclient, `wireguard-tools`, `openvpn`, iputils `ping`, `tc`, the `veth`, `dummy`, `wireguard`, `tun`, `pppoe`, `sch_netem` and nftables NAT kernel modules; `jq` and `musl-tools` for `tests/vm/run-suite.sh`.
+Requirements: Linux, root, msmtp (AS-34 under the unit; AppArmor's `apparmor_parser` for its enforced run where AppArmor is enabled), iproute2, `setpriv` (util-linux, for the local processes), `systemd-run` (where systemd is PID 1), nftables, dnsmasq (`dnsmasq-base`), `udhcpc`, `ppp`, `pppoe` (rp-pppoe), `kea-dhcp6` (`kea-dhcp6-server`, its service disabled), dhcpcd or ISC dhclient, `wireguard-tools`, `openvpn`, iputils `ping`, `tc`, the `veth`, `dummy`, `wireguard`, `tun`, `pppoe`, `sch_netem` and nftables NAT kernel modules; `bpftool` (the group scenarios of `m11`); `jq` and `musl-tools` for `tests/vm/run-suite.sh`.
 
 Unit tests need nothing special: `cargo test`. The namespace tests are marked `#[ignore]` and need root:
 
