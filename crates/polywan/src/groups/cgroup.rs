@@ -1,0 +1,257 @@
+//! Control groups (FR-GRP-1, design note 14 D5): opening a control group's
+//! directory component by component, its identity (the directory's inode
+//! number, compared with a link's `cgroup_id`), the control group of a
+//! process and the process's own identity (PID and exact start time).
+//!
+//! Paths are the hierarchy-relative ones that `/proc/PID/cgroup` and the
+//! system manager's `ControlGroup` give (`/system.slice/x.service`); they
+//! are compared by components, never as strings (F3).
+
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+use nix::fcntl::{OFlag, openat};
+use nix::sys::stat::Mode;
+use nix::sys::statfs::{CGROUP2_SUPER_MAGIC, fstatfs};
+
+/// The unified hierarchy's mount point (cgroup v2, FR-GRP-1).
+pub const ROOT: &str = "/sys/fs/cgroup";
+
+/// The components of a hierarchy-relative path: `None` unless it is
+/// absolute and every component is a plain name (no empty, `.` or `..`
+/// component). The root is the empty list.
+pub fn components(path: &str) -> Option<Vec<&str>> {
+    let rest = path.strip_prefix('/')?;
+    if rest.is_empty() {
+        return Some(Vec::new());
+    }
+    let parts: Vec<&str> = rest.split('/').collect();
+    parts
+        .iter()
+        .all(|c| !c.is_empty() && *c != "." && *c != "..")
+        .then_some(parts)
+}
+
+/// Whether `path` is `ancestor` or below it, by components.
+pub fn at_or_below(path: &str, ancestor: &str) -> bool {
+    match (components(path), components(ancestor)) {
+        (Some(p), Some(a)) => p.len() >= a.len() && p[..a.len()] == a[..],
+        _ => false,
+    }
+}
+
+/// Whether `a` and `b` are the same control group or one is below the
+/// other (nested groups conflict, FR-CFG-15).
+pub fn nested(a: &str, b: &str) -> bool {
+    at_or_below(a, b) || at_or_below(b, a)
+}
+
+/// Whether a link's `cgroup_id` designates the control group whose
+/// directory has inode number `inode` (FR-GRP-1, D5): non-zero (the
+/// kernel reports 0 once the control group is gone) and equal to it, or,
+/// on a 32-bit kernel where the inode holds only the low 32 bits of the
+/// kernel's 64-bit ID, with its low half equal to it. Valid only within one
+/// inspection, while the directory is held open and the link reports a
+/// non-zero `cgroup_id`: both control groups are then alive, and the
+/// kernel never gives the low half of a live control group's ID to
+/// another. A stored ID is never compared alone.
+pub fn designates(inode: u64, cgroup_id: u64) -> bool {
+    cgroup_id != 0 && (inode == cgroup_id || (inode <= u64::from(u32::MAX) && inode == cgroup_id & 0xffff_ffff))
+}
+
+/// A control group's directory, held open: the attachment goes through
+/// this descriptor, and its inode number is the control group's identity
+/// for as long as it is open.
+#[derive(Debug)]
+pub struct Opened {
+    pub path: String,
+    pub dir: File,
+    pub inode: u64,
+}
+
+/// Why a control group cannot be opened.
+#[derive(Debug)]
+pub enum OpenError {
+    /// The unified hierarchy is not mounted at [`ROOT`] (cgroup v1 or
+    /// hybrid systems): groups are unavailable.
+    NotUnified,
+    /// The path is not a plain hierarchy-relative path, or is the root,
+    /// which is never attached ("not attachable now").
+    BadPath,
+    /// The directory does not exist (any more).
+    Gone,
+    Io(io::Error),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::NotUnified => write!(
+                f,
+                "the unified control group hierarchy (cgroup v2) is not mounted at {ROOT}"
+            ),
+            OpenError::BadPath => f.write_str("not a control group below the hierarchy's root"),
+            OpenError::Gone => f.write_str("the control group does not exist"),
+            OpenError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+fn open_root() -> Result<File, OpenError> {
+    let root = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OFlag::O_DIRECTORY.bits())
+        .open(ROOT)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => OpenError::NotUnified,
+            _ => OpenError::Io(e),
+        })?;
+    match fstatfs(&root) {
+        Ok(s) if s.filesystem_type() == CGROUP2_SUPER_MAGIC => Ok(root),
+        Ok(_) => Err(OpenError::NotUnified),
+        Err(e) => Err(OpenError::Io(e.into())),
+    }
+}
+
+/// Whether the unified hierarchy is mounted at [`ROOT`].
+pub fn unified() -> Result<(), OpenError> {
+    open_root().map(drop)
+}
+
+/// Opens the control group at `path` (hierarchy-relative), one component
+/// at a time without following symbolic links, and reads its identity.
+pub fn open(path: &str) -> Result<Opened, OpenError> {
+    let parts = components(path).ok_or(OpenError::BadPath)?;
+    if parts.is_empty() {
+        return Err(OpenError::BadPath);
+    }
+    let mut dir: std::os::fd::OwnedFd = open_root()?.into();
+    for part in &parts {
+        dir = openat(
+            &dir,
+            *part,
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|e| match e {
+            nix::errno::Errno::ENOENT | nix::errno::Errno::ENOTDIR | nix::errno::Errno::ELOOP => OpenError::Gone,
+            e => OpenError::Io(e.into()),
+        })?;
+    }
+    let dir = File::from(dir);
+    let inode = dir.metadata().map_err(OpenError::Io)?.ino();
+    Ok(Opened {
+        path: path.to_owned(),
+        dir,
+        inode,
+    })
+}
+
+/// The unified control group in a `/proc/PID/cgroup` text: `None` without
+/// a `0::` line, or for a control group already removed.
+pub fn parse_proc_cgroup(text: &str) -> Option<&str> {
+    let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
+    (!path.ends_with(" (deleted)") && components(path).is_some()).then_some(path)
+}
+
+/// A process, identified by its PID and exact start time, so that a later
+/// process with the same PID is another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Process {
+    pub pid: u32,
+    pub start: u64,
+}
+
+impl Process {
+    /// The process `pid` now, if it exists.
+    pub fn read(pid: u32) -> Option<Process> {
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        Some(Process {
+            pid,
+            start: crate::sockets::stat_start_time(&stat)?,
+        })
+    }
+
+    /// This process.
+    pub fn current() -> Option<Process> {
+        Process::read(std::process::id())
+    }
+
+    /// Whether the same process still exists.
+    pub fn alive(&self) -> bool {
+        Process::read(self.pid) == Some(*self)
+    }
+
+    /// Its unified control group, read while the same process still exists
+    /// (checked after the read, so that the answer is the process's).
+    pub fn cgroup(&self) -> Option<String> {
+        let text = std::fs::read_to_string(format!("/proc/{}/cgroup", self.pid)).ok()?;
+        let path = parse_proc_cgroup(&text)?.to_owned();
+        self.alive().then_some(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr_grp_1_paths_by_components() {
+        assert_eq!(components("/"), Some(vec![]));
+        assert_eq!(components("/a.slice/b.service"), Some(vec!["a.slice", "b.service"]));
+        for bad in ["", "a.slice", "/a//b", "/a/", "/a/../b", "/./a"] {
+            assert_eq!(components(bad), None, "{bad}");
+        }
+        assert!(at_or_below("/system.slice/x.service", "/system.slice"));
+        assert!(at_or_below("/system.slice", "/system.slice"));
+        // A string prefix is not a component prefix (F3).
+        assert!(!at_or_below("/system.slice2/x.service", "/system.slice"));
+        assert!(!at_or_below("/system.slice", "/system.slice/x.service"));
+        assert!(nested("/system.slice", "/system.slice/x.service"));
+        assert!(!nested("/a.slice", "/b.slice"));
+    }
+
+    /// D5 and its amendment: the full 64-bit ID, or its low half on a
+    /// 32-bit kernel; never a gone link (0).
+    #[test]
+    fn fr_grp_1_identity_rule() {
+        let id = 0x0000_0001_0000_2a2a;
+        assert!(designates(id, id));
+        assert!(designates(0x2a2a, id), "32-bit kernel: low half");
+        assert!(!designates(0x2a2b, id));
+        assert!(!designates(0, 0), "a gone control group designates nothing");
+        assert!(
+            !designates(0x1_0000_2a2a, 0x2_0000_2a2a),
+            "64-bit inode compares in full"
+        );
+        assert!(designates(4242, 4242));
+    }
+
+    #[test]
+    fn fr_grp_1_proc_cgroup() {
+        assert_eq!(
+            parse_proc_cgroup("0::/system.slice/m14.service\n"),
+            Some("/system.slice/m14.service")
+        );
+        let hybrid =
+            "12:pids:/system.slice/x.service\n1:name=systemd:/system.slice/x.service\n0::/system.slice/x.service\n";
+        assert_eq!(parse_proc_cgroup(hybrid), Some("/system.slice/x.service"));
+        assert_eq!(parse_proc_cgroup("0::/\n"), Some("/"));
+        assert_eq!(parse_proc_cgroup("0::/user.slice/gone.scope (deleted)\n"), None);
+        assert_eq!(parse_proc_cgroup("1:name=systemd:/x\n"), None);
+    }
+
+    #[test]
+    fn fr_grp_1_own_process_identity() {
+        let me = Process::current().unwrap();
+        assert!(me.alive());
+        let other = Process {
+            start: me.start + 1,
+            ..me
+        };
+        assert!(!other.alive(), "another start time is another process");
+    }
+}

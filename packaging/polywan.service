@@ -55,8 +55,11 @@ PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # CAP_SETUID and CAP_SETGID run hooks as notify.hook_user, CAP_KILL stops
 # their process groups, CAP_CHOWN gives the API sockets their groups.
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_KILL CAP_CHOWN
-SystemCallFilter=@system-service
+# CAP_BPF and the bpf system call load and attach the group programs and
+# pin their links in /sys/fs/bpf/polywan (either alone fails); without
+# them, groups are unavailable and say so.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_KILL CAP_CHOWN CAP_BPF
+SystemCallFilter=@system-service bpf
 
 [Install]
 WantedBy=multi-user.target

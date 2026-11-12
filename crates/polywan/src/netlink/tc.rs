@@ -20,6 +20,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::{Message, Notification, Subscription, attributes, dump_each, groups};
+use crate::groups::tcx::Gate as Tcx;
 
 pub const RTM_NEWQDISC: u16 = 36;
 pub const RTM_GETQDISC: u16 = 38;
@@ -374,8 +375,9 @@ fn egress_parents(qdiscs: &[TcRaw], classes: &[TcRaw]) -> Result<Vec<u32>, Strin
 /// and classes, then the filters of every egress parent, those of a
 /// shared block included (they come with the block's index instead of the
 /// device's, Codex PK11B-T56); at most [`OBJECTS_MAX`] objects, counted as
-/// they arrive (T62).
-pub async fn read(ifindex: u32, until: Instant) -> Result<Vec<Classifier>, String> {
+/// they arrive (T62); and its TCX egress programs, which are no
+/// traffic-control objects, under `tcx` (limit FW11, design note 14 D12).
+pub async fn read(ifindex: u32, until: Instant, tcx: Tcx) -> Result<Vec<Classifier>, String> {
     let mut count = 0usize;
     let mut dump = async |kind: u16, parent: u32| -> Result<Vec<TcRaw>, String> {
         let mut out = Vec::new();
@@ -414,25 +416,27 @@ pub async fn read(ifindex: u32, until: Instant) -> Result<Vec<Classifier>, Strin
     for p in egress_parents(&qdiscs, &classes)? {
         all.extend(dump(RTM_GETTFILTER, p).await?);
     }
-    classify(&all)
+    let mut found = classify(&all)?;
+    found.extend(crate::groups::tcx::egress(ifindex, tcx).await);
+    Ok(found)
 }
 
 /// One reading of the watched devices, by index.
 pub type Reading = BTreeMap<u32, Result<Vec<Classifier>, String>>;
 
 /// Reads every device of `watched` within [`READ_BUDGET`].
-async fn read_all(watched: &BTreeSet<u32>, until: Instant) -> Reading {
+async fn read_all(watched: &BTreeSet<u32>, until: Instant, tcx: Tcx) -> Reading {
     let mut out = Reading::new();
     for i in watched {
-        out.insert(*i, read(*i, until).await);
+        out.insert(*i, read(*i, until, tcx).await);
     }
     out
 }
 
 /// One reading of `watched` within [`READ_BUDGET`], outside a
 /// subscription (online `check-config`).
-pub async fn read_once(watched: &BTreeSet<u32>) -> Reading {
-    read_all(watched, Instant::now() + READ_BUDGET).await
+pub async fn read_once(watched: &BTreeSet<u32>, tcx: Tcx) -> Reading {
+    read_all(watched, Instant::now() + READ_BUDGET, tcx).await
 }
 
 /// The watched devices a notification queued up to the fence's marker
@@ -481,7 +485,7 @@ fn relevant(n: &Notification, watched: &BTreeSet<u32>) -> bool {
 /// a loss of notifications; notifications that arrive during a reading
 /// ask for the next. Returns when `send` fails or the State drops the
 /// sender of `watched`.
-async fn run<F, Fut>(receive_buffer: usize, mut watched: watch::Receiver<BTreeSet<u32>>, send: F)
+async fn run<F, Fut>(receive_buffer: usize, mut watched: watch::Receiver<BTreeSet<u32>>, tcx: Tcx, send: F)
 where
     F: Fn(Reading) -> Fut,
     Fut: std::future::Future<Output = bool>,
@@ -526,7 +530,7 @@ where
                     // unread, so that their known causes stay, and read
                     // again next (T63).
                     let until = Instant::now() + READ_BUDGET;
-                    let mut reading = read_all(&devices, until).await;
+                    let mut reading = read_all(&devices, until, tcx).await;
                     let mut lost = false;
                     for attempt in 1..=REREADS {
                         let changed = match changed_meanwhile(&mut sub, &devices) {
@@ -546,7 +550,7 @@ where
                             due = Some(Instant::now() + COALESCE);
                             break;
                         }
-                        reading.extend(read_all(&changed, until).await);
+                        reading.extend(read_all(&changed, until, tcx).await);
                     }
                     if !send(reading).await {
                         return;
@@ -582,6 +586,7 @@ impl Handle {
         receive_buffer: usize,
         generation: u64,
         watched: BTreeSet<u32>,
+        tcx: Tcx,
         send: F,
     ) -> Handle
     where
@@ -592,7 +597,7 @@ impl Handle {
         Handle {
             generation,
             watched: tx,
-            _task: crate::probe::AbortOnDrop(runtime.spawn(run(receive_buffer, rx, send))),
+            _task: crate::probe::AbortOnDrop(runtime.spawn(run(receive_buffer, rx, tcx, send))),
         }
     }
 

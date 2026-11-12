@@ -58,6 +58,12 @@ impl Release {
         }
     }
 
+    /// Whether the kernel can have TCX programs (`BPF_TCX_EGRESS`, Linux
+    /// 6.6; limit FW11, design note 14 C8).
+    pub fn tcx_possible(&self) -> bool {
+        self.version >= (6, 6, 0)
+    }
+
     /// Whether the release of a netfilter socket waits for the deferred
     /// destruction of the tables' objects only when some is queued, not
     /// while it already runs (FR-OFL-5 as amended, design note 11b session

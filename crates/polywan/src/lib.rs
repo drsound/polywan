@@ -31,6 +31,7 @@ pub mod exceptions;
 pub mod external;
 pub mod flows;
 pub mod forwarding;
+pub mod groups;
 pub mod health;
 pub mod heartbeat;
 pub mod hold;

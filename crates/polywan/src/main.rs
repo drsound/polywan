@@ -119,6 +119,12 @@ fn main() -> ExitCode {
                 socket,
             } => polywan::cli::portal_login(&socket, &uplink, length.as_deref(), end, json).await,
             Command::Events { follow, json, socket } => polywan::cli::events(&socket, follow, json).await,
+            Command::Internal {
+                command: polywan::args::Internal::GroupTest { bpf_only, mask, value },
+            } => {
+                polywan::groups::avail::child(bpf_only, mask.zip(value));
+                Ok(())
+            }
         }
     });
     match result {

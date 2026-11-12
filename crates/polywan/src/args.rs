@@ -207,6 +207,31 @@ pub enum Command {
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH)]
         config: PathBuf,
     },
+    /// PolyWAN's own child processes, never run by hand.
+    #[command(hide = true)]
+    Internal {
+        #[command(subcommand)]
+        command: Internal,
+    },
+}
+
+/// The subcommands the daemon runs as its own children.
+#[derive(Subcommand)]
+pub enum Internal {
+    /// The availability test of groups (FR-GRP-1, design note 14 D6): one
+    /// JSON line on standard output.
+    GroupTest {
+        /// Only whether the `bpf` system call is allowed here (offload
+        /// without groups, F1).
+        #[arg(long)]
+        bpf_only: bool,
+        /// The `fwmark_mask` of the program verified (with --value).
+        #[arg(long, value_parser = crate::groups::avail::parse_u32, requires = "value")]
+        mask: Option<u32>,
+        /// The PolyWAN field value of the program verified (with --mask).
+        #[arg(long, value_parser = crate::groups::avail::parse_u32, requires = "mask")]
+        value: Option<u32>,
+    },
 }
 
 /// `forget`'s KIND, from the words of [`config::BindingKind`].

@@ -1081,7 +1081,13 @@ async fn marked_sockets_are_read_through_the_kernels_filter() {
 async fn traffic_control_classifiers_by_mark_are_read() {
     use polywan::netlink::tc::{self, Verdict};
     private_netns();
-    let read = |index: u32| tc::read(index, tokio::time::Instant::now() + std::time::Duration::from_secs(2));
+    let read = |index: u32| {
+        tc::read(
+            index,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+            polywan::groups::tcx::Gate::Query,
+        )
+    };
     ip("link add tcd0 type dummy");
     let t = |args: &str| sh(&format!("tc {args}"));
     t("qdisc add dev tcd0 root handle 1: htb default 10");

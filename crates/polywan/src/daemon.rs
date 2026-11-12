@@ -2905,7 +2905,9 @@ async fn offload_checks(
         .filter(|l| stacks.contains(l.name.as_str()))
         .map(|l| l.index)
         .collect();
-    let reading = crate::netlink::tc::read_once(&watched).await;
+    // Online check-config runs outside the unit's sandbox, where no
+    // system-call filter can refuse `bpf`.
+    let reading = crate::netlink::tc::read_once(&watched, crate::groups::tcx::Gate::Query).await;
     let mut found = Vec::new();
     for (index, r) in &reading {
         let name = system
@@ -4761,6 +4763,9 @@ impl Daemon {
                     RECEIVE_BUFFER,
                     generation,
                     watched,
+                    // Until the availability child runs at startup (package
+                    // 14b), the daemon makes no bpf() call (F1).
+                    crate::groups::tcx::Gate::Untested,
                     move |r| {
                         let tx = tx.clone();
                         async move { tx.send(Item::Tc(generation, r)).await.is_ok() }

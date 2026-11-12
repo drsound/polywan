@@ -31,6 +31,10 @@ schema = ["dep:schemars"]
 
 [dependencies]
 anyhow.workspace = true
+# The group programs, their links and pins, through the safe API only
+# (IMPL-2, FR-GRP-1); 0.14 is the release S7a measured and the last one on
+# our MSRV (0.15 and later need Rust 1.98).
+aya = { version = "=0.14.0", default-features = false }
 clap.workspace = true
 futures-channel = "=0.3.34"
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
@@ -49,6 +53,9 @@ netlink-sys = { version = "=0.9.0", features = ["tokio_socket"] }
 # Account lookup, process-group signals, file flags and the clocks without
 # unsafe code in PolyWAN (IMPL-2).
 nix = { workspace = true, features = ["user", "signal", "fs", "process", "time"] }
+# The ELF writer that wraps the generated instructions for aya's loader
+# (S7a); the version aya 0.14 itself uses.
+object = { version = "=0.39.1", default-features = false, features = ["write", "elf", "std"] }
 schemars = { version = "1.2", optional = true, default-features = false, features = ["derive", "std"] }
 # The status snapshot is shared (rc); stored events are published as
 # they were serialised (raw_value).
@@ -57,7 +64,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "=0.10.9"
 socket2 = { version = "=0.6.5", features = ["all"] }
 tokio = { version = "1.53", features = ["rt", "rt-multi-thread", "macros", "time", "sync", "net", "process", "signal", "io-util"] }
-zbus = { version = "6.1", default-features = false, features = ["tokio", "proxy"] }
+zbus = { version = "6.1", default-features = false, features = ["tokio", "proxy", "p2p"] }
 toml.workspace = true
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
