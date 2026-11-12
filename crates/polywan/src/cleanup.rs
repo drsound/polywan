@@ -2,8 +2,8 @@
 //! union of the manifest and the configuration, in the reverse order of
 //! installation:
 //! nftables table, final guard, lookup rules in increasing precedence (each
-//! source guard before its source rule), class guards, routes, sysctls, and
-//! the manifest last.
+//! source guard before its source rule), class guards, routes, the group
+//! pins, sysctls, and the manifest last.
 
 use anyhow::{Context, Result, anyhow, bail};
 use tracing::info;
@@ -74,6 +74,10 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
         .await
         .map_err(|f| anyhow!("{}: {}", f.op, f.error))?;
     info!(operations = n, "removed PolyWAN's rules and routes");
+    // FR-GRP-1, FR-REC-4: every pin, with or without a manifest; files
+    // that are not PolyWAN's stay (INV-7).
+    test_hooks::step("remove the group pins").map_err(|e| anyhow!(e))?;
+    remove_pins(std::path::Path::new(crate::groups::pins::DIR))?;
     test_hooks::step("restore sysctls").map_err(|e| anyhow!(e))?;
     if let Some(m) = &manifest {
         let mut failed = Vec::new();
@@ -97,4 +101,23 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
     test_hooks::step("remove the state files and the manifest").map_err(|e| anyhow!(e))?;
     state_dir.remove_checkpoint().context("health checkpoint")?;
     state_dir.remove_manifest().context("manifest")
+}
+
+/// Removes every PolyWAN pin under `dir` (group links and abandoned test
+/// pins), by unlinking: the links detach with their last reference.
+pub fn remove_pins(dir: &std::path::Path) -> Result<()> {
+    let inv = crate::groups::pins::inventory_at(dir).with_context(|| format!("listing {}", dir.display()))?;
+    let mut failed = Vec::new();
+    for path in inv.pins.values() {
+        if let Err(e) = crate::groups::pins::remove(path) {
+            failed.push(format!("{}: {e}", path.display()));
+        }
+    }
+    if !inv.pins.is_empty() && failed.is_empty() {
+        info!(pins = inv.pins.len(), "removed the group pins");
+    }
+    if !failed.is_empty() {
+        bail!("removing the group pins: {}", failed.join("; "));
+    }
+    Ok(())
 }

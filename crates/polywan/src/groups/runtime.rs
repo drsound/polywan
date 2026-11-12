@@ -1,0 +1,1289 @@
+//! The groups task (FR-GRP-1, design note 14 D2, C2): one strictly serial
+//! task on the I/O runtime, never the routing executor, that owns the
+//! group programs, links and pins. It keeps the attachments the
+//! configuration and the system manager's resolutions call for, and
+//! publishes a [`Snapshot`] to the State (`inbox::Item::Groups`), which
+//! derives the status section, the findings, the events and the metrics.
+//!
+//! Its kernel and file-system work goes through [`Kernel`], each call in
+//! `spawn_blocking` and awaited before the next one, so that a command is
+//! never interleaved with another's attachment.
+//!
+//! - **Start.** The pins are inventoried before any is adopted or removed:
+//!   abandoned test pins are removed, files that are not PolyWAN's are left
+//!   and reported (`foreign_bpf_pin`), group pins wait for their group's
+//!   resolution. A pin is adopted only when its link is attached, as a
+//!   socket-creation link, to the control group resolved and opened for its
+//!   group now, running PolyWAN's program for the group's value now (D4);
+//!   a pin whose link cannot be read completely is kept and inspected again
+//!   ("coverage unknown"); the others are removed. An adopted pin without a
+//!   record is "coverage unknown" (D9).
+//! - **Reconciliation.** Each pass (a configuration, a resolution, a
+//!   retry, a full reconciliation) verifies the attachments kept (their
+//!   control group still the one resolved, by identity), removes those no
+//!   group needs any more before it makes new ones (capacity, D9), refuses
+//!   an attachment that would nest with another group's (the existing one
+//!   stays, `group_conflict`), and attaches through the opened directory:
+//!   attach, pin, record. A failure is reported once per control group and
+//!   cause and retried with exponential backoff from 1 s to 60 s (FR-REC-5).
+//! - **Availability.** Nothing is attached, inspected or loaded unless the
+//!   test's result is `available`; a missing feature removes the group pins
+//!   by unlinking only (no `bpf()` call, F1); a transient result keeps them
+//!   and the test is run again with the same backoff. Groups selected by
+//!   `unit` also need the system bus: without its socket they are
+//!   unavailable (their pins removed), while a bus or manager that does not
+//!   answer only suspends their reconciliation (the attachments stay).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
+
+use super::avail::{self, Missing};
+use super::cgroup::{self, OpenError, Opened};
+use super::manager::{Link, Manager, Unit, Units};
+use super::pins::{self, Expected, Inspection, Inventory, Name, Verdict};
+use super::program;
+use crate::doc::{AttachmentFailure, UnattachedReason};
+use crate::model::{FieldValue, FwMask, GroupKey, Number};
+
+/// At most this many control groups are attached at once (FR-GRP-1, an
+/// implementation bound).
+pub const CAPACITY: usize = 4096;
+
+/// The attachment record's file in the runtime directory (D9, IMPL-5).
+pub const RECORD: &str = "attachments.json";
+
+const BACKOFF_MIN: Duration = Duration::from_secs(1);
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+/// A group of the configuration, as the task needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupSpec {
+    pub key: GroupKey,
+    pub number: Number,
+    /// Whether a policy selecting the group is terminal.
+    pub terminal: bool,
+}
+
+impl GroupSpec {
+    /// The unit a `unit` group names.
+    pub fn unit(&self) -> Option<&str> {
+        match &self.key {
+            GroupKey::Unit(u) => Some(u),
+            _ => None,
+        }
+    }
+
+    pub fn is_slice(&self) -> bool {
+        self.unit().is_some_and(|u| u.ends_with(".slice"))
+    }
+
+    pub fn is_service(&self) -> bool {
+        self.unit().is_some_and(|u| u.ends_with(".service"))
+    }
+
+    fn value(&self) -> FieldValue {
+        FieldValue::group(self.number)
+    }
+}
+
+/// The availability test's result (FR-GRP-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Available,
+    /// A missing feature: groups are unavailable until the next start or
+    /// reload.
+    Unavailable {
+        missing: Missing,
+        reason: String,
+    },
+    /// Memory exhaustion, a busy resource, a test that did not finish:
+    /// retried.
+    Transient {
+        reason: String,
+    },
+}
+
+impl Availability {
+    /// The parent's reading of a test.
+    pub fn of(o: &avail::Outcome) -> Availability {
+        match (&o.groups, o.bpf_allowed) {
+            (Some(avail::Groups::Available), _) => Availability::Available,
+            (Some(avail::Groups::Unavailable { missing, reason }), _) => Availability::Unavailable {
+                missing: *missing,
+                reason: reason.clone(),
+            },
+            (Some(avail::Groups::Transient { reason }), _) => Availability::Transient { reason: reason.clone() },
+            (None, Some(false)) => Availability::Unavailable {
+                missing: Missing::BpfFiltered,
+                reason: "the test was killed by the service's system-call filter".into(),
+            },
+            (None, _) => Availability::Transient {
+                reason: "the test ended without a result".into(),
+            },
+        }
+    }
+
+    /// The message's reason and remedy.
+    pub fn text(&self) -> Option<String> {
+        match self {
+            Availability::Available => None,
+            Availability::Unavailable { missing, reason } => Some(format!("{}: {reason}", missing.remedy())),
+            Availability::Transient { reason } => Some(format!("{reason} (retried)")),
+        }
+    }
+}
+
+/// Which invocation produced a test's result (FR-API-6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Invocation {
+    Startup,
+    Reload,
+    Retry,
+}
+
+impl Invocation {
+    pub fn word(self) -> &'static str {
+        match self {
+            Invocation::Startup => "startup",
+            Invocation::Reload => "reload",
+            Invocation::Retry => "retry",
+        }
+    }
+}
+
+/// A test's result with the invocation that produced it and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tested {
+    pub availability: Availability,
+    pub invocation: Invocation,
+    pub at: String,
+}
+
+/// What the configuration asks of the task (startup and each applied
+/// reload).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    pub mask: FwMask,
+    pub groups: Vec<GroupSpec>,
+    /// The test's result; `None` when the configuration has no groups.
+    pub tested: Option<Tested>,
+    /// The system bus's socket was absent when the configuration was
+    /// applied: the `unit` groups alone are unavailable.
+    pub bus_missing: bool,
+}
+
+impl Setup {
+    pub fn has_units(&self) -> bool {
+        self.groups.iter().any(|g| g.unit().is_some())
+    }
+
+    pub fn available(&self) -> bool {
+        matches!(
+            self.tested,
+            Some(Tested {
+                availability: Availability::Available,
+                ..
+            })
+        )
+    }
+
+    /// Whether the group can be attached now, as far as the test and the
+    /// bus go.
+    fn usable(&self, g: &GroupSpec) -> bool {
+        self.available() && !(self.bus_missing && g.unit().is_some())
+    }
+}
+
+/// An attachment PolyWAN holds: a pinned link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Attachment {
+    group: Number,
+    key: GroupKey,
+    /// The control group's path when attached (hierarchy-relative).
+    cgroup: String,
+    /// The kernel's 64-bit control group ID, from the link.
+    cgroup_id: u64,
+    pin: PathBuf,
+    /// Made while the unit was running (its older sockets are unmarked).
+    in_place: bool,
+    /// Adopted without a record after a crash (D9).
+    coverage_unknown: bool,
+    since: String,
+}
+
+/// One attachment in the record file (D9).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordEntry {
+    pub group: String,
+    pub number: u8,
+    pub cgroup: String,
+    pub cgroup_id: u64,
+    pub in_place: bool,
+    pub since: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub attachments: Vec<RecordEntry>,
+}
+
+/// An attachment that failed: what, why, until when it waits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub key: GroupKey,
+    pub number: Number,
+    pub unit: Option<String>,
+    pub cgroup: String,
+    pub reason: AttachmentFailure,
+    pub errno: Option<i32>,
+    pub detail: String,
+}
+
+/// Two groups whose control groups are the same or nested (FR-GRP-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    /// The group whose attachment was not made.
+    pub group: GroupKey,
+    pub cgroup: String,
+    /// The group whose attachment stays.
+    pub with: GroupKey,
+    pub with_cgroup: String,
+}
+
+/// A control group attached for a group, as published.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachedView {
+    pub cgroup: String,
+    pub unit: Option<String>,
+    pub in_place: bool,
+    pub coverage_unknown: bool,
+    pub since: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupView {
+    pub key: GroupKey,
+    pub number: Number,
+    pub terminal: bool,
+    pub attached: Vec<AttachedView>,
+    /// Control groups resolved but not attached yet, or units not resolved.
+    pub pending: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+/// A registered service's attachment (FR-API-6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceAttachment {
+    Attached,
+    AttachedInPlace,
+    CoverageUnknown,
+    Unattached(Option<UnattachedReason>),
+    Stopped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceView {
+    pub unit: String,
+    pub key: GroupKey,
+    pub terminal: bool,
+    /// The system manager does not know it (accepted with a warning).
+    pub unknown: bool,
+    pub attachment: ServiceAttachment,
+}
+
+/// What the task publishes after each pass.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub tested: Option<Tested>,
+    pub bus_missing: bool,
+    /// The system manager connection, when `unit` groups need it.
+    pub link: Option<Link>,
+    pub groups: Vec<GroupView>,
+    pub services: Vec<ServiceView>,
+    pub conflicts: Vec<Conflict>,
+    pub failures: Vec<Failure>,
+    /// Pins kept because their link could not be read (path, reason).
+    pub unknown: Vec<(String, String)>,
+    /// Files in the pins directory that are not PolyWAN's (found at start).
+    pub foreign: Vec<String>,
+    /// Per group key: failed attachments since the start (FR-MET-2).
+    pub failures_total: BTreeMap<String, u64>,
+    /// The record file could not be written (its error).
+    pub record_error: Option<String>,
+}
+
+/// What the State receives: the snapshot and the failures to report as
+/// events (each once).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Published {
+    pub snapshot: Snapshot,
+    pub new_failures: Vec<Failure>,
+}
+
+/// An attachment that could not be made.
+#[derive(Debug)]
+pub struct AttachError {
+    pub errno: Option<i32>,
+    pub detail: String,
+}
+
+/// The kernel and file-system side of the task (a fake in the tests).
+pub trait Kernel: Send + 'static {
+    fn inventory(&mut self) -> io::Result<Inventory>;
+    fn remove_abandoned_tests(&mut self, inv: &Inventory);
+    /// The tag of PolyWAN's program for `value` (loaded and kept).
+    fn tag(&mut self, value: FieldValue) -> Result<u64, String>;
+    fn open(&mut self, path: &str) -> Result<Opened, OpenError>;
+    fn inspect(&mut self, pin: &Path) -> Inspection;
+    /// Attaches PolyWAN's program for `value` to `cg` and pins the link;
+    /// returns the pin and the control group's 64-bit ID.
+    fn attach(&mut self, group: Number, value: FieldValue, cg: &Opened) -> Result<(PathBuf, u64), AttachError>;
+    fn remove(&mut self, pin: &Path) -> io::Result<()>;
+    fn write_record(&mut self, record: &Record) -> Result<(), String>;
+    fn read_record(&mut self) -> Option<Record>;
+}
+
+/// The real kernel: aya's loader, bpffs pins, the runtime directory.
+pub struct Real {
+    mask: FwMask,
+    programs: BTreeMap<u8, program::Loaded>,
+    record: PathBuf,
+}
+
+impl Real {
+    pub fn new(mask: FwMask, runtime_dir: &Path) -> Real {
+        Real {
+            mask,
+            programs: BTreeMap::new(),
+            record: runtime_dir.join(RECORD),
+        }
+    }
+
+    fn loaded(&mut self, value: FieldValue) -> Result<&mut program::Loaded, program::Error> {
+        if !self.programs.contains_key(&value.get()) {
+            let p = program::load_group(self.mask, value)?;
+            self.programs.insert(value.get(), p);
+        }
+        Ok(self.programs.get_mut(&value.get()).expect("inserted above"))
+    }
+}
+
+impl Kernel for Real {
+    fn inventory(&mut self) -> io::Result<Inventory> {
+        pins::inventory()
+    }
+
+    fn remove_abandoned_tests(&mut self, inv: &Inventory) {
+        for e in pins::remove_abandoned_tests(inv) {
+            tracing::warn!("{e}");
+        }
+    }
+
+    fn tag(&mut self, value: FieldValue) -> Result<u64, String> {
+        self.loaded(value).map(|p| p.tag()).map_err(|e| e.to_string())
+    }
+
+    fn open(&mut self, path: &str) -> Result<Opened, OpenError> {
+        cgroup::open(path)
+    }
+
+    fn inspect(&mut self, pin: &Path) -> Inspection {
+        pins::inspect(pin)
+    }
+
+    fn attach(&mut self, group: Number, value: FieldValue, cg: &Opened) -> Result<(PathBuf, u64), AttachError> {
+        let error = |e: program::Error| AttachError {
+            errno: e.errno(),
+            detail: e.to_string(),
+        };
+        pins::ensure_dir().map_err(|e| AttachError {
+            errno: None,
+            detail: e.to_string(),
+        })?;
+        let link = self.loaded(value).map_err(error)?.attach(&cg.dir).map_err(error)?;
+        // Dropping the link before it is pinned detaches it: no attachment
+        // without its pin (FR-GRP-1).
+        let pin = pins::pin_group(link, group, cg.inode).map_err(|detail| AttachError { errno: None, detail })?;
+        let id = match pin.file_name().and_then(|n| n.to_str()).and_then(Name::parse) {
+            Some(Name::Group { cgroup_id, .. }) => cgroup_id,
+            _ => 0,
+        };
+        Ok((pin, id))
+    }
+
+    fn remove(&mut self, pin: &Path) -> io::Result<()> {
+        pins::remove(pin)
+    }
+
+    fn write_record(&mut self, record: &Record) -> Result<(), String> {
+        crate::state::file::write(&self.record, crate::state::file::Kind::Attachment, record).map_err(|e| e.to_string())
+    }
+
+    fn read_record(&mut self) -> Option<Record> {
+        match crate::state::file::read_current::<Record>(&self.record, crate::state::file::Kind::Attachment) {
+            Ok(r) => r,
+            Err(e) => {
+                // IMPL-5: a data file of another format is discarded with
+                // one log line; its attachments become "coverage unknown".
+                tracing::warn!("the attachment record is not used: {e}");
+                None
+            }
+        }
+    }
+}
+
+/// A command of the State to the task.
+pub enum Command {
+    /// The configuration's groups (startup, each applied reload).
+    Setup(Setup),
+    /// A full reconciliation: the units read again, every attachment
+    /// verified.
+    Resync,
+    /// The daemon stops with `on_shutdown = "cleanup"`: every pin removed,
+    /// then the task ends.
+    RemoveAll(oneshot::Sender<Result<(), String>>),
+}
+
+/// The State's handle on the task.
+#[derive(Clone)]
+pub struct Handle {
+    tx: mpsc::Sender<Command>,
+    link: watch::Receiver<Option<Link>>,
+}
+
+impl Handle {
+    pub async fn send(&self, c: Command) {
+        let _ = self.tx.send(c).await;
+    }
+
+    pub fn try_send(&self, c: Command) {
+        let _ = self.tx.try_send(c);
+    }
+
+    /// Waits until the system manager is connected, at most `limit`
+    /// (startup with terminal slices, FR-GRP-1); returns the link then.
+    pub async fn connected_within(&self, limit: Duration) -> Option<Link> {
+        let mut rx = self.link.clone();
+        let _ = tokio::time::timeout(limit, rx.wait_for(|l| *l == Some(Link::Connected))).await;
+        *rx.borrow()
+    }
+
+    pub async fn remove_all(&self) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        self.send(Command::RemoveAll(tx)).await;
+        rx.await.map_err(|_| "the groups task ended".to_owned())?
+    }
+}
+
+/// Starts the task on `handle` with the startup setup; the snapshots go to
+/// `out` wrapped by `wrap`.
+pub fn spawn<K: Kernel, T: Send + 'static>(
+    handle: &tokio::runtime::Handle,
+    kernel: K,
+    setup: Setup,
+    out: mpsc::Sender<T>,
+    wrap: fn(Published) -> T,
+) -> Handle {
+    let (tx, rx) = mpsc::channel(16);
+    let (link_tx, link_rx) = watch::channel(None);
+    let (units_tx, units_rx) = mpsc::channel(16);
+    let manager = setup.has_units().then(|| Manager::spawn(handle, units_tx.clone()));
+    let task = Task::new(kernel, manager, units_tx, handle.clone(), link_tx);
+    handle.spawn(task.run(setup, rx, units_rx, out, wrap));
+    Handle { tx, link: link_rx }
+}
+
+struct Task<K: Kernel> {
+    kernel: Option<K>,
+    manager: Option<Manager>,
+    units_tx: mpsc::Sender<Units>,
+    runtime: tokio::runtime::Handle,
+    link_tx: watch::Sender<Option<Link>>,
+    setup: Setup,
+    units: Option<Units>,
+    attachments: BTreeMap<(Number, u64), Attachment>,
+    /// Group pins inventoried and not judged yet (their group's resolution
+    /// awaited), and pins whose link could not be read (C4).
+    waiting: BTreeMap<PathBuf, (Name, Option<String>)>,
+    foreign: Vec<String>,
+    record: BTreeMap<(u8, u64), RecordEntry>,
+    record_written: Option<Record>,
+    record_error: Option<String>,
+    conflicts: Vec<Conflict>,
+    failures: BTreeMap<(Number, String), Failure>,
+    reported: BTreeSet<(Number, String, String)>,
+    new_failures: Vec<Failure>,
+    failures_total: BTreeMap<String, u64>,
+    backoff: Duration,
+    retry: Option<Instant>,
+    retest: Option<Instant>,
+    retest_backoff: Duration,
+    started: bool,
+    last: Option<Snapshot>,
+}
+
+fn now() -> String {
+    crate::events::rfc3339(std::time::SystemTime::now())
+}
+
+/// Each failure's identity: once per control group and cause.
+fn cause(f: &Failure) -> String {
+    match f.reason {
+        AttachmentFailure::KernelError => format!("kernel_error:{}", f.errno.unwrap_or(0)),
+        r => r.as_str().to_owned(),
+    }
+}
+
+impl<K: Kernel> Task<K> {
+    fn new(
+        kernel: K,
+        manager: Option<Manager>,
+        units_tx: mpsc::Sender<Units>,
+        runtime: tokio::runtime::Handle,
+        link_tx: watch::Sender<Option<Link>>,
+    ) -> Task<K> {
+        Task {
+            kernel: Some(kernel),
+            manager,
+            units_tx,
+            runtime,
+            link_tx,
+            setup: Setup {
+                mask: FwMask::DEFAULT,
+                groups: Vec::new(),
+                tested: None,
+                bus_missing: false,
+            },
+            units: None,
+            attachments: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+            foreign: Vec::new(),
+            record: BTreeMap::new(),
+            record_written: None,
+            record_error: None,
+            conflicts: Vec::new(),
+            failures: BTreeMap::new(),
+            reported: BTreeSet::new(),
+            new_failures: Vec::new(),
+            failures_total: BTreeMap::new(),
+            backoff: BACKOFF_MIN,
+            retry: None,
+            retest: None,
+            retest_backoff: BACKOFF_MIN,
+            started: false,
+            last: None,
+        }
+    }
+
+    /// Runs `f` on the kernel in a blocking thread, awaited (C2).
+    async fn k<R: Send + 'static>(&mut self, f: impl FnOnce(&mut K) -> R + Send + 'static) -> R {
+        let mut kernel = self.kernel.take().expect("the kernel is back after each call");
+        let (kernel, r) = tokio::task::spawn_blocking(move || {
+            let r = f(&mut kernel);
+            (kernel, r)
+        })
+        .await
+        .expect("a kernel call never panics");
+        self.kernel = Some(kernel);
+        r
+    }
+
+    async fn run<T: Send + 'static>(
+        mut self,
+        setup: Setup,
+        mut commands: mpsc::Receiver<Command>,
+        mut units: mpsc::Receiver<Units>,
+        out: mpsc::Sender<T>,
+        wrap: fn(Published) -> T,
+    ) {
+        self.apply_setup(setup).await;
+        loop {
+            self.pass().await;
+            if let Some(p) = self.publish()
+                && out.send(wrap(p)).await.is_err()
+            {
+                return;
+            }
+            let far = Instant::now() + Duration::from_secs(3600);
+            tokio::select! {
+                c = commands.recv() => match c {
+                    Some(Command::Setup(s)) => self.apply_setup(s).await,
+                    Some(Command::Resync) => {
+                        if let Some(m) = &self.manager {
+                            m.resync();
+                        }
+                    }
+                    Some(Command::RemoveAll(tx)) => {
+                        // The daemon stops: nothing is attached after it.
+                        let r = self.remove_all().await;
+                        let _ = tx.send(r);
+                        return;
+                    }
+                    None => return,
+                },
+                u = units.recv() => if let Some(u) = u {
+                    self.link_tx.send_replace(Some(u.link));
+                    self.units = Some(u);
+                },
+                () = tokio::time::sleep_until(self.retry.unwrap_or(far)), if self.retry.is_some() => {
+                    self.retry = None;
+                }
+                () = tokio::time::sleep_until(self.retest.unwrap_or(far)), if self.retest.is_some() => {
+                    self.retest = None;
+                    self.test_again().await;
+                }
+            }
+        }
+    }
+
+    async fn apply_setup(&mut self, setup: Setup) {
+        if setup.has_units() && self.manager.is_none() {
+            self.manager = Some(Manager::spawn(&self.runtime, self.units_tx.clone()));
+        }
+        let watched: BTreeSet<String> = if setup.bus_missing {
+            BTreeSet::new()
+        } else {
+            setup
+                .groups
+                .iter()
+                .filter_map(|g| g.unit().map(str::to_owned))
+                .collect()
+        };
+        if let Some(m) = &self.manager {
+            m.watch(watched).await;
+        }
+        if !setup.has_units() {
+            self.link_tx.send_replace(None);
+        }
+        self.retest = matches!(
+            setup.tested,
+            Some(Tested {
+                availability: Availability::Transient { .. },
+                ..
+            })
+        )
+        .then(|| Instant::now() + self.retest_backoff);
+        // A new configuration retries its failures at once.
+        self.failures.clear();
+        self.retry = None;
+        self.backoff = BACKOFF_MIN;
+        self.setup = setup;
+    }
+
+    async fn test_again(&mut self) {
+        let Some(first) = self.setup.groups.first() else {
+            return;
+        };
+        let program = Some((self.setup.mask, first.value()));
+        let availability = Availability::of(&avail::run(program).await);
+        if let Availability::Transient { .. } = availability {
+            self.retest_backoff = (self.retest_backoff * 2).min(BACKOFF_MAX);
+            self.retest = Some(Instant::now() + self.retest_backoff);
+        } else {
+            self.retest_backoff = BACKOFF_MIN;
+        }
+        self.setup.tested = Some(Tested {
+            availability,
+            invocation: Invocation::Retry,
+            at: now(),
+        });
+    }
+
+    fn group(&self, n: Number) -> Option<&GroupSpec> {
+        self.setup.groups.iter().find(|g| g.number == n)
+    }
+
+    fn connected(&self) -> bool {
+        self.units.as_ref().is_some_and(|u| u.link == Link::Connected)
+    }
+
+    /// The group's resolution while connected: `Some(Ok(Some(path)))` a
+    /// control group to attach, `Some(Ok(None))` none now, `Some(Err)` the
+    /// call failed; `None` when not known (not connected).
+    fn resolution(&self, g: &GroupSpec) -> Option<Result<Option<String>, String>> {
+        let unit = g.unit()?;
+        let units = self.units.as_ref().filter(|u| u.link == Link::Connected)?;
+        Some(match units.units.get(unit)? {
+            Ok(u) => Ok(u.control_group.clone()),
+            Err(e) => Err(e.clone()),
+        })
+    }
+
+    fn unit_of(&self, g: &GroupSpec) -> Option<&Unit> {
+        let units = self.units.as_ref().filter(|u| u.link == Link::Connected)?;
+        units.units.get(g.unit()?)?.as_ref().ok()
+    }
+
+    /// The start's inventory (once, before any adoption or removal).
+    async fn start(&mut self) {
+        let (inv, record) = self
+            .k(|k| {
+                let inv = k.inventory();
+                if let Ok(i) = &inv {
+                    k.remove_abandoned_tests(i);
+                }
+                (inv, k.read_record())
+            })
+            .await;
+        match inv {
+            Ok(inv) => {
+                self.foreign = inv.foreign.clone();
+                for (name, path) in inv.pins {
+                    if let Name::Group { .. } = name {
+                        self.waiting.insert(path, (name, None));
+                    }
+                }
+                self.started = true;
+            }
+            Err(e) => {
+                // An unreadable directory: retried; nothing is attached
+                // before the inventory, so that no pin is duplicated.
+                self.record_error = Some(format!("{}: {e}", pins::DIR));
+                self.schedule_retry();
+                return;
+            }
+        }
+        for e in record.unwrap_or_default().attachments {
+            self.record.insert((e.number, e.cgroup_id), e);
+        }
+    }
+
+    fn schedule_retry(&mut self) {
+        if self.retry.is_none() {
+            self.retry = Some(Instant::now() + self.backoff);
+            self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
+        }
+    }
+
+    async fn unlink(&mut self, pin: PathBuf) -> bool {
+        let p = pin.clone();
+        match self.k(move |k| k.remove(&p)).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("removing {}: {e}", pin.display());
+                false
+            }
+        }
+    }
+
+    async fn pass(&mut self) {
+        if self.setup.groups.is_empty() && self.attachments.is_empty() && self.waiting.is_empty() && self.started {
+            return;
+        }
+        let missing = matches!(
+            self.setup.tested,
+            Some(Tested {
+                availability: Availability::Unavailable { .. },
+                ..
+            })
+        );
+        let transient = !missing && !self.setup.available() && self.setup.tested.is_some();
+        if transient {
+            // Kept as they are; the test is run again.
+            return;
+        }
+        if !self.started {
+            self.start().await;
+            if !self.started {
+                return;
+            }
+        }
+        // Pins of groups no configured group needs, and of unusable groups
+        // (a missing feature, the bus's socket absent): removed by
+        // unlinking alone (F1), without inspection.
+        let unusable = |t: &Self, n: Number| t.group(n).is_none_or(|g| missing || !t.setup.usable(g));
+        let drop_waiting: Vec<PathBuf> = self
+            .waiting
+            .iter()
+            .filter(|(_, (name, _))| matches!(name, Name::Group { group, .. } if unusable(self, *group)))
+            .map(|(p, _)| p.clone())
+            .collect();
+        for p in drop_waiting {
+            if self.unlink(p.clone()).await {
+                self.waiting.remove(&p);
+            }
+        }
+        let drop_attached: Vec<(Number, u64)> = self
+            .attachments
+            .iter()
+            .filter(|(_, a)| unusable(self, a.group))
+            .map(|(k, _)| *k)
+            .collect();
+        for key in drop_attached {
+            self.detach(key).await;
+        }
+        if missing || self.setup.groups.iter().all(|g| !self.setup.usable(g)) {
+            self.conflicts.clear();
+            self.write_record().await;
+            return;
+        }
+        if !self.connected() {
+            // The attachments made stay; nothing is judged without a
+            // resolution (FR-GRP-1).
+            self.write_record().await;
+            return;
+        }
+        self.judge_waiting().await;
+        self.verify().await;
+        self.attach_needed().await;
+        self.write_record().await;
+        if !self.failures.is_empty() || !self.waiting.is_empty() {
+            self.schedule_retry();
+        } else {
+            self.backoff = BACKOFF_MIN;
+        }
+    }
+
+    /// The expectation for group `n` now: its control group opened, and
+    /// the tag of its program. `Ok(None)`: the group needs no control
+    /// group now; `Err`: not known yet.
+    async fn expected(&mut self, n: Number) -> Result<Option<(Opened, u64)>, String> {
+        let Some(g) = self.group(n).cloned() else {
+            return Ok(None);
+        };
+        let path = match self.resolution(&g) {
+            None => return Err("the system manager has not resolved the unit".into()),
+            Some(Err(e)) => return Err(e),
+            Some(Ok(None)) => return Ok(None),
+            Some(Ok(Some(p))) => p,
+        };
+        let value = g.value();
+        let (opened, tag) = self.k(move |k| (k.open(&path), k.tag(value))).await;
+        let tag = tag.map_err(|e| format!("PolyWAN's program cannot be loaded: {e}"))?;
+        match opened {
+            Ok(o) => Ok(Some((o, tag))),
+            Err(OpenError::Gone | OpenError::BadPath) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// D4 with C4's three outcomes, for the pins waiting.
+    async fn judge_waiting(&mut self) {
+        let waiting: Vec<(PathBuf, Name)> = self.waiting.iter().map(|(p, (n, _))| (p.clone(), *n)).collect();
+        for (path, name) in waiting {
+            let Name::Group { group, cgroup_id } = name else {
+                continue;
+            };
+            let expected = match self.expected(group).await {
+                Ok(e) => e,
+                Err(e) => {
+                    self.waiting.insert(path, (name, Some(e)));
+                    continue;
+                }
+            };
+            let Some((opened, tag)) = expected else {
+                if self.unlink(path.clone()).await {
+                    self.waiting.remove(&path);
+                }
+                continue;
+            };
+            let p = path.clone();
+            // The directory stays open through the inspection (C5).
+            let (inspection, opened) = self.k(move |k| (k.inspect(&p), opened)).await;
+            let verdict = match inspection {
+                Inspection::Gone => {
+                    self.waiting.remove(&path);
+                    continue;
+                }
+                Inspection::Unknown(e) => {
+                    self.waiting.insert(path, (name, Some(e)));
+                    continue;
+                }
+                Inspection::Facts(f) => pins::judge(
+                    &name,
+                    &f,
+                    &Expected {
+                        inode: opened.inode,
+                        tag,
+                    },
+                ),
+            };
+            let taken = self
+                .attachments
+                .values()
+                .any(|a| a.group != group && cgroup::nested(&a.cgroup, &opened.path));
+            match verdict {
+                Verdict::Adopt if !taken && !self.attachments.contains_key(&(group, cgroup_id)) => {
+                    let g = self.group(group).cloned().expect("expected() found it");
+                    let recorded = self.record.get(&(group.get(), cgroup_id)).cloned();
+                    self.attachments.insert(
+                        (group, cgroup_id),
+                        Attachment {
+                            group,
+                            key: g.key.clone(),
+                            cgroup: opened.path.clone(),
+                            cgroup_id,
+                            pin: path.clone(),
+                            in_place: recorded.as_ref().is_some_and(|r| r.in_place),
+                            coverage_unknown: recorded.is_none(),
+                            since: recorded.map_or_else(now, |r| r.since),
+                        },
+                    );
+                    self.waiting.remove(&path);
+                }
+                Verdict::Adopt | Verdict::Remove(_) => {
+                    if let Verdict::Remove(why) = verdict {
+                        tracing::info!("removing the group pin {}: {why}", path.display());
+                    }
+                    if self.unlink(path.clone()).await {
+                        self.waiting.remove(&path);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn detach(&mut self, key: (Number, u64)) {
+        let Some(a) = self.attachments.get(&key) else {
+            return;
+        };
+        let pin = a.pin.clone();
+        if self.unlink(pin).await {
+            self.attachments.remove(&key);
+        }
+    }
+
+    /// The attachments kept: still needed by their group, still on the
+    /// control group resolved now (by identity, within one inspection).
+    async fn verify(&mut self) {
+        let keys: Vec<(Number, u64)> = self.attachments.keys().copied().collect();
+        for key in keys {
+            let a = self.attachments[&key].clone();
+            let expected = match self.expected(a.group).await {
+                Ok(e) => e,
+                // Not known: kept as it is.
+                Err(_) => continue,
+            };
+            let keep = match expected {
+                Some((opened, _)) if opened.path == a.cgroup => {
+                    let pin = a.pin.clone();
+                    let (inspection, opened) = self.k(move |k| (k.inspect(&pin), opened)).await;
+                    match inspection {
+                        Inspection::Facts(f) => f.cgroup_id.is_some_and(|id| cgroup::designates(opened.inode, id)),
+                        Inspection::Gone => {
+                            // Removed by someone else: made again.
+                            self.attachments.remove(&key);
+                            continue;
+                        }
+                        Inspection::Unknown(_) => true,
+                    }
+                }
+                _ => false,
+            };
+            if !keep {
+                self.detach(key).await;
+            }
+        }
+    }
+
+    /// The attachments the groups need and do not have.
+    async fn attach_needed(&mut self) {
+        self.conflicts.clear();
+        let groups = self.setup.groups.clone();
+        let usable: Vec<GroupSpec> = groups.iter().filter(|g| self.setup.usable(g)).cloned().collect();
+        for g in &usable {
+            if self.attachments.values().any(|a| a.group == g.number) {
+                continue;
+            }
+            if self
+                .waiting
+                .values()
+                .any(|(n, _)| matches!(n, Name::Group { group, .. } if *group == g.number))
+            {
+                // Its pin is judged first (a blind second attachment
+                // duplicates the program, S7a).
+                continue;
+            }
+            let Some(Ok(Some(path))) = self.resolution(g) else {
+                continue;
+            };
+            if let Some(other) = self
+                .attachments
+                .values()
+                .find(|a| a.group != g.number && cgroup::nested(&a.cgroup, &path))
+            {
+                self.conflicts.push(Conflict {
+                    group: g.key.clone(),
+                    cgroup: path.clone(),
+                    with: other.key.clone(),
+                    with_cgroup: other.cgroup.clone(),
+                });
+                self.fail(
+                    g,
+                    &path,
+                    AttachmentFailure::GroupConflict,
+                    None,
+                    "nested with another group's control group".into(),
+                );
+                continue;
+            }
+            if self.attachments.len() >= CAPACITY {
+                self.fail(
+                    g,
+                    &path,
+                    AttachmentFailure::Capacity,
+                    None,
+                    format!("at most {CAPACITY} control groups are attached at once"),
+                );
+                continue;
+            }
+            if self.failures.contains_key(&(g.number, path.clone())) && self.retry.is_some() {
+                // Waiting for its retry.
+                continue;
+            }
+            let value = g.value();
+            let number = g.number;
+            let p = path.clone();
+            let r = self
+                .k(move |k| match k.open(&p) {
+                    Ok(o) => k.attach(number, value, &o).map(|(pin, id)| (pin, id, o.path)),
+                    Err(e) => Err(AttachError {
+                        errno: match &e {
+                            OpenError::Io(e) => e.raw_os_error(),
+                            _ => None,
+                        },
+                        detail: e.to_string(),
+                    }),
+                })
+                .await;
+            match r {
+                Ok((pin, cgroup_id, cg)) => {
+                    let in_place = g.is_service()
+                        && self
+                            .unit_of(g)
+                            .is_some_and(|u| u.active_state != "inactive" && u.active_state != "failed");
+                    self.failures.remove(&(g.number, path.clone()));
+                    self.attachments.insert(
+                        (g.number, cgroup_id),
+                        Attachment {
+                            group: g.number,
+                            key: g.key.clone(),
+                            cgroup: cg,
+                            cgroup_id,
+                            pin,
+                            in_place,
+                            coverage_unknown: false,
+                            since: now(),
+                        },
+                    );
+                }
+                Err(e) => self.fail(g, &path, AttachmentFailure::KernelError, e.errno, e.detail),
+            }
+        }
+        // Failures of control groups no longer wanted end.
+        let wanted: BTreeSet<(Number, String)> = groups
+            .iter()
+            .filter_map(|g| match self.resolution(g) {
+                Some(Ok(Some(p))) => Some((g.number, p)),
+                _ => None,
+            })
+            .collect();
+        self.failures.retain(|k, _| wanted.contains(k));
+        let conflicted: BTreeSet<(Number, String)> = self
+            .conflicts
+            .iter()
+            .filter_map(|c| {
+                groups
+                    .iter()
+                    .find(|g| g.key == c.group)
+                    .map(|g| (g.number, c.cgroup.clone()))
+            })
+            .collect();
+        self.failures
+            .retain(|k, f| f.reason != AttachmentFailure::GroupConflict || conflicted.contains(k));
+    }
+
+    fn fail(&mut self, g: &GroupSpec, cgroup: &str, reason: AttachmentFailure, errno: Option<i32>, detail: String) {
+        let f = Failure {
+            key: g.key.clone(),
+            number: g.number,
+            unit: g.unit().map(str::to_owned),
+            cgroup: cgroup.to_owned(),
+            reason,
+            errno,
+            detail,
+        };
+        // Reported once per control group and cause (FR-GRP-1).
+        if self.reported.insert((g.number, cgroup.to_owned(), cause(&f))) {
+            *self.failures_total.entry(g.key.to_string()).or_default() += 1;
+            self.new_failures.push(f.clone());
+        }
+        self.failures.insert((g.number, cgroup.to_owned()), f);
+    }
+
+    async fn write_record(&mut self) {
+        let record = Record {
+            attachments: self
+                .attachments
+                .values()
+                .map(|a| RecordEntry {
+                    group: a.key.to_string(),
+                    number: a.group.get(),
+                    cgroup: a.cgroup.clone(),
+                    cgroup_id: a.cgroup_id,
+                    in_place: a.in_place,
+                    since: a.since.clone(),
+                })
+                .collect(),
+        };
+        if self.record_written.as_ref() == Some(&record) {
+            return;
+        }
+        let r = record.clone();
+        match self.k(move |k| k.write_record(&r)).await {
+            Ok(()) => {
+                self.record_written = Some(record);
+                self.record_error = None;
+            }
+            Err(e) => {
+                tracing::warn!("writing the attachment record: {e}");
+                self.record_error = Some(e);
+                self.schedule_retry();
+            }
+        }
+    }
+
+    async fn remove_all(&mut self) -> Result<(), String> {
+        let inv = self
+            .k(|k| k.inventory())
+            .await
+            .map_err(|e| format!("{}: {e}", pins::DIR))?;
+        let mut failed = Vec::new();
+        for (_, path) in inv.pins {
+            if !self.unlink(path.clone()).await {
+                failed.push(path.display().to_string());
+            }
+        }
+        self.attachments.clear();
+        self.waiting.clear();
+        self.write_record().await;
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("these pins could not be removed: {}", failed.join(", ")))
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let usable_units = self.connected();
+        let mut groups = Vec::new();
+        let mut services = Vec::new();
+        for g in &self.setup.groups {
+            let attached: Vec<AttachedView> = self
+                .attachments
+                .values()
+                .filter(|a| a.group == g.number)
+                .map(|a| AttachedView {
+                    cgroup: a.cgroup.clone(),
+                    unit: g.unit().map(str::to_owned),
+                    in_place: a.in_place,
+                    coverage_unknown: a.coverage_unknown,
+                    since: a.since.clone(),
+                })
+                .collect();
+            let failed: Vec<String> = self
+                .failures
+                .values()
+                .filter(|f| f.number == g.number)
+                .map(|f| f.cgroup.clone())
+                .collect();
+            let mut pending = Vec::new();
+            if attached.is_empty() && failed.is_empty() && self.setup.usable(g) {
+                match self.resolution(g) {
+                    Some(Ok(Some(p))) if !self.conflicts.iter().any(|c| c.group == g.key) => pending.push(p),
+                    None | Some(Err(_)) => pending.extend(g.unit().map(str::to_owned)),
+                    _ => {}
+                }
+            }
+            let unknown_pin = self
+                .waiting
+                .values()
+                .any(|(n, why)| why.is_some() && matches!(n, Name::Group { group, .. } if *group == g.number));
+            if g.is_service() {
+                let unit = self.unit_of(g);
+                let running = unit.is_some_and(|u| u.control_group.is_some());
+                let attachment = if let Some(a) = attached.first() {
+                    if a.coverage_unknown {
+                        ServiceAttachment::CoverageUnknown
+                    } else if a.in_place {
+                        ServiceAttachment::AttachedInPlace
+                    } else {
+                        ServiceAttachment::Attached
+                    }
+                } else if unknown_pin {
+                    ServiceAttachment::CoverageUnknown
+                } else if !self.setup.usable(g) {
+                    if running || !usable_units {
+                        ServiceAttachment::Unattached(Some(UnattachedReason::GroupsUnavailable))
+                    } else {
+                        ServiceAttachment::Stopped
+                    }
+                } else if !usable_units {
+                    ServiceAttachment::Unattached(Some(UnattachedReason::ManagerUnreachable))
+                } else if !running {
+                    ServiceAttachment::Stopped
+                } else if self.conflicts.iter().any(|c| c.group == g.key) {
+                    ServiceAttachment::Unattached(Some(UnattachedReason::GroupConflict))
+                } else {
+                    ServiceAttachment::Unattached(None)
+                };
+                services.push(ServiceView {
+                    unit: g.unit().unwrap_or_default().to_owned(),
+                    key: g.key.clone(),
+                    terminal: g.terminal,
+                    unknown: unit.is_some_and(|u| !u.known()),
+                    attachment,
+                });
+            }
+            groups.push(GroupView {
+                key: g.key.clone(),
+                number: g.number,
+                terminal: g.terminal,
+                attached,
+                pending,
+                failed,
+            });
+        }
+        Snapshot {
+            tested: self.setup.tested.clone(),
+            bus_missing: self.setup.bus_missing && self.setup.has_units(),
+            link: self
+                .setup
+                .has_units()
+                .then(|| self.units.as_ref().map_or(Link::Unreachable, |u| u.link)),
+            groups,
+            services,
+            conflicts: self.conflicts.clone(),
+            failures: self.failures.values().cloned().collect(),
+            unknown: self
+                .waiting
+                .iter()
+                .filter_map(|(p, (_, why))| why.as_ref().map(|w| (p.display().to_string(), w.clone())))
+                .collect(),
+            foreign: self.foreign.clone(),
+            failures_total: self.failures_total.clone(),
+            record_error: self.record_error.clone(),
+        }
+    }
+
+    fn publish(&mut self) -> Option<Published> {
+        let snapshot = self.snapshot();
+        if self.last.as_ref() == Some(&snapshot) && self.new_failures.is_empty() {
+            return None;
+        }
+        self.last = Some(snapshot.clone());
+        Some(Published {
+            snapshot,
+            new_failures: std::mem::take(&mut self.new_failures),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

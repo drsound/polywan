@@ -53,6 +53,82 @@ pub struct Status {
     pub portal_login: Option<PortalStatus>,
     /// FR-API-6's `notifications` (FR-MAIL-3, FR-MAIL-5, FR-EV-3).
     pub notifications: NotificationsStatus,
+    /// FR-API-6's `groups` (FR-GRP-1, FR-GRP-2); package 17 bounds its
+    /// lists.
+    pub groups: GroupsStatus,
+}
+
+/// FR-API-6's `groups`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct GroupsStatus {
+    pub availability: GroupsAvailability,
+    pub groups: Vec<GroupStatus>,
+    /// The registered services (FR-GRP-2).
+    pub services: Vec<ServiceStatus>,
+    /// The launches not followed and not followable, and the unmatched
+    /// scopes (FR-GRP-5; package 16).
+    pub launches_not_followed: Vec<String>,
+    pub launches_not_followable: Vec<String>,
+    pub unmatched_scopes: Vec<String>,
+}
+
+/// The availability test's result, with the invocation that produced it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct GroupsAvailability {
+    /// `available`, `unavailable` or `not_tested`.
+    pub state: &'static str,
+    /// Why unavailable, with the remedy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Whether the unavailability is transient (retried).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transient: Option<bool>,
+    /// `startup`, `reload` or `retry`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invocation: Option<&'static str>,
+    /// When the test ran (RFC 3339, UTC).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+}
+
+/// A group (FR-API-6): its key, number, attached control groups with
+/// their units, pending and failed attachments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct GroupStatus {
+    pub key: String,
+    pub number: u8,
+    pub attached: Vec<AttachedCgroup>,
+    pub pending: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AttachedCgroup {
+    pub cgroup: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Attached while it ran: its older sockets are not marked.
+    pub in_place: bool,
+    /// Adopted after a crash without its record (FR-GRP-1).
+    pub coverage_unknown: bool,
+    pub since: String,
+}
+
+/// A registered service (FR-GRP-2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ServiceStatus {
+    pub unit: String,
+    pub group: String,
+    /// `attached`, `attached_in_place`, `coverage_unknown`, `unattached`,
+    /// `kept_from_starting` or `stopped`.
+    pub attachment: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<crate::doc::UnattachedReason>,
 }
 
 /// FR-API-6's `notifications`.

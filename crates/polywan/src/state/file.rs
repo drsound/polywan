@@ -65,7 +65,8 @@ impl Kind {
         match self {
             // The overlay record: 16 overlays of up to 1,024 prefixes
             // (FR-KS-12).
-            Kind::Manifest | Kind::Health | Kind::Overlays => 1024 * KIB,
+            // The attachment record: up to 4096 attachments (FR-GRP-1).
+            Kind::Manifest | Kind::Health | Kind::Overlays | Kind::Attachment => 1024 * KIB,
             Kind::Email => crate::mail::WAITING_BYTES as u64 + 1024 * KIB,
             _ => 64 * KIB,
         }

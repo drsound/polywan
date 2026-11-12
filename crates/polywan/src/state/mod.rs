@@ -202,17 +202,6 @@ pub fn state_dir_record(runtime_dir: &Path) -> Result<Option<StateDirRecord>, St
     file::read_current(&runtime_dir.join(STATE_DIR_RECORD), Kind::StateDir)
 }
 
-/// Whether a group program's link is pinned (§12): any entry under
-/// [`PIN_DIR`]. A directory that cannot be listed is an error, never
-/// absence.
-pub fn pins_exist(dir: &Path) -> io::Result<bool> {
-    match fs::read_dir(dir) {
-        Ok(mut entries) => Ok(entries.next().transpose()?.is_some()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
 /// `/proc/sys/kernel/random/boot_id`.
 pub fn boot_id() -> io::Result<String> {
     Ok(fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim().to_owned())
@@ -572,17 +561,6 @@ interface = "wanb"
         );
         assert_eq!(flock_holder(locks, dev, 44), None, "a waiter holds nothing");
         assert_eq!(flock_holder(locks, nix::sys::stat::makedev(0xfd, 2), 43), None);
-    }
-
-    #[test]
-    fn pins_are_seen() {
-        let dir = tempdir();
-        assert!(!pins_exist(&dir).unwrap());
-        fs::create_dir_all(&dir).unwrap();
-        assert!(!pins_exist(&dir).unwrap());
-        fs::write(dir.join("g1"), "").unwrap();
-        assert!(pins_exist(&dir).unwrap());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

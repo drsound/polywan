@@ -438,6 +438,8 @@ pub struct Validated {
     pub warnings: Vec<Diagnostic>,
     /// Its WireGuard files (FR-KS-9, FR-KS-12).
     pub files: crate::endpoints::Read,
+    /// Its groups' availability test (FR-GRP-1).
+    pub groups: Option<crate::groups::check::Checked>,
 }
 
 /// Senders of the lanes.
@@ -946,6 +948,17 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
             );
         }
     }
+    // FR-GRP-1: a reload with groups tests them in this sandbox; a
+    // transient failure rejects it, a missing feature only with terminal
+    // policies on a slice.
+    let groups = crate::groups::check::check(&new, crate::groups::runtime::Invocation::Reload).await;
+    if let Some(r) = groups.reload_refusal() {
+        let (crate::groups::check::Refusal::Missing(m) | crate::groups::check::Refusal::Transient(m)) = r;
+        return reject(
+            vec![Diagnostic::error(Code::GroupsUnavailable, Object::daemon(), "", m)],
+            Some(listing),
+        );
+    }
     let files = crate::endpoints::read_files(&new).await;
     ReloadOutcome {
         seq,
@@ -955,6 +968,7 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
             endpoints,
             warnings,
             files,
+            groups: Some(groups),
         }),
         running_flowtables: Some(listing),
     }
@@ -1473,15 +1487,32 @@ pub fn release(dir: &StateDir, manifest: &mut Manifest, key: &str, number: u8, s
     Ok(())
 }
 
+/// Removes group `number`'s pins under `dir` (FR-MARK-4: before its
+/// number is released), by unlinking: its links detach with their last
+/// reference. Other files are left (INV-7).
+fn remove_group_pins(dir: &Path, number: u8) -> Result<(), String> {
+    use crate::groups::pins::{self, Name};
+    let inv = pins::inventory_at(dir).map_err(|e| e.to_string())?;
+    let mut left = Vec::new();
+    for (name, path) in inv.pins {
+        if matches!(name, Name::Group { group, .. } if group.get() == number)
+            && let Err(e) = pins::remove(&path)
+        {
+            left.push(format!("{}: {e}", path.display()));
+        }
+    }
+    if left.is_empty() { Ok(()) } else { Err(left.join("; ")) }
+}
+
 /// `forget KIND NAME` (FR-MARK-4), online in the persistence lane and
 /// offline under the instance lock: eligibility from the configuration's
 /// keys (no resolution, so that a capacity refusal never prevents the
 /// forget that resolves it), then the manifest written before the answer.
 /// An uplink's label clear is recorded durably and stays pending, its id
 /// reserved, until the caller's clear completes (design note 10 D6); a
-/// group is released only once no pinned link of it remains (§12: until
-/// package 14 removes them, only when none exists). `manifest` changes
-/// only when the write succeeded.
+/// group's pinned links are removed first, and it is released only once
+/// none remains (FR-GRP-1, FR-MARK-4). `manifest` changes only when the
+/// write succeeded.
 pub fn forget(
     dir: &StateDir,
     manifest: &mut Manifest,
@@ -1504,13 +1535,13 @@ pub fn forget(
     };
     if kind == BindingKind::Group
         && let Forgotten::Released { number } = outcome
-        && state::pins_exist(pins).map_err(|e| internal(format!("{}: {e}", pins.display())))?
+        && let Err(left) = remove_group_pins(pins, number)
     {
         return Ok(answer(
             ForgetResult::Incomplete,
             number,
             Some(format!(
-                "pinned group links remain under {}, which this development build cannot remove (implementation package 14); the number stays reserved",
+                "the group's pinned links under {} cannot all be removed ({left}); the number stays reserved: run forget again",
                 pins.display()
             )),
         ));

@@ -24,6 +24,8 @@ pub enum Item {
     Tc(u64, crate::netlink::tc::Reading),
     /// The IPsec subscription (FR-OFL-5), with its generation.
     Xfrm(u64, crate::netlink::xfrm::Xfrm),
+    /// The groups task's snapshot (FR-GRP-1, design note 14 D2).
+    Groups(crate::groups::runtime::Published),
 }
 
 impl From<Observed> for Item {

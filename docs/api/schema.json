@@ -1,5 +1,36 @@
 {
   "$defs": {
+    "AttachedCgroup": {
+      "properties": {
+        "cgroup": {
+          "type": "string"
+        },
+        "coverage_unknown": {
+          "description": "Adopted after a crash without its record (FR-GRP-1).",
+          "type": "boolean"
+        },
+        "in_place": {
+          "description": "Attached while it ran: its older sockets are not marked.",
+          "type": "boolean"
+        },
+        "since": {
+          "type": "string"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cgroup",
+        "in_place",
+        "coverage_unknown",
+        "since"
+      ],
+      "type": "object"
+    },
     "AttachmentFailure": {
       "description": "Values of `AttachmentFailure` (SPEC.md).",
       "enum": [
@@ -1844,6 +1875,136 @@
       ],
       "type": "object"
     },
+    "GroupStatus": {
+      "description": "A group (FR-API-6): its key, number, attached control groups with\ntheir units, pending and failed attachments.",
+      "properties": {
+        "attached": {
+          "items": {
+            "$ref": "#/$defs/AttachedCgroup"
+          },
+          "type": "array"
+        },
+        "failed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "key": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pending": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "number",
+        "attached",
+        "pending",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "GroupsAvailability": {
+      "description": "The availability test's result, with the invocation that produced it.",
+      "properties": {
+        "at": {
+          "description": "When the test ran (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "invocation": {
+          "description": "`startup`, `reload` or `retry`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why unavailable, with the remedy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`available`, `unavailable` or `not_tested`.",
+          "type": "string"
+        },
+        "transient": {
+          "description": "Whether the unavailability is transient (retried).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "GroupsStatus": {
+      "description": "FR-API-6's `groups`.",
+      "properties": {
+        "availability": {
+          "$ref": "#/$defs/GroupsAvailability"
+        },
+        "groups": {
+          "items": {
+            "$ref": "#/$defs/GroupStatus"
+          },
+          "type": "array"
+        },
+        "launches_not_followable": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "launches_not_followed": {
+          "description": "The launches not followed and not followable, and the unmatched\nscopes (FR-GRP-5; package 16).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "services": {
+          "description": "The registered services (FR-GRP-2).",
+          "items": {
+            "$ref": "#/$defs/ServiceStatus"
+          },
+          "type": "array"
+        },
+        "unmatched_scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "availability",
+        "groups",
+        "services",
+        "launches_not_followed",
+        "launches_not_followable",
+        "unmatched_scopes"
+      ],
+      "type": "object"
+    },
     "HealthState": {
       "description": "Values of `HealthState` (SPEC.md).",
       "enum": [
@@ -3390,6 +3551,37 @@
       ],
       "type": "object"
     },
+    "ServiceStatus": {
+      "description": "A registered service (FR-GRP-2).",
+      "properties": {
+        "attachment": {
+          "description": "`attached`, `attached_in_place`, `coverage_unknown`, `unattached`,\n`kept_from_starting` or `stopped`.",
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnattachedReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unit": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "unit",
+        "group",
+        "attachment"
+      ],
+      "type": "object"
+    },
     "Severity": {
       "description": "A finding's severity at runtime (FR-API-7).",
       "enum": [
@@ -3481,6 +3673,10 @@
         },
         "generation": {
           "$ref": "#/$defs/Generations"
+        },
+        "groups": {
+          "$ref": "#/$defs/GroupsStatus",
+          "description": "FR-API-6's `groups` (FR-GRP-1, FR-GRP-2); package 17 bounds its\nlists."
         },
         "instance": {
           "type": "string"
@@ -3590,6 +3786,7 @@
         "offload",
         "portal_login",
         "notifications",
+        "groups",
         "uptime_seconds"
       ],
       "type": "object"

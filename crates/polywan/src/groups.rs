@@ -6,6 +6,10 @@
 
 pub mod avail;
 pub mod cgroup;
+pub mod check;
+pub mod manager;
 pub mod pins;
 pub mod program;
+pub mod report;
+pub mod runtime;
 pub mod tcx;

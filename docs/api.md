@@ -395,6 +395,36 @@ Status and event requests are served from snapshots and never wait for the routi
     "outage": null,
     "dropped": { "email": 0, "hooks": 0 }
   },
+  "groups": {
+    "availability": {
+      "state": "available",
+      "invocation": "startup",
+      "at": "2026-10-06T06:58:41.102Z"
+    },
+    "groups": [
+      {
+        "key": "unit:backup.service",
+        "number": 1,
+        "attached": [
+          {
+            "cgroup": "/system.slice/backup.service",
+            "unit": "backup.service",
+            "in_place": false,
+            "coverage_unknown": false,
+            "since": "2026-10-06T07:00:02.415Z"
+          }
+        ],
+        "pending": [],
+        "failed": []
+      }
+    ],
+    "services": [
+      { "unit": "backup.service", "group": "unit:backup.service", "attachment": "attached" }
+    ],
+    "launches_not_followed": [],
+    "launches_not_followable": [],
+    "unmatched_scopes": []
+  },
   "findings": []
 }
 ```

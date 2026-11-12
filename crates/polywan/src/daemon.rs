@@ -668,6 +668,8 @@ struct ReloadMeta {
     /// The new configuration's WireGuard files, read before the commit so
     /// that its first table cuts their `AllowedIPs` (PK9-R24).
     files: crate::endpoints::Read,
+    /// Its groups' availability test (FR-GRP-1), applied at the commit.
+    groups: Option<crate::groups::check::Checked>,
 }
 
 /// The findings of the nftables inspections that the status shows.
@@ -1152,6 +1154,13 @@ struct Daemon {
     /// FR-PORTAL-3's `portal_detected` and FR-COEX-5's
     /// `provider_resolver_unpinned`, from the managers' view.
     manager_findings: Vec<Finding>,
+    /// The groups task (FR-GRP-1, design note 14 D2) and its last
+    /// snapshot, with the findings derived from it.
+    groups: Option<crate::groups::runtime::Handle>,
+    groups_view: crate::groups::runtime::Snapshot,
+    group_findings: Vec<Finding>,
+    /// Whether the traffic-control reading may call `bpf()` (F1, FW11).
+    tc_gate: crate::groups::tcx::Gate,
     /// The WireGuard servers given by name (FR-KS-9), the read in flight,
     /// and their findings.
     endpoint_names: Vec<crate::endpoints::Named>,
@@ -1767,6 +1776,23 @@ pub async fn run(opts: Options) -> Result<()> {
             Manifest::new(&cfg)
         }
     };
+    // FR-GRP-1, Availability: the child's test before any bpf() call of
+    // the daemon (F1) and before any mutation; a missing feature with
+    // terminal policies on a slice exits with 78, a transient failure with
+    // 1.
+    let group_check = if opts.dry_run {
+        None
+    } else {
+        let c = crate::groups::check::check(&cfg, crate::groups::runtime::Invocation::Startup).await;
+        match c.startup_refusal() {
+            Some(crate::groups::check::Refusal::Missing(m)) => {
+                return Err(ConfigRefused(format!("{} {m}", Code::GroupsUnavailable.as_str())).into());
+            }
+            Some(crate::groups::check::Refusal::Transient(m)) => bail!("{} {m}", Code::GroupsUnavailable.as_str()),
+            None => {}
+        }
+        Some(c)
+    };
 
     // The State's inbox (design note 7 D2), and the Observer's and the
     // Reconciler's.
@@ -1799,6 +1825,33 @@ pub async fn run(opts: Options) -> Result<()> {
     // The managers' reader (design note 9 D14): never awaited before the
     // first pass or readiness.
     let managers_reader = (!opts.dry_run).then(|| crate::managers::spawn(io.handle(), inbox_tx.clone()));
+    // The groups task (design note 14 D2): also without groups, so that the
+    // pins of an earlier configuration are removed.
+    let groups_task = group_check.as_ref().map(|c| {
+        crate::groups::runtime::spawn(
+            io.handle(),
+            crate::groups::runtime::Real::new(cfg.routing.fwmark_mask, state::runtime_dir(&opts.lock)),
+            c.setup.clone(),
+            inbox_tx.clone(),
+            Item::Groups,
+        )
+    });
+    // FR-GRP-1: with terminal policies on a slice, startup waits up to 30 s
+    // for the system manager (at a cold boot it may not have joined the bus
+    // yet); otherwise it connects in the background.
+    if let (Some(h), Some(c)) = (&groups_task, &group_check)
+        && !c.terminal_slices.is_empty()
+        && c.setup.has_units()
+        && !c.setup.bus_missing
+        && c.setup.available()
+        && h.connected_within(Duration::from_secs(30)).await != Some(crate::groups::manager::Link::Connected)
+    {
+        bail!(
+            "{} the system manager did not answer through the system bus within 30 s, and terminal policies on {} need groups (FR-CFG-15); check that D-Bus runs (systemctl status dbus), then start PolyWAN again",
+            Code::GroupsUnavailable.as_str(),
+            c.terminal_slices.join(", ")
+        );
+    }
     // The notifiers and the API run on the I/O runtime too.
     let io_handle = io.handle().clone();
     let initial_table = nft_table(
@@ -1965,6 +2018,12 @@ pub async fn run(opts: Options) -> Result<()> {
         managers_stale: BTreeMap::new(),
         connect_findings: Vec::new(),
         manager_findings: Vec::new(),
+        groups: groups_task,
+        groups_view: crate::groups::runtime::Snapshot::default(),
+        group_findings: Vec::new(),
+        tc_gate: group_check
+            .as_ref()
+            .map_or(crate::groups::tcx::Gate::Untested, |c| c.gate),
         endpoint_names: Vec::new(),
         endpoints_flight: None,
         endpoint_findings: Vec::new(),
@@ -2473,9 +2532,11 @@ async fn orphaned(system: &crate::system::System, layout: Layout, cfg: &Resolved
             )),
         }
     }
-    match state::pins_exist(Path::new(state::PIN_DIR)) {
-        Ok(false) => {}
-        Ok(true) => found.push(format!("pinned group links exist under {}", state::PIN_DIR)),
+    // PolyWAN's pins only: files that are not PolyWAN's are left alone
+    // (INV-7).
+    match crate::groups::pins::inventory_at(Path::new(state::PIN_DIR)) {
+        Ok(inv) if inv.pins.is_empty() => {}
+        Ok(_) => found.push(format!("pinned group links exist under {}", state::PIN_DIR)),
         Err(e) => found.push(format!("{} cannot be listed: {e}", state::PIN_DIR)),
     }
     let mut f = checks::Findings::default();
@@ -4746,6 +4807,7 @@ impl Daemon {
     fn tc_follow(&mut self, can_run: bool, watched: BTreeSet<u32>) {
         let tx = self.probe_tx.clone();
         let runtime = self.io.as_ref().map(|io| io.handle().clone());
+        let gate = self.tc_gate;
         let rt = &mut self.offload;
         match (&rt.tc_task, can_run) {
             (None, true) => {
@@ -4763,9 +4825,9 @@ impl Daemon {
                     RECEIVE_BUFFER,
                     generation,
                     watched,
-                    // Until the availability child runs at startup (package
-                    // 14b), the daemon makes no bpf() call (F1).
-                    crate::groups::tcx::Gate::Untested,
+                    // No bpf() call before an availability child survived one
+                    // in this sandbox (F1): the gate of the last test.
+                    gate,
                     move |r| {
                         let tx = tx.clone();
                         async move { tx.send(Item::Tc(generation, r)).await.is_ok() }
@@ -7064,6 +7126,7 @@ impl Daemon {
                 .chain(&self.socket_findings)
                 .chain(&self.connect_findings)
                 .chain(&self.manager_findings)
+                .chain(&self.group_findings)
                 .chain(&self.endpoint_findings)
                 .chain(&self.tailscale_findings)
                 .chain(&self.mail_findings)
@@ -7084,6 +7147,7 @@ impl Daemon {
             offload: offload.section,
             portal_login: self.portal_status(),
             notifications: self.notifications_status(),
+            groups: crate::groups::report::status(&self.groups_view),
             selections: self
                 .cfg
                 .selections
@@ -7163,6 +7227,37 @@ impl Daemon {
     }
 
     /// The managers' reader read NetworkManager (design note 9 D14).
+    /// The groups task's snapshot (FR-GRP-1, FR-GRP-2): findings, events,
+    /// degradation reasons, metrics.
+    fn groups_published(&mut self, p: crate::groups::runtime::Published) {
+        use crate::groups::report;
+        for f in &p.new_failures {
+            self.pending_events.push(report::event(f));
+        }
+        if report::manager_lost(&p.snapshot) && !report::manager_lost(&self.groups_view) {
+            warn!(
+                "the system manager is not reachable: the groups selected by unit keep their attachments, and are resolved again once it answers"
+            );
+        }
+        let since = events::rfc3339(std::time::SystemTime::now());
+        let found = report::findings(&p.snapshot, &since);
+        self.status_dirty |= replace_detected(&mut self.group_findings, found, &mut self.pending_events);
+        for code in report::DEGRADING {
+            let on = self
+                .group_findings
+                .iter()
+                .any(|f| f.code() == code && f.severity() == Severity::Degraded);
+            if on {
+                self.degrade(code.as_str());
+            } else if self.degraded.contains(code.as_str()) {
+                self.recover(code.as_str());
+            }
+        }
+        self.totals.lock().unwrap_or_else(|e| e.into_inner()).group_failures = p.snapshot.failures_total.clone();
+        self.groups_view = p.snapshot;
+        self.status_dirty = true;
+    }
+
     fn managers_read(&mut self, v: crate::managers::View) {
         let portals = |v: &crate::managers::View| -> BTreeSet<String> {
             v.network_manager
@@ -11232,6 +11327,18 @@ impl Daemon {
         if let Some(r) = &self.managers_reader {
             r.ask();
         }
+        // FR-GRP-1: the units read again and every attachment verified.
+        if let Some(g) = &self.groups {
+            g.try_send(crate::groups::runtime::Command::Resync);
+        }
+        // FW11: a TCX change raises no traffic-control notification; the
+        // same set watched again reads every device at once (design note 14
+        // D12).
+        if let Some(t) = &self.offload.tc_task
+            && self.tc_gate == crate::groups::tcx::Gate::Query
+        {
+            t.watch(self.offload.tc_watched.clone());
+        }
         self.read_endpoints();
         // WireGuard sends no notification for a change of its settings
         // (design note 9 D3).
@@ -11602,6 +11709,7 @@ impl Daemon {
             digest,
             warnings: v.warnings,
             files: v.files,
+            groups: v.groups,
         };
         // FR-API-1, FR-MET-1: the listeners are prepared before the commit.
         let Some(api) = self.api.clone() else {
@@ -11692,6 +11800,17 @@ impl Daemon {
         }
         self.api_command(crate::api::Command::Commit);
         self.config_findings = status_findings(&checked.warnings);
+        // FR-GRP-1: the groups task takes the new groups and their test's
+        // result; a changed gate restarts the traffic-control reading.
+        if let Some(c) = checked.groups {
+            if c.gate != self.tc_gate {
+                self.tc_gate = c.gate;
+                self.tc_follow(false, BTreeSet::new());
+            }
+            if let Some(g) = &self.groups {
+                g.try_send(crate::groups::runtime::Command::Setup(c.setup));
+            }
+        }
         self.file_differs_since = None;
         self.file_findings.clear();
         let new = Arc::unwrap_or_clone(config);
@@ -12154,6 +12273,7 @@ impl Daemon {
                     Some(Item::Neighbours(generation, n)) => self.neighbours(generation, n),
                     Some(Item::Tc(generation, r)) => self.tc_reading(generation, r),
                     Some(Item::Xfrm(generation, x)) => self.xfrm(generation, x),
+                    Some(Item::Groups(p)) => self.groups_published(p),
                     None => bail!("the State's inbox closed"),
                 },
                 Some(o) = orders_rx.recv(), if self.command.is_none() && self.reload.is_none() => self.start_order(o),
@@ -12241,6 +12361,15 @@ impl Daemon {
         // older one.
         if let Some(api) = self.api.take() {
             api.shutdown().await;
+        }
+        // FR-REC-4: with cleanup, the groups task removes its pins and ends,
+        // so that nothing is attached after cleanup (which removes any
+        // left).
+        if self.cfg.routing.on_shutdown == OnShutdown::Cleanup
+            && let Some(g) = self.groups.take()
+            && let Ok(Err(e)) = tokio::time::timeout(Duration::from_secs(10), g.remove_all()).await
+        {
+            warn!("{e}");
         }
         drop(self.io.take());
         self.write_checkpoint_now();

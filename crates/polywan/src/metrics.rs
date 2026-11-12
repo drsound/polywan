@@ -38,6 +38,9 @@ pub struct Totals {
     /// UDP recovery's counts by uplink name (a removed uplink's included)
     /// and family (FR-UDP-4).
     pub recovery: BTreeMap<(String, Family), Recovery>,
+    /// Failed group attachments by group key (FR-GRP-1), as the groups
+    /// task counts them.
+    pub group_failures: BTreeMap<String, u64>,
 }
 
 /// One path's UDP recovery totals.
@@ -303,6 +306,17 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             .collect(),
     );
     family(
+        "polywan_group_cgroups",
+        "gauge",
+        "The control groups attached for the group (FR-GRP-1).",
+        status
+            .groups
+            .groups
+            .iter()
+            .map(|g| (format!("group=\"{}\"", label(&g.key)), g.attached.len().to_string()))
+            .collect(),
+    );
+    family(
         "polywan_offload_evidence_update_failures_total",
         "counter",
         "Evidence updates a full set refused: those connections stayed on the slow path (FR-OFL-4).",
@@ -323,6 +337,20 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
     }
     {
         let c = totals.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        family(
+            "polywan_group_attachment_failures_total",
+            "counter",
+            "Failed attachments of the group's control groups (FR-GRP-1).",
+            status
+                .groups
+                .groups
+                .iter()
+                .map(|g| {
+                    let n = c.group_failures.get(&g.key).copied().unwrap_or(0);
+                    (format!("group=\"{}\"", label(&g.key)), n.to_string())
+                })
+                .collect(),
+        );
         family(
             "polywan_path_transitions_total",
             "counter",
@@ -546,6 +574,22 @@ mod tests {
             )]
             .into_iter()
             .collect(),
+            groups: crate::status::GroupsStatus {
+                groups: vec![crate::status::GroupStatus {
+                    key: "unit:backup.service".into(),
+                    number: 1,
+                    attached: vec![crate::status::AttachedCgroup {
+                        cgroup: "/system.slice/backup.service".into(),
+                        unit: Some("backup.service".into()),
+                        in_place: false,
+                        coverage_unknown: false,
+                        since: String::new(),
+                    }],
+                    pending: Vec::new(),
+                    failed: Vec::new(),
+                }],
+                ..crate::status::GroupsStatus::default()
+            },
             ..Status::default()
         }
     }
@@ -566,6 +610,7 @@ mod tests {
         c.repairs.insert(crate::doc::RepairedKind::Rule, 4);
         c.events_dropped = vec![("hooks", 0), ("email", 5)];
         c.flows_reset.insert("deleted", 7);
+        c.group_failures.insert("unit:backup.service".into(), 2);
         c.recovery.insert(
             ("a".into(), Family::V4),
             Recovery {
@@ -610,6 +655,8 @@ mod tests {
             "polywan_udp_recovery_reselected_total{uplink=\"a\",family=\"ipv4\"} 2",
             "polywan_udp_flows_reset_total{result=\"refused\"} 0",
             "polywan_notifications_failed_total{channel=\"email\"} 1",
+            "polywan_group_cgroups{group=\"unit:backup.service\"} 1",
+            "polywan_group_attachment_failures_total{group=\"unit:backup.service\"} 2",
             "polywan_notifications_failed_total{channel=\"hooks\"} 0",
             "# TYPE polywan_path_transitions_total counter",
             "# TYPE polywan_path_jitter_seconds gauge",
