@@ -235,6 +235,31 @@ async fn resolve(c: &zbus::Connection, name: &str) -> Result<(String, Unit), Str
     ))
 }
 
+/// `polywan.service` as the system manager reports it: its `LoadState`,
+/// `ActiveState` and whether a job is pending (`attach`'s decision while
+/// the daemon does not answer, FR-GRP-2). Bounded by 3 s, so that the
+/// client's 30 s of retries keep their pace.
+pub async fn daemon_unit_state() -> Result<(String, String, bool), String> {
+    let ask = async {
+        let c = zbus::Connection::system()
+            .await
+            .map_err(|e| format!("the system bus: {e}"))?;
+        let manager = proxy(&c, MANAGER_PATH, MANAGER).await.map_err(|e| e.to_string())?;
+        let path: zbus::OwnedObjectPath = manager
+            .call("LoadUnit", &("polywan.service",))
+            .await
+            .map_err(|e| format!("LoadUnit(polywan.service): {e}"))?;
+        let unit = proxy(&c, path.as_str(), UNIT).await.map_err(|e| e.to_string())?;
+        let load: String = unit.get_property("LoadState").await.map_err(|e| e.to_string())?;
+        let active: String = unit.get_property("ActiveState").await.map_err(|e| e.to_string())?;
+        let (job, _): (u32, zbus::OwnedObjectPath) = unit.get_property("Job").await.map_err(|e| e.to_string())?;
+        Ok::<_, String>((load, active, job != 0))
+    };
+    tokio::time::timeout(Duration::from_secs(3), ask)
+        .await
+        .map_err(|_| "no answer within 3 s".to_owned())?
+}
+
 type Streams = futures_util::stream::SelectAll<zbus::MessageStream>;
 
 /// The manager's signals (with the units' properties) and the owner of its

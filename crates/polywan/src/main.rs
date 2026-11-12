@@ -119,6 +119,24 @@ fn main() -> ExitCode {
                 socket,
             } => polywan::cli::portal_login(&socket, &uplink, length.as_deref(), end, json).await,
             Command::Events { follow, json, socket } => polywan::cli::events(&socket, follow, json).await,
+            Command::Attach {
+                name,
+                unit,
+                pid,
+                fail_closed,
+                json,
+                socket,
+            } => match (unit, name, pid) {
+                (Some(unit), _, _) => {
+                    if polywan::groups::handshake::client(&socket, &unit, fail_closed, json).await {
+                        Ok(())
+                    } else {
+                        Err(polywan::cli::Rejected.into())
+                    }
+                }
+                (None, Some(name), Some(pid)) => polywan::cli::attach_launcher(&socket, &name, pid, json).await,
+                _ => unreachable!("clap requires --unit or NAME with --pid"),
+            },
             Command::Internal {
                 command: polywan::args::Internal::GroupTest { bpf_only, mask, value },
             } => {

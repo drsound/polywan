@@ -75,6 +75,7 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
                     ServiceAttachment::AttachedInPlace => ("attached_in_place", None),
                     ServiceAttachment::CoverageUnknown => ("coverage_unknown", None),
                     ServiceAttachment::Unattached(r) => ("unattached", *r),
+                    ServiceAttachment::KeptFromStarting => ("kept_from_starting", None),
                     ServiceAttachment::Stopped => ("stopped", None),
                 };
                 ServiceStatus {
@@ -201,7 +202,9 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             ServiceAttachment::Unattached(reason) => {
                 let why = match reason {
                     Some(UnattachedReason::GroupsUnavailable) => "groups are unavailable",
-                    Some(UnattachedReason::GroupConflict) => "its control group nests with another group's",
+                    Some(UnattachedReason::GroupConflict) => {
+                        "another group covers it (a second configured name of it, or a slice around it)"
+                    }
                     Some(UnattachedReason::ManagerUnreachable) => "the system manager does not answer",
                     Some(UnattachedReason::NotReloaded) => "it is not registered in the running configuration",
                     None => "its attachment failed and is retried",
@@ -224,6 +227,17 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
                     since.clone(),
                 )));
             }
+            ServiceAttachment::KeptFromStarting => v.extend(logged(Finding::new(
+                Code::ServiceKeptFromStarting,
+                Severity::Warning,
+                service(&sv.unit),
+                format!("{} was kept from starting by its PolyWAN handshake", sv.unit),
+                format!(
+                    "Start {} again once PolyWAN can attach it to group {} (its journal says why it could not). Its last start was stopped because PolyWAN refused its handshake, or could not attach it while its handshake has --fail-closed; with Restart= its start limit may already be exhausted (systemctl reset-failed {} clears it).",
+                    sv.unit, sv.key, sv.unit
+                ),
+                since.clone(),
+            ))),
             ServiceAttachment::Attached | ServiceAttachment::Stopped => {}
         }
     }

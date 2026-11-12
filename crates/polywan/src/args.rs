@@ -207,6 +207,29 @@ pub enum Command {
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH)]
         config: PathBuf,
     },
+    /// The start-up handshake of a registered service, run by its
+    /// generated ExecStartPre= (--unit); or attach a running process's
+    /// control group to the launcher group NAME (--pid).
+    Attach {
+        /// The launcher group (with --pid).
+        #[arg(value_name = "NAME", conflicts_with = "unit", requires = "pid")]
+        name: Option<String>,
+        /// The registered service, by the name the configuration writes.
+        #[arg(long, value_name = "UNIT", required_unless_present = "name")]
+        unit: Option<String>,
+        /// The running process whose control group joins NAME.
+        #[arg(long, value_name = "PID", requires = "name")]
+        pid: Option<u32>,
+        /// Let the service start only when it is attached.
+        #[arg(long, requires = "unit")]
+        fail_closed: bool,
+        /// Print the answer as one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// The control socket.
+        #[arg(long, value_name = "PATH", default_value = config::DEFAULT_API_SOCKET)]
+        socket: PathBuf,
+    },
     /// PolyWAN's own child processes, never run by hand.
     #[command(hide = true)]
     Internal {

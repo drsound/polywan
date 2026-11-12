@@ -1,0 +1,636 @@
+//! The start-up handshake of a registered service (FR-GRP-2, FR-API-3,
+//! design note 14 D8 with C6 and the alias rules of SPEC 416df84): the
+//! daemon's answer to `POST /v1/attach` in its unit form, and the client,
+//! `polywan attach --unit NAME`, that the generated `ExecStartPre=+` runs.
+//!
+//! The daemon identifies the requesting service by its peer process
+//! (`SO_PEERCRED`, kept as its PID and exact start time), never by the
+//! argument alone: the argument names the group, by the name the
+//! configuration writes; before an `attached` answer, also when an
+//! attachment is reused, the peer's control group must be the one the
+//! system manager reports now for the unit that name designates, or one
+//! below it. Terminality comes from the daemon's own configuration. The
+//! answers that need no resolution (a name no policy writes, a service
+//! registered on disk but not reloaded, groups unavailable, the manager
+//! not answering in time) attach nothing.
+//!
+//! Its phases: what the configuration and the test say, without the
+//! manager; the unit's fresh resolution (F2), waited for within the
+//! request's deadline while the manager is not connected (FR-GRP-1); the
+//! peer's control group; then the groups task, strictly serial, which
+//! checks the conflicts, attaches or reuses, revalidates the peer and
+//! acknowledges (C2).
+
+use std::path::Path;
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use super::cgroup::{self, Process};
+use super::manager::Unit;
+use super::runtime::{GroupSpec, Handle};
+use crate::api::Answer;
+use crate::doc::answer::LaunchAnswer;
+use crate::doc::{ErrorCode, LaunchResult, UnattachedReason};
+use crate::model::GroupKey;
+
+/// From the request's arrival, the attachment must start within this
+/// (C2: the groups task enforces it before the attach step) …
+pub const ATTACH_BY: Duration = Duration::from_secs(7);
+
+/// … and the answer come within this, inside the request's 10 s deadline
+/// (FR-API-4), the response write's margin left.
+pub const ANSWER_BY: Duration = Duration::from_secs(9);
+
+/// How often a resolution is tried again while the manager is not
+/// connected.
+const RESOLVE_RETRY: Duration = Duration::from_millis(250);
+
+/// The daemon's answer (FR-API-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Attached,
+    Unattached(UnattachedReason),
+    /// The reason's code and a message (`internal` is a failure, not a
+    /// refusal: its status is 500).
+    Refused(ErrorCode, String),
+}
+
+impl Outcome {
+    /// The HTTP answer: 200 with `attached` or `unattached` and its reason,
+    /// 409 with the error body for a refusal.
+    pub fn answer(&self) -> Answer {
+        match self {
+            Outcome::Attached => Answer::json(
+                hyper::StatusCode::OK,
+                &LaunchAnswer {
+                    result: LaunchResult::Attached,
+                    reason: None,
+                },
+            ),
+            Outcome::Unattached(r) => Answer::json(
+                hyper::StatusCode::OK,
+                &LaunchAnswer {
+                    result: LaunchResult::Unattached,
+                    reason: Some(*r),
+                },
+            ),
+            Outcome::Refused(code, message) => Answer::error(*code, message.clone()),
+        }
+    }
+
+    /// Whether `attach` lets the service start after it.
+    pub fn starts(&self, fail_closed: bool) -> bool {
+        match self {
+            Outcome::Attached => true,
+            Outcome::Unattached(_) => !fail_closed,
+            Outcome::Refused(..) => false,
+        }
+    }
+}
+
+/// What the groups task receives once the daemon resolved the unit and
+/// checked the peer.
+#[derive(Clone, Debug)]
+pub struct Request {
+    /// The name as the configuration writes it (the group's key).
+    pub name: String,
+    pub fail_closed: bool,
+    /// The unit as the manager resolved it for this request.
+    pub unit: Unit,
+    /// Its control group (`unit.control_group`).
+    pub cgroup: String,
+    pub peer: Process,
+    /// The attachment must not start after this (C2).
+    pub attach_by: Instant,
+}
+
+/// Groups are unavailable for `g` (FR-GRP-1, FR-GRP-2): a terminal group's
+/// service may not start, the others start unattached.
+pub fn unavailable(g: &GroupSpec, why: &str) -> Outcome {
+    if g.terminal {
+        Outcome::Refused(
+            ErrorCode::GroupsUnavailable,
+            format!(
+                "groups are unavailable ({why}), and a policy of {} is terminal, so the service may not start without it",
+                g.key
+            ),
+        )
+    } else {
+        Outcome::Unattached(UnattachedReason::GroupsUnavailable)
+    }
+}
+
+/// The system manager did not resolve the unit in time (FR-GRP-1).
+pub fn unreachable(g: &GroupSpec) -> Outcome {
+    if g.terminal {
+        Outcome::Refused(
+            ErrorCode::ManagerUnreachable,
+            format!(
+                "PolyWAN could not ask the system manager for the service's control group in time, and a policy of {} is terminal; check that D-Bus runs (systemctl status dbus), then start the service again",
+                g.key
+            ),
+        )
+    } else {
+        Outcome::Unattached(UnattachedReason::ManagerUnreachable)
+    }
+}
+
+/// More than one group names the service (FR-GRP-1): never attached.
+pub fn conflict(g: &GroupSpec, others: &[&GroupSpec]) -> Outcome {
+    let names: Vec<String> = others.iter().map(|o| o.key.to_string()).collect();
+    if g.terminal || others.iter().any(|o| o.terminal) {
+        Outcome::Refused(
+            ErrorCode::GroupConflict,
+            format!(
+                "{} and {} designate the same service, and one of their policies is terminal; keep one name in the configuration (the unit's own name is the safer one)",
+                g.key,
+                names.join(", ")
+            ),
+        )
+    } else {
+        Outcome::Unattached(UnattachedReason::GroupConflict)
+    }
+}
+
+/// Whether the configuration at the default path, trusted (FR-CFG-5) and
+/// valid offline, has a `unit` policy writing `name` (C6): a service
+/// registered on disk but not reloaded.
+pub fn registered_on_disk(name: &str) -> bool {
+    let path = Path::new(crate::config::DEFAULT_PATH);
+    if crate::checks::ownership(path, "configuration").has_errors() {
+        return false;
+    }
+    crate::config::load(path).is_ok_and(|c| c.config.groups().contains(&GroupKey::Unit(name.to_owned())))
+}
+
+/// The daemon's answer to a handshake that arrived at `received` from the
+/// peer process `peer` (FR-GRP-2).
+pub async fn answer(
+    groups: Option<&Handle>,
+    name: String,
+    fail_closed: bool,
+    peer: Option<i32>,
+    received: Instant,
+) -> Outcome {
+    let Some(groups) = groups else {
+        return Outcome::Refused(ErrorCode::Internal, "the groups task is not running".into());
+    };
+    let (outcome, from_unit) = decide(groups, &name, fail_closed, peer, received).await;
+    // The status names a service kept from starting (FR-GRP-2): only from
+    // an answer to a process of that service, so that another process
+    // naming it changes nothing.
+    if from_unit {
+        groups.noted(&name, &outcome, fail_closed);
+    }
+    outcome
+}
+
+/// Whether a control group is, by its path, the one systemd gives the unit
+/// `name` (its last component, or one above for a process below it): the
+/// answers given without a resolution have only this to tell the service's
+/// own handshake from another process naming it.
+fn named_by(cgroup: &str, name: &str) -> bool {
+    cgroup::components(cgroup).is_some_and(|c| c.contains(&name))
+}
+
+async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    tokio::task::spawn_blocking(f).await.ok()
+}
+
+/// The answer, and whether it answers a process of the unit itself.
+async fn decide(
+    groups: &Handle,
+    name: &str,
+    fail_closed: bool,
+    peer: Option<i32>,
+    received: Instant,
+) -> (Outcome, bool) {
+    let attach_by = received + ATTACH_BY;
+    let Some(pid) = peer.and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 0) else {
+        return (
+            Outcome::Refused(
+                ErrorCode::PeerMismatch,
+                "the requesting process is unknown: the handshake must come through the control socket".into(),
+            ),
+            false,
+        );
+    };
+    let view = groups.view();
+    let Some(g) = view.setup.groups.iter().find(|g| g.unit() == Some(name)).cloned() else {
+        let n = name.to_owned();
+        let o = if blocking(move || registered_on_disk(&n)).await.unwrap_or(false) {
+            Outcome::Unattached(UnattachedReason::NotReloaded)
+        } else {
+            Outcome::Refused(
+                ErrorCode::NotRegistered,
+                format!(
+                    "no policy of the running configuration writes unit = \"{name}\" (an alias and the unit's own name are different names)"
+                ),
+            )
+        };
+        return (o, false);
+    };
+    if !g.is_service() {
+        return (
+            Outcome::Refused(
+                ErrorCode::NotRegistered,
+                format!("{name} is not a service: a slice has no handshake"),
+            ),
+            false,
+        );
+    }
+    // The peer's identity first, while it is surely the requester.
+    let Some(Some(peer)) = blocking(move || Process::read(pid)).await else {
+        return (
+            Outcome::Refused(ErrorCode::TargetChanged, "the requesting process ended".into()),
+            false,
+        );
+    };
+    let n = name.to_owned();
+    let unresolved = |o: Outcome| async move {
+        let mine = blocking(move || peer.cgroup().is_some_and(|c| named_by(&c, &n)))
+            .await
+            .unwrap_or(false);
+        (o, mine)
+    };
+    if !view.setup.usable(&g) {
+        return unresolved(unavailable(&g, &view.setup.unavailable_text())).await;
+    }
+    let Some(manager) = view.manager else {
+        return unresolved(unreachable(&g)).await;
+    };
+    // F2: resolved afresh; while not connected, tried again within the
+    // request's deadline (FR-GRP-1).
+    let unit = loop {
+        let left = attach_by.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, manager.resolve(name.to_owned())).await {
+            Ok(Ok(u)) => break u,
+            _ if Instant::now() + RESOLVE_RETRY < attach_by => tokio::time::sleep(RESOLVE_RETRY).await,
+            _ => return unresolved(unreachable(&g)).await,
+        }
+    };
+    let Some(cg) = unit.control_group.clone() else {
+        return (
+            Outcome::Refused(
+                ErrorCode::PeerMismatch,
+                format!(
+                    "the system manager reports no control group for {name} ({}), so the requesting process is not in it",
+                    unit.active_state
+                ),
+            ),
+            false,
+        );
+    };
+    let Some(Some(peer_cg)) = blocking(move || peer.cgroup()).await else {
+        return (
+            Outcome::Refused(ErrorCode::TargetChanged, "the requesting process ended".into()),
+            false,
+        );
+    };
+    if !cgroup::at_or_below(&peer_cg, &cg) {
+        return (
+            Outcome::Refused(
+                ErrorCode::PeerMismatch,
+                format!("the requesting process is in {peer_cg}, not in {name}'s control group {cg}"),
+            ),
+            false,
+        );
+    }
+    let request = Request {
+        name: name.to_owned(),
+        fail_closed,
+        unit,
+        cgroup: cg,
+        peer,
+        attach_by,
+    };
+    let o = match tokio::time::timeout_at(received + ANSWER_BY, groups.handshake(request)).await {
+        Ok(Some(o)) => o,
+        Ok(None) => Outcome::Refused(ErrorCode::Internal, "the groups task ended".into()),
+        Err(_) => Outcome::Refused(
+            ErrorCode::AttachmentFailed,
+            "the attachment's outcome is not known within the request's deadline; PolyWAN completes it and reconciles it like any other: start the service again".into(),
+        ),
+    };
+    (o, true)
+}
+
+// The client: `polywan attach --unit NAME` (FR-GRP-2, FR-API-3).
+
+/// How long `attach` retries while `polywan.service` is starting or the
+/// system manager cannot be asked (FR-GRP-2).
+pub const RETRY_FOR: Duration = Duration::from_secs(30);
+
+/// Between two tries.
+const RETRY_EVERY: Duration = Duration::from_millis(250);
+
+/// Each request's own bound: the daemon answers within [`ANSWER_BY`].
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// What `attach` makes of a daemon's response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reading {
+    Outcome(Outcome),
+    /// 503 `busy`: the daemon cannot take it now; tried again.
+    Busy(String),
+    /// Anything else: never lets the service start (FR-API-3).
+    Uninterpretable(String),
+}
+
+/// The refusal reasons of FR-API-3 (409).
+const REFUSALS: &[ErrorCode] = &[
+    ErrorCode::GroupsUnavailable,
+    ErrorCode::GroupConflict,
+    ErrorCode::UnknownLauncher,
+    ErrorCode::NotRegistered,
+    ErrorCode::PeerMismatch,
+    ErrorCode::InvalidScope,
+    ErrorCode::SystemService,
+    ErrorCode::NotPermitted,
+    ErrorCode::NoUserManager,
+    ErrorCode::ManagerUnreachable,
+    ErrorCode::TargetChanged,
+    ErrorCode::AttachmentFailed,
+];
+
+/// Reads a response of `POST /v1/attach`; an unknown value is never
+/// tolerated here (FR-API-3, FR-API-5).
+pub fn read(status: hyper::StatusCode, body: &serde_json::Value) -> Reading {
+    let message = body["error"]["message"].as_str().unwrap_or("").to_owned();
+    let code = body["error"]["code"].as_str().unwrap_or("");
+    match status.as_u16() {
+        200 => match (body["result"].as_str(), body["reason"].as_str()) {
+            (Some("attached"), None) => Reading::Outcome(Outcome::Attached),
+            (Some("unattached"), Some(r)) => match UnattachedReason::ALL.iter().find(|x| x.as_str() == r) {
+                Some(r) => Reading::Outcome(Outcome::Unattached(*r)),
+                None => Reading::Uninterpretable(format!("an unknown reason {r:?}")),
+            },
+            _ => Reading::Uninterpretable(format!("an unexpected answer {body}")),
+        },
+        409 => match REFUSALS.iter().find(|c| c.as_str() == code) {
+            Some(c) => Reading::Outcome(Outcome::Refused(*c, message)),
+            None => Reading::Uninterpretable(format!("an unknown refusal {code:?}: {message}")),
+        },
+        503 if code == "busy" => Reading::Busy(message),
+        s => Reading::Uninterpretable(format!("status {s}: {code} {message}")),
+    }
+}
+
+/// What the system manager says of `polywan.service` while the daemon
+/// does not answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DaemonState {
+    /// Starting, restarting, or running without answering yet: retry.
+    Pending,
+    /// Stopped or failed with no start pending, not loaded or masked:
+    /// decide at once (FR-GRP-2).
+    Down,
+}
+
+/// [`DaemonState`] from the unit's `LoadState`, `ActiveState` and whether
+/// a job is pending.
+pub fn daemon_state(load: &str, active: &str, job: bool) -> DaemonState {
+    if matches!(load, "not-found" | "masked") || (matches!(active, "inactive" | "failed") && !job) {
+        DaemonState::Down
+    } else {
+        DaemonState::Pending
+    }
+}
+
+/// The text of an unattached answer's reason, for the service's journal.
+pub fn reason_text(r: UnattachedReason) -> &'static str {
+    match r {
+        UnattachedReason::GroupsUnavailable => "groups are unavailable on this system (polywan status says why)",
+        UnattachedReason::NotReloaded => {
+            "the running PolyWAN does not have this service's policy yet: run polywan reload, then restart the service"
+        }
+        UnattachedReason::GroupConflict => {
+            "two configured names designate this service: keep one in the configuration (polywan status names both)"
+        }
+        UnattachedReason::ManagerUnreachable => {
+            "PolyWAN could not ask the system manager for the service's control group in time: check that D-Bus runs (systemctl status dbus)"
+        }
+    }
+}
+
+/// `polywan attach --unit NAME [--fail-closed]`: `Ok(true)` lets the
+/// service start, `Ok(false)` stops it (the reason already printed).
+pub async fn client(socket: &Path, unit: &str, fail_closed: bool, json: bool) -> bool {
+    let body = serde_json::json!({"unit": unit, "fail_closed": fail_closed}).to_string();
+    let start = Instant::now();
+    let why = loop {
+        let r = crate::api::client::request(
+            socket,
+            hyper::Method::POST,
+            "/v1/attach",
+            Some(body.clone()),
+            REQUEST_TIMEOUT,
+        )
+        .await;
+        let error = match r {
+            Ok((status, bytes)) => {
+                let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                if json {
+                    crate::say!("{v}");
+                }
+                match read(status, &v) {
+                    Reading::Outcome(o) => return report(unit, &o, fail_closed),
+                    Reading::Busy(m) if start.elapsed() < RETRY_FOR => {
+                        tracing::debug!("busy: {m}");
+                        tokio::time::sleep(RETRY_EVERY).await;
+                        continue;
+                    }
+                    Reading::Busy(m) => {
+                        eprintln!(
+                            "polywan attach: {unit} does not start: PolyWAN could not take the handshake for {} s ({m}); start the service again",
+                            RETRY_FOR.as_secs()
+                        );
+                        return false;
+                    }
+                    Reading::Uninterpretable(m) => {
+                        eprintln!(
+                            "polywan attach: {unit} does not start: PolyWAN's answer cannot be read ({m}); check that the installed polywan binary is the running daemon's release"
+                        );
+                        return false;
+                    }
+                }
+            }
+            Err(e) => e.to_string(),
+        };
+        // The daemon does not answer: decided at once when the system
+        // manager reports it down, retried while it starts or while the
+        // manager cannot be asked, up to 30 s.
+        let state = super::manager::daemon_unit_state().await;
+        if let Ok((load, active, job)) = &state
+            && daemon_state(load, active, *job) == DaemonState::Down
+        {
+            break format!("polywan.service is {}", if load == "loaded" { active } else { load });
+        }
+        if start.elapsed() >= RETRY_FOR {
+            break match state {
+                Ok(_) => format!(
+                    "no answer on {} within {} s ({error})",
+                    socket.display(),
+                    RETRY_FOR.as_secs()
+                ),
+                Err(m) => format!(
+                    "no answer on {} within {} s ({error}), and the system manager could not be asked ({m})",
+                    socket.display(),
+                    RETRY_FOR.as_secs()
+                ),
+            };
+        }
+        tokio::time::sleep(RETRY_EVERY).await;
+    };
+    if fail_closed {
+        eprintln!(
+            "polywan attach: {unit} does not start: start PolyWAN first (systemctl start polywan), then this service. Why: PolyWAN is unreachable ({why}), and --fail-closed lets the service start only in its group"
+        );
+        false
+    } else {
+        eprintln!(
+            "polywan attach: warning: {unit} starts without its group, so its connections do not follow its PolyWAN policies until it is restarted with PolyWAN running. Why: PolyWAN is unreachable ({why})"
+        );
+        true
+    }
+}
+
+fn report(unit: &str, o: &Outcome, fail_closed: bool) -> bool {
+    match o {
+        Outcome::Attached => {}
+        Outcome::Unattached(r) if fail_closed => eprintln!(
+            "polywan attach: {unit} does not start: PolyWAN answered that it starts without its group, and --fail-closed lets it start only in its group. Why: {}",
+            reason_text(*r)
+        ),
+        Outcome::Unattached(r) => eprintln!(
+            "polywan attach: warning: {unit} starts without its group, so its connections do not follow its PolyWAN policies. Why: {}",
+            reason_text(*r)
+        ),
+        Outcome::Refused(code, m) => eprintln!("polywan attach: {unit} may not start ({}): {m}", code.as_str()),
+    }
+    o.starts(fail_closed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Number;
+    use serde_json::json;
+
+    fn group(terminal: bool) -> GroupSpec {
+        GroupSpec {
+            key: GroupKey::Unit("a.service".into()),
+            number: Number::new(1).unwrap(),
+            terminal,
+        }
+    }
+
+    #[test]
+    fn fr_grp_2_terminal_groups_are_never_answered_unattached() {
+        assert!(matches!(
+            unavailable(&group(true), "x"),
+            Outcome::Refused(ErrorCode::GroupsUnavailable, _)
+        ));
+        assert_eq!(
+            unavailable(&group(false), "x"),
+            Outcome::Unattached(UnattachedReason::GroupsUnavailable)
+        );
+        assert!(matches!(
+            unreachable(&group(true)),
+            Outcome::Refused(ErrorCode::ManagerUnreachable, _)
+        ));
+        assert_eq!(
+            unreachable(&group(false)),
+            Outcome::Unattached(UnattachedReason::ManagerUnreachable)
+        );
+        // Two names of one service: refused when either is terminal.
+        let other = |terminal| GroupSpec {
+            key: GroupKey::Unit("alias.service".into()),
+            number: Number::new(2).unwrap(),
+            terminal,
+        };
+        assert_eq!(
+            conflict(&group(false), &[&other(false)]),
+            Outcome::Unattached(UnattachedReason::GroupConflict)
+        );
+        assert!(matches!(
+            conflict(&group(false), &[&other(true)]),
+            Outcome::Refused(ErrorCode::GroupConflict, m) if m.contains("unit:alias.service")
+        ));
+    }
+
+    #[test]
+    fn fr_api_3_answers_round_trip_and_unknown_values_stop_the_service() {
+        let ok = hyper::StatusCode::OK;
+        for o in [
+            Outcome::Attached,
+            Outcome::Unattached(UnattachedReason::NotReloaded),
+            Outcome::Refused(ErrorCode::PeerMismatch, "m".into()),
+        ] {
+            let a = o.answer();
+            let v: serde_json::Value = serde_json::from_slice(&a.body).unwrap();
+            assert_eq!(read(a.code, &v), Reading::Outcome(o));
+        }
+        assert!(matches!(
+            read(ok, &json!({"result": "unattached", "reason": "new_reason"})),
+            Reading::Uninterpretable(_)
+        ));
+        assert!(matches!(
+            read(ok, &json!({"result": "maybe"})),
+            Reading::Uninterpretable(_)
+        ));
+        assert!(matches!(
+            read(ok, &json!({"result": "attached", "reason": "x"})),
+            Reading::Uninterpretable(_)
+        ));
+        assert!(matches!(
+            read(
+                hyper::StatusCode::CONFLICT,
+                &json!({"error": {"code": "in_use", "message": ""}})
+            ),
+            Reading::Uninterpretable(_)
+        ));
+        assert!(matches!(
+            read(
+                hyper::StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"error": {"code": "busy", "message": "m"}})
+            ),
+            Reading::Busy(_)
+        ));
+        assert!(matches!(
+            read(
+                hyper::StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"error": {"code": "internal", "message": "m"}})
+            ),
+            Reading::Uninterpretable(_)
+        ));
+        // `--fail-closed` starts only attached services.
+        assert!(Outcome::Attached.starts(true));
+        assert!(!Outcome::Unattached(UnattachedReason::GroupConflict).starts(true));
+        assert!(Outcome::Unattached(UnattachedReason::GroupConflict).starts(false));
+        assert!(!Outcome::Refused(ErrorCode::NotRegistered, String::new()).starts(false));
+    }
+
+    #[test]
+    fn a_control_groups_path_names_its_unit() {
+        assert!(named_by("/system.slice/a.service", "a.service"));
+        assert!(named_by("/system.slice/a.service/.control", "a.service"));
+        assert!(!named_by("/system.slice/b.service", "a.service"));
+        assert!(!named_by("/system.slice/xa.service", "a.service"));
+    }
+
+    #[test]
+    fn fr_grp_2_the_client_decides_at_once_only_for_a_daemon_down() {
+        assert_eq!(daemon_state("loaded", "inactive", false), DaemonState::Down);
+        assert_eq!(daemon_state("loaded", "failed", false), DaemonState::Down);
+        assert_eq!(daemon_state("masked", "inactive", false), DaemonState::Down);
+        assert_eq!(daemon_state("not-found", "inactive", true), DaemonState::Down);
+        // A start pending, starting, restarting or running: retried.
+        assert_eq!(daemon_state("loaded", "inactive", true), DaemonState::Pending);
+        assert_eq!(daemon_state("loaded", "failed", true), DaemonState::Pending);
+        assert_eq!(daemon_state("loaded", "activating", false), DaemonState::Pending);
+        assert_eq!(daemon_state("loaded", "deactivating", true), DaemonState::Pending);
+        assert_eq!(daemon_state("loaded", "active", false), DaemonState::Pending);
+    }
+}

@@ -45,6 +45,7 @@ use tokio::time::Instant;
 
 use super::avail::{self, Missing};
 use super::cgroup::{self, OpenError, Opened};
+use super::handshake::{self, Outcome};
 use super::manager::{Link, Manager, Unit, Units};
 use super::pins::{self, Expected, Inspection, Inventory, Name, Verdict};
 use super::program;
@@ -195,9 +196,41 @@ impl Setup {
 
     /// Whether the group can be attached now, as far as the test and the
     /// bus go.
-    fn usable(&self, g: &GroupSpec) -> bool {
+    pub fn usable(&self, g: &GroupSpec) -> bool {
         self.available() && !(self.bus_missing && g.unit().is_some())
     }
+
+    /// Why groups are unavailable, with the remedy (a handshake's message).
+    pub fn unavailable_text(&self) -> String {
+        if self.bus_missing {
+            format!(
+                "the system message bus's socket {} does not exist: install and enable D-Bus, then restart PolyWAN",
+                super::manager::BUS_SOCKET
+            )
+        } else {
+            self.tested
+                .as_ref()
+                .and_then(|t| t.availability.text())
+                .unwrap_or_else(|| "groups were not tested".to_owned())
+        }
+    }
+}
+
+/// What a handshake reads of the task before it resolves the unit: the
+/// configuration's groups with the test's result, and the system manager
+/// connection.
+#[derive(Clone)]
+pub struct View {
+    pub setup: Setup,
+    pub manager: Option<Manager>,
+}
+
+/// A service's last handshake as answered (FR-GRP-2): the status names one
+/// kept from starting, and an unattached one's reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Answered {
+    outcome: Outcome,
+    fail_closed: bool,
 }
 
 /// An attachment PolyWAN holds: a pinned link.
@@ -284,6 +317,9 @@ pub enum ServiceAttachment {
     AttachedInPlace,
     CoverageUnknown,
     Unattached(Option<UnattachedReason>),
+    /// Its last handshake's answer stopped it (refused, or not attached
+    /// with `--fail-closed`), and it has not run since.
+    KeptFromStarting,
     Stopped,
 }
 
@@ -448,6 +484,11 @@ pub enum Command {
     /// The daemon stops with `on_shutdown = "cleanup"`: every pin removed,
     /// then the task ends.
     RemoveAll(oneshot::Sender<Result<(), String>>),
+    /// A handshake whose unit is resolved and whose peer is in it: the
+    /// conflicts, the attachment and the peer's revalidation (FR-GRP-2).
+    Handshake(Box<handshake::Request>, oneshot::Sender<Outcome>),
+    /// A handshake's answer, for the status.
+    Noted(String, Outcome, bool),
 }
 
 /// The State's handle on the task.
@@ -455,6 +496,7 @@ pub enum Command {
 pub struct Handle {
     tx: mpsc::Sender<Command>,
     link: watch::Receiver<Option<Link>>,
+    view: watch::Receiver<View>,
 }
 
 impl Handle {
@@ -472,6 +514,24 @@ impl Handle {
         let mut rx = self.link.clone();
         let _ = tokio::time::timeout(limit, rx.wait_for(|l| *l == Some(Link::Connected))).await;
         *rx.borrow()
+    }
+
+    /// The configuration's groups and the manager connection now.
+    pub fn view(&self) -> View {
+        self.view.borrow().clone()
+    }
+
+    /// The task's part of a handshake; `None` when the task ended.
+    pub async fn handshake(&self, r: handshake::Request) -> Option<Outcome> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Command::Handshake(Box::new(r), tx)).await.ok()?;
+        rx.await.ok()
+    }
+
+    /// Records a handshake's answer (never waits: the status may miss one
+    /// when the task's queue is full).
+    pub fn noted(&self, name: &str, outcome: &Outcome, fail_closed: bool) {
+        self.try_send(Command::Noted(name.to_owned(), outcome.clone(), fail_closed));
     }
 
     pub async fn remove_all(&self) -> Result<(), String> {
@@ -494,9 +554,17 @@ pub fn spawn<K: Kernel, T: Send + 'static>(
     let (link_tx, link_rx) = watch::channel(None);
     let (units_tx, units_rx) = mpsc::channel(16);
     let manager = setup.has_units().then(|| Manager::spawn(handle, units_tx.clone()));
-    let task = Task::new(kernel, manager, units_tx, handle.clone(), link_tx);
+    let (view_tx, view_rx) = watch::channel(View {
+        setup: setup.clone(),
+        manager: manager.clone(),
+    });
+    let task = Task::new(kernel, manager, units_tx, handle.clone(), link_tx, view_tx);
     handle.spawn(task.run(setup, rx, units_rx, out, wrap));
-    Handle { tx, link: link_rx }
+    Handle {
+        tx,
+        link: link_rx,
+        view: view_rx,
+    }
 }
 
 struct Task<K: Kernel> {
@@ -505,8 +573,11 @@ struct Task<K: Kernel> {
     units_tx: mpsc::Sender<Units>,
     runtime: tokio::runtime::Handle,
     link_tx: watch::Sender<Option<Link>>,
+    view_tx: watch::Sender<View>,
     setup: Setup,
     units: Option<Units>,
+    /// Per `unit` name, its service's last handshake.
+    answered: BTreeMap<String, Answered>,
     attachments: BTreeMap<(Number, u64), Attachment>,
     /// Group pins inventoried and not judged yet (their group's resolution
     /// awaited), and pins whose link could not be read (C4).
@@ -547,6 +618,7 @@ impl<K: Kernel> Task<K> {
         units_tx: mpsc::Sender<Units>,
         runtime: tokio::runtime::Handle,
         link_tx: watch::Sender<Option<Link>>,
+        view_tx: watch::Sender<View>,
     ) -> Task<K> {
         Task {
             kernel: Some(kernel),
@@ -554,6 +626,8 @@ impl<K: Kernel> Task<K> {
             units_tx,
             runtime,
             link_tx,
+            view_tx,
+            answered: BTreeMap::new(),
             setup: Setup {
                 mask: FwMask::DEFAULT,
                 groups: Vec::new(),
@@ -625,6 +699,15 @@ impl<K: Kernel> Task<K> {
                         let _ = tx.send(r);
                         return;
                     }
+                    Some(Command::Handshake(r, tx)) => {
+                        let o = self.handshake(*r).await;
+                        let _ = tx.send(o);
+                    }
+                    Some(Command::Noted(name, outcome, fail_closed)) => {
+                        if self.setup.groups.iter().any(|g| g.unit() == Some(name.as_str())) {
+                            self.answered.insert(name, Answered { outcome, fail_closed });
+                        }
+                    }
                     None => return,
                 },
                 u = units.recv() => if let Some(u) = u {
@@ -673,7 +756,17 @@ impl<K: Kernel> Task<K> {
         self.failures.clear();
         self.retry = None;
         self.backoff = BACKOFF_MIN;
+        self.answered
+            .retain(|n, _| setup.groups.iter().any(|g| g.unit() == Some(n.as_str())));
         self.setup = setup;
+        self.publish_view();
+    }
+
+    fn publish_view(&self) {
+        self.view_tx.send_replace(View {
+            setup: self.setup.clone(),
+            manager: self.manager.clone(),
+        });
     }
 
     async fn test_again(&mut self) {
@@ -693,6 +786,7 @@ impl<K: Kernel> Task<K> {
             invocation: Invocation::Retry,
             at: now(),
         });
+        self.publish_view();
     }
 
     fn group(&self, n: Number) -> Option<&GroupSpec> {
@@ -829,6 +923,24 @@ impl<K: Kernel> Task<K> {
             self.write_record().await;
             return;
         }
+        // A service seen running since its handshake stopped it is no
+        // longer kept from starting.
+        let running: Vec<String> = self
+            .answered
+            .keys()
+            .filter(|n| {
+                self.units
+                    .as_ref()
+                    .and_then(|u| u.units.get(*n))
+                    .is_some_and(|u| u.as_ref().is_ok_and(|u| u.control_group.is_some()))
+            })
+            .cloned()
+            .collect();
+        for n in running {
+            if self.answered.get(&n).is_some_and(|a| !a.outcome.starts(a.fail_closed)) {
+                self.answered.remove(&n);
+            }
+        }
         self.judge_waiting().await;
         self.verify().await;
         self.attach_needed().await;
@@ -925,6 +1037,10 @@ impl<K: Kernel> Task<K> {
                             since: recorded.map_or_else(now, |r| r.since),
                         },
                     );
+                    self.waiting.remove(&path);
+                }
+                Verdict::Adopt if self.attachments.get(&(group, cgroup_id)).is_some_and(|a| a.pin == path) => {
+                    // Already this task's own attachment.
                     self.waiting.remove(&path);
                 }
                 Verdict::Adopt | Verdict::Remove(_) => {
@@ -1099,6 +1215,218 @@ impl<K: Kernel> Task<K> {
             .retain(|k, f| f.reason != AttachmentFailure::GroupConflict || conflicted.contains(k));
     }
 
+    /// A handshake's attachment (FR-GRP-2, D8): the unit resolved for this
+    /// request and its peer found in its control group by the caller.
+    /// Never `attached` for a service that more than one group names or
+    /// whose control group nests with another group's; an attachment of
+    /// the group on that control group is reused only when it is proven to
+    /// be on its live incarnation; the deadline is enforced before the
+    /// attach step (C2); the peer is revalidated (PID, start time, still in
+    /// the control group or below it) before the acknowledgement.
+    async fn handshake(&mut self, r: handshake::Request) -> Outcome {
+        let Some(g) = self
+            .setup
+            .groups
+            .iter()
+            .find(|g| g.unit() == Some(r.name.as_str()))
+            .cloned()
+        else {
+            return Outcome::Refused(
+                crate::doc::ErrorCode::NotRegistered,
+                format!(
+                    "no policy of the running configuration writes unit = \"{}\" any more",
+                    r.name
+                ),
+            );
+        };
+        if !self.setup.usable(&g) {
+            return handshake::unavailable(&g, &self.setup.unavailable_text());
+        }
+        if !self.started {
+            // The pins are inventoried before any attachment (a blind
+            // second attachment duplicates the program, S7a).
+            self.start().await;
+            if !self.started {
+                return Outcome::Refused(
+                    crate::doc::ErrorCode::AttachmentFailed,
+                    format!(
+                        "PolyWAN cannot read its pins directory {} yet (see the daemon's log); start the service again",
+                        pins::dir().display()
+                    ),
+                );
+            }
+        }
+        // FR-GRP-1: another configured name designating the same service.
+        let same = |name: &str| {
+            r.unit.names.iter().any(|n| n == name)
+                || r.unit.id == name
+                || self
+                    .units
+                    .as_ref()
+                    .and_then(|u| u.units.get(name))
+                    .is_some_and(|u| u.as_ref().is_ok_and(|u| u.id == r.unit.id))
+        };
+        let others: Vec<&GroupSpec> = self
+            .setup
+            .groups
+            .iter()
+            .filter(|o| o.number != g.number && o.unit().is_some_and(same))
+            .collect();
+        if !others.is_empty() {
+            return handshake::conflict(&g, &others);
+        }
+        // The fresh resolution is the newest: the passes that follow judge
+        // the attachments by it, not by an older published one.
+        if let Some(units) = self.units.as_mut().filter(|u| u.link == Link::Connected) {
+            units.units.insert(r.name.clone(), Ok(r.unit.clone()));
+        }
+        let waits = |t: &Self| {
+            t.waiting
+                .values()
+                .any(|(n, _)| matches!(n, Name::Group { group, .. } if *group == g.number))
+        };
+        if waits(self) {
+            // A pin of the group found at start is judged first (adopted
+            // or removed), never doubled.
+            self.judge_waiting().await;
+            if waits(self) {
+                return Outcome::Refused(
+                    crate::doc::ErrorCode::AttachmentFailed,
+                    "an attachment PolyWAN found at its start cannot be inspected yet (see polywan status); start the service again".into(),
+                );
+            }
+        }
+        if let Some(other) = self
+            .attachments
+            .values()
+            .find(|a| a.group != g.number && cgroup::nested(&a.cgroup, &r.cgroup))
+        {
+            let other = self.group(other.group).cloned();
+            return match other {
+                Some(o) => handshake::conflict(&g, &[&o]),
+                None => Outcome::Refused(
+                    crate::doc::ErrorCode::GroupConflict,
+                    "the service's control group nests with an attachment being removed; start the service again"
+                        .into(),
+                ),
+            };
+        }
+        let existing = self
+            .attachments
+            .iter()
+            .find(|(_, a)| a.group == g.number && a.cgroup == r.cgroup)
+            .map(|(k, a)| (*k, a.pin.clone()));
+        let mut reused = None;
+        if let Some((key, pin)) = existing {
+            let path = r.cgroup.clone();
+            let live = self
+                .k(move |k| match k.open(&path) {
+                    Ok(o) => match k.inspect(&pin) {
+                        Inspection::Facts(f) => f.cgroup_id.is_some_and(|id| cgroup::designates(o.inode, id)),
+                        _ => false,
+                    },
+                    Err(_) => false,
+                })
+                .await;
+            if live {
+                reused = Some(key);
+            } else {
+                // A former incarnation's link, or one that cannot be read:
+                // removed first, never doubled.
+                self.detach(key).await;
+                if self.attachments.contains_key(&key) {
+                    return Outcome::Refused(
+                        crate::doc::ErrorCode::AttachmentFailed,
+                        "an earlier attachment of the service's control group could not be removed (see the daemon's log); start the service again".into(),
+                    );
+                }
+            }
+        }
+        match reused {
+            Some(key) => {
+                // The main process starts after this answer: every socket it
+                // creates is marked.
+                let a = self.attachments.get_mut(&key).expect("found above");
+                a.in_place = false;
+                a.coverage_unknown = false;
+            }
+            None => {
+                if self.attachments.len() >= CAPACITY {
+                    self.fail(
+                        &g,
+                        &r.cgroup,
+                        AttachmentFailure::Capacity,
+                        None,
+                        format!("at most {CAPACITY} control groups are attached at once"),
+                    );
+                    return Outcome::Refused(
+                        crate::doc::ErrorCode::AttachmentFailed,
+                        format!("at most {CAPACITY} control groups are attached at once"),
+                    );
+                }
+                if Instant::now() >= r.attach_by {
+                    return Outcome::Refused(
+                        crate::doc::ErrorCode::AttachmentFailed,
+                        "no time was left for the attachment within the request's deadline; start the service again"
+                            .into(),
+                    );
+                }
+                let (value, number, path) = (g.value(), g.number, r.cgroup.clone());
+                let attached = self
+                    .k(move |k| match k.open(&path) {
+                        Ok(o) => k.attach(number, value, &o).map(|(pin, id)| (pin, id, o.path)),
+                        Err(e) => Err(AttachError {
+                            errno: match &e {
+                                OpenError::Io(e) => e.raw_os_error(),
+                                _ => None,
+                            },
+                            detail: e.to_string(),
+                        }),
+                    })
+                    .await;
+                match attached {
+                    Ok((pin, cgroup_id, cg)) => {
+                        self.failures.remove(&(g.number, r.cgroup.clone()));
+                        self.attachments.insert(
+                            (g.number, cgroup_id),
+                            Attachment {
+                                group: g.number,
+                                key: g.key.clone(),
+                                cgroup: cg,
+                                cgroup_id,
+                                pin,
+                                in_place: false,
+                                coverage_unknown: false,
+                                since: now(),
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        let detail = e.detail.clone();
+                        self.fail(&g, &r.cgroup, AttachmentFailure::KernelError, e.errno, e.detail);
+                        return Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, detail);
+                    }
+                }
+            }
+        }
+        self.write_record().await;
+        let (peer, cg) = (r.peer, r.cgroup.clone());
+        let still = self
+            .k(move |_| peer.cgroup().is_some_and(|p| cgroup::at_or_below(&p, &cg)))
+            .await;
+        if !still {
+            // The attachment stays and is reconciled like any other.
+            return Outcome::Refused(
+                crate::doc::ErrorCode::TargetChanged,
+                format!(
+                    "the requesting process ended or left {}'s control group before the attachment was acknowledged",
+                    r.name
+                ),
+            );
+        }
+        Outcome::Attached
+    }
+
     fn fail(&mut self, g: &GroupSpec, cgroup: &str, reason: AttachmentFailure, errno: Option<i32>, detail: String) {
         let f = Failure {
             key: g.key.clone(),
@@ -1208,6 +1536,8 @@ impl<K: Kernel> Task<K> {
             if g.is_service() {
                 let unit = self.unit_of(g);
                 let running = unit.is_some_and(|u| u.control_group.is_some());
+                let answered = g.unit().and_then(|n| self.answered.get(n));
+                let kept = answered.is_some_and(|a| !a.outcome.starts(a.fail_closed));
                 let attachment = if let Some(a) = attached.first() {
                     if a.coverage_unknown {
                         ServiceAttachment::CoverageUnknown
@@ -1221,17 +1551,26 @@ impl<K: Kernel> Task<K> {
                 } else if !self.setup.usable(g) {
                     if running || !usable_units {
                         ServiceAttachment::Unattached(Some(UnattachedReason::GroupsUnavailable))
+                    } else if kept {
+                        ServiceAttachment::KeptFromStarting
                     } else {
                         ServiceAttachment::Stopped
                     }
                 } else if !usable_units {
                     ServiceAttachment::Unattached(Some(UnattachedReason::ManagerUnreachable))
                 } else if !running {
-                    ServiceAttachment::Stopped
+                    if kept {
+                        ServiceAttachment::KeptFromStarting
+                    } else {
+                        ServiceAttachment::Stopped
+                    }
                 } else if self.conflicts.iter().any(|c| c.group == g.key) {
                     ServiceAttachment::Unattached(Some(UnattachedReason::GroupConflict))
                 } else {
-                    ServiceAttachment::Unattached(None)
+                    ServiceAttachment::Unattached(answered.and_then(|a| match a.outcome {
+                        Outcome::Unattached(r) => Some(r),
+                        _ => None,
+                    }))
                 };
                 services.push(ServiceView {
                     unit: g.unit().unwrap_or_default().to_owned(),

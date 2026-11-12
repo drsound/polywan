@@ -384,6 +384,7 @@
         "service_attached_in_place",
         "coverage_unknown",
         "unknown_service",
+        "unit_alias",
         "group_attachment_failed",
         "foreign_bpf_pin",
         "scope_watch_limit",

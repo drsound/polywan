@@ -2197,6 +2197,7 @@ pub async fn run(opts: Options) -> Result<()> {
         )),
         failures,
         totals: Arc::clone(&d.totals),
+        groups: d.groups.clone(),
     };
     d.mail = Some(stop_mail);
     let api = crate::api::Api::start(&io_handle, endpoints, runtime_dir, shared)

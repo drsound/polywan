@@ -962,6 +962,27 @@ pub async fn notify_test_offline(path: &Path, lock: &Path) -> Result<()> {
     print_reports(&reports)
 }
 
+/// `polywan attach NAME --pid PID` (FR-GRP-3): one request, no retries.
+pub async fn attach_launcher(socket: &Path, name: &str, pid: u32, json: bool) -> Result<()> {
+    use crate::groups::handshake::{Outcome, Reading, read};
+    let body = serde_json::json!({"launcher": name, "pid": pid}).to_string();
+    let (status, v) = post(socket, "/v1/attach", Some(body), Duration::from_secs(12))
+        .await
+        .with_context(|| socket.display().to_string())?;
+    if json {
+        crate::say!("{v}");
+    }
+    match read(status, &v) {
+        Reading::Outcome(Outcome::Attached) => Ok(()),
+        Reading::Outcome(Outcome::Unattached(r)) => {
+            eprintln!("polywan attach: warning: not attached ({})", r.as_str());
+            Ok(())
+        }
+        Reading::Outcome(Outcome::Refused(code, m)) => bail!("refused ({}): {m}", code.as_str()),
+        Reading::Busy(m) | Reading::Uninterpretable(m) => bail!("{m}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -160,6 +160,9 @@ pub struct Shared {
     pub failures: Arc<crate::metrics::Failures>,
     /// The State task's totals, for the metrics (FR-MET-2).
     pub totals: Arc<std::sync::Mutex<crate::metrics::Totals>>,
+    /// The groups task, for the handshakes of registered services
+    /// (FR-GRP-2); none in a dry run.
+    pub groups: Option<crate::groups::runtime::Handle>,
 }
 
 /// A command of the control socket (FR-API-3).
@@ -578,10 +581,17 @@ enum Listening {
 }
 
 impl Listening {
-    async fn accept(&self) -> std::io::Result<Box<dyn Stream>> {
+    /// A connection, with its peer's process ID on a Unix socket
+    /// (`SO_PEERCRED`, taken when the peer connected): the handshake
+    /// identifies a registered service by it (FR-GRP-2).
+    async fn accept(&self) -> std::io::Result<(Box<dyn Stream>, Option<i32>)> {
         Ok(match self {
-            Listening::Unix(l) => Box::new(l.accept().await?.0),
-            Listening::Tcp(l) => Box::new(l.accept().await?.0),
+            Listening::Unix(l) => {
+                let s = l.accept().await?.0;
+                let pid = s.peer_cred().ok().and_then(|c| c.pid());
+                (Box::new(s), pid)
+            }
+            Listening::Tcp(l) => (Box::new(l.accept().await?.0), None),
         })
     }
 }
@@ -609,7 +619,7 @@ async fn accept_loop(
         tokio::select! {
             _ = stopped.changed() => return Ok(()),
             r = listener.accept() => {
-                let Ok(stream) = r else { continue };
+                let Ok((stream, peer)) = r else { continue };
                 // FR-API-4: beyond the limit, closed at once; no task, no
                 // queue.
                 let Ok(permit) = Arc::clone(&admitted).try_acquire_owned() else {
@@ -619,7 +629,7 @@ async fn accept_loop(
                 let shared = shared.clone();
                 let (stopped, cuts) = (stopped.clone(), cuts.clone());
                 tokio::spawn(async move {
-                    connection(stream, role, shared, stopped, cuts).await;
+                    connection(stream, peer, role, shared, stopped, cuts).await;
                     drop(permit);
                 });
             }
@@ -652,6 +662,7 @@ impl Diagnostics {
 
 async fn connection(
     stream: Box<dyn Stream>,
+    peer: Option<i32>,
     role: Role,
     shared: Shared,
     mut stopped: watch::Receiver<bool>,
@@ -663,7 +674,7 @@ async fn connection(
     let service = hyper::service::service_fn(move |req| {
         let shared = shared.clone();
         let deadline = Arc::clone(&deadline_tx);
-        async move { Ok::<_, std::convert::Infallible>(handle(req, role, &shared, &deadline).await) }
+        async move { Ok::<_, std::convert::Infallible>(handle(req, role, peer, &shared, &deadline).await) }
     });
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
@@ -729,6 +740,7 @@ enum Route {
     NotifyTest,
     Forget,
     UdpFlowsReset,
+    Attach,
     Uplink { name: String, op: Op },
 }
 
@@ -742,6 +754,7 @@ impl Route {
             "/v1/notify-test" => Route::NotifyTest,
             "/v1/forget" => Route::Forget,
             "/v1/udp-flows/reset" => Route::UdpFlowsReset,
+            "/v1/attach" => Route::Attach,
             _ => {
                 let (name, op) = path.strip_prefix("/v1/uplinks/")?.split_once('/')?;
                 let op = match op {
@@ -768,14 +781,23 @@ impl Route {
         match self {
             Route::Status | Route::Events => (&[Role::Control, Role::Status], Method::GET),
             Route::Metrics => (&[Role::Metrics], Method::GET),
-            Route::Reload | Route::NotifyTest | Route::Forget | Route::UdpFlowsReset | Route::Uplink { .. } => {
-                (&[Role::Control], Method::POST)
-            }
+            Route::Reload
+            | Route::NotifyTest
+            | Route::Forget
+            | Route::UdpFlowsReset
+            | Route::Attach
+            | Route::Uplink { .. } => (&[Role::Control], Method::POST),
         }
     }
 }
 
-async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &watch::Sender<Instant>) -> Reply {
+async fn handle(
+    req: Request<Incoming>,
+    role: Role,
+    peer: Option<i32>,
+    shared: &Shared,
+    deadline: &watch::Sender<Instant>,
+) -> Reply {
     let Some(route) = Route::parse(req.uri().path()) else {
         return error(ErrorCode::NotFound, "not found");
     };
@@ -787,6 +809,8 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
         return error(ErrorCode::MethodNotAllowed, "method not allowed");
     }
     let query = req.uri().query().unwrap_or("").to_owned();
+    // The handshake's budget counts from the request's arrival (FR-API-4).
+    let received = Instant::now();
     // A write endpoint's body is read within its bound.
     let body = if method == Method::POST {
         match read_body(req, &route).await {
@@ -810,6 +834,24 @@ async fn handle(req: Request<Incoming>, role: Role, shared: &Shared, deadline: &
             None => error(
                 ErrorCode::InvalidBody,
                 "body: {\"kind\": KIND, \"name\": NAME} is required",
+            ),
+        },
+        Route::Attach => match body.attach {
+            Some(AttachBody::Unit { unit, fail_closed }) => send(
+                crate::groups::handshake::answer(shared.groups.as_ref(), unit, fail_closed, peer, received)
+                    .await
+                    .answer(),
+            ),
+            // FR-GRP-3's form: no policy can name a launcher group before
+            // the launcher's package lifts them, so every launcher is
+            // unknown.
+            Some(AttachBody::Launcher { launcher, .. }) => error(
+                ErrorCode::UnknownLauncher,
+                &format!("no policy names the launcher group {launcher}"),
+            ),
+            None => error(
+                ErrorCode::InvalidBody,
+                "body: {\"unit\": NAME, \"fail_closed\": BOOL} or {\"launcher\": NAME, \"pid\": PID} is required",
             ),
         },
         Route::UdpFlowsReset => {
@@ -924,6 +966,56 @@ struct Body {
     /// A portal-login window's length as written, checked by the handler
     /// (FR-PORTAL-1, `invalid_duration`).
     length: Option<String>,
+    /// `POST /v1/attach`'s form (FR-API-3).
+    attach: Option<AttachBody>,
+}
+
+/// The two forms of `POST /v1/attach` (FR-API-3); a body mixing both is
+/// refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AttachBody {
+    /// A registered service's handshake (FR-GRP-2).
+    Unit { unit: String, fail_closed: bool },
+    /// A running process's control group into a launcher group (FR-GRP-3).
+    Launcher { launcher: String, pid: u32 },
+}
+
+impl AttachBody {
+    fn parse(body: &[u8]) -> Result<AttachBody, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Unit {
+            unit: String,
+            #[serde(default)]
+            fail_closed: bool,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Launcher {
+            launcher: String,
+            pid: u32,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Either {
+            Unit(Unit),
+            Launcher(Launcher),
+        }
+        match serde_json::from_slice(body) {
+            Ok(Either::Unit(u)) => Ok(AttachBody::Unit {
+                unit: u.unit,
+                fail_closed: u.fail_closed,
+            }),
+            Ok(Either::Launcher(l)) => Ok(AttachBody::Launcher {
+                launcher: l.launcher,
+                pid: l.pid,
+            }),
+            Err(_) => Err(
+                "body: {\"unit\": NAME, \"fail_closed\": BOOL} or {\"launcher\": NAME, \"pid\": PID}, not both"
+                    .to_owned(),
+            ),
+        }
+    }
 }
 
 /// The body of a write endpoint: only a drain, a portal-login window, a
@@ -998,6 +1090,20 @@ fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
             }
             Ok(Body {
                 forget: Some((b.kind, b.name)),
+                ..Body::default()
+            })
+        }
+        Route::Attach => {
+            let b = AttachBody::parse(body)?;
+            let name = match &b {
+                AttachBody::Unit { unit, .. } => unit,
+                AttachBody::Launcher { launcher, .. } => launcher,
+            };
+            if name.is_empty() || name.len() > 256 {
+                return Err("name: from 1 to 256 bytes".to_owned());
+            }
+            Ok(Body {
+                attach: Some(b),
                 ..Body::default()
             })
         }
@@ -1119,6 +1225,7 @@ mod tests {
         let control = |path: &str| Route::parse(path).is_some_and(|r| r.rule().0 == [Role::Control]);
         assert!(control("/v1/reload"));
         assert!(control("/v1/notify-test"));
+        assert!(control("/v1/attach"));
         assert!(control("/v1/uplinks/a/drain"));
         assert!(control("/v1/forget"));
         assert!(control("/v1/udp-flows/reset"));
@@ -1161,6 +1268,36 @@ mod tests {
     /// FR-API-3, AS-84: a window's body, `{"for": DURATION}` optional
     /// (its range is `portal::length`'s, `invalid_duration` in the handler);
     /// anything else `invalid_body`.
+    #[test]
+    fn attach_bodies_take_one_form() {
+        let unit = |b: &str| parse_body(&Route::Attach, b.as_bytes()).map(|b| b.attach);
+        assert_eq!(
+            unit(r#"{"unit": "a.service", "fail_closed": true}"#),
+            Ok(Some(AttachBody::Unit {
+                unit: "a.service".into(),
+                fail_closed: true
+            }))
+        );
+        assert_eq!(
+            unit(r#"{"unit": "a.service"}"#),
+            Ok(Some(AttachBody::Unit {
+                unit: "a.service".into(),
+                fail_closed: false
+            }))
+        );
+        assert_eq!(
+            unit(r#"{"launcher": "web", "pid": 7}"#),
+            Ok(Some(AttachBody::Launcher {
+                launcher: "web".into(),
+                pid: 7
+            }))
+        );
+        // FR-API-3: a body mixing both forms is refused.
+        assert!(unit(r#"{"unit": "a.service", "launcher": "web", "pid": 7}"#).is_err());
+        assert!(unit(r#"{"unit": ""}"#).is_err());
+        assert!(unit(r#"{"unit": "a.service", "other": 1}"#).is_err());
+    }
+
     #[test]
     fn portal_login_bodies_are_parsed() {
         let portal = Route::Uplink {

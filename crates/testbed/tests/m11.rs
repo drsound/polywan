@@ -489,3 +489,132 @@ fn as88_31_group_numbers() -> Result<()> {
     succeeded(f.reload_with(&config(&policies(1..32)))?)?;
     Ok(())
 }
+
+/// The `attachment` the status shows for the registered service `unit`.
+fn service_attachment(s: &serde_json::Value, unit: &str) -> Option<String> {
+    s["groups"]["services"]
+        .as_array()?
+        .iter()
+        .find(|v| v["unit"] == unit)
+        .and_then(|v| v["attachment"].as_str().map(str::to_owned))
+}
+
+/// Waits until the status shows `unit`'s attachment as `want`.
+fn wait_service(t: &Topology, f: &Polywan, unit: &str, want: &str) -> Result<()> {
+    f.wait_status(t, &format!("{unit} {want}"), Duration::from_secs(10), |s| {
+        service_attachment(s, unit).as_deref() == Some(want)
+    })
+    .map(drop)
+    .with_context(|| {
+        format!(
+            "status: {}\n{}",
+            f.status().map(|s| s["groups"].to_string()).unwrap_or_default(),
+            log_tail(f)
+        )
+    })
+}
+
+/// The generated handshake's command line for `unit` (FR-GRP-2), with the
+/// run's control socket.
+fn handshake(f: &Polywan, unit: &str, fail_closed: bool) -> Result<String> {
+    Ok(format!(
+        "+{} attach --unit {unit} --socket {}{}",
+        polywan::daemon_bin()?.display(),
+        f.control_socket().display(),
+        if fail_closed { " --fail-closed" } else { "" }
+    ))
+}
+
+/// `unit`'s journal.
+fn journal(unit: &str) -> String {
+    std::process::Command::new("journalctl")
+        // Recent entries only: the whole journal of a test host is slow to
+        // read.
+        .args(["-q", "--no-pager", "-o", "cat", "--since", "-3min", "-u", unit])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// AS-89's namespace cases: a registered service's `ExecStartPre=+`
+/// handshake attaches its control group before its main process, at every
+/// start, with one program (not "in place"); the peer's unit decides
+/// (`attach --unit` naming another unit is refused, and changes nothing of
+/// that unit's status); a name no policy writes is refused; with the
+/// daemon stopped (`polywan.service` not loaded), `attach` decides at once:
+/// the service starts unattached with a warning in its journal, and with
+/// `--fail-closed` it does not start; the next start of the daemon
+/// attaches the running service in place.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as89_the_handshake_attaches_before_the_main_process() -> Result<()> {
+    let t = build();
+    let (svc, fc, other, free) = (
+        t.service_name("svc"),
+        t.service_name("fc"),
+        t.service_name("other"),
+        t.service_name("free"),
+    );
+    let f = &mut start_groups(
+        &t,
+        &config(&[unit_policy("svc", &svc, "b"), unit_policy("fc", &fc, "c")]),
+    )?;
+    let cg = t.start_service_with("svc", None, &[handshake(f, &svc, false)?])?;
+    wait_service(&t, f, &svc, "attached")?;
+    assert_through(&t, &cg, Uplink::B, "after the handshake")?;
+    let first = assert_one_program(&cg, "after the handshake")?;
+    // Every start: the restart's new control group attached by its
+    // handshake.
+    t.systemctl("restart", &svc)?;
+    wait_service(&t, f, &svc, "attached")?;
+    assert_through(&t, &cg, Uplink::B, "after the restart")?;
+    let second = assert_one_program(&cg, "after the restart")?;
+    assert_eq!(first, second, "one program per value is loaded once");
+    assert_eq!(group_pins(&t).len(), 1, "{:?}", pins(&t));
+
+    // The peer's unit decides: another service naming svc is refused.
+    let refused = t.start_service_with("other", None, &[handshake(f, &svc, false)?]);
+    anyhow::ensure!(refused.is_err(), "{other} started with svc's handshake");
+    assert!(
+        journal(&other).contains("peer_mismatch"),
+        "{other}'s journal: {}",
+        journal(&other)
+    );
+    // A name no policy writes.
+    let refused = t.start_service_with("free", None, &[handshake(f, &free, false)?]);
+    anyhow::ensure!(refused.is_err(), "{free} started without a policy");
+    assert!(journal(&free).contains("not_registered"), "{free}: {}", journal(&free));
+    let s = f.status()?;
+    assert_eq!(
+        service_attachment(&s, &svc).as_deref(),
+        Some("attached"),
+        "{}",
+        s["groups"]
+    );
+
+    // The daemon stopped: decided at once.
+    f.stop()?;
+    let started = std::time::Instant::now();
+    t.systemctl("restart", &svc)?;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "attach waited {:?} for a daemon that is not loaded",
+        started.elapsed()
+    );
+    assert!(
+        journal(&svc).contains("starts without its group"),
+        "{svc}: {}",
+        journal(&svc)
+    );
+    let refused = t.start_service_with("fc", None, &[handshake(f, &fc, true)?]);
+    anyhow::ensure!(refused.is_err(), "{fc} started with --fail-closed and no daemon");
+    assert!(journal(&fc).contains("does not start"), "{fc}: {}", journal(&fc));
+
+    // The next start attaches the running service in place.
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_service(&t, f, &svc, "attached_in_place")?;
+    assert_through(&t, &cg, Uplink::B, "attached in place")?;
+    assert_one_program(&cg, "attached in place")?;
+    Ok(())
+}

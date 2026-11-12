@@ -228,6 +228,13 @@ impl Topology {
     /// record is made first, so that teardown stops the run's services and
     /// slices.
     pub fn start_service(&self, name: &str, slice: Option<&str>) -> Result<String> {
+        self.start_service_with(name, slice, &[])
+    }
+
+    /// [`Topology::start_service`] with `ExecStartPre=` commands (a
+    /// handshake, AS-89): an error when the start fails, a command of
+    /// `pre` included.
+    pub fn start_service_with(&self, name: &str, slice: Option<&str>, pre: &[String]) -> Result<String> {
         anyhow::ensure!(systemd_is_init(), "transient services need systemd as PID 1");
         self.cgroup_root()?;
         let unit = self.service_name(name);
@@ -237,6 +244,7 @@ impl Topology {
             "--collect".to_owned(),
             "--quiet".to_owned(),
         ];
+        args.extend(pre.iter().map(|c| format!("--property=ExecStartPre={c}")));
         args.extend(slice.map(|s| format!("--slice={s}")));
         args.extend(["sleep".to_owned(), "infinity".to_owned()]);
         netns::host("systemd-run", &args)?;

@@ -150,7 +150,18 @@ fn connected(units: &[(&str, Option<&str>)]) -> Units {
 fn task(fake: &Fake, s: Setup) -> Task<Fake> {
     let (units_tx, _) = mpsc::channel(1);
     let (link_tx, _) = watch::channel(None);
-    let mut t = Task::new(fake.clone(), None, units_tx, tokio::runtime::Handle::current(), link_tx);
+    let (view_tx, _) = watch::channel(View {
+        setup: s.clone(),
+        manager: None,
+    });
+    let mut t = Task::new(
+        fake.clone(),
+        None,
+        units_tx,
+        tokio::runtime::Handle::current(),
+        link_tx,
+        view_tx,
+    );
     t.setup = s;
     t
 }
@@ -456,4 +467,181 @@ fn availability_reads_the_childs_outcome() {
         groups: None,
     };
     assert!(matches!(Availability::of(&lost), Availability::Transient { .. }));
+}
+
+/// A handshake request from this test process, as the peer in `cg`.
+fn request(name: &str, unit: Result<Unit, String>, cg: &str) -> handshake::Request {
+    handshake::Request {
+        name: name.into(),
+        fail_closed: false,
+        unit: unit.unwrap(),
+        cgroup: cg.into(),
+        peer: crate::groups::cgroup::Process::current().unwrap(),
+        attach_by: Instant::now() + Duration::from_secs(5),
+    }
+}
+
+/// This process's control group: the peer's revalidation reads it.
+fn own_cgroup() -> String {
+    crate::groups::cgroup::Process::current().unwrap().cgroup().unwrap()
+}
+
+#[tokio::test]
+async fn fr_grp_2_a_handshake_attaches_once_and_reuses_the_live_attachment() {
+    let fake = Fake::default();
+    let cg = own_cgroup();
+    fake.0.lock().unwrap().cgroups.insert(cg.clone(), 100);
+    let mut t = task(
+        &fake,
+        setup(vec![group(1, "a.service", false)], Availability::Available),
+    );
+    t.units = Some(connected(&[("a.service", None)]));
+    let o = t
+        .handshake(request("a.service", running("a.service", Some(&cg)), &cg))
+        .await;
+    assert_eq!(o, Outcome::Attached);
+    assert_eq!(fake.0.lock().unwrap().attaches, 1);
+    assert!(!fake.0.lock().unwrap().record.as_ref().unwrap().attachments[0].in_place);
+    // A pass with the fresh resolution keeps it; a second handshake (a
+    // restart in the same control group) reuses it.
+    t.pass().await;
+    let o = t
+        .handshake(request("a.service", running("a.service", Some(&cg)), &cg))
+        .await;
+    assert_eq!(o, Outcome::Attached);
+    assert_eq!(fake.0.lock().unwrap().attaches, 1);
+    assert_eq!(t.snapshot().services[0].attachment, ServiceAttachment::Attached);
+}
+
+#[tokio::test]
+async fn fr_grp_2_an_attachment_in_place_reused_by_a_handshake_covers_the_new_start() {
+    let fake = Fake::default();
+    let cg = own_cgroup();
+    fake.0.lock().unwrap().cgroups.insert(cg.clone(), 100);
+    let mut t = task(
+        &fake,
+        setup(vec![group(1, "a.service", false)], Availability::Available),
+    );
+    // Seen running (activating) before its handshake: attached in place.
+    t.units = Some(connected(&[("a.service", Some(&cg))]));
+    t.pass().await;
+    assert_eq!(t.snapshot().services[0].attachment, ServiceAttachment::AttachedInPlace);
+    let o = t
+        .handshake(request("a.service", running("a.service", Some(&cg)), &cg))
+        .await;
+    assert_eq!(o, Outcome::Attached);
+    assert_eq!(fake.0.lock().unwrap().attaches, 1);
+    assert_eq!(t.snapshot().services[0].attachment, ServiceAttachment::Attached);
+}
+
+#[tokio::test]
+async fn fr_grp_2_a_former_incarnations_link_is_replaced_never_doubled() {
+    let fake = Fake::default();
+    let cg = own_cgroup();
+    fake.0.lock().unwrap().cgroups.insert(cg.clone(), 100);
+    let mut t = task(
+        &fake,
+        setup(vec![group(1, "a.service", false)], Availability::Available),
+    );
+    t.units = Some(connected(&[("a.service", Some(&cg))]));
+    t.pass().await;
+    // The control group is recreated at the same path: the old link's
+    // `cgroup_id` reads 0.
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert(cg.clone(), 101);
+        w.pins.insert(pin_path(1, 100), Some(facts(0, TAG)));
+    }
+    let o = t
+        .handshake(request("a.service", running("a.service", Some(&cg)), &cg))
+        .await;
+    assert_eq!(o, Outcome::Attached);
+    let w = fake.0.lock().unwrap();
+    assert!(w.unlinks.contains(&pin_path(1, 100)));
+    assert_eq!(w.attaches, 2);
+    assert_eq!(w.pins.len(), 1);
+}
+
+#[tokio::test]
+async fn fr_grp_1_two_names_of_one_service_are_never_attached() {
+    let fake = Fake::default();
+    let cg = own_cgroup();
+    fake.0.lock().unwrap().cgroups.insert(cg.clone(), 100);
+    for terminal in [false, true] {
+        let mut t = task(
+            &fake,
+            setup(
+                vec![group(1, "real.service", false), group(2, "alias.service", terminal)],
+                Availability::Available,
+            ),
+        );
+        t.units = Some(connected(&[]));
+        let mut unit = running("real.service", Some(&cg)).unwrap();
+        unit.names.push("alias.service".into());
+        let o = t.handshake(request("real.service", Ok(unit), &cg)).await;
+        if terminal {
+            assert!(matches!(o, Outcome::Refused(crate::doc::ErrorCode::GroupConflict, _)));
+        } else {
+            assert_eq!(o, Outcome::Unattached(UnattachedReason::GroupConflict));
+        }
+    }
+    assert_eq!(fake.0.lock().unwrap().attaches, 0);
+}
+
+#[tokio::test]
+async fn fr_grp_2_no_attachment_after_the_deadline_and_a_vanished_peer_is_refused() {
+    let fake = Fake::default();
+    let cg = own_cgroup();
+    fake.0.lock().unwrap().cgroups.insert(cg.clone(), 100);
+    let mut t = task(&fake, setup(vec![group(1, "a.service", true)], Availability::Available));
+    t.units = Some(connected(&[("a.service", None)]));
+    let mut late = request("a.service", running("a.service", Some(&cg)), &cg);
+    late.attach_by = Instant::now() - Duration::from_millis(1);
+    assert!(matches!(
+        t.handshake(late).await,
+        Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, _)
+    ));
+    assert_eq!(fake.0.lock().unwrap().attaches, 0);
+    // Another process (a start time that is not this one's).
+    let mut gone = request("a.service", running("a.service", Some(&cg)), &cg);
+    gone.peer.start += 1;
+    assert!(matches!(
+        t.handshake(gone).await,
+        Outcome::Refused(crate::doc::ErrorCode::TargetChanged, _)
+    ));
+    // Groups unavailable: a terminal group is refused, nothing attached.
+    t.setup.tested = Some(Tested {
+        availability: Availability::Unavailable {
+            missing: avail::Missing::CapBpf,
+            reason: "x".into(),
+        },
+        invocation: Invocation::Startup,
+        at: now(),
+    });
+    assert!(matches!(
+        t.handshake(request("a.service", running("a.service", Some(&cg)), &cg))
+            .await,
+        Outcome::Refused(crate::doc::ErrorCode::GroupsUnavailable, _)
+    ));
+}
+
+#[tokio::test]
+async fn fr_grp_2_a_service_kept_from_starting_until_it_runs() {
+    let fake = Fake::default();
+    let mut t = task(&fake, setup(vec![group(1, "a.service", true)], Availability::Available));
+    t.units = Some(connected(&[("a.service", None)]));
+    t.answered.insert(
+        "a.service".into(),
+        Answered {
+            outcome: Outcome::Unattached(UnattachedReason::ManagerUnreachable),
+            fail_closed: true,
+        },
+    );
+    assert_eq!(t.snapshot().services[0].attachment, ServiceAttachment::KeptFromStarting);
+    // It runs (started some other way): no longer kept.
+    fake.0.lock().unwrap().cgroups.insert(SVC.into(), 100);
+    t.units = Some(connected(&[("a.service", Some(SVC))]));
+    t.pass().await;
+    assert!(t.answered.is_empty());
+    assert_eq!(t.snapshot().services[0].attachment, ServiceAttachment::AttachedInPlace);
 }

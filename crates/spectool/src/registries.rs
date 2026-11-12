@@ -434,7 +434,7 @@ const ANSWER_LISTS: &[AnswerList] = &[
         "FR-API-3",
         "The reasons of `refused`:",
         "`attached` and `unattached` are answered",
-        &[],
+        &["unit"],
     ),
     (
         "ErrorCode",
@@ -481,6 +481,7 @@ const ANSWER_OTHER: &[&str] = &[
     "file",
     "line",
     "key",
+    "unit",
 ];
 
 struct CodeRow {
