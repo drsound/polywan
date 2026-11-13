@@ -944,3 +944,44 @@ async fn fr_grp_2_unknown_services_and_a_missing_bus_are_not_read() {
     assert_eq!(t.confirmed, Some((9, Vec::new())));
     assert!(s.lock().unwrap().reads.is_empty());
 }
+
+#[tokio::test]
+async fn fr_grp_2_kept_from_starting_while_the_manager_cannot_say_whether_it_runs() {
+    // No bus: a terminal service's handshake was refused; the status says
+    // it was kept from starting, not that it runs unattached.
+    let fake = Fake::default();
+    let mut s = setup(
+        vec![group(1, "a.service", true), group(2, "b.service", false)],
+        Availability::Available,
+    );
+    s.bus_missing = true;
+    let mut t = task(&fake, s);
+    t.answered.insert(
+        "a.service".into(),
+        Answered {
+            outcome: Outcome::Refused(crate::doc::ErrorCode::GroupsUnavailable, String::new()),
+            fail_closed: true,
+        },
+    );
+    let snap = t.snapshot();
+    assert_eq!(snap.services[0].attachment, ServiceAttachment::KeptFromStarting);
+    assert_eq!(
+        snap.services[1].attachment,
+        ServiceAttachment::Unattached(Some(UnattachedReason::GroupsUnavailable))
+    );
+    // The manager not answering (a cold boot with the bus late).
+    let mut t = task(&fake, setup(vec![group(1, "a.service", true)], Availability::Available));
+    t.units = Some(Units {
+        link: Link::Unreachable,
+        units: BTreeMap::new(),
+        reloads: 0,
+    });
+    t.answered.insert(
+        "a.service".into(),
+        Answered {
+            outcome: Outcome::Refused(crate::doc::ErrorCode::ManagerUnreachable, String::new()),
+            fail_closed: true,
+        },
+    );
+    assert_eq!(t.snapshot().services[0].attachment, ServiceAttachment::KeptFromStarting);
+}

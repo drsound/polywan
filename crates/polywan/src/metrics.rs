@@ -578,6 +578,7 @@ mod tests {
                 groups: vec![crate::status::GroupStatus {
                     key: "unit:backup.service".into(),
                     number: 1,
+                    unit: Some(Some("backup.service".into())),
                     attached: vec![crate::status::AttachedCgroup {
                         cgroup: "/system.slice/backup.service".into(),
                         unit: Some("backup.service".into()),

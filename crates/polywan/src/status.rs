@@ -100,6 +100,11 @@ pub struct GroupsAvailability {
 pub struct GroupStatus {
     pub key: String,
     pub number: u8,
+    /// For a `unit` group, the unit its name designates now (the unit an
+    /// alias resolves to), `null` while unresolved; absent for the other
+    /// kinds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<Option<String>>,
     pub attached: Vec<AttachedCgroup>,
     pub pending: Vec<String>,
     pub failed: Vec<String>,

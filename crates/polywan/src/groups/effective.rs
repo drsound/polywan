@@ -62,6 +62,17 @@ impl State {
         }
     }
 
+    /// What the handshake is, after "UNIT's start-up handshake".
+    pub fn phrase(self) -> &'static str {
+        match self {
+            State::Effective => "is effective",
+            State::Missing => "is missing",
+            State::Shadowed => "is hidden by another drop-in",
+            State::Ignored => "ignores failures (the '-' flag)",
+            State::WrongArguments => "has wrong arguments",
+        }
+    }
+
     /// The finding's explanation, remedy first.
     pub fn explanation(self, unit: &str) -> String {
         match self {

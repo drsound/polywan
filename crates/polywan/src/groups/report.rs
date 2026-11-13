@@ -56,6 +56,7 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
             .map(|g| GroupStatus {
                 key: g.key.to_string(),
                 number: g.number.get(),
+                unit: matches!(g.key, crate::model::GroupKey::Unit(_)).then(|| g.designates.clone()),
                 attached: g
                     .attached
                     .iter()
@@ -183,9 +184,9 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
                 Severity::Degraded,
                 service(&sv.unit),
                 format!(
-                    "{}'s start-up handshake is {}: its next starts are not protected",
+                    "{}'s start-up handshake {}: its next starts are not protected",
                     sv.unit,
-                    h.word().replace('_', " ")
+                    h.phrase()
                 ),
                 h.explanation(&sv.unit),
                 since.clone(),
@@ -291,7 +292,7 @@ pub fn failed_step(f: &super::effective::Failed) -> Option<crate::doc::CheckFind
         Failed::Mismatch { unit, state } => (
             Code::HandshakeMismatch,
             service(unit),
-            format!("{unit}'s start-up handshake is {}", state.word().replace('_', " ")),
+            format!("{unit}'s start-up handshake {}", state.phrase()),
             state.explanation(unit),
         ),
         Failed::ManagerReload(e) => (

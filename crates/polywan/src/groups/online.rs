@@ -72,8 +72,8 @@ pub fn mismatches(expected: &BTreeMap<String, super::effective::Expected>, view:
                 Code::HandshakeMismatch,
                 service(name),
                 format!(
-                    "{name}'s start-up handshake is {} for this configuration. {}",
-                    state.word().replace('_', " "),
+                    "{name}'s start-up handshake {} for this configuration. {}",
+                    state.phrase(),
                     state.explanation(name)
                 ),
             );

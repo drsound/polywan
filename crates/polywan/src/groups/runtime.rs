@@ -343,6 +343,9 @@ pub struct GroupView {
     pub key: GroupKey,
     pub number: Number,
     pub terminal: bool,
+    /// For a `unit` group, the unit its name designates now (an alias's
+    /// target), `None` while the manager has not resolved it (FR-API-6).
+    pub designates: Option<String>,
     pub attached: Vec<AttachedView>,
     /// Control groups resolved but not attached yet, or units not resolved.
     pub pending: Vec<String>,
@@ -1742,22 +1745,21 @@ impl<K: Kernel> Task<K> {
                     }
                 } else if unknown_pin {
                     ServiceAttachment::CoverageUnknown
+                } else if kept {
+                    // Its last handshake stopped it, and it has not been
+                    // seen running since (a run clears the answer), also
+                    // while the manager cannot say whether it runs.
+                    ServiceAttachment::KeptFromStarting
                 } else if !self.setup.usable(g) {
                     if running || !usable_units {
                         ServiceAttachment::Unattached(Some(UnattachedReason::GroupsUnavailable))
-                    } else if kept {
-                        ServiceAttachment::KeptFromStarting
                     } else {
                         ServiceAttachment::Stopped
                     }
                 } else if !usable_units {
                     ServiceAttachment::Unattached(Some(UnattachedReason::ManagerUnreachable))
                 } else if !running {
-                    if kept {
-                        ServiceAttachment::KeptFromStarting
-                    } else {
-                        ServiceAttachment::Stopped
-                    }
+                    ServiceAttachment::Stopped
                 } else if self.conflicts.iter().any(|c| c.group == g.key) {
                     ServiceAttachment::Unattached(Some(UnattachedReason::GroupConflict))
                 } else {
@@ -1779,6 +1781,7 @@ impl<K: Kernel> Task<K> {
                 key: g.key.clone(),
                 number: g.number,
                 terminal: g.terminal,
+                designates: self.unit_of(g).filter(|u| u.known()).map(|u| u.id.clone()),
                 attached,
                 pending,
                 failed,

@@ -1905,6 +1905,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "unit": {
+          "description": "For a `unit` group, the unit its name designates now (the unit an\nalias resolves to), `null` while unresolved; absent for the other\nkinds.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
