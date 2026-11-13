@@ -27,6 +27,10 @@ struct World {
     watched: BTreeMap<String, i32>,
     watch_fails: bool,
     unwatched: Vec<i32>,
+    /// PolyWAN's own control group cannot be read.
+    own_unknown: bool,
+    /// PolyWAN's program cannot be loaded.
+    tag_fails: bool,
 }
 
 #[derive(Clone, Default)]
@@ -70,6 +74,9 @@ impl Kernel for Fake {
     fn remove_abandoned_tests(&mut self, _: &Inventory) {}
 
     fn tag(&mut self, _: FieldValue) -> Result<u64, String> {
+        if self.0.lock().unwrap().tag_fails {
+            return Err("not loaded".into());
+        }
         Ok(TAG)
     }
 
@@ -167,7 +174,8 @@ impl Kernel for Fake {
     }
 
     fn own_cgroup(&mut self) -> Option<String> {
-        Some("/system.slice/polywan.service".into())
+        let unknown = self.0.lock().unwrap().own_unknown;
+        (!unknown).then(|| OWN.into())
     }
 
     fn watch(&mut self, dir: &Opened) -> io::Result<i32> {
@@ -266,6 +274,240 @@ fn task(fake: &Fake, s: Setup) -> Task<Fake> {
 }
 
 const SVC: &str = "/system.slice/a.service";
+
+/// The fake kernel's PolyWAN control group.
+const OWN: &str = "/system.slice/polywan.service";
+
+/// Night decision 40 (c): a slice holding PolyWAN is never attached, shown,
+/// not retried, while the others are attached.
+#[tokio::test]
+async fn d40_a_slice_holding_polywan_is_never_attached() {
+    let fake = Fake::default();
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert("/system.slice".into(), 10);
+        w.cgroups.insert("/s.slice".into(), 20);
+    }
+    let mut t = task(
+        &fake,
+        setup(
+            vec![group(1, "system.slice", true), group(2, "s.slice", false)],
+            Availability::Available,
+        ),
+    );
+    t.units = Some(connected(&[
+        ("system.slice", Some("/system.slice")),
+        ("s.slice", Some("/s.slice")),
+    ]));
+    t.pass().await;
+    let s = t.snapshot();
+    {
+        let w = fake.0.lock().unwrap();
+        assert_eq!(w.attaches, 1);
+        assert!(w.pins.contains_key(&pin_path(2, 20)));
+    }
+    assert_eq!(
+        s.holds_own,
+        vec![HoldsOwn {
+            group: GroupKey::Unit("system.slice".into()),
+            cgroup: "/system.slice".into(),
+            own: OWN.into(),
+        }]
+    );
+    assert!(s.failures.is_empty() && t.retry.is_none(), "not a failure, not retried");
+    assert!(s.groups[0].pending.is_empty() && s.groups[0].attached.is_empty());
+    // Every pass keeps it unattached and shown.
+    t.pass().await;
+    assert_eq!(fake.0.lock().unwrap().attaches, 1);
+    assert_eq!(t.snapshot().holds_own.len(), 1);
+    // The configuration corrected: shown no more.
+    t.setup = setup(vec![group(2, "s.slice", false)], Availability::Available);
+    t.pass().await;
+    assert!(t.snapshot().holds_own.is_empty());
+}
+
+/// Decision 40 (c) at start and later: a pin on a slice holding PolyWAN is
+/// removed, not adopted; an attachment kept on one is detached.
+#[tokio::test]
+async fn d40_a_pin_or_an_attachment_on_a_slice_holding_polywan_is_removed() {
+    let fake = Fake::default();
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert("/system.slice".into(), 10);
+        w.pins.insert(pin_path(1, 10), Some(facts(10, TAG)));
+    }
+    let mut t = task(
+        &fake,
+        setup(vec![group(1, "system.slice", false)], Availability::Available),
+    );
+    t.units = Some(connected(&[("system.slice", Some("/system.slice"))]));
+    t.pass().await;
+    {
+        let w = fake.0.lock().unwrap();
+        assert!(
+            w.unlinks.contains(&pin_path(1, 10)),
+            "the pin found at start is removed"
+        );
+        assert!(w.pins.is_empty() && w.attaches == 0);
+    }
+    assert!(t.attachments.is_empty() && t.waiting.is_empty());
+    assert_eq!(t.snapshot().holds_own.len(), 1);
+    // An attachment the task holds (made before PolyWAN's control group
+    // was known to be inside it) is detached by the next pass.
+    let pin = pin_path(1, 10);
+    fake.0.lock().unwrap().pins.insert(pin.clone(), Some(facts(10, TAG)));
+    t.attachments.insert(
+        (Number::new(1).unwrap(), 10),
+        Attachment {
+            group: Number::new(1).unwrap(),
+            key: GroupKey::Unit("system.slice".into()),
+            cgroup: "/system.slice".into(),
+            cgroup_id: 10,
+            pin: pin.clone(),
+            in_place: false,
+            coverage_unknown: false,
+            since: now(),
+        },
+    );
+    t.pass().await;
+    assert!(t.attachments.is_empty());
+    assert!(!fake.0.lock().unwrap().pins.contains_key(&pin));
+    assert_eq!(fake.0.lock().unwrap().attaches, 0);
+}
+
+/// Decision 40 (c), never open: while PolyWAN's own control group cannot
+/// be read, no `unit` group is attached (a failure, retried), a pin found
+/// at start is kept and not adopted, and a handshake is refused; once it
+/// can be read, the attachment is made.
+#[tokio::test]
+async fn d40_an_unreadable_own_control_group_attaches_nothing() {
+    let fake = Fake::default();
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.own_unknown = true;
+        w.cgroups.insert(SVC.into(), 100);
+        w.cgroups.insert("/s.slice".into(), 20);
+        w.pins.insert(pin_path(2, 20), Some(facts(20, TAG)));
+    }
+    let mut t = task(
+        &fake,
+        setup(
+            vec![group(1, "a.service", false), group(2, "s.slice", false)],
+            Availability::Available,
+        ),
+    );
+    t.units = Some(connected(&[("a.service", Some(SVC)), ("s.slice", Some("/s.slice"))]));
+    t.pass().await;
+    {
+        let w = fake.0.lock().unwrap();
+        assert_eq!(w.attaches, 0);
+        assert!(w.unlinks.is_empty(), "the pin is kept");
+    }
+    let s = t.snapshot();
+    assert_eq!(s.failures.len(), 1);
+    assert!(s.holds_own.is_empty());
+    assert_eq!(s.unknown.len(), 1, "the kept pin is shown");
+    assert!(t.retry.is_some());
+    let o = t
+        .handshake(request("a.service", running("a.service", Some(SVC)), SVC))
+        .await;
+    assert!(matches!(o, Outcome::Refused(ErrorCode::AttachmentFailed, _)), "{o:?}");
+    fake.0.lock().unwrap().own_unknown = false;
+    t.retry = None;
+    t.pass().await;
+    let w = fake.0.lock().unwrap();
+    assert_eq!(w.attaches, 1);
+    assert!(w.pins.contains_key(&pin_path(2, 20)), "adopted once it can be read");
+    drop(w);
+    assert!(t.snapshot().failures.is_empty());
+}
+
+/// Decision 40 (c) needs nothing but the resolution: with PolyWAN's
+/// program not loadable, a pin and an attachment on a slice holding PolyWAN
+/// are still removed; a failure recorded while PolyWAN's own control group
+/// was unknown ends once it is known to be inside.
+#[tokio::test]
+async fn d40_removal_needs_no_program_and_ends_an_earlier_failure() {
+    let fake = Fake::default();
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.own_unknown = true;
+        w.cgroups.insert("/system.slice".into(), 10);
+        w.cgroups.insert("/x.slice".into(), 30);
+    }
+    let mut t = task(
+        &fake,
+        setup(
+            vec![group(1, "system.slice", false), group(2, "x.slice", false)],
+            Availability::Available,
+        ),
+    );
+    t.units = Some(connected(&[
+        ("system.slice", Some("/system.slice")),
+        ("x.slice", Some("/x.slice")),
+    ]));
+    t.pass().await;
+    assert_eq!(t.snapshot().failures.len(), 2);
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.own_unknown = false;
+        w.tag_fails = true;
+        w.pins.insert(pin_path(1, 10), Some(facts(10, TAG)));
+    }
+    // A pin found at start, and an attachment the task holds.
+    t.started = false;
+    // (An attachment on the hierarchy's root, which holds PolyWAN.)
+    let x = pin_path(2, 31);
+    fake.0.lock().unwrap().pins.insert(x.clone(), Some(facts(31, TAG)));
+    t.attachments.insert(
+        (Number::new(2).unwrap(), 31),
+        Attachment {
+            group: Number::new(2).unwrap(),
+            key: GroupKey::Unit("x.slice".into()),
+            cgroup: "/".into(),
+            cgroup_id: 31,
+            pin: x.clone(),
+            in_place: false,
+            coverage_unknown: false,
+            since: now(),
+        },
+    );
+    t.retry = None;
+    t.pass().await;
+    let w = fake.0.lock().unwrap();
+    assert!(w.unlinks.contains(&pin_path(1, 10)), "removed without the program");
+    assert!(
+        w.unlinks.contains(&x),
+        "the attachment holding PolyWAN is detached without the program"
+    );
+    drop(w);
+    let s = t.snapshot();
+    assert_eq!(s.holds_own.len(), 1);
+    assert!(
+        s.failures
+            .iter()
+            .all(|f| f.key != GroupKey::Unit("system.slice".into())),
+        "the earlier failure ended: {:?}",
+        s.failures
+    );
+}
+
+/// Decision 40 (c) on the handshake path.
+#[tokio::test]
+async fn d40_a_handshake_for_a_control_group_holding_polywan_is_refused() {
+    let fake = Fake::default();
+    fake.0.lock().unwrap().cgroups.insert(OWN.into(), 7);
+    let mut t = task(
+        &fake,
+        setup(vec![group(1, "polywan.service", false)], Availability::Available),
+    );
+    t.units = Some(connected(&[("polywan.service", None)]));
+    let o = t
+        .handshake(request("polywan.service", running("polywan.service", Some(OWN)), OWN))
+        .await;
+    assert!(matches!(o, Outcome::Refused(ErrorCode::InvalidScope, _)), "{o:?}");
+    assert_eq!(fake.0.lock().unwrap().attaches, 0);
+}
 
 #[tokio::test]
 async fn fr_grp_1_a_resolved_unit_is_attached_pinned_and_recorded() {

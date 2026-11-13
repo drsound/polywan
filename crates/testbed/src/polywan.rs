@@ -356,6 +356,22 @@ impl Polywan {
         Ok(())
     }
 
+    /// Runs the next daemon starts (not the CLI) in a transient scope of
+    /// `slice`, through `systemd-run --scope`, which replaces itself with
+    /// the daemon: a daemon inside a group's slice (night decision 40 (c)).
+    /// After [`Polywan::use_groups`].
+    pub fn run_in_slice(&mut self, t: &Topology, slice: &str) -> Result<()> {
+        let wrapper = t.exec_dir()?.join("polywan-in-slice.sh");
+        let bin = self.bin.display();
+        // The arguments start with `--lock PATH`; a start's third is `run`.
+        let script = format!(
+            "#!/bin/sh\nif [ \"$3\" = run ]; then\n  exec systemd-run --quiet --collect --scope --slice='{slice}' -- '{bin}' \"$@\"\nfi\nexec '{bin}' \"$@\"\n"
+        );
+        crate::topology::write_executable(&wrapper, &script)?;
+        self.bin = wrapper;
+        Ok(())
+    }
+
     /// The drop-in and start options of the next starts under the unit.
     pub fn set_unit_options(&mut self, options: crate::unit::UnitOptions) {
         self.unit_options = options;

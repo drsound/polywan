@@ -137,7 +137,8 @@ pub async fn check(cfg: &Resolved, invocation: Invocation) -> Checked {
         if bus_missing {
             super::online::judge(&keys, &super::online::View::default()).items
         } else {
-            let (f, why) = super::online::check(&keys, super::online::START_BOUND).await;
+            let (f, why) =
+                super::online::check(&keys, crate::test_hooks::groups_check(super::online::START_BOUND)).await;
             if let Some(why) = why {
                 tracing::warn!("the unit groups were checked against the system manager only in part: {why}");
             }

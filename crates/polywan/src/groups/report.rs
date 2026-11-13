@@ -11,7 +11,8 @@ use super::manager::Link;
 use super::runtime::{Availability, Failure, ServiceAttachment, Snapshot};
 
 /// The degradation reasons the groups' findings can raise.
-pub const DEGRADING: [Code; 4] = [
+pub const DEGRADING: [Code; 5] = [
+    Code::ConfigInvalid,
     Code::GroupsUnavailable,
     Code::GroupConflict,
     Code::ServiceUnattached,
@@ -146,6 +147,25 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             format!(
                 "Keep the policies of one of the two groups, or move the unit out of the other's slice (Slice= in its unit). {} ({}) is the same as, or inside or around, {} ({}), already attached; a program on a nested control group would mark its sockets before the other's, so PolyWAN keeps the existing attachment and does not make this one.",
                 c.cgroup, c.group, c.with_cgroup, c.with
+            ),
+            since.clone(),
+        )));
+    }
+    for h in &s.holds_own {
+        // Decision 40 (c): the error online check-config shows, kept in
+        // the status while the group stays unattached.
+        let unit = match &h.group {
+            crate::model::GroupKey::Unit(u) => u.as_str(),
+            _ => "",
+        };
+        v.extend(logged(Finding::new(
+            Code::ConfigInvalid,
+            Severity::Degraded,
+            Object::group(&h.group.to_string()),
+            format!("group {} is not attached: {unit} holds PolyWAN itself", h.group),
+            format!(
+                "Name a slice that does not hold polywan.service, or the services themselves, in unit = \"{unit}\", then run polywan reload. {} contains PolyWAN's own control group ({}): attaching it would send PolyWAN's own connections (line checks, DNS, email) through this group's policies, so PolyWAN leaves it unattached, and its processes follow none of the group's policies until the configuration is corrected. polywan check-config shows the same error.",
+                h.cgroup, h.own
             ),
             since.clone(),
         )));
@@ -390,6 +410,26 @@ mod tests {
         assert_eq!(serde_json::to_value(&m).unwrap()["code"], "handshake_mismatch");
         let r = failed_step(&Failed::ManagerReload("x".into())).unwrap();
         assert_eq!(serde_json::to_value(&r).unwrap()["code"], "apply_failed");
+    }
+
+    #[test]
+    fn fr_grp_1_a_slice_holding_polywan_is_config_invalid_in_the_status() {
+        let s = Snapshot {
+            holds_own: vec![crate::groups::runtime::HoldsOwn {
+                group: GroupKey::Unit("user-0.slice".into()),
+                cgroup: "/user.slice/user-0.slice".into(),
+                own: "/user.slice/user-0.slice/session-1.scope".into(),
+            }],
+            ..Snapshot::default()
+        };
+        let f = findings(&s, "2026-11-13T00:00:00Z");
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].code(), Code::ConfigInvalid);
+        assert_eq!(f[0].severity(), Severity::Degraded);
+        let v = serde_json::to_value(&f[0]).unwrap();
+        assert_eq!(v["object"]["kind"], "group");
+        assert_eq!(v["feature"], "groups");
+        assert!(DEGRADING.contains(&Code::ConfigInvalid));
     }
 
     #[test]

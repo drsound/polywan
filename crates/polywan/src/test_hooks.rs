@@ -101,6 +101,18 @@ pub fn gateway_warning(default: Duration) -> Duration {
     delay.unwrap_or(default)
 }
 
+/// `POLYWAN_TEST_GROUPS_CHECK_MS`: the bound of startup's and a reload's
+/// checks of the `unit` groups against the system manager, in
+/// milliseconds, instead of `default`, so that a scenario can make the
+/// manager answer too late (night decision 40 (c)).
+#[cfg(feature = "test-hooks")]
+pub fn groups_check(default: Duration) -> Duration {
+    std::env::var("POLYWAN_TEST_GROUPS_CHECK_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(default, Duration::from_millis)
+}
+
 /// `POLYWAN_TEST_HOLD_REPEAT_MS`: how long a path that returned through
 /// the roaming hold must be `up` before a loss of carrier is held again,
 /// in milliseconds, instead of `default` (a minute, `hold::REPEAT_MS`), so
@@ -495,6 +507,11 @@ pub fn pin_dir_env() -> Vec<(String, String)> {
 
 #[cfg(not(feature = "test-hooks"))]
 pub fn gateway_warning(default: Duration) -> Duration {
+    default
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn groups_check(default: Duration) -> Duration {
     default
 }
 

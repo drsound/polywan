@@ -33,6 +33,14 @@
 //!   `unit` also need the system bus: without its socket they are
 //!   unavailable (their pins removed), while a bus or manager that does not
 //!   answer only suspends their reconciliation (the attachments stay).
+//! - **PolyWAN's own control group** (night decision 40 (c)). A `unit`
+//!   group's control group that holds PolyWAN itself is never attached,
+//!   whatever the startup's or the reload's checks could see (the system
+//!   manager may not have answered them in time): not attached, a pin on it
+//!   found at start removed, an attachment kept detached once it holds
+//!   PolyWAN, a handshake for it refused; the status shows it as
+//!   `config_invalid`. PolyWAN's control group is read once; while it
+//!   cannot be read nothing of a `unit` group is attached (never open).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -419,6 +427,24 @@ pub struct Snapshot {
     pub failures_total: BTreeMap<String, u64>,
     /// The record file could not be written (its error).
     pub record_error: Option<String>,
+    /// `unit` groups left unattached because they hold PolyWAN itself.
+    pub holds_own: Vec<HoldsOwn>,
+}
+
+/// A `unit` group's control group that holds PolyWAN itself, left
+/// unattached (night decision 40 (c)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldsOwn {
+    pub group: GroupKey,
+    pub cgroup: String,
+    /// PolyWAN's own control group.
+    pub own: String,
+}
+
+/// Whether the control group at `path` holds PolyWAN, whose own control
+/// group is `own`; an unknown one is taken as held (never open).
+fn holds_own(own: Option<&str>, path: &str) -> bool {
+    own.is_none_or(|o| cgroup::at_or_below(o, path))
 }
 
 /// What the State receives: the snapshot and the failures to report as
@@ -823,6 +849,9 @@ struct Task<K: Kernel> {
     record_written: Option<Record>,
     record_error: Option<String>,
     conflicts: Vec<Conflict>,
+    /// PolyWAN's own control group, once read (decision 40 (c)).
+    own: Option<String>,
+    holds_own: Vec<HoldsOwn>,
     failures: BTreeMap<(Number, String), Failure>,
     reported: BTreeSet<(Number, String, String)>,
     new_failures: Vec<Failure>,
@@ -890,6 +919,8 @@ impl<K: Kernel> Task<K> {
             record_written: None,
             record_error: None,
             conflicts: Vec::new(),
+            own: None,
+            holds_own: Vec::new(),
             failures: BTreeMap::new(),
             reported: BTreeSet::new(),
             new_failures: Vec::new(),
@@ -918,6 +949,15 @@ impl<K: Kernel> Task<K> {
         .expect("a kernel call never panics");
         self.kernel = Some(kernel);
         r
+    }
+
+    /// PolyWAN's own control group, read once; `None` while it cannot be
+    /// read (decision 40 (c)).
+    async fn own(&mut self) -> Option<String> {
+        if self.own.is_none() {
+            self.own = self.k(K::own_cgroup).await.filter(|o| cgroup::components(o).is_some());
+        }
+        self.own.clone()
     }
 
     async fn run<T: Send + 'static>(
@@ -1212,6 +1252,7 @@ impl<K: Kernel> Task<K> {
         }
         if missing || self.setup.groups.iter().all(|g| !self.setup.usable(g)) {
             self.conflicts.clear();
+            self.holds_own.clear();
             self.write_record().await;
             return;
         }
@@ -1242,6 +1283,7 @@ impl<K: Kernel> Task<K> {
                 _ => true,
             }
         });
+        self.own().await;
         self.judge_waiting().await;
         self.verify().await;
         self.attach_needed().await;
@@ -1288,6 +1330,31 @@ impl<K: Kernel> Task<K> {
             let Name::Group { group, cgroup_id } = name else {
                 continue;
             };
+            // Never adopted on a control group that holds PolyWAN (decision
+            // 40 (c)), whatever else is known; kept while PolyWAN's own
+            // cannot be read.
+            let resolved = match self.group(group).and_then(|g| self.resolution(g)) {
+                Some(Ok(Some(p))) => Some(p),
+                _ => None,
+            };
+            match (self.own.as_deref(), resolved) {
+                (None, _) => {
+                    let why = "PolyWAN cannot read its own control group (see the daemon's log)".to_owned();
+                    self.waiting.insert(path, (name, Some(why)));
+                    continue;
+                }
+                (Some(own), Some(p)) if cgroup::at_or_below(own, &p) => {
+                    tracing::info!(
+                        "removing the group pin {}: its control group {p} holds PolyWAN itself",
+                        path.display()
+                    );
+                    if self.unlink(path.clone()).await {
+                        self.waiting.remove(&path);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             let expected = match self.expected(group).await {
                 Ok(e) => e,
                 Err(e) => {
@@ -1385,6 +1452,11 @@ impl<K: Kernel> Task<K> {
             .collect();
         for key in keys {
             let a = self.attachments[&key].clone();
+            if holds_own(self.own.as_deref(), &a.cgroup) {
+                // One that holds PolyWAN is detached (decision 40 (c)).
+                self.detach(key).await;
+                continue;
+            }
             let expected = match self.expected(a.group).await {
                 Ok(e) => e,
                 // Not known: kept as it is.
@@ -1416,6 +1488,7 @@ impl<K: Kernel> Task<K> {
     /// The attachments the groups need and do not have.
     async fn attach_needed(&mut self) {
         self.conflicts.clear();
+        self.holds_own.clear();
         let groups = self.setup.groups.clone();
         let usable: Vec<GroupSpec> = groups.iter().filter(|g| self.setup.usable(g)).cloned().collect();
         for g in &usable {
@@ -1434,6 +1507,30 @@ impl<K: Kernel> Task<K> {
             let Some(Ok(Some(path))) = self.resolution(g) else {
                 continue;
             };
+            // Never a control group that holds PolyWAN (decision 40 (c)):
+            // shown, not retried; while PolyWAN's own cannot be read, a
+            // failure retried.
+            if holds_own(self.own.as_deref(), &path) {
+                match self.own.clone() {
+                    Some(own) => {
+                        // A failure while PolyWAN's own was unknown ends.
+                        self.failures.remove(&(g.number, path.clone()));
+                        self.holds_own.push(HoldsOwn {
+                            group: g.key.clone(),
+                            cgroup: path.clone(),
+                            own,
+                        });
+                    }
+                    None => self.fail(
+                        g,
+                        &path,
+                        AttachmentFailure::KernelError,
+                        None,
+                        "PolyWAN cannot read its own control group (/proc/self/cgroup), so it attaches no slice or service until it can".into(),
+                    ),
+                }
+                continue;
+            }
             if let Some(other) = self
                 .attachments
                 .values()
@@ -1623,6 +1720,23 @@ impl<K: Kernel> Task<K> {
                     r.name
                 ),
             );
+        }
+        // Never a control group that holds PolyWAN (decision 40 (c)).
+        let own = self.own().await;
+        if holds_own(own.as_deref(), &r.cgroup) {
+            return match own {
+                Some(own) => Outcome::Refused(
+                    crate::doc::ErrorCode::InvalidScope,
+                    format!(
+                        "remove unit = \"{}\" from the configuration: its control group {} holds PolyWAN itself ({own}), which PolyWAN never attaches",
+                        r.name, r.cgroup
+                    ),
+                ),
+                None => Outcome::Refused(
+                    crate::doc::ErrorCode::AttachmentFailed,
+                    "PolyWAN cannot read its own control group (see the daemon's log), so it attaches no service now; start the service again".into(),
+                ),
+            };
         }
         let waits = |t: &Self| {
             t.waiting
@@ -1960,7 +2074,12 @@ impl<K: Kernel> Task<K> {
             let mut pending = Vec::new();
             if attached.is_empty() && failed.is_empty() && self.setup.usable(g) {
                 match self.resolution(g) {
-                    Some(Ok(Some(p))) if !self.conflicts.iter().any(|c| c.group == g.key) => pending.push(p),
+                    Some(Ok(Some(p)))
+                        if !self.conflicts.iter().any(|c| c.group == g.key)
+                            && !self.holds_own.iter().any(|h| h.group == g.key) =>
+                    {
+                        pending.push(p);
+                    }
                     None | Some(Err(_)) => pending.extend(g.unit().map(str::to_owned)),
                     _ => {}
                 }
@@ -2043,6 +2162,7 @@ impl<K: Kernel> Task<K> {
             foreign: self.foreign.clone(),
             failures_total: self.failures_total.clone(),
             record_error: self.record_error.clone(),
+            holds_own: self.holds_own.clone(),
         }
     }
 

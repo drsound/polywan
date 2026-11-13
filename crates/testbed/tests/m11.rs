@@ -461,6 +461,66 @@ fn as88_a_slice_move_makes_a_runtime_conflict() -> Result<()> {
     Ok(())
 }
 
+/// AS-88, night decision 40 (c): a slice that holds the daemon itself,
+/// accepted because the system manager did not answer startup's check in
+/// time (`POLYWAN_TEST_GROUPS_CHECK_MS=0`), is never attached: the pin a
+/// former run left on it is removed, no program runs on it, and the status
+/// is `degraded` with `config_invalid` naming the group.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as88_a_slice_holding_polywan_is_never_attached() -> Result<()> {
+    let t = build();
+    let slice = t.slice_name("own");
+    t.start_service("anchor", Some(&slice))?;
+    let slice_cg = t.control_group(&slice)?;
+    let key = format!("unit:{slice}");
+    // A former run outside the slice attached it, and left its pin.
+    let f = &mut start_groups(&t, &config(&[unit_policy_with("own", &slice, "b", "balance")]))?;
+    wait_attached(&t, f, &key, &slice_cg)?;
+    f.stop()?;
+    assert_eq!(group_pins(&t).len(), 1, "the former run's pin");
+
+    // Started inside the slice, its check unanswered in time.
+    f.run_in_slice(&t, &slice)?;
+    f.set_env("POLYWAN_TEST_GROUPS_CHECK_MS", "0");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let pid = f.pid().context("the daemon's process")?;
+    let own = fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
+    assert!(
+        own.trim().starts_with(&format!("0::{slice_cg}/")),
+        "the daemon runs in {own}, not below {slice_cg}"
+    );
+    f.wait_status(&t, "config_invalid", Duration::from_secs(10), |s| {
+        has_finding(s, "config_invalid")
+    })
+    .with_context(|| log_tail(f))?;
+    let s = f.status()?;
+    assert_eq!(s["status"], "degraded", "{}", s["findings"]);
+    let finding = s["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|x| x["code"] == "config_invalid")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(finding["object"]["kind"], "group", "{finding}");
+    assert_eq!(finding["object"]["name"], key.as_str(), "{finding}");
+    assert!(attached(&s, &key).is_empty(), "{}", s["groups"]);
+    assert!(
+        group_pins(&t).is_empty(),
+        "the pin on the slice is removed: {:?}",
+        group_pins(&t)
+    );
+    assert!(sock_create_programs(&slice_cg)?.is_empty());
+    assert!(
+        f.log().contains("did not answer within 0 s"),
+        "the startup check was not cut short: {}",
+        log_tail(f)
+    );
+    Ok(())
+}
+
 /// AS-88: 31 group numbers allocated; the first group removed (its
 /// number reserved) and a new key refused, naming the reserved key and its
 /// `forget` command; accepted after `forget`. The units need not exist (an
