@@ -12,6 +12,7 @@ use crate::status::{
     ServiceStatus, UnmatchedScope,
 };
 
+use super::cgroup::shown;
 use super::manager::Link;
 use super::runtime::{
     Availability, Failure, LimitCause, NotFollowableReason, NotFollowed, NotFollowedReason, ServiceAttachment,
@@ -145,14 +146,6 @@ fn failure_of(r: &NotFollowedReason) -> (AttachmentFailure, String) {
     }
 }
 
-/// A control group path or a text built from one, as the status, the
-/// findings and the events publish it: a user can name a slice of their
-/// manager anything (`mkdir`), so control and invisible characters become
-/// spaces (design note 16, C3).
-fn shown(s: &str) -> String {
-    crate::doc::printable(s, 4096)
-}
-
 /// The unit's name of a control group path (its last component), shown.
 fn unit_of(cgroup: &str) -> String {
     shown(cgroup.rsplit('/').next().unwrap_or(cgroup))
@@ -160,10 +153,7 @@ fn unit_of(cgroup: &str) -> String {
 
 /// A launcher group's name, as `polywan attach` takes it.
 fn launcher_of(key: &GroupKey) -> String {
-    match key {
-        GroupKey::Launcher(n) => n.clone(),
-        other => other.to_string(),
-    }
+    key.launcher().map_or_else(|| key.to_string(), str::to_owned)
 }
 
 /// The remedy shared by the following findings.
@@ -400,7 +390,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
                     n.group
                 ),
                 format!(
-                    "Nothing to do while PolyWAN runs; free space in /run, or fix the runtime directory, if this lasts. PolyWAN follows this launch's programs now, but could not write the record that keeps following them across a restart ({}); it writes it again at the next change. After a restart, a program of this launch that moves to a scope of its own (as Chromium, Electron and Snap applications do) is attached by hand: {remedy}.",
+                    "Nothing to do while PolyWAN runs; free space in /run, or fix the runtime directory, if this lasts. PolyWAN follows this launch's programs now, but could not write the record that keeps following them across a restart ({}); it writes it again at the next change. After a restart, a program of this launch that moves to a scope of its own (as Chromium, Electron, Snap and Flatpak applications do) is attached by hand: {remedy}.",
                     s.record_error.as_deref().unwrap_or("the write failed")
                 ),
             ),
@@ -410,7 +400,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
                     n.group
                 ),
                 format!(
-                    "Attach by hand a program of this launch that moves to a scope of its own (as Chromium, Electron and Snap applications do): {remedy}, or launch it again. PolyWAN found this attachment at its start without its record, so it cannot prove which moved programs come from it, and never guesses; the control group itself stays in its group. An attachment made with polywan attach --pid is listed the same way after such a start, although it is never followed."
+                    "Attach by hand a program of this launch that moves to a scope of its own (as Chromium, Electron, Snap and Flatpak applications do): {remedy}, or launch it again. PolyWAN found this attachment at its start without its record, so it cannot prove which moved programs come from it, and never guesses; the control group itself stays in its group. An attachment made with polywan attach --pid is listed the same way after such a start, although it is never followed."
                 ),
             ),
             NotFollowableReason::Bound => (
@@ -419,7 +409,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
                     n.group
                 ),
                 format!(
-                    "Attach by hand a program of this launch that moves to a scope of its own (as Chromium, Electron and Snap applications do): {remedy}. PolyWAN keeps what following needs for {} launches per user and {} in all, and this launch came once they were reached. The launch scope itself stays in its group.",
+                    "Attach by hand a program of this launch that moves to a scope of its own (as Chromium, Electron, Snap and Flatpak applications do): {remedy}. PolyWAN keeps what following needs for {} launches per user and {} in all, and this launch came once they were reached. The launch scope itself stays in its group.",
                     super::runtime::RETAIN_PER_UID,
                     super::runtime::RETAIN
                 ),
@@ -458,7 +448,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
                 n.group
             ),
             shown(&format!(
-                "Attach it by hand if it must: {why} run {remedy}. The program (PID {}) moved out of its launch scope to a scope of its own, as Chromium, Electron and Snap applications do; PolyWAN proved it comes from the launch but could not attach {}. PolyWAN keeps trying with growing intervals up to a minute while the scope lives.",
+                "Attach it by hand if it must: {why} run {remedy}. The program (PID {}) moved out of its launch scope to a scope of its own, as Chromium, Electron, Snap and Flatpak applications do; PolyWAN proved it comes from the launch but could not attach {}. PolyWAN keeps trying with growing intervals up to a minute while the scope lives.",
                 n.pid, n.scope
             )),
             since.clone(),

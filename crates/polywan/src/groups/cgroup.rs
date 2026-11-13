@@ -213,9 +213,25 @@ pub fn proc_info(pid: u32) -> io::Result<Option<ProcInfo>> {
 /// The parent PID and the start time in a `/proc/PID/stat` text (fields 4
 /// and 22; the name in parentheses may hold any byte).
 pub fn stat_ppid_start(stat: &[u8]) -> Option<(u32, u64)> {
-    let rest = stat.get(stat.iter().rposition(|b| *b == b')')? + 2..)?;
-    let fields: Vec<&str> = std::str::from_utf8(rest).ok()?.split(' ').collect();
-    Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+    let mut fields = crate::sockets::stat_fields(stat)?;
+    let ppid = fields.nth(1)?.parse().ok()?;
+    // Field 22: the 20th after the name, the 18th after the PPID.
+    Some((ppid, fields.nth(17)?.parse().ok()?))
+}
+
+/// A uid as systemd writes it in a unit name between `prefix` and `suffix`
+/// (`user@`, `.service`): decimal, no sign or leading zero.
+pub fn uid_in(name: &str, prefix: &str, suffix: &str) -> Option<u32> {
+    let n = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
+    n.parse::<u32>().ok().filter(|u| u.to_string() == n)
+}
+
+/// A control group path or a text built from one, as the status, the
+/// findings, the events and `polywan applications` publish it: a user can
+/// name a slice of their manager anything (`mkdir`), so control and
+/// invisible characters become spaces (design note 16, C3).
+pub fn shown(s: &str) -> String {
+    crate::doc::printable(s, 4096)
 }
 
 /// Whether the unified hierarchy is mounted at [`ROOT`].

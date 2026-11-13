@@ -29,9 +29,6 @@ use crate::identify::{self, Block, Match, address_text};
 use crate::model::Family;
 use crate::netlink::msg::{self, ObservedAddress, ObservedLink, ObservedRoute};
 
-/// The main routing table.
-const MAIN: u32 = 254;
-
 /// One interface.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Interface {
@@ -146,7 +143,7 @@ pub fn list(seen: &Observed<'_>, wifi: impl Fn(&str) -> bool, config: Option<&Co
             let mut default_routes: Vec<DefaultRoute> = seen
                 .routes
                 .iter()
-                .filter(|r| r.table == MAIN && r.destination.is_none())
+                .filter(|r| r.table == msg::TABLE_MAIN && r.destination.is_none())
                 .flat_map(|r| {
                     r.nexthops
                         .iter()
@@ -274,7 +271,7 @@ pub async fn run(config: &Path, json: bool) -> Result<()> {
     let mut filters = vec![msg::link_dump()];
     for f in Family::ALL {
         filters.push(msg::address_dump(f));
-        filters.push(msg::route_dump(f, Some(MAIN)));
+        filters.push(msg::route_dump(f, Some(msg::TABLE_MAIN)));
     }
     for filter in filters {
         let d = crate::observer::dump(&client, filter)
@@ -374,7 +371,7 @@ mod tests {
         }
         let route = ObservedRoute {
             family: Family::V4,
-            table: MAIN,
+            table: msg::TABLE_MAIN,
             protocol: 0,
             metric: 100,
             destination: None,

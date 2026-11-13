@@ -106,10 +106,7 @@ impl<K: Kernel> Task<K> {
             *per.entry(w.uid).or_default() += 1;
         }
         for (uid, path, fresh) in units {
-            let Some(name) = launch::last_component(&path) else {
-                continue;
-            };
-            let Parsed::App(app) = names::parse(name) else {
+            let Some(app) = launch::last_component(&path).and_then(parse_unit) else {
                 continue;
             };
             let Some(g) = self.app_group(&app.id) else {
@@ -161,6 +158,9 @@ impl<K: Kernel> Task<K> {
     /// Attaches the wanted units not attached yet: new ones at once, failed
     /// ones at the retry.
     pub(super) async fn attach_apps(&mut self) {
+        if self.apps.wants.is_empty() {
+            return;
+        }
         let attached = self.app_attached();
         let todo: Vec<(String, Want)> = self
             .apps
@@ -266,10 +266,7 @@ impl<K: Kernel> Task<K> {
         if self.attach_at(&g, path, want.in_place).await.is_err() {
             // Gone meanwhile: forgotten, not a failure.
             let p = path.to_owned();
-            if matches!(
-                self.k(move |k| k.open(&p).map(drop)).await,
-                Err(OpenError::Gone | OpenError::BadPath)
-            ) {
+            if self.k(move |k| gone(k, &p)).await {
                 self.drop_want(path);
             }
         }

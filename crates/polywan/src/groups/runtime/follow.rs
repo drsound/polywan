@@ -41,7 +41,7 @@
 //!   after that launch, never attributed. Bounds: [`REPORTS_PER_UID`] per
 //!   uid and [`REPORTS`] in all, the oldest dropped.
 
-use super::super::apps::{self as names, App, Parsed};
+use super::super::apps::App;
 use super::super::launch::{Caller, pid_target};
 use super::launch::{Scope, scope};
 use super::*;
@@ -455,10 +455,7 @@ impl<K: Kernel> Task<K> {
             {
                 continue;
             }
-            let Some(name) = launch::last_component(path) else {
-                continue;
-            };
-            let Parsed::App(app) = names::parse(name) else {
+            let Some(app) = launch::last_component(path).and_then(super::apps::parse_unit) else {
                 continue;
             };
             if self.follows(*uid, &app) {
@@ -623,12 +620,7 @@ impl<K: Kernel> Task<K> {
         let checks = std::mem::take(&mut self.follow.check);
         if !checks.is_empty() {
             let gone: Vec<String> = self
-                .k(move |k| {
-                    checks
-                        .into_iter()
-                        .filter(|p| matches!(k.open(p), Err(OpenError::Gone | OpenError::BadPath)))
-                        .collect()
-                })
+                .k(move |k| checks.into_iter().filter(|p| gone(k, p)).collect())
                 .await;
             for p in gone {
                 self.follow.reports.remove(&p);
@@ -697,8 +689,15 @@ impl<K: Kernel> Task<K> {
             Err((ErrorCode::AttachmentFailed, _)) => return self.reconcile_later(path),
             _ => return self.drop_candidate(path),
         }
-        let (p, c2, ls) = (path.to_owned(), c.clone(), launches.clone());
-        let judged = self.k(move |k| judge(k, &p, &c2, &ls)).await;
+        // The candidate and the launches go to the blocking side and come
+        // back, not cloned.
+        let p = path.to_owned();
+        let (judged, c, launches) = self
+            .k(move |k| {
+                let j = judge(k, &p, &c, &launches);
+                (j, c, launches)
+            })
+            .await;
         tracing::debug!("following judged {path}: {judged:?}");
         match judged {
             Judged::Gone => self.drop_candidate(path),
@@ -737,11 +736,7 @@ impl<K: Kernel> Task<K> {
                 // launch's data last (FR-GRP-1).
                 Following::Failed => {
                     if let Some(c) = self.follow.candidates.get_mut(path) {
-                        c.backoff = if c.backoff.is_zero() {
-                            BACKOFF_MIN
-                        } else {
-                            (c.backoff * 2).min(BACKOFF_MAX)
-                        };
+                        c.backoff = next_backoff(c.backoff);
                         c.next = Some(Instant::now() + c.backoff);
                     }
                 }
@@ -831,20 +826,17 @@ impl<K: Kernel> Task<K> {
         if let Err(detail) = attached {
             // A scope gone meanwhile is no failure.
             let p = path.to_owned();
-            if matches!(
-                self.k(move |k| k.open(&p).map(drop)).await,
-                Err(OpenError::Gone | OpenError::BadPath)
-            ) {
+            if self.k(move |k| gone(k, &p)).await {
                 return Following::Done;
             }
             not_followed(self, NotFollowedReason::Failed(detail));
             return Following::Failed;
         }
-        let Some((key, _)) = self
+        let Some(key) = self
             .attachments
             .iter()
             .find(|(_, a)| a.group == g.number && a.cgroup == path)
-            .map(|(k, a)| (*k, a.clone()))
+            .map(|(k, _)| *k)
         else {
             return Following::Done;
         };
@@ -994,12 +986,16 @@ impl<K: Kernel> Task<K> {
             Some(k) => Excluded(k),
             None => Unbounded,
         };
+        let attached: BTreeSet<(Number, &str)> = self
+            .attachments
+            .values()
+            .map(|a| (a.group, a.cgroup.as_str()))
+            .collect();
         let batch: Vec<(Number, String, String)> = self
             .reported
             .range((from, Unbounded))
             .filter(|(n, cg, _)| {
-                self.group(*n).is_some_and(GroupSpec::dynamic)
-                    && !self.attachments.values().any(|a| a.group == *n && &a.cgroup == cg)
+                self.group(*n).is_some_and(GroupSpec::dynamic) && !attached.contains(&(*n, cg.as_str()))
             })
             .take(PRUNE_REPORTED)
             .cloned()
@@ -1012,12 +1008,7 @@ impl<K: Kernel> Task<K> {
             return;
         }
         let gone: BTreeSet<String> = self
-            .k(move |k| {
-                paths
-                    .into_iter()
-                    .filter(|p| matches!(k.open(p), Err(OpenError::Gone | OpenError::BadPath)))
-                    .collect()
-            })
+            .k(move |k| paths.into_iter().filter(|p| gone(k, p)).collect())
             .await;
         self.reported.retain(|(_, cg, _)| !gone.contains(cg));
     }

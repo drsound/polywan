@@ -23,6 +23,7 @@ use anyhow::Result;
 use serde::Serialize;
 
 use super::apps::{self, Parsed};
+use super::cgroup::shown;
 use super::runtime::{Child, Place, WALK_PER_UID, join};
 
 /// Directories the walk visits in all.
@@ -64,11 +65,6 @@ pub struct Listing {
     pub unreadable: Vec<String>,
     /// Whether the daemon's status answered (the groups shown).
     pub groups_known: bool,
-}
-
-/// Printable text of a name or path (C3).
-fn shown(s: &str) -> String {
-    crate::doc::printable(s, 4096)
 }
 
 /// Walks the hierarchy mounted at `root`.
@@ -223,14 +219,13 @@ pub fn text(l: &Listing) -> String {
                 "?".to_owned()
             } else if groups.is_empty() {
                 "-".to_owned()
-            } else if attached < units.len() {
-                format!(
-                    "{} ({attached} of {})",
-                    groups.into_iter().collect::<Vec<_>>().join(", "),
-                    units.len()
-                )
             } else {
-                groups.into_iter().collect::<Vec<_>>().join(", ")
+                let names = groups.into_iter().collect::<Vec<_>>().join(", ");
+                if attached < units.len() {
+                    format!("{names} ({attached} of {})", units.len())
+                } else {
+                    names
+                }
             };
             table.push([(*id).to_owned(), (*kind).to_owned(), units.len().to_string(), group]);
         }

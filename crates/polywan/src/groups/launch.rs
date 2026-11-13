@@ -53,10 +53,7 @@ pub fn place(path: &str) -> Option<Place<'_>> {
     if c.len() >= 3 && c[0] == "user.slice" {
         // The number written as systemd writes it (no sign, no leading
         // zero), the same in the slice and the manager.
-        let uid = c[2]
-            .strip_prefix("user@")
-            .and_then(|r| r.strip_suffix(".service"))
-            .and_then(|n| n.parse::<u32>().ok().filter(|u| u.to_string() == n));
+        let uid = cgroup::uid_in(c[2], "user@", ".service");
         if let Some(uid) = uid
             && c[1] == format!("user-{uid}.slice")
         {

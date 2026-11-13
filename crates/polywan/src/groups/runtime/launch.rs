@@ -123,11 +123,6 @@ enum WatchFail {
 }
 
 impl<K: Kernel> Task<K> {
-    /// Whether the configuration or the attachments hold launches.
-    pub(super) fn has_launch(&self) -> bool {
-        self.setup.groups.iter().any(|g| g.launcher().is_some()) || self.attachments.values().any(Attachment::dynamic)
-    }
-
     /// Whether a waiting pin is a launcher or `application` group's
     /// (adopted by its record's path, 16 D4).
     pub(super) fn launch_pin(&self, pin: &Path) -> bool {
@@ -828,7 +823,7 @@ impl<K: Kernel> Task<K> {
                         }),
                     },
                 );
-                // Its result is the answer's `record_written` (C7).
+                // The answer's `record_written` is `recorded` after it (C7).
                 self.write_record().await;
                 let number = g.number;
                 if let Err(e) = self.k(move |k| k.pin_held(number, id)).await {
@@ -904,6 +899,12 @@ impl<K: Kernel> Task<K> {
     /// adopted without their data; `--pid`, followed and root's never
     /// await following.
     pub(super) fn not_followable(&self) -> Vec<NotFollowable> {
+        // The record as written, indexed once (not one scan per launch).
+        let written: BTreeMap<_, _> = self
+            .record_written
+            .iter()
+            .flat_map(|r| r.attachments.iter().map(|e| ((e.number, e.cgroup_id), &e.origin)))
+            .collect();
         self.attachments
             .iter()
             .filter(|(_, a)| matches!(a.key, GroupKey::Launcher(_)))
@@ -911,7 +912,7 @@ impl<K: Kernel> Task<K> {
                 let reason = match &a.origin {
                     Some(Origin::Launch { uid: 0, .. } | Origin::Pid | Origin::Followed { .. }) => return None,
                     Some(Origin::Launch { .. }) if self.follow.unadmitted.contains(k) => NotFollowableReason::Bound,
-                    Some(Origin::Launch { .. }) if self.recorded(*k) => return None,
+                    Some(Origin::Launch { .. }) if written.get(&(k.0.get(), k.1)) == Some(&&a.origin) => return None,
                     Some(Origin::Launch { .. }) => NotFollowableReason::Unrecorded,
                     None => NotFollowableReason::RecordMissing,
                 };

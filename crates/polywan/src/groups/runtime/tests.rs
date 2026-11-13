@@ -3163,16 +3163,15 @@ async fn d7_a_wrapper_gone_before_the_move_is_unmatched_never_guessed() {
     created(&mut t, &fake, "app-old-4400.scope", 161).await;
     assert_eq!(t.snapshot().unmatched.len(), 1);
     // After the window, with the launch scope gone: nothing reported.
-    t.follow.launches.get_mut(&launch_key()).unwrap().since = Instant::now().checked_sub(AWAIT_).unwrap();
-    let _ = follow::AWAIT;
+    t.follow.launches.get_mut(&launch_key()).unwrap().since = Instant::now()
+        .checked_sub(follow::AWAIT + Duration::from_secs(1))
+        .unwrap();
     t.attachments.remove(&launch_key());
     let late = format!("{APPS}/app-late-4500.scope");
     proc_(&fake, 4500, LS + 50, 900, 1000, &late);
     created(&mut t, &fake, "app-late-4500.scope", 162).await;
     assert_eq!(t.snapshot().unmatched.len(), 1);
 }
-
-const AWAIT_: Duration = Duration::from_secs(61);
 
 #[tokio::test]
 async fn d7_c_a_proven_chain_that_cannot_be_followed_names_the_launch() {
@@ -3352,7 +3351,9 @@ async fn d6_retained_launches_are_bounded_and_pruned() {
     t.follow.launches.retain(|k, _| *k == launch_key());
     t.attachments.retain(|k, _| *k != launch_key() && k.1 < 1000);
     let l = t.follow.launches.get_mut(&launch_key()).unwrap();
-    l.since = Instant::now().checked_sub(AWAIT_).unwrap();
+    l.since = Instant::now()
+        .checked_sub(follow::AWAIT + Duration::from_secs(1))
+        .unwrap();
     l.gone = Some(Instant::now().checked_sub(Duration::from_secs(6)).unwrap());
     t.prune_launches().await;
     assert!(t.follow.launches.contains_key(&launch_key()), "its process lives");
@@ -3392,6 +3393,21 @@ async fn fr_grp_5_snap_scopes_are_judged_by_their_processes() {
     proc_(&fake, LP, LS, 1, 1000, &path);
     proc_(&fake, 4600, LS + 3, LP, 1000, &path);
     created(&mut t, &fake, name, 160).await;
+    assert!(followed(&t, &path).is_some());
+}
+
+#[tokio::test]
+async fn fr_grp_5_flatpak_scopes_are_judged_by_their_processes() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    // Flatpak's number names no process (measured: a random number above
+    // the kernel's PID limit, or any other).
+    let name = "app-flatpak-io.neovim.nvim-155856213.scope";
+    let path = format!("{APPS}/{name}");
+    // `flatpak run` became bwrap in its scope, the launched process's PID.
+    proc_(&fake, LP, LS, 1, 1000, &path);
+    proc_(&fake, 4700, LS + 3, LP, 1000, &path);
+    created(&mut t, &fake, name, 161).await;
     assert!(followed(&t, &path).is_some());
 }
 

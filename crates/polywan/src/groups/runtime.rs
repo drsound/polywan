@@ -71,6 +71,30 @@ pub const RECORD: &str = "attachments.json";
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 
+/// Whether the control group at `path` is gone (an unreadable one is not).
+fn gone<K: Kernel + ?Sized>(k: &mut K, path: &str) -> bool {
+    matches!(k.open(path), Err(OpenError::Gone | OpenError::BadPath))
+}
+
+/// Whether `path` no longer designates the directory `inode`: gone or
+/// replaced (15's identity rule); an unreadable one is kept.
+fn replaced<K: Kernel + ?Sized>(k: &mut K, path: &str, inode: u64) -> bool {
+    match k.open(path) {
+        Ok(o) => o.inode != inode,
+        Err(OpenError::Io(_)) => false,
+        Err(_) => true,
+    }
+}
+
+/// FR-REC-5's next delay after `last` (zero: none yet).
+fn next_backoff(last: Duration) -> Duration {
+    if last.is_zero() {
+        BACKOFF_MIN
+    } else {
+        (last * 2).min(BACKOFF_MAX)
+    }
+}
+
 /// A group of the configuration, as the task needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupSpec {
@@ -97,18 +121,14 @@ impl GroupSpec {
         self.unit().is_some_and(|u| u.ends_with(".service"))
     }
 
-    /// A launcher or `application` group: its attachments are scopes of
-    /// user managers (FR-GRP-3, FR-GRP-4).
+    /// A launcher or `application` group (`GroupKey::dynamic`).
     pub fn dynamic(&self) -> bool {
-        matches!(self.key, GroupKey::Launcher(_) | GroupKey::Application(_))
+        self.key.dynamic()
     }
 
     /// The launcher group's name (FR-GRP-3).
     pub fn launcher(&self) -> Option<&str> {
-        match &self.key {
-            GroupKey::Launcher(n) => Some(n),
-            _ => None,
-        }
+        self.key.launcher()
     }
 
     fn value(&self) -> FieldValue {
@@ -386,7 +406,7 @@ impl Attachment {
     /// FR-GRP-4): made for a scope of a user manager, verified by the
     /// watcher's events rather than by every pass (15 D7 a, 16 D4).
     fn dynamic(&self) -> bool {
-        matches!(self.key, GroupKey::Launcher(_) | GroupKey::Application(_))
+        self.key.dynamic()
     }
 }
 
@@ -1203,7 +1223,7 @@ impl<K: Kernel> Task<K> {
                         self.watch.started();
                     }
                     Some(Err(e)) => {
-                        if !self.watch.failed {
+                        if self.watch.retry.is_none() {
                             tracing::warn!(
                                 "the control group watcher cannot be created ({e}): it is tried again; meanwhile ended scopes are found by a check every minute and applications by a walk every 30 s"
                             );
@@ -1279,9 +1299,9 @@ impl<K: Kernel> Task<K> {
                     // What the event added: a pass that returned early may
                     // have left keys pending, which a quiet event leaves for
                     // the next pass that runs.
-                    let before = (self.launch_all, self.launch_dirty.len(), self.watch.pending(), self.watch.walk_at, self.follow.pending());
+                    let before = self.pending_work();
                     if self.on_watch_event(e) {
-                        quiet = (self.launch_all, self.launch_dirty.len(), self.watch.pending(), self.watch.walk_at, self.follow.pending()) == before;
+                        quiet = self.pending_work() == before;
                     } else {
                         events = None;
                         self.k(K::stop_watching).await;
@@ -2283,7 +2303,7 @@ impl<K: Kernel> Task<K> {
 
     /// Writes the record when it changed; `false` when it could not be
     /// written (retried).
-    async fn write_record(&mut self) -> bool {
+    async fn write_record(&mut self) {
         let record = Record {
             attachments: self
                 .attachments
@@ -2301,20 +2321,18 @@ impl<K: Kernel> Task<K> {
                 .collect(),
         };
         if self.record_written.as_ref() == Some(&record) {
-            return true;
+            return;
         }
         let r = record.clone();
         match self.k(move |k| k.write_record(&r)).await {
             Ok(()) => {
                 self.record_written = Some(record);
                 self.record_error = None;
-                true
             }
             Err(e) => {
                 tracing::warn!("writing the attachment record: {e}");
                 self.record_error = Some(e);
                 self.schedule_retry();
-                false
             }
         }
     }

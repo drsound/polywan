@@ -29,7 +29,9 @@ const PID_MAX_LIMIT: u32 = 4_194_304;
 pub enum Kind {
     /// systemd's scheme, written by a desktop or a launcher.
     Systemd,
-    /// `app-flatpak-ID-RANDOM.scope`.
+    /// `app-flatpak-ID-NUMBER.scope`: the number is not a PID (measured
+    /// on Fedora 44: `app-flatpak-io.neovim.nvim-155856213.scope` for PID
+    /// 2503).
     Flatpak,
     /// `snap.NAME.APP-UUID.scope`.
     Snap,
@@ -60,14 +62,15 @@ pub struct App {
     pub kind: Kind,
     pub unit: UnitType,
     /// The PID a scope's last part names (Chromium's `app-ID-PID.scope`):
-    /// a candidate for following only, never proof (D5).
+    /// a candidate for following only, never proof (D5). Never Flatpak's.
     pub pid: Option<u32>,
 }
 
 impl App {
-    /// A scope following can judge (D5): one that names a PID, or Snap's.
+    /// A scope following can judge (D5): one that names a PID, or Snap's
+    /// or Flatpak's, whose processes are judged instead.
     pub fn followable(&self) -> bool {
-        self.unit == UnitType::Scope && (self.pid.is_some() || self.kind == Kind::Snap)
+        self.unit == UnitType::Scope && (self.pid.is_some() || matches!(self.kind, Kind::Snap | Kind::Flatpak))
     }
 }
 
@@ -163,11 +166,12 @@ fn app_scope(stem: &str) -> Option<App> {
         [_, launcher, id, random] => (Some(launcher), id, random),
         _ => return None,
     };
+    let kind = kind(launcher);
     Some(App {
         id: unescape(id)?,
-        kind: kind(launcher),
+        kind,
         unit: UnitType::Scope,
-        pid: pid(random),
+        pid: if kind == Kind::Flatpak { None } else { pid(random) },
     })
 }
 
@@ -293,8 +297,11 @@ mod tests {
         );
         assert_eq!(
             parse("app-flatpak-org.mozilla.firefox-889.scope"),
-            app("org.mozilla.firefox", Flatpak, Scope, Some(889))
+            app("org.mozilla.firefox", Flatpak, Scope, None)
         );
+        // Flatpak's number is no PID: its processes are judged.
+        let a = app_of("app-flatpak-io.neovim.nvim-155856213.scope");
+        assert!(a.kind == Kind::Flatpak && a.pid.is_none() && a.followable());
         // No PID: a leading zero, zero, over the kernel's limit, not digits.
         for random in ["0123", "0", "4194305", "99999999999", "ab12"] {
             assert_eq!(

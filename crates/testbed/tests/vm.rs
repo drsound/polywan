@@ -6044,7 +6044,7 @@ fn as90_launches_in_a_desktop_session() {
                 group_entry(s, "launcher:work")["number"].as_u64().is_some()
             })?;
             let n = group_entry(&s, "launcher:work")["number"].as_u64().unwrap_or_default();
-            let want = ((0xa0 + n) << 24).to_string();
+            let want = group_mark(&s, "launcher:work")?.to_string();
             let launch = |rest: &str| format!("polywan launch work -- python3 /usr/local/bin/pwt-mark.py {rest}");
 
             let first = as_user_ok(m, "alice", &launch("first"))?;
@@ -6278,7 +6278,8 @@ fn hyprland_session(m: &Machine, user: &str) -> Result<bool> {
         Duration::from_secs(1),
         || {
             let out = m.ssh(&format!(
-                "u=$(id -u {user}); H=$(ls /run/user/$u/hypr 2>/dev/null | head -1); [ -n \"$H\" ] && pgrep -u {user} -f 'uwsm aux app-daemon' >/dev/null && runuser -u {user} -- env XDG_RUNTIME_DIR=/run/user/$u HYPRLAND_INSTANCE_SIGNATURE=$H hyprctl monitors"
+                "pgrep -u {user} -f 'uwsm aux app-daemon' >/dev/null && {}",
+                hyprctl(user, "monitors")
             ))?;
             Ok(out.status.success().then_some(()))
         },
@@ -6286,20 +6287,26 @@ fn hyprland_session(m: &Machine, user: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// A shell command running `hyprctl ARGS` as `user`, in their session.
+fn hyprctl(user: &str, args: &str) -> String {
+    format!(
+        "(u=$(id -u {user}); H=$(ls /run/user/$u/hypr 2>/dev/null | head -1); [ -n \"$H\" ] && runuser -u {user} -- env XDG_RUNTIME_DIR=/run/user/$u HYPRLAND_INSTANCE_SIGNATURE=$H hyprctl {args})"
+    )
+}
+
 /// Runs `cmd` in `user`'s Hyprland session as a key binding does (the
 /// compositor's own exec, the session's environment). `cmd` holds no
 /// quotes.
 fn hypr_exec(m: &Machine, user: &str, cmd: &str) -> Result<()> {
     let lua = m.sh(&format!(
-        "u=$(id -u {user}); H=$(ls /run/user/$u/hypr | head -1); runuser -u {user} -- env XDG_RUNTIME_DIR=/run/user/$u HYPRLAND_INSTANCE_SIGNATURE=$H hyprctl dispatch 'hl.dsp.exec_cmd(\"{cmd}\")' 2>&1 || true"
+        "{} 2>&1 || true",
+        hyprctl(user, &format!("dispatch 'hl.dsp.exec_cmd(\"{cmd}\")'"))
     ))?;
     if lua.trim() == "ok" {
         return Ok(());
     }
     // Hyprland before its Lua configuration (0.5x): `dispatch exec`.
-    let out = m.sh(&format!(
-        "u=$(id -u {user}); H=$(ls /run/user/$u/hypr | head -1); runuser -u {user} -- env XDG_RUNTIME_DIR=/run/user/$u HYPRLAND_INSTANCE_SIGNATURE=$H hyprctl dispatch exec -- {cmd} 2>&1"
-    ))?;
+    let out = m.sh(&format!("{} 2>&1", hyprctl(user, &format!("dispatch exec -- {cmd}"))))?;
     ensure!(out.trim() == "ok", "hyprctl exec {cmd}: {lua} / {out}");
     Ok(())
 }
@@ -6322,9 +6329,10 @@ fn as91_applications_and_following_on_desktops() {
     //   (`group_conflict`, one control group, one group); once a reload
     //   removes the policy, PolyWAN's retry follows it into the launcher
     //   group; a fresh launch is followed and its connections marked.
-    // - A Flatpak application installed (fedora44-workstation, when its
-    //   snapshot has one): `flatpak run` gives `app-flatpak-ID-PID.scope`,
-    //   listed with the kind `flatpak` and followed from a launch.
+    // - A Flatpak application installed (fedora44-workstation's snapshot
+    //   has Neovim from Flathub, run headless): `flatpak run` gives
+    //   `app-flatpak-ID-NUMBER.scope`, whose number is no PID, listed with
+    //   the kind `flatpak` and followed from a launch by its processes.
     // - A Hyprland session under uwsm (omarchy; the installing user's
     //   session, started by SDDM's automatic login, with Omarchy's own
     //   configuration): a program started by the compositor's exec through
@@ -6511,18 +6519,25 @@ fn as91_applications_and_following_on_desktops() {
                 );
             } else {
                 // Launched: `flatpak run` moves the application into
-                // `app-flatpak-ID-PID.scope`, which is followed.
+                // `app-flatpak-ID-NUMBER.scope`, which is followed.
                 as_user_ok(
                     m,
                     "alice",
                     &format!(
-                        "HOME=/home/alice setsid -f polywan launch work -- flatpak run {flatpak_app} > /dev/null 2>&1 < /dev/null"
+                        "HOME=/home/alice setsid -f polywan launch work -- flatpak run {flatpak_app} --headless > /dev/null 2>&1 < /dev/null"
                     ),
                 )?;
                 let scope = format!("/app-flatpak-{}-", flatpak_app.replace('-', "\\x2d"));
                 let followed = wait_attached_to(m, "launcher:work", &scope)?;
                 eprintln!("{}: Flatpak {flatpak_app} followed into {followed}", m.name());
                 listed.push(("alice", flatpak_app.as_str(), "flatpak".into()));
+                let apps: serde_json::Value =
+                    serde_json::from_str(&as_user_ok(m, "bob", "polywan applications --json")?)?;
+                check_listed(&apps, &listed, |id| match id {
+                    "pwt-mark" => Some("application:pwt-mark".into()),
+                    _ if id == flatpak_app => Some("launcher:work".into()),
+                    _ => None,
+                })?;
             }
 
             if hyprland_session(m, "ftr")? {

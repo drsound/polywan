@@ -33,6 +33,7 @@
 //! walks the tree again, at most once a second, backing off to once every
 //! 30 s while overflows repeat.
 
+use super::super::cgroup::uid_in;
 use super::*;
 
 /// At most this many tree watches (D2).
@@ -45,7 +46,6 @@ pub const WALK_PER_UID: usize = 4096;
 pub const FALLBACK: Duration = Duration::from_secs(30);
 const REWALK_MIN: Duration = Duration::from_secs(1);
 const REWALK_MAX: Duration = Duration::from_secs(30);
-const WATCHER_RETRY_MAX: Duration = Duration::from_secs(60);
 
 /// A tree directory's place (D2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,13 +69,6 @@ pub enum Child {
     /// A scope or service of this uid's manager, below a watched slice.
     Unit(u32),
     Not,
-}
-
-/// A uid as systemd writes it in a unit name: decimal, no sign or leading
-/// zero.
-fn uid_in(name: &str, prefix: &str, suffix: &str) -> Option<u32> {
-    let n = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
-    n.parse::<u32>().ok().filter(|u| u.to_string() == n)
 }
 
 impl Place {
@@ -140,10 +133,9 @@ pub struct Node {
 pub struct Watching {
     /// The event stream is being read.
     pub running: bool,
-    /// The watcher could not be created or stopped: created again at
-    /// `retry`, the dynamic attachments checked every minute and the tree
-    /// walked every [`FALLBACK`] meanwhile.
-    pub failed: bool,
+    /// The watcher could not be created or stopped (`Some`): created again
+    /// at that time, the dynamic attachments checked every minute and the
+    /// tree walked every [`FALLBACK`] meanwhile.
     pub retry: Option<Instant>,
     retry_backoff: Duration,
     /// Why the watcher could not be created (its errno).
@@ -218,7 +210,6 @@ impl Watching {
     /// is forgotten, and it is created again with FR-REC-5's backoff.
     pub fn lost(&mut self) {
         self.running = false;
-        self.failed = true;
         self.nodes.clear();
         self.tree.clear();
         self.of.clear();
@@ -227,11 +218,7 @@ impl Watching {
         self.check.clear();
         self.refused.clear();
         self.ended.clear();
-        self.retry_backoff = if self.retry_backoff.is_zero() {
-            BACKOFF_MIN
-        } else {
-            (self.retry_backoff * 2).min(WATCHER_RETRY_MAX)
-        };
+        self.retry_backoff = next_backoff(self.retry_backoff);
         self.retry = Some(Instant::now() + self.retry_backoff);
         if self.active {
             self.walk = true;
@@ -241,7 +228,6 @@ impl Watching {
     /// The watcher was created.
     pub fn started(&mut self) {
         self.running = true;
-        self.failed = false;
         self.retry = None;
         self.retry_backoff = Duration::ZERO;
         self.error = None;
@@ -435,12 +421,7 @@ fn walk<K: Kernel>(k: &mut K, mut plan: Plan) -> Walked {
             if visited.contains(path) {
                 continue;
             }
-            let gone = match k.open(path) {
-                Ok(o) => o.inode != *inode,
-                Err(OpenError::Io(_)) => false,
-                Err(_) => true,
-            };
-            if gone {
+            if replaced(k, path, *inode) {
                 out.gone.push(path.clone());
             }
         }
@@ -454,15 +435,36 @@ impl<K: Kernel> Task<K> {
     /// Whether the tree is wanted (D2): a usable `application` or launcher
     /// group.
     pub(super) fn tree_wanted(&self) -> bool {
-        self.setup
-            .groups
-            .iter()
-            .any(|g| matches!(g.key, GroupKey::Application(_) | GroupKey::Launcher(_)) && self.setup.usable(g))
+        self.setup.groups.iter().any(|g| g.dynamic() && self.setup.usable(g))
     }
 
-    /// Whether the watcher is needed.
+    /// The work a watcher event can add, compared before and after one:
+    /// an event that adds none needs no pass.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn pending_work(
+        &self,
+    ) -> (
+        bool,
+        usize,
+        (usize, usize, usize, bool),
+        Option<Instant>,
+        (usize, usize),
+    ) {
+        (
+            self.launch_all,
+            self.launch_dirty.len(),
+            self.watch.pending(),
+            self.watch.walk_at,
+            self.follow.pending(),
+        )
+    }
+
+    /// Whether the watcher is needed: a launcher group, the tree, or a
+    /// dynamic attachment to verify.
     pub(super) fn watcher_needed(&self) -> bool {
-        self.has_launch() || self.tree_wanted() || self.attachments.values().any(Attachment::dynamic)
+        self.setup.groups.iter().any(|g| g.launcher().is_some())
+            || self.tree_wanted()
+            || self.attachments.values().any(Attachment::dynamic)
     }
 
     /// A watcher event (D1); `false` when the watcher stopped.
@@ -650,12 +652,8 @@ impl<K: Kernel> Task<K> {
                 .k(move |k| {
                     checks
                         .into_iter()
-                        .filter(|(p, inode)| match k.open(p) {
-                            Ok(o) => o.inode != *inode,
-                            // Unreadable: kept, the walk verifies it.
-                            Err(OpenError::Io(_)) => false,
-                            Err(_) => true,
-                        })
+                        // Unreadable: kept, the walk verifies it.
+                        .filter(|(p, inode)| replaced(k, p, *inode))
                         .map(|(p, _)| p)
                         .collect::<Vec<_>>()
                 })

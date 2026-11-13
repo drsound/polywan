@@ -5,7 +5,7 @@
 # FedoraWorkstation zone, NetworkManager configuring the lines,
 # systemd-resolved, as shipped; the harness's tools, the simulated Wi-Fi's
 # module (kernel-modules-internal, installed by the kickstart) and access
-# point (hostapd); the `.rpm`.
+# point (hostapd); a Flatpak application (Neovim); the `.rpm`.
 set -eu
 . "$(dirname "$0")/../common.sh"
 first_boot_done
@@ -16,6 +16,12 @@ modinfo mac80211_hwsim >/dev/null
 # The graphical login, as Fedora Workstation's own installer leaves it: the
 # kickstart's text install set multi-user.target.
 systemctl set-default graphical.target
+# A Flatpak application for the applications and following cells (AS-91,
+# AS-99): Neovim from Flathub, a terminal program that runs without a
+# display (`flatpak run` puts it in app-flatpak-io.neovim.nvim-PID.scope).
+flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak remote-modify --no-filter --enable flathub
+flatpak install -y --noninteractive flathub io.neovim.nvim
 harness_services_off
 root_login
 test_users

@@ -53,13 +53,19 @@ fn start_time(pid: u32) -> Option<u64> {
     stat_start_time(&fs::read(format!("/proc/{pid}/stat")).ok()?)
 }
 
-/// The start time in the text of `/proc/PID/stat` (`USER_HZ` ticks since
-/// boot).
-pub(crate) fn stat_start_time(stat: &[u8]) -> Option<u64> {
+/// The fields after the name in the text of `/proc/PID/stat`, from the
+/// state (field 3) on.
+pub(crate) fn stat_fields(stat: &[u8]) -> Option<std::str::Split<'_, char>> {
     // The name in parentheses may hold spaces and bytes of any kind: the
     // fields after it, ASCII.
     let rest = stat.get(stat.iter().rposition(|b| *b == b')')? + 2..)?;
-    std::str::from_utf8(rest).ok()?.split(' ').nth(19)?.parse().ok()
+    Some(std::str::from_utf8(rest).ok()?.split(' '))
+}
+
+/// The start time in the text of `/proc/PID/stat` (`USER_HZ` ticks since
+/// boot).
+pub(crate) fn stat_start_time(stat: &[u8]) -> Option<u64> {
+    stat_fields(stat)?.nth(19)?.parse().ok()
 }
 
 /// The systemd unit of a process, from its unified control group.
