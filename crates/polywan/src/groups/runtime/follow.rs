@@ -35,7 +35,8 @@
 //!   after the attachment and a fresh attachment removed when it changed.
 //!   A proven chain that cannot be followed (another group's attachment,
 //!   capacity, the kernel's refusal) is `launch_not_followed`, naming the
-//!   scope; an unproven one is an `unmatched_scope` for [`UNMATCHED_FOR`]
+//!   scope, and tried again with FR-REC-5's backoff while the scope and
+//!   the launch's data last (FR-GRP-1: following is no request); an unproven one is an `unmatched_scope` for [`UNMATCHED_FOR`]
 //!   while a launch of its uid awaits following and its process started
 //!   after that launch, never attributed. Bounds: [`REPORTS_PER_UID`] per
 //!   uid and [`REPORTS`] in all, the oldest dropped.
@@ -104,6 +105,8 @@ pub struct Candidate {
     pub due: bool,
     /// Its `cgroup.events` watch.
     pub wd: Option<i32>,
+    /// The retry's backoff after a proven chain failed to be followed.
+    pub backoff: Duration,
 }
 
 /// A scope following reports (D7).
@@ -199,6 +202,17 @@ struct Link {
     pid: u32,
     start: u64,
     cgroup: Option<String>,
+}
+
+/// What following a proven scope did.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Following {
+    /// Followed, or nothing left to do.
+    Done,
+    /// A start pin around it is not judged yet.
+    Later,
+    /// Reported as not followed, tried again.
+    Failed,
 }
 
 /// A judgement (D5).
@@ -431,7 +445,11 @@ impl<K: Kernel> Task<K> {
         let mut new = Vec::new();
         for (uid, path, _) in units {
             if self.follow.candidates.contains_key(path)
-                || self.follow.reports.contains_key(path)
+                || self
+                    .follow
+                    .reports
+                    .get(path)
+                    .is_some_and(|r| matches!(r.report, Report::Unmatched { .. }))
                 || followed.contains(path)
             {
                 continue;
@@ -492,6 +510,7 @@ impl<K: Kernel> Task<K> {
                     next: None,
                     due: true,
                     wd,
+                    backoff: Duration::ZERO,
                 },
             );
         }
@@ -707,13 +726,23 @@ impl<K: Kernel> Task<K> {
                 tracing::debug!("following {path} is unresolved ({why}): judged again");
                 self.reconcile_later(path);
             }
-            Judged::Proven { launch, pid, start } => {
-                if self.follow_scope(path, launch, pid, start, reclaimed).await {
-                    self.drop_candidate(path);
-                } else {
-                    self.reconcile_later(path);
+            Judged::Proven { launch, pid, start } => match self.follow_scope(path, launch, pid, start, reclaimed).await
+            {
+                Following::Done => self.drop_candidate(path),
+                Following::Later => self.reconcile_later(path),
+                // Retried with FR-REC-5's backoff while the scope and the
+                // launch's data last (FR-GRP-1).
+                Following::Failed => {
+                    if let Some(c) = self.follow.candidates.get_mut(path) {
+                        c.backoff = if c.backoff.is_zero() {
+                            BACKOFF_MIN
+                        } else {
+                            (c.backoff * 2).min(BACKOFF_MAX)
+                        };
+                        c.next = Some(Instant::now() + c.backoff);
+                    }
                 }
-            }
+            },
             Judged::Unproven { starts } => {
                 self.drop_candidate(path);
                 // Reported only while a launch of its uid awaits following
@@ -733,7 +762,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// Attaches a proven scope to its launch's group (D5), or reports why
-    /// it cannot be (D7 (c)); `false` when it is to be judged again later.
+    /// it cannot be (D7 (c)).
     pub(super) async fn follow_scope(
         &mut self,
         path: &str,
@@ -741,33 +770,37 @@ impl<K: Kernel> Task<K> {
         pid: u32,
         start: u64,
         reclaimed: &mut bool,
-    ) -> bool {
+    ) -> Following {
         let (Some(g), Some(l)) = (
             self.group(launch.0).cloned(),
             self.follow.launches.get(&launch).cloned(),
         ) else {
-            return true;
+            return Following::Done;
         };
         if self
             .attachments
             .values()
             .any(|a| a.group == g.number && a.cgroup == path)
         {
-            return true;
+            return Following::Done;
         }
         // A pin found at the start, not judged yet, may hold it or a
         // control group around it (C4, 15's Fable R1): judged again later.
         match self.waiting_around(path).await {
             Ok(false) => {}
-            Ok(true) | Err(OpenError::Io(_)) => return false,
-            Err(_) => return true,
+            Ok(true) | Err(OpenError::Io(_)) => return Following::Later,
+            Err(_) => return Following::Done,
         }
+        // Reported once (its retries are not), the report kept while the
+        // attempts fail.
         let not_followed = |t: &mut Self, reason: NotFollowedReason| {
-            tracing::warn!(
-                "the scope {path} of the launch in {} is not followed ({reason}): attach it with polywan attach {} --pid {pid}",
-                l.scope,
-                g.launcher().unwrap_or_default()
-            );
+            if !t.follow.reports.contains_key(path) {
+                tracing::warn!(
+                    "the scope {path} of the launch in {} is not followed yet ({reason}): it is tried again; attach it now with polywan attach {} --pid {pid}",
+                    l.scope,
+                    g.launcher().unwrap_or_default()
+                );
+            }
             t.add_report(
                 path,
                 l.uid,
@@ -781,26 +814,28 @@ impl<K: Kernel> Task<K> {
         };
         if let Some((with, with_cgroup)) = self.nesting_other(g.number, path).await {
             not_followed(self, NotFollowedReason::Conflict { with, with_cgroup });
-            return true;
+            return Following::Failed;
         }
         if let Some(detail) = self.dynamic_capacity(None, !std::mem::replace(reclaimed, true)).await {
             not_followed(self, NotFollowedReason::Capacity(detail));
-            return true;
+            return Following::Failed;
         }
         let attached = self.attach_at(&g, path, true).await;
-        // A following's failure is reported once (by `attach_at`) and as
-        // not followed, never kept for a retry in the background.
+        // Reported once by `attach_at`; the status shows it as not
+        // followed, retried by the candidate (FR-GRP-1: following is no
+        // request).
         self.failures.remove(&(g.number, path.to_owned()));
         if let Err(detail) = attached {
             // A scope gone meanwhile is no failure.
             let p = path.to_owned();
-            if !matches!(
+            if matches!(
                 self.k(move |k| k.open(&p).map(drop)).await,
                 Err(OpenError::Gone | OpenError::BadPath)
             ) {
-                not_followed(self, NotFollowedReason::Failed(detail));
+                return Following::Done;
             }
-            return true;
+            not_followed(self, NotFollowedReason::Failed(detail));
+            return Following::Failed;
         }
         let Some((key, _)) = self
             .attachments
@@ -808,7 +843,7 @@ impl<K: Kernel> Task<K> {
             .find(|(_, a)| a.group == g.number && a.cgroup == path)
             .map(|(k, a)| (*k, a.clone()))
         else {
-            return true;
+            return Following::Done;
         };
         // The target again: the same process, still in that scope, which
         // is still the one attached (C6).
@@ -824,17 +859,18 @@ impl<K: Kernel> Task<K> {
             // A fresh attachment goes with the proof; judged again if the
             // scope is found again.
             self.remove_launch(key).await;
-            return true;
+            return Following::Done;
         }
         if let Some(a) = self.attachments.get_mut(&key) {
             a.origin = Some(Origin::Followed { launch: launch.1 });
         }
+        self.follow.reports.remove(path);
         tracing::info!(
             "the scope {path} was followed into {} from the launch in {}",
             g.key,
             l.scope
         );
-        true
+        Following::Done
     }
 
     /// Following is released (the tree no longer wanted): its file

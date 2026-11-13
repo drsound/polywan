@@ -3198,14 +3198,48 @@ async fn d7_c_a_proven_chain_that_cannot_be_followed_names_the_launch() {
         matches!(&n.reason, NotFollowedReason::Conflict { with, .. } if *with == GroupKey::Application("chromium".into()))
     );
     assert!(s.unmatched.is_empty());
-    // Its end ends the report.
-    fake.0.lock().unwrap().cgroups.remove(&path);
+    // Tried again with FR-REC-5's backoff (FR-GRP-1: following is no
+    // request), reported once.
+    let c = &t.follow.candidates[&path];
+    assert!(c.next.is_some() && !c.backoff.is_zero(), "retried");
+    let warned = |t: &Task<Fake>| t.snapshot().not_followed.len();
+    t.follow.candidates.get_mut(&path).unwrap().next = Some(Instant::now());
+    t.follow.fire();
+    t.pass().await;
+    assert_eq!(warned(&t), 1);
+    assert!(
+        t.follow.candidates[&path].backoff > Duration::from_secs(1),
+        "backing off"
+    );
+    // The application group removed (its attachment with it): the retry
+    // follows, the report ends.
+    t.setup = setup(vec![launcher(1, "web")], Availability::Available);
+    t.pass().await;
+    t.follow.candidates.get_mut(&path).unwrap().next = Some(Instant::now());
+    t.follow.fire();
+    t.pass().await;
+    assert!(followed(&t, &path).is_some());
+    assert!(t.snapshot().not_followed.is_empty());
+    assert!(!t.follow.candidates.contains_key(&path));
+    // A report also ends with its scope.
+    let other = format!("app-chromium-{}.scope", LP + 1);
+    let opath = format!("{APPS}/{other}");
+    proc_(&fake, 4900, LS, 1, 1000, SCOPE);
+    proc_(&fake, LP + 1, LS + 1, 4900, 1000, &opath);
+    t.setup = setup(
+        vec![launcher(1, "web"), application(2, "chromium")],
+        Availability::Available,
+    );
+    created(&mut t, &fake, &other, 170).await;
+    assert_eq!(t.snapshot().not_followed.len(), 1, "the application took it first");
+    fake.0.lock().unwrap().cgroups.remove(&opath);
     t.on_watch_event(Some(WatchEvent::Deleted {
         wd: wd_of(&fake, APPS),
-        name,
+        name: other,
     }));
     t.pass().await;
     assert!(t.snapshot().not_followed.is_empty());
+    let _ = name;
 }
 
 #[tokio::test]
@@ -3380,7 +3414,10 @@ async fn c6_a_target_changed_after_the_attachment_is_rolled_back() {
     t.remove_launch(key).await;
     let mut reclaimed = false;
     proc_(&fake, LP, LS, 1, 1000, &format!("{APPS}/elsewhere.scope"));
-    assert!(t.follow_scope(&path, launch_key(), LP, LS, &mut reclaimed).await);
+    assert_eq!(
+        t.follow_scope(&path, launch_key(), LP, LS, &mut reclaimed).await,
+        follow::Following::Done
+    );
     assert_eq!(followed(&t, &path), None);
     assert!(!fake.0.lock().unwrap().pins.contains_key(&pin_path(1, 160)));
 }
