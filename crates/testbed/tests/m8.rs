@@ -359,6 +359,156 @@ fn as83_openvpn_replaces_and_restores_the_default_within_the_settling_period() -
     Ok(())
 }
 
+/// Where the kernel lets the multipath hash key be set per namespace
+/// (Linux 6.11): its key file.
+const HASH_SEED: &str = "/proc/sys/net/ipv4/fib_multipath_hash_seed";
+
+/// Whether the router's OpenVPN client asks the kernel for the route to its
+/// server (2.7 and later) rather than taking the main table's preferred
+/// default (2.6).
+fn openvpn_looks_up_its_server() -> Result<bool> {
+    let out = std::process::Command::new("openvpn").arg("--version").output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let version = text
+        .split_whitespace()
+        .nth(1)
+        .with_context(|| format!("openvpn --version: {text}"))?;
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    Ok((parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (2, 7))
+}
+
+/// AS-83 over a balance: with A and B balanced, OpenVPN 2.7 takes the
+/// gateway of the kernel's route to its server, an unmarked lookup that
+/// lands in the balance's multipath route, so the line whose default it
+/// replaces follows the kernel's hash key (random at each boot); 2.6 takes
+/// the main table's preferred default (A). Where the kernel lets the key be
+/// set per namespace and the client is 2.7, each line in turn is made the
+/// lookup's choice; otherwise one run on the line the client takes. The
+/// client replaces that line's default and restores it; the line stays
+/// ready with its gateway retained beside vpn0 (start and end in
+/// `path_gateway_changed`), the other line keeps its default and its
+/// discovered gateway, no path goes down, the tunnel carries traffic.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as83_openvpn_over_a_balance_retains_the_line_it_takes() -> Result<()> {
+    let fam = Family::V4;
+    let lines = if std::path::Path::new(HASH_SEED).exists() && openvpn_looks_up_its_server()? {
+        vec![Some(Uplink::A), Some(Uplink::B)]
+    } else {
+        vec![None]
+    };
+    for wanted in lines {
+        let t = topology();
+        let pki = OvpnPki::new()?;
+        let server = t.start_openvpn_server(1, &pki)?;
+        let f = t.start_polywan(&config(fam, &ab(), ""))?;
+        f.wait_installed(&t)?;
+        for u in [Uplink::A, Uplink::B] {
+            f.wait_path_where(
+                &t,
+                &u.to_string().to_lowercase(),
+                fam,
+                "up",
+                Duration::from_secs(20),
+                |p| p["ready"] == true && p["state"] == "up",
+            )?;
+        }
+        let endpoint = plan::ovpn_endpoint(1, fam).to_string();
+        if let Some(w) = wanted {
+            let lookup = || t.router().ip(&format!("-4 route get {endpoint}"));
+            let seed = (1..=256)
+                .find(|s| {
+                    t.router()
+                        .sysctl_set("net.ipv4.fib_multipath_hash_seed", &s.to_string())
+                        .is_ok()
+                        && lookup()
+                            .is_ok_and(|r| r.contains("table 1000") && r.contains(&format!("dev {} ", w.l3_iface())))
+                })
+                .with_context(|| format!("no hash key takes {w} for {endpoint}: {:?}", lookup()))?;
+            eprintln!("{w}: hash key {seed}");
+        }
+        let gws = [
+            (Uplink::A, gateway(&t, fam, Uplink::A)?),
+            (Uplink::B, gateway(&t, fam, Uplink::B)?),
+        ];
+        t.dhcp_pause(Uplink::A)?;
+        t.dhcp_pause(Uplink::B)?;
+        let cursor = f.latest_event()?;
+        let client = t.openvpn_client(
+            &server,
+            &pki,
+            &OvpnClient {
+                routes: OvpnRoutes::Redirect,
+                ..OvpnClient::default()
+            },
+        )?;
+        let main = t.router().ip("-4 route show table main")?;
+        let (line, gw) = gws
+            .iter()
+            .find(|(u, gw)| main.contains(&format!("{endpoint} via {gw} dev {}", u.l3_iface())))
+            .cloned()
+            .with_context(|| format!("the host route to the server: {main}"))?;
+        if let Some(w) = wanted {
+            assert_eq!(line, w, "the line of the kernel's lookup: {main}");
+        }
+        let (other, other_gw) = gws.iter().find(|(u, _)| *u != line).cloned().expect("two lines");
+        let (name, other_name) = (line.to_string().to_lowercase(), other.to_string().to_lowercase());
+        let dev = line.l3_iface();
+        assert!(
+            main.contains(&format!("default via {} dev {VPN}", plan::ovpn_server_addr(1, fam)))
+                && !main.contains(&format!("default via {gw} dev {dev}"))
+                && main.contains(&format!("default via {other_gw} dev {}", other.l3_iface())),
+            "{line}: OpenVPN's routes: {main}"
+        );
+        f.wait_path_where(&t, &name, fam, "ready, gateway retained", Duration::from_secs(2), |p| {
+            p["ready"] == true && p["gateway_origin"] == "retained"
+        })?;
+        let s = f.status()?;
+        assert_eq!(polywan::path(&s, &name, fam)["retained_beside"], VPN, "{s}");
+        assert_eq!(polywan::path(&s, &name, fam)["gateway"], gw.as_str(), "{s}");
+        let o = polywan::path(&s, &other_name, fam);
+        assert!(
+            o["ready"] == true && o["gateway_origin"] == "discovered",
+            "{other}: {s}"
+        );
+        assert!(tunnel_carries(&t, fam)?, "{line}: the tunnel carries traffic");
+        client.stop()?;
+        let main = t.router().ip("-4 route show table main")?;
+        assert!(
+            main.contains(&format!("default via {gw} dev {dev}")) && !main.contains(&format!("dev {VPN}")),
+            "{line}: OpenVPN's routes undone: {main}"
+        );
+        f.wait_path_where(
+            &t,
+            &name,
+            fam,
+            "ready, gateway discovered",
+            Duration::from_secs(2),
+            |p| p["ready"] == true && p["gateway_origin"] == "discovered",
+        )?;
+        std::thread::sleep(Duration::from_millis(700));
+        let object = format!("{name}/{fam}");
+        let events = f.events_json(cursor)?;
+        let downs: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "path_state_changed" && e["new"] == "down")
+            .collect();
+        assert!(downs.is_empty(), "{line}: no path goes down: {downs:?}");
+        let e: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "path_gateway_changed" && e["reason"] == "gateway_retained")
+            .collect();
+        assert!(
+            e.len() == 2 && e.iter().all(|x| x["object"]["name"] == object.as_str()),
+            "{line}: the start and the end of the retention, on {object} only: {e:?}"
+        );
+        eprintln!("{line}: retained and restored");
+        t.dhcp_resume(Uplink::A)?;
+        t.dhcp_resume(Uplink::B)?;
+    }
+    Ok(())
+}
+
 per_family!(as83_route_steps_within_and_beyond_the_settling_period);
 
 /// AS-83: OpenVPN-like steps through line A, its transport on A over the
