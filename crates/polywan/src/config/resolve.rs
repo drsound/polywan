@@ -361,15 +361,6 @@ impl Config {
     }
 }
 
-/// A feature the 2.0 runtime cannot apply yet (design note D3).
-fn pending(key: &str, what: &str, package: u8) -> Diagnostic {
-    Diagnostic::invalid(
-        None,
-        key,
-        format!("{what} is not implemented yet in this development build (implementation package {package})"),
-    )
-}
-
 /// Resolves a validated configuration against the recorded bindings.
 pub fn resolve(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec<Diagnostic>> {
     // Lifted only by a scenario's test hook (design note 7 D16).
@@ -389,7 +380,9 @@ pub struct Lift {
 #[doc(hidden)]
 pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> Result<Resolved, Vec<Diagnostic>> {
     let c = &*config;
-    let groups = lift.groups;
+    // Every group selector is implemented now (package 16): nothing left
+    // to lift; the hook goes in package 16b's simplification.
+    let _ = lift;
     let mut errors = Vec::new();
     let bindings = match allocate(c, recorded) {
         Ok(b) => b,
@@ -491,11 +484,6 @@ pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> 
                         continue;
                     }
                 },
-                // Applications are package 16's.
-                Some(Who::Application(_)) if !groups => {
-                    errors.push(pending(&key, "an application group in a local policy", 16));
-                    continue;
-                }
                 Some(_) => match p.group().and_then(group_of) {
                     Some(g) => LocalWho::Group(g),
                     None => continue,
@@ -692,6 +680,12 @@ mod tests {
         assert!(
             matches!(r.local_policies[0].who, LocalWho::Group(_)),
             "launcher groups (package 15)"
+        );
+        let app = local.replace("user = 34", "application = \"org.test.App\"");
+        let r = resolve(Arc::new(parse(&app).unwrap()), &[]).unwrap();
+        assert!(
+            matches!(r.local_policies[0].who, LocalWho::Group(_)),
+            "application groups (package 16)"
         );
         let mac = TWO.replace("interface = \"wana\"", "permanent_mac = \"02:00:00:00:00:01\"");
         let r = resolve(Arc::new(parse(&mac).unwrap()), &[]).unwrap();

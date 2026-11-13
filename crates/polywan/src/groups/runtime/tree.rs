@@ -481,6 +481,7 @@ impl<K: Kernel> Task<K> {
                 false
             }
             Some(WatchEvent::Overflow) => {
+                tracing::info!("the control group watcher's queue overflowed: the scopes are checked and walked again");
                 self.launch_all = true;
                 self.watch.overflowed();
                 true

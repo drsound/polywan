@@ -400,6 +400,7 @@ impl<K: Kernel> Task<K> {
             self.follow.unadmitted.insert(key);
             return;
         }
+        tracing::debug!("following: the launch in {scope} awaits following (process {pid})");
         self.follow.launches.insert(
             key,
             Launch {
@@ -499,6 +500,7 @@ impl<K: Kernel> Task<K> {
             if let Some(wd) = wd {
                 self.follow.files.insert(wd, path.clone());
             }
+            tracing::debug!("following: {path} is a candidate (watched: {})", wd.is_some());
             self.follow.candidates.insert(
                 path,
                 Candidate {
@@ -697,6 +699,7 @@ impl<K: Kernel> Task<K> {
         }
         let (p, c2, ls) = (path.to_owned(), c.clone(), launches.clone());
         let judged = self.k(move |k| judge(k, &p, &c2, &ls)).await;
+        tracing::debug!("following judged {path}: {judged:?}");
         match judged {
             Judged::Gone => self.drop_candidate(path),
             Judged::Replaced => {

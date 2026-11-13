@@ -421,6 +421,7 @@ mod tests {
             doc(&LaunchAnswer {
                 result: LaunchResult::Unattached,
                 reason: Some(UnattachedReason::GroupsUnavailable),
+                record_written: None,
             }),
             doc(&CheckAnswer {
                 result: CheckResult::Rejected,

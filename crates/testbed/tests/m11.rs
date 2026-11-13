@@ -183,9 +183,11 @@ fn log_tail(f: &Polywan) -> String {
     let lines: Vec<&str> = log
         .lines()
         .filter(|l| {
-            ["group", "pin", "manager", "bus", "attach", "cgroup", "WARN", "ERROR"]
-                .iter()
-                .any(|n| l.contains(n))
+            [
+                "group", "pin", "manager", "bus", "attach", "cgroup", "scope", "follow", "WARN", "ERROR",
+            ]
+            .iter()
+            .any(|n| l.contains(n))
         })
         .collect();
     lines[lines.len().saturating_sub(40)..].join("\n")
@@ -1444,5 +1446,399 @@ fn as90_a_users_launch_over_its_message_bus() -> Result<()> {
     wait_attached(&t, f, "launcher:web", &scope)?;
     drop(sleeper);
     wait_detached(&t, f, "launcher:web", "the user's scope ended")?;
+    Ok(())
+}
+
+// AS-91's namespace cases (package 16, first part): the applications of
+// the test user's manager, the tree PolyWAN watches, and the following of
+// moved scopes. The user's units are started through its manager's private
+// socket (`systemd-run --user`), which needs no user bus; a user's launch needs one (Ubuntu 26.04), so the following case
+// runs there and returns early elsewhere. The status's findings for
+// following and watch limits come with package 16b: these cases read the
+// attachments and the daemon's log.
+
+/// A local policy sending the `application` group `id` through `uplink`.
+fn app_policy(name: &str, id: &str, uplink: &str) -> String {
+    format!(
+        "[[policy]]\nname = \"{name}\"\nscope = \"local\"\napplication = \"{id}\"\nuplink = \"{uplink}\"\nfallback = \"block\"\n"
+    )
+}
+
+fn manager_of(uid: u32) -> String {
+    format!("/user.slice/user-{uid}.slice/user@{uid}.service")
+}
+
+/// `program` run as the test user, with its runtime directory.
+fn as_user(user: (u32, u32), program: &str) -> std::process::Command {
+    let mut c = std::process::Command::new("setpriv");
+    c.args([
+        format!("--reuid={}", user.0),
+        format!("--regid={}", user.1),
+        "--init-groups".into(),
+    ])
+    .arg("env")
+    .arg(format!("XDG_RUNTIME_DIR=/run/user/{}", user.0))
+    .arg(program)
+    .stdin(std::process::Stdio::null());
+    c
+}
+
+/// Waits until the process `pid` is in the control group `path`.
+fn wait_in(pid: u32, path: &str) -> Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let cg = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+        if cg.lines().any(|l| l.strip_prefix("0::") == Some(path)) {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "process {pid} is not in {path}: {cg}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A scope `unit` of the test user's manager running `args`, once its
+/// process is in it, and its control group.
+fn user_scope(user: (u32, u32), unit: &str, args: &[&str]) -> Result<(Running, String)> {
+    let mut c = as_user(user, "systemd-run");
+    c.args(["--user", "--scope", "--collect", "--quiet"])
+        .arg(format!("--unit={unit}"))
+        .args(args);
+    let child = Running(c.spawn()?);
+    let path = format!("{}/app.slice/{unit}", manager_of(user.0));
+    wait_in(child.0.id(), &path)?;
+    Ok((child, path))
+}
+
+/// A service `unit` of the test user's manager in `slice` (below
+/// `app.slice`, N4), started; its control group.
+fn user_service(user: (u32, u32), unit: &str, slice: &str) -> Result<String> {
+    let out = as_user(user, "systemd-run")
+        .args(["--user", "--collect", "--quiet"])
+        .arg(format!("--unit={unit}"))
+        .arg(format!("--slice={slice}"))
+        .args(["sleep", "infinity"])
+        .output()?;
+    anyhow::ensure!(out.status.success(), "systemd-run {unit}: {}", stderr(&out));
+    Ok(format!("{}/app.slice/{slice}/{unit}", manager_of(user.0)))
+}
+
+/// AS-91: applications attached by the id their unit names give, parsed
+/// before unescaping (an escaped hyphen inside the id; a hyphen that is a
+/// separator; a shape that is no application's), scopes and a
+/// D-Bus-activated service in its nested slice; a user logging in after
+/// the daemon started (the manager found by its creation) and the manager
+/// restarted (its attachments gone with its units, the new incarnation
+/// watched).
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as91_applications_are_attached_by_their_id() -> Result<()> {
+    let t = build();
+    let user = test_user()?;
+    let uid = user.0;
+    let f = &mut start_launchers(
+        &t,
+        &config(&[
+            app_policy("app", "org.test.App", "b"),
+            app_policy("dash", "foo-bar", "c"),
+        ]),
+        "root",
+    )?;
+    // The user logs in after the daemon started.
+    let _manager = UserManager::start(uid)?;
+    let key = "application:org.test.App";
+    let (s1, scope) = user_scope(user, "app-org.test.App-a1b2.scope", &["sleep", "infinity"])?;
+    wait_attached(&t, f, key, &scope)?;
+    assert_through(&t, &scope, Uplink::B, "an application's scope")?;
+    let (s2, escaped) = user_scope(user, r"app-test-foo\x2dbar-1234.scope", &["sleep", "infinity"])?;
+    let (s3, separated) = user_scope(user, "app-foo-bar-77.scope", &["sleep", "infinity"])?;
+    let (s4, unparsed) = user_scope(user, "app-a-b-c-d.scope", &["sleep", "infinity"])?;
+    wait_attached(&t, f, "application:foo-bar", &escaped)?;
+    assert_through(&t, &escaped, Uplink::C, "an id with an escaped hyphen")?;
+    let s = f.status()?;
+    for p in [&separated, &unparsed] {
+        anyhow::ensure!(
+            !attached(&s, "application:foo-bar").contains(p) && !attached(&s, key).contains(p),
+            "{p} is no application of these ids: {}",
+            s["groups"]
+        );
+    }
+    let dbus = user_service(
+        user,
+        "dbus-:1.9-org.test.App@0.service",
+        r"app-dbus\x2d:1.9\x2dorg.test.App.slice",
+    )?;
+    wait_attached(&t, f, key, &dbus)?;
+    assert_through(&t, &dbus, Uplink::B, "a D-Bus-activated application")?;
+    // The manager restarted (N5).
+    drop((s1, s2, s3, s4));
+    testbed::netns::host("systemctl", ["restart", &format!("user@{uid}.service")])?;
+    f.wait_status(
+        &t,
+        "the former manager's attachments removed",
+        Duration::from_secs(10),
+        |s| attached(s, key).is_empty() && attached(s, "application:foo-bar").is_empty(),
+    )
+    .with_context(|| log_tail(f))?;
+    let (s5, again) = user_scope(user, "app-org.test.App-c3d4.scope", &["sleep", "infinity"])?;
+    wait_attached(&t, f, key, &again)?;
+    drop(s5);
+    Ok(())
+}
+
+/// Restores a sysctl when the case ends.
+struct Sysctl(&'static str, String);
+
+impl Sysctl {
+    fn set(path: &'static str, value: &str) -> Result<Sysctl> {
+        let old = fs::read_to_string(path)?.trim().to_owned();
+        fs::write(path, value)?;
+        Ok(Sysctl(path, old))
+    }
+}
+
+impl Drop for Sysctl {
+    fn drop(&mut self) {
+        let _ = fs::write(self.0, &self.1);
+    }
+}
+
+/// Directories made in the control group file system, removed when the
+/// case ends.
+struct Dirs(Vec<std::path::PathBuf>);
+
+impl Drop for Dirs {
+    fn drop(&mut self) {
+        for d in self.0.iter().rev() {
+            let _ = fs::remove_dir(d);
+        }
+    }
+}
+
+/// AS-91: a watch queue overflow (the daemon's queue lowered to 16 events,
+/// a burst of 400 directories in `app.slice`) recovered by a walk: the
+/// application's scope created inside the burst is attached.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as91_an_overflow_is_recovered_by_a_walk() -> Result<()> {
+    let t = build();
+    let user = test_user()?;
+    let uid = user.0;
+    let _manager = UserManager::start(uid)?;
+    let queue = Sysctl::set("/proc/sys/fs/inotify/max_queued_events", "16")?;
+    let f = &mut start_launchers(&t, &config(&[app_policy("app", "org.test.App", "b")]), "root")?;
+    // Its watcher keeps the queue it was created with.
+    drop(queue);
+    // `app.slice` exists once the manager runs a unit there (not at once
+    // on systemd 252).
+    let (sleeper, _) = user_scope(user, "pwt-burst.scope", &["sleep", "infinity"])?;
+    let apps = Path::new("/sys/fs/cgroup")
+        .join(manager_of(uid).trim_start_matches('/'))
+        .join("app.slice");
+    let mut made = Dirs(Vec::new());
+    for i in 0..400 {
+        let name = if i == 200 {
+            "app-org.test.App-burst.scope".to_owned()
+        } else {
+            format!("pwt-burst-{i}")
+        };
+        let d = apps.join(name);
+        fs::create_dir(&d)?;
+        made.0.push(d);
+    }
+    let scope = format!("{}/app.slice/app-org.test.App-burst.scope", manager_of(uid));
+    wait_attached(&t, f, "application:org.test.App", &scope)?;
+    anyhow::ensure!(
+        f.log().contains("queue overflowed"),
+        "no overflow: the case proves nothing\n{}",
+        log_tail(f)
+    );
+    // Its links go with the directories, before the manager stops.
+    f.stop()?;
+    drop(made);
+    drop(sleeper);
+    Ok(())
+}
+
+/// AS-91: an application and a launcher never share a scope: a launcher's
+/// `attach --pid` on an application's scope is refused; an application
+/// group added by a reload for a scope a launcher holds waits, shown as a
+/// group conflict.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as91_an_application_and_a_launcher_never_share_a_scope() -> Result<()> {
+    let t = build();
+    let user = test_user()?;
+    let _manager = UserManager::start(user.0)?;
+    let policies = |more: &[String]| {
+        let mut p = vec![
+            app_policy("app", "org.test.App", "b"),
+            launcher_policy("web", "web", "c", "block"),
+        ];
+        p.extend_from_slice(more);
+        config(&p)
+    };
+    let f = &mut start_launchers(&t, &policies(&[]), "p15u")?;
+    let (s1, scope) = user_scope(user, "app-org.test.App-e5f6.scope", &["sleep", "infinity"])?;
+    wait_attached(&t, f, "application:org.test.App", &scope)?;
+    let out = attach_pid(&t, f, Some(user), "web", &s1.0.id().to_string())?;
+    anyhow::ensure!(
+        out.status.code() == Some(1) && stderr(&out).contains("invalid_scope"),
+        "attach --pid on an application's scope: {} {}",
+        out.status,
+        stderr(&out)
+    );
+    let (s2, other) = user_scope(user, "app-other.App-a7.scope", &["sleep", "infinity"])?;
+    let out = attach_pid(&t, f, Some(user), "web", &s2.0.id().to_string())?;
+    anyhow::ensure!(out.status.success(), "attach --pid: {} {}", out.status, stderr(&out));
+    wait_attached(&t, f, "launcher:web", &other)?;
+    let config = policies(&[app_policy("other", "other.App", "b")]);
+    f.reload_with(&format!("{config}{}", f.api_table("p15u", None)))?;
+    f.wait_status(&t, "the application's conflict shown", Duration::from_secs(10), |s| {
+        has_finding(s, "group_conflict") && !attached(s, "application:other.App").contains(&other)
+    })
+    .with_context(|| log_tail(f))?;
+    anyhow::ensure!(
+        attached(&f.status()?, "launcher:web").contains(&other),
+        "the launcher's stays"
+    );
+    drop((s1, s2));
+    Ok(())
+}
+
+/// AS-91 (following, where the user has a message bus): a launched
+/// program moving itself to `app-ID-PID.scope` (Chromium's way) and a
+/// descendant moving, followed and marked; a launch adopted across a
+/// restart of the daemon, its program moving afterwards, followed; a
+/// wrapper that exits before its child moves, and a scope no launch
+/// explains, not followed and reported as unmatched in the log.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as91_moved_scopes_are_followed() -> Result<()> {
+    let t = build();
+    let user = test_user()?;
+    let uid = user.0;
+    let _manager = UserManager::start(uid)?;
+    let f = &mut start_launchers(&t, &config(&[launcher_policy("web", "web", "b", "block")]), "p15u")?;
+    let bus = Path::new("/run/user").join(uid.to_string()).join("bus");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !bus.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !bus.exists() {
+        // A server install: no user launch (AS-90 checks its remedy).
+        eprintln!("AS-91 following: no user message bus here, not run");
+        return Ok(());
+    }
+    let key = "launcher:web";
+    let apps = format!("{}/app.slice", manager_of(uid));
+    // The shell's own process moved to a scope `name` of the manager,
+    // keeping its PID, as Chromium moves itself (`StartTransientUnit` with
+    // its PID), then sleeping.
+    let mv = |name: &str| format!("exec systemd-run --user --scope --quiet --collect --unit={name} sleep infinity");
+    let runtime = format!("/run/user/{uid}");
+    let env = [("XDG_RUNTIME_DIR", runtime.as_str())];
+    let spawn = |program: String| -> Result<Running> {
+        let mut c = launch_command(&t, f, Some(user), &env, "web", &["sh".into(), "-c".into(), program])?;
+        Ok(Running(c.spawn()?))
+    };
+    let attached_like = |s: &serde_json::Value, part: &str| attached(s, key).into_iter().find(|c| c.contains(part));
+
+    // The launched process moves itself.
+    let chr = spawn(mv("app-chr-$$.scope"))?;
+    let scope = format!("{apps}/app-chr-{}.scope", chr.0.id());
+    wait_attached(&t, f, key, &scope)?;
+    assert_through(&t, &scope, Uplink::B, "a launched process moved to its own scope")?;
+    // A descendant moves; its parent stays in the launch scope.
+    let desc = spawn(format!("sh -c '{}' & wait", mv("app-d-$$.scope")))?;
+    f.wait_status(&t, "the descendant's scope followed", Duration::from_secs(10), |s| {
+        attached_like(s, "/app-d-").is_some()
+    })
+    .with_context(|| log_tail(f))?;
+    let moved = attached_like(&f.status()?, "/app-d-").expect("found above");
+    assert_through(&t, &moved, Uplink::B, "a descendant moved")?;
+    // A restart of the daemon before a later move.
+    let trigger = t.exec_dir()?.join(format!("move-now-{}", std::process::id()));
+    let _ = fs::remove_file(&trigger);
+    let late = spawn(format!(
+        "while [ ! -e {} ]; do sleep 0.1; done; {}",
+        trigger.display(),
+        mv("app-r-$$.scope")
+    ))?;
+    let pid = late.0.id();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let launch_scope = loop {
+        let cg = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+        if let Some(p) = cg
+            .lines()
+            .find_map(|l| l.strip_prefix("0::"))
+            .filter(|p| p.contains("/polywan-web-"))
+        {
+            break p.to_owned();
+        }
+        anyhow::ensure!(std::time::Instant::now() < deadline, "the launch did not start: {cg}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    wait_attached(&t, f, key, &launch_scope)?;
+    f.stop()?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_attached(&t, f, key, &launch_scope)?;
+    fs::write(&trigger, "")?;
+    wait_attached(&t, f, key, &format!("{apps}/app-r-{pid}.scope"))?;
+    // A wrapper that exits before its child moves: nothing guessed.
+    let out = launch(
+        &t,
+        f,
+        Some(user),
+        &env,
+        "web",
+        &[
+            "sh".into(),
+            "-c".into(),
+            format!("sh -c 'sleep 0.5; {}' >/dev/null 2>&1 & exit 0", mv("app-w-$$.scope")),
+        ],
+    )?;
+    anyhow::ensure!(out.status.success(), "the wrapper: {} {}", out.status, stderr(&out));
+    // A scope no launch explains, while launches await following (a
+    // shell of the user's own, outside any launch).
+    let mut c = as_user(user, "sh");
+    c.args(["-c", &mv("app-u-$$.scope")]);
+    let unrelated = Running(c.spawn()?);
+    f.wait_log(&t, "no launch explains it", 2, Duration::from_secs(10))
+        .with_context(|| log_tail(f))?;
+    let s = f.status()?;
+    anyhow::ensure!(
+        attached_like(&s, "/app-w-").is_none() && attached_like(&s, "/app-u-").is_none(),
+        "lost chains are never followed: {}",
+        s["groups"]
+    );
+    drop((chr, desc, late, unrelated));
+    let _ = fs::remove_file(&trigger);
+    Ok(())
+}
+
+/// AS-91 (FR-GRP-5, FR-API-3): a launch whose record cannot be written is
+/// still acknowledged, its program runs marked, and the launcher warns
+/// that its following cannot continue after a restart.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as91_a_launch_whose_record_cannot_be_written_is_acknowledged() -> Result<()> {
+    let t = build();
+    let f = &mut start_launchers(&t, &config(&[launcher_policy("web", "web", "b", "block")]), "root")?;
+    // The record's atomic replacement fails on a directory at its path.
+    let record = t.polywan_dir().join("attachments.json");
+    let _ = fs::remove_file(&record);
+    fs::create_dir(&record)?;
+    let out = launch(&t, f, None, &[], "web", &connect_program(&t)?)?;
+    let seen = uplinks_in(&out);
+    let ok = out.status.success()
+        && !seen.is_empty()
+        && seen.iter().all(|u| *u == Some(Uplink::B))
+        && stderr(&out).contains("could not record this launch");
+    fs::remove_dir(&record)?;
+    anyhow::ensure!(ok, "{seen:?} ({}): {}", out.status, stderr(&out));
     Ok(())
 }
