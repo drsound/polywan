@@ -325,6 +325,48 @@ Any handshake other than `effective` makes the status `degraded` with `handshake
 - processes of an earlier run that the service's `KillMode=` left in its control group: the sockets they created before the attachment stay unmarked, although the status shows the service as `attached` once its handshake reuses that attachment;
 - the user's own services (`systemctl --user`): `unit` selects system services and slices only.
 
+**A slice that holds PolyWAN.** `check-config`, startup and `reload` refuse a `unit` that names a slice containing `polywan.service` (`system.slice`, for example), because PolyWAN's own connections (line checks, DNS, email) would then follow that group's policies. They ask the system manager, which may not answer in time on a busy system or early at boot; whatever they could see, PolyWAN never attaches a control group that holds its own process: such a group stays unattached, its processes follow none of its policies, and the status is `degraded` with `config_invalid`, naming the group, until you correct the configuration. Name a narrower slice, or the services themselves.
+
+### Programs: the launcher
+
+A local policy with `launcher = "NAME"` covers the programs you start with `polywan launch`, from a terminal, a script or a desktop shortcut:
+
+```toml
+# Programs started with "polywan launch work -- PROGRAM" use the line
+# called "office"; with fallback = "balance" they use the others while
+# office is down.
+[[policy]]
+name = "work-via-office"
+scope = "local"
+launcher = "work"
+uplink = "office"
+fallback = "balance"
+```
+
+```sh
+polywan launch work -- firefox --new-instance --profile ~/.work-profile
+```
+
+`polywan launch NAME -- PROGRAM [ARGS]` asks your user manager (`systemd --user`) for a scope of its own, `polywan-NAME-XXXXXXXX.scope` (eight random hexadecimal digits; `systemctl --user status` shows it), moves itself into it, and asks PolyWAN to attach that scope to the group. Only then does it replace itself with PROGRAM, so every socket that PROGRAM and its children create is marked from the first. It needs membership of `api.group` (`polywan` by default), which gives every control operation, not only launches (see [the API](api.md)). Run by root, it uses a scope of the system manager instead.
+
+PolyWAN checks the scope itself, never the name you give: it must be the caller's own scope, below the caller's user manager (for root, a scope of the system manager), and must not hold or nest another group's control group or PolyWAN's own. When it refuses, or the attachment fails, PROGRAM does not run and `polywan launch` exits with status 1, saying why and what to do (the reasons are listed under [launch](api.md#launch)); a failed launch is not tried again later. When groups are unavailable, a group whose policies all fall through runs PROGRAM without its group, with a warning; a terminal one refuses. Once PolyWAN accepts, a PROGRAM that does not exist exits with status 127, and one that cannot be run with 126, as `env` does.
+
+The launcher reaches your user manager through your session's message bus, `$XDG_RUNTIME_DIR/bus`. Desktop sessions have it; a server reached over SSH may not: install the package `dbus-user-session` (Debian and Ubuntu), then log out and in again. `sudo -u USER` and `runuser` keep the caller's `XDG_RUNTIME_DIR`, so when that directory is not the user's own, the launcher uses `/run/user/UID/bus` of the user it runs as.
+
+**A program that already runs.** `polywan attach NAME --pid PID` attaches the control group of a running process: a scope or service of your user manager (for root, of any user manager, or a scope of the system manager). Only your own processes can be attached, except by root. The whole control group is attached, so every process in it is marked, not only PID; its new sockets are marked, its existing ones are not, and pooled connections it already holds keep their path. A system service is refused: select it with `unit =` instead. A running Chromium-based browser has two control groups, its launch scope (where its network service runs until it restarts) and its `app-ID-PID.scope`: attach a process of each.
+
+**Logging out.** A launched program lives in your user manager, which systemd stops when you log out of your last session unless lingering is on, so a program started over SSH with `polywan launch work -- PROGRAM &` ends at logout (logind's `UserStopDelaySec=` can delay it), like any `systemd-run --user` program. To keep it running, enable lingering for the user: `loginctl enable-linger USER`. Desktop sessions are not affected in practice.
+
+**Not covered:**
+
+- sockets PROGRAM inherits from the shell or program that started the launcher;
+- processes that leave the scope: a program started from inside it through `uwsm-app` or `systemd-run --scope` runs in a scope of its own;
+- a program that sets its own `SO_MARK`;
+- a single-instance program (a browser, an Electron or GApplication program) that hands the launch to an instance already running outside the group: the launch is attached, but the window belongs to the other instance. Web applications and links opened with `xdg-open` go to the browser that receives them. Attach the running instance (`polywan attach`), or start a separate instance (for Chromium-based browsers, `--user-data-dir` with a profile of its own);
+- name lookups made through a shared resolver (systemd-resolved): they follow the resolver's own classification, also under a terminal policy; the program's own DNS, DNS-over-HTTPS and DNS-over-TLS sockets follow its group.
+
+Launch scopes count towards the 4096 control groups PolyWAN attaches at once, shared with services and slices. A launcher group removed from the configuration by a reload is detached; programs already running keep the marks of the sockets they created. PolyWAN keeps a launch's attachment across its own restarts and removes it when the scope ends. Under the kill switch, a policy that sends a launcher group directly through a line is an authorisation that any member of `api.group` can claim for any program.
+
 ## NAT
 
 For each path, `nat` chooses what happens to traffic from the downlinks leaving through the uplink:

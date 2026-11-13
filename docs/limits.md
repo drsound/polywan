@@ -60,7 +60,7 @@ How the kill switch works is in [how it works](how-it-works.md#the-kill-switch).
 
 ## Groups
 
-How local policies select services and slices is in [services and slices](how-it-works.md#services-and-slices).
+How local policies select services and slices is in [services and slices](how-it-works.md#services-and-slices), and programs in [the launcher](how-it-works.md#programs-the-launcher).
 
 - Groups need cgroup v2 (the only hierarchy at `/sys/fs/cgroup`), the kernel's BPF support, and the `bpf` system call and `CAP_BPF` in the unit's sandbox, which the packaged unit grants (`SystemCallFilter=@system-service bpf`, `CapabilityBoundingSet=` with `CAP_BPF`). Without them, PolyWAN reports `groups_unavailable` with what is missing; a terminal policy on a slice then makes startup exit with status 78.
 - **Raspberry Pi OS**: groups are unavailable. The BPF loader this release uses (aya 0.14.0) misreads Raspberry Pi OS's kernel version (its Debian epoch, `1:6.12…`) as a kernel older than 5.7, which cannot pin the links PolyWAN needs; PolyWAN detects it and reports `groups_unavailable`, saying that the loader of this release cannot create pinnable links there. Kernels whose version carries no such epoch are not affected.
@@ -70,6 +70,11 @@ How local policies select services and slices is in [services and slices](how-it
 - A registered service with `Restart=` that is kept from starting while PolyWAN is down can use up its start limit; start it again once PolyWAN runs.
 - The services that `polywan.service` is ordered after, and the message bus's own services, cannot be registered; for systemd-resolved, use `user = "systemd-resolve"`. A cycle that only the running system shows, or a refused configuration left on disk, can still reach a boot, where systemd breaks it by dropping a job.
 - `unit` selects system services and slices, not the units of a user's own manager (`systemctl --user`).
+- A slice that contains `polywan.service` cannot be selected: PolyWAN's own connections would follow its policies. `check-config`, startup and `reload` refuse it when the system manager answers them in time; otherwise PolyWAN leaves it unattached and reports `config_invalid` in the status.
+- `polywan launch` needs the user's session message bus (`dbus-user-session` on Debian and Ubuntu servers) and a user manager; a launched program ends with the user manager when its user logs out of the last session, unless lingering is on (`loginctl enable-linger USER`).
+- A launched program's group does not cover sockets it inherits, processes that leave its scope (`uwsm-app`, `systemd-run --scope`), a program's own `SO_MARK`, a single-instance program that hands the launch to an instance already running outside the group, or name lookups through systemd-resolved (they follow the resolver's classification, also under a terminal policy).
+- `polywan attach NAME --pid PID` marks the new sockets of the whole control group, not only PID, and never its existing sockets; pooled connections keep their path. A running Chromium-based browser needs both of its control groups attached.
+- At most 4096 control groups are attached at once, launches, services and slices together.
 
 ## IPv4 through translation (CLAT)
 

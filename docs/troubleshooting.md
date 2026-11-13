@@ -103,6 +103,7 @@ The path is `down` and not ready with reason `gateway_lost` or `address_lost`. P
 - `groups_unavailable`: local policies on services, slices or programs cannot mark their sockets; the message says what is missing and what to do: a sandbox without `CAP_BPF` or the `bpf` system call (restore the packaged unit's `CapabilityBoundingSet=` and `SystemCallFilter=`), a kernel or platform without the support (see [groups](limits.md#groups)), or, for `unit` policies, no system message bus (install and enable D-Bus, then restart PolyWAN). A transient cause (memory, a busy resource, a system manager that does not answer) is retried by itself.
 - `handshake_mismatch`: a registered service's start-up handshake is missing, hidden by a drop-in of your own, ignores failures or has wrong arguments, so its next starts are not attached before its main process; the detail says what to change (see [services and slices](how-it-works.md#services-and-slices)). `systemctl cat NAME.service` shows the drop-ins.
 - `group_conflict`: two groups would mark one control group: a service moved into another group's slice (`Slice=`), or two names of one service in two policies. The existing attachment stays; remove one of the policies, or move the service out of the slice.
+- `config_invalid` (in the status): a `unit` policy names a slice that contains PolyWAN itself, which PolyWAN never attaches, so the group's processes follow none of its policies. The configuration was accepted because the system manager did not answer startup's or the reload's check in time. Name a narrower slice, or the services themselves, then reload; `polywan check-config` shows the same error.
 - `service_unattached` (degraded when its policy is terminal): a registered service runs without its group, started while PolyWAN was unreachable or refused it; restart it with PolyWAN running.
 - `kill_switch_unmanaged_family`: the kill switch is on and a line offers a family that the configuration does not enable on it (it has global addresses or a default route of that family, or the kill switch blocked such traffic in the last 10 minutes). That family stays blocked on that line. Add an `[uplink.ipv6]` (or `[uplink.ipv4]`) section to the line to use it, or turn the family off on the line. `check-config` reports it as an error when the line has global addresses of the family; a reload that would introduce it is rejected, but the daemon keeps running when a provider adds an address.
 
@@ -262,6 +263,19 @@ A service that a local policy names with `unit` runs PolyWAN's start-up handshak
 - `starts without its group`: PolyWAN let the service start outside its group (groups unavailable for a policy that falls through, a service added to the file but not reloaded yet, a conflict, or PolyWAN not running). Fix the cause, then restart the service.
 
 `polywan status` shows each registered service's attachment and handshake: `kept_from_starting` and `service_kept_from_starting` name a service its handshake stopped, until it runs.
+
+## A launched program does not start
+
+`polywan launch NAME -- PROGRAM` runs PROGRAM only once PolyWAN has attached its scope (see [the launcher](how-it-works.md#programs-the-launcher)); otherwise it exits with status 1 and says why and what to do on standard error:
+
+- `your session has no message bus`: install `dbus-user-session` (Debian and Ubuntu), log out and in again. Typical of servers reached over SSH.
+- `you have no user manager` (`no_user_manager`), or `the process is not in a scope of your user manager` (`invalid_scope`): log in through a session that starts `systemd --user` (an SSH or desktop login does), and launch from it.
+- `no answer on /run/polywan/api.sock`: PolyWAN is not running, or you are not a member of `api.group` (`polywan` by default): `sudo usermod -aG polywan USER`, then log in again.
+- `unknown_launcher`: no policy names the group: check `launcher =` in the configuration and reload.
+- `groups_unavailable`: groups are unavailable and a policy of the group is terminal; `polywan status` says what is missing.
+- `attachment_failed`: the kernel refused the attachment, or PolyWAN already attaches 4096 control groups; the daemon's log has the kernel's error. Launch again once fixed: PolyWAN does not retry a launch by itself.
+
+A program that started but ended when you logged out was stopped with your user manager: enable lingering (`loginctl enable-linger USER`).
 
 ## Warnings at startup
 

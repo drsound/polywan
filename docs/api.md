@@ -48,8 +48,10 @@ Commands that talk to the daemon never read the configuration, so they work for 
 | `polywan forget KIND NAME [--json]` | control socket, or offline | membership of `api.group`, or root offline |
 | `polywan reset-udp-flows [UPLINK] [--dry-run] [--json]` | control socket | membership of `api.group` |
 | `polywan attach --unit UNIT [--socket PATH] [--fail-closed] [--json]` | control socket | root, in UNIT's control group: the start-up handshake that the generator adds to each registered service |
+| `polywan launch NAME [--socket PATH] -- PROGRAM [ARGS]` | control socket | membership of `api.group`, and the caller's user manager (root: the system manager) |
+| `polywan attach NAME --pid PID [--socket PATH] [--json]` | control socket | membership of `api.group`; PID one of the caller's own processes, unless the caller is root |
 
-`--socket PATH` selects another socket, for example the control socket when the status socket is disabled, or the sockets of a configuration with non-default paths. Commands exit with status 0 on success, 1 on failure and 2 on a usage error; output meant for scripts goes to standard output and diagnostics to standard error. `polywan run` additionally exits with status 78 when the configuration refuses startup (see [installation](installation.md)).
+`--socket PATH` selects another socket, for example the control socket when the status socket is disabled, or the sockets of a configuration with non-default paths. Commands exit with status 0 on success, 1 on failure and 2 on a usage error; output meant for scripts goes to standard output and diagnostics to standard error. `polywan launch` exits with 127 or 126 when PolyWAN accepted the launch but PROGRAM cannot be run (see [launch](#launch)). `polywan run` additionally exits with status 78 when the configuration refuses startup (see [installation](installation.md)).
 
 The other commands (`run`, `check-config`, `generate-config`, `export-nft`, `cleanup`, `remove-offload`, `notify-test --offline`) work without the daemon; `remove-offload`, which the unit runs after every exit of the daemon, removes the flowtable of [flow offload](how-it-works.md#stopping-crashes-and-other-service-managers) and does nothing while the daemon runs; those that read the configuration take `--config PATH` (default `/etc/polywan/config.toml`).
 
@@ -165,6 +167,22 @@ It exits with status 0 when the service may start and 1 when it may not, and say
 - `refused`, with the reason, when it may not start: a terminal group that cannot be attached (`groups_unavailable`, `group_conflict`, `manager_unreachable`), a name no policy writes (`not_registered`), a process that is not in the named unit (`peer_mismatch`), a process that changed before the attachment was confirmed (`target_changed`), or a failed attachment (`attachment_failed`).
 
 With `--fail-closed`, which the generator adds when a policy of the group is terminal, only `attached` lets the service start. When the daemon does not answer, `attach` starts new attempts for up to 30 seconds while `polywan.service` is starting (one under way may finish after, about 45 seconds at most), and decides at once when it is stopped, failed, masked or not installed; the service then starts without its group, with a warning, or with `--fail-closed` does not start. `--json` prints the daemon's answer (`POST /v1/attach` with `{"unit": UNIT, "fail_closed": BOOLEAN}`).
+
+### launch
+
+`polywan launch NAME -- PROGRAM [ARGS]` runs PROGRAM in the launcher group NAME (a policy's `launcher = "NAME"`; see [the launcher](how-it-works.md#programs-the-launcher)): in a scope of its own that your user manager creates, attached before PROGRAM starts. Options go before `--`; everything after it is PROGRAM and its own arguments, passed unchanged. The launcher writes its warnings and refusals to standard error and nothing to standard output, which belongs to PROGRAM.
+
+The answer (`POST /v1/launch` with `{"launcher": NAME}`, for the caller's own scope) is one of:
+
+- `attached`: PROGRAM runs, and every socket it and its children create carries the group;
+- `unattached`, only with `groups_unavailable`, when groups are unavailable and every policy of the group falls through: PROGRAM runs without its group, after a warning;
+- `refused`, with the reason: no policy names the group (`unknown_launcher`); groups unavailable for a terminal group (`groups_unavailable`); the launcher is not in a scope of your own user manager, or the scope holds or nests another group's control group, or PolyWAN's own (`invalid_scope`); you have no user manager (`no_user_manager`); the request came without credentials PolyWAN can check, for example from a system that hides other users' processes (`not_permitted`); the process or its scope changed before the attachment was confirmed (`target_changed`); or the attachment failed (`attachment_failed`).
+
+On a refusal PROGRAM does not run and `polywan launch` exits with status 1; a failed launch is not tried again later, so launch again once the cause is fixed. It also exits with 1, before asking for a scope, when it cannot reach your session's message bus (install `dbus-user-session` and log in again) or, for root, the system bus, and when PolyWAN does not answer or you are not a member of `api.group`. While PolyWAN is busy it tries again for up to 10 seconds. After `attached` or `unattached`, a PROGRAM that is not found exits with 127 and one that cannot be run with 126.
+
+### attach --pid
+
+`polywan attach NAME --pid PID` attaches the control group of the running process PID to the launcher group NAME (`POST /v1/attach` with `{"launcher": NAME, "pid": PID}`). PID must be one of your own processes (root: any user's) in a scope or service of your user manager (root: of any user manager, or a scope of the system manager). The whole control group is attached: its other processes are marked too, its new sockets are marked and its existing ones are not. The answers are those of [launch](#launch), plus `not_permitted` for another user's process and `system_service` for a process of a system service (select it with `unit =`). It exits with status 0 on `attached` and `unattached`, 1 otherwise; `--json` prints the answer. It sends one request: on a refusal, fix the cause and run it again.
 
 ### reset-udp-flows
 
