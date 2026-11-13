@@ -273,9 +273,12 @@ impl std::error::Error for Exit {}
 /// How long the manager may take to start the scope.
 const SCOPE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How long a busy daemon is asked again. A busy answer is immediate and
-/// any accepted request is answered within FR-API-4's 10 s deadline, so
-/// the launcher waits for the daemon about 20 s at most.
+/// How long a busy daemon is asked again (a busy answer is immediate).
+/// Separately, each request waits for its answer up to `REQUEST_TIMEOUT`
+/// (the daemon answers within FR-API-4's 10 s), so the launcher waits at
+/// most about this, one retry interval and one request's timeout; a
+/// request it gave up on may still be completed by the daemon, which then
+/// reconciles that attachment like any other (FR-API-3).
 const BUSY_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `polywan launch NAME -- PROGRAM [ARGS]` (FR-GRP-3): a scope of its own

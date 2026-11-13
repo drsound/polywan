@@ -1442,11 +1442,20 @@ fn launch_request(fake: &Fake, name: &str, inode: u64) -> super::super::request:
     {
         let mut w = fake.0.lock().unwrap();
         w.cgroups.insert(path.clone(), inode);
-        // Its parent, which the watcher watches.
+        // Its parent, which the watcher watches, and the other ancestors.
         if let Some((parent, _)) = path.rsplit_once('/')
             && !parent.is_empty()
         {
             w.cgroups.entry(parent.to_owned()).or_insert(400);
+            let mut up = parent;
+            let mut inode = 300;
+            while let Some((above, _)) = up.rsplit_once('/')
+                && !above.is_empty()
+            {
+                w.cgroups.entry(above.to_owned()).or_insert(inode);
+                inode -= 1;
+                up = above;
+            }
         }
     }
     super::super::request::Request {
@@ -1933,11 +1942,47 @@ async fn fr_grp_3_a_launch_pin_removed_by_someone_else_is_made_again() {
     fake.0.lock().unwrap().pins.remove(&pin);
     t.launch_all = true;
     t.pass().await;
-    let w = fake.0.lock().unwrap();
-    assert!(w.pins.contains_key(&pin), "attached and pinned again");
-    assert_eq!(w.attaches, 2);
-    drop(w);
+    {
+        let w = fake.0.lock().unwrap();
+        assert!(w.pins.contains_key(&pin), "attached and pinned again");
+        assert_eq!(w.attaches, 2);
+    }
     assert_eq!(t.attachments.len(), 1);
+    assert!(
+        t.attachments[&(Number::new(1).unwrap(), 500)].in_place,
+        "sockets of the gap unmarked: in place"
+    );
+    // A newer scope at the path: never attached by the repair (Codex R9).
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.pins.remove(&pin);
+        w.cgroups.insert(own_cgroup(), 600);
+    }
+    t.launch_all = true;
+    t.pass().await;
+    assert!(t.attachments.is_empty());
+    assert_eq!(fake.0.lock().unwrap().attaches, 2);
+}
+
+/// Codex R8: a valid request reusing an attachment whose removal is
+/// pending cancels that removal.
+#[tokio::test]
+async fn fr_grp_3_a_valid_request_cancels_a_pending_removal() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    let mut r = launch_request(&fake, "web", 500);
+    r.target.start += 1;
+    fake.0.lock().unwrap().remove_fails = true;
+    assert!(matches!(
+        t.launch(r).await,
+        Outcome::Refused(ErrorCode::TargetChanged, _)
+    ));
+    assert_eq!(t.watch.removing.len(), 1);
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    assert!(t.watch.removing.is_empty());
+    fake.0.lock().unwrap().remove_fails = false;
+    t.pass().await;
+    assert_eq!(t.attachments.len(), 1, "the acknowledged attachment stays");
 }
 
 /// Fable R1: while another group's pin found at the start waits on a
@@ -1961,15 +2006,25 @@ async fn fr_grp_3_a_launch_below_a_waiting_start_pin_is_refused() {
     assert_eq!(code, ErrorCode::AttachmentFailed);
     assert!(m.contains("around it"), "{m}");
     assert_eq!(fake.0.lock().unwrap().attaches, 0);
+    // An ancestor that cannot be opened concludes nothing (Codex R2-4).
+    let parent = own_cgroup().rsplit_once('/').unwrap().0.to_owned();
+    fake.0.lock().unwrap().unreadable.insert(parent);
+    let r = launch_request(&fake, "web", 500);
+    assert!(matches!(
+        t.launch(r).await,
+        Outcome::Refused(ErrorCode::AttachmentFailed, _)
+    ));
+    assert_eq!(fake.0.lock().unwrap().attaches, 0);
 }
 
 /// Codex verdict 3: a removed group's reported failures are forgotten.
 #[tokio::test]
 async fn fr_grp_3_a_removed_groups_reported_failures_are_pruned() {
     let fake = Fake::default();
-    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    let mut t = launch_task(&fake, vec![launcher(1, "web"), launcher(3, "old")]);
     t.reported
         .insert((Number::new(3).unwrap(), "/x.scope".into(), "kernel_error".into()));
-    t.pass().await;
+    // The last groups removed too: pruned when the setup applies.
+    t.apply_setup(setup(Vec::new(), Availability::Available)).await;
     assert!(t.reported.is_empty());
 }

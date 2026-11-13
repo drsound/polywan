@@ -390,31 +390,43 @@ impl<K: Kernel> Task<K> {
                 return;
             }
         }
+        enum Again {
+            Pinned(PathBuf),
+            Ended,
+            Unknown,
+            Failed(AttachError),
+        }
         let (value, path, number) = (g.value(), a.cgroup.clone(), g.number);
         let r = self
             .k(move |k| {
-                let opened = k.open(&path).map_err(|e| AttachError {
-                    errno: None,
-                    detail: format!("{path}: {e:?}"),
-                })?;
-                let id = k.attach_held(value, &opened)?;
-                if id != key.1 {
-                    k.drop_held();
-                    return Err(AttachError {
-                        errno: None,
-                        detail: format!("{path} holds another control group now"),
-                    });
+                // The same incarnation first, by identity: never a newer
+                // scope at the path marked, even for a moment (Codex R9).
+                let opened = match k.open(&path) {
+                    Ok(o) if cgroup::designates(o.inode, key.1) => o,
+                    Err(OpenError::Io(_)) => return Again::Unknown,
+                    _ => return Again::Ended,
+                };
+                match k.attach_held(value, &opened).and_then(|id| k.pin_held(number, id)) {
+                    Ok(pin) => Again::Pinned(pin),
+                    Err(e) => Again::Failed(e),
                 }
-                k.pin_held(number, id)
             })
             .await;
         match r {
-            Ok(pin) => {
+            Again::Pinned(pin) => {
                 if let Some(a) = self.attachments.get_mut(&key) {
                     a.pin = pin;
+                    // Sockets created while the pin was missing stay
+                    // unmarked: attached in place now.
+                    a.in_place = true;
                 }
+                self.write_record().await;
             }
-            Err(e) => {
+            Again::Ended => self.forget_attachment(key).await,
+            Again::Unknown => {
+                self.watch.unknown.insert(key);
+            }
+            Again::Failed(e) => {
                 self.report(&g, &a.cgroup, AttachmentFailure::KernelError, e.errno, e.detail);
                 self.forget_attachment(key).await;
             }
@@ -598,9 +610,6 @@ impl<K: Kernel> Task<K> {
     /// The `reported` keys of launches whose scope is gone (D7 b): each
     /// launch has its own scope, so they would only grow.
     async fn prune_reported(&mut self) {
-        // A removed group's keys (by number, which another group may take).
-        let numbers: BTreeSet<Number> = self.setup.groups.iter().map(|g| g.number).collect();
-        self.reported.retain(|(n, _, _)| numbers.contains(n));
         let candidates: BTreeSet<String> = self
             .reported
             .iter()
@@ -677,10 +686,27 @@ impl<K: Kernel> Task<K> {
             let inodes = self
                 .k(move |k| {
                     let mut v = vec![inode];
-                    v.extend(ancestors(&p).iter().filter_map(|a| k.open(a).ok().map(|o| o.inode)));
-                    v
+                    for a in ancestors(&p) {
+                        v.push(k.open(&a)?.inode);
+                    }
+                    Ok::<_, OpenError>(v)
                 })
                 .await;
+            let inodes = match inodes {
+                Ok(v) => v,
+                Err(OpenError::Io(e)) => {
+                    return refused(
+                        ErrorCode::AttachmentFailed,
+                        format!("a control group around {path} cannot be opened ({e}); {again}"),
+                    );
+                }
+                Err(_) => {
+                    return refused(
+                        ErrorCode::TargetChanged,
+                        format!("{path} ended before it could be attached; {again}"),
+                    );
+                }
+            };
             if waiting
                 .iter()
                 .any(|id| inodes.iter().any(|i| cgroup::designates(*i, *id)))
@@ -868,6 +894,11 @@ impl<K: Kernel> Task<K> {
                 same && owner && identity
             })
             .await;
+        if still && let Some(key) = reused {
+            // Wanted again by a valid request: a removal pending since an
+            // earlier request failed is cancelled (Codex R8).
+            self.watch.removing.remove(&key);
+        }
         if !still {
             if let Some(key) = fresh {
                 // The request's own attachment goes with it (F7).

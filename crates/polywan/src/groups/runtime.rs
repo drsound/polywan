@@ -1127,8 +1127,12 @@ impl<K: Kernel> Task<K> {
             })
         )
         .then(|| Instant::now() + self.retest_backoff);
-        // A new configuration retries its failures at once.
+        // A new configuration retries its failures at once; a removed
+        // group's reported failures are forgotten (by number, which another
+        // group may take).
         self.failures.clear();
+        self.reported
+            .retain(|(n, _, _)| setup.groups.iter().any(|g| g.number == *n));
         self.retry = None;
         self.backoff = BACKOFF_MIN;
         self.answered
