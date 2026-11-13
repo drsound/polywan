@@ -105,14 +105,19 @@ fn no_manager(uid: u32, user_manager_exists: &dyn Fn(u32) -> bool) -> Refusal {
     }
 }
 
-/// PolyWAN's own control group is never attached, nor one around it.
+/// PolyWAN's own control group is never attached, nor one around it; when
+/// it cannot be read nothing is (Codex d2: never fail open).
 fn outside_own(path: &str, own: Option<&str>) -> Result<(), Refusal> {
-    match own {
+    match own.filter(|o| cgroup::components(o).is_some()) {
+        None => Err((
+            ErrorCode::Internal,
+            "PolyWAN cannot read its own control group, so it attaches nothing now (see the daemon's log)".into(),
+        )),
         Some(own) if cgroup::nested(path, own) => Err((
             ErrorCode::InvalidScope,
             format!("choose another scope: {path} holds PolyWAN itself"),
         )),
-        _ => Ok(()),
+        Some(_) => Ok(()),
     }
 }
 
@@ -465,6 +470,7 @@ mod tests {
     use super::*;
 
     const ME: Caller = Caller::User(1000);
+    const OWN: Option<&str> = Some("/system.slice/polywan.service");
 
     fn exists(_: u32) -> bool {
         true
@@ -499,37 +505,37 @@ mod tests {
     #[test]
     fn fr_grp_3_launch_scopes() {
         let scope = "/user.slice/user-1000.slice/user@1000.service/app.slice/polywan-web-0a0b0c0d.scope";
-        assert_eq!(launch_scope(ME, scope, None, &exists), Ok(()));
+        assert_eq!(launch_scope(ME, scope, OWN, &exists), Ok(()));
         // Below a scope (a delegated subtree), even named like a manager:
         // not a scope's own control group.
         let nested = "/user.slice/user-1000.slice/user@1000.service/app.slice/d.scope/user@0.service/x.scope";
         assert_eq!(
-            launch_scope(ME, nested, None, &exists).unwrap_err().0,
+            launch_scope(ME, nested, OWN, &exists).unwrap_err().0,
             ErrorCode::InvalidScope
         );
         let other = scope.replace("1000", "1001");
         assert_eq!(
-            launch_scope(ME, &other, None, &exists).unwrap_err().0,
+            launch_scope(ME, &other, OWN, &exists).unwrap_err().0,
             ErrorCode::InvalidScope
         );
         // A login session's scope is the system manager's.
         let session = "/user.slice/user-1000.slice/session-3.scope";
         assert_eq!(
-            launch_scope(ME, session, None, &exists).unwrap_err().0,
+            launch_scope(ME, session, OWN, &exists).unwrap_err().0,
             ErrorCode::InvalidScope
         );
         assert_eq!(
-            launch_scope(ME, session, None, &absent).unwrap_err().0,
+            launch_scope(ME, session, OWN, &absent).unwrap_err().0,
             ErrorCode::NoUserManager
         );
         let service = "/user.slice/user-1000.slice/user@1000.service/app.slice/x.service";
         assert_eq!(
-            launch_scope(ME, service, None, &exists).unwrap_err().0,
+            launch_scope(ME, service, OWN, &exists).unwrap_err().0,
             ErrorCode::InvalidScope
         );
         let init = "/user.slice/user-1000.slice/user@1000.service/init.scope";
         assert_eq!(
-            launch_scope(ME, init, None, &exists).unwrap_err().0,
+            launch_scope(ME, init, OWN, &exists).unwrap_err().0,
             ErrorCode::InvalidScope
         );
         // Root: a system manager's scope, never one holding PolyWAN, never
@@ -547,9 +553,24 @@ mod tests {
         );
         for p in [scope, "/", "/system.slice/d.service/fake.scope", "/init.scope"] {
             assert_eq!(
-                launch_scope(Caller::Root, p, None, &exists).unwrap_err().0,
+                launch_scope(Caller::Root, p, OWN, &exists).unwrap_err().0,
                 ErrorCode::InvalidScope,
                 "{p}"
+            );
+        }
+    }
+
+    #[test]
+    fn fr_grp_3_own_control_group_unknown_attaches_nothing() {
+        let scope = "/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope";
+        for own in [None, Some("relative")] {
+            assert_eq!(
+                launch_scope(ME, scope, own, &exists).unwrap_err().0,
+                ErrorCode::Internal
+            );
+            assert_eq!(
+                pid_target(ME, 1000, scope, own, &exists).unwrap_err().0,
+                ErrorCode::Internal
             );
         }
     }
@@ -558,35 +579,35 @@ mod tests {
     fn fr_grp_3_pid_targets() {
         let app = "/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.x.X-42.scope";
         let svc = "/user.slice/user-1000.slice/user@1000.service/app.slice/x.service";
-        assert_eq!(pid_target(ME, 1000, app, None, &exists), Ok(()));
-        assert_eq!(pid_target(ME, 1000, svc, None, &exists), Ok(()));
+        assert_eq!(pid_target(ME, 1000, app, OWN, &exists), Ok(()));
+        assert_eq!(pid_target(ME, 1000, svc, OWN, &exists), Ok(()));
         assert_eq!(
-            pid_target(ME, 1001, app, None, &exists).unwrap_err().0,
+            pid_target(ME, 1001, app, OWN, &exists).unwrap_err().0,
             ErrorCode::NotPermitted
         );
         let system = "/system.slice/cron.service";
-        let e = pid_target(ME, 1000, system, None, &exists).unwrap_err();
+        let e = pid_target(ME, 1000, system, OWN, &exists).unwrap_err();
         assert_eq!(e.0, ErrorCode::SystemService);
         assert!(e.1.contains("unit = \"cron.service\""), "{}", e.1);
         assert_eq!(
-            pid_target(Caller::Root, 0, system, None, &exists).unwrap_err().0,
+            pid_target(Caller::Root, 0, system, OWN, &exists).unwrap_err().0,
             ErrorCode::SystemService
         );
         // A delegated service's sub-directory is still that service.
         let fake = "/system.slice/d.service/fake.scope";
         assert_eq!(
-            pid_target(Caller::Root, 0, fake, None, &exists).unwrap_err().0,
+            pid_target(Caller::Root, 0, fake, OWN, &exists).unwrap_err().0,
             ErrorCode::SystemService
         );
         let sub = "/user.slice/user-1000.slice/user@1000.service/app.slice";
         assert_eq!(
-            pid_target(ME, 1000, sub, None, &exists).unwrap_err().0,
+            pid_target(ME, 1000, sub, OWN, &exists).unwrap_err().0,
             ErrorCode::InvalidScope
         );
         // Root: any user manager's, or a system scope outside PolyWAN's.
-        assert_eq!(pid_target(Caller::Root, 1000, app, None, &exists), Ok(()));
+        assert_eq!(pid_target(Caller::Root, 1000, app, OWN, &exists), Ok(()));
         let session = "/user.slice/user-0.slice/session-1.scope";
-        assert_eq!(pid_target(Caller::Root, 0, session, None, &exists), Ok(()));
+        assert_eq!(pid_target(Caller::Root, 0, session, OWN, &exists), Ok(()));
         assert_eq!(
             pid_target(Caller::Root, 0, session, Some(session), &exists)
                 .unwrap_err()
