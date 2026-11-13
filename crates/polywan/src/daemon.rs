@@ -2570,7 +2570,13 @@ async fn orphaned(system: &crate::system::System, layout: Layout, cfg: &Resolved
     // (INV-7).
     let pins = crate::groups::pins::dir();
     match crate::groups::pins::inventory_at(pins) {
-        Ok(inv) if inv.pins.is_empty() => {}
+        // Group links only: a test pin (another check's, or one its child
+        // left) is no group link, and the groups check removes dead ones.
+        Ok(inv)
+            if !inv
+                .pins
+                .keys()
+                .any(|n| matches!(n, crate::groups::pins::Name::Group { .. })) => {}
         Ok(_) => found.push(format!("pinned group links exist under {}", pins.display())),
         Err(e) => found.push(format!("{} cannot be listed: {e}", pins.display())),
     }
@@ -11872,7 +11878,7 @@ impl Daemon {
             if let Some(g) = &self.groups {
                 self.groups_seq += 1;
                 handshakes = Some(self.groups_seq);
-                g.try_send(crate::groups::runtime::Command::Reload(c.setup, self.groups_seq));
+                g.reload(c.setup, self.groups_seq);
             }
         }
         self.file_differs_since = None;

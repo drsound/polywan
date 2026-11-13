@@ -106,8 +106,11 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
 /// Removes every PolyWAN pin under `dir` (group links and abandoned test
 /// pins), by unlinking: the links detach with their last reference.
 pub fn remove_pins(dir: &std::path::Path) -> Result<()> {
-    let (pins, failed) =
-        crate::groups::pins::remove_where(dir, |_| true).with_context(|| format!("listing {}", dir.display()))?;
+    let (pins, failed) = crate::groups::pins::remove_where(dir, |n| {
+        // Never a live availability test's pin (another check running).
+        !matches!(n, crate::groups::pins::Name::Test(p) if p.alive())
+    })
+    .with_context(|| format!("listing {}", dir.display()))?;
     if !failed.is_empty() {
         bail!("removing the group pins: {}", failed.join("; "));
     }

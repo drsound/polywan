@@ -32,7 +32,6 @@ use super::runtime::{GroupSpec, Handle};
 use crate::api::Answer;
 use crate::doc::answer::LaunchAnswer;
 use crate::doc::{ErrorCode, LaunchResult, UnattachedReason};
-use crate::model::GroupKey;
 
 /// From the request's arrival, the attachment must start within this
 /// (C2: the groups task enforces it before the attach step) …
@@ -156,11 +155,9 @@ pub fn conflict(g: &GroupSpec, others: &[&GroupSpec]) -> Outcome {
 /// valid offline, has a `unit` policy writing `name` (C6): a service
 /// registered on disk but not reloaded.
 pub fn registered_on_disk(name: &str) -> bool {
-    let path = Path::new(crate::config::DEFAULT_PATH);
-    if crate::checks::ownership(path, "configuration").has_errors() {
-        return false;
-    }
-    crate::config::load(path).is_ok_and(|c| c.config.groups().contains(&GroupKey::Unit(name.to_owned())))
+    // As the generator reads it: the same path, trust and registrations.
+    let path = super::generator::config_path();
+    crate::cli::load_trusted(&path).is_ok_and(|c| super::effective::expected(&c).0.contains_key(name))
 }
 
 /// The daemon's answer to a handshake that arrived at `received` from the
@@ -169,18 +166,18 @@ pub async fn answer(
     groups: Option<&Handle>,
     name: String,
     fail_closed: bool,
-    peer: Option<i32>,
+    peer: Option<Process>,
     received: Instant,
 ) -> Outcome {
     let Some(groups) = groups else {
         return Outcome::Refused(ErrorCode::Internal, "the groups task is not running".into());
     };
-    let (outcome, from_unit) = decide(groups, &name, peer, received).await;
+    let (outcome, from_unit, incarnation) = decide(groups, &name, peer, received).await;
     // The status names a service kept from starting (FR-GRP-2): only from
     // an answer to a process of that service, so that another process
     // naming it changes nothing.
     if from_unit {
-        groups.noted(&name, &outcome, fail_closed);
+        groups.noted(&name, &outcome, fail_closed, incarnation);
     }
     outcome
 }
@@ -199,16 +196,18 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.ok()
 }
 
-/// The answer, and whether it answers a process of the unit itself.
-async fn decide(groups: &Handle, name: &str, peer: Option<i32>, received: Instant) -> (Outcome, bool) {
+/// The answer, whether it answers a process of the unit itself, and the
+/// control group ID of the start it answered when resolved.
+async fn decide(groups: &Handle, name: &str, peer: Option<Process>, received: Instant) -> (Outcome, bool, Option<u64>) {
     let attach_by = received + ATTACH_BY;
-    let Some(pid) = peer.and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 0) else {
+    let Some(peer) = peer else {
         return (
             Outcome::Refused(
                 ErrorCode::PeerMismatch,
-                "the requesting process is unknown: the handshake must come through the control socket".into(),
+                "the requesting process is unknown or ended: the handshake must come through the control socket".into(),
             ),
             false,
+            None,
         );
     };
     let view = groups.view();
@@ -224,7 +223,7 @@ async fn decide(groups: &Handle, name: &str, peer: Option<i32>, received: Instan
                 ),
             )
         };
-        return (o, false);
+        return (o, false, None);
     };
     if !g.is_service() {
         return (
@@ -233,21 +232,15 @@ async fn decide(groups: &Handle, name: &str, peer: Option<i32>, received: Instan
                 format!("{name} is not a service: a slice has no handshake"),
             ),
             false,
+            None,
         );
     }
-    // The peer's identity first, while it is surely the requester.
-    let Some(Some(peer)) = blocking(move || Process::read(pid)).await else {
-        return (
-            Outcome::Refused(ErrorCode::TargetChanged, "the requesting process ended".into()),
-            false,
-        );
-    };
     let n = name.to_owned();
     let unresolved = |o: Outcome| async move {
         let mine = blocking(move || peer.cgroup().is_some_and(|c| named_by(&c, &n)))
             .await
             .unwrap_or(false);
-        (o, mine)
+        (o, mine, None)
     };
     if !view.setup.usable(&g) {
         return unresolved(unavailable(&g, &view.setup.unavailable_text())).await;
@@ -275,12 +268,14 @@ async fn decide(groups: &Handle, name: &str, peer: Option<i32>, received: Instan
                 ),
             ),
             false,
+            None,
         );
     };
     let Some(Some(peer_cg)) = blocking(move || peer.cgroup()).await else {
         return (
             Outcome::Refused(ErrorCode::TargetChanged, "the requesting process ended".into()),
             false,
+            None,
         );
     };
     if !cgroup::at_or_below(&peer_cg, &cg) {
@@ -290,8 +285,10 @@ async fn decide(groups: &Handle, name: &str, peer: Option<i32>, received: Instan
                 format!("the requesting process is in {peer_cg}, not in {name}'s control group {cg}"),
             ),
             false,
+            None,
         );
     }
+    let incarnation = Some(unit.control_group_id);
     let request = Request {
         name: name.to_owned(),
         unit,
@@ -307,7 +304,7 @@ async fn decide(groups: &Handle, name: &str, peer: Option<i32>, received: Instan
             "the attachment's outcome is not known within the request's deadline; PolyWAN completes it and reconciles it like any other: start the service again".into(),
         ),
     };
-    (o, true)
+    (o, true, incarnation)
 }
 
 // The client: `polywan attach --unit NAME` (FR-GRP-2, FR-API-3).
@@ -496,6 +493,7 @@ fn report(unit: &str, o: &Outcome, fail_closed: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::GroupKey;
     use crate::model::Number;
     use serde_json::json;
 

@@ -92,12 +92,17 @@ fn kmsg(message: &str) {
     }
 }
 
+/// The configuration the generator reads: the default path (a test hook
+/// names another).
+pub fn config_path() -> PathBuf {
+    crate::test_hooks::generator_config().unwrap_or_else(|| PathBuf::from(DEFAULT_PATH))
+}
+
 /// The generator's run: `args` are systemd's three output directories;
 /// the drop-ins go into the first. Never fails the manager's reload: every
 /// problem is logged and the generator exits with 0.
 pub fn run(args: &[String]) {
-    let path = crate::test_hooks::generator_config().unwrap_or_else(|| PathBuf::from(DEFAULT_PATH));
-    if let Err(e) = generate(args, &path) {
+    if let Err(e) = generate(args, &config_path()) {
         kmsg(&e);
     }
 }

@@ -32,7 +32,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::managers::backoff;
 
@@ -136,7 +136,7 @@ pub struct Manager {
 
 impl Manager {
     /// Starts the connection's task on `handle`; it publishes on `out`.
-    pub fn spawn(handle: &tokio::runtime::Handle, out: mpsc::Sender<Units>) -> Manager {
+    pub fn spawn(handle: &tokio::runtime::Handle, out: watch::Sender<Option<Units>>) -> Manager {
         let (tx, rx) = mpsc::channel(16);
         handle.spawn(run(rx, out));
         Manager { tx }
@@ -164,8 +164,8 @@ impl Manager {
         rx.await.map_err(|_| "the system manager connection ended".to_owned())?
     }
 
-    /// The effective handshakes of `names` (services the manager knows),
-    /// each read afresh; fails at once when not connected.
+    /// The effective handshakes of those of `names` the manager knows, each
+    /// read afresh; fails at once when not connected.
     pub async fn handshakes(&self, names: Vec<String>) -> Result<BTreeMap<String, Handshake>, String> {
         let (tx, rx) = oneshot::channel();
         self.tx
@@ -430,8 +430,16 @@ async fn streams(c: &zbus::Connection) -> zbus::Result<(Streams, zbus::MessageSt
 
 async fn subscribe(c: &zbus::Connection) -> Result<(), String> {
     let manager = within("the system manager", proxy(c, MANAGER_PATH, MANAGER)).await?;
-    within("Subscribe", manager.call::<_, _, ()>("Subscribe", &())).await
+    match within("Subscribe", manager.call::<_, _, ()>("Subscribe", &())).await {
+        // A re-executed manager keeps its subscribers (it serialises them),
+        // so subscribing again after a re-execution is answered so.
+        Err(e) if e.contains(ALREADY_SUBSCRIBED) => Ok(()),
+        r => r,
+    }
 }
+
+/// systemd's error for a second `Subscribe()` from one client.
+const ALREADY_SUBSCRIBED: &str = "org.freedesktop.systemd1.AlreadySubscribed";
 
 /// What the signals dirtied since the connection's task last looked:
 /// bounded, a flood collapsing into "every unit".
@@ -600,18 +608,23 @@ impl Watched {
                 continue;
             }
             let r = resolve(c, &name).await;
-            self.paths.retain(|_, n| {
-                n.remove(&name);
-                !n.is_empty()
-            });
-            match r {
-                Ok((path, unit)) => {
-                    self.paths.entry(path).or_default().insert(name.clone());
-                    self.units.insert(name, Ok(unit));
-                }
-                Err(e) => {
-                    self.units.insert(name, Err(e));
-                }
+            self.record(name, r);
+        }
+    }
+
+    /// A watched name's resolution, read now.
+    fn record(&mut self, name: String, r: Result<(String, Unit), String>) {
+        self.paths.retain(|_, n| {
+            n.remove(&name);
+            !n.is_empty()
+        });
+        match r {
+            Ok((path, unit)) => {
+                self.paths.entry(path).or_default().insert(name.clone());
+                self.units.insert(name, Ok(unit));
+            }
+            Err(e) => {
+                self.units.insert(name, Err(e));
             }
         }
     }
@@ -625,7 +638,7 @@ impl Watched {
     }
 }
 
-async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
+async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Units>>) {
     let mut watched = Watched::default();
     let mut last: Option<Units> = None;
     let mut failures = 0u32;
@@ -635,7 +648,7 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
             let u: Units = $u;
             if last.as_ref() != Some(&u) {
                 last = Some(u.clone());
-                if out.send(u).await.is_err() {
+                if out.send(Some(u)).is_err() {
                     return;
                 }
             }
@@ -677,7 +690,7 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
         // fill the match rules' queues, and zbus's reader, waiting for room,
         // would never deliver the reply. What they dirty is kept bounded.
         let ready = match connection {
-            Some(c) => match streams(&c).await {
+            Some(c) => match within("the match rules", streams(&c)).await {
                 Ok((signals, owner)) => {
                     let shared = std::sync::Arc::new(Shared::default());
                     let drain = tokio::spawn(forward(signals, owner, std::sync::Arc::clone(&shared)));
@@ -790,12 +803,30 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
                         due = Some(tokio::time::Instant::now());
                     }
                     Some(Command::Resolve(name, tx)) => {
-                        let _ = tx.send(resolve(&c, &name).await.map(|(_, u)| u));
+                        let r = resolve(&c, &name).await;
+                        // A watched name's fresh resolution is published
+                        // before the answer, so that the groups task never
+                        // takes an older snapshot after acting on it.
+                        if watched.names.contains(&name) {
+                            watched.record(name, r.clone());
+                            publish!(watched.snapshot(reloads));
+                        }
+                        let _ = tx.send(r.map(|(_, u)| u));
                     }
                     Some(Command::Handshakes(names, tx)) => {
                         let mut read = BTreeMap::new();
                         let mut error = None;
                         for n in names {
+                            // A unit the manager does not know has no
+                            // handshake to read (`unknown_service`).
+                            match resolve(&c, &n).await {
+                                Ok((_, u)) if !u.known() => continue,
+                                Ok(_) => {}
+                                Err(e) => {
+                                    error = Some(e);
+                                    break;
+                                }
+                            }
                             match handshake(&c, &n).await {
                                 Ok(h) => {
                                     read.insert(n, h);

@@ -20,6 +20,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::groups::cgroup::Process;
+
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Method, Request, Response, StatusCode};
@@ -581,15 +583,23 @@ enum Listening {
 }
 
 impl Listening {
-    /// A connection, with its peer's process ID on a Unix socket
-    /// (`SO_PEERCRED`, taken when the peer connected): the handshake
-    /// identifies a registered service by it (FR-GRP-2).
-    async fn accept(&self) -> std::io::Result<(Box<dyn Stream>, Option<i32>)> {
+    /// A connection, with its peer process on a Unix socket (the PID of
+    /// `SO_PEERCRED`, taken when the peer connected, with its start time
+    /// read at once, so that a later process reusing the PID is another
+    /// one): the handshake identifies a registered service by it
+    /// (FR-GRP-2).
+    async fn accept(&self) -> std::io::Result<(Box<dyn Stream>, Option<Process>)> {
         Ok(match self {
             Listening::Unix(l) => {
                 let s = l.accept().await?.0;
-                let pid = s.peer_cred().ok().and_then(|c| c.pid());
-                (Box::new(s), pid)
+                let peer = s
+                    .peer_cred()
+                    .ok()
+                    .and_then(|c| c.pid())
+                    .and_then(|p| u32::try_from(p).ok())
+                    .filter(|p| *p > 0)
+                    .and_then(Process::read);
+                (Box::new(s), peer)
             }
             Listening::Tcp(l) => (Box::new(l.accept().await?.0), None),
         })
@@ -662,7 +672,7 @@ impl Diagnostics {
 
 async fn connection(
     stream: Box<dyn Stream>,
-    peer: Option<i32>,
+    peer: Option<Process>,
     role: Role,
     shared: Shared,
     mut stopped: watch::Receiver<bool>,
@@ -794,7 +804,7 @@ impl Route {
 async fn handle(
     req: Request<Incoming>,
     role: Role,
-    peer: Option<i32>,
+    peer: Option<Process>,
     shared: &Shared,
     deadline: &watch::Sender<Instant>,
 ) -> Reply {

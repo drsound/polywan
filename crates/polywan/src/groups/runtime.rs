@@ -249,6 +249,34 @@ enum Owed {
 struct Answered {
     outcome: Outcome,
     fail_closed: bool,
+    /// The control group ID of the start it answered, when resolved.
+    incarnation: Option<u64>,
+    /// The unit was seen without a control group since (that start ended).
+    gone: bool,
+}
+
+impl Answered {
+    pub fn new(outcome: Outcome, fail_closed: bool, incarnation: Option<u64>) -> Answered {
+        Answered {
+            outcome,
+            fail_closed,
+            incarnation: incarnation.filter(|i| *i != 0),
+            gone: false,
+        }
+    }
+
+    /// Whether `unit` shows the service run since the answer: active, or a
+    /// later start (another control group, or one after a stop). The
+    /// refused start's own control group, still there while it fails,
+    /// does not count.
+    fn ran_since(&self, unit: &Unit) -> bool {
+        unit.control_group.is_some()
+            && (self.gone
+                || unit.active_state == "active"
+                || self
+                    .incarnation
+                    .is_some_and(|i| unit.control_group_id != 0 && unit.control_group_id != i))
+    }
 }
 
 /// An attachment PolyWAN holds: a pinned link.
@@ -276,6 +304,10 @@ pub struct RecordEntry {
     pub cgroup: String,
     pub cgroup_id: u64,
     pub in_place: bool,
+    /// Adopted without a record (D9): kept across later restarts until a
+    /// handshake proves the link before the service's main process.
+    #[serde(default)]
+    pub coverage_unknown: bool,
     pub since: String,
 }
 
@@ -499,9 +531,6 @@ impl Kernel for Real {
 
 /// A command of the State to the task.
 pub enum Command {
-    /// An applied reload's groups, with the sequence its confirmation
-    /// carries (the startup's come with [`spawn`]).
-    Reload(Setup, u64),
     /// A full reconciliation: the units read again, every attachment
     /// verified.
     Resync,
@@ -511,14 +540,19 @@ pub enum Command {
     /// A handshake whose unit is resolved and whose peer is in it: the
     /// conflicts, the attachment and the peer's revalidation (FR-GRP-2).
     Handshake(Box<handshake::Request>, oneshot::Sender<Outcome>),
-    /// A handshake's answer, for the status.
-    Noted(String, Outcome, bool),
+    /// A handshake's answer, for the status, with the control group ID of
+    /// the start it answered when resolved.
+    Noted(String, Outcome, bool, Option<u64>),
 }
 
 /// The State's handle on the task.
 #[derive(Clone)]
 pub struct Handle {
     tx: mpsc::Sender<Command>,
+    /// An applied reload's groups, with the sequence its confirmation
+    /// carries (the startup's come with [`spawn`]): never lost, whatever
+    /// the commands' queue holds; at most one per reload command.
+    reloads: mpsc::UnboundedSender<(Setup, u64)>,
     link: watch::Receiver<Option<Link>>,
     view: watch::Receiver<View>,
 }
@@ -530,6 +564,11 @@ impl Handle {
 
     pub fn try_send(&self, c: Command) {
         let _ = self.tx.try_send(c);
+    }
+
+    /// An applied reload's groups (FR-GRP-1), confirmed with `seq`.
+    pub fn reload(&self, setup: Setup, seq: u64) {
+        let _ = self.reloads.send((setup, seq));
     }
 
     /// Waits until the system manager is connected, at most `limit`
@@ -554,8 +593,13 @@ impl Handle {
 
     /// Records a handshake's answer (never waits: the status may miss one
     /// when the task's queue is full).
-    pub fn noted(&self, name: &str, outcome: &Outcome, fail_closed: bool) {
-        self.try_send(Command::Noted(name.to_owned(), outcome.clone(), fail_closed));
+    pub fn noted(&self, name: &str, outcome: &Outcome, fail_closed: bool, incarnation: Option<u64>) {
+        self.try_send(Command::Noted(
+            name.to_owned(),
+            outcome.clone(),
+            fail_closed,
+            incarnation,
+        ));
     }
 
     pub async fn remove_all(&self) -> Result<(), String> {
@@ -575,17 +619,21 @@ pub fn spawn<K: Kernel, T: Send + 'static>(
     wrap: fn(Published) -> T,
 ) -> Handle {
     let (tx, rx) = mpsc::channel(16);
+    let (reloads_tx, reloads_rx) = mpsc::unbounded_channel();
     let (link_tx, link_rx) = watch::channel(None);
-    let (units_tx, units_rx) = mpsc::channel(16);
+    // The manager's snapshots, latest first: it never waits for the task
+    // (which may be waiting for it).
+    let (units_tx, units_rx) = watch::channel(None);
     let manager = setup.has_units().then(|| Manager::spawn(handle, units_tx.clone()));
     let (view_tx, view_rx) = watch::channel(View {
         setup: setup.clone(),
         manager: manager.clone(),
     });
     let task = Task::new(kernel, manager, units_tx, handle.clone(), link_tx, view_tx);
-    handle.spawn(task.run(setup, rx, units_rx, out, wrap));
+    handle.spawn(task.run(setup, rx, reloads_rx, units_rx, out, wrap));
     Handle {
         tx,
+        reloads: reloads_tx,
         link: link_rx,
         view: view_rx,
     }
@@ -594,7 +642,7 @@ pub fn spawn<K: Kernel, T: Send + 'static>(
 struct Task<K: Kernel> {
     kernel: Option<K>,
     manager: Option<Manager>,
-    units_tx: mpsc::Sender<Units>,
+    units_tx: watch::Sender<Option<Units>>,
     runtime: tokio::runtime::Handle,
     link_tx: watch::Sender<Option<Link>>,
     view_tx: watch::Sender<View>,
@@ -648,7 +696,7 @@ impl<K: Kernel> Task<K> {
     fn new(
         kernel: K,
         manager: Option<Manager>,
-        units_tx: mpsc::Sender<Units>,
+        units_tx: watch::Sender<Option<Units>>,
         runtime: tokio::runtime::Handle,
         link_tx: watch::Sender<Option<Link>>,
         view_tx: watch::Sender<View>,
@@ -710,7 +758,8 @@ impl<K: Kernel> Task<K> {
         mut self,
         setup: Setup,
         mut commands: mpsc::Receiver<Command>,
-        mut units: mpsc::Receiver<Units>,
+        mut reloads: mpsc::UnboundedReceiver<(Setup, u64)>,
+        mut units: watch::Receiver<Option<Units>>,
         out: mpsc::Sender<T>,
         wrap: fn(Published) -> T,
     ) {
@@ -724,19 +773,30 @@ impl<K: Kernel> Task<K> {
                 return;
             }
             let far = Instant::now() + Duration::from_secs(3600);
+            // Biased: a reload first, then the manager's latest snapshot,
+            // then the commands, so that a handshake never acts on a view
+            // older than what the manager already published.
             tokio::select! {
-                c = commands.recv() => match c {
-                    Some(Command::Reload(s, seq)) => {
-                        let (old, new) = (&self.setup.expected, &s.expected);
-                        let services = new
-                            .iter()
-                            .filter(|(n, e)| old.get(*n) != Some(*e))
-                            .map(|(n, _)| n.clone())
-                            .collect();
-                        let changed = old != new;
-                        self.apply_setup(s).await;
-                        self.owed = Some(Owed::Reload { seq, changed, services });
+                biased;
+                r = reloads.recv() => if let Some((s, seq)) = r {
+                    let (old, new) = (&self.setup.expected, &s.expected);
+                    let services = new
+                        .iter()
+                        .filter(|(n, e)| old.get(*n) != Some(*e))
+                        .map(|(n, _)| n.clone())
+                        .collect();
+                    let changed = old != new;
+                    self.apply_setup(s).await;
+                    self.owed = Some(Owed::Reload { seq, changed, services });
+                },
+                r = units.changed() => if r.is_ok() {
+                    let u = units.borrow_and_update().clone();
+                    if let Some(u) = u {
+                        self.link_tx.send_replace(Some(u.link));
+                        self.units = Some(u);
                     }
+                },
+                c = commands.recv() => match c {
                     Some(Command::Resync) => {
                         if let Some(m) = &self.manager {
                             m.resync();
@@ -752,16 +812,12 @@ impl<K: Kernel> Task<K> {
                         let o = self.handshake(*r).await;
                         let _ = tx.send(o);
                     }
-                    Some(Command::Noted(name, outcome, fail_closed)) => {
+                    Some(Command::Noted(name, outcome, fail_closed, incarnation)) => {
                         if self.setup.groups.iter().any(|g| g.unit() == Some(name.as_str())) {
-                            self.answered.insert(name, Answered { outcome, fail_closed });
+                            self.answered.insert(name, Answered::new(outcome, fail_closed, incarnation));
                         }
                     }
                     None => return,
-                },
-                u = units.recv() => if let Some(u) = u {
-                    self.link_tx.send_replace(Some(u.link));
-                    self.units = Some(u);
                 },
                 () = tokio::time::sleep_until(self.retry.unwrap_or(far)), if self.retry.is_some() => {
                     self.retry = None;
@@ -887,7 +943,13 @@ impl<K: Kernel> Task<K> {
             Err(e) => {
                 // An unreadable directory: retried; nothing is attached
                 // before the inventory, so that no pin is duplicated.
-                self.record_error = Some(format!("{}: {e}", pins::dir().display()));
+                let error = format!("{}: {e}", pins::dir().display());
+                if self.record_error.as_ref() != Some(&error) {
+                    tracing::warn!(
+                        "the group pins cannot be listed ({error}): nothing is attached until they can, tried again"
+                    );
+                }
+                self.record_error = Some(error);
                 self.schedule_retry();
                 return;
             }
@@ -974,22 +1036,20 @@ impl<K: Kernel> Task<K> {
         }
         // A service seen running since its handshake stopped it is no
         // longer kept from starting.
-        let running: Vec<String> = self
-            .answered
-            .keys()
-            .filter(|n| {
-                self.units
-                    .as_ref()
-                    .and_then(|u| u.units.get(*n))
-                    .is_some_and(|u| u.as_ref().is_ok_and(|u| u.control_group.is_some()))
-            })
-            .cloned()
-            .collect();
-        for n in running {
-            if self.answered.get(&n).is_some_and(|a| !a.outcome.starts(a.fail_closed)) {
-                self.answered.remove(&n);
+        let units = self.units.as_ref().map(|u| &u.units);
+        self.answered.retain(|n, a| {
+            if a.outcome.starts(a.fail_closed) {
+                return true;
             }
-        }
+            match units.and_then(|u| u.get(n)) {
+                Some(Ok(unit)) if unit.control_group.is_none() => {
+                    a.gone = true;
+                    true
+                }
+                Some(Ok(unit)) => !a.ran_since(unit),
+                _ => true,
+            }
+        });
         self.judge_waiting().await;
         self.verify().await;
         self.attach_needed().await;
@@ -1082,7 +1142,7 @@ impl<K: Kernel> Task<K> {
                             cgroup_id,
                             pin: path.clone(),
                             in_place: recorded.as_ref().is_some_and(|r| r.in_place),
-                            coverage_unknown: recorded.is_none(),
+                            coverage_unknown: recorded.as_ref().is_none_or(|r| r.coverage_unknown),
                             since: recorded.map_or_else(now, |r| r.since),
                         },
                     );
@@ -1338,9 +1398,12 @@ impl<K: Kernel> Task<K> {
         if !others.is_empty() {
             return handshake::conflict(&g, &others);
         }
-        // The fresh resolution is the newest: the passes that follow judge
-        // the attachments by it, not by an older published one.
-        if let Some(units) = self.units.as_mut().filter(|u| u.link == Link::Connected) {
+        // The fresh resolution is the newest (the manager published it
+        // before answering): the passes that follow judge the attachments
+        // by it. Not once the request outlived its deadline in the queue.
+        if Instant::now() < r.attach_by
+            && let Some(units) = self.units.as_mut().filter(|u| u.link == Link::Connected)
+        {
             units.units.insert(r.name.clone(), Ok(r.unit.clone()));
         }
         let waits = |t: &Self| {
@@ -1405,28 +1468,18 @@ impl<K: Kernel> Task<K> {
                 }
             }
         }
-        match reused {
-            Some(key) => {
-                // The main process starts after this answer: every socket it
-                // creates is marked.
-                let a = self.attachments.get_mut(&key).expect("found above");
-                a.in_place = false;
-                a.coverage_unknown = false;
+        if reused.is_none() {
+            if let Some(detail) = self.over_capacity(&g, &r.cgroup) {
+                return Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, detail);
             }
-            None => {
-                if let Some(detail) = self.over_capacity(&g, &r.cgroup) {
-                    return Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, detail);
-                }
-                if Instant::now() >= r.attach_by {
-                    return Outcome::Refused(
-                        crate::doc::ErrorCode::AttachmentFailed,
-                        "no time was left for the attachment within the request's deadline; start the service again"
-                            .into(),
-                    );
-                }
-                if let Err(detail) = self.attach_at(&g, &r.cgroup, false).await {
-                    return Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, detail);
-                }
+            if Instant::now() >= r.attach_by {
+                return Outcome::Refused(
+                    crate::doc::ErrorCode::AttachmentFailed,
+                    "no time was left for the attachment within the request's deadline; start the service again".into(),
+                );
+            }
+            if let Err(detail) = self.attach_at(&g, &r.cgroup, false).await {
+                return Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, detail);
             }
         }
         self.write_record().await;
@@ -1434,6 +1487,13 @@ impl<K: Kernel> Task<K> {
         let still = self
             .k(move |_| peer.cgroup().is_some_and(|p| cgroup::at_or_below(&p, &cg)))
             .await;
+        if still && let Some(a) = reused.and_then(|k| self.attachments.get_mut(&k)) {
+            // The main process starts after this answer: every socket it
+            // creates is marked.
+            a.in_place = false;
+            a.coverage_unknown = false;
+            self.write_record().await;
+        }
         if !still {
             // The attachment stays and is reconciled like any other.
             return Outcome::Refused(
@@ -1487,20 +1547,9 @@ impl<K: Kernel> Task<K> {
         if owed.is_none() && self.effective_read == Some(reloads) {
             return;
         }
-        // The services the manager knows (an unknown one has no handshake
-        // to read: `unknown_service`).
-        let known = |t: &Self| -> Vec<String> {
-            expected
-                .keys()
-                .filter(|n| {
-                    t.units
-                        .as_ref()
-                        .and_then(|u| u.units.get(*n))
-                        .is_some_and(|u| u.as_ref().is_ok_and(Unit::known))
-                })
-                .cloned()
-                .collect()
-        };
+        // Every registered service, resolved afresh by the manager (one this
+        // task has not seen yet included, such as a reload's new one).
+        let names: Vec<String> = expected.keys().cloned().collect();
         let binary = effective::own_binary().unwrap_or_default();
         let classify = |read: BTreeMap<String, super::manager::Handshake>| -> BTreeMap<String, effective::State> {
             read.into_iter()
@@ -1511,11 +1560,13 @@ impl<K: Kernel> Task<K> {
                 .collect()
         };
         let mut failed = Vec::new();
-        let mut states = match manager.handshakes(known(self)).await {
+        let mut read_failed = false;
+        let mut states = match manager.handshakes(names.clone()).await {
             Ok(r) => classify(r),
             Err(e) => {
                 tracing::warn!("reading the registered services' handshakes: {e}");
                 failed.push(Failed::Read(e));
+                read_failed = true;
                 self.effective.clone()
             }
         };
@@ -1532,10 +1583,12 @@ impl<K: Kernel> Task<K> {
             match manager.reload().await {
                 Ok(()) => {
                     failed.clear();
-                    states = match manager.handshakes(known(self)).await {
+                    read_failed = false;
+                    states = match manager.handshakes(names).await {
                         Ok(r) => classify(r),
                         Err(e) => {
                             failed.push(Failed::Read(e));
+                            read_failed = true;
                             states
                         }
                     };
@@ -1562,7 +1615,17 @@ impl<K: Kernel> Task<K> {
             }
         }
         self.effective = states;
-        self.effective_read = self.units.as_ref().map(|u| u.reloads);
+        if read_failed {
+            // Read again at the next retry; a startup's owed check (and its
+            // manager reload) stays owed.
+            self.effective_read = None;
+            self.schedule_retry();
+            if matches!(owed, Some(Owed::Startup)) {
+                return;
+            }
+        } else {
+            self.effective_read = self.units.as_ref().map(|u| u.reloads);
+        }
         confirm(self, failed);
     }
 
@@ -1595,6 +1658,7 @@ impl<K: Kernel> Task<K> {
                     cgroup: a.cgroup.clone(),
                     cgroup_id: a.cgroup_id,
                     in_place: a.in_place,
+                    coverage_unknown: a.coverage_unknown,
                     since: a.since.clone(),
                 })
                 .collect(),

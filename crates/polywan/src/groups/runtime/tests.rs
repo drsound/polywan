@@ -166,7 +166,7 @@ fn connected(units: &[(&str, Option<&str>)]) -> Units {
 }
 
 fn task(fake: &Fake, s: Setup) -> Task<Fake> {
-    let (units_tx, _) = mpsc::channel(1);
+    let (units_tx, _) = tokio::sync::watch::channel(None);
     let (link_tx, _) = watch::channel(None);
     let (view_tx, _) = watch::channel(View {
         setup: s.clone(),
@@ -238,6 +238,7 @@ async fn as88_adoption_only_of_links_on_the_current_control_group() {
                 cgroup: SVC.into(),
                 cgroup_id: 100,
                 in_place: false,
+                coverage_unknown: false,
                 since: "2026-11-12T00:00:00Z".into(),
             }],
         });
@@ -650,10 +651,7 @@ async fn fr_grp_2_a_service_kept_from_starting_until_it_runs() {
     t.units = Some(connected(&[("a.service", None)]));
     t.answered.insert(
         "a.service".into(),
-        Answered {
-            outcome: Outcome::Unattached(UnattachedReason::ManagerUnreachable),
-            fail_closed: true,
-        },
+        Answered::new(Outcome::Unattached(UnattachedReason::ManagerUnreachable), true, None),
     );
     assert_eq!(t.snapshot().services[0].attachment, ServiceAttachment::KeptFromStarting);
     // It runs (started some other way): no longer kept.
@@ -933,7 +931,12 @@ async fn fr_grp_2_unknown_services_and_a_missing_bus_are_not_read() {
         }),
     );
     t.check_effective().await;
-    assert_eq!(s.lock().unwrap().reads, vec![vec!["a.service".to_owned()]]);
+    // Every registered service is asked (the manager resolves each afresh
+    // and skips those it does not know, as the scripted one does).
+    assert_eq!(
+        s.lock().unwrap().reads,
+        vec![vec!["a.service".to_owned(), "gone.service".to_owned()]]
+    );
     assert!(!t.effective.contains_key("gone.service"));
     // A slice and a known conflict have no handshake to check.
     let s = script(&[], &[]);
@@ -973,10 +976,11 @@ async fn fr_grp_2_kept_from_starting_while_the_manager_cannot_say_whether_it_run
     let mut t = task(&fake, s);
     t.answered.insert(
         "a.service".into(),
-        Answered {
-            outcome: Outcome::Refused(crate::doc::ErrorCode::GroupsUnavailable, String::new()),
-            fail_closed: true,
-        },
+        Answered::new(
+            Outcome::Refused(crate::doc::ErrorCode::GroupsUnavailable, String::new()),
+            true,
+            None,
+        ),
     );
     let snap = t.snapshot();
     assert_eq!(snap.services[0].attachment, ServiceAttachment::KeptFromStarting);
@@ -993,10 +997,36 @@ async fn fr_grp_2_kept_from_starting_while_the_manager_cannot_say_whether_it_run
     });
     t.answered.insert(
         "a.service".into(),
-        Answered {
-            outcome: Outcome::Refused(crate::doc::ErrorCode::ManagerUnreachable, String::new()),
-            fail_closed: true,
-        },
+        Answered::new(
+            Outcome::Refused(crate::doc::ErrorCode::ManagerUnreachable, String::new()),
+            true,
+            None,
+        ),
     );
     assert_eq!(t.snapshot().services[0].attachment, ServiceAttachment::KeptFromStarting);
+}
+
+#[test]
+fn fr_grp_2_kept_from_starting_ends_only_with_a_later_run() {
+    let refused = Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, String::new());
+    let unit = |active: &str, cg: Option<&str>, id: u64| Unit {
+        active_state: active.into(),
+        control_group: cg.map(str::to_owned),
+        control_group_id: id,
+        ..running("a.service", None).unwrap()
+    };
+    let mut a = Answered::new(refused.clone(), true, Some(5));
+    // The refused start's own control group, while it fails.
+    assert!(!a.ran_since(&unit("activating", Some(SVC), 5)));
+    assert!(!a.ran_since(&unit("deactivating", Some(SVC), 5)));
+    // Another start (another control group), or the service active.
+    assert!(a.ran_since(&unit("activating", Some(SVC), 6)));
+    assert!(a.ran_since(&unit("active", Some(SVC), 5)));
+    // Without a resolution: only after a stop seen, or active.
+    let mut b = Answered::new(refused, true, None);
+    assert!(!b.ran_since(&unit("activating", Some(SVC), 7)));
+    b.gone = true;
+    assert!(b.ran_since(&unit("activating", Some(SVC), 7)));
+    a.gone = true;
+    assert!(a.ran_since(&unit("activating", Some(SVC), 5)));
 }
