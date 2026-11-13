@@ -81,6 +81,13 @@ type Words = &'static [&'static str];
 /// followed by `; error`: (code, cell, runtime, check-config, reload).
 const SEVERITY_CELLS: &[(&str, &str, Words, Words, Words)] = &[
     (
+        "config_invalid",
+        "degraded in the status, for a `unit` group whose control group holds PolyWAN (FR-GRP-1); error",
+        &["degraded"],
+        &["error"],
+        &["error"],
+    ),
+    (
         "apply_failed",
         "degraded; error (a failed step in `reload`'s answer, FR-CFG-8)",
         &["degraded"],
@@ -142,6 +149,13 @@ const OBJECT_CELLS: &[(&str, &str, &[&str])] = &[
         &["uplink", "overlay", "selection", "group", "policy"],
     ),
     ("apply_failed", "the failed steps", &[]),
+    // A configuration's refusal names the daemon; the status's finding of
+    // FR-GRP-1 the group.
+    (
+        "config_invalid",
+        "daemon, with `file`, `line`, `key`; group, in the status",
+        &["daemon", "group"],
+    ),
 ];
 
 /// Object cells of FR-EV-1 that the leading-kinds rule does not read.

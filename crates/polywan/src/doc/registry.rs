@@ -548,14 +548,14 @@ impl Code {
 static CODE_META: [CodeMeta; 129] = [
     // config_invalid
     CodeMeta {
-        runtime: &[],
+        runtime: &[Severity::Degraded],
         check_config: &[CheckSeverity::Error],
         reload: &[CheckSeverity::Error],
-        objects: &[ObjectKind::Daemon],
-        appears: Where { status: false, check_config: true, startup_log: true, reload: false },
-        lifecycle: None,
-        feature: None,
-        defined_by: &["FR-CFG-1", "§11.3"],
+        objects: &[ObjectKind::Daemon, ObjectKind::Group],
+        appears: Where { status: true, check_config: true, startup_log: true, reload: false },
+        lifecycle: Some(EventType::DetectionChanged),
+        feature: Some(Feature::Groups),
+        defined_by: &["FR-CFG-1", "§11.3", "FR-GRP-1"],
     },
     // config_capacity
     CodeMeta {
