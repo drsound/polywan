@@ -182,6 +182,11 @@ pub struct LaunchAnswer {
     pub result: LaunchResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<UnattachedReason>,
+    /// `false` when the launch's record could not be written: its
+    /// following does not survive a restart of the daemon (FR-API-3,
+    /// FR-GRP-5); absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_written: Option<bool>,
 }
 
 /// `check-config --json` (FR-CFG-8).

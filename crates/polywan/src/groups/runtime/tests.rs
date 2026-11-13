@@ -39,6 +39,8 @@ struct World {
     unreadable: BTreeSet<String>,
     /// Pins cannot be removed.
     remove_fails: bool,
+    /// The record cannot be written.
+    record_fails: bool,
 }
 
 #[derive(Clone, Default)]
@@ -133,7 +135,11 @@ impl Kernel for Fake {
     }
 
     fn write_record(&mut self, record: &Record) -> Result<(), String> {
-        self.0.lock().unwrap().record = Some(record.clone());
+        let mut w = self.0.lock().unwrap();
+        if w.record_fails {
+            return Err("no space left on device".into());
+        }
+        w.record = Some(record.clone());
         Ok(())
     }
 
@@ -420,6 +426,7 @@ async fn d40_a_pin_or_an_attachment_on_a_slice_holding_polywan_is_removed() {
             in_place: false,
             coverage_unknown: false,
             since: now(),
+            origin: None,
         },
     );
     // While its removal fails, the group is still shown (Codex R6).
@@ -529,6 +536,7 @@ async fn d40_removal_needs_no_program_and_ends_an_earlier_failure() {
             in_place: false,
             coverage_unknown: false,
             since: now(),
+            origin: None,
         },
     );
     t.retry = None;
@@ -622,6 +630,7 @@ async fn as88_adoption_only_of_links_on_the_current_control_group() {
                 in_place: false,
                 coverage_unknown: false,
                 since: "2026-11-12T00:00:00Z".into(),
+                origin: None,
             }],
         });
     }
@@ -1608,6 +1617,7 @@ async fn fr_grp_3_a_scope_holding_or_nesting_another_groups_control_group_is_ref
             in_place: false,
             coverage_unknown: false,
             since: now(),
+            origin: None,
         },
     );
     assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
@@ -1710,6 +1720,7 @@ fn fill(t: &mut Task<Fake>, fake: &Fake, n: usize, present: bool) {
                 in_place: false,
                 coverage_unknown: false,
                 since: now(),
+                origin: None,
             },
         );
     }
@@ -1823,6 +1834,7 @@ fn launch_entry(path: &str, id: u64, in_place: bool) -> RecordEntry {
         in_place,
         coverage_unknown: false,
         since: "2026-11-13T00:00:00Z".into(),
+        origin: None,
     }
 }
 
@@ -2029,6 +2041,7 @@ async fn fr_grp_3_no_repair_on_a_32_bit_kernel() {
             in_place: false,
             coverage_unknown: false,
             since: now(),
+            origin: None,
         },
     );
     t.launch_all = true;
@@ -2348,6 +2361,7 @@ async fn d1_a_directory_with_both_roles_is_unwatched_once_both_are_released() {
             in_place: false,
             coverage_unknown: false,
             since: now(),
+            origin: None,
         },
     );
     t.pass().await;
@@ -2520,6 +2534,7 @@ async fn d4_the_existing_attachment_stays_and_the_application_waits() {
             in_place: false,
             coverage_unknown: false,
             since: now(),
+            origin: None,
         },
     );
     t.started = true;
@@ -2607,4 +2622,124 @@ async fn c7_application_pins_are_adopted_by_their_record_and_name() {
     assert!(!w.pins.contains_key(&pin_path(1, 151)), "another id's unit: removed");
     drop(w);
     assert_eq!(app_keys(&t).keys().cloned().collect::<Vec<_>>(), vec![good]);
+}
+
+// Launch records (FR-GRP-5, design note 16 D6, C7).
+
+#[tokio::test]
+async fn d6_a_launch_is_recorded_with_its_process_before_its_pin() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    t.pass().await;
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    let me = crate::groups::cgroup::Process::current().unwrap();
+    let uid = nix::unistd::getuid().as_raw();
+    let w = fake.0.lock().unwrap();
+    let at_pin = w.record_at_pin[0].as_ref().unwrap();
+    assert_eq!(
+        at_pin.attachments[0].origin,
+        Some(Origin::Launch {
+            uid,
+            manager: if uid == 0 {
+                "system".into()
+            } else {
+                crate::groups::launch::user_manager(uid)
+            },
+            pid: me.pid,
+            start_time: me.start,
+        })
+    );
+    drop(w);
+    // `--pid` is recorded as such, never with a launch's data.
+    let mut r = launch_request(&fake, "web", 501);
+    r.pid = true;
+    t.attachments.clear();
+    assert_eq!(t.launch(r).await, Outcome::Attached);
+    assert_eq!(t.attachments[&(Number::new(1).unwrap(), 501)].origin, Some(Origin::Pid));
+}
+
+#[tokio::test]
+async fn d6_an_unrecorded_launch_is_acknowledged_and_shown_until_a_write_succeeds() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    t.pass().await;
+    fake.0.lock().unwrap().record_fails = true;
+    assert_eq!(
+        t.launch(launch_request(&fake, "web", 500)).await,
+        Outcome::AttachedUnrecorded,
+        "acknowledged, the answer says record_written: false"
+    );
+    // A user's launch is shown as not followable at once (a root launch
+    // never awaits following: made a user's here).
+    let key = (Number::new(1).unwrap(), 500);
+    t.attachments.get_mut(&key).unwrap().origin = Some(Origin::Launch {
+        uid: 1000,
+        manager: crate::groups::launch::user_manager(1000),
+        pid: 1,
+        start_time: 1,
+    });
+    let nf = t.snapshot().not_followable;
+    assert_eq!(nf.len(), 1);
+    assert_eq!(nf[0].reason, NotFollowableReason::Unrecorded);
+    // A later write ends it.
+    fake.0.lock().unwrap().record_fails = false;
+    t.retry = None;
+    t.pass().await;
+    assert!(t.snapshot().not_followable.is_empty());
+    // The answer's encoding and its reading by the launcher.
+    let body = serde_json::json!({"result": "attached", "record_written": false});
+    assert_eq!(
+        handshake::read(hyper::StatusCode::OK, &body),
+        handshake::Reading::Outcome(Outcome::AttachedUnrecorded)
+    );
+}
+
+#[tokio::test]
+async fn d6_a_restart_keeps_a_launchs_data_only_where_it_fits() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let ok = format!("{APPS}/polywan-web-0a1b2c3d.scope");
+    let moved = format!("{APPS}/polywan-web-0a1b2c3e.scope");
+    let old = format!("{APPS}/polywan-web-0a1b2c3f.scope");
+    let launch = |uid: u32| Origin::Launch {
+        uid,
+        manager: crate::groups::launch::user_manager(uid),
+        pid: 42,
+        start_time: 7,
+    };
+    let entry = |cgroup: &str, id: u64, origin: Option<Origin>| RecordEntry {
+        group: "launcher:web".into(),
+        number: 1,
+        cgroup: cgroup.into(),
+        cgroup_id: id,
+        in_place: false,
+        coverage_unknown: false,
+        since: now(),
+        origin,
+    };
+    {
+        let mut w = fake.0.lock().unwrap();
+        for (p, id) in [(&ok, 150), (&moved, 151), (&old, 152)] {
+            w.cgroups.insert(p.clone(), id);
+            w.pins.insert(pin_path(1, id), Some(facts(id, TAG)));
+        }
+        w.record = Some(Record {
+            attachments: vec![
+                entry(&ok, 150, Some(launch(1000))),
+                // Another uid's data on this user's scope: never used.
+                entry(&moved, 151, Some(launch(1001))),
+                // A record of 15's format: no launch data.
+                entry(&old, 152, None),
+            ],
+        });
+    }
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    t.watch.started();
+    t.pass().await;
+    assert_eq!(fake.0.lock().unwrap().attaches, 0, "all adopted");
+    let a = |id: u64| t.attachments[&(Number::new(1).unwrap(), id)].origin.clone();
+    assert_eq!(a(150), Some(launch(1000)));
+    assert_eq!(a(151), None);
+    let nf: BTreeSet<String> = t.snapshot().not_followable.into_iter().map(|n| n.cgroup).collect();
+    assert_eq!(nf, [moved, old].into());
 }

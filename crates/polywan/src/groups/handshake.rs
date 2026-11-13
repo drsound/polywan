@@ -49,6 +49,10 @@ const RESOLVE_RETRY: Duration = Duration::from_millis(250);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Attached,
+    /// A launch attached whose record could not be written (FR-GRP-5,
+    /// FR-API-3: `record_written: false`): its following does not survive
+    /// a restart of the daemon.
+    AttachedUnrecorded,
     Unattached(UnattachedReason),
     /// The reason's code and a message (`internal` is a failure, not a
     /// refusal: its status is 500).
@@ -60,11 +64,12 @@ impl Outcome {
     /// 409 with the error body for a refusal.
     pub fn answer(&self) -> Answer {
         match self {
-            Outcome::Attached => Answer::json(
+            Outcome::Attached | Outcome::AttachedUnrecorded => Answer::json(
                 hyper::StatusCode::OK,
                 &LaunchAnswer {
                     result: LaunchResult::Attached,
                     reason: None,
+                    record_written: (*self == Outcome::AttachedUnrecorded).then_some(false),
                 },
             ),
             Outcome::Unattached(r) => Answer::json(
@@ -72,6 +77,7 @@ impl Outcome {
                 &LaunchAnswer {
                     result: LaunchResult::Unattached,
                     reason: Some(*r),
+                    record_written: None,
                 },
             ),
             Outcome::Refused(code, message) => Answer::error(*code, message.clone()),
@@ -81,7 +87,7 @@ impl Outcome {
     /// Whether `attach` lets the service start after it.
     pub fn starts(&self, fail_closed: bool) -> bool {
         match self {
-            Outcome::Attached => true,
+            Outcome::Attached | Outcome::AttachedUnrecorded => true,
             Outcome::Unattached(_) => !fail_closed,
             Outcome::Refused(..) => false,
         }
@@ -356,6 +362,9 @@ pub fn read(status: hyper::StatusCode, body: &serde_json::Value) -> Reading {
     let code = body["error"]["code"].as_str().unwrap_or("");
     match status.as_u16() {
         200 => match (body["result"].as_str(), body["reason"].as_str()) {
+            (Some("attached"), None) if body["record_written"] == serde_json::Value::Bool(false) => {
+                Reading::Outcome(Outcome::AttachedUnrecorded)
+            }
             (Some("attached"), None) => Reading::Outcome(Outcome::Attached),
             (Some("unattached"), Some(r)) => match UnattachedReason::ALL.iter().find(|x| x.as_str() == r) {
                 Some(r) => Reading::Outcome(Outcome::Unattached(*r)),
@@ -480,7 +489,7 @@ pub async fn client(socket: &Path, unit: &str, fail_closed: bool, json: bool) ->
 
 fn report(unit: &str, o: &Outcome, fail_closed: bool) -> bool {
     match o {
-        Outcome::Attached => {}
+        Outcome::Attached | Outcome::AttachedUnrecorded => {}
         Outcome::Unattached(r) if fail_closed => eprintln!(
             "polywan attach: {unit} does not start: PolyWAN answered that it starts without its group, and --fail-closed lets it start only in its group. Why: {}",
             reason_text(*r)

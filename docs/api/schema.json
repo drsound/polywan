@@ -2262,6 +2262,13 @@
             }
           ]
         },
+        "record_written": {
+          "description": "`false` when the launch's record could not be written: its\nfollowing does not survive a restart of the daemon (FR-API-3,\nFR-GRP-5); absent otherwise.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "result": {
           "$ref": "#/$defs/LaunchResult"
         }

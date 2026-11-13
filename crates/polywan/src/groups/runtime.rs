@@ -339,6 +339,46 @@ struct Attachment {
     /// Adopted without a record after a crash (D9).
     coverage_unknown: bool,
     since: String,
+    /// What made a launcher group's attachment (16 D6); `None` for the
+    /// others, and for a launch adopted without its data.
+    origin: Option<Origin>,
+}
+
+/// What made a launcher group's attachment (design note 16 D6, C7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Origin {
+    /// `polywan launch`: the launched process, which following needs.
+    Launch {
+        uid: u32,
+        /// The manager's control group (`system` for root's launches).
+        manager: String,
+        pid: u32,
+        start_time: u64,
+    },
+    /// `attach NAME --pid`: never followed (by design, C7).
+    Pid,
+    /// Followed from the launch whose scope had this control group ID.
+    Followed { launch: u64 },
+}
+
+/// A launch whose following cannot continue after a restart of the daemon
+/// (`launch_not_followable`, FR-GRP-5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotFollowable {
+    pub group: GroupKey,
+    pub cgroup: String,
+    pub reason: NotFollowableReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotFollowableReason {
+    /// Its record could not be written (ended by a later write).
+    Unrecorded,
+    /// Adopted at a start without its launch's data.
+    RecordMissing,
+    /// The in-memory following data's bound was reached (R2-2).
+    Bound,
 }
 
 impl Attachment {
@@ -363,6 +403,8 @@ pub struct RecordEntry {
     #[serde(default)]
     pub coverage_unknown: bool,
     pub since: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,6 +504,9 @@ pub struct Snapshot {
     pub holds_own: Vec<HoldsOwn>,
     /// The watch limits reached (`scope_watch_limit`, FR-GRP-4).
     pub watch_limits: Vec<WatchLimit>,
+    /// Launches whose following cannot continue after a restart
+    /// (`launch_not_followable`, FR-GRP-5).
+    pub not_followable: Vec<NotFollowable>,
 }
 
 /// A watch limit reached (design note 16 D2, C2, F8): the scopes below are
@@ -1528,6 +1573,7 @@ impl<K: Kernel> Task<K> {
                             in_place: recorded.as_ref().is_some_and(|r| r.in_place),
                             coverage_unknown: recorded.as_ref().is_none_or(|r| r.coverage_unknown),
                             since: recorded.map_or_else(now, |r| r.since),
+                            origin: None,
                         },
                     );
                     self.waiting.remove(&path);
@@ -1764,6 +1810,7 @@ impl<K: Kernel> Task<K> {
                         in_place,
                         coverage_unknown: false,
                         since: now(),
+                        origin: None,
                     },
                 );
                 Ok(())
@@ -2143,7 +2190,9 @@ impl<K: Kernel> Task<K> {
         f
     }
 
-    async fn write_record(&mut self) {
+    /// Writes the record when it changed; `false` when it could not be
+    /// written (retried).
+    async fn write_record(&mut self) -> bool {
         let record = Record {
             attachments: self
                 .attachments
@@ -2156,22 +2205,25 @@ impl<K: Kernel> Task<K> {
                     in_place: a.in_place,
                     coverage_unknown: a.coverage_unknown,
                     since: a.since.clone(),
+                    origin: a.origin.clone(),
                 })
                 .collect(),
         };
         if self.record_written.as_ref() == Some(&record) {
-            return;
+            return true;
         }
         let r = record.clone();
         match self.k(move |k| k.write_record(&r)).await {
             Ok(()) => {
                 self.record_written = Some(record);
                 self.record_error = None;
+                true
             }
             Err(e) => {
                 tracing::warn!("writing the attachment record: {e}");
                 self.record_error = Some(e);
                 self.schedule_retry();
+                false
             }
         }
     }
@@ -2318,6 +2370,7 @@ impl<K: Kernel> Task<K> {
             record_error: self.record_error.clone(),
             holds_own: self.holds_own.clone(),
             watch_limits: self.watch_limits(),
+            not_followable: self.not_followable(),
         }
     }
 

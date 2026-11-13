@@ -305,6 +305,10 @@ pub async fn run(socket: &Path, group: &str, program: &[std::ffi::OsString]) -> 
     };
     match ask(socket, group).await {
         Ok(super::handshake::Outcome::Attached) => {}
+        Ok(super::handshake::Outcome::AttachedUnrecorded) => eprintln!(
+            "polywan launch: warning: if PolyWAN restarts while {} runs, start it again with polywan launch so that the processes it moves into scopes of their own stay in group launcher:{group}. Why: PolyWAN could not record this launch (its log says why)",
+            exe.to_string_lossy()
+        ),
         // FR-API-3: a launch runs unattached only when groups are
         // unavailable; any other reason is not a launch's answer.
         Ok(super::handshake::Outcome::Unattached(crate::doc::UnattachedReason::GroupsUnavailable)) => eprintln!(

@@ -982,6 +982,12 @@ pub async fn attach_launcher(socket: &Path, name: &str, pid: u32, json: bool) ->
     }
     match read(status, &v) {
         Reading::Outcome(Outcome::Attached) => Ok(()),
+        Reading::Outcome(Outcome::AttachedUnrecorded) => {
+            eprintln!(
+                "polywan attach: warning: attached, but PolyWAN could not record it (its log says why): after a restart of PolyWAN, polywan status shows its coverage as unknown"
+            );
+            Ok(())
+        }
         // FR-API-3: only unavailable groups leave a launcher's process
         // unattached; any other reason is not this request's answer.
         Reading::Outcome(Outcome::Unattached(r)) if r == crate::doc::UnattachedReason::GroupsUnavailable => {

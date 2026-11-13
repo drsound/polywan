@@ -575,6 +575,12 @@ impl<K: Kernel> Task<K> {
             .any(|a| a.group != group && cgroup::nested(&a.cgroup, &path));
         match verdict {
             Verdict::Adopt if !taken && !self.attachments.contains_key(&(group, id)) => {
+                // A launch's data only where it is the scope's (16 D6: never
+                // an inferred ancestry).
+                let origin = recorded
+                    .as_ref()
+                    .and_then(|r| r.origin.clone())
+                    .filter(|o| origin_fits(o, &path));
                 self.attachments.insert(
                     (group, id),
                     Attachment {
@@ -585,6 +591,7 @@ impl<K: Kernel> Task<K> {
                         pin: pin.clone(),
                         in_place: recorded.as_ref().is_some_and(|r| r.in_place),
                         coverage_unknown: recorded.as_ref().is_none_or(|r| r.coverage_unknown),
+                        origin,
                         since: recorded.map_or_else(now, |r| r.since),
                     },
                 );
@@ -854,8 +861,19 @@ impl<K: Kernel> Task<K> {
                         in_place: r.pid,
                         coverage_unknown: false,
                         since: now(),
+                        origin: Some(if r.pid {
+                            Origin::Pid
+                        } else {
+                            Origin::Launch {
+                                uid: r.uid,
+                                manager: manager_of(r.uid),
+                                pid: r.target.pid,
+                                start_time: r.target.start,
+                            }
+                        }),
                     },
                 );
+                // Its result is the answer's `record_written` (C7).
                 self.write_record().await;
                 let number = g.number;
                 if let Err(e) = self.k(move |k| k.pin_held(number, id)).await {
@@ -903,6 +921,68 @@ impl<K: Kernel> Task<K> {
                 format!("{who} before the attachment was acknowledged; {again}"),
             );
         }
-        Outcome::Attached
+        let key = reused.or(fresh).expect("attached or reused");
+        if self.recorded(key) {
+            Outcome::Attached
+        } else {
+            Outcome::AttachedUnrecorded
+        }
+    }
+
+    /// Whether the record last written holds the attachment `key` as it
+    /// is now.
+    fn recorded(&self, key: (Number, u64)) -> bool {
+        let Some(a) = self.attachments.get(&key) else {
+            return false;
+        };
+        self.record_written.as_ref().is_some_and(|r| {
+            r.attachments
+                .iter()
+                .any(|e| e.number == key.0.get() && e.cgroup_id == key.1 && e.origin == a.origin)
+        })
+    }
+
+    /// Launches whose following cannot continue after a restart (16 D6):
+    /// unrecorded ones (shown at once, ended by a later write) and those
+    /// adopted without their data; `--pid`, followed and root's never
+    /// await following.
+    pub(super) fn not_followable(&self) -> Vec<NotFollowable> {
+        self.attachments
+            .iter()
+            .filter(|(_, a)| matches!(a.key, GroupKey::Launcher(_)))
+            .filter_map(|(k, a)| {
+                let reason = match &a.origin {
+                    Some(Origin::Launch { uid: 0, .. } | Origin::Pid | Origin::Followed { .. }) => return None,
+                    Some(Origin::Launch { .. }) if self.recorded(*k) => return None,
+                    Some(Origin::Launch { .. }) => NotFollowableReason::Unrecorded,
+                    None => NotFollowableReason::RecordMissing,
+                };
+                Some(NotFollowable {
+                    group: a.key.clone(),
+                    cgroup: a.cgroup.clone(),
+                    reason,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The manager a launch of `uid` asks for its scope (FR-GRP-5's record).
+fn manager_of(uid: u32) -> String {
+    if uid == 0 {
+        "system".to_owned()
+    } else {
+        super::super::launch::user_manager(uid)
+    }
+}
+
+/// Whether a recorded origin fits the scope at `path` (16 D6): a launch's
+/// uid and manager are the scope's.
+fn origin_fits(o: &Origin, path: &str) -> bool {
+    match o {
+        Origin::Launch { uid, manager, .. } => {
+            *manager == manager_of(*uid) && (place_uid(path) == Some(*uid) || (*uid == 0 && place_uid(path).is_none()))
+        }
+        Origin::Pid | Origin::Followed { .. } => true,
     }
 }
