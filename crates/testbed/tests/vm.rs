@@ -5916,3 +5916,245 @@ fn as88_full_control_group_ids_on_the_32_bit_kernel() {
         },
     );
 }
+
+/// The marks a launched program's sockets get (AS-90, vm): one script with
+/// a mode per cell, run as the test user through the launcher.
+const MARK_SCRIPT: &str = r#"import os, socket, sys, time
+SO_MARK = getattr(socket, "SO_MARK", 36)
+def mark(s=None):
+    s = s or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    return s.getsockopt(socket.SOL_SOCKET, SO_MARK) & 0xffffffff
+def put(out, text):
+    with open(out + ".tmp", "w") as f:
+        f.write(text)
+    os.rename(out + ".tmp", out)
+mode = sys.argv[1]
+if mode == "first":
+    print(mark())
+elif mode == "child":
+    pid = os.fork()
+    if pid == 0:
+        print(mark(), flush=True)
+        os._exit(0)
+    os.waitpid(pid, 0)
+elif mode == "daemon":
+    if os.fork():
+        sys.exit(0)
+    os.setsid()
+    if os.fork():
+        os._exit(0)
+    time.sleep(1)
+    put(sys.argv[2], str(mark()))
+elif mode == "inherit":
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.set_inheritable(True)
+    os.execvp(sys.argv[2], sys.argv[2:] + [str(s.fileno())])
+elif mode == "fd":
+    print(mark(socket.socket(fileno=int(sys.argv[2]))), mark())
+elif mode == "wait":
+    while not os.path.exists(sys.argv[2] + ".go"):
+        time.sleep(0.1)
+    put(sys.argv[2], str(mark()))
+"#;
+
+/// A single-instance program (a stand-in for a browser or a GApplication
+/// program: a `Gio.Application`), whose activation, also one forwarded by
+/// a second instance, appends its new socket's mark to a file.
+const GAPP_SCRIPT: &str = r#"import socket, sys
+from gi.repository import Gio
+SO_MARK = getattr(socket, "SO_MARK", 36)
+def activate(app):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    with open(sys.argv[1], "a") as f:
+        f.write("%d\n" % (s.getsockopt(socket.SOL_SOCKET, SO_MARK) & 0xffffffff))
+    app.hold()
+flags = getattr(Gio.ApplicationFlags, "DEFAULT_FLAGS", Gio.ApplicationFlags.FLAGS_NONE)
+app = Gio.Application(application_id="org.polywan.Pwt", flags=flags)
+app.connect("activate", activate)
+sys.exit(app.run([sys.argv[0]]))
+"#;
+
+/// Runs `cmd` as `user` in their home, with their own runtime directory
+/// and session bus (a desktop user's environment).
+fn as_user(m: &Machine, user: &str, cmd: &str) -> Result<std::process::Output> {
+    m.ssh(&format!(
+        "u=$(id -u {user}); cd /home/{user} && runuser -u {user} -- env XDG_RUNTIME_DIR=/run/user/$u DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus {cmd}"
+    ))
+}
+
+/// [`as_user`], its standard output when it succeeds.
+fn as_user_ok(m: &Machine, user: &str, cmd: &str) -> Result<String> {
+    let out = as_user(m, user, cmd)?;
+    ensure!(
+        out.status.success(),
+        "{cmd} as {user}: {}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Waits for the file `path` in the guest; its contents.
+fn wait_file(m: &Machine, path: &str) -> Result<String> {
+    m.wait_for(path, Duration::from_secs(15), Duration::from_millis(300), || {
+        let t = m.sh(&format!("cat {path} 2>/dev/null || true"))?;
+        Ok((!t.trim().is_empty()).then(|| t.trim().to_owned()))
+    })
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as90_launches_in_a_desktop_session() {
+    // AS-90 (vm, desktop sessions: the cells the namespace cases cannot
+    // reach). PolyWAN installed in host mode, a launcher group `work`; the
+    // test user alice (lingering, her user manager and session bus as the
+    // desktop provides them, a member of `api.group`) launches through her
+    // own manager. The first socket of PROGRAM, of its child and of a
+    // double-forked daemon carry the group's mark; a socket inherited from
+    // the launcher's parent does not, a new one does; a process started
+    // through `systemd-run --user --scope` inside the launch escapes
+    // (documented); a single-instance program already running outside the
+    // group takes the launch over and its socket is unmarked (documented;
+    // a Gio.Application stands in for a browser, where python's gi is
+    // installed); the launch scope's pin is removed once it ends; a
+    // PROGRAM that does not exist exits with 127; alice's launch with
+    // root's `XDG_RUNTIME_DIR` (as `sudo -u` leaves it) reaches her own
+    // bus; `attach --pid` marks alice's running process when alice asks,
+    // and bob is refused (`not_permitted`). Substitutes, recorded: the
+    // user's commands run through `runuser` from root's SSH session, not
+    // from her graphical session; `uwsm-app` (Omarchy's launcher) is not
+    // exercised, `systemd-run --scope` being the same escape.
+    each_where(
+        "as90_launches_in_a_desktop_session",
+        |c| c.desktop && c.users,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            m.sh("usermod -aG polywan alice && usermod -aG polywan bob")?;
+            m.sh(&format!("cat > /usr/local/bin/pwt-mark.py <<'EOS'\n{MARK_SCRIPT}EOS\n"))?;
+            m.sh(&format!("cat > /usr/local/bin/pwt-gapp.py <<'EOS'\n{GAPP_SCRIPT}EOS\n"))?;
+            let policy = "\n[[policy]]\nname = \"work\"\nscope = \"local\"\nlauncher = \"work\"\nuplink = \"b\"\nfallback = \"balance\"\n";
+            m.op::<_, ()>(
+                "installed.configure",
+                &Configure {
+                    config: polywan_config(&[Uplink::A, Uplink::B], spec.host) + policy,
+                    enable: true,
+                },
+            )?;
+            let s = wait_status(m, "the launcher group", Duration::from_secs(30), |s| {
+                group_entry(s, "launcher:work")["number"].as_u64().is_some()
+            })?;
+            let n = group_entry(&s, "launcher:work")["number"].as_u64().unwrap_or_default();
+            let want = ((0xa0 + n) << 24).to_string();
+            let launch = |rest: &str| format!("polywan launch work -- python3 /usr/local/bin/pwt-mark.py {rest}");
+
+            let first = as_user_ok(m, "alice", &launch("first"))?;
+            ensure!(first == want, "PROGRAM's first socket: {first} (want {want})");
+            let child = as_user_ok(m, "alice", &launch("child"))?;
+            ensure!(child == want, "its child's: {child} (want {want})");
+            as_user_ok(m, "alice", &launch("daemon /home/alice/pwt-daemon"))?;
+            let daemon = wait_file(m, "/home/alice/pwt-daemon")?;
+            ensure!(daemon == want, "a double-forked daemon's: {daemon} (want {want})");
+            let inherited = as_user_ok(
+                m,
+                "alice",
+                "python3 /usr/local/bin/pwt-mark.py inherit polywan launch work -- python3 /usr/local/bin/pwt-mark.py fd",
+            )?;
+            ensure!(
+                inherited == format!("0 {want}"),
+                "an inherited socket, then a new one: {inherited} (want 0 {want})"
+            );
+            let escaped = as_user_ok(
+                m,
+                "alice",
+                "polywan launch work -- systemd-run --user --scope --quiet python3 /usr/local/bin/pwt-mark.py first",
+            )?;
+            ensure!(
+                escaped == "0",
+                "a process escaped through systemd-run --scope: {escaped}"
+            );
+            eprintln!(
+                "{}: marks: first {first}, child {child}, daemon {daemon}, inherited/new {inherited}, escaped {escaped}",
+                m.name()
+            );
+
+            // The ended launches' scopes are gone: their pins removed.
+            let prefix = format!("g{n:02}-");
+            m.wait_for(
+                "the ended launches' pins removed",
+                Duration::from_secs(20),
+                Duration::from_millis(500),
+                || Ok(guest_pins(m)?.iter().all(|p| !p.starts_with(&prefix)).then_some(())),
+            )?;
+
+            // A PROGRAM that does not exist, after an attached answer.
+            let missing = as_user(m, "alice", "polywan launch work -- /nonexistent/pwt")?;
+            ensure!(
+                missing.status.code() == Some(127),
+                "a missing PROGRAM: {} {}",
+                missing.status,
+                String::from_utf8_lossy(&missing.stderr)
+            );
+            // Root's runtime directory left in the environment.
+            let sudo = as_user_ok(m, "alice", &format!("XDG_RUNTIME_DIR=/run/user/0 {}", launch("first")))?;
+            ensure!(sudo == want, "with root's XDG_RUNTIME_DIR: {sudo}");
+
+            // A single-instance program already running outside the group.
+            if m.sh("python3 -c 'import gi; from gi.repository import Gio' && echo yes || true")?
+                .contains("yes")
+            {
+                as_user_ok(
+                    m,
+                    "alice",
+                    "systemd-run --user --quiet --unit=pwt-gapp python3 /usr/local/bin/pwt-gapp.py /home/alice/pwt-gapp",
+                )?;
+                wait_file(m, "/home/alice/pwt-gapp")?;
+                as_user_ok(
+                    m,
+                    "alice",
+                    "polywan launch work -- python3 /usr/local/bin/pwt-gapp.py /home/alice/pwt-gapp",
+                )?;
+                let lines = m.wait_for(
+                    "the handed-off activation",
+                    Duration::from_secs(15),
+                    Duration::from_millis(300),
+                    || {
+                        let t = m.sh("cat /home/alice/pwt-gapp")?;
+                        Ok((t.lines().count() >= 2).then_some(t))
+                    },
+                )?;
+                ensure!(
+                    lines.lines().nth(1) == Some("0"),
+                    "the running instance's socket after the hand-off: {lines}"
+                );
+                as_user(m, "alice", "systemctl --user stop pwt-gapp")?;
+                eprintln!("{}: a single-instance program took the launch over, unmarked", m.name());
+            } else {
+                eprintln!(
+                    "{}: no python gi: the single-instance hand-off is not exercised",
+                    m.name()
+                );
+            }
+
+            // attach --pid: alice's own running process; bob refused.
+            as_user_ok(
+                m,
+                "alice",
+                "systemd-run --user --quiet --unit=pwt-wait python3 /usr/local/bin/pwt-mark.py wait /home/alice/pwt-wait",
+            )?;
+            let pid = as_user_ok(m, "alice", "systemctl --user show -P MainPID pwt-wait")?;
+            let bob = as_user(m, "bob", &format!("polywan attach work --pid {pid}"))?;
+            ensure!(
+                bob.status.code() == Some(1)
+                    && String::from_utf8_lossy(&bob.stderr).contains("belongs to another user"),
+                "bob attaching alice's process: {} {}",
+                bob.status,
+                String::from_utf8_lossy(&bob.stderr)
+            );
+            as_user_ok(m, "alice", &format!("polywan attach work --pid {pid}"))?;
+            m.sh("touch /home/alice/pwt-wait.go")?;
+            let attached = wait_file(m, "/home/alice/pwt-wait")?;
+            ensure!(attached == want, "alice's attached process: {attached} (want {want})");
+            Ok(())
+        },
+    );
+}
