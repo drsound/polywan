@@ -277,6 +277,18 @@ A service that a local policy names with `unit` runs PolyWAN's start-up handshak
 
 A program that started but ended when you logged out was stopped with your user manager: enable lingering (`loginctl enable-linger USER`).
 
+## An application or a launched program does not follow its policy
+
+`polywan status` lists the control groups of each group under `attached`; `polywan applications` lists the applications running, their ids and the group that has attached them.
+
+- An `application` policy matches nothing: the id is not the one the program's control group carries. Run the program, then `polywan applications`, and copy its id (see [applications](how-it-works.md#applications)). A program started from a terminal runs in the terminal's control group and is no application: start it with `polywan launch`. A program listed as "not an application id" cannot be named by a policy either.
+- Some connections of an application or a launched program are not marked: those it opened before PolyWAN attached its control group (an application already running when the policy was added, or before PolyWAN started), or right after it moved to a scope of its own. Restart the program.
+- `group_conflict`: the application's control group is already in another group (a launcher group that followed it, for example), which stays. Keep one of the two policies for that program.
+- `launch_not_followed`: a launched program moved to a scope of its own (as Chromium, Electron programs and Snap applications do), PolyWAN proved it comes from the launch, but could not attach the scope; the message says why (another group has it, PolyWAN's bound of attachments, the kernel's error) and gives the command that attaches it by hand, `polywan attach NAME --pid PID`. PolyWAN keeps trying while the scope lives.
+- `unmatched_scope` (info): a scope of this kind appeared while a launch of the same user awaited following, but PolyWAN cannot prove it comes from a launch, typically because the program was started by a wrapper that exited before it moved. If it is a program you launched, attach it with the command the message gives; otherwise it is an unrelated application of the same user, and the message goes after 10 minutes. To avoid it, have the wrapper `exec` the program, or launch the program itself.
+- `launch_not_followable`: a launch's moved programs are not followed. With reason `unrecorded`, PolyWAN could not write its record in `/run/polywan` (its log says why): following works until PolyWAN restarts; free space in `/run` if it lasts. With `record_missing`, PolyWAN found the launch at its start without its record (`polywan attach --pid` attachments are listed the same way, although they are never followed). With `bound`, more than 256 launches of the user, or 1024 in all, awaited following. Attach a moved program by hand, or launch it again.
+- `scope_watch_limit`: PolyWAN cannot watch every control group of the user managers, so applications and moved programs are attached up to 30 seconds late. The message says which limit: the kernel's `fs.inotify.max_user_watches` or `fs.inotify.max_user_instances` (raise it with `sysctl`, and in a file in `/etc/sysctl.d` to keep it), PolyWAN's descriptor limit (`LimitNOFILE=` in a drop-in of `polywan.service`), or PolyWAN's own bounds (1024 control groups of user managers, 64 per user), which nothing raises.
+
 ## Warnings at startup
 
 `check-config` and the daemon print warnings for conditions that do not prevent operation but that you should know about:
