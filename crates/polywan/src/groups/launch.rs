@@ -109,9 +109,10 @@ fn no_manager(uid: u32, user_manager_exists: &dyn Fn(u32) -> bool) -> Refusal {
 /// it cannot be read nothing is (Codex d2: never fail open).
 fn outside_own(path: &str, own: Option<&str>) -> Result<(), Refusal> {
     match own.filter(|o| cgroup::components(o).is_some()) {
+        // FR-GRP-1: answered `attachment_failed`, like a handshake.
         None => Err((
-            ErrorCode::Internal,
-            "PolyWAN cannot read its own control group, so it attaches nothing now (see the daemon's log)".into(),
+            ErrorCode::AttachmentFailed,
+            "PolyWAN cannot read its own control group, so it attaches nothing now (see the daemon's log); try again later".into(),
         )),
         Some(own) if cgroup::nested(path, own) => Err((
             ErrorCode::InvalidScope,
@@ -272,7 +273,9 @@ impl std::error::Error for Exit {}
 /// How long the manager may take to start the scope.
 const SCOPE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How long a busy daemon is asked again.
+/// How long a busy daemon is asked again. A busy answer is immediate and
+/// any accepted request is answered within FR-API-4's 10 s deadline, so
+/// the launcher waits for the daemon about 20 s at most.
 const BUSY_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `polywan launch NAME -- PROGRAM [ARGS]` (FR-GRP-3): a scope of its own
@@ -299,11 +302,19 @@ pub async fn run(socket: &Path, group: &str, program: &[std::ffi::OsString]) -> 
     };
     match ask(socket, group).await {
         Ok(super::handshake::Outcome::Attached) => {}
-        Ok(super::handshake::Outcome::Unattached(r)) => eprintln!(
-            "polywan launch: warning: {} runs outside group launcher:{group}, so its connections follow the policies after the group's ({})",
-            exe.to_string_lossy(),
-            launch_reason_text(r)
+        // FR-API-3: a launch runs unattached only when groups are
+        // unavailable; any other reason is not a launch's answer.
+        Ok(super::handshake::Outcome::Unattached(crate::doc::UnattachedReason::GroupsUnavailable)) => eprintln!(
+            "polywan launch: warning: {} runs outside group launcher:{group}, so its connections follow the policies after the group's (groups are unavailable on this system: polywan status says why)",
+            exe.to_string_lossy()
         ),
+        Ok(super::handshake::Outcome::Unattached(r)) => {
+            return fail(format!(
+                "{} does not run: PolyWAN's answer (unattached, {}) is not one a launch can receive; check that the installed polywan binary is the running daemon's release",
+                exe.to_string_lossy(),
+                r.as_str()
+            ));
+        }
         Ok(super::handshake::Outcome::Refused(code, m)) => {
             return fail(format!(
                 "{} does not run: {m} ({})",
@@ -321,16 +332,6 @@ pub async fn run(socket: &Path, group: &str, program: &[std::ffi::OsString]) -> 
     } else {
         126
     })
-}
-
-/// An unattached launch's reason, for the launcher's warning.
-fn launch_reason_text(r: crate::doc::UnattachedReason) -> &'static str {
-    match r {
-        crate::doc::UnattachedReason::GroupsUnavailable => {
-            "groups are unavailable on this system: polywan status says why"
-        }
-        _ => "PolyWAN could not attach it",
-    }
 }
 
 /// The daemon's answer to `POST /v1/launch`, a busy daemon asked again.
@@ -602,11 +603,11 @@ mod tests {
         for own in [None, Some("relative")] {
             assert_eq!(
                 launch_scope(ME, scope, own, &exists).unwrap_err().0,
-                ErrorCode::Internal
+                ErrorCode::AttachmentFailed
             );
             assert_eq!(
                 pid_target(ME, 1000, scope, own, &exists).unwrap_err().0,
-                ErrorCode::Internal
+                ErrorCode::AttachmentFailed
             );
         }
     }

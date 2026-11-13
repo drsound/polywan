@@ -31,6 +31,10 @@ struct World {
     own_unknown: bool,
     /// PolyWAN's program cannot be loaded.
     tag_fails: bool,
+    /// Paths whose opening fails with an I/O error (EACCES).
+    unreadable: BTreeSet<String>,
+    /// Pins cannot be removed.
+    remove_fails: bool,
 }
 
 #[derive(Clone, Default)]
@@ -81,6 +85,9 @@ impl Kernel for Fake {
     }
 
     fn open(&mut self, path: &str) -> Result<Opened, OpenError> {
+        if self.0.lock().unwrap().unreadable.contains(path) {
+            return Err(OpenError::Io(io::Error::from_raw_os_error(13)));
+        }
         let inode = *self.0.lock().unwrap().cgroups.get(path).ok_or(OpenError::Gone)?;
         Ok(Opened {
             path: path.to_owned(),
@@ -113,6 +120,9 @@ impl Kernel for Fake {
 
     fn remove(&mut self, pin: &Path) -> io::Result<()> {
         let mut w = self.0.lock().unwrap();
+        if w.remove_fails {
+            return Err(io::Error::from_raw_os_error(1));
+        }
         w.pins.remove(pin);
         w.unlinks.push(pin.to_owned());
         Ok(())
@@ -369,6 +379,12 @@ async fn d40_a_pin_or_an_attachment_on_a_slice_holding_polywan_is_removed() {
             since: now(),
         },
     );
+    // While its removal fails, the group is still shown (Codex R6).
+    fake.0.lock().unwrap().remove_fails = true;
+    t.pass().await;
+    assert_eq!(t.attachments.len(), 1);
+    assert_eq!(t.snapshot().holds_own.len(), 1, "shown while the removal fails");
+    fake.0.lock().unwrap().remove_fails = false;
     t.pass().await;
     assert!(t.attachments.is_empty());
     assert!(!fake.0.lock().unwrap().pins.contains_key(&pin));
@@ -1831,4 +1847,129 @@ async fn fr_grp_3_a_launcher_group_removed_by_reload_is_detached() {
     t.pass().await;
     assert!(t.attachments.is_empty());
     assert!(fake.0.lock().unwrap().unlinks.contains(&pin_path(1, 500)));
+}
+
+/// Codex R1: a request whose control group was replaced at its path never
+/// judges, let alone removes, the newer incarnation's attachment.
+#[tokio::test]
+async fn fr_grp_3_a_stale_request_never_removes_a_newer_incarnations_attachment() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    let stale = launch_request(&fake, "web", 500);
+    let newer = launch_request(&fake, "web", 600);
+    assert_eq!(t.launch(newer).await, Outcome::Attached);
+    assert!(matches!(
+        t.launch(stale).await,
+        Outcome::Refused(ErrorCode::TargetChanged, _)
+    ));
+    assert!(t.attachments.contains_key(&(Number::new(1).unwrap(), 600)));
+    assert!(fake.0.lock().unwrap().unlinks.is_empty());
+}
+
+/// Codex R3: a scope that cannot be read when its parent's event asks is
+/// inspected again each minute until it can (the event is not repeated).
+#[tokio::test]
+async fn fr_grp_3_an_unreadable_scope_is_inspected_again_each_minute() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    t.watch.running = true;
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    t.pass().await;
+    assert!(t.sweep.is_none());
+    let (parent, name) = own_cgroup()
+        .rsplit_once('/')
+        .map(|(p, n)| (p.to_owned(), n.to_owned()))
+        .unwrap();
+    let wd = fake.0.lock().unwrap().watched[&parent];
+    fake.0.lock().unwrap().unreadable.insert(own_cgroup());
+    t.on_watch_event(Some(WatchEvent::Deleted { wd, name }));
+    t.pass().await;
+    assert_eq!(t.attachments.len(), 1, "unknown: kept");
+    assert!(t.sweep.is_some(), "and inspected again");
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.unreadable.clear();
+        w.cgroups.remove(&own_cgroup());
+    }
+    t.sweep = None;
+    t.watch.unwatched.clear();
+    t.launch_all = true;
+    t.pass().await;
+    assert!(t.attachments.is_empty());
+    assert!(t.sweep.is_none());
+}
+
+/// Codex R4, Fable R3: an attachment whose removal failed is removed again
+/// each minute, whatever its scope's state.
+#[tokio::test]
+async fn fr_grp_3_a_failed_removal_is_retried() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    let mut r = launch_request(&fake, "web", 500);
+    r.target.start += 1;
+    fake.0.lock().unwrap().remove_fails = true;
+    assert!(matches!(
+        t.launch(r).await,
+        Outcome::Refused(ErrorCode::TargetChanged, _)
+    ));
+    assert_eq!(t.attachments.len(), 1, "its pin could not be removed");
+    t.pass().await;
+    assert_eq!(t.attachments.len(), 1);
+    assert!(t.sweep.is_some(), "retried each minute");
+    fake.0.lock().unwrap().remove_fails = false;
+    t.sweep = None;
+    t.pass().await;
+    assert!(t.attachments.is_empty(), "removed although its scope lives");
+}
+
+/// Codex verdict 1, Fable R4: a launch pin removed by someone else is made
+/// again on the same scope.
+#[tokio::test]
+async fn fr_grp_3_a_launch_pin_removed_by_someone_else_is_made_again() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    let pin = pin_path(1, 500);
+    fake.0.lock().unwrap().pins.remove(&pin);
+    t.launch_all = true;
+    t.pass().await;
+    let w = fake.0.lock().unwrap();
+    assert!(w.pins.contains_key(&pin), "attached and pinned again");
+    assert_eq!(w.attaches, 2);
+    drop(w);
+    assert_eq!(t.attachments.len(), 1);
+}
+
+/// Fable R1: while another group's pin found at the start waits on a
+/// control group around the scope, the launch is refused, never attached
+/// below it with an inverted precedence.
+#[tokio::test]
+async fn fr_grp_3_a_launch_below_a_waiting_start_pin_is_refused() {
+    let fake = Fake::default();
+    let r = launch_request(&fake, "web", 500);
+    // The scope's parent (inode 400 in `launch_request`) holds a pin of a
+    // `unit` group whose unit is not resolved yet.
+    fake.0
+        .lock()
+        .unwrap()
+        .pins
+        .insert(pin_path(2, 400), Some(facts(400, TAG)));
+    let mut t = launch_task(&fake, vec![launcher(1, "web"), group(2, "user-0.slice", false)]);
+    let Outcome::Refused(code, m) = t.launch(r).await else {
+        panic!("refused while the pin waits");
+    };
+    assert_eq!(code, ErrorCode::AttachmentFailed);
+    assert!(m.contains("around it"), "{m}");
+    assert_eq!(fake.0.lock().unwrap().attaches, 0);
+}
+
+/// Codex verdict 3: a removed group's reported failures are forgotten.
+#[tokio::test]
+async fn fr_grp_3_a_removed_groups_reported_failures_are_pruned() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    t.reported
+        .insert((Number::new(3).unwrap(), "/x.scope".into(), "kernel_error".into()));
+    t.pass().await;
+    assert!(t.reported.is_empty());
 }

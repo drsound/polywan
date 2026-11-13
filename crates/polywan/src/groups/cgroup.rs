@@ -184,7 +184,12 @@ fn find_in(
         };
         for entry in entries {
             let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
-            let Ok(kind) = entry.file_type() else { continue };
+            let kind = match entry.file_type() {
+                Ok(k) => k,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                // A subtree left out could hide the control group sought.
+                Err(e) => return Err(format!("{}: {e}", entry.path().display())),
+            };
             if !kind.is_dir() {
                 continue;
             }
@@ -192,8 +197,10 @@ fn find_in(
             if visited > limit {
                 return Err(format!("the control group hierarchy has more than {limit} directories"));
             }
+            // A name that is not UTF-8 cannot be followed: nothing is
+            // concluded rather than a subtree left out.
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
+                return Err(format!("{}: a name that is not UTF-8", entry.path().display()));
             };
             let path = format!("{rel}/{name}");
             match entry.metadata() {

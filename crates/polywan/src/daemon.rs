@@ -2051,7 +2051,10 @@ pub async fn run(opts: Options) -> Result<()> {
         connect_findings: Vec::new(),
         manager_findings: Vec::new(),
         groups: groups_task,
-        groups_view: crate::groups::runtime::Snapshot::default(),
+        // Until the groups task publishes: the startup test and the groups.
+        groups_view: group_check
+            .as_ref()
+            .map_or_else(crate::groups::runtime::Snapshot::default, |c| c.setup.seed()),
         groups_seq: 0,
         group_findings: Vec::new(),
         tc_gate: group_check

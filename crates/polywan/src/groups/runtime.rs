@@ -200,6 +200,29 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// What the status shows until the groups task's first publication:
+    /// the startup test's outcome and every group, nothing attached yet
+    /// (a `unit` group's unit pending), rather than "not tested".
+    pub fn seed(&self) -> Snapshot {
+        Snapshot {
+            tested: self.tested.clone(),
+            bus_missing: self.bus_missing && self.has_units(),
+            groups: self
+                .groups
+                .iter()
+                .map(|g| GroupView {
+                    key: g.key.clone(),
+                    number: g.number,
+                    designates: None,
+                    attached: Vec::new(),
+                    pending: g.unit().map(str::to_owned).into_iter().collect(),
+                    failed: Vec::new(),
+                })
+                .collect(),
+            ..Snapshot::default()
+        }
+    }
+
     pub fn has_units(&self) -> bool {
         self.groups.iter().any(|g| g.unit().is_some())
     }
@@ -499,6 +522,8 @@ pub trait Kernel: Send + 'static {
     fn unwatch(&mut self, wd: i32);
     /// The watcher's events; `None` when it cannot be created.
     fn events(&mut self) -> Option<WatchStream>;
+    /// Releases the watcher after its events stopped.
+    fn stop_watching(&mut self) {}
 }
 
 /// An event of the launch scopes' watcher (D6), by watch descriptor.
@@ -665,6 +690,11 @@ impl Kernel for Real {
         let id = wd.get_watch_descriptor_id();
         self.wds.insert(id, wd);
         Ok(id)
+    }
+
+    fn stop_watching(&mut self) {
+        self.watches = None;
+        self.wds.clear();
     }
 
     fn unwatch(&mut self, wd: i32) {
@@ -1043,12 +1073,15 @@ impl<K: Kernel> Task<K> {
                     None => return,
                 },
                 e = launch::next_event(&mut events), if events.is_some() => {
-                    // The pass empties both, so they say what the event changed.
-                    let before = (self.launch_all, self.launch_dirty.len());
+                    // What the event added: a pass that returned early may
+                    // have left keys pending, which a quiet event leaves for
+                    // the next pass that runs.
+                    let before = (self.launch_all, self.launch_dirty.len(), self.watch.ended.len());
                     if self.on_watch_event(e) {
-                        quiet = (self.launch_all, self.launch_dirty.len()) == before;
+                        quiet = (self.launch_all, self.launch_dirty.len(), self.watch.ended.len()) == before;
                     } else {
                         events = None;
+                        self.k(K::stop_watching).await;
                     }
                 }
                 () = tokio::time::sleep_until(self.sweep.unwrap_or(far)), if self.sweep.is_some() => {
@@ -1501,6 +1534,25 @@ impl<K: Kernel> Task<K> {
         let groups = self.setup.groups.clone();
         let usable: Vec<GroupSpec> = groups.iter().filter(|g| self.setup.usable(g)).cloned().collect();
         for g in &usable {
+            let resolved = match self.resolution(g) {
+                Some(Ok(Some(p))) => Some(p),
+                _ => None,
+            };
+            // Never a control group that holds PolyWAN (decision 40 (c)):
+            // shown, not retried, also while the removal of an attachment
+            // or a pin on it has not succeeded yet.
+            if let (Some(own), Some(path)) = (self.own.clone(), &resolved)
+                && cgroup::at_or_below(&own, path)
+            {
+                // A failure while PolyWAN's own was unknown ends.
+                self.failures.remove(&(g.number, path.clone()));
+                self.holds_own.push(HoldsOwn {
+                    group: g.key.clone(),
+                    cgroup: path.clone(),
+                    own,
+                });
+                continue;
+            }
             if self.attachments.values().any(|a| a.group == g.number) {
                 continue;
             }
@@ -1513,31 +1565,19 @@ impl<K: Kernel> Task<K> {
                 // duplicates the program, S7a).
                 continue;
             }
-            let Some(Ok(Some(path))) = self.resolution(g) else {
+            let Some(path) = resolved else {
                 continue;
             };
-            // Never a control group that holds PolyWAN (decision 40 (c)):
-            // shown, not retried; while PolyWAN's own cannot be read, a
-            // failure retried.
-            if holds_own(self.own.as_deref(), &path) {
-                match self.own.clone() {
-                    Some(own) => {
-                        // A failure while PolyWAN's own was unknown ends.
-                        self.failures.remove(&(g.number, path.clone()));
-                        self.holds_own.push(HoldsOwn {
-                            group: g.key.clone(),
-                            cgroup: path.clone(),
-                            own,
-                        });
-                    }
-                    None => self.fail(
-                        g,
-                        &path,
-                        AttachmentFailure::KernelError,
-                        None,
-                        "PolyWAN cannot read its own control group (/proc/self/cgroup), so it attaches no slice or service until it can".into(),
-                    ),
-                }
+            // While PolyWAN's own control group cannot be read, nothing is
+            // attached: a failure, retried.
+            if self.own.is_none() {
+                self.fail(
+                    g,
+                    &path,
+                    AttachmentFailure::KernelError,
+                    None,
+                    "PolyWAN cannot read its own control group (/proc/self/cgroup), so it attaches no slice or service until it can".into(),
+                );
                 continue;
             }
             if let Some(other) = self

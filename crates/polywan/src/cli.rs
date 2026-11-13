@@ -982,10 +982,16 @@ pub async fn attach_launcher(socket: &Path, name: &str, pid: u32, json: bool) ->
     }
     match read(status, &v) {
         Reading::Outcome(Outcome::Attached) => Ok(()),
-        Reading::Outcome(Outcome::Unattached(r)) => {
+        // FR-API-3: only unavailable groups leave a launcher's process
+        // unattached; any other reason is not this request's answer.
+        Reading::Outcome(Outcome::Unattached(r)) if r == crate::doc::UnattachedReason::GroupsUnavailable => {
             eprintln!("polywan attach: warning: not attached ({})", r.as_str());
             Ok(())
         }
+        Reading::Outcome(Outcome::Unattached(r)) => bail!(
+            "PolyWAN's answer (unattached, {}) is not one this request can receive; check that the installed polywan binary is the running daemon's release",
+            r.as_str()
+        ),
         Reading::Outcome(Outcome::Refused(code, m)) => bail!("refused ({}): {m}", code.as_str()),
         Reading::Busy(m) | Reading::Uninterpretable(m) => bail!("{m}"),
     }

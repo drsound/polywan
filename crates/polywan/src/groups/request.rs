@@ -16,7 +16,9 @@
 //! A residual, documented: the peer's PID is read after `SO_PEERCRED`, so a
 //! peer gone before the accept can have its PID reused by another process
 //! (SO_PEERPIDFD needs Linux 6.5); a non-root caller's uid then still
-//! bounds what can be attached to its own user manager's scopes.
+//! bounds what can be attached to its own user manager's scopes, while a
+//! root caller's reused PID can name any scope the root rules accept (a PID
+//! reused within the accept's latency).
 
 use tokio::time::Instant;
 

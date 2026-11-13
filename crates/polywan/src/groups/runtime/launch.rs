@@ -45,6 +45,14 @@ pub(super) struct Watching {
     pub of: BTreeMap<(Number, u64), i32>,
     /// Attachments whose watch could not be added (retried each minute).
     pub unwatched: BTreeSet<(Number, u64)>,
+    /// Attachments whose scope could not be read when an event or a check
+    /// asked (inspected again each minute; an event is not repeated).
+    pub unknown: BTreeSet<(Number, u64)>,
+    /// Attachments to remove whose pin could not be removed yet (retried
+    /// each minute, whatever their scope's state).
+    pub removing: BTreeSet<(Number, u64)>,
+    /// Descriptors whose watch ended with its directory, to forget.
+    pub ended: Vec<i32>,
     warned: bool,
 }
 
@@ -69,22 +77,40 @@ fn parent_of(path: &str) -> Option<String> {
     (c.len() >= 2).then(|| format!("/{}", c[..c.len() - 1].join("/")))
 }
 
+/// The path's ancestors below the root, nearest last.
+fn ancestors(path: &str) -> Vec<String> {
+    let Some(c) = cgroup::components(path) else {
+        return Vec::new();
+    };
+    (1..c.len()).map(|n| format!("/{}", c[..n].join("/"))).collect()
+}
+
 fn last_component(path: &str) -> Option<&str> {
     cgroup::components(path)?.last().copied()
 }
 
-/// Whether a launch attachment's scope is still there (F1): `Some(true)`
-/// when its recorded path holds the link's control group, or when either
-/// cannot be read (EACCES included); `Some(false)` when the path is absent
-/// or holds another control group; `None` when the pin is gone.
-fn scope_holds<K: Kernel>(k: &mut K, path: &str, pin: &Path) -> Option<bool> {
+/// A launch attachment's scope, as its check finds it (F1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    /// Its recorded path holds the link's control group.
+    Holds,
+    /// The path is absent or holds another control group.
+    Ended,
+    /// The pin is gone (removed by someone else).
+    PinGone,
+    /// The path or the link cannot be read now (EACCES included).
+    Unknown,
+}
+
+fn scope<K: Kernel>(k: &mut K, path: &str, pin: &Path) -> Scope {
     match k.open(path) {
-        Err(OpenError::Io(_)) => Some(true),
-        Err(_) => Some(false),
+        Err(OpenError::Io(_)) => Scope::Unknown,
+        Err(_) => Scope::Ended,
         Ok(o) => match k.inspect(pin) {
-            Inspection::Facts(f) => Some(f.cgroup_id.is_some_and(|id| cgroup::designates(o.inode, id))),
-            Inspection::Gone => None,
-            Inspection::Unknown(_) => Some(true),
+            Inspection::Facts(f) if f.cgroup_id.is_some_and(|id| cgroup::designates(o.inode, id)) => Scope::Holds,
+            Inspection::Facts(_) => Scope::Ended,
+            Inspection::Gone => Scope::PinGone,
+            Inspection::Unknown(_) => Scope::Unknown,
         },
     }
 }
@@ -119,6 +145,13 @@ impl<K: Kernel> Task<K> {
     /// The launch part of a pass (C11).
     pub(super) async fn launch_pass(&mut self) {
         self.judge_launch_pins().await;
+        for key in std::mem::take(&mut self.watch.removing) {
+            self.remove_launch(key).await;
+        }
+        let ended = std::mem::take(&mut self.watch.ended);
+        if !ended.is_empty() {
+            self.k(move |k| ended.into_iter().for_each(|wd| k.unwatch(wd))).await;
+        }
         self.ensure_watches().await;
         let keys = if std::mem::take(&mut self.launch_all) {
             self.launch_dirty.clear();
@@ -128,8 +161,10 @@ impl<K: Kernel> Task<K> {
         };
         self.verify_launch(keys).await;
         self.prune_reported().await;
-        let unwatched = !self.watch.running || !self.watch.unwatched.is_empty();
-        if !(unwatched && self.attachments.values().any(Attachment::launch)) {
+        let unwatched = !self.watch.running || !self.watch.unwatched.is_empty() || !self.watch.unknown.is_empty();
+        let pending =
+            (unwatched && self.attachments.values().any(Attachment::launch)) || !self.watch.removing.is_empty();
+        if !pending {
             self.sweep = None;
         } else if self.sweep.is_none() {
             self.sweep = Some(Instant::now() + SWEEP);
@@ -161,6 +196,7 @@ impl<K: Kernel> Task<K> {
             Some(WatchEvent::Ignored(wd)) => {
                 // Its directory is gone, and the scopes below it with it:
                 // verified (and watched again if they are not).
+                self.watch.ended.push(wd);
                 if let Some(w) = self.watch.by_wd.remove(&wd) {
                     for c in w.children {
                         self.watch.of.remove(&c);
@@ -189,6 +225,8 @@ impl<K: Kernel> Task<K> {
     /// Drops an attachment's watch bookkeeping.
     pub(super) async fn forget_watch(&mut self, key: (Number, u64)) {
         self.watch.unwatched.remove(&key);
+        self.watch.unknown.remove(&key);
+        self.watch.removing.remove(&key);
         self.launch_dirty.remove(&key);
         let Some(wd) = self.watch.of.remove(&key) else {
             return;
@@ -229,7 +267,7 @@ impl<K: Kernel> Task<K> {
                         _ => WatchFail::Gone,
                     })?;
                     let wd = k.watch(&p).map_err(|e| WatchFail::Other(e.to_string()))?;
-                    let still = scope_holds(k, &path, &pin).unwrap_or(false);
+                    let still = scope(k, &path, &pin);
                     Ok((wd, p.inode, still))
                 })
                 .await;
@@ -247,8 +285,14 @@ impl<K: Kernel> Task<K> {
                     w.parent_inode = inode;
                     w.children.insert(key);
                     self.watch.of.insert(key, wd);
-                    if !still {
-                        self.launch_dirty.insert(key);
+                    match still {
+                        Scope::Holds => {}
+                        Scope::Unknown => {
+                            self.watch.unknown.insert(key);
+                        }
+                        Scope::Ended | Scope::PinGone => {
+                            self.launch_dirty.insert(key);
+                        }
                     }
                 }
                 Err(WatchFail::Gone) => {
@@ -289,26 +333,90 @@ impl<K: Kernel> Task<K> {
                 items
                     .into_iter()
                     .map(|(key, path, pin)| {
-                        let v = scope_holds(k, &path, &pin);
+                        let v = scope(k, &path, &pin);
                         (key, path, pin, v)
                     })
                     .collect::<Vec<_>>()
             })
             .await;
         for (key, path, pin, verdict) in verdicts {
+            self.watch.unknown.remove(&key);
             match verdict {
-                Some(true) => {}
-                Some(false) => {
-                    tracing::info!("the launch scope {path} ended: its attachment is removed");
-                    self.detach(key).await;
+                Scope::Holds => {}
+                Scope::Unknown => {
+                    self.watch.unknown.insert(key);
                 }
-                None => {
+                Scope::Ended => {
+                    tracing::info!("the launch scope {path} ended: its attachment is removed");
+                    self.remove_launch(key).await;
+                }
+                Scope::PinGone => {
                     tracing::warn!(
-                        "the pin {} of the launch scope {path} was removed by someone else: the scope's new sockets are no longer marked",
+                        "the pin {} of the launch scope {path} was removed by someone else: the scope is attached again",
                         pin.display()
                     );
-                    self.forget_attachment(key).await;
+                    self.reattach_launch(key).await;
                 }
+            }
+        }
+    }
+
+    /// Removes a launch attachment; one whose pin cannot be removed now is
+    /// retried each minute, whatever its scope's state (Codex R4).
+    async fn remove_launch(&mut self, key: (Number, u64)) {
+        self.detach(key).await;
+        if self.attachments.contains_key(&key) {
+            self.watch.removing.insert(key);
+        }
+    }
+
+    /// Attaches again a launch scope whose pin someone else removed, after
+    /// the same shape check as adoption; one that is not a launch's scope
+    /// any more, or cannot be attached, is forgotten, its failure reported.
+    async fn reattach_launch(&mut self, key: (Number, u64)) {
+        let (Some(a), Some(g)) = (self.attachments.get(&key).cloned(), self.group(key.0).cloned()) else {
+            return;
+        };
+        let own = self.own().await;
+        match pid_target(Caller::Root, 0, &a.cgroup, own.as_deref(), &|_| true) {
+            Ok(()) => {}
+            // PolyWAN's own control group unknown: judged again later.
+            Err((ErrorCode::AttachmentFailed, _)) => {
+                self.watch.unknown.insert(key);
+                return;
+            }
+            Err(_) => {
+                self.forget_attachment(key).await;
+                return;
+            }
+        }
+        let (value, path, number) = (g.value(), a.cgroup.clone(), g.number);
+        let r = self
+            .k(move |k| {
+                let opened = k.open(&path).map_err(|e| AttachError {
+                    errno: None,
+                    detail: format!("{path}: {e:?}"),
+                })?;
+                let id = k.attach_held(value, &opened)?;
+                if id != key.1 {
+                    k.drop_held();
+                    return Err(AttachError {
+                        errno: None,
+                        detail: format!("{path} holds another control group now"),
+                    });
+                }
+                k.pin_held(number, id)
+            })
+            .await;
+        match r {
+            Ok(pin) => {
+                if let Some(a) = self.attachments.get_mut(&key) {
+                    a.pin = pin;
+                }
+            }
+            Err(e) => {
+                self.report(&g, &a.cgroup, AttachmentFailure::KernelError, e.errno, e.detail);
+                self.forget_attachment(key).await;
             }
         }
     }
@@ -427,7 +535,8 @@ impl<K: Kernel> Task<K> {
             .await;
         match pid_target(Caller::Root, 0, &path, own.as_deref(), &|_| true) {
             Ok(()) => {}
-            Err((ErrorCode::Internal, m)) => return self.keep_waiting(&pin, m),
+            // PolyWAN's own control group unknown: kept, judged again.
+            Err((ErrorCode::AttachmentFailed, m)) => return self.keep_waiting(&pin, m),
             Err(_) => return self.drop_waiting(pin, "its control group is not a launch's").await,
         }
         let opened = match opened {
@@ -489,6 +598,9 @@ impl<K: Kernel> Task<K> {
     /// The `reported` keys of launches whose scope is gone (D7 b): each
     /// launch has its own scope, so they would only grow.
     async fn prune_reported(&mut self) {
+        // A removed group's keys (by number, which another group may take).
+        let numbers: BTreeSet<Number> = self.setup.groups.iter().map(|g| g.number).collect();
+        self.reported.retain(|(n, _, _)| numbers.contains(n));
         let candidates: BTreeSet<String> = self
             .reported
             .iter()
@@ -548,17 +660,38 @@ impl<K: Kernel> Task<K> {
         }
         let mut opened = r.opened;
         let path = opened.path.clone();
-        if self
+        // A pin found at the start on this control group or one around it
+        // (another group's slice whose unit is not resolved yet) is judged
+        // before anything is attached below it: never an inverted
+        // precedence that would cost that group its pin (Fable R1).
+        let waiting: Vec<u64> = self
             .waiting
             .values()
-            .any(|(n, _)| matches!(n, Name::Group { cgroup_id, .. } if cgroup::designates(opened.inode, *cgroup_id)))
-        {
-            return refused(
-                ErrorCode::AttachmentFailed,
-                format!(
-                    "an attachment of {path} that PolyWAN found at its start cannot be inspected yet (see polywan status); {again}"
-                ),
-            );
+            .filter_map(|(n, _)| match n {
+                Name::Group { cgroup_id, .. } => Some(*cgroup_id),
+                _ => None,
+            })
+            .collect();
+        if !waiting.is_empty() {
+            let (p, inode) = (path.clone(), opened.inode);
+            let inodes = self
+                .k(move |k| {
+                    let mut v = vec![inode];
+                    v.extend(ancestors(&p).iter().filter_map(|a| k.open(a).ok().map(|o| o.inode)));
+                    v
+                })
+                .await;
+            if waiting
+                .iter()
+                .any(|id| inodes.iter().any(|i| cgroup::designates(*i, *id)))
+            {
+                return refused(
+                    ErrorCode::AttachmentFailed,
+                    format!(
+                        "an attachment of {path} or of a control group around it, found at PolyWAN's start, cannot be judged yet (see polywan status); {again}"
+                    ),
+                );
+            }
         }
         // Another group's attachment: a launch's is verified first, it may
         // have ended (F3).
@@ -598,8 +731,32 @@ impl<K: Kernel> Task<K> {
             .map(|(k, a)| (*k, a.pin.clone()));
         let mut reused = None;
         if let Some((key, pin)) = existing {
-            let (inspection, o) = self.k(move |k| (k.inspect(&pin), opened)).await;
+            let p = path.clone();
+            let (inspection, current, o) = self
+                .k(move |k| {
+                    let current = k.open(&p).map(|c| c.inode);
+                    (k.inspect(&pin), current, opened)
+                })
+                .await;
             opened = o;
+            // The request's control group must still be the one at its
+            // path: a stale request never judges, let alone removes, the
+            // attachment of a newer incarnation.
+            match current {
+                Ok(inode) if inode == opened.inode => {}
+                Err(OpenError::Io(e)) => {
+                    return refused(
+                        ErrorCode::AttachmentFailed,
+                        format!("{path} cannot be opened ({e}); {again}"),
+                    );
+                }
+                _ => {
+                    return refused(
+                        ErrorCode::TargetChanged,
+                        format!("{path} ended or was replaced before it could be attached; {again}"),
+                    );
+                }
+            }
             match inspection {
                 Inspection::Facts(f) if f.cgroup_id.is_some_and(|id| cgroup::designates(opened.inode, id)) => {
                     reused = Some(key);
@@ -612,7 +769,7 @@ impl<K: Kernel> Task<K> {
                 }
                 Inspection::Facts(_) | Inspection::Gone => {
                     // A former incarnation's: removed first, never doubled.
-                    self.detach(key).await;
+                    self.remove_launch(key).await;
                     if self.attachments.contains_key(&key) {
                         return refused(
                             ErrorCode::AttachmentFailed,
@@ -659,9 +816,14 @@ impl<K: Kernel> Task<K> {
             let key = (g.number, id);
             let exists = self.attachments.contains_key(&key);
             if exists {
-                // The same control group under another path (renamed):
-                // the existing attachment serves it.
+                // Not expected: cgroup v2 renames no directory, so a control
+                // group has one path, whose attachment was judged above.
                 self.k(K::drop_held).await;
+                tracing::warn!("{path} is attached to {} under another path", g.key);
+                return refused(
+                    ErrorCode::AttachmentFailed,
+                    format!("{path} is already attached under another path (see the daemon's log); {again}"),
+                );
             } else {
                 // Recorded before it is pinned, so that a crash leaves no
                 // pin without its record (D5); a record that cannot be
@@ -709,7 +871,7 @@ impl<K: Kernel> Task<K> {
         if !still {
             if let Some(key) = fresh {
                 // The request's own attachment goes with it (F7).
-                self.detach(key).await;
+                self.remove_launch(key).await;
             }
             let who = if r.pid {
                 format!("process {} ended, changed owner or left {path}", target.pid)
