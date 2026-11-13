@@ -47,6 +47,7 @@ Commands that talk to the daemon never read the configuration, so they work for 
 | `polywan notify-test` | control socket | membership of `api.group` |
 | `polywan forget KIND NAME [--json]` | control socket, or offline | membership of `api.group`, or root offline |
 | `polywan reset-udp-flows [UPLINK] [--dry-run] [--json]` | control socket | membership of `api.group` |
+| `polywan attach --unit UNIT [--socket PATH] [--fail-closed] [--json]` | control socket | root, in UNIT's control group: the start-up handshake that the generator adds to each registered service |
 
 `--socket PATH` selects another socket, for example the control socket when the status socket is disabled, or the sockets of a configuration with non-default paths. Commands exit with status 0 on success, 1 on failure and 2 on a usage error; output meant for scripts goes to standard output and diagnostics to standard error. `polywan run` additionally exits with status 78 when the configuration refuses startup (see [installation](installation.md)).
 
@@ -152,6 +153,18 @@ The clear sees the connections in the kernel's table. A connection whose first p
 `polywan status --details` lists every number with its key, whether it is in use or reserved, the counts of used, reserved and free numbers of each kind, and the pending clears. Your own nftables or traffic-control rules that match PolyWAN's marks need the encoded values: the number shifted into the bits of `fwmark_mask` (with the default mask, id 3 is `0x03000000/0xff000000`).
 
 While the daemon runs, the command goes through the control socket (`POST /v1/forget` with `{"kind": KIND, "name": NAME}`; `--json` prints the answer: `result` `released` or `incomplete`, `kind`, `name`, `number`, for an uplink `cleared`, the connections whose label bit was cleared, and, when incomplete, `reason`). When the socket is absent or refuses connections, it works offline: as root, with the configuration (`--config`) and the instance lock. A permission error or a broken answer from a running daemon is reported, never retried offline.
+
+### attach --unit
+
+`polywan attach --unit UNIT` is the start-up handshake of a registered service (see [services and slices](how-it-works.md#services-and-slices)): systemd runs it as root, through the `ExecStartPre=+` line that PolyWAN's generator adds to the service, before the service's main process. You do not run it yourself: the daemon recognises the service by the control group of the process that asks, so run by hand outside the service it is refused (`peer_mismatch`).
+
+It exits with status 0 when the service may start and 1 when it may not, and says why in the service's journal:
+
+- `attached`: the service's control group carries its group from now on;
+- `unattached`, with the reason, when the service may start without its group: groups unavailable for a group whose policies all fall through (`groups_unavailable`), a service added to the file but not reloaded yet (`not_reloaded`), a conflict with another group (`group_conflict`), or a system manager that did not answer in time (`manager_unreachable`);
+- `refused`, with the reason, when it may not start: a terminal group that cannot be attached (`groups_unavailable`, `group_conflict`, `manager_unreachable`), a name no policy writes (`not_registered`), a process that is not in the named unit (`peer_mismatch`), a process that changed before the attachment was confirmed (`target_changed`), or a failed attachment (`attachment_failed`).
+
+With `--fail-closed`, which the generator adds when a policy of the group is terminal, only `attached` lets the service start. When the daemon does not answer, `attach` retries for up to 30 seconds while `polywan.service` is starting, and decides at once when it is stopped, failed, masked or not installed; the service then starts without its group, with a warning, or with `--fail-closed` does not start. `--json` prints the daemon's answer (`POST /v1/attach` with `{"unit": UNIT}`).
 
 ### reset-udp-flows
 
@@ -405,6 +418,7 @@ Status and event requests are served from snapshots and never wait for the routi
       {
         "key": "unit:backup.service",
         "number": 1,
+        "unit": "backup.service",
         "attached": [
           {
             "cgroup": "/system.slice/backup.service",
@@ -419,7 +433,7 @@ Status and event requests are served from snapshots and never wait for the routi
       }
     ],
     "services": [
-      { "unit": "backup.service", "group": "unit:backup.service", "attachment": "attached" }
+      { "unit": "backup.service", "group": "unit:backup.service", "handshake": "effective", "attachment": "attached" }
     ],
     "launches_not_followed": [],
     "launches_not_followable": [],
@@ -450,6 +464,7 @@ Status and event requests are served from snapshots and never wait for the routi
 | `notifications` | [email](email.md) and outages: under `email` (absent without `[notify.email]`), the number of `delayed` messages, since when sending fails (`failing_since`, while it does), whether the last attempt failed (`last_attempt_failed`) and whether the email state was saved (`state_persisted`, see [what survives a restart](email.md#what-survives-a-restart)); `outage`, the [outage](email.md#outages) in progress with its `start` and the paths still `down`, or `null`; `dropped`, per notifier (`email`, `hooks`), the events its full queue had to drop |
 | `udp_recovery` | [UDP recovery](how-it-works.md#udp-recovery): `state` `active`, or `inactive` with its `reason` (`off`, or `host_mode` for a configuration without downlinks); `note`, that recovery is a best-effort reselection based on each flow's original classification; `refused`, per failed path (`uplink`, `family`), the `entries` the kernel refused to delete because they were accelerated (Linux 6.1.0 to 6.1.31, 6.2 and 6.3.0 to 6.3.5), retried at the path's next evaluation |
 | `offload` | [flow offload](configuration.md#flow-offload): `state` (`active`, `suspended`, `inactive` with its `reason`, the first that holds of `off`, `external_mode`, `host_mode` and `kernel`, or `removal_failed`); every `reasons` it is suspended or warned about, with `code`, `interface` when it concerns one, and `since`; the `retirements`, which return every accelerated connection to the normal path: the successful ones per cause (`by_cause`: `config`, `routing`, `foreign_routing`, `ipsec`, `ruleset`, `neighbour`, `link`, `startup`, `resync`), the `last` one's `cause`, time (`at`) and whether it `succeeded`, and the time of the last successful one (`last_success`); the `evidence` sets in which offload records that a connection's packets passed in each direction before accelerating it, one per eligible interface the packets arrived on, `family`, `protocol` and `direction`: the updates a full set refused since the start (`failed_updates`, in all and per set: those connections stayed on the normal path), and each set's `elements` and `capacity`; the `flowtable`'s connections, from conntrack: how many it holds (`connections`; approximate: it counts conntrack's offload flag, which a connection accelerated again after a route change can, rarely, lack because of a kernel defect, see [a kernel defect and its workaround](how-it-works.md#a-kernel-defect-and-its-workaround)) and, when conntrack accounting is on (`accounting`, `net.netfilter.nf_conntrack_acct`), their `packets` and `bytes` in both directions since each began, the normal path's included, so they can decrease as connections end. Elements and connections are sampled every 30 seconds while offload's flowtable is installed (`sampled`), and within 5 seconds after offload's objects are re-created, never in the second after a retirement; the sets' own example rows are abridged above (each interface has eight) |
+| `groups` | [groups](how-it-works.md#services-and-slices): whether they are `availability` (`state` `available`, `unavailable` with the `reason` and whether it is `transient`, or `not_tested`), with the `invocation` (`startup`, `reload` or a retry) and the time of the test that decided it; per group (`groups`): its `key` and `number`, for a `unit` group the `unit` its name designates now (the unit an alias resolves to; `null` while the system manager has not resolved it), the control groups `attached` (with their `unit`, whether attached `in_place`, `coverage_unknown` and `since`), `pending` and `failed`; per registered service (`services`): its `group`, its `handshake` (`effective`, `missing`, `shadowed`, `ignored` or `wrong_arguments`; absent until PolyWAN has read it, and for a service the system manager does not know) and its `attachment` (`attached`, `attached_in_place`, `coverage_unknown`, `unattached` with the `reason`, `kept_from_starting` or `stopped`); the launches not followed and not followable, and the scopes that matched no launch |
 | `bindings` | the numbers PolyWAN has given out (see [forget](#forget)): for each kind (`uplink`, `overlay`, `selection`, `group`), every key with its `number` and whether the running configuration uses it (`in_use`; otherwise reserved until `polywan forget`), and the counts of `used`, `reserved` and `free` numbers (uplinks and overlays share the path ids); `pending_clears` lists the uplinks whose `forget` waits for their label clear, with the `number` and `since` when it was asked |
 
 Degradation reasons:

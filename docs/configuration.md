@@ -282,7 +282,7 @@ fallback = "block"
 | `policy.protocol` | any | `"tcp"`, `"udp"`, `"sctp"`, `"icmp"` (IPv4), `"icmpv6"` (IPv6) |
 | `policy.destination_port` | any | a port 1–65535 or a range `"A-B"`; only with `tcp`, `udp` or `sctp` |
 | `policy.user` | | local only: a user name, or a numeric uid |
-| `policy.unit` | | local only: a system service (`NAME.service`, `NAME@INSTANCE.service`) or a slice (`NAME.slice`) |
+| `policy.unit` | | local only: a system service (`NAME.service`, `NAME@INSTANCE.service`) or a slice (`NAME.slice`); see [services and slices](how-it-works.md#services-and-slices) |
 | `policy.application` | | local only: an application id, as `polywan applications` lists it |
 | `policy.launcher` | | local only: a launcher group, 1 to 32 characters among `a-z 0-9 _ -`; programs started with `polywan launch NAME -- PROGRAM` |
 | `policy.uplink` | | an uplink name; exactly one of `uplink` and `strategy` |

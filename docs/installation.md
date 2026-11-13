@@ -7,6 +7,7 @@
 - x86_64, aarch64 or armv7 (for example a Raspberry Pi with a 64-bit or a 32-bit system).
 - Root: PolyWAN runs as root, confined by the sandbox of its systemd unit. It does not run as another user.
 - systemd is the supported service manager, but not required: without it, PolyWAN runs in the foreground and logs to standard error.
+- For local policies on services and slices (`unit`): cgroup v2, the kernel's BPF support and the system message bus (D-Bus), which the Debian package recommends; see [groups](limits.md#groups).
 - The router's interfaces, addresses, DHCP, PPP and Router Advertisement clients configured by the operating system (systemd-networkd, NetworkManager, ifupdown, pppd): PolyWAN observes them, it does not configure them. The [recipes](recipes/) show how for common setups.
 
 PolyWAN 2.0 was tested on Debian 12 (Linux 6.1, nftables 1.0.6, systemd 252), Debian 13 (systemd 257), Ubuntu 26.04 and Debian 13 on a Raspberry Pi 4, with the acceptance suite running under the packaged unit.
