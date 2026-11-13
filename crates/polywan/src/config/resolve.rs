@@ -4,9 +4,7 @@
 //! The resolution is pure: the bindings come from the manifest, which
 //! records the new ones before any artifact uses them (write-ahead,
 //! `state::Manifest::bind`). The resolved form carries the numbers the
-//! planner, the generator and the state code read, and refuses what they
-//! cannot do yet rather than ignoring it; later packages lift those
-//! refusals.
+//! planner, the generator and the state code read.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -363,26 +361,7 @@ impl Config {
 
 /// Resolves a validated configuration against the recorded bindings.
 pub fn resolve(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec<Diagnostic>> {
-    // Lifted only by a scenario's test hook (design note 7 D16).
-    resolve_lifting(config, recorded, crate::test_hooks::lift())
-}
-
-/// The refusals a test-only resolution lifts, so that the planner and the
-/// generator can be tested on features whose runtime later packages
-/// deliver: group policies (package 14).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Lift {
-    pub groups: bool,
-}
-
-/// [`resolve`], with the refusals of `lift` lifted: for tests only, the
-/// kernel tests included, never for the daemon or the CLI.
-#[doc(hidden)]
-pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> Result<Resolved, Vec<Diagnostic>> {
     let c = &*config;
-    // Every group selector is implemented now (package 16): nothing left
-    // to lift; the hook goes in package 16b's simplification.
-    let _ = lift;
     let mut errors = Vec::new();
     let bindings = match allocate(c, recorded) {
         Ok(b) => b,
@@ -654,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn features_of_later_packages_are_refused_for_now() {
+    fn every_selector_and_identity_is_resolved() {
         let host = "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n";
         assert!(
             resolve(Arc::new(parse(host).unwrap()), &[]).is_ok(),
@@ -671,21 +650,15 @@ mod tests {
         );
         let unit = local.replace("user = 34", "unit = \"backup.service\"");
         let r = resolve(Arc::new(parse(&unit).unwrap()), &[]).unwrap();
-        assert!(
-            matches!(r.local_policies[0].who, LocalWho::Group(_)),
-            "unit groups (package 14)"
-        );
+        assert!(matches!(r.local_policies[0].who, LocalWho::Group(_)), "unit groups");
         let launcher = local.replace("user = 34", "launcher = \"work\"");
         let r = resolve(Arc::new(parse(&launcher).unwrap()), &[]).unwrap();
-        assert!(
-            matches!(r.local_policies[0].who, LocalWho::Group(_)),
-            "launcher groups (package 15)"
-        );
+        assert!(matches!(r.local_policies[0].who, LocalWho::Group(_)), "launcher groups");
         let app = local.replace("user = 34", "application = \"org.test.App\"");
         let r = resolve(Arc::new(parse(&app).unwrap()), &[]).unwrap();
         assert!(
             matches!(r.local_policies[0].who, LocalWho::Group(_)),
-            "application groups (package 16)"
+            "application groups"
         );
         let mac = TWO.replace("interface = \"wana\"", "permanent_mac = \"02:00:00:00:00:01\"");
         let r = resolve(Arc::new(parse(&mac).unwrap()), &[]).unwrap();

@@ -567,12 +567,10 @@ pub fn shadowed(cfg: &Resolved, system: &System) -> Findings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{self, Lift};
+    use crate::config;
     use crate::netlink::msg::{ObservedAddress, ObservedHop, ObservedLink};
     use netlink_packet_route::address::AddressFlags;
     use netlink_packet_route::route::RouteType;
-
-    const LIFT: Lift = Lift { groups: true };
 
     fn link(index: u32, name: &str) -> ObservedLink {
         ObservedLink {
@@ -655,7 +653,7 @@ mod tests {
 
     #[test]
     fn fr_ks_1_interfaces_outside_the_kill_switch() {
-        let cfg = config::resolved_lifting(BASE, LIFT);
+        let cfg = config::resolved(BASE);
         // tun0's split default is never used under the kill switch (the
         // final guard): only its global route longer than /1 is listed.
         let s = system(
@@ -685,7 +683,7 @@ mod tests {
             "{}",
             f.items[0].message
         );
-        let off = config::resolved_lifting(&BASE.replace("overlay_kill_switch = true", ""), LIFT);
+        let off = config::resolved(&BASE.replace("overlay_kill_switch = true", ""));
         assert!(
             unmanaged_egress(
                 &off,
@@ -702,7 +700,7 @@ mod tests {
     /// one finding per interface and family, the text by what it is.
     #[test]
     fn fr_ks_6_unmanaged_defaults_of_undeclared_interfaces() {
-        let cfg = config::resolved_lifting(BASE, LIFT);
+        let cfg = config::resolved(BASE);
         let mut announced = route(None, 4, Some("fe80::1"));
         announced.protocol = u8::from(netlink_packet_route::route::RouteProtocol::Ra);
         let mut lan_static = route(Some("::/1"), 4, Some("fe80::2"));
@@ -778,12 +776,10 @@ mod tests {
             v[1].detail()
         );
         // Without the kill switch, or with IPv6 managed: nothing.
-        let off = config::resolved_lifting(&BASE.replace("overlay_kill_switch = true", ""), LIFT);
+        let off = config::resolved(&BASE.replace("overlay_kill_switch = true", ""));
         assert!(unmanaged_defaults(&off, &id, &s, std::time::Instant::now()).is_empty());
-        let managed = config::resolved_lifting(
-            &BASE.replacen("[uplink.ipv4]", "[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"", 1),
-            LIFT,
-        );
+        let managed =
+            config::resolved(&BASE.replacen("[uplink.ipv4]", "[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"", 1));
         let id = crate::identify::identify(&managed, &s.links, &Default::default());
         assert!(unmanaged_defaults(&managed, &id, &s, std::time::Instant::now()).is_empty());
     }
@@ -791,7 +787,7 @@ mod tests {
     /// FR-KS-6's conditions, texts, severities and the reload rule.
     #[test]
     fn fr_ks_6_unmanaged_families() {
-        let cfg = config::resolved_lifting(BASE, LIFT);
+        let cfg = config::resolved(BASE);
         let s = system(vec![route(None, 3, Some("fe80::1"))], &[(2, "2001:db8::5/64")]);
         let v = unmanaged_families(
             &cfg,
@@ -836,16 +832,13 @@ mod tests {
         );
         // A reload that enables the kill switch introduces the conflict; one
         // that keeps it does not.
-        let off = config::resolved_lifting(&BASE.replace("overlay_kill_switch = true", ""), LIFT);
+        let off = config::resolved(&BASE.replace("overlay_kill_switch = true", ""));
         assert!(reload_families(&off, &cfg, &s).has_errors());
         assert!(!reload_families(&cfg, &cfg, &s).has_errors());
-        let v6 = config::resolved_lifting(
-            &BASE.replace(
-                "interface = \"wana\"\npriority = 1\n[uplink.ipv4]\n",
-                "interface = \"wana\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n",
-            ),
-            LIFT,
-        );
+        let v6 = config::resolved(&BASE.replace(
+            "interface = \"wana\"\npriority = 1\n[uplink.ipv4]\n",
+            "interface = \"wana\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n",
+        ));
         assert!(
             reload_families(&v6, &cfg, &s).has_errors(),
             "IPv6 no longer enabled on a"
@@ -881,7 +874,7 @@ mod tests {
              [[policy]]\nname = \"nas\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\ndestination = \"192.168.0.0/16\"\nuplink = \"b\"\n",
             BASE.replace("[routing]\noverlay_kill_switch = true\n", "")
         );
-        let cfg = config::resolved_lifting(&text, LIFT);
+        let cfg = config::resolved(&text);
         let s = system(
             vec![
                 route(Some("192.168.100.0/24"), 3, None),
@@ -901,13 +894,11 @@ mod tests {
             "{lost:?}"
         );
         // The remedy: an earlier policy for that destination through b.
-        let remedied = config::resolved_lifting(
+        let remedied = config::resolved(
             &text.replace(
                 "[[policy]]\nname = \"backups\"",
                 "[[policy]]\nname = \"modem\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\ndestination = \"192.168.100.0/24\"\nuplink = \"b\"\n[[policy]]\nname = \"backups\"",
-            ),
-            LIFT,
-        );
+            ));
         assert!(
             lost_destinations(
                 &remedied,
@@ -919,13 +910,11 @@ mod tests {
         );
         // A terminal policy for one modem address, an earlier policy for
         // that address: the wider route is not lost either (PK6-R21).
-        let narrow = config::resolved_lifting(
+        let narrow = config::resolved(
             &text.replace(
                 "[[policy]]\nname = \"backups\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\n",
                 "[[policy]]\nname = \"modem\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\ndestination = \"192.168.100.1/32\"\nuplink = \"b\"\n[[policy]]\nname = \"backups\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\ndestination = \"192.168.100.1/32\"\n",
-            ),
-            LIFT,
-        );
+            ));
         assert!(
             lost_destinations(
                 &narrow,
@@ -952,7 +941,7 @@ mod tests {
     #[test]
     fn discovery_detections() {
         use discovery::*;
-        let off = |c: &str| config::resolved_lifting(&c.replace("overlay_kill_switch = true", ""), LIFT);
+        let off = |c: &str| config::resolved(&c.replace("overlay_kill_switch = true", ""));
         let identify = |c: &Resolved, s: &System| crate::identify::identify(c, &s.links, &Default::default());
         // FR-DISC-8: the downlink's prefix missing, then present.
         let cfg = off(BASE);
@@ -1029,7 +1018,7 @@ mod tests {
         );
         let d = translation_detections(&cfg, &i, &s, |_| false);
         assert!(d[0].detail.starts_with("IPv4-only sites are unreachable through a. To let the system route IPv4 through a's translation, remove [uplink.ipv4]"), "{}", d[0].detail);
-        let ks = config::resolved_lifting(BASE, LIFT);
+        let ks = config::resolved(BASE);
         let d = translation_detections(&ks, &identify(&ks, &s), &s, |_| false);
         assert!(
             d[0].detail

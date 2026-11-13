@@ -1598,15 +1598,12 @@ fn orders_match_the_golden() {
     );
     // FR-FW-5: the nftables change an element makes, a structure change
     // and a repair.
-    let lifted = config::resolved_lifting(
-        &format!("{CONFIG}[[overlay]]\ninterface = \"wg0\"\n"),
-        config::Lift { groups: false },
-    );
-    let mut snapshot = crate::nft::Snapshot::from_config(&lifted);
-    let applied = crate::nft::generate(&lifted, &snapshot);
-    let mask = crate::nft::transport_masks(lifted.routing.fwmark_mask)[0];
+    let overlay = config::resolved(&format!("{CONFIG}[[overlay]]\ninterface = \"wg0\"\n"));
+    let mut snapshot = crate::nft::Snapshot::from_config(&overlay);
+    let applied = crate::nft::generate(&overlay, &snapshot);
+    let mask = crate::nft::transport_masks(overlay.routing.fwmark_mask)[0];
     snapshot.transports.entry(mask).or_default().insert(0xca6c);
-    let derived = std::sync::Arc::new(crate::nft::generate(&lifted, &snapshot));
+    let derived = std::sync::Arc::new(crate::nft::generate(&overlay, &snapshot));
     let structure = std::sync::Arc::new(crate::nft::generate(&cfg, &crate::nft::Snapshot::from_config(&cfg)));
     let change = |c: crate::nft::Change| match c {
         crate::nft::Change::Replace(_) => "replace the table".to_owned(),

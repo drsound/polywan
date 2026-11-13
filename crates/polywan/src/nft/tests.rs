@@ -2,13 +2,11 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 use super::*;
-use crate::config::{self, Lift, LocalWho, ResolvedLocalPolicy};
+use crate::config::{self, LocalWho, ResolvedLocalPolicy};
 use crate::model::{FieldValue, FwMask, Number};
 
 /// The goldens' `CLOCK_BOOTTIME` (milliseconds).
 const NOW: u64 = 1_000_000;
-
-const LIFT: Lift = Lift { groups: true };
 
 fn golden_path(name: &str) -> String {
     format!("{}/tests/golden/{name}.nft", env!("CARGO_MANIFEST_DIR"))
@@ -64,7 +62,7 @@ fn goldens() -> Vec<(&'static str, Resolved, Snapshot)> {
         let snap = Snapshot::from_config(&cfg);
         v.push((name, cfg, snap));
     }
-    let router = config::resolved_lifting(&config_text("ks-router"), LIFT);
+    let router = config::resolved(&config_text("ks-router"));
     let mut snap = Snapshot::from_config(&router);
     let mask = router.routing.fwmark_mask;
     let [wireguard, tailscale] = transport_masks(mask)[..] else {
@@ -85,7 +83,7 @@ fn goldens() -> Vec<(&'static str, Resolved, Snapshot)> {
         deadline_ms: NOW + 95_000,
     });
     v.push(("ks-router", router, snap));
-    let laptop = config::resolved_lifting(&config_text("ks-laptop"), LIFT);
+    let laptop = config::resolved(&config_text("ks-laptop"));
     let mut snap = Snapshot::from_config(&laptop);
     snap.windows.push(Window {
         kind: WindowKind::Bootstrap(laptop.overlays[0].id),
@@ -93,10 +91,10 @@ fn goldens() -> Vec<(&'static str, Resolved, Snapshot)> {
         deadline_ms: NOW + 30_500,
     });
     v.push(("ks-laptop", laptop, snap));
-    let ipv4_only = config::resolved_lifting(&config_text("ks-ipv4"), LIFT);
+    let ipv4_only = config::resolved(&config_text("ks-ipv4"));
     let snap = Snapshot::from_config(&ipv4_only);
     v.push(("ks-ipv4", ipv4_only, snap));
-    let external = config::resolved_lifting(&config_text("external"), LIFT);
+    let external = config::resolved(&config_text("external"));
     let mut snap = Snapshot::from_config(&external);
     snap.transports
         .insert(!external.routing.fwmark_mask.mask(), BTreeSet::from([0xca6c]));
@@ -424,7 +422,7 @@ fn random_configs(count: usize) -> Vec<Resolved> {
     while out.len() < count {
         tried += 1;
         assert!(tried < count * 20, "too few random configurations validate");
-        if let Some(cfg) = config::try_resolved_lifting(&random_config(&mut r), LIFT) {
+        if let Some(cfg) = config::try_resolved(&random_config(&mut r)) {
             out.push(cfg);
         }
     }

@@ -421,21 +421,6 @@ pub fn hidden_deletion(family: Family, table: u32) -> bool {
     false
 }
 
-/// `POLYWAN_TEST_LIFT`: the refusals of features whose runtime later
-/// packages deliver that a scenario lifts (`groups`, separated by commas;
-/// design note 7 D16).
-#[cfg(feature = "test-hooks")]
-pub fn lift() -> crate::config::Lift {
-    let v = std::env::var("POLYWAN_TEST_LIFT").unwrap_or_default();
-    let has = |w: &str| v.split(',').any(|x| x.trim() == w);
-    crate::config::Lift { groups: has("groups") }
-}
-
-#[cfg(not(feature = "test-hooks"))]
-pub fn lift() -> crate::config::Lift {
-    crate::config::Lift::default()
-}
-
 /// `POLYWAN_TEST_SINGLE_PHASE`: `1` applies every retirement
 /// (`Change::Retire`) in one transaction, as before FR-OFL-5's amendment
 /// (design note 11b session 4), so that the kill-switch and path-withdrawal

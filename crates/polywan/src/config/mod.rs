@@ -36,8 +36,8 @@ pub use raw::{
     Protocol, Scope,
 };
 pub use resolve::{
-    Binding, BindingKind, Bindings, Lift, LocalWho, Resolved, ResolvedLocalPolicy, ResolvedOverlay, ResolvedPolicy,
-    ResolvedSelection, ResolvedUplink, resolve, resolve_lifting,
+    Binding, BindingKind, Bindings, LocalWho, Resolved, ResolvedLocalPolicy, ResolvedOverlay, ResolvedPolicy,
+    ResolvedSelection, ResolvedUplink, resolve,
 };
 pub use validate::{
     DEFAULT_API_SOCKET, DEFAULT_STATUS_SOCKET, check_interface_name, is_global_unicast, parse_target, valid_uplink_name,
@@ -785,27 +785,10 @@ pub(crate) fn resolved(text: &str) -> Resolved {
     resolve(std::sync::Arc::new(parse(text).expect("valid configuration")), &[]).expect("resolvable configuration")
 }
 
-/// Tests: [`resolved`] with group policies planned (until package 14).
+/// Tests: [`resolved`] of text that may be refused.
 #[cfg(test)]
-pub(crate) fn resolved_local(text: &str) -> Resolved {
-    resolved_lifting(text, resolve::Lift { groups: true })
-}
-
-/// Tests: [`resolved`] with the refusals of `lift` lifted.
-#[cfg(test)]
-pub(crate) fn resolved_lifting(text: &str, lift: resolve::Lift) -> Resolved {
-    resolve::resolve_lifting(
-        std::sync::Arc::new(parse(text).expect("valid configuration")),
-        &[],
-        lift,
-    )
-    .expect("resolvable configuration")
-}
-
-/// Tests: [`resolved_lifting`] of text that may be refused.
-#[cfg(test)]
-pub(crate) fn try_resolved_lifting(text: &str, lift: resolve::Lift) -> Option<Resolved> {
-    resolve::resolve_lifting(std::sync::Arc::new(parse(text).ok()?), &[], lift).ok()
+pub(crate) fn try_resolved(text: &str) -> Option<Resolved> {
+    resolve(std::sync::Arc::new(parse(text).ok()?), &[]).ok()
 }
 
 /// Tests: [`resolved`] against the bindings of an earlier configuration, as

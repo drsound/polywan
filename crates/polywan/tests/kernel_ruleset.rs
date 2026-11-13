@@ -19,7 +19,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use polywan::config::{self, Lift, Resolved};
+use polywan::config::{self, Resolved};
 use polywan::model::{Family, FieldValue, UplinkId};
 use polywan::nft::{self, Snapshot, Window, WindowKind};
 use polywan::nftctl;
@@ -38,8 +38,6 @@ const GOLDENS: [(&str, &str); 8] = [
     ("external", include_str!("golden/external.nft")),
     ("offload", include_str!("golden/offload.nft")),
 ];
-
-const LIFT: Lift = Lift { groups: true };
 
 fn nft_path() -> PathBuf {
     ["/usr/local/sbin/nft", "/usr/sbin/nft", "/sbin/nft"]
@@ -77,7 +75,7 @@ fn nft_out(args: &[&str]) -> String {
 }
 
 fn resolved(text: &str) -> Resolved {
-    config::resolve_lifting(Arc::new(config::parse(text).unwrap()), &[], LIFT).unwrap()
+    config::resolve(Arc::new(config::parse(text).unwrap()), &[]).unwrap()
 }
 
 fn now() -> u64 {

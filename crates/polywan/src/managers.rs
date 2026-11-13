@@ -1043,7 +1043,7 @@ mod tests {
             generation: 0,
         };
         let run = |text: &str| {
-            let cfg = crate::config::resolved_local(text);
+            let cfg = crate::config::resolved(text);
             let id = crate::identify::identify(&cfg, &system.links, &Default::default());
             unpinned(&cfg, &id, &system, &view)
                 .into_iter()

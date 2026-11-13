@@ -415,7 +415,7 @@ fn paths_without_assignments_stay_out_of_balancing_and_selections() {
 
 #[test]
 fn local_policies_and_host_mode_match_the_golden_laptop() {
-    let cfg = config::resolved_local(LAPTOP);
+    let cfg = config::resolved(LAPTOP);
     assert!(cfg.downlinks.is_empty(), "host mode");
     let d = plan(&cfg, &all_up(&cfg));
     golden(
@@ -432,7 +432,7 @@ fn local_policies_and_host_mode_match_the_golden_laptop() {
 /// local policy, whatever their mark.
 #[test]
 fn as61_local_policies_route_their_who_only() {
-    let cfg = config::resolved_local(LAPTOP);
+    let cfg = config::resolved(LAPTOP);
     let d = plan(&cfg, &all_up(&cfg));
     let (b, t) = (cfg.routing.rule_priority_base, cfg.routing.table_base);
     let mask = cfg.routing.fwmark_mask;
