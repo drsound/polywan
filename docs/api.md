@@ -164,7 +164,7 @@ It exits with status 0 when the service may start and 1 when it may not, and say
 - `unattached`, with the reason, when the service may start without its group: groups unavailable for a group whose policies all fall through (`groups_unavailable`), a service added to the file but not reloaded yet (`not_reloaded`), a conflict with another group (`group_conflict`), or a system manager that did not answer in time (`manager_unreachable`);
 - `refused`, with the reason, when it may not start: a terminal group that cannot be attached (`groups_unavailable`, `group_conflict`, `manager_unreachable`), a name no policy writes (`not_registered`), a process that is not in the named unit (`peer_mismatch`), a process that changed before the attachment was confirmed (`target_changed`), or a failed attachment (`attachment_failed`).
 
-With `--fail-closed`, which the generator adds when a policy of the group is terminal, only `attached` lets the service start. When the daemon does not answer, `attach` retries for up to 30 seconds while `polywan.service` is starting, and decides at once when it is stopped, failed, masked or not installed; the service then starts without its group, with a warning, or with `--fail-closed` does not start. `--json` prints the daemon's answer (`POST /v1/attach` with `{"unit": UNIT}`).
+With `--fail-closed`, which the generator adds when a policy of the group is terminal, only `attached` lets the service start. When the daemon does not answer, `attach` retries for up to 30 seconds while `polywan.service` is starting, and decides at once when it is stopped, failed, masked or not installed; the service then starts without its group, with a warning, or with `--fail-closed` does not start. `--json` prints the daemon's answer (`POST /v1/attach` with `{"unit": UNIT, "fail_closed": BOOLEAN}`).
 
 ### reset-udp-flows
 
@@ -213,6 +213,7 @@ The host name in the URL is ignored. The API is versioned: everything under `/v1
 | `POST /v1/udp-flows/reset` | control | end, once, the forwarded UDP flows that recovery cannot judge |
 | `POST /v1/reload` | control | reload the configuration |
 | `POST /v1/notify-test` | control | test the notification channels |
+| `POST /v1/attach` | control | a registered service's start-up handshake (see [attach --unit](#attach---unit)) |
 
 Errors have a JSON body with an `error` message, and sometimes more fields described below. An unknown path, or a control path on the status socket, answers 404; a known path with another method, 405.
 
