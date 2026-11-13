@@ -647,7 +647,7 @@ impl Kernel for Real {
     }
 
     fn own_cgroup(&mut self) -> Option<String> {
-        cgroup::Process::current().and_then(|p| p.cgroup())
+        cgroup::own()
     }
 
     fn watch(&mut self, dir: &Opened) -> io::Result<i32> {
@@ -971,18 +971,24 @@ impl<K: Kernel> Task<K> {
     ) {
         self.apply_setup(setup).await;
         let mut events: Option<WatchStream> = None;
+        // A watcher event that concerns no attachment (another directory
+        // of a busy parent such as `app.slice` removed) changes nothing:
+        // no pass after it.
+        let mut quiet = false;
         loop {
             if events.is_none() && !self.watch.failed && self.has_launch() {
                 events = self.kernel.as_mut().and_then(K::events);
                 self.watch.running = events.is_some();
                 self.watch.failed = events.is_none();
             }
-            self.pass().await;
-            self.check_effective().await;
-            if let Some(p) = self.publish()
-                && out.send(wrap(p)).await.is_err()
-            {
-                return;
+            if !std::mem::take(&mut quiet) {
+                self.pass().await;
+                self.check_effective().await;
+                if let Some(p) = self.publish()
+                    && out.send(wrap(p)).await.is_err()
+                {
+                    return;
+                }
             }
             let far = Instant::now() + Duration::from_secs(3600);
             // Biased: a reload first, then the manager's latest snapshot,
@@ -1037,7 +1043,11 @@ impl<K: Kernel> Task<K> {
                     None => return,
                 },
                 e = launch::next_event(&mut events), if events.is_some() => {
-                    if !self.on_watch_event(e) {
+                    // The pass empties both, so they say what the event changed.
+                    let before = (self.launch_all, self.launch_dirty.len());
+                    if self.on_watch_event(e) {
+                        quiet = (self.launch_all, self.launch_dirty.len()) == before;
+                    } else {
                         events = None;
                     }
                 }
@@ -1340,17 +1350,12 @@ impl<K: Kernel> Task<K> {
             match (self.own.as_deref(), resolved) {
                 (None, _) => {
                     let why = "PolyWAN cannot read its own control group (see the daemon's log)".to_owned();
-                    self.waiting.insert(path, (name, Some(why)));
+                    self.keep_waiting(&path, why);
                     continue;
                 }
                 (Some(own), Some(p)) if cgroup::at_or_below(own, &p) => {
-                    tracing::info!(
-                        "removing the group pin {}: its control group {p} holds PolyWAN itself",
-                        path.display()
-                    );
-                    if self.unlink(path.clone()).await {
-                        self.waiting.remove(&path);
-                    }
+                    let why = format!("its control group {p} holds PolyWAN itself");
+                    self.drop_waiting(path, &why).await;
                     continue;
                 }
                 _ => {}
@@ -1434,9 +1439,14 @@ impl<K: Kernel> Task<K> {
         };
         let pin = a.pin.clone();
         if self.unlink(pin).await {
-            self.attachments.remove(&key);
-            self.forget_watch(key).await;
+            self.forget_attachment(key).await;
         }
+    }
+
+    /// Forgets an attachment whose link is gone, with its watch (D6).
+    async fn forget_attachment(&mut self, key: (Number, u64)) {
+        self.attachments.remove(&key);
+        self.forget_watch(key).await;
     }
 
     /// The attachments kept: still needed by their group, still on the
@@ -1470,8 +1480,7 @@ impl<K: Kernel> Task<K> {
                         Inspection::Facts(f) => f.cgroup_id.is_some_and(|id| cgroup::designates(opened.inode, id)),
                         Inspection::Gone => {
                             // Removed by someone else: made again.
-                            self.attachments.remove(&key);
-                            self.forget_watch(key).await;
+                            self.forget_attachment(key).await;
                             continue;
                         }
                         Inspection::Unknown(_) => true,
@@ -1666,7 +1675,7 @@ impl<K: Kernel> Task<K> {
             );
         };
         if !self.setup.usable(&g) {
-            return handshake::unavailable(&g, &self.setup.unavailable_text());
+            return handshake::unavailable(&g, &self.setup.unavailable_text(), handshake::SERVICE_MAY_NOT_START);
         }
         if !self.started {
             // The pins are inventoried before any attachment (a blind
@@ -1977,6 +1986,21 @@ impl<K: Kernel> Task<K> {
     }
 
     fn fail(&mut self, g: &GroupSpec, cgroup: &str, reason: AttachmentFailure, errno: Option<i32>, detail: String) {
+        let f = self.report(g, cgroup, reason, errno, detail);
+        self.failures.insert((g.number, cgroup.to_owned()), f);
+    }
+
+    /// A failure, reported once per control group and cause (FR-GRP-1)
+    /// and counted; a launch's is only reported, never retried (design
+    /// note 15 D7 b).
+    fn report(
+        &mut self,
+        g: &GroupSpec,
+        cgroup: &str,
+        reason: AttachmentFailure,
+        errno: Option<i32>,
+        detail: String,
+    ) -> Failure {
         let f = Failure {
             key: g.key.clone(),
             number: g.number,
@@ -1986,12 +2010,11 @@ impl<K: Kernel> Task<K> {
             errno,
             detail,
         };
-        // Reported once per control group and cause (FR-GRP-1).
         if self.reported.insert((g.number, cgroup.to_owned(), cause(&f))) {
             *self.failures_total.entry(g.key.to_string()).or_default() += 1;
             self.new_failures.push(f.clone());
         }
-        self.failures.insert((g.number, cgroup.to_owned()), f);
+        f
     }
 
     async fn write_record(&mut self) {

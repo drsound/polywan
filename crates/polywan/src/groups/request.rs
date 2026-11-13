@@ -21,10 +21,10 @@
 use tokio::time::Instant;
 
 use super::cgroup::{self, OpenError, Opened, Peer, Process};
-use super::handshake::{ANSWER_BY, ATTACH_BY, Outcome};
+use super::handshake::{self, ANSWER_BY, ATTACH_BY, Outcome, blocking};
 use super::launch::{Caller, launch_scope, pid_target, user_manager_exists};
 use super::runtime::{GroupSpec, Handle};
-use crate::doc::{ErrorCode, UnattachedReason};
+use crate::doc::ErrorCode;
 use crate::model::GroupKey;
 
 /// What the groups task receives once the request's control group passed
@@ -49,22 +49,12 @@ pub struct Request {
 /// Groups are unavailable for the launcher group `g` (FR-GRP-3): a
 /// terminal group's program may not run, the others run unattached.
 pub fn unavailable(g: &GroupSpec, why: &str, pid: bool) -> Outcome {
-    if g.terminal {
-        let what = if pid {
-            "the process cannot be attached"
-        } else {
-            "the program may not run without it"
-        };
-        Outcome::Refused(
-            ErrorCode::GroupsUnavailable,
-            format!(
-                "groups are unavailable ({why}), and a policy of {} is terminal, so {what}",
-                g.key
-            ),
-        )
+    let what = if pid {
+        "the process cannot be attached"
     } else {
-        Outcome::Unattached(UnattachedReason::GroupsUnavailable)
-    }
+        "the program may not run without it"
+    };
+    handshake::unavailable(g, why, what)
 }
 
 /// Whether `/proc` is mounted with `hidepid`, which hides other users'
@@ -79,10 +69,6 @@ fn proc_hidden() -> bool {
 }
 
 const HIDDEN: &str = "/proc is mounted with hidepid, which hides your processes from PolyWAN: mount /proc with gid=0 added to its options, or without hidepid";
-
-async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
-    tokio::task::spawn_blocking(f).await.ok()
-}
 
 /// The daemon's answer to a launch (`pid` `None`) or to `attach NAME --pid
 /// PID` from the peer `peer`, which arrived at `received`.
@@ -144,7 +130,7 @@ pub async fn answer(
 /// The request's process, its uid and its control group, checked and
 /// opened (blocking: it reads `/proc` and the hierarchy).
 fn target(peer: Peer, pid: Option<u32>) -> Result<(Process, u32, Opened), (ErrorCode, String)> {
-    let own = Process::current().and_then(|p| p.cgroup());
+    let own = cgroup::own();
     let caller = Caller::of(peer.uid);
     let (process, uid, path) = match pid {
         None => {
@@ -190,6 +176,7 @@ fn target(peer: Peer, pid: Option<u32>) -> Result<(Process, u32, Opened), (Error
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc::UnattachedReason;
     use crate::model::Number;
 
     fn group(terminal: bool) -> GroupSpec {

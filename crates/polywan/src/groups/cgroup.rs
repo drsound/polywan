@@ -163,7 +163,7 @@ pub fn find(
     find_in(std::path::Path::new(ROOT), ids, limit)
 }
 
-pub fn find_in(
+fn find_in(
     root: &std::path::Path,
     ids: &std::collections::BTreeSet<u64>,
     limit: usize,
@@ -234,6 +234,19 @@ pub fn parse_status_uid(text: &str) -> Option<u32> {
 pub struct Peer {
     pub process: Process,
     pub uid: u32,
+}
+
+/// PolyWAN's own control group, read once, when first readable (FR-GRP-1:
+/// a later move is not followed); `None` while it cannot be read.
+pub fn own() -> Option<String> {
+    static OWN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(o) = OWN.get() {
+        return Some(o.clone());
+    }
+    let o = Process::current()
+        .and_then(|p| p.cgroup())
+        .filter(|o| components(o).is_some())?;
+    Some(OWN.get_or_init(|| o).clone())
 }
 
 /// A process, identified by its PID and exact start time, so that a later

@@ -103,14 +103,15 @@ pub struct Request {
     pub attach_by: Instant,
 }
 
-/// Groups are unavailable for `g` (FR-GRP-1, FR-GRP-2): a terminal group's
-/// service may not start, the others start unattached.
-pub fn unavailable(g: &GroupSpec, why: &str) -> Outcome {
+/// Groups are unavailable for `g` (FR-GRP-1, FR-GRP-2, FR-GRP-3): a
+/// terminal group's service or program may not run (`what` says so), the
+/// others run unattached.
+pub fn unavailable(g: &GroupSpec, why: &str, what: &str) -> Outcome {
     if g.terminal {
         Outcome::Refused(
             ErrorCode::GroupsUnavailable,
             format!(
-                "groups are unavailable ({why}), and a policy of {} is terminal, so the service may not start without it",
+                "groups are unavailable ({why}), and a policy of {} is terminal, so {what}",
                 g.key
             ),
         )
@@ -118,6 +119,9 @@ pub fn unavailable(g: &GroupSpec, why: &str) -> Outcome {
         Outcome::Unattached(UnattachedReason::GroupsUnavailable)
     }
 }
+
+/// A terminal `unit` group's consequence, for [`unavailable`].
+pub const SERVICE_MAY_NOT_START: &str = "the service may not start without it";
 
 /// The system manager did not resolve the unit in time (FR-GRP-1).
 pub fn unreachable(g: &GroupSpec) -> Outcome {
@@ -192,7 +196,7 @@ fn named_by(cgroup: &str, name: &str) -> bool {
     cgroup::components(cgroup).is_some_and(|c| c.into_iter().find(|x| !x.ends_with(".slice")) == Some(name))
 }
 
-async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+pub(super) async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
     tokio::task::spawn_blocking(f).await.ok()
 }
 
@@ -243,7 +247,7 @@ async fn decide(groups: &Handle, name: &str, peer: Option<Process>, received: In
         (o, mine, None)
     };
     if !view.setup.usable(&g) {
-        return unresolved(unavailable(&g, &view.setup.unavailable_text())).await;
+        return unresolved(unavailable(&g, &view.setup.unavailable_text(), SERVICE_MAY_NOT_START)).await;
     }
     let Some(manager) = view.manager else {
         return unresolved(unreachable(&g)).await;
@@ -314,10 +318,10 @@ async fn decide(groups: &Handle, name: &str, peer: Option<Process>, received: In
 pub const RETRY_FOR: Duration = Duration::from_secs(30);
 
 /// Between two tries.
-const RETRY_EVERY: Duration = Duration::from_millis(250);
+pub const RETRY_EVERY: Duration = Duration::from_millis(250);
 
 /// Each request's own bound: the daemon answers within [`ANSWER_BY`].
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// What `attach` makes of a daemon's response.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -508,11 +512,11 @@ mod tests {
     #[test]
     fn fr_grp_2_terminal_groups_are_never_answered_unattached() {
         assert!(matches!(
-            unavailable(&group(true), "x"),
+            unavailable(&group(true), "x", SERVICE_MAY_NOT_START),
             Outcome::Refused(ErrorCode::GroupsUnavailable, _)
         ));
         assert_eq!(
-            unavailable(&group(false), "x"),
+            unavailable(&group(false), "x", SERVICE_MAY_NOT_START),
             Outcome::Unattached(UnattachedReason::GroupsUnavailable)
         );
         assert!(matches!(

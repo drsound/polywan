@@ -73,6 +73,22 @@ fn last_component(path: &str) -> Option<&str> {
     cgroup::components(path)?.last().copied()
 }
 
+/// Whether a launch attachment's scope is still there (F1): `Some(true)`
+/// when its recorded path holds the link's control group, or when either
+/// cannot be read (EACCES included); `Some(false)` when the path is absent
+/// or holds another control group; `None` when the pin is gone.
+fn scope_holds<K: Kernel>(k: &mut K, path: &str, pin: &Path) -> Option<bool> {
+    match k.open(path) {
+        Err(OpenError::Io(_)) => Some(true),
+        Err(_) => Some(false),
+        Ok(o) => match k.inspect(pin) {
+            Inspection::Facts(f) => Some(f.cgroup_id.is_some_and(|id| cgroup::designates(o.inode, id))),
+            Inspection::Gone => None,
+            Inspection::Unknown(_) => Some(true),
+        },
+    }
+}
+
 enum WatchFail {
     Gone,
     Other(String),
@@ -213,15 +229,7 @@ impl<K: Kernel> Task<K> {
                         _ => WatchFail::Gone,
                     })?;
                     let wd = k.watch(&p).map_err(|e| WatchFail::Other(e.to_string()))?;
-                    let still = match k.open(&path) {
-                        Ok(o) => match k.inspect(&pin) {
-                            Inspection::Facts(f) => f.cgroup_id.is_some_and(|id| cgroup::designates(o.inode, id)),
-                            Inspection::Gone => false,
-                            Inspection::Unknown(_) => true,
-                        },
-                        Err(OpenError::Io(_)) => true,
-                        Err(_) => false,
-                    };
+                    let still = scope_holds(k, &path, &pin).unwrap_or(false);
                     Ok((wd, p.inode, still))
                 })
                 .await;
@@ -263,50 +271,57 @@ impl<K: Kernel> Task<K> {
     /// is absent or holds another control group (F1); an unreadable link
     /// or directory (EACCES included) keeps it.
     pub(super) async fn verify_launch(&mut self, keys: BTreeSet<(Number, u64)>) {
-        for key in keys {
-            let Some(a) = self.attachments.get(&key).cloned() else {
-                continue;
-            };
-            let (path, pin) = (a.cgroup.clone(), a.pin.clone());
-            let verdict = self
-                .k(move |k| match k.open(&path) {
-                    Err(OpenError::Io(_)) => Some(true),
-                    Err(_) => Some(false),
-                    Ok(o) => match k.inspect(&pin) {
-                        Inspection::Facts(f) => Some(f.cgroup_id.is_some_and(|id| cgroup::designates(o.inode, id))),
-                        Inspection::Gone => None,
-                        Inspection::Unknown(_) => Some(true),
-                    },
-                })
-                .await;
+        let items: Vec<((Number, u64), String, PathBuf)> = keys
+            .into_iter()
+            .filter_map(|key| {
+                self.attachments
+                    .get(&key)
+                    .map(|a| (key, a.cgroup.clone(), a.pin.clone()))
+            })
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        // One kernel call for all of them (a full reconciliation verifies
+        // every launch attachment).
+        let verdicts = self
+            .k(move |k| {
+                items
+                    .into_iter()
+                    .map(|(key, path, pin)| {
+                        let v = scope_holds(k, &path, &pin);
+                        (key, path, pin, v)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await;
+        for (key, path, pin, verdict) in verdicts {
             match verdict {
                 Some(true) => {}
                 Some(false) => {
-                    tracing::info!("the launch scope {} ended: its attachment is removed", a.cgroup);
+                    tracing::info!("the launch scope {path} ended: its attachment is removed");
                     self.detach(key).await;
                 }
                 None => {
                     tracing::warn!(
-                        "the pin {} of the launch scope {} was removed by someone else: the scope's new sockets are no longer marked",
-                        a.pin.display(),
-                        a.cgroup
+                        "the pin {} of the launch scope {path} was removed by someone else: the scope's new sockets are no longer marked",
+                        pin.display()
                     );
-                    self.attachments.remove(&key);
-                    self.forget_watch(key).await;
+                    self.forget_attachment(key).await;
                 }
             }
         }
     }
 
     /// Removes a waiting pin, saying why.
-    async fn drop_waiting(&mut self, pin: PathBuf, why: &str) {
+    pub(super) async fn drop_waiting(&mut self, pin: PathBuf, why: &str) {
         tracing::info!("removing the group pin {}: {why}", pin.display());
         if self.unlink(pin.clone()).await {
             self.waiting.remove(&pin);
         }
     }
 
-    fn keep_waiting(&mut self, pin: &Path, why: String) {
+    pub(super) fn keep_waiting(&mut self, pin: &Path, why: String) {
         if let Some(w) = self.waiting.get_mut(pin) {
             w.1 = Some(why);
         }
@@ -397,17 +412,17 @@ impl<K: Kernel> Task<K> {
             return;
         };
         let value = g.value();
+        let own = self.own().await;
         let (p, pin2) = (path.clone(), pin.clone());
-        let (own, opened, tag, inspection) = self
+        let (opened, tag, inspection) = self
             .k(move |k| {
-                let own = k.own_cgroup();
                 let opened = k.open(&p);
                 let tag = k.tag(value);
                 let inspection = match &opened {
                     Ok(_) => Some(k.inspect(&pin2)),
                     Err(_) => None,
                 };
-                (own, opened, tag, inspection)
+                (opened, tag, inspection)
             })
             .await;
         match pid_target(Caller::Root, 0, &path, own.as_deref(), &|_| true) {
@@ -497,35 +512,10 @@ impl<K: Kernel> Task<K> {
         self.reported.retain(|(_, cg, _)| !gone.contains(cg));
     }
 
-    /// A launch's failure: reported once per control group and cause
-    /// (FR-GRP-1), answered to the requester, not retried (D7 b).
-    fn report_launch(
-        &mut self,
-        g: &GroupSpec,
-        cgroup: &str,
-        reason: AttachmentFailure,
-        errno: Option<i32>,
-        detail: String,
-    ) {
-        let f = Failure {
-            key: g.key.clone(),
-            number: g.number,
-            unit: None,
-            cgroup: cgroup.to_owned(),
-            reason,
-            errno,
-            detail,
-        };
-        if self.reported.insert((g.number, cgroup.to_owned(), cause(&f))) {
-            *self.failures_total.entry(g.key.to_string()).or_default() += 1;
-            self.new_failures.push(f);
-        }
-    }
-
     /// A launch or `attach NAME --pid` (D3, D4): the conflicts, the
     /// attachment or its reuse, the requester's revalidation.
     pub(super) async fn launch(&mut self, r: Request) -> Outcome {
-        let refused = |code: ErrorCode, m: String| Outcome::Refused(code, m);
+        let refused = Outcome::Refused;
         let again = if r.pid { "attach it again" } else { "launch again" };
         let key = GroupKey::Launcher(r.name.clone());
         let Some(g) = self.setup.groups.iter().find(|g| g.key == key).cloned() else {
@@ -643,7 +633,7 @@ impl<K: Kernel> Task<K> {
             }
             if self.attachments.len() >= CAPACITY {
                 let detail = format!("at most {CAPACITY} control groups are attached at once");
-                self.report_launch(&g, &path, AttachmentFailure::Capacity, None, detail.clone());
+                self.report(&g, &path, AttachmentFailure::Capacity, None, detail.clone());
                 return refused(ErrorCode::AttachmentFailed, format!("{detail}; {again} later"));
             }
             if Instant::now() >= r.attach_by {
@@ -659,7 +649,7 @@ impl<K: Kernel> Task<K> {
                 Ok(id) => id,
                 Err(e) => {
                     let detail = e.detail.clone();
-                    self.report_launch(&g, &path, AttachmentFailure::KernelError, e.errno, e.detail);
+                    self.report(&g, &path, AttachmentFailure::KernelError, e.errno, e.detail);
                     return refused(
                         ErrorCode::AttachmentFailed,
                         format!("the kernel refused the attachment ({detail}); {again}"),
@@ -692,10 +682,10 @@ impl<K: Kernel> Task<K> {
                 self.write_record().await;
                 let number = g.number;
                 if let Err(e) = self.k(move |k| k.pin_held(number, id)).await {
-                    self.attachments.remove(&key);
+                    self.forget_attachment(key).await;
                     self.write_record().await;
                     let detail = e.detail.clone();
-                    self.report_launch(&g, &path, AttachmentFailure::KernelError, e.errno, e.detail);
+                    self.report(&g, &path, AttachmentFailure::KernelError, e.errno, e.detail);
                     return refused(
                         ErrorCode::AttachmentFailed,
                         format!("the attachment could not be pinned ({detail}); {again}"),

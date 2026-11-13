@@ -140,20 +140,15 @@ pub fn launch_scope(
         return Err(no_manager(u, user_manager_exists));
     }
     outside_own(path, own)?;
+    // A user's control group is below its own manager by now.
     match (caller, p.manager) {
-        (Caller::User(u), Manager::User(m)) if m == u => {
-            if p.unit_of(&[".scope"]) {
-                Ok(())
-            } else {
-                Err((
-                    ErrorCode::InvalidScope,
-                    format!(
-                        "run the program with polywan launch, which starts it in a scope of its own: {path} is not a scope's own control group"
-                    ),
-                ))
-            }
-        }
-        (Caller::User(u), _) => Err(no_manager(u, user_manager_exists)),
+        (Caller::User(_), _) if p.unit_of(&[".scope"]) => Ok(()),
+        (Caller::User(_), _) => Err((
+            ErrorCode::InvalidScope,
+            format!(
+                "run the program with polywan launch, which starts it in a scope of its own: {path} is not a scope's own control group"
+            ),
+        )),
         (Caller::Root, Manager::System) if p.unit_of(&[".scope"]) => Ok(()),
         (Caller::Root, _) => Err((
             ErrorCode::InvalidScope,
@@ -201,15 +196,15 @@ pub fn pid_target(
     }
     outside_own(path, own)?;
     let unit = p.unit_of(&[".scope", ".service"]);
+    // A user's control group is below its own manager by now.
     match (caller, p.manager) {
-        (Caller::User(u), Manager::User(m)) if m == u && unit => Ok(()),
-        (Caller::User(u), Manager::User(m)) if m == u => Err((
+        (Caller::User(_), _) if unit => Ok(()),
+        (Caller::User(_), _) => Err((
             ErrorCode::InvalidScope,
             format!(
                 "attach a process that runs directly in a scope or service of your user manager: {path} is neither"
             ),
         )),
-        (Caller::User(u), _) => Err(no_manager(u, user_manager_exists)),
         (Caller::Root, Manager::User(_)) if unit => Ok(()),
         (Caller::Root, Manager::System) if p.unit_of(&[".scope"]) => Ok(()),
         (Caller::Root, _) => Err((
@@ -340,22 +335,16 @@ fn launch_reason_text(r: crate::doc::UnattachedReason) -> &'static str {
 
 /// The daemon's answer to `POST /v1/launch`, a busy daemon asked again.
 async fn ask(socket: &Path, group: &str) -> Result<super::handshake::Outcome, String> {
-    use super::handshake::{Reading, read};
+    use super::handshake::{REQUEST_TIMEOUT, RETRY_EVERY, Reading, read};
     let body = serde_json::json!({ "launcher": group }).to_string();
     let start = tokio::time::Instant::now();
     loop {
-        let r = crate::cli::post(
-            socket,
-            "/v1/launch",
-            Some(body.clone()),
-            std::time::Duration::from_secs(12),
-        )
-        .await;
+        let r = crate::cli::post(socket, "/v1/launch", Some(body.clone()), REQUEST_TIMEOUT).await;
         match r {
             Ok((status, v)) => match read(status, &v) {
                 Reading::Outcome(o) => return Ok(o),
                 Reading::Busy(_) if start.elapsed() < BUSY_FOR => {
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    tokio::time::sleep(RETRY_EVERY).await;
                 }
                 Reading::Busy(m) => return Err(format!("PolyWAN stayed busy ({m}): try again")),
                 Reading::Uninterpretable(m) => {
@@ -376,9 +365,8 @@ async fn ask(socket: &Path, group: &str) -> Result<super::handshake::Outcome, St
 
 /// Four random bytes for the scope's name.
 fn random() -> u32 {
-    use std::io::Read;
     let mut b = [0u8; 4];
-    match std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
+    match getrandom::fill(&mut b) {
         Ok(()) => u32::from_ne_bytes(b),
         Err(_) => {
             let t = std::time::SystemTime::now()
@@ -454,8 +442,7 @@ async fn start_scope(group: &str) -> Result<String, String> {
     // The control group is the criterion; the job's end wakes the
     // launcher, and a poll beside it covers a lost signal (F9).
     let in_scope = || {
-        let text = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-        let here = cgroup::parse_proc_cgroup(&text).unwrap_or("").to_owned();
+        let here = cgroup::Process::current().and_then(|p| p.cgroup()).unwrap_or_default();
         (here.rsplit('/').next() == Some(name.as_str()), here)
     };
     let mut poll = tokio::time::interval(std::time::Duration::from_millis(100));

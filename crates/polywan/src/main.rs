@@ -165,11 +165,11 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         // Already reported by the command's output.
         Err(e) if e.downcast_ref::<polywan::cli::Rejected>().is_some() => ExitCode::FAILURE,
-        // The launcher reported it on standard error.
-        Err(e) if e.downcast_ref::<polywan::groups::launch::Exit>().is_some() => {
-            ExitCode::from(e.downcast_ref::<polywan::groups::launch::Exit>().map_or(1, |x| x.0))
-        }
         Err(e) => {
+            // The launcher reported it on standard error.
+            if let Some(x) = e.downcast_ref::<polywan::groups::launch::Exit>() {
+                return ExitCode::from(x.0);
+            }
             error!("{e:#}");
             // §9: only `run` refuses a configuration with its own status.
             if e.downcast_ref::<daemon::ConfigRefused>().is_some() {

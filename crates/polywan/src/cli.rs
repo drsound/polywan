@@ -969,9 +969,14 @@ pub async fn notify_test_offline(path: &Path, lock: &Path) -> Result<()> {
 pub async fn attach_launcher(socket: &Path, name: &str, pid: u32, json: bool) -> Result<()> {
     use crate::groups::handshake::{Outcome, Reading, read};
     let body = serde_json::json!({"launcher": name, "pid": pid}).to_string();
-    let (status, v) = post(socket, "/v1/attach", Some(body), Duration::from_secs(12))
-        .await
-        .with_context(|| socket.display().to_string())?;
+    let (status, v) = post(
+        socket,
+        "/v1/attach",
+        Some(body),
+        crate::groups::handshake::REQUEST_TIMEOUT,
+    )
+    .await
+    .with_context(|| socket.display().to_string())?;
     if json {
         crate::say!("{v}");
     }
