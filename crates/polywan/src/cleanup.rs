@@ -39,6 +39,11 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
         managed |= m.structure.firewall_mode == Mode::Managed;
     }
     layouts.push((Layout::of_routing(&cfg.routing), cfg.routing.route_protocol));
+    // FR-REC-4 first, FR-GRP-1: the group programs detached, every pin
+    // removed, with or without a manifest; files that are not PolyWAN's
+    // stay (INV-7).
+    test_hooks::step("remove the group pins").map_err(|e| anyhow!(e))?;
+    remove_pins(crate::groups::pins::dir())?;
     if managed {
         // FR-KS-7: protection ends with the table.
         if cfg.routing.overlay_kill_switch {
@@ -74,10 +79,6 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
         .await
         .map_err(|f| anyhow!("{}: {}", f.op, f.error))?;
     info!(operations = n, "removed PolyWAN's rules and routes");
-    // FR-GRP-1, FR-REC-4: every pin, with or without a manifest; files
-    // that are not PolyWAN's stay (INV-7).
-    test_hooks::step("remove the group pins").map_err(|e| anyhow!(e))?;
-    remove_pins(crate::groups::pins::dir())?;
     test_hooks::step("restore sysctls").map_err(|e| anyhow!(e))?;
     if let Some(m) = &manifest {
         let mut failed = Vec::new();

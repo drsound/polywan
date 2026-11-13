@@ -3451,14 +3451,15 @@ fn as27_cleanup_step_by_step() -> Result<()> {
             installed - removed,
             "after {k} steps: {steps:?}"
         );
-        let nft_gone = k > 0;
+        // The group pins go first, then the nftables table.
+        let nft_gone = k > 1;
         assert_eq!(
             t.router()
                 .output("nft", ["list", "table", "inet", "polywan"])?
                 .status
                 .success(),
             !nft_gone,
-            "the nftables table goes first"
+            "the nftables table goes right after the group pins"
         );
         let out = f.cli_config(&["cleanup"])?;
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -3473,18 +3474,19 @@ fn as27_cleanup_step_by_step() -> Result<()> {
     // guard 364 (source rules match disjoint addresses, so their relative
     // order is free), pinned rules 2xx, the foreign-mark pair 102-103, main
     // bypass 100, probe 1-63; then the class guards 64, 264, 464 and the
-    // landings 104, 199, 578, 583, 601.
+    // landings 104, 199, 578, 583, 601. The group pins come before all.
     let stage = |s: &str| -> u8 {
         match s
             .strip_prefix("delete ipv4 rule ")
             .map(|p| p.parse::<u32>().unwrap_or(0) - 1000)
         {
-            Some(64 | 264 | 464 | 104 | 199 | 578 | 583 | 601) => 2,
-            Some(_) => 1,
-            None if s == "remove the nftables table" => 0,
-            None if s.starts_with("delete ipv4 route") => 3,
-            None if s == "restore sysctls" => 4,
-            None => 5,
+            Some(64 | 264 | 464 | 104 | 199 | 578 | 583 | 601) => 3,
+            Some(_) => 2,
+            None if s == "remove the group pins" => 0,
+            None if s == "remove the nftables table" => 1,
+            None if s.starts_with("delete ipv4 route") => 4,
+            None if s == "restore sysctls" => 5,
+            None => 6,
         }
     };
     let stages: Vec<u8> = order.iter().map(|s| stage(s)).collect();

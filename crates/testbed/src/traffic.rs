@@ -433,7 +433,12 @@ impl Topology {
     pub fn public_agent(&self) -> Result<std::path::PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         let path = self.exec_dir()?.join("polywan-testbed");
-        if !path.exists() {
+        // A hard link where it can be (the same file system): a copy is a
+        // file open for writing, which a child forked meanwhile by another
+        // test of this process holds until its own exec, and executing it
+        // then fails with "Text file busy" (seen in the gate, m11).
+        let public = |p: &std::path::Path| fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o005 == 0o005);
+        if !path.exists() && !(public(self.agent_bin()) && fs::hard_link(self.agent_bin(), &path).is_ok()) {
             fs::copy(self.agent_bin(), &path)?;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
         }
