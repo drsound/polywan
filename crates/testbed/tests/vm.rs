@@ -5457,10 +5457,14 @@ fn as89_registered_services_under_the_packaged_unit() {
 
             // A terminal service restarted every 50 ms: attached at every
             // start (with --fail-closed a refused handshake would stop it).
+            // NRestarts is read before the stop: a stop that finds the unit
+            // waiting for its next restart resets the counter (measured on
+            // systemd 252: 0 after every such stop; kept when the stop finds
+            // it in ExecStartPre=).
             m.sh("systemctl start pwt-loop.service")?;
             m.sleep(Duration::from_secs(15));
-            m.sh("systemctl stop pwt-loop.service")?;
             let restarts: u64 = unit_property(m, "pwt-loop.service", "NRestarts")?.parse().unwrap_or(0);
+            m.sh("systemctl stop pwt-loop.service")?;
             let journal = unit_journal(m, "pwt-loop.service")?;
             let refused = journal.lines().filter(|l| kept_from_starting(l)).count();
             eprintln!("{}: pwt-loop restarted {restarts} times, {refused} refused", m.name());
