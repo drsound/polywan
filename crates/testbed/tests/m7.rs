@@ -3530,8 +3530,9 @@ fn as73_router_advertisement_routes_and_a_burst_retire() -> Result<()> {
 /// AS-78 (offload's part, FR-REC-4, IMPL-7): a crash at the step that
 /// installs the offload objects leaves none (they come in one transaction
 /// with the table), and the next start installs them; after SIGKILL a
-/// `cleanup` failing at its first step, the table's removal, leaves the
-/// table and its objects in place, and a second `cleanup` removes both.
+/// `cleanup` failing at the table's removal (the step after the group
+/// pins, FR-REC-4's first) leaves the table and its objects in place, and
+/// a second `cleanup` removes both.
 /// (The stop with `"keep"` and the start's removal of leftovers: AS-74's
 /// cases above.)
 #[test]
@@ -3554,10 +3555,13 @@ fn as78_offload_objects_through_a_crash_and_a_failed_cleanup() -> Result<()> {
     faults.disarm()?;
     let f = start_prepared(&t, f)?;
     let f = kill_with_objects(&t, f)?;
-    faults.arm(0)?;
+    faults.arm(1)?;
     let out = f.cli_config(&["cleanup"])?;
     assert!(!out.status.success(), "{}", polywan::output_text(&out));
-    assert_eq!(faults.steps(), ["remove the nftables table failed"]);
+    assert_eq!(
+        faults.steps(),
+        ["remove the group pins", "remove the nftables table failed"]
+    );
     assert!(flowtable_exists(&t)?, "left in place");
     faults.disarm()?;
     polywan::succeeded(f.cli_config(&["cleanup"])?)?;
