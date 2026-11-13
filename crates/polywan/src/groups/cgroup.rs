@@ -150,6 +150,74 @@ pub fn children(dir: &Opened) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
+/// The processes of the opened control group (its `cgroup.procs`), at
+/// most `max` of them (design note 16 D5).
+pub fn procs(dir: &Opened, max: usize) -> io::Result<Vec<u32>> {
+    use std::os::fd::AsRawFd;
+    let text = std::fs::read_to_string(format!("/proc/self/fd/{}/cgroup.procs", dir.dir.as_raw_fd()))?;
+    Ok(text.lines().filter_map(|l| l.trim().parse().ok()).take(max).collect())
+}
+
+/// A process as following reads it (design note 16 D5, C6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcInfo {
+    pub start: u64,
+    pub ppid: u32,
+    /// Its real uid.
+    pub uid: u32,
+    /// Its unified control group (`None` when it cannot be read as one).
+    pub cgroup: Option<String>,
+}
+
+/// The process `pid` now: `Ok(None)` when it does not exist. Its `stat` is
+/// read again after the other files, so that every field is that
+/// process's (another process with the same PID has another start time);
+/// its parent is the one the second read gives.
+pub fn proc_info(pid: u32) -> io::Result<Option<ProcInfo>> {
+    fn read(path: String) -> io::Result<Option<Vec<u8>>> {
+        match std::fs::read(path) {
+            Ok(b) => Ok(Some(b)),
+            // ESRCH: the process ended while it was read.
+            Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(nix::libc::ESRCH) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    let bad = || io::Error::other(format!("/proc/{pid} cannot be parsed"));
+    let Some(stat) = read(format!("/proc/{pid}/stat"))? else {
+        return Ok(None);
+    };
+    let (_, start) = stat_ppid_start(&stat).ok_or_else(bad)?;
+    let Some(status) = read(format!("/proc/{pid}/status"))? else {
+        return Ok(None);
+    };
+    let uid = parse_status_uid(&String::from_utf8_lossy(&status)).ok_or_else(bad)?;
+    let Some(cg) = read(format!("/proc/{pid}/cgroup"))? else {
+        return Ok(None);
+    };
+    let cgroup = parse_proc_cgroup(&String::from_utf8_lossy(&cg)).map(str::to_owned);
+    let Some(again) = read(format!("/proc/{pid}/stat"))? else {
+        return Ok(None);
+    };
+    match stat_ppid_start(&again) {
+        Some((ppid, s)) if s == start => Ok(Some(ProcInfo {
+            start,
+            ppid,
+            uid,
+            cgroup,
+        })),
+        Some(_) => Ok(None),
+        None => Err(bad()),
+    }
+}
+
+/// The parent PID and the start time in a `/proc/PID/stat` text (fields 4
+/// and 22; the name in parentheses may hold any byte).
+pub fn stat_ppid_start(stat: &[u8]) -> Option<(u32, u64)> {
+    let rest = stat.get(stat.iter().rposition(|b| *b == b')')? + 2..)?;
+    let fields: Vec<&str> = std::str::from_utf8(rest).ok()?.split(' ').collect();
+    Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+}
+
 /// Whether the unified hierarchy is mounted at [`ROOT`].
 pub fn unified() -> Result<(), OpenError> {
     open_root().map(drop)
@@ -368,6 +436,13 @@ mod tests {
             "64-bit inode compares in full"
         );
         assert!(designates(4242, 4242));
+    }
+
+    #[test]
+    fn d5_stat_ppid_and_start() {
+        let stat = b"4242 (a) b) S 77 4242 4242 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 123456 1 2 3";
+        assert_eq!(stat_ppid_start(stat), Some((77, 123_456)));
+        assert_eq!(stat_ppid_start(b"1 (x) S"), None);
     }
 
     #[test]

@@ -476,7 +476,7 @@ impl<K: Kernel> Task<K> {
                 tracing::warn!(
                     "the control group watcher stopped ({why}): it is created again; meanwhile ended scopes are found by a check every minute and applications by a walk every 30 s"
                 );
-                self.watch.lost();
+                self.watcher_lost();
                 self.launch_all = true;
                 false
             }
@@ -492,6 +492,9 @@ impl<K: Kernel> Task<K> {
                     if *n == 0 {
                         self.watch.released.remove(&wd);
                     }
+                    return true;
+                }
+                if self.follow_ignored(wd) {
                     return true;
                 }
                 // Its directory is gone (7.1), and what was below it.
@@ -514,8 +517,25 @@ impl<K: Kernel> Task<K> {
                 }
                 true
             }
+            Some(WatchEvent::Modified(wd)) => {
+                self.follow_modified(wd);
+                true
+            }
             Some(WatchEvent::Created { wd, name }) => {
-                if self.watch.nodes.get(&wd).is_some_and(|n| n.place.is_some()) {
+                let Some(place) = self.watch.nodes.get(&wd).and_then(|n| n.place) else {
+                    return true;
+                };
+                // A unit concerns an application group or following;
+                // another changes nothing (no pass).
+                let wanted = match place.child(&name) {
+                    Child::Node(_) => true,
+                    Child::Unit(u) => match apps::parse_unit(&name) {
+                        Some(app) => self.app_group(&app.id).is_some() || self.follows(u, &app),
+                        None => false,
+                    },
+                    Child::Not => false,
+                };
+                if wanted {
                     self.watch.created.push((wd, name));
                 }
                 true
@@ -537,12 +557,19 @@ impl<K: Kernel> Task<K> {
                             self.watch.check.insert(p);
                         } else {
                             self.app_removed(&p);
+                            self.follow_removed(&p);
                         }
                     }
                 }
                 true
             }
         }
+    }
+
+    /// The watcher stopped or could not be created.
+    pub(super) fn watcher_lost(&mut self) {
+        self.watch.lost();
+        self.follow_lost();
     }
 
     /// Releases the tree role of the directory at `path` and of every tree
@@ -598,6 +625,9 @@ impl<K: Kernel> Task<K> {
                 self.deactivate_tree().await;
             }
             self.clear_apps();
+            if !self.follow.empty() {
+                self.follow_clear().await;
+            }
             return;
         }
         if !self.watch.active {
@@ -662,6 +692,7 @@ impl<K: Kernel> Task<K> {
         if !units.is_empty() {
             units.sort();
             units.dedup_by(|a, b| a.1 == b.1);
+            self.found_candidates(&units).await;
             self.found_units(units).await;
         }
         // The fallback walk while something is not watched.

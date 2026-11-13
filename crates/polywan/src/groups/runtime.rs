@@ -507,6 +507,55 @@ pub struct Snapshot {
     /// Launches whose following cannot continue after a restart
     /// (`launch_not_followable`, FR-GRP-5).
     pub not_followable: Vec<NotFollowable>,
+    /// Scopes proven a launch's and not followed (`launch_not_followed`).
+    pub not_followed: Vec<NotFollowed>,
+    /// Scopes no launch explains (`unmatched_scope`).
+    pub unmatched: Vec<UnmatchedScope>,
+}
+
+/// A scope proven a launch's that could not be followed
+/// (`launch_not_followed`, FR-GRP-5, design note 16 D7 (c)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotFollowed {
+    pub group: GroupKey,
+    /// The launch's scope.
+    pub launch: String,
+    pub scope: String,
+    /// The process to attach (`polywan attach NAME --pid PID`).
+    pub pid: u32,
+    pub reason: NotFollowedReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotFollowedReason {
+    /// Another group's attachment stays (FR-GRP-1).
+    Conflict {
+        with: GroupKey,
+        with_cgroup: String,
+    },
+    Capacity(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for NotFollowedReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotFollowedReason::Conflict { with, with_cgroup } => {
+                write!(f, "{with_cgroup} belongs to {with}")
+            }
+            NotFollowedReason::Capacity(d) | NotFollowedReason::Failed(d) => f.write_str(d),
+        }
+    }
+}
+
+/// A scope that appeared while a launch of its user awaited following
+/// and that no launch explains (`unmatched_scope`, FR-GRP-5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmatchedScope {
+    pub uid: u32,
+    pub scope: String,
+    /// The PID its name gives (none for Snap's).
+    pub pid: Option<u32>,
 }
 
 /// A watch limit reached (design note 16 D2, C2, F8): the scopes below are
@@ -602,9 +651,16 @@ pub trait Kernel: Send + 'static {
     /// removal (16 D1: one mask for every use); returns the watch
     /// descriptor (the same for the same directory).
     fn watch(&mut self, dir: &Opened) -> io::Result<i32>;
+    /// Watches the `cgroup.events` file of `dir` for changes (16 R2-4: a
+    /// candidate's population); returns the watch descriptor.
+    fn watch_events(&mut self, dir: &Opened) -> io::Result<i32>;
     /// Removes a watch; `true` when the kernel removed it (and queued its
     /// `IN_IGNORED`).
     fn unwatch(&mut self, wd: i32) -> bool;
+    /// A process now (16 D5); `Ok(None)` when it does not exist.
+    fn process(&mut self, pid: u32) -> io::Result<Option<cgroup::ProcInfo>>;
+    /// The processes of the opened control group, at most `max`.
+    fn procs(&mut self, dir: &Opened, max: usize) -> io::Result<Vec<u32>>;
     /// The watcher's events; the error when it cannot be created.
     fn events(&mut self) -> io::Result<WatchStream>;
     /// Releases the watcher after its events stopped.
@@ -618,6 +674,8 @@ pub enum WatchEvent {
     Created { wd: i32, name: String },
     /// A sub-directory named `name` of the watched directory was removed.
     Deleted { wd: i32, name: String },
+    /// A watched `cgroup.events` file changed (16 R2-4).
+    Modified(i32),
     /// The watch ended (its directory removed).
     Ignored(i32),
     /// Events were lost.
@@ -787,6 +845,29 @@ impl Kernel for Real {
         Ok(id)
     }
 
+    fn watch_events(&mut self, dir: &Opened) -> io::Result<i32> {
+        use std::os::fd::AsRawFd;
+        let watches = self
+            .watches
+            .as_mut()
+            .ok_or_else(|| io::Error::other("the watcher is not running"))?;
+        let wd = watches.add(
+            format!("/proc/self/fd/{}/cgroup.events", dir.dir.as_raw_fd()),
+            inotify::WatchMask::MODIFY,
+        )?;
+        let id = wd.get_watch_descriptor_id();
+        self.wds.insert(id, wd);
+        Ok(id)
+    }
+
+    fn process(&mut self, pid: u32) -> io::Result<Option<cgroup::ProcInfo>> {
+        cgroup::proc_info(pid)
+    }
+
+    fn procs(&mut self, dir: &Opened, max: usize) -> io::Result<Vec<u32>> {
+        cgroup::procs(dir, max)
+    }
+
     fn stop_watching(&mut self) {
         self.watches = None;
         self.wds.clear();
@@ -811,6 +892,9 @@ impl Kernel for Real {
                 Ok(e) if e.mask.contains(EventMask::Q_OVERFLOW) => Some(WatchEvent::Overflow),
                 Ok(e) if e.mask.contains(EventMask::IGNORED) => {
                     Some(WatchEvent::Ignored(e.wd.get_watch_descriptor_id()))
+                }
+                Ok(e) if e.mask.contains(EventMask::MODIFY) => {
+                    Some(WatchEvent::Modified(e.wd.get_watch_descriptor_id()))
                 }
                 // A name that is not UTF-8 is no tree directory and no
                 // application (16 C3); a dynamic attachment's has one.
@@ -997,6 +1081,7 @@ struct Task<K: Kernel> {
     launch_all: bool,
     watch: tree::Watching,
     apps: apps::Apps,
+    follow: follow::Follow,
     /// The check of every launch attachment while one is unwatched or the
     /// watcher is not running (D6).
     sweep: Option<Instant>,
@@ -1066,6 +1151,7 @@ impl<K: Kernel> Task<K> {
             launch_all: false,
             watch: tree::Watching::default(),
             apps: apps::Apps::default(),
+            follow: follow::Follow::default(),
             sweep: None,
         }
     }
@@ -1121,7 +1207,7 @@ impl<K: Kernel> Task<K> {
                             );
                         }
                         self.watch.error = Some((e.raw_os_error(), e.to_string()));
-                        self.watch.lost();
+                        self.watcher_lost();
                     }
                     None => {}
                 }
@@ -1191,9 +1277,9 @@ impl<K: Kernel> Task<K> {
                     // What the event added: a pass that returned early may
                     // have left keys pending, which a quiet event leaves for
                     // the next pass that runs.
-                    let before = (self.launch_all, self.launch_dirty.len(), self.watch.pending(), self.watch.walk_at);
+                    let before = (self.launch_all, self.launch_dirty.len(), self.watch.pending(), self.watch.walk_at, self.follow.pending());
                     if self.on_watch_event(e) {
-                        quiet = (self.launch_all, self.launch_dirty.len(), self.watch.pending(), self.watch.walk_at) == before;
+                        quiet = (self.launch_all, self.launch_dirty.len(), self.watch.pending(), self.watch.walk_at, self.follow.pending()) == before;
                     } else {
                         events = None;
                         self.k(K::stop_watching).await;
@@ -1208,6 +1294,9 @@ impl<K: Kernel> Task<K> {
                 () = tokio::time::sleep_until(self.watch.walk_at.unwrap_or(far)), if self.watch.walk_at.is_some() => {
                     self.watch.walk_at = None;
                     self.watch.walk = true;
+                }
+                () = tokio::time::sleep_until(self.follow.next_at().unwrap_or(far)), if self.follow.next_at().is_some() => {
+                    self.follow.fire();
                 }
                 () = tokio::time::sleep_until(self.retry.unwrap_or(far)), if self.retry.is_some() => {
                     self.retry = None;
@@ -2250,6 +2339,7 @@ impl<K: Kernel> Task<K> {
     }
 
     fn snapshot(&self) -> Snapshot {
+        let (not_followed, unmatched) = self.follow_reports();
         let usable_units = self.connected();
         let mut groups = Vec::new();
         let mut services = Vec::new();
@@ -2371,6 +2461,8 @@ impl<K: Kernel> Task<K> {
             holds_own: self.holds_own.clone(),
             watch_limits: self.watch_limits(),
             not_followable: self.not_followable(),
+            not_followed,
+            unmatched,
         }
     }
 
@@ -2397,6 +2489,7 @@ impl<K: Kernel> Task<K> {
 }
 
 mod apps;
+mod follow;
 mod launch;
 mod tree;
 

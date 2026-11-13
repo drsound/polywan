@@ -93,7 +93,7 @@ pub(super) fn app_shape(path: &str, id: &str) -> bool {
 
 /// A launch attachment's scope, as its check finds it (F1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Scope {
+pub(super) enum Scope {
     /// Its recorded path holds the link's control group.
     Holds,
     /// The path is absent or holds another control group.
@@ -104,7 +104,7 @@ enum Scope {
     Unknown,
 }
 
-fn scope<K: Kernel>(k: &mut K, path: &str, pin: &Path) -> Scope {
+pub(super) fn scope<K: Kernel>(k: &mut K, path: &str, pin: &Path) -> Scope {
     match k.open(path) {
         Err(OpenError::Io(_)) => Scope::Unknown,
         Err(_) => Scope::Ended,
@@ -152,6 +152,7 @@ impl<K: Kernel> Task<K> {
         self.judge_launch_pins().await;
         self.tree_pass().await;
         self.attach_apps().await;
+        self.follow_pass().await;
         for key in std::mem::take(&mut self.watch.removing) {
             self.remove_launch(key).await;
         }
@@ -172,7 +173,6 @@ impl<K: Kernel> Task<K> {
             std::mem::take(&mut self.launch_dirty)
         };
         self.verify_launch(keys).await;
-        self.prune_reported().await;
         let unwatched = !self.watch.running || !self.watch.unwatched.is_empty() || !self.watch.unknown.is_empty();
         let pending =
             (unwatched && self.attachments.values().any(Attachment::dynamic)) || !self.watch.removing.is_empty();
@@ -337,7 +337,7 @@ impl<K: Kernel> Task<K> {
 
     /// Removes a launch attachment; one whose pin cannot be removed now is
     /// retried each minute, whatever its scope's state (Codex R4).
-    async fn remove_launch(&mut self, key: (Number, u64)) {
+    pub(super) async fn remove_launch(&mut self, key: (Number, u64)) {
         self.detach(key).await;
         if self.attachments.contains_key(&key) {
             self.watch.removing.insert(key);
@@ -597,6 +597,8 @@ impl<K: Kernel> Task<K> {
                     },
                 );
                 self.waiting.remove(&pin);
+                // A user's recorded launch awaits following again (D6).
+                self.follow_admit((group, id)).await;
             }
             Verdict::Adopt if self.attachments.get(&(group, id)).is_some_and(|a| a.pin == pin) => {
                 self.waiting.remove(&pin);
@@ -607,32 +609,6 @@ impl<K: Kernel> Task<K> {
             }
             Verdict::Remove(why) => self.drop_waiting(pin, why).await,
         }
-    }
-
-    /// The `reported` keys of launches whose scope is gone (D7 b): each
-    /// launch has its own scope, so they would only grow.
-    async fn prune_reported(&mut self) {
-        let candidates: BTreeSet<String> = self
-            .reported
-            .iter()
-            .filter(|(n, cg, _)| {
-                self.group(*n).is_some_and(GroupSpec::dynamic)
-                    && !self.attachments.values().any(|a| a.group == *n && &a.cgroup == cg)
-            })
-            .map(|(_, cg, _)| cg.clone())
-            .collect();
-        if candidates.is_empty() {
-            return;
-        }
-        let gone: BTreeSet<String> = self
-            .k(move |k| {
-                candidates
-                    .into_iter()
-                    .filter(|p| matches!(k.open(p), Err(OpenError::Gone | OpenError::BadPath)))
-                    .collect()
-            })
-            .await;
-        self.reported.retain(|(_, cg, _)| !gone.contains(cg));
     }
 
     /// A launch or `attach NAME --pid` (D3, D4): the conflicts, the
@@ -723,29 +699,7 @@ impl<K: Kernel> Task<K> {
         }
         // Another group's attachment: a launch's is verified first, it may
         // have ended (F3).
-        let nested: BTreeSet<(Number, u64)> = self
-            .attachments
-            .iter()
-            .filter(|(_, a)| a.group != g.number && a.dynamic() && cgroup::nested(&a.cgroup, &path))
-            .map(|(k, _)| *k)
-            .collect();
-        self.verify_launch(nested).await;
-        let other = self
-            .attachments
-            .values()
-            .find(|a| a.group != g.number && cgroup::nested(&a.cgroup, &path))
-            .map(|a| (a.key.clone(), a.cgroup.clone()))
-            .or_else(|| {
-                self.setup
-                    .groups
-                    .iter()
-                    .filter(|o| o.number != g.number && self.setup.usable(o))
-                    .find_map(|o| match self.resolution(o) {
-                        Some(Ok(Some(p))) if cgroup::nested(&p, &path) => Some((o.key.clone(), p)),
-                        _ => None,
-                    })
-            });
-        if let Some((with, cg)) = other {
+        if let Some((with, cg)) = self.nesting_other(g.number, &path).await {
             let how = if cg == path { "is" } else { "nests with" };
             return refused(
                 ErrorCode::InvalidScope,
@@ -923,6 +877,8 @@ impl<K: Kernel> Task<K> {
             );
         }
         let key = reused.or(fresh).expect("attached or reused");
+        // A user's launch awaits following (16 D6).
+        self.follow_admit(key).await;
         if self.recorded(key) {
             Outcome::Attached
         } else {
@@ -954,6 +910,7 @@ impl<K: Kernel> Task<K> {
             .filter_map(|(k, a)| {
                 let reason = match &a.origin {
                     Some(Origin::Launch { uid: 0, .. } | Origin::Pid | Origin::Followed { .. }) => return None,
+                    Some(Origin::Launch { .. }) if self.follow.unadmitted.contains(k) => NotFollowableReason::Bound,
                     Some(Origin::Launch { .. }) if self.recorded(*k) => return None,
                     Some(Origin::Launch { .. }) => NotFollowableReason::Unrecorded,
                     None => NotFollowableReason::RecordMissing,

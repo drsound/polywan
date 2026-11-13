@@ -19,7 +19,7 @@
 //! uid, and the dynamic attachments together at most [`DYNAMIC`], so that
 //! `unit` groups keep [`CAPACITY`]` - `[`DYNAMIC`] places.
 
-use super::super::apps::{self as names, Parsed};
+use super::super::apps::{self as names, App, Parsed};
 use super::super::launch::{Caller, pid_target};
 use super::*;
 use crate::doc::ErrorCode;
@@ -57,9 +57,17 @@ pub struct Apps {
     pub overflowed: BTreeSet<u32>,
 }
 
+/// The application a unit's name gives, if any.
+pub fn parse_unit(name: &str) -> Option<App> {
+    match names::parse(name) {
+        Parsed::App(a) => Some(a),
+        _ => None,
+    }
+}
+
 impl<K: Kernel> Task<K> {
     /// The usable `application` group with this id.
-    fn app_group(&self, id: &str) -> Option<&GroupSpec> {
+    pub(super) fn app_group(&self, id: &str) -> Option<&GroupSpec> {
         self.setup
             .groups
             .iter()
@@ -236,31 +244,7 @@ impl<K: Kernel> Task<K> {
             }
             Err(_) => return self.drop_want(path),
         }
-        // Another group's attachment: a dynamic one is verified first (it
-        // may have ended).
-        let nested: BTreeSet<(Number, u64)> = self
-            .attachments
-            .iter()
-            .filter(|(_, a)| a.group != g.number && a.dynamic() && cgroup::nested(&a.cgroup, path))
-            .map(|(k, _)| *k)
-            .collect();
-        self.verify_launch(nested).await;
-        let other = self
-            .attachments
-            .values()
-            .find(|a| a.group != g.number && cgroup::nested(&a.cgroup, path))
-            .map(|a| (a.key.clone(), a.cgroup.clone()))
-            .or_else(|| {
-                self.setup
-                    .groups
-                    .iter()
-                    .filter(|o| o.number != g.number && self.setup.usable(o))
-                    .find_map(|o| match self.resolution(o) {
-                        Some(Ok(Some(p))) if cgroup::nested(&p, path) => Some((o.key.clone(), p)),
-                        _ => None,
-                    })
-            });
-        if let Some((with, with_cgroup)) = other {
+        if let Some((with, with_cgroup)) = self.nesting_other(g.number, path).await {
             self.apps.conflicts.insert(
                 path.to_owned(),
                 Conflict {
@@ -289,6 +273,33 @@ impl<K: Kernel> Task<K> {
                 self.drop_want(path);
             }
         }
+    }
+
+    /// Another group's attachment or resolved control group that is the
+    /// control group at `path` or nests with it (FR-GRP-1); a dynamic
+    /// attachment is verified first, it may have ended (15 F3).
+    pub(super) async fn nesting_other(&mut self, number: Number, path: &str) -> Option<(GroupKey, String)> {
+        let nested: BTreeSet<(Number, u64)> = self
+            .attachments
+            .iter()
+            .filter(|(_, a)| a.group != number && a.dynamic() && cgroup::nested(&a.cgroup, path))
+            .map(|(k, _)| *k)
+            .collect();
+        self.verify_launch(nested).await;
+        self.attachments
+            .values()
+            .find(|a| a.group != number && cgroup::nested(&a.cgroup, path))
+            .map(|a| (a.key.clone(), a.cgroup.clone()))
+            .or_else(|| {
+                self.setup
+                    .groups
+                    .iter()
+                    .filter(|o| o.number != number && self.setup.usable(o))
+                    .find_map(|o| match self.resolution(o) {
+                        Some(Ok(Some(p))) if cgroup::nested(&p, path) => Some((o.key.clone(), p)),
+                        _ => None,
+                    })
+            })
     }
 
     /// Whether a pin found at the start and not judged yet may designate
