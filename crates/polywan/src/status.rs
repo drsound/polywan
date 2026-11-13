@@ -67,10 +67,55 @@ pub struct GroupsStatus {
     /// The registered services (FR-GRP-2).
     pub services: Vec<ServiceStatus>,
     /// The launches not followed and not followable, and the unmatched
-    /// scopes (FR-GRP-5; package 16).
-    pub launches_not_followed: Vec<String>,
-    pub launches_not_followable: Vec<String>,
-    pub unmatched_scopes: Vec<String>,
+    /// scopes (FR-GRP-5).
+    pub launches_not_followed: Vec<LaunchNotFollowed>,
+    pub launches_not_followable: Vec<LaunchNotFollowable>,
+    pub unmatched_scopes: Vec<UnmatchedScope>,
+}
+
+/// A scope proven a launch's that PolyWAN could not attach to the
+/// launch's group (FR-GRP-5); tried again while it lives.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LaunchNotFollowed {
+    /// The launcher group's key.
+    pub group: String,
+    pub uid: u32,
+    /// The launch scope's control group.
+    pub launch: String,
+    /// The scope the launched program moved to.
+    pub scope: String,
+    /// The process to attach by hand (`polywan attach NAME --pid PID`).
+    pub pid: u32,
+    pub reason: crate::doc::AttachmentFailure,
+    pub detail: String,
+}
+
+/// A launch whose moved programs are not followed now
+/// (`record_missing`, `bound`) or would not be after a restart of the
+/// daemon (`unrecorded`) (FR-GRP-5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LaunchNotFollowable {
+    /// The launcher group's key.
+    pub group: String,
+    /// The launch scope's control group.
+    pub launch: String,
+    /// `unrecorded`, `record_missing` or `bound`.
+    pub reason: &'static str,
+}
+
+/// A scope that appeared while a launch of its user awaited following and
+/// that no launch explains (FR-GRP-5), shown for 10 min.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UnmatchedScope {
+    pub uid: u32,
+    /// Its control group.
+    pub scope: String,
+    /// The PID its name gives (absent for a Snap scope).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
 }
 
 /// The availability test's result, with the invocation that produced it.

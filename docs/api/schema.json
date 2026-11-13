@@ -1978,14 +1978,14 @@
         },
         "launches_not_followable": {
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/LaunchNotFollowable"
           },
           "type": "array"
         },
         "launches_not_followed": {
-          "description": "The launches not followed and not followable, and the unmatched\nscopes (FR-GRP-5; package 16).",
+          "description": "The launches not followed and not followable, and the unmatched\nscopes (FR-GRP-5).",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/LaunchNotFollowed"
           },
           "type": "array"
         },
@@ -1998,7 +1998,7 @@
         },
         "unmatched_scopes": {
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/UnmatchedScope"
           },
           "type": "array"
         }
@@ -2275,6 +2275,73 @@
       },
       "required": [
         "result"
+      ],
+      "type": "object"
+    },
+    "LaunchNotFollowable": {
+      "description": "A launch whose moved programs are not followed now\n(`record_missing`, `bound`) or would not be after a restart of the\ndaemon (`unrecorded`) (FR-GRP-5).",
+      "properties": {
+        "group": {
+          "description": "The launcher group's key.",
+          "type": "string"
+        },
+        "launch": {
+          "description": "The launch scope's control group.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "`unrecorded`, `record_missing` or `bound`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "group",
+        "launch",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "LaunchNotFollowed": {
+      "description": "A scope proven a launch's that PolyWAN could not attach to the\nlaunch's group (FR-GRP-5); tried again while it lives.",
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "group": {
+          "description": "The launcher group's key.",
+          "type": "string"
+        },
+        "launch": {
+          "description": "The launch scope's control group.",
+          "type": "string"
+        },
+        "pid": {
+          "description": "The process to attach by hand (`polywan attach NAME --pid PID`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "$ref": "#/$defs/AttachmentFailure"
+        },
+        "scope": {
+          "description": "The scope the launched program moved to.",
+          "type": "string"
+        },
+        "uid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "group",
+        "uid",
+        "launch",
+        "scope",
+        "pid",
+        "reason",
+        "detail"
       ],
       "type": "object"
     },
@@ -3966,6 +4033,34 @@
         "manager_unreachable"
       ],
       "type": "string"
+    },
+    "UnmatchedScope": {
+      "description": "A scope that appeared while a launch of its user awaited following and\nthat no launch explains (FR-GRP-5), shown for 10 min.",
+      "properties": {
+        "pid": {
+          "description": "The PID its name gives (absent for a Snap scope).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scope": {
+          "description": "Its control group.",
+          "type": "string"
+        },
+        "uid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "uid",
+        "scope"
+      ],
+      "type": "object"
     },
     "UplinkResetAnswer": {
       "description": "One uplink's part of a reset: a configured uplink, or a reserved id by\nits key. A dry run lists its candidates, at most 10 000, and the number\nnot listed; `counts.selected` is their total.",

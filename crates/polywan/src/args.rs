@@ -58,6 +58,26 @@ pub enum Command {
     },
     /// Print the commented example configuration that the packages install.
     GenerateConfig,
+    /// List the machine's network interfaces, with the line that
+    /// identifies each in the configuration (read-only, no daemon needed).
+    Interfaces {
+        /// Print the listing as one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// The configuration read for the roles.
+        #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH, hide = true)]
+        config: PathBuf,
+    },
+    /// List the applications running in the users' sessions, with the id
+    /// to write as `application` (read-only, no daemon needed).
+    Applications {
+        /// Print the listing as one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// The status socket asked for the groups attached.
+        #[arg(long, value_name = "PATH", default_value = config::DEFAULT_STATUS_SOCKET, hide = true)]
+        socket: PathBuf,
+    },
     /// Print the nftables ruleset that the managed firewall mode installs.
     ExportNft {
         /// The configuration file.

@@ -39,6 +39,7 @@ pub mod hooks;
 pub mod identify;
 pub mod identity;
 pub mod inbox;
+pub mod interfaces;
 pub mod localnet;
 pub mod mail;
 pub mod managers;

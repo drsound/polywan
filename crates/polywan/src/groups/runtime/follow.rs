@@ -1037,6 +1037,7 @@ impl<K: Kernel> Task<K> {
                     if let Some(g) = self.group(launch.0) {
                         not.push(NotFollowed {
                             group: g.key.clone(),
+                            uid: r.uid,
                             launch: launch_scope.clone(),
                             scope: path.clone(),
                             pid: *pid,

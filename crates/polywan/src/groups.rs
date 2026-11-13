@@ -4,6 +4,7 @@
 //! ([`avail`]) and the TCX programs that the offload's traffic-control
 //! reading cannot see ([`tcx`]).
 
+pub mod applications;
 pub mod apps;
 pub mod avail;
 pub mod cgroup;

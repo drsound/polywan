@@ -1576,6 +1576,44 @@ fn as91_applications_are_attached_by_their_id() -> Result<()> {
     )?;
     wait_attached(&t, f, key, &dbus)?;
     assert_through(&t, &dbus, Uplink::B, "a D-Bus-activated application")?;
+    // AS-99: `polywan applications`, run by the user, lists what the
+    // daemon attaches, with the groups from the status socket, and the
+    // unparsed name apart (the host's namespace: `ip netns exec` hides the
+    // control group mount).
+    let out = as_user(user, &public_polywan(&t)?.display().to_string())
+        .args(["applications", "--json", "--socket"])
+        .arg(f.status_socket())
+        .output()?;
+    anyhow::ensure!(out.status.success(), "applications: {} {}", out.status, stderr(&out));
+    let l: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let entry = |cg: &str| {
+        l["applications"]
+            .as_array()
+            .and_then(|a| a.iter().find(|u| u["cgroup"] == cg).cloned())
+            .unwrap_or_default()
+    };
+    for (cg, id, group) in [
+        (&scope, "org.test.App", key),
+        (&escaped, "foo-bar", "application:foo-bar"),
+        (&dbus, "org.test.App", key),
+    ] {
+        let e = entry(cg);
+        anyhow::ensure!(
+            e["id"] == id && e["group"] == group && e["uid"] == uid && e["kind"] == "systemd",
+            "{cg}: {e} in {l}"
+        );
+    }
+    anyhow::ensure!(
+        entry(&separated)["id"] == "bar" && entry(&separated).get("group").is_none(),
+        "{l}"
+    );
+    anyhow::ensure!(
+        l["groups_known"] == true
+            && l["unparsed"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|u| u["cgroup"] == unparsed.as_str())),
+        "{l}"
+    );
     // The manager restarted (N5).
     drop((s1, s2, s3, s4));
     testbed::netns::host("systemctl", ["restart", &format!("user@{uid}.service")])?;
@@ -1812,9 +1850,27 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
     let mut c = as_user(user, "sh");
     c.args(["-c", &mv("app-u-$$.scope")]);
     let unrelated = Running(c.spawn()?);
-    f.wait_log(&t, "no launch explains it", 2, Duration::from_secs(10))
-        .with_context(|| log_tail(f))?;
+    let unmatched = |s: &serde_json::Value, part: &str| {
+        s["groups"]["unmatched_scopes"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|u| u["scope"].as_str().is_some_and(|x| x.contains(part)) && u["uid"] == uid)
+        })
+    };
+    f.wait_status(
+        &t,
+        "the lost chains listed as unmatched",
+        Duration::from_secs(10),
+        |s| unmatched(s, "/app-w-") && unmatched(s, "/app-u-") && has_finding(s, "unmatched_scope"),
+    )
+    .with_context(|| log_tail(f))?;
     let s = f.status()?;
+    anyhow::ensure!(
+        s["groups"]["launches_not_followed"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "an unproven chain is never a launch's: {}",
+        s["groups"]
+    );
     anyhow::ensure!(
         attached_like(&s, "/app-w-").is_none() && attached_like(&s, "/app-u-").is_none(),
         "lost chains are never followed: {}",
@@ -1827,23 +1883,129 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
 
 /// AS-91 (FR-GRP-5, FR-API-3): a launch whose record cannot be written is
 /// still acknowledged, its program runs marked, and the launcher warns
-/// that its following cannot continue after a restart.
+/// that its following cannot continue after a restart; where the user has
+/// a message bus, a user's launch is listed as not followable
+/// (`unrecorded`) while the record cannot be written.
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as91_a_launch_whose_record_cannot_be_written_is_acknowledged() -> Result<()> {
     let t = build();
-    let f = &mut start_launchers(&t, &config(&[launcher_policy("web", "web", "b", "block")]), "root")?;
+    let user = test_user()?;
+    let _manager = UserManager::start(user.0)?;
+    let f = &mut start_launchers(&t, &config(&[launcher_policy("web", "web", "b", "block")]), "p15u")?;
     // The record's atomic replacement fails on a directory at its path.
     let record = t.polywan_dir().join("attachments.json");
     let _ = fs::remove_file(&record);
     fs::create_dir(&record)?;
-    let out = launch(&t, f, None, &[], "web", &connect_program(&t)?)?;
-    let seen = uplinks_in(&out);
-    let ok = out.status.success()
-        && !seen.is_empty()
-        && seen.iter().all(|u| *u == Some(Uplink::B))
-        && stderr(&out).contains("could not record this launch");
+    let checked = (|| -> Result<()> {
+        let out = launch(&t, f, None, &[], "web", &connect_program(&t)?)?;
+        let seen = uplinks_in(&out);
+        anyhow::ensure!(
+            out.status.success()
+                && !seen.is_empty()
+                && seen.iter().all(|u| *u == Some(Uplink::B))
+                && stderr(&out).contains("could not record this launch"),
+            "{seen:?} ({}): {}",
+            out.status,
+            stderr(&out)
+        );
+        let bus = Path::new("/run/user").join(user.0.to_string()).join("bus");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !bus.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !bus.exists() {
+            return Ok(());
+        }
+        let (sleeper, scope) = launch_sleeper(&t, f, Some(user), "web")?;
+        f.wait_status(
+            &t,
+            "the user's launch listed as not followable",
+            Duration::from_secs(10),
+            |s| {
+                s["groups"]["launches_not_followable"].as_array().is_some_and(|a| {
+                    a.iter().any(|n| {
+                        n["launch"] == scope.as_str() && n["reason"] == "unrecorded" && n["group"] == "launcher:web"
+                    })
+                }) && has_finding(s, "launch_not_followable")
+            },
+        )
+        .with_context(|| log_tail(f))?;
+        drop(sleeper);
+        Ok(())
+    })();
     fs::remove_dir(&record)?;
-    anyhow::ensure!(ok, "{seen:?} ({}): {}", out.status, stderr(&out));
+    checked
+}
+
+/// AS-99 (`polywan interfaces`, design note 16 D10), in the router's
+/// namespace, without the daemon: the uplinks and the downlink with the
+/// roles the configuration gives them and `interface = "…"` (veth devices
+/// have no permanent address), a bridge, a VLAN, a WireGuard device and a
+/// dummy device with a locally administered address and an IP address,
+/// each with its kind; the main table's default route through its uplink.
+/// The permanent-address cells (a randomised Wi-Fi address, a dock) need
+/// hardware: recorded on the test laptop.
+#[test]
+#[ignore = "needs root: run with tests/vm/run-suite.sh"]
+fn as99_interfaces_list_kinds_roles_and_identities() -> Result<()> {
+    let t = build();
+    let f = t.prepare_polywan(&config(&[]))?;
+    let r = t.ns(Node::Router);
+    r.ip("link add pwbr0 type bridge")?;
+    r.ip("link add link wana name wana.7 type vlan id 7")?;
+    r.ip("link add pwd0 address 06:11:22:33:44:55 type dummy")?;
+    r.ip("addr add 198.51.100.9/32 dev pwd0")?;
+    r.ip("link set pwd0 up")?;
+    let wireguard = r.ip("link add pwwg0 type wireguard").is_ok();
+    r.ip("route replace default via 198.18.0.1 dev wana metric 7").ok();
+    let config = f.config.display().to_string();
+    let out = f.cli(&["interfaces", "--json", "--config", &config])?;
+    anyhow::ensure!(out.status.success(), "interfaces: {} {}", out.status, stderr(&out));
+    let l: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let by = |n: &str| {
+        l["interfaces"]
+            .as_array()
+            .and_then(|a| a.iter().find(|i| i["name"] == n).cloned())
+            .unwrap_or_default()
+    };
+    anyhow::ensure!(l["config"]["state"] == "read", "{l}");
+    let wana = by("wana");
+    anyhow::ensure!(
+        wana["role"] == "uplink a" && wana["line"] == "interface = \"wana\"" && wana["kind"] == "other",
+        "wana: {wana}"
+    );
+    anyhow::ensure!(by("lan")["role"] == "downlink", "lan: {}", by("lan"));
+    anyhow::ensure!(by("pwbr0")["kind"] == "bridge", "{}", by("pwbr0"));
+    anyhow::ensure!(by("wana.7")["kind"] == "vlan", "{}", by("wana.7"));
+    if wireguard {
+        anyhow::ensure!(by("pwwg0")["kind"] == "wireguard", "{}", by("pwwg0"));
+    }
+    let d = by("pwd0");
+    anyhow::ensure!(
+        d["kind"] == "other"
+            && d["kernel_kind"] == "dummy"
+            && d["address"] == "06:11:22:33:44:55"
+            && d["address_note"] == "no_permanent_address"
+            && d["addresses"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == "198.51.100.9/32")),
+        "pwd0: {d}"
+    );
+    // The default routes of main through an uplink, if the topology has one.
+    let routes = r.ip("-4 route show table main default")?;
+    if routes.contains("dev wana") {
+        anyhow::ensure!(
+            wana["default_routes"].as_array().is_some_and(|a| !a.is_empty()),
+            "wana's default route: {wana} ({routes})"
+        );
+    }
+    // The text names the kinds and the lines.
+    let text = f.cli(&["interfaces", "--config", &config])?;
+    let text = String::from_utf8_lossy(&text.stdout);
+    anyhow::ensure!(
+        text.contains("pwbr0  bridge") && text.contains("to identify it: interface = \"wana\""),
+        "{text}"
+    );
     Ok(())
 }

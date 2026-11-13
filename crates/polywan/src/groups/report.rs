@@ -2,13 +2,21 @@
 //! FR-GRP-2): the status section of FR-API-6, the findings of FR-API-8,
 //! the `group_attachment_failed` events and the metrics' numbers.
 
+use crate::doc::AttachmentFailure;
 use crate::doc::finding::logged;
 use crate::doc::{Code, Finding, Object, ObjectKind, Severity, UnattachedReason};
 use crate::events::{EventBody, NewEvent};
-use crate::status::{AttachedCgroup, GroupStatus, GroupsAvailability, GroupsStatus, ServiceStatus};
+use crate::model::GroupKey;
+use crate::status::{
+    AttachedCgroup, GroupStatus, GroupsAvailability, GroupsStatus, LaunchNotFollowable, LaunchNotFollowed,
+    ServiceStatus, UnmatchedScope,
+};
 
 use super::manager::Link;
-use super::runtime::{Availability, Failure, ServiceAttachment, Snapshot};
+use super::runtime::{
+    Availability, Failure, LimitCause, NotFollowableReason, NotFollowed, NotFollowedReason, ServiceAttachment,
+    Snapshot, WatchLimit,
+};
 
 /// The degradation reasons the groups' findings can raise.
 pub const DEGRADING: [Code; 5] = [
@@ -86,7 +94,103 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
                 }
             })
             .collect(),
-        ..GroupsStatus::default()
+        launches_not_followed: s
+            .not_followed
+            .iter()
+            .map(|n| {
+                let (reason, detail) = failure_of(&n.reason);
+                LaunchNotFollowed {
+                    group: n.group.to_string(),
+                    uid: n.uid,
+                    launch: shown(&n.launch),
+                    scope: shown(&n.scope),
+                    pid: n.pid,
+                    reason,
+                    detail: shown(&detail),
+                }
+            })
+            .collect(),
+        launches_not_followable: s
+            .not_followable
+            .iter()
+            .map(|n| LaunchNotFollowable {
+                group: n.group.to_string(),
+                launch: shown(&n.cgroup),
+                reason: match n.reason {
+                    NotFollowableReason::Unrecorded => "unrecorded",
+                    NotFollowableReason::RecordMissing => "record_missing",
+                    NotFollowableReason::Bound => "bound",
+                },
+            })
+            .collect(),
+        unmatched_scopes: s
+            .unmatched
+            .iter()
+            .map(|u| UnmatchedScope {
+                uid: u.uid,
+                scope: shown(&u.scope),
+                pid: u.pid,
+            })
+            .collect(),
+    }
+}
+
+/// A not-followed reason as `group_attachment_failed`'s reasons, with its
+/// detail.
+fn failure_of(r: &NotFollowedReason) -> (AttachmentFailure, String) {
+    match r {
+        NotFollowedReason::Conflict { .. } => (AttachmentFailure::GroupConflict, r.to_string()),
+        NotFollowedReason::Capacity(d) => (AttachmentFailure::Capacity, d.clone()),
+        NotFollowedReason::Failed(d) => (AttachmentFailure::KernelError, d.clone()),
+    }
+}
+
+/// A control group path or a text built from one, as the status, the
+/// findings and the events publish it: a user can name a slice of their
+/// manager anything (`mkdir`), so control and invisible characters become
+/// spaces (design note 16, C3).
+fn shown(s: &str) -> String {
+    crate::doc::printable(s, 4096)
+}
+
+/// The unit's name of a control group path (its last component), shown.
+fn unit_of(cgroup: &str) -> String {
+    shown(cgroup.rsplit('/').next().unwrap_or(cgroup))
+}
+
+/// A launcher group's name, as `polywan attach` takes it.
+fn launcher_of(key: &GroupKey) -> String {
+    match key {
+        GroupKey::Launcher(n) => n.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The remedy shared by the following findings.
+fn attach_remedy(key: &GroupKey, pid: Option<u32>) -> String {
+    let pid = pid.map_or_else(|| "PID".to_owned(), |p| p.to_string());
+    format!("polywan attach {} --pid {pid}", launcher_of(key))
+}
+
+/// What a watch limit means, with its remedy first.
+fn limit_text(l: &WatchLimit) -> String {
+    let user = l.uid.map(|u| format!(" (user {u})")).unwrap_or_default();
+    match &l.cause {
+        LimitCause::KernelWatches => format!(
+            "raise fs.inotify.max_user_watches (sysctl, and a file in /etc/sysctl.d to keep it): the kernel refused a watch{user}, its limit being shared by every program of root"
+        ),
+        LimitCause::Descriptors => format!(
+            "raise fs.inotify.max_user_instances (sysctl) or PolyWAN's descriptor limit (LimitNOFILE= in polywan.service): a watcher or a directory could not be opened{user}"
+        ),
+        LimitCause::ManagerQuota => format!(
+            "nothing to set: a user manager{user} has more slices of applications than the {} PolyWAN watches per user",
+            super::runtime::PER_MANAGER
+        ),
+        LimitCause::TreeBound => format!(
+            "nothing to set: PolyWAN watches at most {} control groups of user managers{user}",
+            super::runtime::TREE_BOUND
+        ),
+        LimitCause::Other(e) => format!("check the kernel log if it lasts: a watch failed{user} ({e})"),
     }
 }
 
@@ -271,6 +375,113 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             ServiceAttachment::Attached | ServiceAttachment::Stopped => {}
         }
     }
+    if !s.watch_limits.is_empty() {
+        let causes: Vec<String> = s.watch_limits.iter().map(limit_text).collect();
+        v.extend(logged(Finding::new(
+            Code::ScopeWatchLimit,
+            Severity::Warning,
+            Object::daemon(),
+            "applications and moved programs may be put in their groups up to 30 s late: a watch limit is reached"
+                .to_owned(),
+            format!(
+                "{}. Until then PolyWAN looks for the scopes it cannot watch every 30 s, so an application group or a launch's moved program is attached up to 30 s after it starts, and sockets created before are not marked.",
+                capitalised(&causes.join("; "))
+            ),
+            since.clone(),
+        )));
+    }
+    for n in &s.not_followable {
+        let unit = unit_of(&n.cgroup);
+        let remedy = attach_remedy(&n.group, None);
+        let (summary, detail) = match n.reason {
+            NotFollowableReason::Unrecorded => (
+                format!(
+                    "launch {unit} in group {}: its moved programs will not be followed after a restart of PolyWAN",
+                    n.group
+                ),
+                format!(
+                    "Nothing to do while PolyWAN runs; free space in /run, or fix the runtime directory, if this lasts. PolyWAN follows this launch's programs now, but could not write the record that keeps following them across a restart ({}); it writes it again at the next change. After a restart, a program of this launch that moves to a scope of its own (as Chromium, Electron and Snap applications do) is attached by hand: {remedy}.",
+                    s.record_error.as_deref().unwrap_or("the write failed")
+                ),
+            ),
+            NotFollowableReason::RecordMissing => (
+                format!(
+                    "launch {unit} in group {}: its moved programs are not followed",
+                    n.group
+                ),
+                format!(
+                    "Attach by hand a program of this launch that moves to a scope of its own (as Chromium, Electron and Snap applications do): {remedy}, or launch it again. PolyWAN found this attachment at its start without its record, so it cannot prove which moved programs come from it, and never guesses; the control group itself stays in its group. An attachment made with polywan attach --pid is listed the same way after such a start, although it is never followed."
+                ),
+            ),
+            NotFollowableReason::Bound => (
+                format!(
+                    "launch {unit} in group {}: its moved programs are not followed, too many launches await following",
+                    n.group
+                ),
+                format!(
+                    "Attach by hand a program of this launch that moves to a scope of its own (as Chromium, Electron and Snap applications do): {remedy}. PolyWAN keeps what following needs for {} launches per user and {} in all, and this launch came once they were reached. The launch scope itself stays in its group.",
+                    super::runtime::RETAIN_PER_UID,
+                    super::runtime::RETAIN
+                ),
+            ),
+        };
+        v.extend(logged(Finding::new(
+            Code::LaunchNotFollowable,
+            Severity::Warning,
+            Object::new(ObjectKind::Launch, &unit),
+            summary,
+            detail,
+            since.clone(),
+        )));
+    }
+    for n in &s.not_followed {
+        let launch = unit_of(&n.launch);
+        let scope = unit_of(&n.scope);
+        let remedy = attach_remedy(&n.group, Some(n.pid));
+        let why = match &n.reason {
+            NotFollowedReason::Conflict { with, with_cgroup } => format!(
+                "its scope {with_cgroup} is already in group {with}, which stays (one control group, one group): keep one of the two policies if the program must follow this group's, then"
+            ),
+            NotFollowedReason::Capacity(d) => {
+                format!("PolyWAN's bound on attachments is reached ({d}): end some launches, then")
+            }
+            NotFollowedReason::Failed(d) => {
+                format!("the kernel refused the attachment ({d}): check the kernel log, then")
+            }
+        };
+        v.extend(logged(Finding::new(
+            Code::LaunchNotFollowed,
+            Severity::Warning,
+            Object::new(ObjectKind::Launch, &launch),
+            format!(
+                "a program of launch {launch} moved to {scope} and is not in group {}: its connections do not follow the group's policies",
+                n.group
+            ),
+            shown(&format!(
+                "Attach it by hand if it must: {why} run {remedy}. The program (PID {}) moved out of its launch scope to a scope of its own, as Chromium, Electron and Snap applications do; PolyWAN proved it comes from the launch but could not attach {}. PolyWAN keeps trying with growing intervals up to a minute while the scope lives.",
+                n.pid, n.scope
+            )),
+            since.clone(),
+        )));
+    }
+    for u in &s.unmatched {
+        let scope = unit_of(&u.scope);
+        let pid = u.pid.map_or_else(|| "PID".to_owned(), |p| p.to_string());
+        v.extend(logged(Finding::new(
+            Code::UnmatchedScope,
+            Severity::Info,
+            Object::new(ObjectKind::Scope, &scope),
+            format!(
+                "{scope} of user {} appeared while a launch of that user awaited following, and no launch explains it",
+                u.uid
+            ),
+            format!(
+                "If it is a program you launched in a group, attach it: polywan attach NAME --pid {pid}{}. It may also be an unrelated application of the same user. PolyWAN does not attach it, because the program is not proven to come from a launch (its launcher may have exited before it moved); shown for 10 minutes.",
+                if u.pid.is_none() { " (a process of the scope)" } else { "" }
+            ),
+            since.clone(),
+        )));
+    }
     if !s.foreign.is_empty() {
         v.extend(logged(Finding::new(
             Code::ForeignBpfPin,
@@ -343,6 +554,46 @@ pub fn event(f: &Failure) -> NewEvent {
         message,
     )
     .object(Object::group(&f.key.to_string()))
+}
+
+/// The `launch_not_followed` events of the scopes `new` reports as not
+/// followed that `old` did not (FR-EV-1): once per scope while it is
+/// reported.
+pub fn not_followed_events(old: &Snapshot, new: &Snapshot) -> Vec<NewEvent> {
+    let known = |n: &NotFollowed| {
+        old.not_followed
+            .iter()
+            .any(|o| o.scope == n.scope && o.launch == n.launch)
+    };
+    new.not_followed
+        .iter()
+        .filter(|n| !known(n))
+        .map(|n| {
+            NewEvent::new(
+                EventBody::LaunchNotFollowed {
+                    launcher: Some(launcher_of(&n.group)),
+                    uid: Some(n.uid),
+                    scope: Some(shown(&n.scope)),
+                },
+                shown(&format!(
+                    "the scope {} of launch {} in group {} is not followed ({}); attach it with {}",
+                    unit_of(&n.scope),
+                    unit_of(&n.launch),
+                    n.group,
+                    n.reason,
+                    attach_remedy(&n.group, Some(n.pid))
+                )),
+            )
+            .object(Object::new(ObjectKind::Launch, &unit_of(&n.launch)))
+            .code(
+                Code::LaunchNotFollowed,
+                match n.reason {
+                    NotFollowedReason::Conflict { .. } => vec![Code::GroupConflict],
+                    _ => Vec::new(),
+                },
+            )
+        })
+        .collect()
 }
 
 /// Whether the system manager connection is lost while `unit` groups need
@@ -446,5 +697,137 @@ mod tests {
         let f = findings(&s, "");
         assert_eq!(f[0].code(), Code::GroupsUnavailable);
         assert!(f[0].summary().contains("system message bus"));
+    }
+
+    /// FR-GRP-4, FR-GRP-5: the watch limits, the launches not followable
+    /// and not followed and the unmatched scopes reach the status, the
+    /// findings (one per object) and, for a scope newly not followed, one
+    /// event.
+    #[test]
+    fn fr_grp_5_following_reaches_the_status_findings_and_events() {
+        use crate::groups::runtime::{NotFollowable, UnmatchedScope as Unmatched};
+        let web = GroupKey::Launcher("web".into());
+        let m = "/user.slice/user-1000.slice/user@1000.service/app.slice";
+        let launch = format!("{m}/polywan-launch-web-1.scope");
+        let moved = NotFollowed {
+            group: web.clone(),
+            uid: 1000,
+            launch: launch.clone(),
+            scope: format!("{m}/app-chr-42.scope"),
+            pid: 42,
+            reason: NotFollowedReason::Conflict {
+                with: GroupKey::Application("chr".into()),
+                with_cgroup: format!("{m}/app-chr-42.scope"),
+            },
+        };
+        let s = Snapshot {
+            watch_limits: vec![
+                WatchLimit {
+                    uid: None,
+                    cause: LimitCause::KernelWatches,
+                },
+                WatchLimit {
+                    uid: Some(1000),
+                    cause: LimitCause::ManagerQuota,
+                },
+            ],
+            not_followable: vec![
+                NotFollowable {
+                    group: web.clone(),
+                    cgroup: launch.clone(),
+                    reason: NotFollowableReason::Unrecorded,
+                },
+                NotFollowable {
+                    group: web.clone(),
+                    cgroup: format!("{m}/polywan-launch-web-2.scope"),
+                    reason: NotFollowableReason::RecordMissing,
+                },
+            ],
+            not_followed: vec![moved.clone()],
+            unmatched: vec![
+                Unmatched {
+                    uid: 1000,
+                    scope: format!("{m}/app-x-7.scope"),
+                    pid: Some(7),
+                },
+                Unmatched {
+                    uid: 1000,
+                    scope: format!("{m}/snap.a.b-0f0e0d0c-0b0a-0908-0706-050403020100.scope"),
+                    pid: None,
+                },
+            ],
+            ..Snapshot::default()
+        };
+        let f = findings(&s, "");
+        let codes: Vec<Code> = f.iter().map(Finding::code).collect();
+        assert_eq!(
+            codes,
+            vec![
+                Code::ScopeWatchLimit,
+                Code::LaunchNotFollowable,
+                Code::LaunchNotFollowable,
+                Code::LaunchNotFollowed,
+                Code::UnmatchedScope,
+                Code::UnmatchedScope
+            ]
+        );
+        let json: Vec<serde_json::Value> = f.iter().map(|x| serde_json::to_value(x).unwrap()).collect();
+        assert!(
+            json[0]["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("Raise fs.inotify.max_user_watches")
+        );
+        assert!(json[0]["detail"].as_str().unwrap().contains("(user 1000)"));
+        assert_eq!(json[1]["object"]["kind"], "launch");
+        assert_eq!(json[1]["object"]["name"], "polywan-launch-web-1.scope");
+        assert!(
+            json[3]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("polywan attach web --pid 42")
+        );
+        assert_eq!(json[4]["object"]["kind"], "scope");
+        assert_eq!(json[4]["severity"], "info");
+        assert!(
+            json[5]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("--pid PID (a process of the scope)")
+        );
+        assert!(f.iter().all(|x| !DEGRADING.contains(&x.code())), "none degrades");
+
+        let st = serde_json::to_value(status(&s)).unwrap();
+        assert_eq!(st["launches_not_followed"][0]["reason"], "group_conflict");
+        assert_eq!(st["launches_not_followed"][0]["pid"], 42);
+        assert_eq!(st["launches_not_followable"][1]["reason"], "record_missing");
+        assert_eq!(st["unmatched_scopes"][0]["pid"], 7);
+        assert!(st["unmatched_scopes"][1].get("pid").is_none());
+
+        // One event when the scope is first reported, none while it stays.
+        let none = Snapshot::default();
+        let e = not_followed_events(&none, &s);
+        assert_eq!(e.len(), 1);
+        assert!(not_followed_events(&s, &s).is_empty());
+        let v = serde_json::to_value(&e[0].body).unwrap();
+        assert_eq!(v["launcher"], "web");
+        assert_eq!(v["uid"], 1000);
+
+        // A slice a user named with control characters is published
+        // without them (C3).
+        let odd = Snapshot {
+            unmatched: vec![Unmatched {
+                uid: 1000,
+                scope: format!("{m}/x\u{1b}[2J.slice/app-x-7.scope"),
+                pid: Some(7),
+            }],
+            ..Snapshot::default()
+        };
+        assert!(!status(&odd).unmatched_scopes[0].scope.contains('\u{1b}'));
+        assert!(
+            findings(&odd, "")
+                .iter()
+                .all(|f| !serde_json::to_string(f).unwrap().contains("\\u001b"))
+        );
     }
 }

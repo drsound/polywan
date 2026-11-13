@@ -7287,6 +7287,8 @@ impl Daemon {
         for f in &p.new_failures {
             self.pending_events.push(report::event(f));
         }
+        self.pending_events
+            .extend(report::not_followed_events(&self.groups_view, &p.snapshot));
         if report::manager_lost(&p.snapshot) && !report::manager_lost(&self.groups_view) {
             warn!(
                 "the system manager is not reachable: the groups selected by unit keep their attachments, and are resolved again once it answers"

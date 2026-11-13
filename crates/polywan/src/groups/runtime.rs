@@ -518,6 +518,8 @@ pub struct Snapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotFollowed {
     pub group: GroupKey,
+    /// The launch's uid.
+    pub uid: u32,
     /// The launch's scope.
     pub launch: String,
     pub scope: String,
@@ -2492,6 +2494,10 @@ mod apps;
 mod follow;
 mod launch;
 mod tree;
+
+/// The bounds the findings name.
+pub use follow::{RETAIN, RETAIN_PER_UID};
+pub use tree::{Child, PER_MANAGER, Place, TREE_BOUND, WALK_PER_UID, join};
 
 #[cfg(test)]
 mod tests;

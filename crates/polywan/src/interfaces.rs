@@ -1,0 +1,440 @@
+//! `polywan interfaces [--json]` (§9, FR-CFG-12, design note 16 D10,
+//! C10, R2-6): the machine's network interfaces, read-only, without the
+//! daemon: one netlink dump of the links, the addresses and the main
+//! table's routes, as the Observer reads them.
+//!
+//! The kind comes from `IFLA_INFO_KIND` (bridge, VLAN, WireGuard, the
+//! tunnels), PPP from the link type, Wi-Fi from sysfs (`wireless` or
+//! `phy80211`), Ethernet for the other Ethernet-type devices without a
+//! kind. The permanent address is `IFLA_PERM_ADDRESS` as the
+//! identification reads it (zero is none); a current address that differs
+//! from it is said to differ, "locally administered" only with that bit
+//! set (never "randomised": PolyWAN cannot know why it differs). The line
+//! to copy is `permanent_mac = "…"` only when the identification's matcher
+//! would match that device by it alone (a permanent address no other
+//! device shares), `interface = "…"` otherwise; the role is what the
+//! configuration, when readable, gives the device through the same
+//! matcher. Names are shown printable (an interface name may hold control
+//! characters).
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+
+use crate::config::{Config, Identity, MacAddr};
+use crate::identify::{self, Block, Match, address_text};
+use crate::model::Family;
+use crate::netlink::msg::{self, ObservedAddress, ObservedLink, ObservedRoute};
+
+/// The main routing table.
+const MAIN: u32 = 254;
+
+/// One interface.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Interface {
+    pub name: String,
+    pub index: u32,
+    /// `ethernet`, `wifi`, `bridge`, `vlan`, `ppp`, `wireguard`, `tunnel`
+    /// or `other`.
+    pub kind: &'static str,
+    /// The kernel's kind (`IFLA_INFO_KIND`), when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kernel_kind: Option<String>,
+    pub up: bool,
+    /// The current hardware address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permanent_address: Option<String>,
+    /// `no_permanent_address`, `differs_from_permanent` or
+    /// `locally_administered_differs_from_permanent`; absent when the
+    /// current address is the permanent one or the device has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address_note: Option<&'static str>,
+    /// The IP addresses with their prefix lengths.
+    pub addresses: Vec<String>,
+    /// The main table's default routes through it.
+    pub default_routes: Vec<DefaultRoute>,
+    /// The role the configuration gives it (`uplink NAME`, `downlink`,
+    /// `overlay`), when the configuration was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// The line that identifies it in the configuration.
+    pub line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DefaultRoute {
+    pub family: Family,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<IpAddr>,
+    pub metric: u32,
+}
+
+/// The listing.
+#[derive(Debug, Serialize)]
+pub struct Listing {
+    pub interfaces: Vec<Interface>,
+    /// Whether the configuration was read (the roles shown), or why not.
+    pub config: ConfigRead,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case", tag = "state", content = "reason")]
+pub enum ConfigRead {
+    Read,
+    NotRead(String),
+}
+
+fn shown(s: &str) -> String {
+    crate::doc::printable(s, 256)
+}
+
+/// What the dump gives, for [`list`].
+pub struct Observed<'a> {
+    pub links: &'a BTreeMap<u32, ObservedLink>,
+    pub addresses: Vec<&'a ObservedAddress>,
+    pub routes: Vec<&'a ObservedRoute>,
+}
+
+/// The interfaces of `seen`; `wifi` says whether a device is a wireless
+/// one; the roles from `config` when given.
+pub fn list(seen: &Observed<'_>, wifi: impl Fn(&str) -> bool, config: Option<&Config>) -> Vec<Interface> {
+    // The roles, by the matcher the daemon uses.
+    let mut roles: BTreeMap<u32, String> = BTreeMap::new();
+    if let Some(c) = config {
+        let blocks = identify::blocks_of(c);
+        let (matched, _) = identify::matches(blocks.iter().map(|(b, i)| (*b, i)), seen.links);
+        for (block, m) in matched {
+            let Match::Device(d) = m else { continue };
+            let role = match block {
+                Block::Uplink(id) => c
+                    .uplinks
+                    .get(usize::from(id.get()) - 1)
+                    .map_or_else(|| "uplink".to_owned(), |u| format!("uplink {}", u.name)),
+                Block::Downlink(_) => "downlink".to_owned(),
+            };
+            roles.insert(d.index, role);
+        }
+        for o in &c.overlays {
+            if let Some(l) = seen.links.values().find(|l| l.name == o.interface) {
+                roles.entry(l.index).or_insert_with(|| "overlay".to_owned());
+            }
+        }
+    }
+    seen.links
+        .values()
+        .filter(|l| l.name != "lo")
+        .map(|l| {
+            let kind = kind_of(l, &wifi);
+            let current = (!l.stack.address.is_empty()).then(|| address_text(&l.stack.address));
+            let permanent = l.permanent_address.as_deref().map(address_text);
+            let address_note = match (&l.permanent_address, current.is_some()) {
+                (None, true) => Some("no_permanent_address"),
+                (Some(p), true) if *p != l.stack.address => Some(if l.stack.address[0] & 0x02 != 0 {
+                    "locally_administered_differs_from_permanent"
+                } else {
+                    "differs_from_permanent"
+                }),
+                _ => None,
+            };
+            let mut addresses: Vec<&&ObservedAddress> = seen.addresses.iter().filter(|a| a.index == l.index).collect();
+            addresses.sort_by_key(|a| (a.family, a.address));
+            let mut default_routes: Vec<DefaultRoute> = seen
+                .routes
+                .iter()
+                .filter(|r| r.table == MAIN && r.destination.is_none())
+                .flat_map(|r| {
+                    r.nexthops
+                        .iter()
+                        .filter(|h| h.ifindex == l.index)
+                        .map(|h| DefaultRoute {
+                            family: r.family,
+                            gateway: h.gateway,
+                            metric: r.metric,
+                        })
+                })
+                .collect();
+            default_routes.sort_by_key(|r| (r.family, r.metric));
+            Interface {
+                name: shown(&l.name),
+                index: l.index,
+                kind,
+                kernel_kind: l.kind.as_deref().map(shown),
+                up: l.up,
+                address: current,
+                permanent_address: permanent,
+                address_note,
+                addresses: addresses
+                    .iter()
+                    .map(|a| format!("{}/{}", a.address, a.prefix_len))
+                    .collect(),
+                default_routes,
+                role: roles.get(&l.index).cloned(),
+                line: line_for(l, seen.links),
+            }
+        })
+        .collect()
+}
+
+fn kind_of(l: &ObservedLink, wifi: impl Fn(&str) -> bool) -> &'static str {
+    match l.kind.as_deref() {
+        _ if l.ppp => "ppp",
+        Some("bridge") => "bridge",
+        Some("vlan") => "vlan",
+        Some("wireguard") => "wireguard",
+        Some(
+            "tun" | "ovpn" | "ipip" | "sit" | "gre" | "gretap" | "ip6gre" | "ip6gretap" | "ip6tnl" | "vti" | "vti6"
+            | "vxlan" | "geneve" | "xfrm" | "erspan" | "ip6erspan",
+        ) => "tunnel",
+        Some(_) => "other",
+        None if l.stack.ether && wifi(&l.name) => "wifi",
+        None if l.stack.ether => "ethernet",
+        None => "other",
+    }
+}
+
+/// `permanent_mac = "…"` when the matcher would match this device alone by
+/// its permanent address, `interface = "…"` otherwise.
+fn line_for(l: &ObservedLink, links: &BTreeMap<u32, ObservedLink>) -> String {
+    if let Some(Ok(mac)) = l.permanent_address.as_deref().map(<[u8; 6]>::try_from) {
+        let identity = Identity::PermanentMac(MacAddr(mac));
+        let (matched, _) = identify::matches([(Block::Downlink(0), &identity)], links);
+        if matches!(matched.get(&Block::Downlink(0)), Some(Match::Device(d)) if d.index == l.index) {
+            return format!("permanent_mac = \"{}\"", address_text(&mac));
+        }
+    }
+    format!("interface = \"{}\"", shown(&l.name))
+}
+
+/// The human listing.
+pub fn text(l: &Listing) -> String {
+    let mut out = String::new();
+    for i in &l.interfaces {
+        let kind = match (i.kind, &i.kernel_kind) {
+            ("ethernet", _) => "Ethernet".to_owned(),
+            ("wifi", _) => "Wi-Fi".to_owned(),
+            ("bridge", _) => "bridge".to_owned(),
+            ("vlan", _) => "VLAN".to_owned(),
+            ("ppp", _) => "PPP".to_owned(),
+            ("wireguard", _) => "WireGuard".to_owned(),
+            ("tunnel", Some(k)) => format!("tunnel ({k})"),
+            (_, Some(k)) => format!("other ({k})"),
+            _ => "other".to_owned(),
+        };
+        out += &format!("{}  {kind}  {}\n", i.name, if i.up { "up" } else { "down" });
+        if let Some(a) = &i.address {
+            let note = match i.address_note {
+                Some("no_permanent_address") => " (no permanent address)".to_owned(),
+                Some("differs_from_permanent") => format!(
+                    " (differs from its permanent address {})",
+                    i.permanent_address.as_deref().unwrap_or("")
+                ),
+                Some(_) => format!(
+                    " (locally administered; differs from its permanent address {})",
+                    i.permanent_address.as_deref().unwrap_or("")
+                ),
+                None if i.permanent_address.is_some() => " (permanent)".to_owned(),
+                None => String::new(),
+            };
+            out += &format!("  hardware address {a}{note}\n");
+        }
+        if !i.addresses.is_empty() {
+            out += &format!("  addresses {}\n", i.addresses.join(", "));
+        }
+        for r in &i.default_routes {
+            let family = if r.family == Family::V4 { "IPv4" } else { "IPv6" };
+            match r.gateway {
+                Some(g) => out += &format!("  {family} default route via {g}, metric {}\n", r.metric),
+                None => out += &format!("  {family} default route, metric {}\n", r.metric),
+            }
+        }
+        if let Some(r) = &i.role {
+            out += &format!("  in the configuration: {r}\n");
+        }
+        out += &format!("  to identify it: {}\n", i.line);
+    }
+    if let ConfigRead::NotRead(why) = &l.config {
+        out += &format!("\nRoles are not shown: the configuration could not be read ({why}).\n");
+    }
+    out
+}
+
+/// The command.
+pub async fn run(config: &Path, json: bool) -> Result<()> {
+    let client = crate::netlink::Client::new().context("netlink socket")?;
+    let scope = crate::system::Scope {
+        all_main: true,
+        ..crate::system::Scope::default()
+    };
+    let mut sys = crate::system::System::default();
+    let mut filters = vec![msg::link_dump()];
+    for f in Family::ALL {
+        filters.push(msg::address_dump(f));
+        filters.push(msg::route_dump(f, Some(MAIN)));
+    }
+    for filter in filters {
+        let d = crate::observer::dump(&client, filter)
+            .await
+            .map_err(|e| anyhow::anyhow!("netlink dump: {e}"))?;
+        for m in &d.messages {
+            sys.apply_message(&scope, m);
+        }
+    }
+    let read = std::fs::read_to_string(config)
+        .map_err(|e| format!("{}: {e}", config.display()))
+        .and_then(|t| {
+            crate::config::parse(&t).map_err(|d| {
+                format!(
+                    "{}: {}",
+                    config.display(),
+                    d.first().map_or_else(String::new, ToString::to_string)
+                )
+            })
+        });
+    let (cfg, state) = match read {
+        Ok(c) => (Some(c), ConfigRead::Read),
+        Err(e) => (None, ConfigRead::NotRead(shown(&e))),
+    };
+    let seen = Observed {
+        links: &sys.links,
+        addresses: sys.addresses.values().collect(),
+        routes: sys.routes.values().collect(),
+    };
+    let wifi = |name: &str| {
+        let d = Path::new("/sys/class/net").join(name);
+        d.join("wireless").exists() || d.join("phy80211").exists()
+    };
+    let l = Listing {
+        interfaces: list(&seen, wifi, cfg.as_ref()),
+        config: state,
+    };
+    if json {
+        crate::say!("{}", serde_json::to_string(&l)?);
+    } else {
+        crate::cli::write_stdout(format_args!("{}", text(&l)), false);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::netlink::msg::{LinkStack, ObservedHop};
+
+    fn link(index: u32, name: &str, kind: Option<&str>, address: &[u8], permanent: Option<&[u8]>) -> ObservedLink {
+        ObservedLink {
+            index,
+            name: name.into(),
+            up: true,
+            lower_up: true,
+            point_to_point: false,
+            kind: kind.map(str::to_owned),
+            ppp: false,
+            mtu: None,
+            stack: LinkStack {
+                ether: !address.is_empty(),
+                address: address.to_vec(),
+                ..LinkStack::default()
+            },
+            permanent_address: permanent.map(<[u8]>::to_vec),
+        }
+    }
+
+    /// AS-99 (D10, C10, R2-6): kinds, addresses and their notes, the line
+    /// to copy only when the matcher accepts it alone, roles through the
+    /// matcher, default routes of main.
+    #[test]
+    fn as99_interfaces_say_how_to_identify_each_device() {
+        let a = [0x52, 0x54, 0, 0, 0, 1];
+        let rnd = [0x06, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let hw = [0x00, 0x11, 0x22, 0x33, 0x44, 0x66];
+        let mut links = BTreeMap::new();
+        for l in [
+            link(1, "lo", None, &[], None),
+            link(2, "wana", None, &a, Some(&a)),
+            link(3, "wlan0", None, &rnd, Some(&hw)),
+            link(4, "br0", Some("bridge"), &a, None),
+            link(5, "wg0", Some("wireguard"), &[], None),
+            link(6, "dup1", None, &[2, 0, 0, 0, 0, 9], Some(&[0, 1, 2, 3, 4, 5])),
+            link(7, "dup2", None, &[2, 0, 0, 0, 0, 8], Some(&[0, 1, 2, 3, 4, 5])),
+            link(8, "eth\u{1b}x", Some("vlan"), &[0, 9, 9, 9, 9, 9], None),
+            link(
+                9,
+                "ens1",
+                None,
+                &[0, 0x11, 0x22, 0x33, 0x44, 0x77],
+                Some(&[0, 0x11, 0x22, 0x33, 0x44, 0x78]),
+            ),
+        ] {
+            links.insert(l.index, l);
+        }
+        let route = ObservedRoute {
+            family: Family::V4,
+            table: MAIN,
+            protocol: 0,
+            metric: 100,
+            destination: None,
+            kind: netlink_packet_route::route::RouteType::Unicast,
+            source: None,
+            source_prefix: None,
+            tos: 0,
+            nexthops: vec![ObservedHop {
+                ifindex: 2,
+                gateway: Some("192.0.2.1".parse().unwrap()),
+                weight: 0,
+                onlink: false,
+                dead: false,
+                linkdown: false,
+            }],
+            nexthop_id: None,
+            preference: 0,
+            expires_at: None,
+        };
+        let config = crate::config::parse(
+            "[[uplink]]\nname = \"a\"\npermanent_mac = \"52:54:00:00:00:01\"\npriority = 1\n[uplink.ipv4]\n[[overlay]]\ninterface = \"wg0\"\n",
+        )
+        .unwrap();
+        let seen = Observed {
+            links: &links,
+            addresses: Vec::new(),
+            routes: vec![&route],
+        };
+        let l = list(&seen, |n| n == "wlan0", Some(&config));
+        let by = |n: &str| l.iter().find(|i| i.name == n).unwrap();
+        assert!(l.iter().all(|i| i.name != "lo"));
+        let wana = by("wana");
+        assert_eq!((wana.kind, wana.address_note), ("ethernet", None));
+        assert_eq!(wana.line, "permanent_mac = \"52:54:00:00:00:01\"");
+        assert_eq!(wana.role.as_deref(), Some("uplink a"));
+        assert_eq!(wana.default_routes.len(), 1);
+        let wlan = by("wlan0");
+        assert_eq!(wlan.kind, "wifi");
+        assert_eq!(wlan.address_note, Some("locally_administered_differs_from_permanent"));
+        assert_eq!(wlan.line, "permanent_mac = \"00:11:22:33:44:66\"");
+        let br = by("br0");
+        assert_eq!((br.kind, br.address_note), ("bridge", Some("no_permanent_address")));
+        assert_eq!(br.line, "interface = \"br0\"", "an inherited address is no identity");
+        assert_eq!(br.role, None, "the matcher never matches a current address");
+        let wg = by("wg0");
+        assert_eq!((wg.kind, wg.role.as_deref()), ("wireguard", Some("overlay")));
+        assert_eq!(by("dup1").line, "interface = \"dup1\"", "a shared permanent address");
+        assert_eq!(by("ens1").address_note, Some("differs_from_permanent"));
+        let vlan = l.iter().find(|i| i.kind == "vlan").unwrap();
+        assert_eq!(vlan.name, "eth x", "printable");
+        let t = text(&Listing {
+            interfaces: l.clone(),
+            config: ConfigRead::Read,
+        });
+        assert!(t.contains("wlan0  Wi-Fi  up"), "{t}");
+        assert!(
+            t.contains("locally administered; differs from its permanent address 00:11:22:33:44:66"),
+            "{t}"
+        );
+        assert!(t.contains("IPv4 default route via 192.0.2.1, metric 100"), "{t}");
+        assert!(!t.contains("randomi"), "{t}");
+    }
+}
