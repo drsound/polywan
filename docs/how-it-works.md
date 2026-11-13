@@ -284,7 +284,7 @@ Before the service's main process starts, `polywan attach --unit` asks the daemo
 
 What the handshake does when it cannot attach:
 
-- PolyWAN is starting or restarting: `attach` retries for up to 30 seconds, inside the service's own start timeout.
+- PolyWAN is starting or restarting: `attach` starts new attempts for up to 30 seconds; an attempt already under way may finish after that, so the handshake can take up to about 45 seconds in all. systemd's default start timeout (90 seconds) leaves room for it; a service with a shorter `TimeoutStartSec=`, or with slow commands before the handshake, may need more.
 - PolyWAN is stopped, failed, masked or not installed: `attach` decides at once, without waiting.
 - In both cases, and whenever PolyWAN answers that the service starts without its group (groups unavailable, a conflict, a service added to the file but not reloaded yet), a service whose group is terminal does not start: its journal says `does not start` or `may not start`, with the reason and what to do. Any other service starts without its group, with a warning in its journal (`starts without its group`), and its connections follow the default stage until it is restarted with PolyWAN running.
 

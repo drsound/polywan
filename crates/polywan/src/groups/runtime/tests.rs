@@ -521,8 +521,10 @@ async fn fr_grp_2_a_handshake_attaches_once_and_reuses_the_live_attachment() {
     assert_eq!(o, Outcome::Attached);
     assert_eq!(fake.0.lock().unwrap().attaches, 1);
     assert!(!fake.0.lock().unwrap().record.as_ref().unwrap().attachments[0].in_place);
-    // A pass with the fresh resolution keeps it; a second handshake (a
+    // The snapshot the manager published with the fresh resolution (before
+    // answering it): a pass keeps the attachment; a second handshake (a
     // restart in the same control group) reuses it.
+    t.units = Some(connected(&[("a.service", Some(&cg))]));
     t.pass().await;
     let o = t
         .handshake(request("a.service", running("a.service", Some(&cg)), &cg))
@@ -1029,4 +1031,57 @@ fn fr_grp_2_kept_from_starting_ends_only_with_a_later_run() {
     assert!(b.ran_since(&unit("activating", Some(SVC), 7)));
     a.gone = true;
     assert!(a.ran_since(&unit("activating", Some(SVC), 5)));
+}
+
+#[tokio::test]
+async fn fr_grp_2_a_handshake_for_a_name_now_designating_another_unit_is_refused() {
+    let fake = Fake::default();
+    let cg = own_cgroup();
+    fake.0.lock().unwrap().cgroups.insert(cg.clone(), 100);
+    let mut t = task(
+        &fake,
+        setup(vec![group(1, "alias.service", false)], Availability::Available),
+    );
+    // The request resolved the alias to a.service; the manager has since
+    // published it designating b.service (re-pointed).
+    let mut units = connected(&[]);
+    units.units.insert(
+        "alias.service".into(),
+        running("b.service", Some("/system.slice/b.service")),
+    );
+    t.units = Some(units);
+    let o = t
+        .handshake(request("alias.service", running("a.service", Some(&cg)), &cg))
+        .await;
+    assert!(
+        matches!(o, Outcome::Refused(crate::doc::ErrorCode::TargetChanged, _)),
+        "{o:?}"
+    );
+    assert_eq!(fake.0.lock().unwrap().attaches, 0);
+}
+
+#[tokio::test]
+async fn fr_grp_2_a_handshake_keeps_an_attachment_it_cannot_inspect() {
+    let fake = Fake::default();
+    let cg = own_cgroup();
+    fake.0.lock().unwrap().cgroups.insert(cg.clone(), 100);
+    let mut t = task(
+        &fake,
+        setup(vec![group(1, "a.service", false)], Availability::Available),
+    );
+    t.units = Some(connected(&[("a.service", Some(&cg))]));
+    t.pass().await;
+    // Its link cannot be read now: kept (the requester may run in a live
+    // service), the handshake refused.
+    fake.0.lock().unwrap().pins.insert(pin_path(1, 100), None);
+    let o = t
+        .handshake(request("a.service", running("a.service", Some(&cg)), &cg))
+        .await;
+    assert!(
+        matches!(o, Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, _)),
+        "{o:?}"
+    );
+    let w = fake.0.lock().unwrap();
+    assert!(w.unlinks.is_empty());
+    assert_eq!(w.attaches, 1);
 }

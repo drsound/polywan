@@ -1398,13 +1398,25 @@ impl<K: Kernel> Task<K> {
         if !others.is_empty() {
             return handshake::conflict(&g, &others);
         }
-        // The fresh resolution is the newest (the manager published it
-        // before answering): the passes that follow judge the attachments
-        // by it. Not once the request outlived its deadline in the queue.
-        if Instant::now() < r.attach_by
-            && let Some(units) = self.units.as_mut().filter(|u| u.link == Link::Connected)
-        {
-            units.units.insert(r.name.clone(), Ok(r.unit.clone()));
+        // The manager published the request's resolution before answering
+        // it, and the task took that snapshot (or a newer one) before this
+        // command: a name that now designates another unit (an alias
+        // re-pointed meanwhile) is not attached for the former one.
+        let now_designates = self
+            .units
+            .as_ref()
+            .filter(|u| u.link == Link::Connected)
+            .and_then(|u| u.units.get(&r.name))
+            .and_then(|u| u.as_ref().ok())
+            .map(|u| u.id.clone());
+        if now_designates.is_some_and(|id| id != r.unit.id) {
+            return Outcome::Refused(
+                crate::doc::ErrorCode::TargetChanged,
+                format!(
+                    "{} designates another unit since the request was resolved; start the service again",
+                    r.name
+                ),
+            );
         }
         let waits = |t: &Self| {
             t.waiting
@@ -1445,16 +1457,28 @@ impl<K: Kernel> Task<K> {
         let mut reused = None;
         if let Some((key, pin)) = existing {
             let path = r.cgroup.clone();
+            // Some(live), or None when the link cannot be inspected now.
             let live = self
                 .k(move |k| match k.open(&path) {
                     Ok(o) => match k.inspect(&pin) {
-                        Inspection::Facts(f) => f.cgroup_id.is_some_and(|id| cgroup::designates(o.inode, id)),
-                        _ => false,
+                        Inspection::Facts(f) => Some(f.cgroup_id.is_some_and(|id| cgroup::designates(o.inode, id))),
+                        Inspection::Gone => Some(false),
+                        Inspection::Unknown(_) => None,
                     },
-                    Err(_) => false,
+                    Err(_) => Some(false),
                 })
                 .await;
-            if live {
+            if live.is_none() {
+                // Kept, as the reconciliation keeps it: the requester may be
+                // a process of a running service, whose sockets an unlink
+                // would leave unmarked.
+                return Outcome::Refused(
+                    crate::doc::ErrorCode::AttachmentFailed,
+                    "the service's attachment cannot be inspected now (see polywan status); start the service again"
+                        .into(),
+                );
+            }
+            if live == Some(true) {
                 reused = Some(key);
             } else {
                 // A former incarnation's link, or one that cannot be read:
