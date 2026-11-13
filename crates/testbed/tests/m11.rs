@@ -1452,8 +1452,12 @@ fn as90_a_users_launch_over_its_message_bus() -> Result<()> {
 // AS-91's namespace cases (package 16, first part): the applications of
 // the test user's manager, the tree PolyWAN watches, and the following of
 // moved scopes. The user's units are started through its manager's private
-// socket (`systemd-run --user`), which needs no user bus; a user's launch needs one (Ubuntu 26.04), so the following case
-// runs there and returns early elsewhere. The status's findings for
+// socket (`systemd-run --user`), which needs no user bus; a user's launch
+// needs one, so the following case returns early where there is none. Of
+// the test VMs, Ubuntu 26.04 has one out of the box; Debian 13 (cur) has
+// one only because `dbus-user-session` was installed there on purpose (a
+// substitute: Debian server installs lack it, as on Debian 12, min), so
+// that following also runs on a Debian. The status's findings for
 // following and watch limits come with package 16b: these cases read the
 // attachments and the daemon's log.
 
@@ -1728,7 +1732,8 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
     if !bus.exists() {
-        // A server install: no user launch (AS-90 checks its remedy).
+        // A server install without `dbus-user-session` (min): no user
+        // launch (AS-90 checks its remedy, here and on every VM).
         eprintln!("AS-91 following: no user message bus here, not run");
         return Ok(());
     }
