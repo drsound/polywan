@@ -126,6 +126,7 @@ fn setup(groups: Vec<GroupSpec>, availability: Availability) -> Setup {
             at: now(),
         }),
         bus_missing: false,
+        socket: None,
     }
 }
 
@@ -144,6 +145,7 @@ fn connected(units: &[(&str, Option<&str>)]) -> Units {
     Units {
         link: Link::Connected,
         units: units.iter().map(|(n, cg)| ((*n).to_owned(), running(n, *cg))).collect(),
+        reloads: 0,
     }
 }
 
@@ -394,6 +396,7 @@ async fn fr_grp_1_attachments_stay_while_the_manager_is_unreachable() {
     t.units = Some(Units {
         link: Link::Unreachable,
         units: BTreeMap::new(),
+        reloads: 0,
     });
     t.pass().await;
     assert!(fake.0.lock().unwrap().unlinks.is_empty());

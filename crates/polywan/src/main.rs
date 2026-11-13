@@ -26,6 +26,19 @@ fn init_logging() {
 }
 
 fn main() -> ExitCode {
+    // DIST-1, FR-GRP-2: the systemd generator is this binary under another
+    // name; it parses no options and never fails the manager's reload.
+    let mut args = std::env::args();
+    if args
+        .next()
+        .as_deref()
+        .and_then(|a| std::path::Path::new(a).file_name()?.to_str().map(str::to_owned))
+        .as_deref()
+        == Some(polywan::groups::generator::NAME)
+    {
+        polywan::groups::generator::run(&args.collect::<Vec<_>>());
+        return ExitCode::SUCCESS;
+    }
     let cli = Cli::parse();
     init_logging();
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {

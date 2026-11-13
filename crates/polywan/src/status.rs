@@ -129,6 +129,11 @@ pub struct ServiceStatus {
     pub attachment: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<crate::doc::UnattachedReason>,
+    /// Its effective handshake: `effective`, `missing`, `shadowed`,
+    /// `ignored` or `wrong_arguments`; absent until read, and for a service
+    /// the system manager does not know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handshake: Option<&'static str>,
 }
 
 /// FR-API-6's `notifications`.

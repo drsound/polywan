@@ -7,8 +7,11 @@
 pub mod avail;
 pub mod cgroup;
 pub mod check;
+pub mod effective;
+pub mod generator;
 pub mod handshake;
 pub mod manager;
+pub mod online;
 pub mod pins;
 pub mod program;
 pub mod report;

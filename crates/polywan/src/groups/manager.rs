@@ -105,13 +105,25 @@ pub enum Link {
 pub struct Units {
     pub link: Link,
     pub units: BTreeMap<String, Result<Unit, String>>,
+    /// Counts the manager's reloads (`Reloading(false)`) and the
+    /// connections since the start: a change asks the groups task to read
+    /// the effective handshakes again, also after a reload PolyWAN did not
+    /// trigger (FR-GRP-2).
+    pub reloads: u64,
 }
+
+/// A unit's `ExecStartPreEx` entries and its `DropInPaths` (D10).
+pub type Handshake = (Vec<super::effective::Exec>, Vec<String>);
 
 enum Command {
     Watch(BTreeSet<String>),
     Resync,
     Resolve(String, oneshot::Sender<Result<Unit, String>>),
     Reload(oneshot::Sender<Result<(), String>>),
+    Handshakes(
+        Vec<String>,
+        oneshot::Sender<Result<BTreeMap<String, Handshake>, String>>,
+    ),
 }
 
 /// The groups task's handle on the connection.
@@ -145,6 +157,17 @@ impl Manager {
         let (tx, rx) = oneshot::channel();
         self.tx
             .send(Command::Resolve(name, tx))
+            .await
+            .map_err(|_| "the system manager connection ended".to_owned())?;
+        rx.await.map_err(|_| "the system manager connection ended".to_owned())?
+    }
+
+    /// The effective handshakes of `names` (services the manager knows),
+    /// each read afresh; fails at once when not connected.
+    pub async fn handshakes(&self, names: Vec<String>) -> Result<BTreeMap<String, Handshake>, String> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Handshakes(names, tx))
             .await
             .map_err(|_| "the system manager connection ended".to_owned())?;
         rx.await.map_err(|_| "the system manager connection ended".to_owned())?
@@ -235,6 +258,122 @@ async fn resolve(c: &zbus::Connection, name: &str) -> Result<(String, Unit), Str
     ))
 }
 
+/// Reads one service's `ExecStartPreEx` and `DropInPaths`.
+async fn handshake(c: &zbus::Connection, name: &str) -> Result<Handshake, String> {
+    let manager = within("the system manager", proxy(c, MANAGER_PATH, MANAGER)).await?;
+    let path: zbus::OwnedObjectPath = within(&format!("LoadUnit({name})"), manager.call("LoadUnit", &(name,))).await?;
+    let unit = within(name, proxy(c, path.as_str(), UNIT)).await?;
+    let drop_ins: Vec<String> = within(name, unit.get_property("DropInPaths")).await?;
+    let service = within(name, proxy(c, path.as_str(), "org.freedesktop.systemd1.Service")).await?;
+    type Entry = (String, Vec<String>, Vec<String>, u64, u64, u64, u64, u32, i32, i32);
+    let entries: Vec<Entry> = within(name, service.get_property("ExecStartPreEx")).await?;
+    Ok((
+        entries
+            .into_iter()
+            .map(|(path, argv, flags, ..)| super::effective::Exec { path, argv, flags })
+            .collect(),
+        drop_ins,
+    ))
+}
+
+/// What online validation asks the manager (FR-CFG-15, FR-GRP-2): each
+/// name's unit, PolyWAN's own unit's control group (or its slice's, when
+/// it does not run) and the units `polywan.service` is ordered after,
+/// transitively, at most `bound` of them.
+pub async fn online_view(
+    names: Vec<String>,
+    bound: usize,
+    view: &std::sync::Mutex<super::online::View>,
+) -> Result<(), String> {
+    let c = zbus::Connection::system()
+        .await
+        .map_err(|e| format!("the system bus: {e}"))?;
+    let seen = |u: Unit| super::online::Seen {
+        id: u.id,
+        names: u.names,
+        load_state: u.load_state,
+        control_group: u.control_group,
+    };
+    let lock = || view.lock().unwrap_or_else(|e| e.into_inner());
+    // Each answer is kept as it comes, so that a bound reached later keeps
+    // what was learnt.
+    for n in &names {
+        let (_, u) = resolve(&c, n).await?;
+        lock().units.insert(n.clone(), seen(u));
+    }
+    for n in &names {
+        if lock()
+            .units
+            .get(n)
+            .is_some_and(|u| u.load_state != "not-found" && u.id.ends_with(".service"))
+        {
+            let h = handshake(&c, n).await?;
+            lock().handshakes.insert(n.clone(), h);
+        }
+    }
+    let own = super::online::OWN_UNIT;
+    let (path, unit) = resolve(&c, own).await?;
+    if !unit.known() {
+        return Ok(());
+    }
+    let own_cgroup = match unit.control_group {
+        Some(cg) => Some(cg),
+        None => {
+            let service = within(own, proxy(&c, &path, "org.freedesktop.systemd1.Service")).await?;
+            let slice: String = within(own, service.get_property("Slice")).await?;
+            resolve(&c, &slice).await?.1.control_group
+        }
+    };
+    lock().own_cgroup = own_cgroup;
+    // The `After=` closure, breadth first.
+    let mut queue = std::collections::VecDeque::from([own.to_owned()]);
+    let mut visited = BTreeSet::from([own.to_owned()]);
+    while let Some(u) = queue.pop_front() {
+        let manager = within("the system manager", proxy(&c, MANAGER_PATH, MANAGER)).await?;
+        let path: zbus::OwnedObjectPath =
+            within(&format!("LoadUnit({u})"), manager.call("LoadUnit", &(u.as_str(),))).await?;
+        let unit = within(&u, proxy(&c, path.as_str(), UNIT)).await?;
+        let after: Vec<String> = within(&u, unit.get_property("After")).await?;
+        for a in after {
+            if visited.len() >= bound {
+                break;
+            }
+            if visited.insert(a.clone()) {
+                lock().after.insert(a.clone());
+                queue.push_back(a);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `polywan.service`'s sandbox as the manager loaded it: whether its
+/// `CapabilityBoundingSet=` keeps `CAP_BPF` and whether its
+/// `SystemCallFilter=` allows `bpf` (online check-config's reading when it
+/// ran the availability test outside the unit, FR-GRP-1).
+pub async fn unit_sandbox() -> Result<(bool, bool), String> {
+    const CAP_BPF: u32 = 39;
+    let ask = async {
+        let c = zbus::Connection::system()
+            .await
+            .map_err(|e| format!("the system bus: {e}"))?;
+        let (path, unit) = resolve(&c, super::online::OWN_UNIT).await?;
+        if !unit.known() {
+            return Err("polywan.service is not installed".to_owned());
+        }
+        let service = within("polywan.service", proxy(&c, &path, "org.freedesktop.systemd1.Service")).await?;
+        let caps: u64 = within("polywan.service", service.get_property("CapabilityBoundingSet")).await?;
+        let (allow, calls): (bool, Vec<String>) =
+            within("polywan.service", service.get_property("SystemCallFilter")).await?;
+        let listed = calls.iter().any(|c| c == "bpf");
+        // An empty deny list filters nothing.
+        Ok::<_, String>((caps & (1 << CAP_BPF) != 0, if allow { listed } else { !listed }))
+    };
+    tokio::time::timeout(Duration::from_secs(5), ask)
+        .await
+        .map_err(|_| "no answer within 5 s".to_owned())?
+}
+
 /// `polywan.service` as the system manager reports it: its `LoadState`,
 /// `ActiveState` and whether a job is pending (`attach`'s decision while
 /// the daemon does not answer, FR-GRP-2). Bounded by 3 s, so that the
@@ -298,6 +437,85 @@ async fn streams(c: &zbus::Connection) -> zbus::Result<(Streams, zbus::MessageSt
 async fn subscribe(c: &zbus::Connection) -> Result<(), String> {
     let manager = within("the system manager", proxy(c, MANAGER_PATH, MANAGER)).await?;
     within("Subscribe", manager.call::<_, _, ()>("Subscribe", &())).await
+}
+
+/// What the signals dirtied since the connection's task last looked:
+/// bounded, a flood collapsing into "every unit".
+#[derive(Default)]
+struct Dirty {
+    all: bool,
+    units: BTreeSet<String>,
+    objects: BTreeSet<String>,
+    /// Manager reloads seen (`Reloading(false)`).
+    reloads: u64,
+    /// The latest new owner of the manager's name (empty: it left).
+    owner: Option<String>,
+    /// The connection closed, with why.
+    closed: Option<String>,
+}
+
+/// At most this many units and objects are kept apart; beyond, every unit
+/// is read again.
+const DIRTY_BOUND: usize = 1024;
+
+#[derive(Default)]
+struct Shared {
+    dirty: std::sync::Mutex<Dirty>,
+    notify: tokio::sync::Notify,
+}
+
+/// Drains the manager's signals and its name's owner changes into
+/// [`Dirty`], so that zbus's reader never waits for the connection's task.
+async fn forward(mut signals: Streams, mut owner: zbus::MessageStream, shared: std::sync::Arc<Shared>) {
+    loop {
+        let closed = tokio::select! {
+            m = signals.next() => match m {
+                Some(Ok(m)) => {
+                    let mut d = shared.dirty.lock().unwrap_or_else(|e| e.into_inner());
+                    match dirt(&m) {
+                        Dirt::Nothing => continue,
+                        Dirt::All => {
+                            d.all = true;
+                            d.reloads += 1;
+                        }
+                        Dirt::Unit(u) if !d.all => {
+                            d.units.insert(u);
+                        }
+                        Dirt::Object(o) if !d.all => {
+                            d.objects.insert(o);
+                        }
+                        Dirt::Unit(_) | Dirt::Object(_) => {}
+                    }
+                    if d.units.len() + d.objects.len() > DIRTY_BOUND {
+                        d.all = true;
+                        d.units.clear();
+                        d.objects.clear();
+                    }
+                    None
+                }
+                Some(Err(e)) => Some(format!("reading the system manager's signals: {e}")),
+                None => Some("the system bus closed the connection".to_owned()),
+            },
+            m = owner.next() => match m {
+                Some(Ok(m)) => {
+                    let new_owner = m
+                        .body()
+                        .deserialize::<(String, String, String)>()
+                        .map(|(_, _, n)| n)
+                        .unwrap_or_default();
+                    shared.dirty.lock().unwrap_or_else(|e| e.into_inner()).owner = Some(new_owner);
+                    None
+                }
+                _ => Some("the system bus closed the connection".to_owned()),
+            },
+        };
+        if let Some(e) = closed {
+            shared.dirty.lock().unwrap_or_else(|e| e.into_inner()).closed = Some(e);
+            shared.notify.notify_one();
+            return;
+        }
+        shared.notify.notify_one();
+    }
 }
 
 /// What a signal dirties.
@@ -404,10 +622,11 @@ impl Watched {
         }
     }
 
-    fn snapshot(&self) -> Units {
+    fn snapshot(&self, reloads: u64) -> Units {
         Units {
             link: Link::Connected,
             units: self.units.clone(),
+            reloads,
         }
     }
 }
@@ -416,6 +635,7 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
     let mut watched = Watched::default();
     let mut last: Option<Units> = None;
     let mut failures = 0u32;
+    let mut reloads = 0u64;
     macro_rules! publish {
         ($u:expr) => {{
             let u: Units = $u;
@@ -438,6 +658,9 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
         Command::Reload(tx) => {
             let _ = tx.send(Err("the system manager is not reachable".into()));
         }
+        Command::Handshakes(_, tx) => {
+            let _ = tx.send(Err("the system manager is not reachable".into()));
+        }
     };
     loop {
         watched.units.clear();
@@ -454,15 +677,25 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
                 }
             }
         };
+        // The signals are drained by a task of their own from before
+        // `Subscribe()`: while this task awaits a call's reply (a reading,
+        // `Manager.Reload()`), a reload's flood of signals would otherwise
+        // fill the match rules' queues, and zbus's reader, waiting for room,
+        // would never deliver the reply. What they dirty is kept bounded.
         let ready = match connection {
             Some(c) => match streams(&c).await {
-                Ok(s) => match subscribe(&c).await {
-                    Ok(()) => Some((c, s)),
-                    Err(e) => {
-                        tracing::debug!("{e}");
-                        None
+                Ok((signals, owner)) => {
+                    let shared = std::sync::Arc::new(Shared::default());
+                    let drain = tokio::spawn(forward(signals, owner, std::sync::Arc::clone(&shared)));
+                    match subscribe(&c).await {
+                        Ok(()) => Some((c, shared, drain)),
+                        Err(e) => {
+                            drain.abort();
+                            tracing::debug!("{e}");
+                            None
+                        }
                     }
-                },
+                }
                 Err(e) => {
                     tracing::debug!("installing the system manager's match rules: {e}");
                     None
@@ -470,10 +703,11 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
             },
             None => None,
         };
-        let Some((c, (mut signals, mut owner))) = ready else {
+        let Some((c, shared, drain)) = ready else {
             publish!(Units {
                 link,
                 units: BTreeMap::new(),
+                reloads,
             });
             failures = failures.saturating_add(1);
             let wake = tokio::time::Instant::now() + backoff(failures);
@@ -492,6 +726,7 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
             tracing::info!("connected to the system manager through the system bus");
         }
         watched.all = true;
+        reloads += 1;
         let mut due = Some(tokio::time::Instant::now());
         let lost = loop {
             let wake = due.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(3600));
@@ -499,41 +734,47 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
                 () = tokio::time::sleep_until(wake), if due.is_some() => {
                     due = None;
                     watched.read(&c).await;
-                    publish!(watched.snapshot());
+                    publish!(watched.snapshot(reloads));
                 }
-                m = signals.next() => match m {
-                    Some(Ok(m)) => if watched.mark(dirt(&m)) {
-                        due.get_or_insert(tokio::time::Instant::now() + SETTLE);
-                    },
-                    Some(Err(e)) => break format!("reading the system manager's signals: {e}"),
-                    None => break "the system bus closed the connection".to_owned(),
-                },
-                m = owner.next() => match m {
-                    Some(Ok(m)) => {
-                        let new_owner = m
-                            .body()
-                            .deserialize::<(String, String, String)>()
-                            .map(|(_, _, n)| n)
-                            .unwrap_or_default();
-                        if new_owner.is_empty() {
-                            // The manager left the bus: unknown until it is
-                            // back (a re-execution takes its name again).
+                () = shared.notify.notified() => {
+                    let d = std::mem::take(&mut *shared.dirty.lock().unwrap_or_else(|e| e.into_inner()));
+                    if let Some(e) = d.closed {
+                        break e;
+                    }
+                    match d.owner {
+                        // The manager left the bus: unknown until it is back
+                        // (a re-execution takes its name again).
+                        Some(o) if o.is_empty() => {
                             watched.units.clear();
-                            publish!(Units { link: Link::Unreachable, units: BTreeMap::new() });
+                            publish!(Units { link: Link::Unreachable, units: BTreeMap::new(), reloads });
                             due = None;
-                        } else {
-                            // FR-GRP-1: a re-execution: subscribe again and
-                            // resolve every unit again.
+                            continue;
+                        }
+                        // FR-GRP-1: a re-execution: subscribe again and
+                        // resolve every unit again.
+                        Some(_) => {
                             if let Err(e) = subscribe(&c).await {
                                 break e;
                             }
                             tracing::info!("the system manager was re-executed: subscribed again");
                             watched.all = true;
+                            reloads += 1;
                             due = Some(tokio::time::Instant::now());
                         }
+                        None => {}
                     }
-                    _ => break "the system bus closed the connection".to_owned(),
-                },
+                    reloads += d.reloads;
+                    let mut any = d.all && watched.mark(Dirt::All);
+                    for u in d.units {
+                        any |= watched.mark(Dirt::Unit(u));
+                    }
+                    for o in d.objects {
+                        any |= watched.mark(Dirt::Object(o));
+                    }
+                    if any {
+                        due.get_or_insert(tokio::time::Instant::now() + SETTLE);
+                    }
+                }
                 cmd = commands.recv() => match cmd {
                     Some(Command::Watch(names)) => {
                         let new: Vec<String> = names.difference(&watched.names).cloned().collect();
@@ -547,7 +788,7 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
                             watched.dirty.extend(new);
                             due = Some(tokio::time::Instant::now());
                         } else {
-                            publish!(watched.snapshot());
+                            publish!(watched.snapshot(reloads));
                         }
                     }
                     Some(Command::Resync) => {
@@ -557,14 +798,33 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
                     Some(Command::Resolve(name, tx)) => {
                         let _ = tx.send(resolve(&c, &name).await.map(|(_, u)| u));
                     }
+                    Some(Command::Handshakes(names, tx)) => {
+                        let mut read = BTreeMap::new();
+                        let mut error = None;
+                        for n in names {
+                            match handshake(&c, &n).await {
+                                Ok(h) => {
+                                    read.insert(n, h);
+                                }
+                                Err(e) => {
+                                    error = Some(e);
+                                    break;
+                                }
+                            }
+                        }
+                        let _ = tx.send(error.map_or(Ok(read), Err));
+                    }
                     Some(Command::Reload(tx)) => {
                         let r = match proxy(&c, MANAGER_PATH, MANAGER).await {
                             Ok(m) => {
-                                // A reload takes its time; the reply comes
-                                // once the units were re-read.
-                                match tokio::time::timeout(Duration::from_secs(90), m.call::<_, _, ()>("Reload", &())).await {
+                                // The reply comes once the units were
+                                // re-read. FR-GRP-1: every call within 10 s; a reload
+                                // still running after it ends by itself and
+                                // its `Reloading(false)` reads the handshakes
+                                // again.
+                                match tokio::time::timeout(DEADLINE, m.call::<_, _, ()>("Reload", &())).await {
                                     Ok(r) => r.map_err(|e| format!("Manager.Reload(): {e}")),
-                                    Err(_) => Err("Manager.Reload(): no answer within 90 s".to_owned()),
+                                    Err(_) => Err(format!("Manager.Reload(): no answer within {} s", DEADLINE.as_secs())),
                                 }
                             }
                             Err(e) => Err(format!("the system manager: {e}")),
@@ -575,10 +835,12 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
                 },
             }
         };
+        drain.abort();
         tracing::warn!("the system manager connection was lost ({lost}); reconnecting");
         publish!(Units {
             link: Link::Unreachable,
             units: BTreeMap::new(),
+            reloads,
         });
         failures = 1;
         tokio::time::sleep(backoff(failures)).await;

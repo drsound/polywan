@@ -180,6 +180,20 @@ pub async fn hold_nft(step: &str) {
     }
 }
 
+/// `POLYWAN_TEST_GENERATOR_CONFIG`: the configuration the generator reads
+/// instead of the default path (AS-89's namespace cases).
+#[cfg(feature = "test-hooks")]
+pub fn generator_config() -> Option<std::path::PathBuf> {
+    std::env::var_os("POLYWAN_TEST_GENERATOR_CONFIG").map(Into::into)
+}
+
+/// `POLYWAN_TEST_NO_MANAGER_RELOAD`: the groups task never asks the
+/// system manager to reload (the namespace scenarios share the host's).
+#[cfg(feature = "test-hooks")]
+pub fn no_manager_reload() -> bool {
+    std::env::var_os("POLYWAN_TEST_NO_MANAGER_RELOAD").is_some()
+}
+
 /// `POLYWAN_TEST_MAIL_TIMES`: `MINUTE_MS,DEADLINE_MS`, the length of the
 /// minute of email retries and of the rolling hour, and the sendmail
 /// deadline, so that a scenario can cross them (AS-07, AS-25).
@@ -426,6 +440,16 @@ pub async fn stall(_task: &str) {}
 #[cfg(not(feature = "test-hooks"))]
 pub fn mail_times(default: crate::mail::Times) -> crate::mail::Times {
     default
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn generator_config() -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn no_manager_reload() -> bool {
+    false
 }
 
 #[cfg(not(feature = "test-hooks"))]

@@ -11,7 +11,12 @@ use super::manager::Link;
 use super::runtime::{Availability, Failure, ServiceAttachment, Snapshot};
 
 /// The degradation reasons the groups' findings can raise.
-pub const DEGRADING: [Code; 3] = [Code::GroupsUnavailable, Code::GroupConflict, Code::ServiceUnattached];
+pub const DEGRADING: [Code; 4] = [
+    Code::GroupsUnavailable,
+    Code::GroupConflict,
+    Code::ServiceUnattached,
+    Code::HandshakeMismatch,
+];
 
 fn group(key: &str) -> Object {
     Object::new(ObjectKind::Group, key)
@@ -83,6 +88,7 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
                     group: v.key.to_string(),
                     attachment,
                     reason,
+                    handshake: v.handshake.map(super::effective::State::word),
                 }
             })
             .collect(),
@@ -171,6 +177,20 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
         )));
     }
     for sv in &s.services {
+        if let Some(h) = sv.handshake.filter(|h| *h != super::effective::State::Effective) {
+            v.extend(logged(Finding::new(
+                Code::HandshakeMismatch,
+                Severity::Degraded,
+                service(&sv.unit),
+                format!(
+                    "{}'s start-up handshake is {}: its next starts are not protected",
+                    sv.unit,
+                    h.word().replace('_', " ")
+                ),
+                h.explanation(&sv.unit),
+                since.clone(),
+            )));
+        }
         match &sv.attachment {
             ServiceAttachment::AttachedInPlace => v.extend(logged(Finding::new(
                 Code::ServiceAttachedInPlace,
@@ -261,6 +281,42 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
     v
 }
 
+/// A reload's failed step from its handshake check (FR-CFG-7): a mismatch
+/// under `handshake_mismatch`, a failed manager reload or reading under
+/// `apply_failed` of kind `systemd`.
+pub fn failed_step(f: &super::effective::Failed) -> Option<crate::doc::CheckFinding> {
+    use super::effective::Failed;
+    use crate::doc::{Channel, CheckFinding, CheckSeverity};
+    let (code, object, message, detail) = match f {
+        Failed::Mismatch { unit, state } => (
+            Code::HandshakeMismatch,
+            service(unit),
+            format!("{unit}'s start-up handshake is {}", state.word().replace('_', " ")),
+            state.explanation(unit),
+        ),
+        Failed::ManagerReload(e) => (
+            Code::ApplyFailed,
+            Object::new(ObjectKind::Artifact, crate::doc::StepKind::Systemd.as_str()),
+            "Manager.Reload() failed".to_owned(),
+            format!("Run systemctl daemon-reload, then check polywan status. The system manager answered: {e}"),
+        ),
+        Failed::Read(e) => (
+            Code::ApplyFailed,
+            Object::new(ObjectKind::Artifact, crate::doc::StepKind::Systemd.as_str()),
+            "reading the registered services' handshakes failed".to_owned(),
+            format!("Check polywan status once the system manager answers: {e}"),
+        ),
+    };
+    logged(CheckFinding::new(
+        Channel::FailedStep,
+        code,
+        CheckSeverity::Error,
+        object,
+        message,
+        detail,
+    ))
+}
+
 /// The `group_attachment_failed` event of a new failure (FR-EV-1).
 pub fn event(f: &Failure) -> NewEvent {
     let mut message = format!("group {} cannot be attached to {}", f.key, f.cgroup);
@@ -312,6 +368,7 @@ mod tests {
                 terminal: true,
                 unknown: false,
                 attachment: ServiceAttachment::Unattached(Some(UnattachedReason::GroupConflict)),
+                handshake: Some(crate::groups::effective::State::Shadowed),
             }],
             foreign: vec!["x".into()],
             ..Snapshot::default()
@@ -320,13 +377,30 @@ mod tests {
         let codes: Vec<Code> = f.iter().map(Finding::code).collect();
         assert_eq!(
             codes,
-            vec![Code::GroupConflict, Code::ServiceUnattached, Code::ForeignBpfPin]
+            vec![
+                Code::GroupConflict,
+                Code::HandshakeMismatch,
+                Code::ServiceUnattached,
+                Code::ForeignBpfPin
+            ]
         );
-        assert_eq!(f[1].severity(), Severity::Degraded, "a terminal group's service");
+        assert_eq!(f[1].severity(), Severity::Degraded, "a mismatch degrades");
+        assert_eq!(f[2].severity(), Severity::Degraded, "a terminal group's service");
         let st = status(&s);
         assert_eq!(st.availability.state, "available");
         assert_eq!(st.services[0].attachment, "unattached");
         assert_eq!(st.services[0].reason, Some(UnattachedReason::GroupConflict));
+        assert_eq!(st.services[0].handshake, Some("shadowed"));
+        // A reload's failed steps: the mismatch, a failed manager reload.
+        use crate::groups::effective::{Failed, State};
+        let m = failed_step(&Failed::Mismatch {
+            unit: "a.service".into(),
+            state: State::Ignored,
+        })
+        .unwrap();
+        assert_eq!(serde_json::to_value(&m).unwrap()["code"], "handshake_mismatch");
+        let r = failed_step(&Failed::ManagerReload("x".into())).unwrap();
+        assert_eq!(serde_json::to_value(&r).unwrap()["code"], "apply_failed");
     }
 
     #[test]

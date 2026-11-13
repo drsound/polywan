@@ -202,6 +202,9 @@ async fn check_candidate(path: &Path, offline: bool, lock: &Path) -> Result<(Opt
             conflict.to_string(),
         ));
     }
+    // FR-GRP-1, FR-GRP-2, FR-CFG-15: the groups' availability, the bus and
+    // what the system manager shows of the unit groups.
+    out.extend(crate::groups::online::check_config(&resolved).await.items);
     match crate::daemon::check_system(&resolved, manifest.is_none(), crate::state::runtime_dir(lock)).await {
         Ok(system) => {
             out.extend(system.items);

@@ -441,13 +441,8 @@ pub async fn client(socket: &Path, unit: &str, fail_closed: bool, json: bool) ->
                         tokio::time::sleep(RETRY_EVERY).await;
                         continue;
                     }
-                    Reading::Busy(m) => {
-                        eprintln!(
-                            "polywan attach: {unit} does not start: PolyWAN could not take the handshake for {} s ({m}); start the service again",
-                            RETRY_FOR.as_secs()
-                        );
-                        return false;
-                    }
+                    // Still busy at the end: as an unreachable daemon.
+                    Reading::Busy(m) => break format!("PolyWAN stayed busy for {} s ({m})", RETRY_FOR.as_secs()),
                     Reading::Uninterpretable(m) => {
                         eprintln!(
                             "polywan attach: {unit} does not start: PolyWAN's answer cannot be read ({m}); check that the installed polywan binary is the running daemon's release"

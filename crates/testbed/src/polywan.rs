@@ -342,6 +342,8 @@ impl Polywan {
     pub fn use_groups(&mut self, t: &Topology) -> Result<()> {
         self.direct();
         self.set_env("POLYWAN_TEST_PIN_DIR", &t.pin_dir().display().to_string());
+        // The host's manager is shared: never reloaded by a run.
+        self.set_env("POLYWAN_TEST_NO_MANAGER_RELOAD", "1");
         let base = t.host_mounts()?;
         let wrapper = t.exec_dir()?.join("polywan-groups.sh");
         let script = format!(

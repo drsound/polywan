@@ -959,6 +959,15 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
             Some(listing),
         );
     }
+    // FR-CFG-15, FR-GRP-2: what the system manager shows of the unit
+    // groups.
+    let (refused, notes): (Vec<Diagnostic>, Vec<Diagnostic>) =
+        groups.online.iter().cloned().partition(Diagnostic::is_error);
+    if !refused.is_empty() {
+        return reject(refused, Some(listing));
+    }
+    let mut warnings = warnings;
+    warnings.extend(notes);
     let files = crate::endpoints::read_files(&new).await;
     ReloadOutcome {
         seq,

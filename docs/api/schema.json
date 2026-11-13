@@ -3562,6 +3562,13 @@
         "group": {
           "type": "string"
         },
+        "handshake": {
+          "description": "Its effective handshake: `effective`, `missing`, `shadowed`,\n`ignored` or `wrong_arguments`; absent until read, and for a service\nthe system manager does not know.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "reason": {
           "anyOf": [
             {

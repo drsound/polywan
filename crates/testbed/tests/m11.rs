@@ -618,3 +618,253 @@ fn as89_the_handshake_attaches_before_the_main_process() -> Result<()> {
     assert_one_program(&cg, "attached in place")?;
     Ok(())
 }
+
+/// [`unit_policy`] with `fallback`: `"balance"` falls through, `"block"` is
+/// terminal.
+fn unit_policy_with(name: &str, unit: &str, uplink: &str, fallback: &str) -> String {
+    format!(
+        "[[policy]]\nname = \"{name}\"\nscope = \"local\"\nunit = \"{unit}\"\nuplink = \"{uplink}\"\nfallback = \"{fallback}\"\n"
+    )
+}
+
+/// The `handshake` the status shows for the registered service `unit`.
+fn service_handshake(s: &serde_json::Value, unit: &str) -> Option<String> {
+    s["groups"]["services"]
+        .as_array()?
+        .iter()
+        .find(|v| v["unit"] == unit)
+        .and_then(|v| v["handshake"].as_str().map(str::to_owned))
+}
+
+/// AS-89's effective handshakes, in the namespace: at the daemon's start,
+/// the status shows each registered service's
+/// handshake (`effective`, `missing` for a service without one, `ignored`
+/// with the `-` flag), mismatches degrade it, and online check-config
+/// reports them against the candidate; a reload that makes a group
+/// terminal is answered `partial`, naming under `handshake_mismatch` the
+/// service it changed whose handshake does not match (not the others).
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as89_effective_handshakes_are_checked() -> Result<()> {
+    let t = build();
+    let (good, plain, minus) = (t.service_name("good"), t.service_name("plain"), t.service_name("minus"));
+    let policies = |minus_fallback: &str| {
+        config(&[
+            unit_policy("good", &good, "b"),
+            unit_policy_with("plain", &plain, "c", "balance"),
+            unit_policy_with("minus", &minus, "c", minus_fallback),
+        ])
+    };
+    let f = &mut start_groups(&t, &policies("balance"))?;
+    t.start_service_with("good", None, &[handshake(f, &good, true)?])?;
+    t.start_service("plain", None)?;
+    let ignored = handshake(f, &minus, false)?.replacen('+', "-+", 1);
+    t.start_service_with("minus", None, &[ignored])?;
+    wait_service(&t, f, &good, "attached")?;
+    // The next start reads them (a host daemon-reload would serve as well,
+    // but systemd 252 drops a transient unit's ExecStartPre= at a reload:
+    // it writes them as ExecStartPreEx=, which its unit files do not take).
+    f.stop()?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "the handshakes read", Duration::from_secs(15), |s| {
+        service_handshake(s, &minus).is_some() && service_handshake(s, &plain).is_some()
+    })
+    .with_context(|| {
+        format!(
+            "{}\n{}",
+            f.status().map(|s| s["groups"].to_string()).unwrap_or_default(),
+            log_tail(f)
+        )
+    })?;
+    let s = f.status()?;
+    assert_eq!(
+        service_handshake(&s, &good).as_deref(),
+        Some("effective"),
+        "{}",
+        s["groups"]
+    );
+    assert_eq!(
+        service_handshake(&s, &plain).as_deref(),
+        Some("missing"),
+        "{}",
+        s["groups"]
+    );
+    assert_eq!(
+        service_handshake(&s, &minus).as_deref(),
+        Some("ignored"),
+        "{}",
+        s["groups"]
+    );
+    assert!(has_finding(&s, "handshake_mismatch"), "{}", s["findings"]);
+    assert_eq!(s["status"], "degraded", "{}", s["findings"]);
+    // Online check-config reports them too, against the candidate.
+    let out = f.cli_config(&["check-config", "--json"])?;
+    let check: serde_json::Value =
+        serde_json::from_slice(&out.stdout).with_context(|| String::from_utf8_lossy(&out.stderr).into_owned())?;
+    let warned: Vec<&str> = check["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|x| x["code"] == "handshake_mismatch")
+        .filter_map(|x| x["object"]["name"].as_str())
+        .collect();
+    assert!(
+        warned.contains(&plain.as_str()) && warned.contains(&minus.as_str()),
+        "{check}"
+    );
+    assert!(!warned.contains(&good.as_str()), "{check}");
+
+    // A reload changing a handshake's arguments: answered partial.
+    f.write_config(&policies("block"))?;
+    let socket = f.control_socket().display().to_string();
+    let out = f.cli(&["reload", "--json", "--socket", &socket])?;
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .with_context(|| format!("{}\n{}", String::from_utf8_lossy(&out.stderr), log_tail(f)))?;
+    assert_eq!(answer["result"], "partial", "{answer}");
+    let named: Vec<&str> = answer["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|x| x["code"] == "handshake_mismatch")
+        .filter_map(|x| x["object"]["name"].as_str())
+        .collect();
+    // Only the service the reload changed: plain's mismatch, which it did
+    // not cause, stays in the status.
+    assert_eq!(named, vec![minus.as_str()], "{answer}");
+    let s = f.status()?;
+    assert_eq!(
+        service_handshake(&s, &minus).as_deref(),
+        Some("wrong_arguments"),
+        "{}",
+        s["groups"]
+    );
+    Ok(())
+}
+
+/// Runs the binary as `polywan-generator` (a symbolic link of that name)
+/// with `config` as its configuration (the test hook) and returns the
+/// drop-ins written, by service, from its normal output directory.
+fn generate(t: &Topology, config: &Path) -> Result<std::collections::BTreeMap<String, String>> {
+    let dir = t.exec_dir()?.join("generator");
+    let _ = fs::remove_dir_all(&dir);
+    let out = dir.join("normal");
+    fs::create_dir_all(&out)?;
+    let link = dir.join("polywan-generator");
+    std::os::unix::fs::symlink(polywan::daemon_bin()?, &link)?;
+    let status = std::process::Command::new(&link)
+        .args([&out, &dir.join("early"), &dir.join("late")])
+        .env("POLYWAN_TEST_GENERATOR_CONFIG", config)
+        .status()?;
+    anyhow::ensure!(status.success(), "the generator failed: {status}");
+    let mut found = std::collections::BTreeMap::new();
+    for e in fs::read_dir(&out)?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Some(unit) = name.strip_suffix(".d") {
+            found.insert(
+                unit.to_owned(),
+                fs::read_to_string(e.path().join("polywan-attach.conf"))?,
+            );
+        }
+    }
+    Ok(found)
+}
+
+/// The kernel log's lines of the generator naming `token`.
+fn kernel_log(token: &str) -> String {
+    std::process::Command::new("dmesg")
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| l.contains("polywan-generator") && l.contains(token))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// AS-89's generator, in the namespace harness: a drop-in per registered
+/// service with `After=polywan.service` and the handshake (the binary's
+/// own path, `--fail-closed` for a terminal group, `--socket` for a
+/// non-default `api.socket`), none for a slice or a service of the
+/// documented list (`systemd-resolved.service`), and nothing for an
+/// invalid configuration or without the file, the reason in the kernel
+/// log. The generated command line, given to a transient service, is an
+/// effective handshake that attaches it.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as89_the_generator_writes_the_handshakes() -> Result<()> {
+    let t = build();
+    let (svc, open) = (t.service_name("svc"), t.service_name("open"));
+    let slice = t.slice_name("g");
+    let text = config(&[
+        unit_policy("svc", &svc, "b"),
+        unit_policy_with("open", &open, "c", "balance"),
+        unit_policy("slice", &slice, "c"),
+    ]);
+    let f = &mut start_groups(&t, &text)?;
+    let bin = polywan::daemon_bin()?.canonicalize()?;
+    let socket = f.control_socket().display().to_string();
+    // The generator's file: the daemon's, with a service of the documented
+    // list (which online validation refuses, so the daemon never runs it).
+    let generated = f.config.with_file_name("generator.toml");
+    fs::write(
+        &generated,
+        fs::read_to_string(&f.config)? + &unit_policy_with("resolved", "systemd-resolved.service", "c", "balance"),
+    )?;
+    let drop_ins = generate(&t, &generated)?;
+    // Online validation refuses that service, with the `user` remedy.
+    let out = f.cli(&["check-config", "--json", "--config", &generated.display().to_string()])?;
+    let check: serde_json::Value =
+        serde_json::from_slice(&out.stdout).with_context(|| String::from_utf8_lossy(&out.stderr).into_owned())?;
+    assert_eq!(check["result"], "rejected", "{check}");
+    assert!(
+        check["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|x| x["code"] == "service_ordering_cycle"
+                && x["detail"].as_str().unwrap_or_default().contains("systemd-resolve")
+                || x["code"] == "service_ordering_cycle"
+                    && x["summary"].as_str().unwrap_or_default().contains("systemd-resolve")),
+        "{check}"
+    );
+    assert_eq!(
+        drop_ins.keys().cloned().collect::<Vec<_>>(),
+        vec![open.clone(), svc.clone()],
+        "{drop_ins:?}"
+    );
+    let line = |unit: &str, closed: bool| {
+        format!(
+            "ExecStartPre=+{} attach --unit {unit} --socket {socket}{}",
+            bin.display(),
+            if closed { " --fail-closed" } else { "" }
+        )
+    };
+    assert!(drop_ins[&svc].contains(&line(&svc, true)), "{}", drop_ins[&svc]);
+    assert!(drop_ins[&open].contains(&line(&open, false)), "{}", drop_ins[&open]);
+    assert!(
+        drop_ins[&svc].contains("[Unit]\nAfter=polywan.service\n"),
+        "{}",
+        drop_ins[&svc]
+    );
+    assert!(!drop_ins[&svc].contains("Wants=") && !drop_ins[&svc].contains("Requires="));
+
+    // The generated line is an effective handshake.
+    let pre = line(&svc, true).trim_start_matches("ExecStartPre=").to_owned();
+    t.start_service_with("svc", None, &[pre])?;
+    wait_service(&t, f, &svc, "attached")?;
+
+    // Invalid: nothing, and why in the kernel log; no file: nothing.
+    let bad = t.exec_dir()?.join("bad.toml");
+    fs::write(&bad, "this is not toml")?;
+    assert!(generate(&t, &bad)?.is_empty());
+    assert!(
+        !kernel_log(&bad.display().to_string()).is_empty(),
+        "no kernel log line for {}",
+        bad.display()
+    );
+    assert!(generate(&t, &t.exec_dir()?.join("absent.toml"))?.is_empty());
+    Ok(())
+}

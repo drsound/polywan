@@ -45,6 +45,7 @@ use tokio::time::Instant;
 
 use super::avail::{self, Missing};
 use super::cgroup::{self, OpenError, Opened};
+use super::effective::{self, Failed};
 use super::handshake::{self, Outcome};
 use super::manager::{Link, Manager, Unit, Units};
 use super::pins::{self, Expected, Inspection, Inventory, Name, Verdict};
@@ -177,9 +178,33 @@ pub struct Setup {
     /// The system bus's socket was absent when the configuration was
     /// applied: the `unit` groups alone are unavailable.
     pub bus_missing: bool,
+    /// `api.socket` when it is not the default: the handshakes' `--socket`.
+    pub socket: Option<PathBuf>,
 }
 
 impl Setup {
+    /// The handshake each registered service must have (FR-GRP-2), by
+    /// name; none for the generator's known conflicts.
+    pub fn expected(&self) -> BTreeMap<String, effective::Expected> {
+        self.groups
+            .iter()
+            .filter(|g| g.is_service())
+            .filter_map(|g| g.unit())
+            .filter(|n| !super::generator::known_conflict(n))
+            .map(|n| {
+                let g = self.groups.iter().find(|g| g.unit() == Some(n)).expect("from the list");
+                (
+                    n.to_owned(),
+                    effective::Expected {
+                        name: n.to_owned(),
+                        socket: self.socket.clone(),
+                        fail_closed: g.terminal,
+                    },
+                )
+            })
+            .collect()
+    }
+
     pub fn has_units(&self) -> bool {
         self.groups.iter().any(|g| g.unit().is_some())
     }
@@ -223,6 +248,20 @@ impl Setup {
 pub struct View {
     pub setup: Setup,
     pub manager: Option<Manager>,
+}
+
+/// A check of the effective handshakes owed (FR-GRP-2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Owed {
+    Startup,
+    /// `changed`: the services whose expected handshake the reload added
+    /// or changed (none deregistered: they have no handshake to check),
+    /// and whether any changed at all (a deregistration too).
+    Reload {
+        seq: u64,
+        changed: bool,
+        services: BTreeSet<String>,
+    },
 }
 
 /// A service's last handshake as answered (FR-GRP-2): the status names one
@@ -331,6 +370,8 @@ pub struct ServiceView {
     /// The system manager does not know it (accepted with a warning).
     pub unknown: bool,
     pub attachment: ServiceAttachment,
+    /// Its effective handshake, once read (FR-GRP-2).
+    pub handshake: Option<effective::State>,
 }
 
 /// What the task publishes after each pass.
@@ -360,6 +401,9 @@ pub struct Snapshot {
 pub struct Published {
     pub snapshot: Snapshot,
     pub new_failures: Vec<Failure>,
+    /// A reload's handshakes checked (its sequence and the failed steps:
+    /// mismatches, a failed manager reload), for its answer (FR-CFG-7).
+    pub confirmed: Option<(u64, Vec<Failed>)>,
 }
 
 /// An attachment that could not be made.
@@ -476,8 +520,9 @@ impl Kernel for Real {
 
 /// A command of the State to the task.
 pub enum Command {
-    /// The configuration's groups (startup, each applied reload).
-    Setup(Setup),
+    /// An applied reload's groups, with the sequence its confirmation
+    /// carries (the startup's come with [`spawn`]).
+    Reload(Setup, u64),
     /// A full reconciliation: the units read again, every attachment
     /// verified.
     Resync,
@@ -578,6 +623,15 @@ struct Task<K: Kernel> {
     units: Option<Units>,
     /// Per `unit` name, its service's last handshake.
     answered: BTreeMap<String, Answered>,
+    /// The registered services' effective handshakes, by name.
+    effective: BTreeMap<String, effective::State>,
+    /// The manager's reload count when they were last read.
+    effective_read: Option<u64>,
+    /// A check owed: at startup (a manager reload when one is not
+    /// effective), or after a reload (its sequence, and whether its
+    /// handshakes changed, which asks for a manager reload).
+    owed: Option<Owed>,
+    confirmed: Option<(u64, Vec<Failed>)>,
     attachments: BTreeMap<(Number, u64), Attachment>,
     /// Group pins inventoried and not judged yet (their group's resolution
     /// awaited), and pins whose link could not be read (C4).
@@ -628,11 +682,16 @@ impl<K: Kernel> Task<K> {
             link_tx,
             view_tx,
             answered: BTreeMap::new(),
+            effective: BTreeMap::new(),
+            effective_read: None,
+            owed: Some(Owed::Startup),
+            confirmed: None,
             setup: Setup {
                 mask: FwMask::DEFAULT,
                 groups: Vec::new(),
                 tested: None,
                 bus_missing: false,
+                socket: None,
             },
             units: None,
             attachments: BTreeMap::new(),
@@ -679,6 +738,7 @@ impl<K: Kernel> Task<K> {
         self.apply_setup(setup).await;
         loop {
             self.pass().await;
+            self.check_effective().await;
             if let Some(p) = self.publish()
                 && out.send(wrap(p)).await.is_err()
             {
@@ -687,7 +747,17 @@ impl<K: Kernel> Task<K> {
             let far = Instant::now() + Duration::from_secs(3600);
             tokio::select! {
                 c = commands.recv() => match c {
-                    Some(Command::Setup(s)) => self.apply_setup(s).await,
+                    Some(Command::Reload(s, seq)) => {
+                        let (old, new) = (self.setup.expected(), s.expected());
+                        let services = new
+                            .iter()
+                            .filter(|(n, e)| old.get(*n) != Some(*e))
+                            .map(|(n, _)| n.clone())
+                            .collect();
+                        let changed = old != new;
+                        self.apply_setup(s).await;
+                        self.owed = Some(Owed::Reload { seq, changed, services });
+                    }
                     Some(Command::Resync) => {
                         if let Some(m) = &self.manager {
                             m.resync();
@@ -1427,6 +1497,130 @@ impl<K: Kernel> Task<K> {
         Outcome::Attached
     }
 
+    /// The effective handshakes (FR-GRP-2, D10): read at startup, asking
+    /// for a manager reload only when one is missing or wrong; after a
+    /// reload, with a manager reload first when the reload registered,
+    /// deregistered or changed a handshake; and again after any manager
+    /// reload, so that the status shows a mismatch one left. A reload's
+    /// check is confirmed with its failed steps.
+    async fn check_effective(&mut self) {
+        let owed = self.owed.clone();
+        let confirm = |t: &mut Self, failed: Vec<Failed>| {
+            if let Some(Owed::Reload { seq, .. }) = &owed {
+                t.confirmed = Some((*seq, failed));
+            }
+            t.owed = None;
+        };
+        let expected = self.setup.expected();
+        let Some(manager) = self.manager.clone() else {
+            self.effective.clear();
+            confirm(self, Vec::new());
+            return;
+        };
+        if self.setup.bus_missing {
+            self.effective.clear();
+            confirm(self, Vec::new());
+            return;
+        }
+        let Some(reloads) = self
+            .units
+            .as_ref()
+            .filter(|u| u.link == Link::Connected)
+            .map(|u| u.reloads)
+        else {
+            // Not connected: a reload's check cannot wait for it.
+            if let Some(Owed::Reload { changed, .. }) = &owed {
+                let failed = if *changed {
+                    vec![Failed::ManagerReload("the system manager is not reachable".into())]
+                } else {
+                    Vec::new()
+                };
+                confirm(self, failed);
+            }
+            return;
+        };
+        if owed.is_none() && self.effective_read == Some(reloads) {
+            return;
+        }
+        // The services the manager knows (an unknown one has no handshake
+        // to read: `unknown_service`).
+        let known = |t: &Self| -> Vec<String> {
+            expected
+                .keys()
+                .filter(|n| {
+                    t.units
+                        .as_ref()
+                        .and_then(|u| u.units.get(*n))
+                        .is_some_and(|u| u.as_ref().is_ok_and(Unit::known))
+                })
+                .cloned()
+                .collect()
+        };
+        let binary = effective::own_binary().unwrap_or_default();
+        let classify = |read: BTreeMap<String, super::manager::Handshake>| -> BTreeMap<String, effective::State> {
+            read.into_iter()
+                .filter_map(|(n, (entries, drop_ins))| {
+                    let e = expected.get(&n)?;
+                    Some((n, effective::classify(&entries, &drop_ins, &binary, e)))
+                })
+                .collect()
+        };
+        let mut failed = Vec::new();
+        let mut states = match manager.handshakes(known(self)).await {
+            Ok(r) => classify(r),
+            Err(e) => {
+                tracing::warn!("reading the registered services' handshakes: {e}");
+                failed.push(Failed::Read(e));
+                self.effective.clone()
+            }
+        };
+        // The namespace scenarios share the host's manager, whose reloads
+        // their transient units do not survive on systemd 252: a test hook
+        // keeps them from asking for it.
+        let reload = !crate::test_hooks::no_manager_reload()
+            && match &owed {
+                Some(Owed::Startup) => states.values().any(|s| *s != effective::State::Effective),
+                Some(Owed::Reload { changed, .. }) => *changed,
+                None => false,
+            };
+        if reload {
+            match manager.reload().await {
+                Ok(()) => {
+                    failed.clear();
+                    states = match manager.handshakes(known(self)).await {
+                        Ok(r) => classify(r),
+                        Err(e) => {
+                            failed.push(Failed::Read(e));
+                            states
+                        }
+                    };
+                }
+                Err(e) => {
+                    tracing::warn!("asking the system manager to reload its units: {e}");
+                    failed.push(Failed::ManagerReload(e));
+                }
+            }
+        }
+        // A reload's answer names the services it registered or changed
+        // whose handshake does not match (a mismatch it did not cause stays
+        // in the status, not in every later reload's answer).
+        let concerned = |n: &String| match &owed {
+            Some(Owed::Reload { services, .. }) => services.contains(n),
+            _ => true,
+        };
+        for (n, s) in states.iter().filter(|(n, _)| concerned(n)) {
+            if *s != effective::State::Effective {
+                failed.push(Failed::Mismatch {
+                    unit: n.clone(),
+                    state: *s,
+                });
+            }
+        }
+        self.effective = states;
+        self.effective_read = self.units.as_ref().map(|u| u.reloads);
+        confirm(self, failed);
+    }
+
     fn fail(&mut self, g: &GroupSpec, cgroup: &str, reason: AttachmentFailure, errno: Option<i32>, detail: String) {
         let f = Failure {
             key: g.key.clone(),
@@ -1578,6 +1772,7 @@ impl<K: Kernel> Task<K> {
                     terminal: g.terminal,
                     unknown: unit.is_some_and(|u| !u.known()),
                     attachment,
+                    handshake: g.unit().and_then(|n| self.effective.get(n)).copied(),
                 });
             }
             groups.push(GroupView {
@@ -1621,13 +1816,14 @@ impl<K: Kernel> Task<K> {
             return None;
         }
         let snapshot = self.snapshot();
-        if self.last.as_ref() == Some(&snapshot) && self.new_failures.is_empty() {
+        if self.last.as_ref() == Some(&snapshot) && self.new_failures.is_empty() && self.confirmed.is_none() {
             return None;
         }
         self.last = Some(snapshot.clone());
         Some(Published {
             snapshot,
             new_failures: std::mem::take(&mut self.new_failures),
+            confirmed: self.confirmed.take(),
         })
     }
 }

@@ -408,10 +408,14 @@ enum Pending {
         left: Vec<StrategyWithoutCandidates>,
     },
     /// The digest of the bytes captured and the warnings of the
-    /// validation (FR-CFG-8).
+    /// validation (FR-CFG-8); the groups task's check of the registered
+    /// services' handshakes, awaited by its sequence, and its failed steps
+    /// (FR-GRP-2, FR-CFG-7).
     Reload {
         digest: Option<String>,
         findings: Vec<CheckFinding>,
+        handshakes: Option<u64>,
+        handshake_steps: Vec<CheckFinding>,
     },
     /// A portal-login window opened or extended (FR-PORTAL-1): its answer,
     /// completed from the state once applied ([`Daemon::portal_answer`]).
@@ -473,7 +477,14 @@ impl Pending {
                     strategies_without_candidates: left,
                 },
             ),
-            Pending::Reload { digest, mut findings } => {
+            Pending::Reload {
+                digest,
+                mut findings,
+                handshake_steps,
+                ..
+            } => {
+                let partial = partial || !handshake_steps.is_empty();
+                findings.splice(0..0, handshake_steps);
                 let failed = failed
                     .iter()
                     .filter_map(|f| {
@@ -1158,6 +1169,9 @@ struct Daemon {
     /// snapshot, with the findings derived from it.
     groups: Option<crate::groups::runtime::Handle>,
     groups_view: crate::groups::runtime::Snapshot,
+    /// The sequence of the reloads sent to the groups task, whose
+    /// handshake checks confirm them (FR-GRP-2).
+    groups_seq: u64,
     group_findings: Vec<Finding>,
     /// Whether the traffic-control reading may call `bpf()` (F1, FW11).
     tc_gate: crate::groups::tcx::Gate,
@@ -1791,6 +1805,24 @@ pub async fn run(opts: Options) -> Result<()> {
             Some(crate::groups::check::Refusal::Transient(m)) => bail!("{} {m}", Code::GroupsUnavailable.as_str()),
             None => {}
         }
+        // FR-CFG-15, FR-GRP-2: what the system manager shows of the unit
+        // groups; its errors refuse the configuration (78).
+        let refused: Vec<String> = c
+            .online
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| format!("{} {d}", d.code.as_str()))
+            .collect();
+        if !refused.is_empty() {
+            return Err(ConfigRefused(refused.join("; ")).into());
+        }
+        for d in c.online.iter().filter(|d| !d.is_error()) {
+            if d.severity == crate::doc::CheckSeverity::Info {
+                info!("{} {d}", d.code.as_str());
+            } else {
+                warn!("{} {d}", d.code.as_str());
+            }
+        }
         Some(c)
     };
 
@@ -2020,6 +2052,7 @@ pub async fn run(opts: Options) -> Result<()> {
         manager_findings: Vec::new(),
         groups: groups_task,
         groups_view: crate::groups::runtime::Snapshot::default(),
+        groups_seq: 0,
         group_findings: Vec::new(),
         tc_gate: group_check
             .as_ref()
@@ -6740,7 +6773,17 @@ impl Daemon {
         let Some(Active::Applying { target, since, .. }) = &self.command else {
             return;
         };
-        let applied = target.is_some_and(|t| self.applied_generation >= t);
+        let applied = target.is_some_and(|t| self.applied_generation >= t)
+            && !matches!(
+                &self.command,
+                Some(Active::Applying {
+                    answer: Pending::Reload {
+                        handshakes: Some(_),
+                        ..
+                    },
+                    ..
+                })
+            );
         if !applied && since.elapsed() < COMMAND_WAIT {
             return;
         }
@@ -7254,6 +7297,21 @@ impl Daemon {
             } else if self.degraded.contains(code.as_str()) {
                 self.recover(code.as_str());
             }
+        }
+        if let Some((seq, failed)) = &p.confirmed
+            && let Some(Active::Applying {
+                answer:
+                    Pending::Reload {
+                        handshakes: waiting @ Some(_),
+                        handshake_steps,
+                        ..
+                    },
+                ..
+            }) = &mut self.command
+            && *waiting == Some(*seq)
+        {
+            *waiting = None;
+            *handshake_steps = failed.iter().filter_map(report::failed_step).collect();
         }
         self.totals.lock().unwrap_or_else(|e| e.into_inner()).group_failures = p.snapshot.failures_total.clone();
         self.groups_view = p.snapshot;
@@ -11804,13 +11862,17 @@ impl Daemon {
         self.config_findings = status_findings(&checked.warnings);
         // FR-GRP-1: the groups task takes the new groups and their test's
         // result; a changed gate restarts the traffic-control reading.
+        // FR-GRP-2: its check of the handshakes completes the answer.
+        let mut handshakes = None;
         if let Some(c) = checked.groups {
             if c.gate != self.tc_gate {
                 self.tc_gate = c.gate;
                 self.tc_follow(false, BTreeSet::new());
             }
             if let Some(g) = &self.groups {
-                g.try_send(crate::groups::runtime::Command::Setup(c.setup));
+                self.groups_seq += 1;
+                handshakes = Some(self.groups_seq);
+                g.try_send(crate::groups::runtime::Command::Reload(c.setup, self.groups_seq));
             }
         }
         self.file_differs_since = None;
@@ -11958,6 +12020,8 @@ impl Daemon {
                 answer: Pending::Reload {
                     digest: checked.digest,
                     findings,
+                    handshakes,
+                    handshake_steps: Vec::new(),
                 },
                 reply,
             });
@@ -12642,6 +12706,8 @@ mod tests {
             Pending::Reload {
                 digest: None,
                 findings: Vec::new(),
+                handshakes: None,
+                handshake_steps: Vec::new(),
             }
             .answer(None, vec![step.clone()]),
         );
@@ -12663,6 +12729,8 @@ mod tests {
             Pending::Reload {
                 digest: None,
                 findings: Vec::new(),
+                handshakes: None,
+                handshake_steps: Vec::new(),
             }
             .answer(Some(4), Vec::new()),
         );

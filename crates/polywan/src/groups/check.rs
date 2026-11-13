@@ -55,6 +55,9 @@ pub struct Checked {
     pub gate: Gate,
     /// Terminal policies on slices (FR-CFG-15), named for the messages.
     pub terminal_slices: Vec<String>,
+    /// What the system manager shows of the `unit` groups (FR-CFG-15,
+    /// FR-GRP-2): its errors refuse the configuration, the rest is logged.
+    pub online: Vec<crate::config::Diagnostic>,
 }
 
 impl Checked {
@@ -137,15 +140,29 @@ pub async fn check(cfg: &Resolved, invocation: Invocation) -> Checked {
         (None, Gate::Untested)
     };
     let bus_missing = groups.iter().any(|g| g.unit().is_some()) && !manager::bus_present();
+    let keys: Vec<crate::model::GroupKey> = groups.iter().map(|g| g.key.clone()).collect();
+    // Without the bus, only the refusals by name (the known conflicts).
+    let online = if bus_missing {
+        super::online::judge(&keys, &super::online::View::default()).items
+    } else {
+        let (f, why) = super::online::check(&keys, super::online::START_BOUND).await;
+        if let Some(why) = why {
+            tracing::warn!("the unit groups were checked against the system manager only in part: {why}");
+        }
+        f.items
+    };
     Checked {
         setup: Setup {
             mask,
             groups,
             tested,
             bus_missing,
+            socket: (cfg.api.socket != std::path::Path::new(crate::config::DEFAULT_API_SOCKET))
+                .then(|| cfg.api.socket.clone()),
         },
         gate,
         terminal_slices,
+        online,
     }
 }
 
@@ -169,6 +186,7 @@ mod tests {
                     at: String::new(),
                 }),
                 bus_missing,
+                socket: None,
             },
             gate: Gate::Query,
             terminal_slices: if terminal_slice {
@@ -176,6 +194,7 @@ mod tests {
             } else {
                 Vec::new()
             },
+            online: Vec::new(),
         }
     }
 
