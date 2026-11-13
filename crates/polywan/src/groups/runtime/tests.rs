@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use super::apps::PER_UID;
+use super::apps::{PER_UID, WANTS_PER_UID};
 use super::tree::{PER_MANAGER, WALK_PER_UID};
 use super::*;
 use crate::doc::ErrorCode;
@@ -41,6 +41,8 @@ struct World {
     remove_fails: bool,
     /// The record cannot be written.
     record_fails: bool,
+    /// Link inspections made.
+    inspects: u32,
 }
 
 #[derive(Clone, Default)]
@@ -103,7 +105,9 @@ impl Kernel for Fake {
     }
 
     fn inspect(&mut self, pin: &Path) -> Inspection {
-        match self.0.lock().unwrap().pins.get(pin) {
+        let mut w = self.0.lock().unwrap();
+        w.inspects += 1;
+        match w.pins.get(pin) {
             None => Inspection::Gone,
             Some(None) => Inspection::Unknown("unreadable".into()),
             Some(Some(f)) => Inspection::Facts(f.clone()),
@@ -2634,8 +2638,7 @@ async fn d6_a_launch_is_recorded_with_its_process_before_its_pin() {
     assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
     let me = crate::groups::cgroup::Process::current().unwrap();
     let uid = nix::unistd::getuid().as_raw();
-    let w = fake.0.lock().unwrap();
-    let at_pin = w.record_at_pin[0].as_ref().unwrap();
+    let at_pin = fake.0.lock().unwrap().record_at_pin[0].clone().unwrap();
     assert_eq!(
         at_pin.attachments[0].origin,
         Some(Origin::Launch {
@@ -2649,7 +2652,6 @@ async fn d6_a_launch_is_recorded_with_its_process_before_its_pin() {
             start_time: me.start,
         })
     );
-    drop(w);
     // `--pid` is recorded as such, never with a launch's data.
     let mut r = launch_request(&fake, "web", 501);
     r.pid = true;
@@ -2742,4 +2744,174 @@ async fn d6_a_restart_keeps_a_launchs_data_only_where_it_fits() {
     assert_eq!(a(151), None);
     let nf: BTreeSet<String> = t.snapshot().not_followable.into_iter().map(|n| n.cgroup).collect();
     assert_eq!(nf, [moved, old].into());
+}
+
+// The first part's re-review at high effort (design note 16, "Where to
+// resume (16a, second part, at high effort)").
+
+#[tokio::test]
+async fn c2_structural_nodes_are_watched_whatever_slices_come_first() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    {
+        // `app-graphical.slice` sorts before `app.slice`: its nested slices
+        // are walked first.
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert(format!("{MGR}/app-graphical.slice"), 900);
+        for i in 0..70u64 {
+            w.cgroups
+                .insert(format!("{MGR}/app-graphical.slice/s{i:02}.slice"), 1000 + i);
+        }
+    }
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    let w = watched(&fake);
+    assert!(w.contains(&format!("{MGR}/app.slice")), "app.slice never left out");
+    assert!(w.contains(&format!("{MGR}/app-graphical.slice")));
+    let nested = w.iter().filter(|p| p.contains("/app-graphical.slice/s")).count();
+    assert!(nested < 70, "the nested ones bounded");
+    let structural = [
+        MGR.to_owned(),
+        format!("{MGR}/app.slice"),
+        format!("{MGR}/app-graphical.slice"),
+    ];
+    assert!(t.watch.refused.keys().all(|p| !structural.contains(p)));
+}
+
+#[tokio::test]
+async fn c2_a_walk_below_created_directories_never_leaves_a_cursor() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert(format!("{APPS}/z.slice"), 9000);
+        for i in 0..(WALK_PER_UID as u64 + 10) {
+            w.cgroups.insert(format!("{APPS}/z.slice/s{i:05}.slice"), 10_000 + i);
+        }
+    }
+    let wd = wd_of(&fake, APPS);
+    t.on_watch_event(Some(WatchEvent::Created {
+        wd,
+        name: "z.slice".into(),
+    }));
+    t.pass().await;
+    assert!(
+        t.watch.cursors_of(1000).is_none(),
+        "a full walk never skips what this one did not visit"
+    );
+    assert!(t.watch.walk_at.is_some(), "a full walk due instead");
+}
+
+#[tokio::test]
+async fn c2_a_users_wanted_units_are_bounded_and_walked_again_when_places_free() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let n = WANTS_PER_UID as u64 + 3;
+    {
+        let mut w = fake.0.lock().unwrap();
+        for i in 0..n {
+            w.cgroups.insert(format!("{APPS}/app-x-{}.scope", i + 1), 5000 + i);
+        }
+    }
+    let mut t = launch_task(&fake, vec![application(1, "x")]);
+    t.watch.started();
+    t.pass().await;
+    assert_eq!(t.apps.wants.len(), WANTS_PER_UID);
+    assert_eq!(app_keys(&t).len(), PER_UID);
+    assert!(t.apps.overflowed.contains(&1000));
+    // Ended dynamic attachments reclaimed once per pass, not per unit
+    // refused (R2-3).
+    assert!(
+        fake.0.lock().unwrap().inspects < 2 * PER_UID as u32,
+        "{} inspections",
+        fake.0.lock().unwrap().inspects
+    );
+    // A wanted unit ends: the rest are found again by a walk.
+    let gone = t.apps.wants.keys().last().unwrap().clone();
+    fake.0.lock().unwrap().cgroups.remove(&gone);
+    let name = gone.rsplit('/').next().unwrap().to_owned();
+    t.on_watch_event(Some(WatchEvent::Deleted {
+        wd: wd_of(&fake, APPS),
+        name,
+    }));
+    t.retry = None;
+    t.pass().await;
+    assert!(t.watch.walk || t.watch.walk_at.is_some(), "a walk due");
+    t.watch.walk = true;
+    t.pass().await;
+    assert_eq!(t.apps.wants.len(), WANTS_PER_UID, "refilled by the walk");
+}
+
+#[tokio::test]
+async fn d4_without_application_groups_nothing_is_wanted() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let scope = format!("{APPS}/app-chromium-4242.scope");
+    fake.0.lock().unwrap().cgroups.insert(scope.clone(), 150);
+    let mut t = launch_task(&fake, vec![application(1, "chromium"), launcher(2, "web")]);
+    t.watch.started();
+    // A launcher's attachment holds the scope: the application conflicts.
+    fake.0
+        .lock()
+        .unwrap()
+        .pins
+        .insert(pin_path(2, 150), Some(facts(150, TAG)));
+    t.attachments.insert(
+        (Number::new(2).unwrap(), 150),
+        Attachment {
+            group: Number::new(2).unwrap(),
+            key: GroupKey::Launcher("web".into()),
+            cgroup: scope.clone(),
+            cgroup_id: 150,
+            pin: pin_path(2, 150),
+            in_place: false,
+            coverage_unknown: false,
+            since: now(),
+            origin: None,
+        },
+    );
+    t.started = true;
+    t.pass().await;
+    assert_eq!(t.snapshot().conflicts.len(), 1);
+    // Only a unit group left: no tree, no want, no conflict shown.
+    t.setup = setup(vec![group(3, "a.service", false)], Availability::Available);
+    t.pass().await;
+    assert!(t.apps.wants.is_empty());
+    assert!(t.snapshot().conflicts.is_empty());
+    assert!(t.retry.is_none() || t.snapshot().failures.is_empty());
+}
+
+#[tokio::test]
+async fn c7_an_application_pin_never_takes_a_launchs_data() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let scope = format!("{APPS}/app-chromium-4242.scope");
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert(scope.clone(), 150);
+        w.pins.insert(pin_path(1, 150), Some(facts(150, TAG)));
+        w.record = Some(Record {
+            attachments: vec![RecordEntry {
+                group: "application:chromium".into(),
+                number: 1,
+                cgroup: scope.clone(),
+                cgroup_id: 150,
+                in_place: false,
+                coverage_unknown: false,
+                since: now(),
+                origin: Some(Origin::Launch {
+                    uid: 1000,
+                    manager: MGR.into(),
+                    pid: 4242,
+                    start_time: 1,
+                }),
+            }],
+        });
+    }
+    let mut t = launch_task(&fake, vec![application(1, "chromium")]);
+    t.watch.started();
+    t.pass().await;
+    assert_eq!(t.attachments[&(Number::new(1).unwrap(), 150)].origin, None);
 }

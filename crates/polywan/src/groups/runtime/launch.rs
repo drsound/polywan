@@ -252,7 +252,7 @@ impl<K: Kernel> Task<K> {
                         }
                     }
                     let w = self.watch.nodes.entry(wd).or_default();
-                    if w.path.is_empty() {
+                    if w.path.is_empty() || w.inode != inode {
                         w.path = parent_path;
                     }
                     w.inode = inode;
@@ -575,12 +575,13 @@ impl<K: Kernel> Task<K> {
             .any(|a| a.group != group && cgroup::nested(&a.cgroup, &path));
         match verdict {
             Verdict::Adopt if !taken && !self.attachments.contains_key(&(group, id)) => {
-                // A launch's data only where it is the scope's (16 D6: never
-                // an inferred ancestry).
+                // A launch's data only on a launcher group's attachment
+                // and where it is the scope's (16 D6: never an inferred
+                // ancestry).
                 let origin = recorded
                     .as_ref()
                     .and_then(|r| r.origin.clone())
-                    .filter(|o| origin_fits(o, &path));
+                    .filter(|o| g.launcher().is_some() && origin_fits(o, &path));
                 self.attachments.insert(
                     (group, id),
                     Attachment {
@@ -811,7 +812,7 @@ impl<K: Kernel> Task<K> {
         let mut fresh = None;
         if reused.is_none() {
             // Ended dynamic attachments free their place first (F3).
-            if let Some(detail) = self.dynamic_capacity(None).await {
+            if let Some(detail) = self.dynamic_capacity(None, true).await {
                 self.report(&g, &path, AttachmentFailure::Capacity, None, detail.clone());
                 return refused(ErrorCode::AttachmentFailed, format!("{detail}; {again} later"));
             }

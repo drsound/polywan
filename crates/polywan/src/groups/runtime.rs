@@ -97,13 +97,13 @@ impl GroupSpec {
         self.unit().is_some_and(|u| u.ends_with(".service"))
     }
 
-    /// The launcher group's name (FR-GRP-3).
     /// A launcher or `application` group: its attachments are scopes of
     /// user managers (FR-GRP-3, FR-GRP-4).
     pub fn dynamic(&self) -> bool {
         matches!(self.key, GroupKey::Launcher(_) | GroupKey::Application(_))
     }
 
+    /// The launcher group's name (FR-GRP-3).
     pub fn launcher(&self) -> Option<&str> {
         match &self.key {
             GroupKey::Launcher(n) => Some(n),

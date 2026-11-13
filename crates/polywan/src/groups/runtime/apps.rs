@@ -28,6 +28,9 @@ use crate::doc::ErrorCode;
 pub const PER_UID: usize = 256;
 /// Launch, `--pid`, followed and application attachments together (R2-3).
 pub const DYNAMIC: usize = CAPACITY - 512;
+/// Wanted units kept per uid (C2): the others are found again by a walk
+/// once places free up.
+pub const WANTS_PER_UID: usize = 2 * PER_UID;
 
 /// A unit an `application` group wants.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +52,9 @@ pub struct Apps {
     pub conflicts: BTreeMap<String, Conflict>,
     /// The `application` ids of the last pass: a new one walks the tree.
     pub ids: BTreeSet<String>,
+    /// Uids that had more wanted units than [`WANTS_PER_UID`]: a walk is
+    /// due when one of theirs ends.
+    pub overflowed: BTreeSet<u32>,
 }
 
 impl<K: Kernel> Task<K> {
@@ -87,6 +93,10 @@ impl<K: Kernel> Task<K> {
     /// The units the tree found (`fresh`: seen at their creation), each a
     /// path below a watched slice of the uid's manager.
     pub(super) async fn found_units(&mut self, units: Vec<(u32, String, bool)>) {
+        let mut per: BTreeMap<u32, usize> = BTreeMap::new();
+        for w in self.apps.wants.values() {
+            *per.entry(w.uid).or_default() += 1;
+        }
         for (uid, path, fresh) in units {
             let Some(name) = launch::last_component(&path) else {
                 continue;
@@ -101,6 +111,16 @@ impl<K: Kernel> Task<K> {
             if self.apps.wants.contains_key(&path) {
                 continue;
             }
+            let n = per.entry(uid).or_default();
+            if *n >= WANTS_PER_UID {
+                if self.apps.overflowed.insert(uid) {
+                    tracing::warn!(
+                        "user {uid} runs more than {WANTS_PER_UID} units of configured applications: the others are attached when places free up"
+                    );
+                }
+                continue;
+            }
+            *n += 1;
             self.apps.wants.insert(
                 path,
                 Want {
@@ -121,44 +141,68 @@ impl<K: Kernel> Task<K> {
         }
     }
 
+    /// The application attachments by group and path.
+    fn app_attached(&self) -> BTreeSet<(Number, String)> {
+        self.attachments
+            .values()
+            .filter(|a| matches!(a.key, GroupKey::Application(_)))
+            .map(|a| (a.group, a.cgroup.clone()))
+            .collect()
+    }
+
     /// Attaches the wanted units not attached yet: new ones at once, failed
     /// ones at the retry.
     pub(super) async fn attach_apps(&mut self) {
+        let attached = self.app_attached();
         let todo: Vec<(String, Want)> = self
             .apps
             .wants
             .iter()
-            .filter(|(p, w)| {
-                !self.attachments.values().any(|a| a.group == w.group && &a.cgroup == *p)
-                    && (w.fresh || self.retry.is_none())
-            })
+            .filter(|(p, w)| !attached.contains(&(w.group, (*p).clone())) && (w.fresh || self.retry.is_none()))
             .map(|(p, w)| (p.clone(), w.clone()))
             .collect();
+        // Ended dynamic attachments reclaimed at most once (R2-3).
+        let mut reclaimed = false;
         for (path, want) in todo {
             if let Some(w) = self.apps.wants.get_mut(&path) {
                 w.fresh = false;
             }
-            self.attach_app(&path, &want).await;
+            self.attach_app(&path, &want, &mut reclaimed).await;
         }
+        let attached = self.app_attached();
         if self
             .apps
             .wants
             .iter()
-            .any(|(p, w)| !self.attachments.values().any(|a| a.group == w.group && &a.cgroup == p))
+            .any(|(p, w)| !attached.contains(&(w.group, p.clone())))
         {
             self.schedule_retry();
         }
     }
 
-    /// Forgets a wanted unit that ended, with its failures and conflict.
+    /// Forgets a wanted unit that ended, with its failures and conflict; a
+    /// uid that had more is walked again (C2).
     pub(super) fn drop_want(&mut self, path: &str) {
         if let Some(w) = self.apps.wants.remove(path) {
             self.failures.remove(&(w.group, path.to_owned()));
+            if self.apps.overflowed.remove(&w.uid) {
+                // Rate-limited as an overflow's walk.
+                self.watch.overflowed();
+            }
         }
         self.apps.conflicts.remove(path);
     }
 
-    async fn attach_app(&mut self, path: &str, want: &Want) {
+    /// No `application` group is usable: nothing is wanted.
+    pub(super) fn clear_apps(&mut self) {
+        let wants = std::mem::take(&mut self.apps.wants);
+        for (path, w) in wants {
+            self.failures.remove(&(w.group, path));
+        }
+        self.apps = Apps::default();
+    }
+
+    async fn attach_app(&mut self, path: &str, want: &Want, reclaimed: &mut bool) {
         let Some(g) = self.group(want.group).cloned() else {
             return;
         };
@@ -171,10 +215,7 @@ impl<K: Kernel> Task<K> {
                 return self.fail(&g, path, AttachmentFailure::KernelError, None, m);
             }
             // Not a unit of that user's manager (or PolyWAN's own): never.
-            Err(_) => {
-                self.apps.wants.remove(path);
-                return;
-            }
+            Err(_) => return self.drop_want(path),
         }
         // The unit still there, and no pin found at the start that may
         // hold it or a control group around it (C4, 15's Fable R1).
@@ -232,7 +273,10 @@ impl<K: Kernel> Task<K> {
             let detail = "nested with another group's control group".to_owned();
             return self.fail(&g, path, AttachmentFailure::GroupConflict, None, detail);
         }
-        if let Some(detail) = self.dynamic_capacity(Some(want.uid)).await {
+        if let Some(detail) = self
+            .dynamic_capacity(Some(want.uid), !std::mem::replace(reclaimed, true))
+            .await
+        {
             return self.fail(&g, path, AttachmentFailure::Capacity, None, detail);
         }
         if self.attach_at(&g, path, want.in_place).await.is_err() {
@@ -274,9 +318,9 @@ impl<K: Kernel> Task<K> {
     }
 
     /// The dynamic attachments' bounds (R2-3, C2): `None` while another
-    /// fits (for `uid`'s applications also its own bound); ended dynamic
-    /// attachments free their place first.
-    pub(super) async fn dynamic_capacity(&mut self, app_uid: Option<u32>) -> Option<String> {
+    /// fits (for `uid`'s applications also its own bound); with `reclaim`,
+    /// ended dynamic attachments free their place first.
+    pub(super) async fn dynamic_capacity(&mut self, app_uid: Option<u32>, reclaim: bool) -> Option<String> {
         let over = |t: &Self| {
             let dynamic = t.attachments.values().filter(|a| a.dynamic()).count();
             if t.attachments.len() >= CAPACITY {
@@ -297,6 +341,9 @@ impl<K: Kernel> Task<K> {
         };
         // Fits: `None` at once; otherwise the ended ones verified first.
         over(self)?;
+        if !reclaim {
+            return over(self);
+        }
         let keys = self.launch_keys();
         self.verify_launch(keys).await;
         over(self)

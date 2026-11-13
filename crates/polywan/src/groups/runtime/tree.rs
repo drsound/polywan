@@ -23,7 +23,7 @@
 //! subtree; losing bookkeeping never detaches an attachment.
 //!
 //! Bounds (C2, R2-3): at most [`TREE_BOUND`] tree watches, at most
-//! [`PER_MANAGER`] per user manager (its structural nodes first); a
+//! [`PER_MANAGER`] per user manager (its structural nodes always); a
 //! walk visits at most [`WALK_PER_UID`] directories per user and resumes
 //! where it stopped (a truncated walk concludes nothing). A directory
 //! that cannot be watched (a bound, `ENOSPC`, `EMFILE`) leaves its subtree
@@ -251,8 +251,9 @@ impl Watching {
         }
     }
 
-    /// An overflow: the tree walked again, rate-limited (C2).
-    fn overflowed(&mut self) {
+    /// An overflow, or units left out of view: the tree walked again,
+    /// rate-limited (C2).
+    pub fn overflowed(&mut self) {
         let now = Instant::now();
         if self.last_overflow.is_none_or(|t| now.duration_since(t) > REWALK_MAX) {
             self.rewalk = REWALK_MIN;
@@ -295,6 +296,19 @@ struct Walked {
     cursors: BTreeMap<u32, Option<Vec<String>>>,
     /// Directories that could not be read (EACCES included).
     unreadable: usize,
+}
+
+/// A manager's structural nodes (the manager, its `app.slice` and
+/// `app-graphical.slice`): watched whatever its quota, so that slices a
+/// user nests never take their place (C2).
+fn structural(place: Place, path: &str) -> bool {
+    match place {
+        Place::Manager(_) => true,
+        // Reached only through the canonical path: four components are
+        // `user.slice/user-U.slice/user@U.service/SLICE`.
+        Place::Apps(_) => cgroup::components(path).is_some_and(|c| c.len() == 4),
+        _ => false,
+    }
 }
 
 /// Whether the directory at `path` and its whole subtree sort before the
@@ -366,6 +380,7 @@ fn walk<K: Kernel>(k: &mut K, mut plan: Plan) -> Walked {
                 // Watched before it is enumerated (N1).
                 if plan.watch {
                     let quota = place.managed()
+                        && !structural(place, &path)
                         && place
                             .uid()
                             .is_some_and(|u| plan.per.get(&u).copied().unwrap_or(0) >= PER_MANAGER);
@@ -582,6 +597,7 @@ impl<K: Kernel> Task<K> {
             if self.watch.active {
                 self.deactivate_tree().await;
             }
+            self.clear_apps();
             return;
         }
         if !self.watch.active {
@@ -730,6 +746,10 @@ impl<K: Kernel> Task<K> {
         }
         for (u, c) in walked.cursors {
             match c {
+                // Only a full walk resumes from a cursor: one truncated
+                // below created directories never lets a full walk skip
+                // what it did not visit; a full walk is due instead.
+                Some(_) if !full => self.schedule_walk(REWALK_MIN),
                 Some(c) => {
                     self.watch.cursors.insert(u, c);
                 }
@@ -764,8 +784,7 @@ impl<K: Kernel> Task<K> {
         if let Some((errno, detail)) = &self.watch.error {
             out.insert(limit_of(None, *errno, detail));
         }
-        for (path, (place, why)) in &self.watch.refused {
-            let _ = path;
+        for (place, why) in self.watch.refused.values() {
             out.insert(match why {
                 Refused::Quota(u) => WatchLimit {
                     uid: Some(*u),
