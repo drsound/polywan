@@ -157,6 +157,24 @@ pub fn parse_proc_cgroup(text: &str) -> Option<&str> {
     (!path.ends_with(" (deleted)") && components(path).is_some()).then_some(path)
 }
 
+/// The real uid in a `/proc/PID/status` text.
+pub fn parse_status_uid(text: &str) -> Option<u32> {
+    text.lines()
+        .find_map(|l| l.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// A control socket's peer (`SO_PEERCRED`, taken when it connected): its
+/// process and its uid (FR-GRP-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Peer {
+    pub process: Process,
+    pub uid: u32,
+}
+
 /// A process, identified by its PID and exact start time, so that a later
 /// process with the same PID is another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -183,6 +201,13 @@ impl Process {
     /// Whether the same process still exists.
     pub fn alive(&self) -> bool {
         Process::read(self.pid) == Some(*self)
+    }
+
+    /// Its real uid, read while the same process still exists.
+    pub fn uid(&self) -> Option<u32> {
+        let text = std::fs::read_to_string(format!("/proc/{}/status", self.pid)).ok()?;
+        let uid = parse_status_uid(&text)?;
+        self.alive().then_some(uid)
     }
 
     /// Its unified control group, read while the same process still exists
@@ -228,6 +253,19 @@ mod tests {
             "64-bit inode compares in full"
         );
         assert!(designates(4242, 4242));
+    }
+
+    #[test]
+    fn fr_grp_3_status_uid() {
+        let text = "Name:\tx\nUmask:\t0022\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n";
+        assert_eq!(
+            parse_status_uid(text),
+            Some(1000),
+            "the real uid, not the effective one"
+        );
+        assert_eq!(parse_status_uid("Name:\tx\n"), None);
+        let me = Process::current().unwrap();
+        assert_eq!(me.uid(), Some(nix::unistd::getuid().as_raw()));
     }
 
     #[test]

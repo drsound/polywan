@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::groups::cgroup::Process;
+use crate::groups::cgroup::{Peer, Process};
 
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
@@ -588,17 +588,18 @@ impl Listening {
     /// read at once, so that a later process reusing the PID is another
     /// one): the handshake identifies a registered service by it
     /// (FR-GRP-2).
-    async fn accept(&self) -> std::io::Result<(Box<dyn Stream>, Option<Process>)> {
+    async fn accept(&self) -> std::io::Result<(Box<dyn Stream>, Option<Peer>)> {
         Ok(match self {
             Listening::Unix(l) => {
                 let s = l.accept().await?.0;
-                let peer = s
-                    .peer_cred()
-                    .ok()
-                    .and_then(|c| c.pid())
-                    .and_then(|p| u32::try_from(p).ok())
-                    .filter(|p| *p > 0)
-                    .and_then(Process::read);
+                let peer = s.peer_cred().ok().and_then(|c| {
+                    let process = c
+                        .pid()
+                        .and_then(|p| u32::try_from(p).ok())
+                        .filter(|p| *p > 0)
+                        .and_then(Process::read)?;
+                    Some(Peer { process, uid: c.uid() })
+                });
                 (Box::new(s), peer)
             }
             Listening::Tcp(l) => (Box::new(l.accept().await?.0), None),
@@ -672,7 +673,7 @@ impl Diagnostics {
 
 async fn connection(
     stream: Box<dyn Stream>,
-    peer: Option<Process>,
+    peer: Option<Peer>,
     role: Role,
     shared: Shared,
     mut stopped: watch::Receiver<bool>,
@@ -804,7 +805,7 @@ impl Route {
 async fn handle(
     req: Request<Incoming>,
     role: Role,
-    peer: Option<Process>,
+    peer: Option<Peer>,
     shared: &Shared,
     deadline: &watch::Sender<Instant>,
 ) -> Reply {
@@ -848,9 +849,15 @@ async fn handle(
         },
         Route::Attach => match body.attach {
             Some(AttachBody::Unit { unit, fail_closed }) => send(
-                crate::groups::handshake::answer(shared.groups.as_ref(), unit, fail_closed, peer, received)
-                    .await
-                    .answer(),
+                crate::groups::handshake::answer(
+                    shared.groups.as_ref(),
+                    unit,
+                    fail_closed,
+                    peer.map(|p| p.process),
+                    received,
+                )
+                .await
+                .answer(),
             ),
             // FR-GRP-3's form: no policy can name a launcher group before
             // the launcher's package lifts them, so every launcher is

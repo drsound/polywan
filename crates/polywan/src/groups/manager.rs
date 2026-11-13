@@ -46,9 +46,9 @@ pub const DEADLINE: Duration = Duration::from_secs(10);
 /// How long dirtied units settle before they are read again (F9).
 const SETTLE: Duration = Duration::from_millis(100);
 
-const SYSTEMD: &str = "org.freedesktop.systemd1";
-const MANAGER_PATH: &str = "/org/freedesktop/systemd1";
-const MANAGER: &str = "org.freedesktop.systemd1.Manager";
+pub(super) const SYSTEMD: &str = "org.freedesktop.systemd1";
+pub(super) const MANAGER_PATH: &str = "/org/freedesktop/systemd1";
+pub(super) const MANAGER: &str = "org.freedesktop.systemd1.Manager";
 const UNIT: &str = "org.freedesktop.systemd1.Unit";
 const UNIT_PATHS: &str = "/org/freedesktop/systemd1/unit";
 
@@ -195,7 +195,11 @@ async fn within<T>(what: &str, f: impl std::future::Future<Output = zbus::Result
     }
 }
 
-async fn proxy<'a>(c: &zbus::Connection, path: &'a str, interface: &'a str) -> zbus::Result<zbus::Proxy<'a>> {
+pub(super) async fn proxy<'a>(
+    c: &zbus::Connection,
+    path: &'a str,
+    interface: &'a str,
+) -> zbus::Result<zbus::Proxy<'a>> {
     zbus::proxy::Builder::new(c)
         .destination(SYSTEMD)
         .path(path)

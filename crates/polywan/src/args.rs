@@ -230,6 +230,19 @@ pub enum Command {
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_API_SOCKET)]
         socket: PathBuf,
     },
+    /// Run PROGRAM in the launcher group NAME: a scope of its own, attached
+    /// before PROGRAM starts (FR-GRP-3).
+    Launch {
+        /// The launcher group (policy[].launcher).
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// The control socket.
+        #[arg(long, value_name = "PATH", default_value = config::DEFAULT_API_SOCKET)]
+        socket: PathBuf,
+        /// The program and its arguments, after `--`.
+        #[arg(value_name = "PROGRAM", last = true, required = true)]
+        program: Vec<std::ffi::OsString>,
+    },
     /// PolyWAN's own child processes, never run by hand.
     #[command(hide = true)]
     Internal {

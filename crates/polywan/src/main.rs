@@ -150,6 +150,9 @@ fn main() -> ExitCode {
                 (None, Some(name), Some(pid)) => polywan::cli::attach_launcher(&socket, &name, pid, json).await,
                 _ => unreachable!("clap requires --unit or NAME with --pid"),
             },
+            Command::Launch { name, socket, program } => {
+                Err(polywan::groups::launch::run(&socket, &name, &program).await.into())
+            }
             Command::Internal {
                 command: polywan::args::Internal::GroupTest { bpf_only, mask, value },
             } => {
@@ -162,6 +165,10 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         // Already reported by the command's output.
         Err(e) if e.downcast_ref::<polywan::cli::Rejected>().is_some() => ExitCode::FAILURE,
+        // The launcher reported it on standard error.
+        Err(e) if e.downcast_ref::<polywan::groups::launch::Exit>().is_some() => {
+            ExitCode::from(e.downcast_ref::<polywan::groups::launch::Exit>().map_or(1, |x| x.0))
+        }
         Err(e) => {
             error!("{e:#}");
             // §9: only `run` refuses a configuration with its own status.
