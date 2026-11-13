@@ -5622,7 +5622,10 @@ fn as89_cold_boots_with_the_bus_late_and_without_a_bus() {
             // The bus answers 20 s after PolyWAN's start, whatever the
             // lines' own start takes (a fixed delay of the bus alone could
             // end before network.target).
-            late_bus(m, "[Unit]\\nAfter=polywan.service\\n[Service]\\nExecStartPre=/bin/sleep 20\\n")?;
+            late_bus(
+                m,
+                "[Unit]\\nAfter=polywan.service\\n[Service]\\nExecStartPre=/bin/sleep 20\\n",
+            )?;
             m.reboot()?;
             fixture_back(m, "after the boot with the bus late")?;
             start_ended(m, "polywan.service")?;
@@ -5788,10 +5791,8 @@ fn as89_a_restart_of_dbus_broker() {
             // target (every SSH login then waits two minutes for it), so
             // the case restarts it as well; PolyWAN's own reconnection is
             // what is checked.
-            m.sh(
-                "systemctl restart dbus-broker && systemctl restart systemd-logind && \
-                 systemctl start pwt-b.service",
-            )?;
+            m.sh("systemctl restart dbus-broker && systemctl restart systemd-logind && \
+                 systemctl start pwt-b.service")?;
             let s = wait_status(
                 m,
                 "pwt-b attached after the bus's restart",
