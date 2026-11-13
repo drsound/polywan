@@ -98,6 +98,12 @@ impl GroupSpec {
     }
 
     /// The launcher group's name (FR-GRP-3).
+    /// A launcher or `application` group: its attachments are scopes of
+    /// user managers (FR-GRP-3, FR-GRP-4).
+    pub fn dynamic(&self) -> bool {
+        matches!(self.key, GroupKey::Launcher(_) | GroupKey::Application(_))
+    }
+
     pub fn launcher(&self) -> Option<&str> {
         match &self.key {
             GroupKey::Launcher(n) => Some(n),
@@ -945,6 +951,7 @@ struct Task<K: Kernel> {
     launch_dirty: BTreeSet<(Number, u64)>,
     launch_all: bool,
     watch: tree::Watching,
+    apps: apps::Apps,
     /// The check of every launch attachment while one is unwatched or the
     /// watcher is not running (D6).
     sweep: Option<Instant>,
@@ -1013,6 +1020,7 @@ impl<K: Kernel> Task<K> {
             launch_dirty: BTreeSet::new(),
             launch_all: false,
             watch: tree::Watching::default(),
+            apps: apps::Apps::default(),
             sweep: None,
         }
     }
@@ -1695,7 +1703,10 @@ impl<K: Kernel> Task<K> {
                 _ => None,
             })
             .collect();
-        self.failures.retain(|k, _| wanted.contains(k));
+        // Dynamic groups' failures are their own (launches, applications).
+        let dynamic: BTreeSet<Number> = groups.iter().filter(|g| g.dynamic()).map(|g| g.number).collect();
+        self.failures
+            .retain(|k, _| wanted.contains(k) || dynamic.contains(&k.0));
         let conflicted: BTreeSet<(Number, String)> = self
             .conflicts
             .iter()
@@ -1706,8 +1717,9 @@ impl<K: Kernel> Task<K> {
                     .map(|g| (g.number, c.cgroup.clone()))
             })
             .collect();
-        self.failures
-            .retain(|k, f| f.reason != AttachmentFailure::GroupConflict || conflicted.contains(k));
+        self.failures.retain(|k, f| {
+            f.reason != AttachmentFailure::GroupConflict || conflicted.contains(k) || dynamic.contains(&k.0)
+        });
     }
 
     /// The capacity rule (FR-GRP-1): `None` while another attachment fits;
@@ -2289,7 +2301,12 @@ impl<K: Kernel> Task<K> {
                 .then(|| self.units.as_ref().map_or(Link::Unreachable, |u| u.link)),
             groups,
             services,
-            conflicts: self.conflicts.clone(),
+            conflicts: self
+                .conflicts
+                .iter()
+                .chain(self.apps.conflicts.values())
+                .cloned()
+                .collect(),
             failures: self.failures.values().cloned().collect(),
             unknown: self
                 .waiting

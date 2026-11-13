@@ -49,7 +49,7 @@ fn parent_of(path: &str) -> Option<String> {
 }
 
 /// The path's ancestors below the root, nearest last.
-fn ancestors(path: &str) -> Vec<String> {
+pub(super) fn ancestors(path: &str) -> Vec<String> {
     let Some(c) = cgroup::components(path) else {
         return Vec::new();
     };
@@ -58,6 +58,37 @@ fn ancestors(path: &str) -> Vec<String> {
 
 pub(super) fn last_component(path: &str) -> Option<&str> {
     cgroup::components(path)?.last().copied()
+}
+
+/// The uid of the user manager the control group at `path` belongs to.
+pub(super) fn place_uid(path: &str) -> Option<u32> {
+    match super::super::launch::place(path)?.manager {
+        super::super::launch::Manager::User(u) => Some(u),
+        super::super::launch::Manager::System => None,
+    }
+}
+
+/// Whether `path` is a unit of application `id` where the tree finds one
+/// (below `app.slice` or `app-graphical.slice` of its manager, through
+/// slices).
+pub(super) fn app_shape(path: &str, id: &str) -> bool {
+    let Some(uid) = place_uid(path) else {
+        return false;
+    };
+    let Some(c) = cgroup::components(path) else {
+        return false;
+    };
+    let mut place = tree::Place::Root;
+    for (i, name) in c.iter().enumerate() {
+        match place.child(name) {
+            tree::Child::Node(p) => place = p,
+            tree::Child::Unit(u) if u == uid && i + 1 == c.len() => {
+                return matches!(super::super::apps::parse(name), super::super::apps::Parsed::App(a) if a.id == id);
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// A launch attachment's scope, as its check finds it (F1).
@@ -97,15 +128,16 @@ impl<K: Kernel> Task<K> {
         self.setup.groups.iter().any(|g| g.launcher().is_some()) || self.attachments.values().any(Attachment::dynamic)
     }
 
-    /// Whether a waiting pin is a launcher group's.
+    /// Whether a waiting pin is a launcher or `application` group's
+    /// (adopted by its record's path, 16 D4).
     pub(super) fn launch_pin(&self, pin: &Path) -> bool {
         matches!(
             self.waiting.get(pin),
-            Some((Name::Group { group, .. }, _)) if self.group(*group).is_some_and(|g| g.launcher().is_some())
+            Some((Name::Group { group, .. }, _)) if self.group(*group).is_some_and(|g| g.dynamic())
         )
     }
 
-    fn launch_keys(&self) -> BTreeSet<(Number, u64)> {
+    pub(super) fn launch_keys(&self) -> BTreeSet<(Number, u64)> {
         self.attachments
             .iter()
             .filter(|(_, a)| a.dynamic())
@@ -115,8 +147,11 @@ impl<K: Kernel> Task<K> {
 
     /// The launch part of a pass (C11).
     pub(super) async fn launch_pass(&mut self) {
-        self.tree_pass().await;
+        // Pins found at the start first: never an application attached
+        // twice (S7a).
         self.judge_launch_pins().await;
+        self.tree_pass().await;
+        self.attach_apps().await;
         for key in std::mem::take(&mut self.watch.removing) {
             self.remove_launch(key).await;
         }
@@ -285,8 +320,9 @@ impl<K: Kernel> Task<K> {
                     self.watch.unknown.insert(key);
                 }
                 Scope::Ended => {
-                    tracing::info!("the launch scope {path} ended: its attachment is removed");
+                    tracing::info!("the scope {path} ended: its attachment is removed");
                     self.remove_launch(key).await;
+                    self.drop_want(&path);
                 }
                 Scope::PinGone => {
                     tracing::warn!(
@@ -500,6 +536,15 @@ impl<K: Kernel> Task<K> {
             Err((ErrorCode::AttachmentFailed, m)) => return self.keep_waiting(&pin, m),
             Err(_) => return self.drop_waiting(pin, "its control group is not a launch's").await,
         }
+        // An application's: its unit's name still the group's id, below
+        // a watched slice of its manager (16 C7).
+        if let GroupKey::Application(id) = &g.key
+            && !app_shape(&path, id)
+        {
+            return self
+                .drop_waiting(pin, "its control group is not that application's")
+                .await;
+        }
         let opened = match opened {
             Ok(o) => o,
             Err(OpenError::Io(e)) => return self.keep_waiting(&pin, e.to_string()),
@@ -563,7 +608,7 @@ impl<K: Kernel> Task<K> {
             .reported
             .iter()
             .filter(|(n, cg, _)| {
-                self.group(*n).is_some_and(|g| g.launcher().is_some())
+                self.group(*n).is_some_and(GroupSpec::dynamic)
                     && !self.attachments.values().any(|a| a.group == *n && &a.cgroup == cg)
             })
             .map(|(_, cg, _)| cg.clone())
@@ -758,13 +803,8 @@ impl<K: Kernel> Task<K> {
         }
         let mut fresh = None;
         if reused.is_none() {
-            if self.attachments.len() >= CAPACITY {
-                // Ended launches free their place first (F3).
-                let keys = self.launch_keys();
-                self.verify_launch(keys).await;
-            }
-            if self.attachments.len() >= CAPACITY {
-                let detail = format!("at most {CAPACITY} control groups are attached at once");
+            // Ended dynamic attachments free their place first (F3).
+            if let Some(detail) = self.dynamic_capacity(None).await {
                 self.report(&g, &path, AttachmentFailure::Capacity, None, detail.clone());
                 return refused(ErrorCode::AttachmentFailed, format!("{detail}; {again} later"));
             }

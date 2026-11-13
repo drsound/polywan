@@ -520,6 +520,8 @@ impl<K: Kernel> Task<K> {
                         let p = join(&n.path, &name);
                         if self.watch.tree.contains_key(&p) {
                             self.watch.check.insert(p);
+                        } else {
+                            self.app_removed(&p);
                         }
                     }
                 }
@@ -586,6 +588,9 @@ impl<K: Kernel> Task<K> {
             self.watch.active = true;
             self.watch.walk = true;
         }
+        if self.app_ids_changed() {
+            self.watch.walk = true;
+        }
         let checks: Vec<(String, u64)> = std::mem::take(&mut self.watch.check)
             .into_iter()
             .filter_map(|p| {
@@ -624,7 +629,7 @@ impl<K: Kernel> Task<K> {
             let path = join(&n.path, &name);
             match place.child(&name) {
                 Child::Node(p) => starts.push((path, p)),
-                Child::Unit(u) => units.push((u, path)),
+                Child::Unit(u) => units.push((u, path, true)),
                 Child::Not => {}
             }
         }
@@ -636,11 +641,11 @@ impl<K: Kernel> Task<K> {
         }
         if !starts.is_empty() {
             let walked = self.walk_from(starts, full).await;
-            units.extend(walked);
+            units.extend(walked.into_iter().map(|(u, p)| (u, p, false)));
         }
         if !units.is_empty() {
             units.sort();
-            units.dedup();
+            units.dedup_by(|a, b| a.1 == b.1);
             self.found_units(units).await;
         }
         // The fallback walk while something is not watched.

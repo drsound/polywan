@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use super::apps::PER_UID;
 use super::tree::{PER_MANAGER, WALK_PER_UID};
 use super::*;
 use crate::doc::ErrorCode;
@@ -2360,7 +2361,7 @@ async fn d1_a_directory_with_both_roles_is_unwatched_once_both_are_released() {
         name: "app-x-1.scope".into(),
     }));
     t.pass().await;
-    assert!(t.attachments.is_empty());
+    assert!(!t.attachments.contains_key(&key));
     assert!(
         !fake.0.lock().unwrap().unwatched.contains(&wd),
         "the tree role keeps it"
@@ -2429,4 +2430,181 @@ async fn c2_a_users_walk_is_bounded_and_resumed() {
     t.watch.walk = true;
     t.pass().await;
     assert!(t.watch.cursors_of(1000).is_none(), "the resumed walk completed");
+}
+
+// Applications (FR-GRP-4, design note 16 D4).
+
+const APPS: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice";
+
+fn app_keys(t: &Task<Fake>) -> BTreeMap<String, (bool, Number)> {
+    t.attachments
+        .values()
+        .filter(|a| matches!(a.key, GroupKey::Application(_)))
+        .map(|a| (a.cgroup.clone(), (a.in_place, a.group)))
+        .collect()
+}
+
+#[tokio::test]
+async fn d4_applications_are_attached_when_found_and_when_created() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert(format!("{APPS}/app-org.test.App-ab12.scope"), 150);
+        w.cgroups.insert(format!("{APPS}/app-other-1.scope"), 151);
+        w.cgroups.insert(format!("{APPS}/app-a-b-c-org.test.App.scope"), 152);
+    }
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    let nested = format!(r"{APPS}/app-dbus\x2d:1.9\x2dorg.test.App.slice/dbus-:1.9-org.test.App@0.service");
+    let found = app_keys(&t);
+    assert_eq!(
+        found.keys().cloned().collect::<BTreeSet<_>>(),
+        [format!("{APPS}/app-org.test.App-ab12.scope"), nested].into(),
+        "the id's scope and D-Bus service, not another id or an unparsed shape"
+    );
+    assert!(
+        found.values().all(|(in_place, _)| *in_place),
+        "running before: attached in place"
+    );
+    // One created now: attached before its process arrives (N2).
+    let scope = format!(r"{APPS}/app-Hyprland-org.test.App-77.scope");
+    fake.0.lock().unwrap().cgroups.insert(scope.clone(), 160);
+    let wd = wd_of(&fake, APPS);
+    t.on_watch_event(Some(WatchEvent::Created {
+        wd,
+        name: "app-Hyprland-org.test.App-77.scope".into(),
+    }));
+    t.pass().await;
+    assert_eq!(app_keys(&t).get(&scope), Some(&(false, Number::new(1).unwrap())));
+    assert!(fake.0.lock().unwrap().pins.contains_key(&pin_path(1, 160)));
+    assert!(
+        t.watch.of.contains_key(&(Number::new(1).unwrap(), 160)),
+        "its parent watched for its end"
+    );
+    // Its end: its parent's event removes the attachment and the want.
+    fake.0.lock().unwrap().cgroups.remove(&scope);
+    t.on_watch_event(Some(WatchEvent::Deleted {
+        wd,
+        name: "app-Hyprland-org.test.App-77.scope".into(),
+    }));
+    t.pass().await;
+    assert!(!app_keys(&t).contains_key(&scope));
+    assert!(!t.apps.wants.contains_key(&scope));
+    assert!(!fake.0.lock().unwrap().pins.contains_key(&pin_path(1, 160)));
+}
+
+#[tokio::test]
+async fn d4_the_existing_attachment_stays_and_the_application_waits() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let scope = format!("{APPS}/app-chromium-4242.scope");
+    fake.0.lock().unwrap().cgroups.insert(scope.clone(), 150);
+    let mut t = launch_task(&fake, vec![application(1, "chromium"), launcher(2, "web")]);
+    t.watch.started();
+    // The launcher's attachment of the same scope (a followed one).
+    let key = (Number::new(2).unwrap(), 150);
+    fake.0
+        .lock()
+        .unwrap()
+        .pins
+        .insert(pin_path(2, 150), Some(facts(150, TAG)));
+    t.attachments.insert(
+        key,
+        Attachment {
+            group: key.0,
+            key: GroupKey::Launcher("web".into()),
+            cgroup: scope.clone(),
+            cgroup_id: 150,
+            pin: pin_path(2, 150),
+            in_place: false,
+            coverage_unknown: false,
+            since: now(),
+        },
+    );
+    t.started = true;
+    t.pass().await;
+    let s = t.snapshot();
+    assert!(app_keys(&t).is_empty(), "never nested");
+    assert_eq!(s.conflicts.len(), 1);
+    assert_eq!(s.conflicts[0].group, GroupKey::Application("chromium".into()));
+    assert_eq!(s.conflicts[0].with, GroupKey::Launcher("web".into()));
+    assert_eq!(s.failures[0].reason, AttachmentFailure::GroupConflict);
+    assert!(t.retry.is_some(), "retried while the scope lives");
+    // The launcher's attachment gone: the retry attaches the application.
+    t.forget_attachment(key).await;
+    fake.0.lock().unwrap().pins.remove(&pin_path(2, 150));
+    t.retry = None;
+    t.pass().await;
+    assert!(app_keys(&t).contains_key(&scope));
+    let s = t.snapshot();
+    assert!(s.conflicts.is_empty() && s.failures.is_empty());
+}
+
+#[tokio::test]
+async fn d4_a_reload_adds_and_removes_application_groups() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let scope = format!("{APPS}/app-chromium-4242.scope");
+    fake.0.lock().unwrap().cgroups.insert(scope.clone(), 150);
+    let mut t = launch_task(&fake, vec![launcher(2, "web")]);
+    t.watch.started();
+    t.pass().await;
+    assert!(app_keys(&t).is_empty());
+    // Added: the running scope attached in place.
+    t.setup = setup(
+        vec![launcher(2, "web"), application(1, "chromium")],
+        Availability::Available,
+    );
+    t.pass().await;
+    assert_eq!(app_keys(&t).get(&scope), Some(&(true, Number::new(1).unwrap())));
+    // Removed: detached.
+    t.setup = setup(vec![launcher(2, "web")], Availability::Available);
+    t.pass().await;
+    assert!(app_keys(&t).is_empty() && t.apps.wants.is_empty());
+    assert!(!fake.0.lock().unwrap().pins.contains_key(&pin_path(1, 150)));
+}
+
+#[tokio::test]
+async fn c2_a_users_application_attachments_are_bounded() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    {
+        let mut w = fake.0.lock().unwrap();
+        for i in 0..(PER_UID as u64 + 1) {
+            w.cgroups.insert(format!("{APPS}/app-x-{}.scope", i + 1), 5000 + i);
+        }
+    }
+    let mut t = launch_task(&fake, vec![application(1, "x")]);
+    t.watch.started();
+    t.pass().await;
+    assert_eq!(app_keys(&t).len(), PER_UID);
+    let s = t.snapshot();
+    assert_eq!(s.failures.len(), 1);
+    assert_eq!(s.failures[0].reason, AttachmentFailure::Capacity);
+    assert!(s.failures[0].detail.contains("user 1000"), "{}", s.failures[0].detail);
+}
+
+#[tokio::test]
+async fn c7_application_pins_are_adopted_by_their_record_and_name() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let good = format!("{APPS}/app-chromium-4242.scope");
+    let other = format!("{APPS}/app-other-1.scope");
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert(good.clone(), 150);
+        w.cgroups.insert(other.clone(), 151);
+        w.pins.insert(pin_path(1, 150), Some(facts(150, TAG)));
+        w.pins.insert(pin_path(1, 151), Some(facts(151, TAG)));
+    }
+    let mut t = launch_task(&fake, vec![application(1, "chromium")]);
+    t.watch.started();
+    t.pass().await;
+    let w = fake.0.lock().unwrap();
+    assert_eq!(w.attaches, 0, "adopted, never attached twice");
+    assert!(w.pins.contains_key(&pin_path(1, 150)));
+    assert!(!w.pins.contains_key(&pin_path(1, 151)), "another id's unit: removed");
+    drop(w);
+    assert_eq!(app_keys(&t).keys().cloned().collect::<Vec<_>>(), vec![good]);
 }
