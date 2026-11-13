@@ -1964,11 +1964,11 @@ async fn fr_grp_3_a_launch_pin_removed_by_someone_else_is_made_again() {
     assert_eq!(fake.0.lock().unwrap().attaches, 2);
 }
 
-/// Codex R3: on a 32-bit kernel (the inode is the ID's low half), a scope
-/// at the path whose low half matches but whose full ID differs (another
-/// generation) is never pinned by the repair.
+/// Codex R3, R4: on a 32-bit kernel (the inode is the ID's low half) the
+/// directory cannot prove the incarnation once the pin is gone: no repair
+/// (nothing attached, not even for a moment), the failure reported once.
 #[tokio::test]
-async fn fr_grp_3_a_repair_on_a_32_bit_kernel_requires_the_full_id() {
+async fn fr_grp_3_no_repair_on_a_32_bit_kernel() {
     let fake = Fake::default();
     let mut t = launch_task(&fake, vec![launcher(1, "web")]);
     t.started = true;
@@ -1990,12 +1990,13 @@ async fn fr_grp_3_a_repair_on_a_32_bit_kernel_requires_the_full_id() {
     );
     t.launch_all = true;
     t.pass().await;
-    let w = fake.0.lock().unwrap();
-    assert_eq!(w.attaches, 1, "attached to learn the full ID");
-    assert!(w.held.is_none(), "and detached at once");
-    assert!(w.pins.is_empty(), "never pinned");
-    drop(w);
+    {
+        let w = fake.0.lock().unwrap();
+        assert_eq!(w.attaches, 0, "nothing attached");
+        assert!(w.pins.is_empty());
+    }
     assert!(t.attachments.is_empty());
+    assert_eq!(t.new_failures.len(), 1, "reported");
 }
 
 /// Codex R8: a valid request reusing an attachment whose removal is
