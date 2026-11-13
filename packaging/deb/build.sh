@@ -38,6 +38,9 @@ mkdir -m 0755 "$pkg"
 
 install -D -m 0755 "$binary" "$pkg/usr/bin/polywan"
 install -D -m 0644 "$root/packaging/polywan.service" "$pkg/usr/lib/systemd/system/polywan.service"
+# The systemd generator: a symbolic link to the binary (DIST-1, FR-GRP-2).
+install -d -m 0755 "$pkg/usr/lib/systemd/system-generators"
+ln -s ../../../bin/polywan "$pkg/usr/lib/systemd/system-generators/polywan-generator"
 install -D -m 0644 "$root/packaging/sysusers.d/polywan.conf" "$pkg/usr/lib/sysusers.d/polywan.conf"
 # The example is the file `generate-config` prints, copied (DIST-1).
 install -D -m 0644 "$root/crates/polywan/src/config/example.toml" "$doc/examples/config.toml"

@@ -5030,3 +5030,855 @@ fn vm_name_taken_over_while_applications_fail() {
         },
     );
 }
+
+// Package 14: registered services under the packaged unit and its
+// generator, and group programs on the 32-bit kernel (AS-88, AS-89). The
+// services are unit files of the case in /etc/systemd/system, the
+// configuration is at the default path, so that systemd runs PolyWAN's
+// generator (the package's /usr/lib/systemd/system-generators/
+// polywan-generator) at every manager reload and the handshakes are the
+// generated ones.
+
+/// Writes `units` (name, text) into /etc/systemd/system, then reloads the
+/// manager.
+fn write_units(m: &Machine, units: &[(&str, String)]) -> Result<()> {
+    let mut script = String::from("set -e\n");
+    for (name, text) in units {
+        let path = format!("/etc/systemd/system/{name}");
+        script.push_str(&format!(
+            "mkdir -p \"$(dirname {path})\"\ncat > {path} <<'EOU'\n{text}EOU\n"
+        ));
+    }
+    script.push_str("systemctl daemon-reload\n");
+    m.sh(&script).map(drop)
+}
+
+/// A service whose main process sleeps: it runs until stopped.
+fn sleeping_service(extra: &str) -> String {
+    format!("[Service]\nExecStart=/bin/sleep infinity\n{extra}")
+}
+
+/// A local policy sending `unit`'s sockets through uplink `b`; `"block"`
+/// is terminal (`--fail-closed`), `"balance"` falls through.
+fn unit_policy(name: &str, unit: &str, fallback: &str) -> String {
+    format!(
+        "\n[[policy]]\nname = \"{name}\"\nscope = \"local\"\nunit = \"{unit}\"\nuplink = \"b\"\nfallback = \"{fallback}\"\n"
+    )
+}
+
+/// The status's entry for the registered service `unit`.
+fn service_entry(s: &serde_json::Value, unit: &str) -> serde_json::Value {
+    s["groups"]["services"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|v| v["unit"] == unit)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The status's group of `key` (`unit:NAME`).
+fn group_entry(s: &serde_json::Value, key: &str) -> serde_json::Value {
+    s["groups"]["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|v| v["key"] == key)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The findings of `code` in a status or a check-config answer.
+fn findings_with(s: &serde_json::Value, code: &str) -> Vec<serde_json::Value> {
+    s["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|x| x["code"] == code)
+        .cloned()
+        .collect()
+}
+
+/// Waits until PolyWAN's status satisfies `ok`; that status.
+fn wait_status(
+    m: &Machine,
+    what: &str,
+    limit: Duration,
+    ok: impl Fn(&serde_json::Value) -> bool,
+) -> Result<serde_json::Value> {
+    let last = std::cell::RefCell::new(serde_json::Value::Null);
+    m.wait_for(what, limit, Duration::from_secs(1), || {
+        let Ok(s) = guest_status(m) else { return Ok(None) };
+        let done = ok(&s);
+        *last.borrow_mut() = s.clone();
+        Ok(done.then_some(s))
+    })
+    .with_context(|| {
+        let s = last.borrow();
+        format!("groups: {}\nfindings: {}", s["groups"], s["findings"])
+    })
+}
+
+/// Waits until the registered service `unit`'s status entry has `field`
+/// equal to `want`.
+fn wait_service(m: &Machine, unit: &str, field: &str, want: &str) -> Result<serde_json::Value> {
+    wait_status(m, &format!("{unit}'s {field} {want}"), Duration::from_secs(30), |s| {
+        service_entry(s, unit)[field] == want
+    })
+}
+
+/// PolyWAN's pins (the names in /sys/fs/bpf/polywan).
+fn guest_pins(m: &Machine) -> Result<Vec<String>> {
+    Ok(m.sh("ls /sys/fs/bpf/polywan 2>/dev/null || true")?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+/// `journalctl -u UNIT` of this boot.
+fn unit_journal(m: &Machine, unit: &str) -> Result<String> {
+    m.sh(&format!("journalctl -b -q --no-pager -o cat -u {unit} || true"))
+}
+
+/// Whether a handshake's journal text says the service was kept from
+/// starting (refused, or unattached with `--fail-closed`).
+fn kept_from_starting(text: &str) -> bool {
+    text.contains("does not start") || text.contains("may not start")
+}
+
+/// `systemctl show -p PROPERTY --value UNIT`.
+fn unit_property(m: &Machine, unit: &str, property: &str) -> Result<String> {
+    Ok(m.sh(&format!("systemctl show -p {property} --value {unit}"))?
+        .trim()
+        .to_owned())
+}
+
+/// `polywan reload --json`'s answer.
+fn guest_reload(m: &Machine) -> Result<serde_json::Value> {
+    let out = m.ssh("polywan reload --json")?;
+    serde_json::from_slice(&out.stdout).with_context(|| {
+        format!(
+            "reload: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+/// Writes PolyWAN's configuration at the default path (nothing reloaded).
+fn write_guest_config(m: &Machine, config: &str) -> Result<()> {
+    m.sh(&format!("cat > /etc/polywan/config.toml <<'EOC'\n{config}EOC\n"))
+        .map(drop)
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as89_registered_services_under_the_packaged_unit() {
+    // AS-89 (sd cases, run on the vm level's routers with the package
+    // installed: polywan.service as packaged, its generator, real unit
+    // files): the configuration registers services after the generator
+    // last ran, so PolyWAN's start finds their handshakes missing and
+    // asks for `Manager.Reload()`, after which they are effective (with
+    // `--fail-closed` for a terminal group); an administrator's drop-in
+    // shadowing the generated one, one resetting `ExecStartPre=`, one
+    // adding the `-` flag and one dropping `+` stay mismatched (status
+    // degraded, `handshake_mismatch`); registered services, a `User=` one
+    // and one started by its alias included, are attached by their
+    // handshake before their main process (not in place); a reload that
+    // registers a service, changes a class and deregisters one asks for a
+    // manager reload and is confirmed (its drop-ins follow); an unrelated
+    // manager reload after a rejected edit removes every drop-in (missing,
+    // and the generator's reason in the kernel log), the next one brings
+    // them back; after `systemctl daemon-reexec` the daemon subscribes
+    // again and answers the next start's handshake; the alias (`unit_alias`)
+    // pointed at another unit moves the group's attachment, and removed by
+    // `systemctl disable` is an `unknown_service`; a terminal service
+    // restarted in a loop of 50 ms is attached at every start; groups
+    // unavailable (the unit without `CAP_BPF`, without the `bpf` system
+    // call): a terminal service does not start, a falling-through one
+    // starts unattached, a terminal slice makes startup exit with 78.
+    each_where(
+        "as89_registered_services_under_the_packaged_unit",
+        |c| c.mode == Mode::Router && c.arch == Arch::X86_64,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            m.sh("test -L /usr/lib/systemd/system-generators/polywan-generator")
+                .context("the package's generator")?;
+            let bin = m.sh("readlink -f /usr/lib/systemd/system-generators/polywan-generator")?;
+            ensure!(bin.trim() == "/usr/bin/polywan", "the generator links to {bin}");
+            let reset = |name: &str, lines: &str| format!("[Service]\nExecStartPre=\n{lines}\n# {name}\n");
+            write_units(
+                m,
+                &[
+                    ("pwt-a.service", sleeping_service("")),
+                    ("pwt-u.service", sleeping_service("User=nobody\n")),
+                    (
+                        "pwt-real.service",
+                        sleeping_service("[Install]\nAlias=pwt-al.service\nWantedBy=multi-user.target\n"),
+                    ),
+                    (
+                        "pwt-other.service",
+                        sleeping_service("[Install]\nAlias=pwt-al.service\nWantedBy=multi-user.target\n"),
+                    ),
+                    (
+                        "pwt-loop.service",
+                        "[Unit]\nStartLimitIntervalSec=0\n[Service]\nExecStart=/bin/true\nRestart=always\nRestartSec=50ms\n"
+                            .to_owned(),
+                    ),
+                    ("pwt-sh.service", sleeping_service("")),
+                    ("pwt-rs.service", sleeping_service("")),
+                    ("pwt-mi.service", sleeping_service("")),
+                    ("pwt-np.service", sleeping_service("")),
+                    ("pwt-new.service", sleeping_service("")),
+                    (
+                        "pwt-sh.service.d/polywan-attach.conf",
+                        "[Service]\nEnvironment=SHADOWED=1\n".to_owned(),
+                    ),
+                    ("pwt-rs.service.d/zz-reset.conf", reset("reset", "")),
+                    (
+                        "pwt-mi.service.d/zz-minus.conf",
+                        reset("minus", "ExecStartPre=-+/usr/bin/polywan attach --unit pwt-mi.service"),
+                    ),
+                    (
+                        "pwt-np.service.d/zz-noplus.conf",
+                        reset("noplus", "ExecStartPre=/usr/bin/polywan attach --unit pwt-np.service"),
+                    ),
+                ],
+            )?;
+            m.sh("systemctl enable pwt-real.service")?;
+            let base = polywan_config(&[Uplink::A, Uplink::B], spec.host);
+            let policies = |a: &str, u: &str, new: bool, sh: bool| {
+                let mut p = unit_policy("a", "pwt-a.service", a)
+                    + &unit_policy("u", "pwt-u.service", u)
+                    + &unit_policy("al", "pwt-al.service", "balance")
+                    + &unit_policy("loop", "pwt-loop.service", "block")
+                    + &unit_policy("rs", "pwt-rs.service", "balance")
+                    + &unit_policy("mi", "pwt-mi.service", "balance")
+                    + &unit_policy("np", "pwt-np.service", "balance");
+                if sh {
+                    p += &unit_policy("sh", "pwt-sh.service", "balance");
+                }
+                if new {
+                    p += &unit_policy("new", "pwt-new.service", "balance");
+                }
+                p
+            };
+            let first = base.clone() + &policies("block", "balance", false, true);
+            // Written and the daemon restarted: the generator last ran
+            // without these services.
+            m.op::<_, ()>(
+                "installed.configure",
+                &Configure {
+                    config: first.clone(),
+                    enable: true,
+                },
+            )?;
+            let want = [
+                ("pwt-a.service", "effective"),
+                ("pwt-u.service", "effective"),
+                ("pwt-al.service", "effective"),
+                ("pwt-loop.service", "effective"),
+                ("pwt-sh.service", "shadowed"),
+                ("pwt-rs.service", "missing"),
+                ("pwt-mi.service", "ignored"),
+                ("pwt-np.service", "wrong_arguments"),
+            ];
+            let s = wait_status(m, "the handshakes read", Duration::from_secs(30), |s| {
+                want.iter().all(|(u, h)| service_entry(s, u)["handshake"] == *h)
+            })?;
+            for (u, h) in want {
+                ensure!(
+                    service_entry(&s, u)["handshake"] == h,
+                    "{u}: {} (want {h})\n{}",
+                    service_entry(&s, u),
+                    s["groups"]
+                );
+            }
+            let mismatched: Vec<String> = findings_with(&s, "handshake_mismatch")
+                .iter()
+                .filter_map(|f| f["object"]["name"].as_str().map(str::to_owned))
+                .collect();
+            ensure!(mismatched.len() == 4, "handshake_mismatch: {mismatched:?}");
+            ensure!(s["status"] == "degraded", "{}", s["reasons"]);
+            let generated = m.sh("cat /run/systemd/generator/pwt-a.service.d/polywan-attach.conf")?;
+            ensure!(
+                generated.contains("ExecStartPre=+/usr/bin/polywan attach --unit pwt-a.service --fail-closed")
+                    && generated.contains("After=polywan.service"),
+                "the generated drop-in: {generated}"
+            );
+            ensure!(
+                m.sh("test -e /run/systemd/generator/pwt-al.service.d/polywan-attach.conf && echo yes")?
+                    .contains("yes"),
+                "no drop-in under the alias's name"
+            );
+            let journal = m.sh("journalctl -b -q --no-pager -o cat -u polywan")?;
+            eprintln!(
+                "{}: PolyWAN's start: {}",
+                m.name(),
+                journal
+                    .lines()
+                    .filter(|l| l.contains("reload") || l.contains("handshake"))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            );
+
+            // Started, by name, by alias, as another user: attached by the
+            // handshake before the main process.
+            m.sh("systemctl start pwt-a.service pwt-u.service pwt-al.service")?;
+            for u in ["pwt-a.service", "pwt-u.service", "pwt-al.service"] {
+                wait_service(m, u, "attachment", "attached")?;
+            }
+            let s = guest_status(m)?;
+            let al = group_entry(&s, "unit:pwt-al.service");
+            ensure!(
+                al["attached"][0]["cgroup"] == "/system.slice/pwt-real.service" && al["unit"] == "pwt-real.service",
+                "the alias's group: {al}"
+            );
+            // The alias is an info finding of check-config and the log.
+            let out = m.ssh("polywan check-config --json")?;
+            let check: serde_json::Value = serde_json::from_slice(&out.stdout)
+                .with_context(|| String::from_utf8_lossy(&out.stderr).into_owned())?;
+            ensure!(
+                findings_with(&check, "unit_alias")
+                    .iter()
+                    .any(|f| f["object"]["name"] == "pwt-al.service"),
+                "check-config: {check}"
+            );
+
+            // A reload registering pwt-new, making pwt-u terminal and
+            // deregistering pwt-sh: confirmed, the drop-ins follow.
+            write_guest_config(m, &(base.clone() + &policies("block", "block", true, false)))?;
+            let answer = guest_reload(m)?;
+            ensure!(answer["result"] == "applied", "the reload: {answer}");
+            let s = wait_service(m, "pwt-new.service", "handshake", "effective")?;
+            ensure!(
+                service_entry(&s, "pwt-u.service")["handshake"] == "effective",
+                "{}",
+                s["groups"]
+            );
+            ensure!(service_entry(&s, "pwt-sh.service").is_null(), "{}", s["groups"]);
+            ensure!(
+                m.sh("cat /run/systemd/generator/pwt-u.service.d/polywan-attach.conf")?
+                    .contains("--fail-closed"),
+                "pwt-u's drop-in"
+            );
+            ensure!(
+                m.sh("test -e /run/systemd/generator/pwt-sh.service.d && echo kept || true")?
+                    .trim()
+                    .is_empty(),
+                "pwt-sh's drop-in kept after its deregistration"
+            );
+
+            // An unrelated manager reload after a rejected edit: the
+            // generator writes nothing, every handshake missing, why in the
+            // kernel log; the configuration back, the next reload restores
+            // them.
+            let good = base.clone() + &policies("block", "block", true, false);
+            write_guest_config(m, &(good.clone() + "\n[[policy]]\nname = \"broken\"\n"))?;
+            m.sh("systemctl daemon-reload")?;
+            let s = wait_service(m, "pwt-a.service", "handshake", "missing")?;
+            ensure!(!findings_with(&s, "handshake_mismatch").is_empty(), "{}", s["findings"]);
+            let kmsg = m.sh("dmesg | grep polywan-generator || true")?;
+            ensure!(!kmsg.trim().is_empty(), "no generator line in the kernel log");
+            eprintln!(
+                "{}: the generator: {}",
+                m.name(),
+                kmsg.lines().last().unwrap_or_default()
+            );
+            write_guest_config(m, &good)?;
+            m.sh("systemctl daemon-reload")?;
+            wait_service(m, "pwt-a.service", "handshake", "effective")?;
+
+            // daemon-reexec: subscribed again, the next start's handshake
+            // answered.
+            m.sh("systemctl daemon-reexec")?;
+            m.sh("systemctl restart pwt-a.service")?;
+            wait_service(m, "pwt-a.service", "attachment", "attached")?;
+            let journal = unit_journal(m, "pwt-a.service")?;
+            ensure!(!kept_from_starting(&journal), "pwt-a: {journal}");
+
+            // The alias pointed at another unit: the group follows it at the
+            // manager reload; removed: an unknown service, with Alias=.
+            m.sh(
+                "systemctl start pwt-other.service && systemctl disable pwt-real.service && \
+                 systemctl enable pwt-other.service && systemctl daemon-reload",
+            )?;
+            let s = wait_status(m, "the alias's group on pwt-other", Duration::from_secs(30), |s| {
+                group_entry(s, "unit:pwt-al.service")["attached"][0]["cgroup"] == "/system.slice/pwt-other.service"
+                    && group_entry(s, "unit:pwt-al.service")["unit"] == "pwt-other.service"
+            })?;
+            ensure!(
+                group_entry(&s, "unit:pwt-al.service")["attached"]
+                    .as_array()
+                    .map(Vec::len)
+                    == Some(1),
+                "{}",
+                s["groups"]
+            );
+            m.sh("systemctl disable pwt-other.service && systemctl daemon-reload")?;
+            // An unknown service is a finding of check-config and the log.
+            let unknown = m.wait_for(
+                "the removed alias reported",
+                Duration::from_secs(30),
+                Duration::from_secs(2),
+                || {
+                    let out = m.ssh("polywan check-config --json")?;
+                    let check: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+                    Ok(findings_with(&check, "unknown_service")
+                        .into_iter()
+                        .find(|f| f["object"]["name"] == "pwt-al.service"))
+                },
+            )?;
+            ensure!(
+                unknown.to_string().contains("Alias="),
+                "unknown_service without the Alias= explanation: {unknown}"
+            );
+
+            // A terminal service restarted every 50 ms: attached at every
+            // start (with --fail-closed a refused handshake would stop it).
+            m.sh("systemctl start pwt-loop.service")?;
+            m.sleep(Duration::from_secs(15));
+            m.sh("systemctl stop pwt-loop.service")?;
+            let restarts: u64 = unit_property(m, "pwt-loop.service", "NRestarts")?.parse().unwrap_or(0);
+            let journal = unit_journal(m, "pwt-loop.service")?;
+            let refused = journal.lines().filter(|l| kept_from_starting(l)).count();
+            eprintln!("{}: pwt-loop restarted {restarts} times, {refused} refused", m.name());
+            ensure!(restarts >= 20, "pwt-loop restarted {restarts} times");
+            ensure!(
+                refused == 0,
+                "pwt-loop refused {refused} times: {}",
+                journal
+                    .lines()
+                    .filter(|l| kept_from_starting(l))
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            );
+            let s = wait_status(m, "the loop's attachments released", Duration::from_secs(30), |s| {
+                group_entry(s, "unit:pwt-loop.service")["attached"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+            })?;
+            let n = group_entry(&s, "unit:pwt-loop.service")["number"].as_u64().unwrap_or(0);
+            let left: Vec<String> = guest_pins(m)?
+                .into_iter()
+                .filter(|p| p.starts_with(&format!("g{n:02}-")))
+                .collect();
+            ensure!(left.is_empty(), "pwt-loop's pins left: {left:?}");
+            ensure!(
+                unit_property(m, "polywan.service", "ActiveState")? == "active",
+                "PolyWAN after the loop"
+            );
+
+            // Groups unavailable: without CAP_BPF, then without the bpf
+            // system call.
+            for (what, line) in [
+                ("CAP_BPF", "CapabilityBoundingSet=~CAP_BPF"),
+                ("bpf", "SystemCallFilter=~bpf"),
+            ] {
+                m.sh(&format!(
+                    "mkdir -p /etc/systemd/system/polywan.service.d && printf '[Service]\\n{line}\\n' > \
+                     /etc/systemd/system/polywan.service.d/zz-no-bpf.conf && systemctl daemon-reload && \
+                     systemctl restart polywan"
+                ))?;
+                let s = wait_status(
+                    m,
+                    &format!("groups unavailable without {what}"),
+                    Duration::from_secs(30),
+                    |s| !findings_with(s, "groups_unavailable").is_empty(),
+                )?;
+                ensure!(s["status"] == "degraded", "without {what}: {}", s["reasons"]);
+                ensure!(guest_pins(m)?.is_empty(), "pins without {what}: {:?}", guest_pins(m)?);
+                let refused = m.ssh("systemctl restart pwt-a.service")?;
+                ensure!(!refused.status.success(), "terminal pwt-a started without {what}");
+                m.sh("systemctl restart pwt-new.service")?;
+                wait_service(m, "pwt-new.service", "attachment", "unattached")?;
+                ensure!(
+                    unit_journal(m, "pwt-new.service")?.contains("starts without its group"),
+                    "pwt-new's warning without {what}"
+                );
+            }
+            // A terminal slice: startup exits with 78.
+            write_guest_config(
+                m,
+                &(good.clone()
+                    + "\n[[policy]]\nname = \"slice\"\nscope = \"local\"\nunit = \"pwt.slice\"\nuplink = \"b\"\nfallback = \"block\"\n"),
+            )?;
+            let _ = m.ssh("systemctl restart polywan");
+            let code = unit_property(m, "polywan.service", "ExecMainStatus")?;
+            ensure!(code == "78", "a terminal slice without bpf: exit status {code}");
+            m.sh("rm /etc/systemd/system/polywan.service.d/zz-no-bpf.conf && systemctl daemon-reload")?;
+            write_guest_config(m, &good)?;
+            m.sh("systemctl reset-failed polywan; systemctl restart polywan")?;
+            m.sh("systemctl restart pwt-a.service")?;
+            wait_service(m, "pwt-a.service", "attachment", "attached")?;
+            Ok(())
+        },
+    );
+}
+
+/// Waits until `unit`'s start job of this boot has ended (SSH can answer
+/// before PolyWAN's start, which waits for the bus with a terminal slice).
+fn start_ended(m: &Machine, unit: &str) -> Result<String> {
+    m.wait_for(
+        &format!("{unit} started or failed"),
+        Duration::from_secs(120),
+        Duration::from_secs(1),
+        || {
+            let state = unit_property(m, unit, "ActiveState")?;
+            Ok((state != "activating" && unit_property(m, unit, "Job")?.is_empty()).then_some(state))
+        },
+    )
+}
+
+/// `systemctl show`'s monotonic time (µs) at which `unit` became active
+/// in this boot (0: not yet).
+fn active_since(m: &Machine, unit: &str) -> Result<u64> {
+    Ok(unit_property(m, unit, "ActiveEnterTimestampMonotonic")?
+        .parse()
+        .unwrap_or(0))
+}
+
+/// Makes the system message bus start late at the next boots with the
+/// drop-in `text` (printf's format) of dbus.service.
+fn late_bus(m: &Machine, text: &str) -> Result<()> {
+    m.sh(&format!(
+        "mkdir -p /etc/systemd/system/dbus.service.d && printf '{text}' > \
+         /etc/systemd/system/dbus.service.d/zz-late.conf && systemctl daemon-reload"
+    ))
+    .map(drop)
+}
+
+/// The policy of a terminal slice group (`pwt.slice`).
+fn terminal_slice_policy() -> String {
+    "\n[[policy]]\nname = \"slice\"\nscope = \"local\"\nunit = \"pwt.slice\"\nuplink = \"b\"\nfallback = \"block\"\n"
+        .to_owned()
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as89_cold_boots_with_the_bus_late_and_without_a_bus() {
+    // AS-89's boot cases on a router with the .deb: services enabled at
+    // boot, registered by name (falling-through and terminal), by an alias
+    // (`Alias=`), and by two names of one service.
+    // With the bus answering late (dbus.service held 25 s): PolyWAN's start
+    // is not delayed; the handshakes answered without the manager
+    // (`manager_unreachable`): the falling-through services start
+    // unattached, the terminal one is kept from starting, the alias's
+    // handshake is answered from its group, whose key and number are those
+    // of the earlier boot; once the manager answers, the running services
+    // are attached in place and the two names are a `group_conflict`
+    // naming both. With a terminal slice the late bus is waited for, and
+    // the terminal service then starts attached. Without a message bus
+    // (dbus removed): a terminal slice makes startup exit with 78;
+    // without it PolyWAN starts degraded (`groups_unavailable`, the D-Bus
+    // remedy), a falling-through service starts unattached, a terminal
+    // one does not start, the alias's handshake is answered from its
+    // group.
+    each_where(
+        "as89_cold_boots_with_the_bus_late_and_without_a_bus",
+        |c| c.mode == Mode::Router && c.arch == Arch::X86_64 && c.package == PackageFormat::Deb,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            let enabled = |alias: &str| {
+                let alias = if alias.is_empty() {
+                    String::new()
+                } else {
+                    format!("Alias={alias}\n")
+                };
+                sleeping_service(&format!("[Install]\n{alias}WantedBy=multi-user.target\n"))
+            };
+            write_units(
+                m,
+                &[
+                    ("pwt-a.service", enabled("")),
+                    ("pwt-t.service", enabled("")),
+                    ("pwt-real.service", enabled("pwt-al.service")),
+                    ("pwt-two.service", enabled("pwt-two-al.service")),
+                ],
+            )?;
+            m.sh("systemctl enable pwt-a.service pwt-t.service pwt-real.service pwt-two.service")?;
+            let base = polywan_config(&[Uplink::A, Uplink::B], spec.host)
+                + &unit_policy("a", "pwt-a.service", "balance")
+                + &unit_policy("t", "pwt-t.service", "block")
+                + &unit_policy("al", "pwt-al.service", "balance");
+            m.op::<_, ()>(
+                "installed.configure",
+                &Configure {
+                    config: base.clone(),
+                    enable: true,
+                },
+            )?;
+            let s = wait_status(m, "the alias's group", Duration::from_secs(30), |s| {
+                group_entry(s, "unit:pwt-al.service")["number"].is_u64()
+            })?;
+            let number = group_entry(&s, "unit:pwt-al.service")["number"].clone();
+            // Two names of pwt-two: refused by startup while the manager
+            // answers, so written with PolyWAN stopped, for the boot.
+            let two = unit_policy("two", "pwt-two.service", "balance")
+                + &unit_policy("two-al", "pwt-two-al.service", "balance");
+            m.sh("systemctl stop polywan")?;
+            write_guest_config(m, &(base.clone() + &two))?;
+            // The bus answers 20 s after PolyWAN's start, whatever the
+            // lines' own start takes (a fixed delay of the bus alone could
+            // end before network.target).
+            late_bus(m, "[Unit]\\nAfter=polywan.service\\n[Service]\\nExecStartPre=/bin/sleep 20\\n")?;
+            m.reboot()?;
+            fixture_back(m, "after the boot with the bus late")?;
+            start_ended(m, "polywan.service")?;
+            let (polywan, dbus) = (active_since(m, "polywan.service")?, active_since(m, "dbus.service")?);
+            eprintln!(
+                "{}: bus late: polywan active at {polywan} µs, dbus at {dbus} µs",
+                m.name()
+            );
+            ensure!(
+                polywan > 0 && polywan < dbus,
+                "PolyWAN waited for the bus: {polywan} µs, dbus {dbus} µs"
+            );
+            ensure!(
+                unit_journal(m, "pwt-a.service")?.contains("starts without its group"),
+                "pwt-a: {}",
+                unit_journal(m, "pwt-a.service")?
+            );
+            ensure!(
+                kept_from_starting(&unit_journal(m, "pwt-t.service")?),
+                "pwt-t: {}",
+                unit_journal(m, "pwt-t.service")?
+            );
+            ensure!(
+                unit_journal(m, "pwt-real.service")?.contains("starts without its group"),
+                "pwt-real (pwt-al): {}",
+                unit_journal(m, "pwt-real.service")?
+            );
+            let s = wait_status(
+                m,
+                "the running services attached in place",
+                Duration::from_secs(90),
+                |s| {
+                    service_entry(s, "pwt-a.service")["attachment"] == "attached_in_place"
+                        && service_entry(s, "pwt-al.service")["attachment"] == "attached_in_place"
+                },
+            )?;
+            ensure!(
+                group_entry(&s, "unit:pwt-al.service")["number"] == number,
+                "the alias's group number: {} before the boot, {} after",
+                number,
+                group_entry(&s, "unit:pwt-al.service")
+            );
+            ensure!(
+                service_entry(&s, "pwt-t.service")["attachment"] == "kept_from_starting",
+                "pwt-t: {}",
+                service_entry(&s, "pwt-t.service")
+            );
+            ensure!(
+                !findings_with(&s, "service_kept_from_starting").is_empty(),
+                "{}",
+                s["findings"]
+            );
+            let conflict = findings_with(&s, "group_conflict");
+            ensure!(
+                conflict
+                    .iter()
+                    .any(|f| f.to_string().contains("pwt-two.service") && f.to_string().contains("pwt-two-al.service")),
+                "group_conflict naming both: {conflict:?}"
+            );
+            let two_journal = unit_journal(m, "pwt-two.service")?;
+            ensure!(
+                two_journal.contains("starts without its group"),
+                "pwt-two: {two_journal}"
+            );
+
+            // A terminal slice: the late bus waited for (here 35 s after
+            // the bus's own start, within PolyWAN's 30 s wait when the
+            // lines take their usual 20 to 30 s).
+            write_guest_config(m, &(base.clone() + &terminal_slice_policy()))?;
+            late_bus(m, "[Service]\\nExecStartPre=/bin/sleep 35\\n")?;
+            m.reboot()?;
+            fixture_back(m, "after the boot with a terminal slice")?;
+            start_ended(m, "polywan.service")?;
+            let (polywan, dbus) = (active_since(m, "polywan.service")?, active_since(m, "dbus.service")?);
+            eprintln!(
+                "{}: terminal slice: polywan active at {polywan} µs, dbus at {dbus} µs",
+                m.name()
+            );
+            ensure!(
+                polywan >= dbus,
+                "PolyWAN did not wait for the bus: {polywan} µs, dbus {dbus} µs"
+            );
+            wait_service(m, "pwt-t.service", "attachment", "attached")?;
+
+            // No message bus.
+            m.sh(
+                "rm /etc/systemd/system/dbus.service.d/zz-late.conf && DEBIAN_FRONTEND=noninteractive \
+                 apt-get -y -q remove dbus-daemon dbus-broker- >/dev/null",
+            )?;
+            m.reboot()?;
+            fixture_back(m, "after the boot without a bus")?;
+            start_ended(m, "polywan.service")?;
+            ensure!(
+                m.sh("test -e /run/dbus/system_bus_socket && echo present || true")?
+                    .trim()
+                    .is_empty(),
+                "the bus's socket after its removal"
+            );
+            let code = unit_property(m, "polywan.service", "ExecMainStatus")?;
+            ensure!(code == "78", "a terminal slice without a bus: exit status {code}");
+            let log = unit_journal(m, "polywan.service")?;
+            ensure!(log.contains("D-Bus"), "the remedy: {log}");
+            write_guest_config(m, &base)?;
+            m.sh("systemctl reset-failed polywan; systemctl restart polywan")?;
+            let s = wait_status(m, "groups unavailable without a bus", Duration::from_secs(30), |s| {
+                !findings_with(s, "groups_unavailable").is_empty()
+            })?;
+            ensure!(s["status"] == "degraded", "{}", s["reasons"]);
+            ensure!(
+                findings_with(&s, "groups_unavailable")
+                    .iter()
+                    .any(|f| f.to_string().contains("D-Bus")),
+                "the remedy: {}",
+                s["findings"]
+            );
+            m.sh("systemctl restart pwt-a.service pwt-real.service")?;
+            for u in ["pwt-a.service", "pwt-al.service"] {
+                wait_service(m, u, "attachment", "unattached")?;
+            }
+            ensure!(
+                m.ssh("systemctl restart pwt-t.service")?.status.code() != Some(0),
+                "terminal pwt-t started without a bus"
+            );
+            ensure!(
+                unit_journal(m, "pwt-real.service")?.contains("starts without its group"),
+                "pwt-al's handshake without a bus"
+            );
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as89_a_restart_of_dbus_broker() {
+    // AS-89: the daemon's connection to the system manager across a
+    // restart of the bus (dbus-broker, as the target runs it): it
+    // reconnects, resolves the registered units again and attaches the
+    // service started meanwhile; the next start's handshake is answered.
+    each_where(
+        "as89_a_restart_of_dbus_broker",
+        |c| c.mode == Mode::Router && c.arch == Arch::X86_64 && c.package == PackageFormat::Rpm,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            ensure!(
+                m.sh("systemctl is-active dbus-broker || true")?.trim() == "active",
+                "this target does not run dbus-broker"
+            );
+            write_units(
+                m,
+                &[
+                    ("pwt-a.service", sleeping_service("")),
+                    ("pwt-b.service", sleeping_service("")),
+                ],
+            )?;
+            let config = polywan_config(&[Uplink::A, Uplink::B], spec.host)
+                + &unit_policy("a", "pwt-a.service", "balance")
+                + &unit_policy("b", "pwt-b.service", "balance");
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            m.sh("systemctl start pwt-a.service")?;
+            wait_service(m, "pwt-a.service", "attachment", "attached")?;
+            // systemd-logind does not reconnect to a restarted bus on this
+            // target (every SSH login then waits two minutes for it), so
+            // the case restarts it as well; PolyWAN's own reconnection is
+            // what is checked.
+            m.sh(
+                "systemctl restart dbus-broker && systemctl restart systemd-logind && \
+                 systemctl start pwt-b.service",
+            )?;
+            let s = wait_status(
+                m,
+                "pwt-b attached after the bus's restart",
+                Duration::from_secs(60),
+                |s| {
+                    matches!(
+                        service_entry(s, "pwt-b.service")["attachment"].as_str(),
+                        Some("attached" | "attached_in_place")
+                    )
+                },
+            )?;
+            eprintln!(
+                "{}: pwt-b after the bus's restart: {}",
+                m.name(),
+                service_entry(&s, "pwt-b.service")
+            );
+            m.sh("systemctl restart pwt-a.service")?;
+            wait_service(m, "pwt-a.service", "attachment", "attached")?;
+            ensure!(
+                !unit_journal(m, "pwt-a.service")?.contains("starts without its group"),
+                "pwt-a after the bus's restart: {}",
+                unit_journal(m, "pwt-a.service")?
+            );
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as88_full_control_group_ids_on_the_32_bit_kernel() {
+    // AS-88 on a 32-bit kernel, where every control group ID exceeds 32
+    // bits (its upper half a generation): a slice's group is attached and
+    // pinned under its full ID, the one systemd reports (`ControlGroupId`),
+    // and adopted by that ID after a restart (the same pin, no second
+    // attachment); a registered service is attached by its handshake.
+    each_where(
+        "as88_full_control_group_ids_on_the_32_bit_kernel",
+        |c| c.arch == Arch::Armv7,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            write_units(
+                m,
+                &[
+                    ("pwt-s.service", sleeping_service("Slice=pwt.slice\n")),
+                    ("pwt-a.service", sleeping_service("")),
+                ],
+            )?;
+            let config = polywan_config(&[Uplink::A, Uplink::B], spec.host)
+                + &terminal_slice_policy()
+                + &unit_policy("a", "pwt-a.service", "balance");
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            m.sh("systemctl start pwt-s.service pwt-a.service")?;
+            let s = wait_status(m, "the slice attached", Duration::from_secs(120), |s| {
+                group_entry(s, "unit:pwt.slice")["attached"][0]["cgroup"] == "/pwt.slice"
+            })?;
+            wait_service(m, "pwt-a.service", "attachment", "attached")?;
+            let n = group_entry(&s, "unit:pwt.slice")["number"]
+                .as_u64()
+                .context("the slice's number")?;
+            let id: u64 = unit_property(m, "pwt.slice", "ControlGroupId")?.parse()?;
+            ensure!(id > u64::from(u32::MAX), "pwt.slice's ID {id:#x} on the 32-bit kernel");
+            let pin = format!("g{n:02}-{id:x}");
+            let pins = guest_pins(m)?;
+            ensure!(pins.contains(&pin), "{pin} among {pins:?}");
+            let inode = m.sh(&format!("stat -c %i /sys/fs/bpf/polywan/{pin}"))?;
+            m.sh("systemctl restart polywan")?;
+            let s = wait_status(m, "the slice adopted", Duration::from_secs(120), |s| {
+                group_entry(s, "unit:pwt.slice")["attached"][0]["cgroup"] == "/pwt.slice"
+            })?;
+            let after = m.sh(&format!("stat -c %i /sys/fs/bpf/polywan/{pin}"))?;
+            ensure!(after == inode, "the pin was replaced: inode {inode} then {after}");
+            let ours: Vec<String> = guest_pins(m)?
+                .into_iter()
+                .filter(|p| p.starts_with(&format!("g{n:02}-")))
+                .collect();
+            ensure!(
+                ours == vec![pin.clone()],
+                "the slice's pins after the restart: {ours:?}"
+            );
+            ensure!(
+                group_entry(&s, "unit:pwt.slice")["attached"][0]["coverage_unknown"] == false,
+                "{}",
+                group_entry(&s, "unit:pwt.slice")
+            );
+            eprintln!("{}: pwt.slice {id:#x}, pin {pin} adopted", m.name());
+            Ok(())
+        },
+    );
+}

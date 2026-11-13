@@ -39,6 +39,9 @@ licenses=$tree/usr/share/licenses/polywan
 
 install -D -m 0755 "$binary" "$tree/usr/bin/polywan"
 install -D -m 0644 "$root/packaging/polywan.service" "$tree/usr/lib/systemd/system/polywan.service"
+# The systemd generator: a symbolic link to the binary (DIST-1, FR-GRP-2).
+install -d -m 0755 "$tree/usr/lib/systemd/system-generators"
+ln -s ../../../bin/polywan "$tree/usr/lib/systemd/system-generators/polywan-generator"
 install -D -m 0644 "$root/packaging/sysusers.d/polywan.conf" "$tree/usr/lib/sysusers.d/polywan.conf"
 # The example is the file `generate-config` prints, copied (DIST-1).
 install -D -m 0644 "$root/crates/polywan/src/config/example.toml" "$doc/examples/config.toml"
@@ -104,6 +107,7 @@ $(script postun)
 %files
 /usr/bin/polywan
 /usr/lib/systemd/system/polywan.service
+/usr/lib/systemd/system-generators/polywan-generator
 /usr/lib/sysusers.d/polywan.conf
 %doc /usr/share/doc/polywan
 %license /usr/share/licenses/polywan
