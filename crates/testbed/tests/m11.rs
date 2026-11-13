@@ -868,3 +868,521 @@ fn as89_the_generator_writes_the_handshakes() -> Result<()> {
     assert!(generate(&t, &t.exec_dir()?.join("absent.toml"))?.is_empty());
     Ok(())
 }
+
+// AS-90's namespace cases (package 15): the launcher and `attach NAME
+// --pid`, with real scopes of the host's managers. A root launcher asks the
+// system manager over the system bus; a user's launcher needs the user's
+// message bus, which server installs lack (they show the remedy) and
+// Ubuntu 26.04 has. The test user `p15u` must exist (`useradd -m p15u`).
+
+/// A local policy sending the launcher group `group` through `uplink`.
+fn launcher_policy(name: &str, group: &str, uplink: &str, fallback: &str) -> String {
+    format!(
+        "[[policy]]\nname = \"{name}\"\nscope = \"local\"\nlauncher = \"{group}\"\nuplink = \"{uplink}\"\nfallback = \"{fallback}\"\n"
+    )
+}
+
+/// The daemon prepared for groups with `config` and the control socket's
+/// group `api_group`, started.
+fn start_launchers(t: &Topology, config: &str, api_group: &str) -> Result<Polywan> {
+    let mut f = t.prepare_polywan(config)?;
+    f.write_config(&format!("{config}{}", f.api_table(api_group, None)))?;
+    f.use_groups(t)?;
+    f.set_env("POLYWAN_LOG", "debug");
+    f.start(t)?;
+    f.wait_installed(t)?;
+    Ok(f)
+}
+
+/// The polywan binary where every user can run it.
+fn public_polywan(t: &Topology) -> Result<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = t.exec_dir()?.join("polywan");
+    if !path.exists() {
+        let bin = polywan::daemon_bin()?;
+        if fs::hard_link(&bin, &path).is_err() {
+            fs::copy(&bin, &path)?;
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(path)
+}
+
+/// The connect agent's command line: two connections to the test servers.
+fn connect_program(t: &Topology) -> Result<Vec<String>> {
+    let mut v = vec![
+        t.public_agent()?.display().to_string(),
+        "agent".into(),
+        "connect".into(),
+        "--count".into(),
+        "2".into(),
+        "--timeout-ms".into(),
+        "2000".into(),
+    ];
+    v.extend(
+        plan::servers(Family::V4, 2)
+            .into_iter()
+            .map(|a| std::net::SocketAddr::new(a, plan::TCP_PORT).to_string()),
+    );
+    Ok(v)
+}
+
+/// The uplinks in the connect agent's output.
+fn uplinks_in(out: &std::process::Output) -> Vec<Option<Uplink>> {
+    serde_json::from_slice::<Vec<testbed::ConnResult>>(&out.stdout)
+        .map(|v| v.iter().map(|c| c.uplink()).collect())
+        .unwrap_or_default()
+}
+
+/// `polywan launch GROUP -- PROGRAM` in the router's namespace, as root or
+/// as the user `user` (uid, gid), with `env` added.
+fn launch_command(
+    t: &Topology,
+    f: &Polywan,
+    user: Option<(u32, u32)>,
+    env: &[(&str, &str)],
+    group: &str,
+    program: &[String],
+) -> Result<std::process::Command> {
+    let mut c = t.ns(Node::Router).command("setpriv");
+    match user {
+        Some((uid, gid)) => c.args([
+            format!("--reuid={uid}"),
+            format!("--regid={gid}"),
+            "--init-groups".into(),
+        ]),
+        None => c.args(["--reuid=0", "--regid=0", "--keep-groups"]),
+    };
+    c.arg("env");
+    for (k, v) in env {
+        c.arg(format!("{k}={v}"));
+    }
+    c.arg(public_polywan(t)?)
+        .args(["launch", group, "--socket"])
+        .arg(f.control_socket())
+        .arg("--")
+        .args(program);
+    Ok(c)
+}
+
+fn launch(
+    t: &Topology,
+    f: &Polywan,
+    user: Option<(u32, u32)>,
+    env: &[(&str, &str)],
+    group: &str,
+    program: &[String],
+) -> Result<std::process::Output> {
+    Ok(launch_command(t, f, user, env, group, program)?
+        .stdin(std::process::Stdio::null())
+        .output()?)
+}
+
+/// A child killed when the case ends, passed or not.
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A launched `sleep infinity` and its scope, once the launcher replaced
+/// itself with it.
+fn launch_sleeper(t: &Topology, f: &Polywan, user: Option<(u32, u32)>, group: &str) -> Result<(Running, String)> {
+    let mut c = launch_command(t, f, user, &[], group, &["sleep".into(), "infinity".into()])?;
+    let child = Running(c.stdin(std::process::Stdio::null()).spawn()?);
+    let pid = child.0.id();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let cg = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+        let exe = fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default();
+        if let Some(path) = cg.lines().find_map(|l| l.strip_prefix("0::"))
+            && path.contains(&format!("/polywan-{group}-"))
+            && exe.file_name().is_some_and(|n| n == "sleep")
+        {
+            return Ok((child, path.to_owned()));
+        }
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "the launched program did not start in a scope of its own: {cg}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Waits until the status shows the group `key` (the groups task has
+/// published) with nothing attached, and no group pin is left.
+fn wait_detached(t: &Topology, f: &Polywan, key: &str, when: &str) -> Result<()> {
+    let known = |s: &serde_json::Value| {
+        s["groups"]["groups"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|g| g["key"] == key))
+    };
+    f.wait_status(t, &format!("{key} detached ({when})"), Duration::from_secs(10), |s| {
+        known(s) && attached(s, key).is_empty() && group_pins(t).is_empty()
+    })
+    .map(drop)
+    .with_context(|| {
+        format!(
+            "pins {:?}\nstatus: {}\n{}",
+            pins(t),
+            f.status().map(|s| s["groups"].to_string()).unwrap_or_default(),
+            log_tail(f)
+        )
+    })
+}
+
+fn stderr(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// AS-90: a root launch's program marked from its first socket; five
+/// concurrent launches each in a scope of its own; a long-lived launch's
+/// attachment, one program, adopted across a stop and a crash of the
+/// daemon; the scope gone, its pin removed while the daemon runs (the
+/// watcher) and when it was stopped (the start).
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as90_root_launches_are_marked_adopted_and_collected() -> Result<()> {
+    let t = build();
+    let f = &mut start_launchers(&t, &config(&[launcher_policy("web", "web", "b", "block")]), "root")?;
+    let key = "launcher:web";
+    let program = connect_program(&t)?;
+    let out = launch(&t, f, None, &[], "web", &program)?;
+    let seen = uplinks_in(&out);
+    anyhow::ensure!(
+        out.status.success() && !seen.is_empty() && seen.iter().all(|u| *u == Some(Uplink::B)),
+        "the launched program's connections left through {seen:?} ({}): {}",
+        out.status,
+        stderr(&out)
+    );
+    // Five at once: each attached, all marked.
+    let children: Vec<std::process::Child> = (0..5)
+        .map(|_| {
+            launch_command(&t, f, None, &[], "web", &program).and_then(|mut c| {
+                Ok(c.stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()?)
+            })
+        })
+        .collect::<Result<_>>()?;
+    for c in children {
+        let out = c.wait_with_output()?;
+        let seen = uplinks_in(&out);
+        anyhow::ensure!(
+            out.status.success() && !seen.is_empty() && seen.iter().all(|u| *u == Some(Uplink::B)),
+            "a concurrent launch: {seen:?} ({}): {}",
+            out.status,
+            stderr(&out)
+        );
+    }
+
+    let (sleeper, scope) = launch_sleeper(&t, f, None, "web")?;
+    wait_attached(&t, f, key, &scope)?;
+    assert_through(&t, &scope, Uplink::B, "launched")?;
+    let first = assert_one_program(&scope, "launched")?;
+    f.stop()?;
+    assert_through(&t, &scope, Uplink::B, "the daemon stopped")?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_attached(&t, f, key, &scope)?;
+    assert_eq!(
+        assert_one_program(&scope, "restarted")?,
+        first,
+        "adopted, not attached again"
+    );
+    f.kill()?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_attached(&t, f, key, &scope)?;
+    assert_eq!(assert_one_program(&scope, "after a crash")?, first);
+    // The scope ends: its pin goes while the daemon runs.
+    drop(sleeper);
+    wait_detached(&t, f, key, "the scope ended")?;
+    // … and at the start when it ended meanwhile.
+    let (sleeper, scope) = launch_sleeper(&t, f, None, "web")?;
+    wait_attached(&t, f, key, &scope)?;
+    f.stop()?;
+    drop(sleeper);
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_detached(&t, f, key, "the scope ended while the daemon was stopped")?;
+    Ok(())
+}
+
+/// AS-90: refusals and failures come before the program runs (exit status
+/// 1 with the reason): a group no policy names; a user without a message
+/// bus (no user manager on the bus here), and root without the system bus,
+/// both naming the remedy; a program that cannot be executed exits 127.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as90_refusals_come_before_the_program_runs() -> Result<()> {
+    let t = build();
+    let f = &mut start_launchers(&t, &config(&[launcher_policy("web", "web", "b", "block")]), "root")?;
+    let marker = t.exec_dir()?.join("ran");
+    let program = vec!["/usr/bin/touch".to_owned(), marker.display().to_string()];
+    let not_run = |out: &std::process::Output, want: &str, when: &str| -> Result<()> {
+        anyhow::ensure!(
+            out.status.code() == Some(1) && stderr(out).contains(want) && !marker.exists(),
+            "{when}: {} {:?} (the program ran: {})",
+            out.status,
+            stderr(out),
+            marker.exists()
+        );
+        Ok(())
+    };
+    not_run(
+        &launch(&t, f, None, &[], "mail", &program)?,
+        "unknown_launcher",
+        "unknown group",
+    )?;
+    not_run(
+        &launch(&t, f, Some((65534, 65534)), &[], "web", &program)?,
+        "dbus-user-session",
+        "a user without a message bus",
+    )?;
+    not_run(
+        &launch(
+            &t,
+            f,
+            None,
+            &[("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")],
+            "web",
+            &program,
+        )?,
+        "D-Bus",
+        "root without the system bus",
+    )?;
+    let out = launch(&t, f, None, &[], "web", &["/nonexistent/program".into()])?;
+    anyhow::ensure!(out.status.code() == Some(127), "{}: {}", out.status, stderr(&out));
+    Ok(())
+}
+
+/// The test user's uid and gid.
+fn test_user() -> Result<(u32, u32)> {
+    let id = |flag: &str| -> Result<u32> {
+        let out = std::process::Command::new("id").args([flag, "p15u"]).output()?;
+        anyhow::ensure!(out.status.success(), "AS-90 needs the test user p15u (useradd -m p15u)");
+        Ok(String::from_utf8_lossy(&out.stdout).trim().parse()?)
+    };
+    Ok((id("-u")?, id("-g")?))
+}
+
+/// The cases sharing the test user's manager run one at a time: a case's
+/// stop of the manager would end the other's scopes.
+static USER_MANAGER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The test user's manager, started for the case and stopped after it,
+/// held by one case at a time.
+struct UserManager(u32, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+impl UserManager {
+    fn start(uid: u32) -> Result<UserManager> {
+        let guard = USER_MANAGER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        testbed::netns::host("systemctl", ["start", &format!("user@{uid}.service")])?;
+        Ok(UserManager(uid, guard))
+    }
+}
+
+impl Drop for UserManager {
+    fn drop(&mut self) {
+        let _ = testbed::netns::host("systemctl", ["stop", &format!("user@{}.service", self.0)]);
+    }
+}
+
+/// `polywan attach GROUP --pid PID` as `user` (root when `None`), with
+/// supplementary `groups` for a user.
+fn attach_pid(
+    t: &Topology,
+    f: &Polywan,
+    user: Option<(u32, u32)>,
+    group: &str,
+    pid: &str,
+) -> Result<std::process::Output> {
+    let mut c = t.ns(Node::Router).command("setpriv");
+    match user {
+        Some((uid, gid)) => c.args([
+            format!("--reuid={uid}"),
+            format!("--regid={gid}"),
+            "--init-groups".into(),
+        ]),
+        None => c.args(["--reuid=0", "--regid=0", "--keep-groups"]),
+    };
+    // `self` targets the client's own process.
+    let script = format!(
+        "exec \"$0\" attach {group} --pid {} --socket \"$1\"",
+        if pid == "self" { "$$" } else { pid }
+    );
+    Ok(c.args(["sh", "-c", &script])
+        .arg(public_polywan(t)?)
+        .arg(f.control_socket())
+        .stdin(std::process::Stdio::null())
+        .output()?)
+}
+
+/// AS-90: `attach NAME --pid` on the caller's process in a scope of its
+/// own manager (attached in place, marked); the same scope refused for
+/// another group (it holds an attachment); another user's process refused,
+/// a process that does not exist, a system service's (naming `unit =`),
+/// the caller's process outside its user manager, and a caller without
+/// one.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as90_attach_pid_within_the_callers_own_manager() -> Result<()> {
+    let t = build();
+    let user = test_user()?;
+    let (uid, gid) = user;
+    let _manager = UserManager::start(uid)?;
+    let f = &mut start_launchers(
+        &t,
+        &config(&[
+            launcher_policy("web", "web", "b", "block"),
+            launcher_policy("mail", "mail", "c", "block"),
+        ]),
+        "p15u",
+    )?;
+    let refused = |out: &std::process::Output, code: &str, when: &str| -> Result<()> {
+        anyhow::ensure!(
+            out.status.code() == Some(1) && stderr(out).contains(code),
+            "{when}: {} {}",
+            out.status,
+            stderr(out)
+        );
+        Ok(())
+    };
+    // A scope of the user's manager (its private socket: no user bus is
+    // needed to create it).
+    let unit = format!("pwt-{}-sleep.scope", std::process::id());
+    let mut c = std::process::Command::new("setpriv");
+    c.args([
+        format!("--reuid={uid}"),
+        format!("--regid={gid}"),
+        "--init-groups".into(),
+    ])
+    .arg("env")
+    .arg(format!("XDG_RUNTIME_DIR=/run/user/{uid}"))
+    .args(["systemd-run", "--user", "--scope", "--collect", "--quiet"])
+    .arg(format!("--unit={unit}"))
+    .args(["sleep", "infinity"])
+    .stdin(std::process::Stdio::null());
+    let sleeper = Running(c.spawn()?);
+    let scope = format!("/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}");
+    let pid = sleeper.0.id();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(format!("/proc/{pid}/cgroup"))
+        .unwrap_or_default()
+        .contains(&scope)
+    {
+        anyhow::ensure!(std::time::Instant::now() < deadline, "{unit} did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = attach_pid(&t, f, Some(user), "web", &pid.to_string())?;
+    anyhow::ensure!(out.status.success(), "attach --pid: {} {}", out.status, stderr(&out));
+    wait_attached(&t, f, "launcher:web", &scope)?;
+    assert_through(&t, &scope, Uplink::B, "attached by --pid")?;
+    let s = f.status()?;
+    let in_place = s["groups"]["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|g| g["attached"].as_array().cloned().unwrap_or_default())
+        .any(|a| a["cgroup"] == scope.as_str() && a["in_place"] == true);
+    assert!(in_place, "attached in place: {}", s["groups"]);
+    refused(
+        &attach_pid(&t, f, None, "mail", &pid.to_string())?,
+        "invalid_scope",
+        "another group's scope",
+    )?;
+    refused(
+        &attach_pid(&t, f, Some(user), "web", &std::process::id().to_string())?,
+        "not_permitted",
+        "another user's process",
+    )?;
+    refused(
+        &attach_pid(&t, f, None, "web", "4194303")?,
+        "target_changed",
+        "no such process",
+    )?;
+    t.start_service("svc", None)?;
+    let main = t.systemctl("show", &t.service_name("svc"))?;
+    let main = main
+        .lines()
+        .find_map(|l| l.strip_prefix("MainPID="))
+        .unwrap_or("0")
+        .to_owned();
+    let out = attach_pid(&t, f, None, "web", &main)?;
+    refused(&out, "system_service", "a system service's process")?;
+    assert!(stderr(&out).contains("unit = "), "{}", stderr(&out));
+    refused(
+        &attach_pid(&t, f, Some(user), "web", "self")?,
+        "invalid_scope",
+        "outside its manager",
+    )?;
+    let out = t.as_nobody(
+        &["p15u"],
+        "sh",
+        &[
+            "-c",
+            "exec \"$0\" attach web --pid $$ --socket \"$1\"",
+            &public_polywan(&t)?.display().to_string(),
+            &f.control_socket().display().to_string(),
+        ],
+    )?;
+    refused(&out, "no_user_manager", "a caller without a user manager")?;
+    drop(sleeper);
+    wait_detached(&t, f, "launcher:web", "the scope ended")?;
+    Ok(())
+}
+
+/// AS-90: a user's launch over its own message bus, where the system has
+/// one (Ubuntu 26.04's desktop packages): marked from the program's first
+/// socket, also with the invoking user's `XDG_RUNTIME_DIR` kept (as `sudo
+/// -u` and `runuser` keep it); where it has none (server installs), the
+/// launch fails before the program runs with the `dbus-user-session`
+/// remedy.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as90_a_users_launch_over_its_message_bus() -> Result<()> {
+    let t = build();
+    let user = test_user()?;
+    let _manager = UserManager::start(user.0)?;
+    let f = &mut start_launchers(&t, &config(&[launcher_policy("web", "web", "b", "block")]), "p15u")?;
+    let program = connect_program(&t)?;
+    let bus = Path::new("/run/user").join(user.0.to_string()).join("bus");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !bus.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !bus.exists() {
+        let out = launch(&t, f, Some(user), &[], "web", &program)?;
+        anyhow::ensure!(
+            out.status.code() == Some(1) && stderr(&out).contains("dbus-user-session") && out.stdout.is_empty(),
+            "no user bus: {} {}",
+            out.status,
+            stderr(&out)
+        );
+        return Ok(());
+    }
+    for env in [&[][..], &[("XDG_RUNTIME_DIR", "/run/user/0")][..]] {
+        let out = launch(&t, f, Some(user), env, "web", &program)?;
+        let seen = uplinks_in(&out);
+        anyhow::ensure!(
+            out.status.success() && !seen.is_empty() && seen.iter().all(|u| *u == Some(Uplink::B)),
+            "{env:?}: {seen:?} ({}): {}",
+            out.status,
+            stderr(&out)
+        );
+    }
+    let (sleeper, scope) = launch_sleeper(&t, f, Some(user), "web")?;
+    anyhow::ensure!(
+        scope.starts_with(&format!("/user.slice/user-{}.slice/user@{}.service/", user.0, user.0)),
+        "{scope}"
+    );
+    wait_attached(&t, f, "launcher:web", &scope)?;
+    drop(sleeper);
+    wait_detached(&t, f, "launcher:web", "the user's scope ended")?;
+    Ok(())
+}

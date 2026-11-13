@@ -129,10 +129,17 @@ pub fn launch_scope(
     own: Option<&str>,
     user_manager_exists: &dyn Fn(u32) -> bool,
 ) -> Result<(), Refusal> {
-    outside_own(path, own)?;
     let Some(p) = place(path) else {
         return Err((ErrorCode::InvalidScope, format!("{path} is not a control group")));
     };
+    // A user's process outside its own manager is refused for that, the
+    // accurate reason, before PolyWAN's own control group is considered.
+    if let (Caller::User(u), m) = (caller, p.manager)
+        && m != Manager::User(u)
+    {
+        return Err(no_manager(u, user_manager_exists));
+    }
+    outside_own(path, own)?;
     match (caller, p.manager) {
         (Caller::User(u), Manager::User(m)) if m == u => {
             if p.unit_of(&[".scope"]) {
@@ -186,6 +193,11 @@ pub fn pid_target(
                 "select it with unit = \"{unit}\" in a local policy: the process belongs to the system service {unit}"
             ),
         ));
+    }
+    if let (Caller::User(u), m) = (caller, p.manager)
+        && m != Manager::User(u)
+    {
+        return Err(no_manager(u, user_manager_exists));
     }
     outside_own(path, own)?;
     let unit = p.unit_of(&[".scope", ".service"]);
@@ -573,6 +585,28 @@ mod tests {
                 "{p}"
             );
         }
+    }
+
+    #[test]
+    fn fr_grp_3_a_users_process_outside_its_manager_is_refused_for_that() {
+        // In PolyWAN's own control group (a shared login session): the
+        // manager rule answers first, for a user.
+        let own = Some("/user.slice/user-0.slice/session-1.scope");
+        let session = "/user.slice/user-0.slice/session-1.scope";
+        assert_eq!(
+            launch_scope(ME, session, own, &absent).unwrap_err().0,
+            ErrorCode::NoUserManager
+        );
+        assert_eq!(
+            pid_target(ME, 1000, session, own, &exists).unwrap_err().0,
+            ErrorCode::InvalidScope
+        );
+        assert!(
+            pid_target(ME, 1000, session, own, &exists)
+                .unwrap_err()
+                .1
+                .contains("user manager")
+        );
     }
 
     #[test]
