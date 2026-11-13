@@ -1465,7 +1465,10 @@ impl<K: Kernel> Task<K> {
                         Inspection::Gone => Some(false),
                         Inspection::Unknown(_) => None,
                     },
-                    Err(_) => Some(false),
+                    // Gone (or no longer a plain path): proven stale; an I/O
+                    // error proves nothing.
+                    Err(OpenError::Gone | OpenError::BadPath | OpenError::NotUnified) => Some(false),
+                    Err(OpenError::Io(_)) => None,
                 })
                 .await;
             if live.is_none() {
