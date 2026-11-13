@@ -6158,3 +6158,550 @@ fn as90_launches_in_a_desktop_session() {
         },
     );
 }
+
+/// Holds every connection it accepts on 127.0.0.1:PORT without answering,
+/// so that a real program's connections stay open for `ss`.
+const HOLD_SCRIPT: &str = r#"import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(64)
+held = []
+while True:
+    held.append(s.accept()[0])
+"#;
+
+/// The port of [`HOLD_SCRIPT`] in the desktop cases.
+const HOLD_PORT: u16 = 8765;
+
+/// The connections to 127.0.0.1:`port`, as `ss` shows them: the process,
+/// the socket's mark (0 when it has none) and its control group.
+fn marks_to(m: &Machine, port: u16) -> Result<Vec<(String, u64, String)>> {
+    let out = m.sh(&format!("ss -tnpeH dst 127.0.0.1:{port} || true"))?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let process = l.split("users:((\"").nth(1)?.split('"').next()?.to_owned();
+            let mark = l
+                .split(" fwmark:0x")
+                .nth(1)
+                .and_then(|r| u64::from_str_radix(r.split_whitespace().next()?, 16).ok())
+                .unwrap_or(0);
+            let cgroup = l.split(" cgroup:").nth(1)?.split_whitespace().next()?.to_owned();
+            Some((process, mark, cgroup))
+        })
+        .collect())
+}
+
+/// Waits for connections to [`HOLD_PORT`] whose process name or control
+/// group contains `from`; their marks.
+fn wait_marks(m: &Machine, from: &str) -> Result<Vec<u64>> {
+    m.wait_for(
+        &format!("connections from {from}"),
+        Duration::from_secs(45),
+        Duration::from_millis(500),
+        || {
+            let marks: Vec<u64> = marks_to(m, HOLD_PORT)?
+                .into_iter()
+                .filter(|(p, _, c)| p.contains(from) || c.contains(from))
+                .map(|(_, mark, _)| mark)
+                .collect();
+            Ok((!marks.is_empty()).then_some(marks))
+        },
+    )
+}
+
+/// The control groups the status shows attached to the group `key`.
+fn attached_to(s: &serde_json::Value, key: &str) -> Vec<String> {
+    group_entry(s, key)["attached"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["cgroup"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Waits until a control group whose path contains `scope` is attached to
+/// the group `key`; its path.
+fn wait_attached_to(m: &Machine, key: &str, scope: &str) -> Result<String> {
+    let s = wait_status(m, &format!("{scope} attached to {key}"), Duration::from_secs(45), |s| {
+        attached_to(s, key).iter().any(|c| c.contains(scope))
+    })?;
+    Ok(attached_to(&s, key)
+        .into_iter()
+        .find(|c| c.contains(scope))
+        .unwrap_or_default())
+}
+
+/// The group `key`'s value in a socket's mark (`0xa0 + g` in the field).
+fn group_mark(s: &serde_json::Value, key: &str) -> Result<u64> {
+    let n = group_entry(s, key)["number"]
+        .as_u64()
+        .with_context(|| format!("{key} has no number: {}", s["groups"]))?;
+    Ok((0xa0 + n) << 24)
+}
+
+/// Ends `user`'s processes whose command line contains `pattern`, and
+/// waits until they are gone.
+fn end_processes(m: &Machine, user: &str, pattern: &str) -> Result<()> {
+    m.sh(&format!("pkill -u {user} -f -- '{pattern}' || true"))?;
+    m.wait_for(
+        &format!("{user}'s {pattern} ended"),
+        Duration::from_secs(30),
+        Duration::from_millis(500),
+        || {
+            let left = m.sh(&format!("pgrep -u {user} -f -- '{pattern}' || true"))?;
+            if left.trim().is_empty() {
+                return Ok(Some(()));
+            }
+            m.sh(&format!("pkill -9 -u {user} -f -- '{pattern}' || true"))?;
+            Ok(None)
+        },
+    )
+}
+
+/// Starts `user`'s graphical Hyprland session under uwsm through SDDM's
+/// automatic login, where the machine has one (Omarchy); whether it runs.
+fn hyprland_session(m: &Machine, user: &str) -> Result<bool> {
+    let has = m.sh(
+        "command -v uwsm-app >/dev/null && command -v Hyprland >/dev/null && test -e /usr/share/wayland-sessions/hyprland-uwsm.desktop && systemctl -q is-enabled sddm && echo yes || true",
+    )?;
+    if !has.contains("yes") {
+        return Ok(false);
+    }
+    m.sh(&format!(
+        "mkdir -p /etc/sddm.conf.d && printf '[Autologin]\\nUser={user}\\nSession=hyprland-uwsm\\n' > /etc/sddm.conf.d/zz-polywan-test.conf && systemctl restart sddm"
+    ))?;
+    m.wait_for(
+        &format!("{user}'s Hyprland session"),
+        Duration::from_secs(120),
+        Duration::from_secs(1),
+        || {
+            let out = m.ssh(&format!(
+                "u=$(id -u {user}); H=$(ls /run/user/$u/hypr 2>/dev/null | head -1); [ -n \"$H\" ] && pgrep -u {user} -f 'uwsm aux app-daemon' >/dev/null && runuser -u {user} -- env XDG_RUNTIME_DIR=/run/user/$u HYPRLAND_INSTANCE_SIGNATURE=$H hyprctl monitors"
+            ))?;
+            Ok(out.status.success().then_some(()))
+        },
+    )?;
+    Ok(true)
+}
+
+/// Runs `cmd` in `user`'s Hyprland session as a key binding does (the
+/// compositor's own exec, the session's environment). `cmd` holds no
+/// quotes.
+fn hypr_exec(m: &Machine, user: &str, cmd: &str) -> Result<()> {
+    let lua = m.sh(&format!(
+        "u=$(id -u {user}); H=$(ls /run/user/$u/hypr | head -1); runuser -u {user} -- env XDG_RUNTIME_DIR=/run/user/$u HYPRLAND_INSTANCE_SIGNATURE=$H hyprctl dispatch 'hl.dsp.exec_cmd(\"{cmd}\")' 2>&1 || true"
+    ))?;
+    if lua.trim() == "ok" {
+        return Ok(());
+    }
+    // Hyprland before its Lua configuration (0.5x): `dispatch exec`.
+    let out = m.sh(&format!(
+        "u=$(id -u {user}); H=$(ls /run/user/$u/hypr | head -1); runuser -u {user} -- env XDG_RUNTIME_DIR=/run/user/$u HYPRLAND_INSTANCE_SIGNATURE=$H hyprctl dispatch exec -- {cmd} 2>&1"
+    ))?;
+    ensure!(out.trim() == "ok", "hyprctl exec {cmd}: {lua} / {out}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as91_applications_and_following_on_desktops() {
+    // AS-91 and AS-99 (vm, desktop targets), and AS-90's cells owed to a
+    // real graphical session. PolyWAN installed in host mode with a
+    // launcher group `work` and an application group `pwt-mark` (an id
+    // with a hyphen, which systemd escapes as \x2d), both through line B.
+    // Real programs' marks are read by `ss` on their connections to a
+    // local server that holds them open. Per target, what it offers:
+    //
+    // - Snap Firefox (ubuntu2604-desktop): `application =
+    //   "snap.firefox.firefox"` attaches its `snap.firefox.firefox-UUID
+    //   .scope` and marks its connections; launched through `polywan
+    //   launch` while that policy exists, the moved scope stays in the
+    //   application group and the launch is reported not followed
+    //   (`group_conflict`, one control group, one group); once a reload
+    //   removes the policy, PolyWAN's retry follows it into the launcher
+    //   group; a fresh launch is followed and its connections marked.
+    // - A Flatpak application installed (fedora44-workstation, when its
+    //   snapshot has one): `flatpak run` gives `app-flatpak-ID-PID.scope`,
+    //   listed with the kind `flatpak` and followed from a launch.
+    // - A Hyprland session under uwsm (omarchy; the installing user's
+    //   session, started by SDDM's automatic login, with Omarchy's own
+    //   configuration): a program started by the compositor's exec through
+    //   `uwsm-app`, as Omarchy's bindings do, gets
+    //   `app-Hyprland-pwt\x2dmark-RANDOM.scope` and the application group
+    //   (escaped id parsed before unescaping); `polywan launch` from the
+    //   session marks its program (AS-90); a program started through
+    //   `uwsm-app` inside a launch leaves the launch scope, so it gets the
+    //   application group's value, not the launcher's (AS-90, documented);
+    //   real Chromium and Obsidian (Electron) launched through `polywan
+    //   launch` move to `app-org.chromium.Chromium-PID.scope` and
+    //   `app-md.obsidian.Obsidian-PID.scope` and are followed, Chromium's
+    //   connections marked; Chromium started by a wrapper that exits
+    //   before the move is an unmatched scope, not attached; a launch
+    //   handed off to a Chromium already running outside the group is not
+    //   followed and its page's connection is unmarked (AS-90,
+    //   documented).
+    // - Every desktop target (AS-99): `polywan applications --json`, run
+    //   by bob, lists the applications of alice and bob with their kinds
+    //   and groups, and the id listed for each is the one its policy uses.
+    //
+    // Substitutes, recorded: bob's systemd-scheme application is started
+    // by `systemd-run --user --scope` (GNOME's own `app-gnome-ID-PID
+    // .scope` needs a user's GNOME session, which these targets do not
+    // log in); Snap Firefox and the Flatpak run headless from root's SSH
+    // session through `runuser` (they move into their own scopes in the
+    // user's manager either way); on omarchy the session is the
+    // installing user's (`ftr`), with SDDM's automatic login added for
+    // the case.
+    each_where(
+        "as91_applications_and_following_on_desktops",
+        |c| c.desktop && c.users,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            m.sh("usermod -aG polywan alice && usermod -aG polywan bob && usermod -aG polywan ftr")?;
+            m.sh(&format!("cat > /usr/local/bin/pwt-mark.py <<'EOS'\n{MARK_SCRIPT}EOS\n"))?;
+            m.sh(&format!("cat > /usr/local/bin/pwt-hold.py <<'EOS'\n{HOLD_SCRIPT}EOS\n"))?;
+            // `pwt-mark FILE`: a program whose name gives uwsm-app the id
+            // `pwt-mark` (its socket's mark written, it stays for the
+            // status to show its scope); `pwt-wrap PROGRAM...`: a wrapper that starts
+            // PROGRAM in the background and exits at once.
+            m.sh(
+                "printf '#!/bin/sh\\npython3 /usr/local/bin/pwt-mark.py daemon \"$1\"\\nexec sleep 600\\n' > /usr/local/bin/pwt-mark && \
+                 printf '#!/bin/sh\\n\"$@\" > /dev/null 2>&1 &\\n' > /usr/local/bin/pwt-wrap && \
+                 chmod 755 /usr/local/bin/pwt-mark /usr/local/bin/pwt-wrap",
+            )?;
+            m.sh(&format!(
+                "setsid -f python3 /usr/local/bin/pwt-hold.py {HOLD_PORT} > /dev/null 2>&1 < /dev/null"
+            ))?;
+            let base = polywan_config(&[Uplink::A, Uplink::B], spec.host);
+            let policy = |name: &str, who: &str| {
+                format!(
+                    "\n[[policy]]\nname = \"{name}\"\nscope = \"local\"\n{who}\nuplink = \"b\"\nfallback = \"balance\"\n"
+                )
+            };
+            let common = policy("work", "launcher = \"work\"") + &policy("pwt", "application = \"pwt-mark\"");
+            let snap_policy = policy("firefox", "application = \"snap.firefox.firefox\"");
+            let first = if c.firefox_snap {
+                format!("{common}{snap_policy}")
+            } else {
+                common.clone()
+            };
+            m.op::<_, ()>(
+                "installed.configure",
+                &Configure {
+                    config: base.clone() + &first,
+                    enable: true,
+                },
+            )?;
+            let s = wait_status(m, "the groups", Duration::from_secs(30), |s| {
+                group_entry(s, "launcher:work")["number"].as_u64().is_some()
+                    && group_entry(s, "application:pwt-mark")["number"].as_u64().is_some()
+            })?;
+            let work = group_mark(&s, "launcher:work")?;
+            let app = group_mark(&s, "application:pwt-mark")?;
+            let url = |path: &str| format!("http://127.0.0.1:{HOLD_PORT}/{path}");
+            let mut listed: Vec<(&str, &str, String)> = Vec::new();
+
+            // bob's systemd-scheme application, for the listing.
+            as_user_ok(
+                m,
+                "bob",
+                "systemd-run --user --quiet --scope --unit=app-pwt\\\\x2dmark-$$.scope setsid -f sh -c 'python3 /usr/local/bin/pwt-mark.py wait /home/bob/pwt-app; exec sleep 600' > /dev/null 2>&1 < /dev/null",
+            )?;
+            m.sh("touch /home/bob/pwt-app.go")?;
+            let bobs = wait_file(m, "/home/bob/pwt-app")?;
+            ensure!(
+                bobs == app.to_string(),
+                "bob's pwt-mark application: {bobs} (want {app})"
+            );
+            listed.push(("bob", "pwt-mark", "systemd".into()));
+
+            if c.firefox_snap {
+                let key = "application:snap.firefox.firefox";
+                let snap = group_mark(&guest_status(m)?, key)?;
+                let firefox = |rest: &str| {
+                    format!(
+                        "HOME=/home/alice setsid -f {rest} --headless {} > /dev/null 2>&1 < /dev/null",
+                        url("ff")
+                    )
+                };
+                // Selected by its id, from alice's shell.
+                as_user_ok(m, "alice", &firefox("firefox"))?;
+                let scope = wait_attached_to(m, key, "/snap.firefox.firefox-")?;
+                let marks = wait_marks(m, "/snap.firefox.firefox-")?;
+                ensure!(
+                    marks.iter().all(|&x| x == snap),
+                    "Snap Firefox's connections: {marks:x?} (want {snap:x})"
+                );
+                eprintln!("{}: Snap Firefox in {scope}, marks {marks:x?}", m.name());
+                listed.push(("alice", "snap.firefox.firefox", "snap".into()));
+                let apps: serde_json::Value =
+                    serde_json::from_str(&as_user_ok(m, "bob", "polywan applications --json")?)?;
+                check_listed(&apps, &listed, |id| match id {
+                    "pwt-mark" => Some("application:pwt-mark".into()),
+                    "snap.firefox.firefox" => Some(key.into()),
+                    _ => None,
+                })?;
+                end_processes(m, "alice", "/snap/firefox/")?;
+
+                // Launched while the application policy claims the scope.
+                as_user_ok(m, "alice", &firefox("polywan launch work -- firefox"))?;
+                let s = wait_status(m, "the launch not followed", Duration::from_secs(45), |s| {
+                    s["groups"]["launches_not_followed"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|n| {
+                            n["scope"]
+                                .as_str()
+                                .is_some_and(|x| x.contains("/snap.firefox.firefox-"))
+                                && n["reason"] == "group_conflict"
+                        })
+                        && has_code(s, "launch_not_followed")
+                })?;
+                let moved = attached_to(&s, key)
+                    .into_iter()
+                    .find(|x| x.contains("/snap.firefox.firefox-"));
+                ensure!(moved.is_some(), "the moved scope stays in {key}: {}", s["groups"]);
+                // The policy removed: the retry follows the scope.
+                write_guest_config(m, &(base.clone() + &common))?;
+                let r = guest_reload(m)?;
+                ensure!(r["result"] == "applied", "reload without the Snap policy: {r}");
+                let followed = wait_attached_to(m, "launcher:work", "/snap.firefox.firefox-")?;
+                let s = guest_status(m)?;
+                ensure!(
+                    s["groups"]["launches_not_followed"]
+                        .as_array()
+                        .is_none_or(Vec::is_empty),
+                    "still not followed: {}",
+                    s["groups"]
+                );
+                eprintln!(
+                    "{}: the conflict reported, then {followed} followed by the retry",
+                    m.name()
+                );
+                end_processes(m, "alice", "/snap/firefox/")?;
+                // A fresh launch: followed, its connections marked.
+                as_user_ok(m, "alice", &firefox("polywan launch work -- firefox"))?;
+                let followed = wait_attached_to(m, "launcher:work", "/snap.firefox.firefox-")?;
+                let marks = wait_marks(m, "/snap.firefox.firefox-")?;
+                ensure!(
+                    marks.iter().all(|&x| x == work),
+                    "the followed Firefox's connections: {marks:x?} (want {work:x})"
+                );
+                eprintln!(
+                    "{}: launched Snap Firefox followed into {followed}, marks {marks:x?}",
+                    m.name()
+                );
+                end_processes(m, "alice", "/snap/firefox/")?;
+            }
+
+            let flatpak_app = if c.flatpak {
+                m.sh("flatpak list --app --columns=application 2>/dev/null | head -1")?
+                    .trim()
+                    .to_owned()
+            } else {
+                String::new()
+            };
+            if flatpak_app.is_empty() {
+                eprintln!(
+                    "{}: no Flatpak application installed: the Flatpak cells are not exercised",
+                    m.name()
+                );
+            } else {
+                // Launched: `flatpak run` moves the application into
+                // `app-flatpak-ID-PID.scope`, which is followed.
+                as_user_ok(
+                    m,
+                    "alice",
+                    &format!(
+                        "HOME=/home/alice setsid -f polywan launch work -- flatpak run {flatpak_app} > /dev/null 2>&1 < /dev/null"
+                    ),
+                )?;
+                let scope = format!("/app-flatpak-{}-", flatpak_app.replace('-', "\\x2d"));
+                let followed = wait_attached_to(m, "launcher:work", &scope)?;
+                eprintln!("{}: Flatpak {flatpak_app} followed into {followed}", m.name());
+                listed.push(("alice", flatpak_app.as_str(), "flatpak".into()));
+            }
+
+            if hyprland_session(m, "ftr")? {
+                // A binding's program through uwsm-app: the application.
+                hypr_exec(m, "ftr", "uwsm-app -- pwt-mark /home/ftr/pwt-bind")?;
+                let bound = wait_file(m, "/home/ftr/pwt-bind")?;
+                ensure!(bound == app.to_string(), "a binding's pwt-mark: {bound} (want {app})");
+                let scope = wait_attached_to(m, "application:pwt-mark", "/app-Hyprland-pwt\\x2dmark-")?;
+                // polywan launch from the session (AS-90).
+                hypr_exec(
+                    m,
+                    "ftr",
+                    "polywan launch work -- python3 /usr/local/bin/pwt-mark.py daemon /home/ftr/pwt-gui",
+                )?;
+                let gui = wait_file(m, "/home/ftr/pwt-gui")?;
+                ensure!(
+                    gui == work.to_string(),
+                    "launched from the session: {gui} (want {work})"
+                );
+                // uwsm-app inside a launch leaves it (AS-90, documented).
+                hypr_exec(
+                    m,
+                    "ftr",
+                    "polywan launch work -- uwsm-app -- pwt-mark /home/ftr/pwt-esc",
+                )?;
+                let esc = wait_file(m, "/home/ftr/pwt-esc")?;
+                ensure!(
+                    esc == app.to_string(),
+                    "uwsm-app inside a launch: {esc} (want the application's {app})"
+                );
+                eprintln!(
+                    "{}: binding {bound} in {scope}, session launch {gui}, uwsm-app escape {esc}",
+                    m.name()
+                );
+
+                if m.sh("command -v chromium || true")?.contains("chromium") {
+                    // Real Chromium launched: its browser process moves and
+                    // is followed; its connections are marked.
+                    hypr_exec(
+                        m,
+                        "ftr",
+                        &format!(
+                            "polywan launch work -- chromium --no-first-run --user-data-dir=/home/ftr/pwt-cr1 {}",
+                            url("cr")
+                        ),
+                    )?;
+                    let followed = wait_attached_to(m, "launcher:work", "/app-org.chromium.Chromium-")?;
+                    let marks = wait_marks(m, "chromium")?;
+                    ensure!(
+                        marks.iter().all(|&x| x == work),
+                        "the followed Chromium's connections: {marks:x?} (want {work:x})"
+                    );
+                    eprintln!("{}: Chromium followed into {followed}, marks {marks:x?}", m.name());
+                    listed.push(("ftr", "org.chromium.Chromium", "systemd".into()));
+                    let apps: serde_json::Value =
+                        serde_json::from_str(&as_user_ok(m, "bob", "polywan applications --json")?)?;
+                    check_listed(&apps, &listed, |id| match id {
+                        "pwt-mark" => Some("application:pwt-mark".into()),
+                        "org.chromium.Chromium" => Some("launcher:work".into()),
+                        _ => None,
+                    })?;
+                    end_processes(m, "ftr", "pwt-cr1")?;
+
+                    // A wrapper that exits before the move: unmatched.
+                    hypr_exec(
+                        m,
+                        "ftr",
+                        "polywan launch work -- pwt-wrap chromium --no-first-run --user-data-dir=/home/ftr/pwt-cr2 about:blank",
+                    )?;
+                    let s = wait_status(m, "the unmatched scope", Duration::from_secs(45), |s| {
+                        s["groups"]["unmatched_scopes"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|u| {
+                                u["scope"]
+                                    .as_str()
+                                    .is_some_and(|x| x.contains("/app-org.chromium.Chromium-"))
+                            })
+                            && has_code(s, "unmatched_scope")
+                    })?;
+                    ensure!(
+                        !attached_to(&s, "launcher:work")
+                            .iter()
+                            .any(|x| x.contains("/app-org.chromium.Chromium-")),
+                        "the unmatched scope was attached: {}",
+                        s["groups"]
+                    );
+                    end_processes(m, "ftr", "pwt-cr2")?;
+
+                    // A launch handed off to a running Chromium (AS-90).
+                    hypr_exec(
+                        m,
+                        "ftr",
+                        "uwsm-app -- chromium --no-first-run --user-data-dir=/home/ftr/pwt-cr3 about:blank",
+                    )?;
+                    m.wait_for("the running Chromium", Duration::from_secs(30), Duration::from_millis(500), || {
+                        let s = m.sh("ls -d /sys/fs/cgroup/user.slice/*/*/app.slice/app-org.chromium.Chromium-* 2>/dev/null || true")?;
+                        Ok((!s.trim().is_empty()).then_some(()))
+                    })?;
+                    hypr_exec(
+                        m,
+                        "ftr",
+                        &format!(
+                            "polywan launch work -- chromium --no-first-run --user-data-dir=/home/ftr/pwt-cr3 {}",
+                            url("handoff")
+                        ),
+                    )?;
+                    let marks = wait_marks(m, "chromium")?;
+                    ensure!(
+                        marks.iter().all(|&x| x == 0),
+                        "the handed-off page's connections: {marks:x?} (want unmarked)"
+                    );
+                    let s = guest_status(m)?;
+                    ensure!(
+                        !attached_to(&s, "launcher:work")
+                            .iter()
+                            .any(|x| x.contains("/app-org.chromium.Chromium-")),
+                        "the running Chromium was attached: {}",
+                        s["groups"]
+                    );
+                    eprintln!("{}: the hand-off to a running Chromium is unmarked", m.name());
+                    end_processes(m, "ftr", "pwt-cr3")?;
+                }
+                if m.sh("command -v obsidian || true")?.contains("obsidian") {
+                    // A real Electron program launched: followed.
+                    hypr_exec(m, "ftr", "polywan launch work -- obsidian")?;
+                    let followed = wait_attached_to(m, "launcher:work", "/app-md.obsidian.Obsidian-")?;
+                    eprintln!("{}: Obsidian followed into {followed}", m.name());
+                    end_processes(m, "ftr", "obsidian")?;
+                }
+            } else {
+                eprintln!(
+                    "{}: no Hyprland session under uwsm: those cells are not exercised",
+                    m.name()
+                );
+            }
+
+            // AS-99: the listing, as bob, of both users' applications.
+            let apps: serde_json::Value = serde_json::from_str(&as_user_ok(m, "bob", "polywan applications --json")?)?;
+            ensure!(apps["groups_known"] == true, "the listing read no status: {apps}");
+            check_listed(&apps, &listed[..1], |_| Some("application:pwt-mark".into()))?;
+            let text = as_user_ok(m, "bob", "polywan applications")?;
+            ensure!(
+                text.contains("pwt-mark") && text.contains("bob"),
+                "the listing's text: {text}"
+            );
+            Ok(())
+        },
+    );
+}
+
+/// Whether the status has a finding of `code`.
+fn has_code(s: &serde_json::Value, code: &str) -> bool {
+    !findings_with(s, code).is_empty()
+}
+
+/// Checks that `polywan applications --json` lists each (user, id, kind)
+/// of `want`, with the group `group(id)` when one is given.
+fn check_listed(
+    apps: &serde_json::Value,
+    want: &[(&str, &str, String)],
+    group: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    let list = apps["applications"].as_array().cloned().unwrap_or_default();
+    for (user, id, kind) in want {
+        let found = list
+            .iter()
+            .find(|a| a["user"] == *user && a["id"] == *id && a["kind"] == kind.as_str());
+        let Some(found) = found else {
+            bail!("{user}'s {id} ({kind}) is not listed: {apps}");
+        };
+        if let Some(g) = group(id) {
+            ensure!(
+                found["group"] == g.as_str(),
+                "{user}'s {id}: group {} (want {g})",
+                found["group"]
+            );
+        }
+    }
+    Ok(())
+}
